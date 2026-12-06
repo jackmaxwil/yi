@@ -168,7 +168,7 @@ def over(desk):
             desk.caught_up(said)
             return said["said"]
 
-    def ran(work, op, args):
+    def ran(work, op, args, ends=None):
         # A filter the live pass could not run taped no answer, and its pass read that as a failure it moved past.
         row = desk.nth("ran", ["ran", filtering[0]], None)
         if row is None:
@@ -408,7 +408,7 @@ def recorded_cases():
     return bad
 
 
-def worker_stand_in(work, op, args):
+def worker_stand_in(work, op, args, ends=None):
     """The bench's worker: no process, no model; its outcome is the worker's and is not compared. #15's first misses, so
     the pass tries it again a tier up, reading the row its miss wrote."""
     if args["pr"]["number"] == 15 and not MISSED:

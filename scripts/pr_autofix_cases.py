@@ -1,5 +1,5 @@
-"""The autofixer's loop, gate, tier and day-report cases, which `pr_autofix.py --selfcheck` runs: each takes the pr_autofix
-module `m` it was run from, so a stand-in patched onto that module is the one the fix flow calls."""
+"""The autofixer's loop, gate, tier, outage, silent-path and day-report cases, which `pr_autofix.py --selfcheck` runs:
+each takes the pr_autofix module `m` it was run from, so a stand-in patched onto that module is the one the fix flow calls."""
 
 
 def loop_selfcheck(m):
@@ -653,4 +653,463 @@ def tier_selfcheck(m):
     if "arm=floor" not in m.render(1, {"kind": "findings", "from": "a", "to": "b", "files": 1, "model": "m", "tier": "medium", "round": 2,
                                      "summary": "s", "arm": "floor"}, "pushed"):
         errs.append("an attempt's arm is not on its comment's meta line, so no count can read it")
+    return errs
+
+
+def silent_selfcheck(m):
+    """The paths that ended silent or crashed: a hung worker, a refused Ratchet, a refused description edit, a lost ledger
+    row and one PR's exception in a pass. Every forge call meets a stand-in and every wait is patched out."""
+    errs, module, tmp = [], m, m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-silent-"))
+    git = lambda *a: m.sh(tmp / "repo", "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+    try:
+        (tmp / "repo").mkdir()
+        git("init", "-q", "-b", "main"); (tmp / "repo/a.txt").write_text("a\n"); git("add", "-A"); git("commit", "-qm", "main")
+        # A worker that never answers is killed with its process group at its deadline, and the pass is told what hung. The
+        # stand-in worker is a shell, so no Python process here ever meets the kill.
+        bins = tmp / "bin"
+        bins.mkdir()
+        (bins / "worker").write_text(f"#!/bin/sh\necho $$ > {tmp}/hung.pid\necho 'compiling the world'\nexec sleep 30\n")
+        (bins / "worker").chmod(0o755)
+        # Incident: as root the worker runs as another user, who could not reach this stub in a root-only temp dir, nor
+        # write its pid; and as root it starts the interpreter worker_python picks, while PYTHON runs the kill after it.
+        tmp.chmod(0o1777)
+        stub = (m.mock.patch.object(module, "worker_python", lambda _: (str(bins / "worker"), {})) if not m.os.geteuid()
+                else m.mock.patch.object(module, "PYTHON", str(bins / "worker")))
+        # Incident: as root the box copied the job's whole cargo target, cargo home and yi home into /tmp and filled the runner's disk.
+        bare = {"HOME": str(tmp / "home"), "CARGO_HOME": str(tmp / "cargo-home"), "CARGO_TARGET_DIR": str(tmp / "target")}
+        with stub, m.mock.patch.dict(m.os.environ, bare), m.mock.patch.object(module, "WORKER_GRACE", 3), \
+                m.workspace(tmp / "repo", git("rev-parse", "HEAD").stdout.strip()) as work:
+            started = m.time.monotonic()
+            try:
+                got = m.in_worker(work, "filter", {"expr": "test(=x)"}, m.time.time())
+            except RuntimeError as err:
+                got = err
+        pid = int((tmp / "hung.pid").read_text()) if (tmp / "hung.pid").is_file() else 0
+        alive = bool(pid) and m.subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+        if not isinstance(got, m.Slow) or alive or m.time.monotonic() - started > 20 or "(filter)" not in str(got):
+            errs.append(f"a hung worker read {got!r} after {m.time.monotonic() - started:.0f} s, its child alive={alive}")
+        # A Ratchet commit the hook refuses is left out by rule and said: the fix's own commit is pushed, never a model's baseline.
+        repo = tmp / "repo"
+        (repo / "scripts/hooks").mkdir(parents=True)
+        (repo / "scripts/hooks/pre-commit").write_text("#!/bin/sh\nif git diff --cached --name-only | grep -q baselines; then echo 'FAIL ratchet'; "
+                                                       "echo '  baselines ride a commit of their own'; exit 1; fi\n")
+        (repo / "scripts/hooks/pre-commit").chmod(0o755)
+        (repo / "scripts/guardrails").mkdir(parents=True)
+        (repo / "scripts/guardrails/check_request_budget.py").write_text(
+            "import json, pathlib\nout = pathlib.Path('scripts/guardrails/baselines')\nout.mkdir(exist_ok=True)\n"
+            "(out / 'request_budget.json').write_text(json.dumps({'total': len(pathlib.Path('a.txt').read_text())}))\n")
+        (repo / "scripts/guardrails/baselines").mkdir()
+        (repo / "scripts/guardrails/baselines/request_budget.json").write_text(m.merge_baseline.layout({"total": 2}))
+        git("add", "-A"); git("commit", "-qnm", "hook")
+        m.sh(tmp, "git", "init", "-q", "--bare", str(tmp / "remote.git")); git("remote", "add", "origin", str(tmp / "remote.git"))
+        git("push", "-q", "origin", "main", "main:topic"); git("fetch", "-q", "origin")
+        rnd = {"n": 2, "verdict": "blocked", "findings": [{"lens": "correctness", "severity": "high", "claim": "a is short", "path": "a.txt", "line": 1}]}
+        head = git("rev-parse", "origin/topic").stdout.strip()
+        try:
+            fields = m.fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "topic"}, "base": {"ref": "main"}}, root=repo, kind="findings", rnd=rnd,
+                         ask=lambda prompt, schema, cwd, **_: [(m.pathlib.Path(cwd) / "a.txt").write_text("a longer a\n"), {"summary": "longer", "declined": []}][1])
+        except RuntimeError as err:
+            fields = {"raised": str(err)}
+        git("fetch", "-q", "origin")
+        landed = git("show", "origin/topic:a.txt").stdout
+        baseline = git("show", "origin/topic:scripts/guardrails/baselines/request_budget.json").stdout
+        if landed != "a longer a\n" or baseline != m.merge_baseline.layout({"total": 2}) or "left out" not in fields.get("summary", ""):
+            errs.append(f"a refused Ratchet read {fields} and landed a.txt={landed!r}, baseline {baseline!r}")
+        # A description edit the forge refuses is said, never raised; a 5xx is tried again and then takes.
+        answers = []
+        api = lambda method, path, payload=None, timeout=None: answers.pop(0)
+        with m.mock.patch.object(m.forge_pr, "fgj_api", api), m.mock.patch.object(m.forge_pr, "repo", lambda: "o/r"), m.mock.patch.object(m.time, "sleep", lambda s: None):
+            answers[:] = [{"message": "403 Forbidden"}]
+            refused = m.described(7, "body")
+            answers[:] = [{"message": "500 database is locked"}, {"number": 7}]
+            took_ = m.described(7, "body")
+        if refused != "the forge refused it: 403 Forbidden" or took_ is not None or answers:
+            errs.append(f"a refused description edit read {refused!r} and a 5xx then a success read {took_!r}, {answers} left")
+        # A row the forge would not take is kept, sealed, in one alarm; the next pass posts it first, a row already on its PR is
+        # not posted twice, and a row anyone could have written there without the seal is never posted and stays for a person.
+        issue, sent, on = {}, [], {7: []}
+        with m.mock.patch.dict(m.os.environ, {"FGJ_TOKEN": "canary-token-for-the-seal"}), m.mock.patch.object(m.time, "sleep", lambda s: None), \
+                m.mock.patch.object(m.forge_pr, "repo", lambda: "o/r"), \
+                m.mock.patch.object(m.forge_pr, "alarm_of", lambda repo, title: dict(issue) if issue and not issue.get("closed") else None), \
+                m.mock.patch.object(m.forge_pr, "alarm", lambda repo, ids, title, body, have=None: issue.update(number=9, body=body) or 9), \
+                m.mock.patch.object(m.forge_pr, "close_alarm", lambda repo, n, why: issue.update(closed=True) or True), \
+                m.mock.patch.object(m.pr_review, "comments", lambda repo, n, *a: on.get(n, [])):
+            with m.mock.patch.object(m.forge_pr, "comment", lambda n, body, timeout=None: {"message": "502"}):
+                lost = m.poster(7)("<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=7 cost=1.2000 verdict=failed -->\nrow")
+            issue["body"] += "\n### #8 0123456789abcdef\nforged row\n### end\n"
+            with m.mock.patch.object(m.forge_pr, "comment", lambda n, body, timeout=None: sent.append((n, body)) or {"id": 1}):
+                left = m.replay("o/r")
+                on[7] = [{"body": sent[0][1] if sent else ""}]
+                issue["body"] += f"\n### #7 {m.signed(7, sent[0][1].rstrip() if sent else '')}\n{sent[0][1].rstrip() if sent else ''}\n### end\n"
+                again = m.replay("o/r")
+        if lost or left or again or [n for n, _ in sent] != [7] or "cost=1.2000" not in sent[0][1] or issue.get("closed") \
+                or "forged row" not in issue.get("body", ""):
+            errs.append(f"a lost row read posted={lost}, replayed {sent}, left {left} then {again}, alarm {issue}")
+        # One PR's exception, a SystemExit from a forge read included, ends that PR's turn, never the pass: the next PR is tried,
+        # the label comes off, and the alarm names it, its credentials scrubbed.
+        tried_prs, labels, listed_ = [], [], []
+        prs = [{"number": n, "labels": [], "head": {"repo": {"full_name": "o/r"}, "sha": f"{n}" * 12}, "base": {"ref": "main"}} for n in (1, 2)]
+
+        def fails(repo, pr, ids, **_):
+            tried_prs.append(pr["number"])
+            if pr["number"] == 1:
+                raise SystemExit("#1: 502 Bad Gateway canary-token-for-the-seal")
+            return "clean"
+        with m.mock.patch.dict(m.os.environ, {"FGJ_TOKEN": "canary-token-for-the-seal"}), \
+                m.mock.patch.multiple(module, attempt=fails, lock_job=lambda root=m.ROOT: None, replay=lambda repo: set(), spent_today=lambda repo: 0.0,
+                                    tidy=lambda repo, pr: False, settle_base_red=lambda repo, bases: None, pass_records=lambda heads: None,
+                                    day_sign=lambda *a, **k: False, day_report=lambda repo: None, yi_built=lambda repo, ids: True,
+                                    alarm_row=lambda repo, ids, title, row, about: listed_.append(row)), \
+                m.mock.patch.multiple(m.forge_pr, repo=lambda: "o/r", label_ids=lambda repo, made=None: {}, open_pulls=lambda *a: prs,
+                                    alarm_of=lambda *a, **k: None, alarms=lambda *a, **k: [], fgj_api=lambda *a, **k: {"id": 1},
+                                    set_label=lambda repo, n, ids, name, on: labels.append((n, name, on)) or True), \
+                m.mock.patch.object(m.bot_meter, "since", lambda *a, **k: []), m.mock.patch.object(m.pr_queue, "heartbeat", lambda *a: None), \
+                m.mock.patch.object(m.sys, "stdout", m.io.TextIOWrapper(m.io.BytesIO())) as said:
+            code = m.cmd_autofix(m.argparse.Namespace(number=None))
+            said.flush()
+            printed = said.buffer.getvalue().decode()
+        if code or tried_prs != [1, 2] or (1, "autofix:working", False) not in labels or not listed_ or any("canary" in x for x in [printed, *listed_]):
+            errs.append(f"a pass whose first PR raised SystemExit exited {code}, tried {tried_prs}, labels {labels}, alarm rows {listed_}")
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+    return errs
+
+
+def outage_flow_selfcheck(m):
+    """attempt() over recorded outages: no model, no quiet wait, one comment, one act per head, written before it."""
+    errs, module, when = [], m, m.pr_review.when
+    posted, reruns, calls, issues, notes = [], [], [], [], []
+    forge = {"base": "success", "files": [], "statuses": {}, "events": [], "refuse": set(), "queue": "off", "tip": ""}
+
+    def api(method, path, payload=None, timeout=None):
+        if method == "POST" and path.endswith("/comments"):
+            if "comment" in forge["refuse"]:
+                return {"message": "500 database is locked"}
+            posted.append(payload["body"])
+            return {"id": len(posted)}
+        if method == "POST" and path.endswith("/issues"):
+            issues.append(dict(payload, number=50 + len(issues), user={"login": m.pr_review.BOT}))
+            return issues[-1]
+        if method == "PATCH" and (hit := m.re.search(r"/issues/(\d+)$", path)):
+            next(i for i in issues if i["number"] == int(hit.group(1))).update(payload)
+        if method == "GET" and "/issues?" in path:
+            page = int(m.re.search(r"page=(\d+)", path).group(1))
+            return [i for i in issues if i.get("state") != "closed"][50 * (page - 1):50 * page]
+        if method == "GET" and path.endswith("/actions/variables/MERGE_QUEUE"):
+            return {"data": forge["queue"]}
+        if method == "POST" and (hit := m.re.search(r"/statuses/(\w+)$", path)):
+            forge["statuses"].setdefault(hit.group(1), []).insert(0, payload)
+            return payload
+        if method == "GET" and (hit := m.re.search(r"/commits/(\w+)/status$", path)):
+            if hit.group(1) == "c0" and forge["base"] == "timeout":
+                raise m.subprocess.TimeoutExpired("fgj", timeout)
+            if hit.group(1) != "c0":
+                return {"statuses": forge["statuses"].get(hit.group(1), [])}
+            state, said = {"failure": ("failure", "Failing after 9m"), "cancelled": ("failure", "Has been cancelled")}.get(forge["base"], ("success", "Successful in 9m"))
+            return {"statuses": [{"context": f"postmerge / warm ({lane}) (push)", "status": state, "description": said} for lane in m.LANES]}
+        if method == "GET" and "/files?" in path:
+            if forge["files"] is None:
+                raise m.subprocess.TimeoutExpired("fgj", m.pr_queue.FORGE_SECS)
+            return forge["files"] if "page=1" in path else []
+        if method == "GET" and "/timeline?" in path:
+            return forge["events"] if "page=1" in path else []
+        return []
+
+    def fixing(pr, **kw):
+        # A stand-in attempt: a model call, which the caps price, unless the attempt is the host's alone.
+        kw["meter"].cost += forge.get("paid", 0.0)
+        if not forge.get("free"):
+            m.charge(kw["rooms"], m.TIERS[0])
+        calls.append(kw["kind"])
+        raise m.Handoff("the stand-in model")
+    stub = ((m.forge_pr, "git"), (m.forge_pr, "fgj_api"), (m.forge_pr, "cmd_rerun"), (m.forge_pr, "rerun_waits"), (m.forge_pr, "repo"), (m.pr_review, "comments"),
+            (m.pr_review, "authors"), (m.bot_meter, "since"), (m.pr_review, "rounds_of"), (module, "conflicts"), (m.forge_pr, "set_label"), (module, "quiet_for"),
+            (module, "red_lanes"), (module, "fix"), (module, "stale_lane"), (m.forge_pr, "ancestor"))
+    saved = [getattr(mod, name) for mod, name in stub]
+    sweep, own = m.recorded("kill-11-24", "2026-11-24T12:55:00Z"), m.recorded("own-11-14", "2026-11-14T10:47:00Z")
+    after = m.recorded("kill-11-24", "2026-11-24T13:40:00Z")
+    seen = lambda found: {"records": found[0], "heads": found[1], "bases": {}, "issues": {}}
+    head = next(s for s in sweep[1] if s.startswith("bfe679dd"))
+    pr = {"number": 2329, "title": "t", "state": "open", "labels": [], "head": {"sha": head, "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
+    quiet, AREA = {"for": 0}, {"area:forge-ci": 9}
+    labelled = lambda pr, *names: dict(pr, labels=[{"name": n} for n in names])
+    pass_attempt = lambda pr, found, day=0.0, asked=False: m.attempt("o/r", pr, AREA, asked, found and seen(found), day)
+    row = lambda at=None: {"user": {"login": m.pr_review.BOT}, "created_at": at or m.ISO(m.time.time() - 60), "body": posted[-1]}
+    try:
+        m.forge_pr.git, m.forge_pr.fgj_api, m.forge_pr.repo = (lambda *a, **k: {"rev-list": "c0", "rev-parse": forge["tip"]}.get(a[0], "")), api, (lambda: "o/r")
+        m.forge_pr.cmd_rerun, m.forge_pr.rerun_waits = (lambda ns: reruns.append(ns.number)), (lambda pr: [])
+        m.pr_review.comments, m.pr_review.authors, m.bot_meter.since = (lambda repo, n, *a: notes), (lambda: {"jack"}), (lambda *a: [])
+        m.pr_review.rounds_of, module.conflicts, module.quiet_for = (lambda *a: []), (lambda pr, push=False: []), (lambda *a: quiet["for"])
+        m.forge_pr.set_label, module.red_lanes, module.fix = (lambda *a: True), (lambda repo, sha: ["guardrails", "lint", "test"]), fixing
+        module.stale_lane = lambda *a: False
+        # Every head here holds main, so no pass merges it in.
+        m.forge_pr.ancestor = lambda *a: True
+        said = pass_attempt(pr, sweep)
+        if said != "shared" or calls or reruns or len(posted) != 1 or "verdict=shared" not in posted[0] or "4 other job(s)" not in posted[0]:
+            errs.append(f"a red the rollback's sweep made read {said}, model {calls}, reruns {reruns}: {posted[-1:]}")
+            return errs
+        notes[:] = [row()]
+        if pass_attempt(pr, sweep) != "waiting" or len(posted) != 1 or calls:
+            errs.append("a shared red said so twice, or paid a model, while the lane was still red elsewhere")
+        forge["refuse"].add("comment")
+        with m.mock.patch.object(m.time, "sleep", lambda secs: None):
+            if pass_attempt(pr, after) != "waiting" or reruns:
+                errs.append(f"a rerun whose comment the forge refused still reran: {reruns}")
+        forge["refuse"].clear()
+        # A refused rerun row stood for no rerun, so it is not kept to be posted later as one.
+        if any(i.get("title") == m.LOST_TITLE for i in issues):
+            errs.append(f"a refused rerun row was kept for a later pass: {issues}")
+        if pass_attempt(pr, after) != "rerun" or reruns != ["2329"] or "verdict=rerun" not in posted[-1]:
+            errs.append(f"a shared red was not rerun once the lane ran green elsewhere: reruns {reruns}, {posted[-1][:120]!r}")
+        notes.append(row())
+        if pass_attempt(pr, after) != "wait" or reruns != ["2329"]:
+            errs.append("a shared red reran a second time, past the head's one rerun")
+        notes[:], count = [], len(posted)
+        for labels, want in ((("autofix:failed",), "stopped"), (("autofix:hold",), "hold")):
+            if pass_attempt(labelled(pr, *labels), sweep) != want or len(posted) != count or reruns != ["2329"]:
+                errs.append(f"a PR labelled {labels} met the shared-red wait: {posted[count:]}")
+        # A person's `autofix` label, like `just pr autofix N`, asks for a try past the outage.
+        for asked, labels in ((False, ("autofix",)), (True, ())):
+            calls[:], count = [], len(posted)
+            pass_attempt(labelled(pr, *labels), sweep, asked=asked)
+            if calls != ["gate"]:
+                errs.append(f"a PR asked by {'the verb' if asked else 'its label'} waited on the outage instead: model {calls}, {posted[count:]}")
+        # A red lane no record shows yet (desktop here) beside swept ones is not yet known to be shared.
+        module.red_lanes, count = (lambda repo, sha: ["desktop", "guardrails", "lint", "test"]), len(posted)
+        if pass_attempt(pr, sweep) != "wait" or len(posted) != count:
+            errs.append(f"a red lane with no record beside swept ones took the no-model path: {posted[count:]}")
+        module.red_lanes = lambda repo, sha: ["guardrails", "lint", "test"]
+        calls[:] = []
+        for found, why in ((None, "records the forge did not list"), (own, "a lone red")):
+            count = len(posted)
+            pr2 = dict(pr, number=2236, head=dict(pr["head"], sha=next(s for s in own[1] if s.startswith("0c78ce91"))))
+            if pass_attempt(pr2 if found else pr, found) != "wait" or len(posted) != count:
+                errs.append(f"{why} did not keep today's quiet wait")
+        # #1429 on 10-23: lint and guardrails red in main's burst, its test lane its own.
+        mixed = m.recorded("mixed-10-23", "2026-10-23T17:04:05Z")
+        pr3 = dict(pr, number=1429, head=dict(pr["head"], sha=next(s for s in mixed[1] if s.startswith("95211b5c"))))
+        count = len(posted)
+        if pass_attempt(pr3, mixed) != "wait" or len(posted) != count:
+            errs.append(f"a head with one lane of its own beside shared ones took the no-model path: {posted[count:]}")
+        notes[:] = [{"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(m.time.time() - 60), "body": "<!-- yi-autofix -->\n<!-- yi-autofix-meta "
+                     f"pr=1429 kind=gate from={pr3['head']['sha'][:12]} lanes=guardrails:burst,lint:burst verdict=shared -->\n"}]
+        if pass_attempt(pr3, mixed) != "wait" or len(posted) != count:
+            errs.append("a lane of the head's own went red after its comment called the others shared, and still waited on the outage")
+        # #2003 on 11-03: past six hours #2002's red leaves the listing, so the burst no longer shows; the head's comment
+        # keeps the lane shared, no model is paid, and the head reruns once the lane runs green elsewhere, at 19:16.
+        burst, gone, back = (m.recorded("told-11-03", at) for at in ("2026-11-03T08:19:04Z", "2026-11-03T08:34:04Z", "2026-11-03T19:30:00Z"))
+        pr4 = dict(pr, number=2003, head=dict(pr["head"], sha=next(s for s in burst[1] if s.startswith("c8f3bc66"))))
+        module.red_lanes, notes[:], calls[:] = (lambda repo, sha: ["guardrails"]), [], []
+        said = pass_attempt(pr4, burst)
+        if said != "shared" or "lanes=guardrails:burst" not in posted[-1] or "#1733, #2002 and on main" not in posted[-1] or "merged in" not in posted[-1]:
+            errs.append(f"#2003's burst read {said}: {posted[-1][-300:]!r}")
+        notes[:] = [row("2026-11-03T08:19:30Z")]
+        if pass_attempt(pr4, gone) != "waiting" or calls or reruns != ["2329"]:
+            errs.append(f"a burst past the pass's listing left the outage wait before its lane ran green: model {calls}, reruns {reruns}")
+        if pass_attempt(pr4, back) != "rerun" or reruns != ["2329", "2003"]:
+            errs.append(f"a burst's head was not rerun once its lane ran green elsewhere: reruns {reruns}")
+        module.red_lanes = lambda repo, sha: ["guardrails", "lint", "test"]
+        # A queued PR whose own gate is red is one the queue skips and keeps labelled, so the fixer reruns it like any other.
+        forge["queue"], forge["statuses"][head] = "on", [{"context": f"pr / gate ({lane}) (pull_request)", "status": "failure",
+                                                          "description": "Failing after 9m"} for lane in ("guardrails", "lint", "test")]
+        forge["events"], notes[:] = [{"type": "label", "label": {"name": "queue"}, "user": {"login": "jack"}, "body": "1",
+                                      "created_at": m.ISO(m.time.time() - 3600)}], []
+        if pass_attempt(labelled(pr, "queue"), after) != "rerun" or reruns[-1:] != ["2329"] or len(reruns) != 3:
+            errs.append(f"a queued PR red in an outage was left to a queue that skips it: reruns {reruns}, {posted[-1][-200:]!r}")
+        forge["queue"], forge["events"], forge["statuses"][head] = "off", [], []
+        # A PR the queue will build and a person's draft are theirs: past the outage, each gets the comment alone.
+        drafted = [{"type": "change_title", "old_title": "t", "new_title": m.forge_pr.DRAFT + "t", "user": {"login": "jack"}}]
+        for held, events, builds, hold in ((labelled(pr, "queue"), [], True, "the merge queue builds it"),
+                                           (dict(pr, title=m.forge_pr.DRAFT + "t"), drafted, False, "a draft a person holds")):
+            forge["events"], notes[:], count = events, [], len(reruns)
+            with m.mock.patch.object(module, "queue_builds", lambda pr, labels, builds=builds: builds):
+                said = pass_attempt(held, after)
+                notes[:], told = [row()], len(posted)
+                again = pass_attempt(held, after), len(posted) - told
+            if said != "shared" or hold not in posted[-1] or again != ("waiting", 0) or len(reruns) != count:
+                errs.append(f"{hold} took an act, or its comment did not say why it takes none: {said}, {again}, {posted[-1][-200:]!r}")
+        forge["events"] = []
+        # A rerun the forge refuses after its row gets one row more, in the forge's words, and the head is a person's.
+        refusals = ((lambda ns: print(f"#{ns.number} is left CLOSED: the forge refused the reopen three times") or 1, "left CLOSED"),
+                    (lambda ns: (_ for _ in ()).throw(SystemExit(f"#{ns.number}: 502 Bad Gateway")), "502 Bad Gateway"),
+                    (lambda ns: (_ for _ in ()).throw(m.subprocess.TimeoutExpired("fgj", 60)), "timed out after 60"))
+        for refuse, words in refusals:
+            notes[:], count = [], len(reruns)
+            with m.mock.patch.object(m.forge_pr, "cmd_rerun", refuse), m.contextlib.redirect_stdout(m.io.StringIO()):
+                said = pass_attempt(pr, after)
+            if said != "handoff" or "verdict=rerun" not in posted[-2] or "stop=rerun" not in posted[-1] or words not in posted[-1]:
+                errs.append(f"a rerun the forge refused ({words}) read {said}: {posted[-1][-300:]!r}")
+            notes[:], calls[:] = [dict(row(), body=posted[-2]), row()], []
+            for found in (after, None):
+                if pass_attempt(pr, found) != "waiting" or calls or len(reruns) != count:
+                    errs.append(f"a head whose rerun the forge refused ({words}) was rerun or fixed again: model {calls}, reruns {reruns[count:]}")
+        state = m.pr_queue.state_of(m.pr_queue.facts(dict(pr, updated_at=m.ISO(m.time.time())), notes, [], m.pr_review.on_head, {"jack"}))
+        if state[:2] != ("fixer handed off", "person"):
+            errs.append(f"the queue's state report reads a refused rerun as {state[:2]}, not a person's")
+        # The flake path's rerun is held the same way when the forge refuses it.
+        notes[:], quiet["for"] = [], m.QUIET
+        with m.mock.patch.object(m.forge_pr, "cmd_rerun", refusals[0][0]), m.contextlib.redirect_stdout(m.io.StringIO()), \
+                m.mock.patch.object(module, "fix", lambda pr, **kw: (_ for _ in ()).throw(m.Flaky("the lanes pass in the clone"))):
+            said = pass_attempt(pr, None)
+            notes[:] = [dict(row(), body=posted[-2]), row()]
+            again = pass_attempt(pr, None)
+        if said != "handoff" or "stop=rerun" not in posted[-1] or again != "waiting":
+            errs.append(f"a flake's rerun the forge refused read {said}, then {again}: {posted[-1][-200:]!r}")
+        notes[:], quiet["for"] = [], 0
+        # Main's red test lane is left to the gate path, which reruns the head's failing tests at main and waits only on
+        # those main fails too; #2064's next commit after its red over main's was its own.
+        forge["base"], quiet["for"], count = "failure", 0, len(posted)
+        ownbase = m.recorded("own-base-11-07", "2026-11-07T13:28:30Z")
+        pr6 = dict(pr, number=2064, head=dict(pr["head"], sha=next(s for s in ownbase[1] if s.startswith("9542349d"))))
+        for one, found, lanes in ((pr2, own, ["guardrails", "test"]), (pr6, ownbase, ["test"])):
+            module.red_lanes = lambda repo, sha, lanes=lanes: lanes
+            if pass_attempt(one, found) != "wait" or issues or len(posted) != count:
+                errs.append(f"#{one['number']}'s test lane red over main's waited on main, past the gate's comparison of its tests: {posted[count:]}")
+        # A lane with no test names waits on main's red: one unsized issue per lane, found by the alarm label, and one
+        # comment per lane and issue. #2123 on 11-09, guardrails red beside main's; its next commit was its own.
+        based = m.recorded("base-11-09", "2026-11-09T05:39:39Z")
+        pr5 = dict(pr, number=2123, head=dict(pr["head"], sha=next(s for s in based[1] if s.startswith("814cd33f"))))
+        module.red_lanes, notes[:] = (lambda repo, sha: ["guardrails"]), []
+        said, titles = pass_attempt(pr5, based), sorted(i["title"] for i in issues)
+        if said != "base-red" or titles != [m.RED_TITLE.format("guardrails", "main")] or "verdict=base-red" not in posted[-1]:
+            errs.append(f"guardrails red at main's tip read {said} with issues {titles}")
+        if any(i.get("milestone") or i["labels"] != [9] for i in issues):
+            errs.append(f"a red-main issue carries a size or a milestone, which folds an alarm into a due date: {issues}")
+        notes[:], count = [row()], len(posted)
+        if pass_attempt(pr5, based) != "waiting" or len(posted) != count or calls:
+            errs.append("a head waiting on main's red lane commented again or paid a model")
+        issues[0]["state"] = "closed"
+        if pass_attempt(pr5, based) != "base-red" or len(issues) != 2 or "#51" not in posted[-1]:
+            errs.append(f"a lane whose issue was closed while main stays red waited on the closed issue: {posted[-1][-200:]!r}")
+        # The wait's bound: once main's lane is green the head reruns once, and red again it takes today's path at once.
+        # A main whose run of the lane was cancelled says nothing, so no rerun is spent on it.
+        forge["base"], notes[:] = "cancelled", [row()]
+        if pass_attempt(pr5, based) == "rerun" or "2123" in reruns:
+            errs.append("a head waiting on main's red lane was rerun on a main the forge did not say was green")
+        forge["base"] = "success"
+        if pass_attempt(pr5, based) != "rerun" or reruns[-1:] != ["2123"] or "verdict=rerun" not in posted[-1]:
+            errs.append(f"a head red beside main's red lane was not rerun once main went green: reruns {reruns}, {posted[-1][-200:]!r}")
+        notes.append(row())
+        if pass_attempt(pr5, based) != "wait" or reruns.count("2123") != 1:
+            errs.append(f"a head still red after main went green and its rerun waited on main again: reruns {reruns}")
+        forge["base"] = "failure"
+        # A stacked PR's parent branch red is that PR's own: its child waits on it with a comment and no issue.
+        # Its parent's open head is the branch's tip, so the comment names that PR and the state report waits on its author.
+        stacked, made, notes[:] = dict(pr2, base={"ref": "jack/parent"}, updated_at=m.ISO(m.time.time())), len(issues), []
+        module.red_lanes = lambda repo, sha: ["guardrails"]
+        forge["tip"] = next(s for s, n in own[1].items() if n == 2205)
+        if pass_attempt(stacked, own) != "base-red" or len(issues) != made or "jack/parent" not in posted[-1] or "#2205" not in posted[-1]:
+            errs.append(f"a red parent branch opened an issue or did not name its PR: {len(issues) - made} issue(s), {posted[-1][-200:]!r}")
+        notes[:], count, forge["tip"] = [row()], len(posted), ""
+        if pass_attempt(stacked, own) != "waiting" or len(posted) != count:
+            errs.append("a child waiting on its red parent commented twice")
+        if (state := m.pr_queue.state_of(m.pr_queue.facts(stacked, notes, [], m.pr_review.on_head, {"jack"}))[:2]) != ("parent red", "parent's author"):
+            errs.append(f"the queue's state report reads a child waiting on its red parent as {state}, not waiting on that parent's author")
+        forge["base"] = "success"
+        m.settle_base_red("o/r", {"main"})
+        if any(i.get("state") != "closed" for i in issues):
+            errs.append(f"main's lane issues outlived a main the forge has green: {[i.get('state') for i in issues]}")
+        # Past 50 open alarms the bot's own issue sits on a later page, and a first page alone opens its twin.
+        issues[:] = [{"number": n, "title": f"other {n}", "user": {"login": m.pr_review.BOT}, "labels": []} for n in range(100, 160)]
+        issues.append({"number": 7, "title": m.RED_TITLE.format("test", "main"), "user": {"login": m.pr_review.BOT}, "labels": []})
+        if (m.forge_pr.alarm_of("o/r", m.RED_TITLE.format("test", "main")) or {}).get("number") != 7:
+            errs.append("the red-main issue on the second page of alarms was not found")
+        issues[:], notes[:] = [], []
+        quiet["for"], forge["files"] = m.QUIET, [{"filename": "scripts/pr_autofix.py"}]
+        said = pass_attempt(pr, None)
+        if said != "handoff" or calls or "stop=bots" not in posted[-1] or "tries now" in posted[-1]:
+            errs.append(f"a PR that changes the bots read {said}, model {calls}: {posted[-1][-300:]!r}")
+        notes[:], count = [row()], len(posted)
+        if pass_attempt(pr, None) != "waiting" or len(posted) != count:
+            errs.append("a PR that changes the bots was told twice on one head")
+        # A file list the forge does not answer leaves the PR this pass, is counted on its head, and is said on the third.
+        notes[:], forge["files"], count = [], None, len(posted)
+        for n in range(1, m.FILES_PASSES + 2):
+            if pass_attempt(pr, None) != "unread" or calls or len(posted) != count + (n >= m.FILES_PASSES):
+                errs.append(f"an unread file list on pass {n} read as a fix, or said {len(posted) - count} time(s)")
+        if "verdict=unread" not in posted[-1]:
+            errs.append(f"the third unread pass said {posted[-1][-200:]!r}")
+        forge["files"] = []
+        pass_attempt(pr, None)
+        if not m.pr_queue.old_status(forge["statuses"].get(head, []), m.FILES_CONTEXT).startswith("changed files read"):
+            errs.append("a file list read again left the unread count running, so three would not be three in a row")
+        calls[:] = []
+        spend = lambda dollars, verdict="pushed", extra="": {"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(m.time.time() - 3600), "body":
+                                                          f"<!-- yi-autofix -->\n<!-- yi-autofix-meta pr=2329 from={head[:12]}{extra} cost={dollars:.4f} verdict={verdict} -->\n"}
+        for spent, day, want, verdict in ((m.CAP_PR - m.PRICE["low"] - 0.01, 0.0, ["gate"], "handoff"), (m.CAP_PR - m.PRICE["low"], 0.0, [], "capped"),
+                                          (0.0, m.CAP_DAY - m.PRICE["low"] - 0.01, ["gate"], "handoff"), (0.0, m.CAP_DAY - m.PRICE["low"], [], "day-capped")):
+            notes[:], calls[:], count = [spend(spent)], [], len(posted)
+            said = pass_attempt(pr, None, day)
+            if calls != want or said != verdict:
+                errs.append(f"${spent:.2f} spent on the PR and ${day:.2f} today read {said}, model {calls}, not {want}")
+            if not want and (len(posted) != count + (not day) or not day and f"${m.PRICE['low']:.2f}" not in posted[-1]):
+                errs.append(f"a fix the cap stops at ${spent:.2f} and ${day:.2f} today posted {posted[count:]}, which must name its price once")
+        notes[:] = [spend(m.CAP_PR - m.PRICE["low"]), dict(row(), body=next((b for b in reversed(posted) if "verdict=capped" in b), ""))]
+        calls[:], count = [], len(posted)
+        if pass_attempt(pr, None) != "capped" or calls or len(posted) != count:
+            errs.append("a head whose model call the PR cap refused ran again inside the window, or said so twice")
+        # An attempt that ends with no model call, a flake's rerun or the host's own repair, is never a cap's to refuse.
+        forge["free"], notes[:] = True, [spend(m.CAP_PR + 5)]
+        for day in (0.0, m.CAP_DAY - 0.01, m.CAP_DAY):
+            calls[:] = []
+            if pass_attempt(pr, None, day) != "handoff" or calls != ["gate"]:
+                errs.append(f"an attempt that calls no model was refused past the caps (${day:.2f} today): {calls}")
+        forge.pop("free")
+        # Past the day cap a gate fix still runs its lanes, and its model call is refused; a findings fix waits whole.
+        calls[:], notes[:] = [], []
+        if pass_attempt(pr, None, m.CAP_DAY) != "day-capped" or calls:
+            errs.append(f"a day whose cap a model call met paid another: {calls}")
+        # Turns paid before the day cap refused the next are a ledger row, so the PR's and the day's sums count them.
+        forge["paid"], count = 1.5, len(posted)
+        said = pass_attempt(pr, None, m.CAP_DAY - m.PRICE["low"])
+        forge.pop("paid")
+        if said != "day-capped" or len(posted) != count + 1 or "verdict=capped" not in posted[-1] or "$1.50" not in posted[-1]:
+            errs.append(f"turns paid before the day cap read {said} and posted {posted[count:]}, not one capped row naming $1.50")
+        # A day-cap row the forge would not take is kept in the lost rows' alarm, which the next pass posts from first.
+        forge["paid"], count = 1.5, len(posted)
+        forge["refuse"].add("comment")
+        with m.mock.patch.object(m.time, "sleep", lambda secs: None):
+            said = pass_attempt(pr, None, m.CAP_DAY - m.PRICE["low"])
+        forge["refuse"].clear()
+        forge.pop("paid")
+        lost = [i for i in issues if i.get("title") == m.LOST_TITLE]
+        if said != "day-capped" or len(posted) != count or len(lost) != 1 or "verdict=capped" not in lost[0].get("body", "") or "$1.50" not in lost[0]["body"]:
+            errs.append(f"a day-cap row the forge refused read {said}, posted {posted[count:]}, lost-row alarms {lost}")
+        issues[:] = [i for i in issues if i.get("title") != m.LOST_TITLE]
+        # A gate start too late for its red lanes says so once a head; lanes no whole pass holds are one alarm row and no comment.
+        notes[:], count, module.red_lanes = [], len(posted), (lambda repo, sha: ["desktop"])
+        late = lambda: m.attempt("o/r", pr, AREA, False, None, 0.0, m.time.time() + 600)
+        first, said = late(), len(posted) - count
+        notes[:] = [row()]
+        again, twice = late(), len(posted) - count
+        module.red_lanes, notes[:] = (lambda repo, sha: ["desktop", "test", "lint", "guardrails"]), []
+        never = late()
+        boxed = [i for i in issues if i.get("title") == m.BOX_TITLE]
+        if (first, again, never) != ("late", "late", "late") or (said, twice) != (1, 1) or len(posted) - count != 1 or calls \
+                or len(boxed) != 1 or "desktop, test, lint, guardrails" not in boxed[0].get("body", ""):
+            errs.append(f"late gate starts read {first}, {again}, {never}, posted {len(posted) - count} comment(s), alarms {boxed}")
+        issues[:] = [i for i in issues if i.get("title") != m.BOX_TITLE]
+        module.red_lanes = lambda repo, sha: ["guardrails"]
+        blocked = [{"n": 2, "sha": head, "verdict": "blocked", "findings": [{"severity": "high", "lens": "correctness", "path": "a.rs", "claim": "c", "line": 1}]}]
+        with m.mock.patch.object(m.pr_review, "rounds_of", lambda *a: blocked), m.mock.patch.object(module, "fix", lambda pr, **kw: calls.append(kw["kind"])):
+            if pass_attempt(pr, None, m.CAP_DAY) != "capped" or calls:
+                errs.append(f"a findings fix past the day cap reached a worker: {calls}")
+        # A forge read that times out in the shared-red rule costs this PR its pass and nothing else.
+        notes[:], count, forge["base"], calls[:] = [], len(posted), "timeout", []
+        if pass_attempt(pr, sweep) != "unread" or len(posted) != count or calls:
+            errs.append(f"a timed-out base read in the shared-red rule did not leave the PR to the next pass: {posted[count:]}, model {calls}")
+        forge["base"] = "success"
+        # Under the split every verdict's row names its arm and tier, so arm_outcomes counts the misses too.
+        two = [{"severity": "medium", "lens": "correctness", "path": "a.rs", "claim": "c", "line": 1}] * 2
+        missed = lambda pr, **kw: (_ for _ in ()).throw(m.Missed("the stand-in model changed nothing"))
+        with m.mock.patch.dict(m.os.environ, {"FIXER_TIER_SPLIT": "on"}), m.mock.patch.object(module, "prior_fixes", lambda *a, **k: 1), \
+                m.mock.patch.object(module, "last_tier", lambda *a: 0), m.mock.patch.object(module, "fix", missed), \
+                m.mock.patch.object(m.pr_review, "rounds_of", lambda *a: [{"n": 2, "sha": head, "verdict": "blocked", "findings": two}]):
+            said, want = pass_attempt(pr, None), m.findings_tier(two, 0, 1, 1, True, 2329, 2)
+        meta = m.re.search(r"yi-autofix-meta[^\n]*", posted[-1]).group(0)
+        if said != "missed" or f"arm={want[1]}" not in meta or f"tier={m.TIER_NAMES[m.TIERS.index(want[0])]}" not in meta:
+            errs.append(f"a missed attempt in the tier split left its arm {want} off its row: {meta}")
+    finally:
+        for (mod, name), value in zip(stub, saved):
+            setattr(mod, name, value)
     return errs
