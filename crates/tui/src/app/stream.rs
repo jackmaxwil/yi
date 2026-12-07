@@ -16,7 +16,7 @@ use crate::markdown::StableScan;
 use crate::motion::elapsed_ms;
 use crate::reveal::{FRAME, Reveal};
 use crate::transcript::ANSWER_TOOL;
-use crate::transcript::{result_preview, text_of, todo_finished};
+use crate::transcript::{result_preview, text_of};
 
 /// Both reveal cursors, their speed, the events waiting behind them, and their cut scans.
 pub(crate) struct Pacing {
@@ -488,25 +488,26 @@ impl App {
             .to_owned();
         if !slice.trim().is_empty() {
             // Invariant: a held run of reads commits above the reasoning that follows it.
-            self.flush_explored();
+            self.flush_reads();
             let took = self.thought_elapsed();
-            let lines = self.thought_block(&slice, took);
-            // A folded thought is one row for the whole; a slice's rows cannot extend it, and a
-            // fold after `verbose` slices is that one row again, so scrollback repaints instead.
-            let folds = self.live_thought_cut > 0 && self.mode != TranscriptMode::Verbose;
-            let extends = self.live_thought_cut > 0 && !folds;
-            let rows = extends.then(|| (self.content_width(), lines.clone()));
-            self.history.retain_slice(
-                Cell::Thought {
-                    markdown: slice,
-                    took,
-                },
-                rows.as_ref().map(|(width, rows)| (*width, rows.as_slice())),
+            let (folded, extends) = (
+                self.mode != TranscriptMode::Verbose,
+                self.live_thought_cut > 0,
             );
-            if folds {
+            if folded && !extends {
+                self.hold_thought(slice, took);
+            } else if folded {
+                // A fold after `verbose` slices is one row for the whole, so scrollback repaints.
+                let markdown = slice;
+                (self.history).retain_slice(Cell::Thought { markdown, took }, None);
                 self.pending_repaint = true;
             } else {
-                self.note_commit(&lines, self.live_thought_cut > 0);
+                self.release_thought();
+                let lines = self.thought_block(&slice, took);
+                let rows = extends.then(|| (self.content_width(), lines.as_slice()));
+                let markdown = slice;
+                (self.history).retain_slice(Cell::Thought { markdown, took }, rows);
+                self.note_commit(&lines, extends);
                 self.pending_commit.extend(lines);
             }
             self.scheduler.request();
@@ -589,7 +590,7 @@ impl App {
         } else {
             lines.len()
         };
-        self.last_commit_blank = crate::history::is_blank(last);
+        (self.last_commit_blank, self.last_commit_rule) = crate::history::edge(last);
     }
 
     pub(super) fn flush_thought(&mut self) {
@@ -641,8 +642,7 @@ impl App {
         if cut <= self.live_cut {
             return;
         }
-        self.flush_thought();
-        self.flush_explored();
+        self.open_prose();
         let slice = self
             .live_markdown
             .get(self.live_cut..cut)
@@ -782,7 +782,9 @@ impl App {
                 if prose.starts_with(self.live_markdown.as_str()) {
                     self.live_markdown = prose;
                 }
+                self.steps.narrating = super::steps::narrates(content);
                 self.commit_prose(self.live_markdown.len(), true);
+                self.steps.narrating = false;
                 self.reset_live();
                 // A retried stream fails with the same words twice; one line says it.
                 let text = error_message
@@ -888,7 +890,7 @@ pub(super) fn fold_child(
         } => {
             fold(&mut state.streaming, assistant_message_event);
             if let Some(AgentMessage::Assistant { content, .. }) = &state.streaming {
-                state.cell.keep_answer(crate::transcript::text_of(content));
+                state.cell.keep_answer(&crate::transcript::text_of(content));
                 return true;
             }
             false
@@ -923,6 +925,9 @@ impl App {
         }
         self.count_kind(&tool_name);
         self.last_tool = Some(tool_name.clone());
+        if tool_name == "wait" {
+            self.armed_wait = !is_error && crate::waitcard::flag_set(&result.details, "detached");
+        }
         let elapsed = self
             .tool_started
             .remove(&tool_call_id)
@@ -987,14 +992,7 @@ impl App {
             cell.preview = Vec::new();
         }
         cell.details = crate::transcript::settled(&cell.details, details);
-        // The HUD carries the list; a card per step was six cards a turn.
-        if cell.name == "todo" && !is_error {
-            if let Some(done) = todo_finished(text) {
-                self.commit_cell(&Cell::Footer { text: done });
-            }
-        } else {
-            self.commit_cell(&Cell::Tool(cell));
-        }
+        self.settle_call(cell, text);
     }
 }
 

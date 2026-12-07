@@ -3,6 +3,8 @@
 use std::num::{NonZeroU32, TryFromIntError};
 use std::ops::Range;
 
+use super::line::{MAX_LINE_CHARS, cut_notice};
+
 /// A line of a [`Doc`], counted from 1 as editors and language servers show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LineNo(NonZeroU32);
@@ -119,7 +121,8 @@ pub struct Doc {
     text: String,
     /// The byte each line starts at, then the text's length.
     starts: Vec<usize>,
-    /// The widest line, in cells: a tab is four and anything past ASCII two.
+    /// The widest drawn line, in cells: a tab is four, anything past ASCII two, and a line past
+    /// the line cap its kept characters and the notice that names the rest.
     widest: usize,
     lang: Lang,
     rev: u64,
@@ -133,13 +136,21 @@ impl Doc {
         if starts.last() != Some(&text.len()) {
             starts.push(text.len());
         }
+        let wide = |c: char| match c {
+            '\t' => 4,
+            c if c.is_ascii() => 1,
+            _ => 2,
+        };
+        let sum =
+            |chars: &mut dyn Iterator<Item = char>| chars.map(wide).fold(0, usize::saturating_add);
         let cells = |line: &str| {
-            let wide = |c: char| match c {
-                '\t' => 4,
-                c if c.is_ascii() => 1,
-                _ => 2,
+            let mut chars = line.chars();
+            let kept = sum(&mut chars.by_ref().take(MAX_LINE_CHARS));
+            let notice = match chars.count() {
+                0 => 0,
+                more => sum(&mut cut_notice(more).chars()),
             };
-            line.chars().map(wide).fold(0usize, usize::saturating_add)
+            kept.saturating_add(notice)
         };
         let widest = text.split('\n').map(cells).max().unwrap_or(0);
         Doc {
@@ -206,6 +217,7 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::{Cols, Doc, Lang, LineNo};
+    use crate::code::line::MAX_LINE_CHARS;
 
     type Check = Result<(), Box<dyn std::error::Error>>;
 
@@ -242,6 +254,18 @@ mod tests {
         for (path, title) in named {
             assert_eq!(Lang::for_path(path).title(), title, "{path}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_scrolls_as_wide_as_it_is_drawn_past_the_line_cap_and_under_it() -> Check {
+        let wide = "名".repeat(MAX_LINE_CHARS);
+        assert_eq!(Doc::new(&wide, Lang::PLAIN, 0).widest(), 2 * MAX_LINE_CHARS);
+        let past = "a".repeat(MAX_LINE_CHARS + 48_000);
+        let notice = " […] 48000 more characters (the line cap, 2000)";
+        let ellipsis_cells = 2;
+        let cells = MAX_LINE_CHARS + notice.chars().count() - 1 + ellipsis_cells;
+        assert_eq!(Doc::new(&past, Lang::PLAIN, 0).widest(), cells);
         Ok(())
     }
 

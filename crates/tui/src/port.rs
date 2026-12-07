@@ -498,6 +498,8 @@ impl App {
             else {
                 continue;
             };
+            let typed = matches!(message, AgentMessage::User { attribution, .. } if attribution.reads_as_typed(*timestamp));
+            self.saved_at(Some(*timestamp), typed);
             match message {
                 AgentMessage::User {
                     content,
@@ -537,11 +539,9 @@ impl App {
                         match block {
                             Content::Thinking {
                                 thinking, redacted, ..
-                            } if *redacted != Some(true) && !thinking.trim().is_empty() => self
-                                .commit_cell(&Cell::Thought {
-                                    markdown: thinking.clone(),
-                                    took: None,
-                                }),
+                            } if *redacted != Some(true) && !thinking.trim().is_empty() => {
+                                self.hold_thought(thinking.clone(), None);
+                            }
                             Content::ToolCall { id, arguments, .. } => {
                                 calls.insert(id, Value::Object(arguments.clone()));
                             }
@@ -550,6 +550,7 @@ impl App {
                     }
                     let text = crate::transcript::prose_of(content);
                     if !text.is_empty() {
+                        self.open_answer(content);
                         let before = self.history.len();
                         self.commit_cell(&Cell::Assistant { markdown: text });
                         self.answer.wrote(before, self.history.len());
@@ -584,10 +585,12 @@ impl App {
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);
                     self.settle_tool(cell, &text_of(content), *is_error, details, terminate);
+                    self.commit_finished_tasks();
                 }
                 _ => {}
             }
         }
+        self.saved_at(None, false);
         self.release_child_rows();
     }
 

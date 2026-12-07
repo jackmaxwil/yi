@@ -1,0 +1,4 @@
+[
+  {"denyWrite": [], "denyRead": ["/repo/.env"], "denyUrl": ["https://walled.example/"], "scope": ["notes/**"]},
+  {"denyWrite": [], "denyRead": [], "denyUrl": [], "scope": ["notes/sub/**"], "by": "a later field"}
+]

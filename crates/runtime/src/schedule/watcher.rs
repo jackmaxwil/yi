@@ -14,6 +14,9 @@ pub const WATCHER_ACTOR: &str = "watcher";
 pub const DEFAULT_INTERVAL_MS: u64 = 60_000;
 pub const MIN_INTERVAL_MS: u64 = 1_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Incident: a watch on a log file that did not exist probed 20 times, each printing the same
+/// `No such file or directory`, and woke nobody; this many default intervals of it end it.
+pub const REPEAT_FAILURES_LIMIT: u64 = 5;
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024;
 pub const MAX_PROGRESS_CHARS: usize = 160;
 
@@ -284,7 +287,37 @@ pub fn probe_once(
         return Some(finish(watcher, WatcherTrigger::Failed, reason, bounded));
     }
 
-    watcher.last_error = None;
+    match (capture.exit_code, last_progress_line(&capture.stderr)) {
+        (Some(code), Some(line)) if code != 0 && capture.stdout.trim().is_empty() => {
+            let seen = format!("exit {code}: {line}");
+            let again = watcher.last_error.as_deref() == Some(seen.as_str());
+            watcher.repeat_failures = if again {
+                watcher.repeat_failures.saturating_add(1)
+            } else {
+                1
+            };
+            watcher.last_error = Some(seen);
+        }
+        _ => {
+            watcher.repeat_failures = 0;
+            watcher.last_error = None;
+        }
+    }
+    let every = watcher
+        .spec
+        .every_ms
+        .unwrap_or(DEFAULT_INTERVAL_MS)
+        .max(MIN_INTERVAL_MS);
+    let span = REPEAT_FAILURES_LIMIT.saturating_mul(DEFAULT_INTERVAL_MS);
+    if watcher.repeat_failures >= REPEAT_FAILURES_LIMIT.max(span.div_ceil(every))
+        && let Some(code) = capture.exit_code
+    {
+        let reason = format!(
+            "the probe exited {code} with the same error {} probes in a row; if that is the state you are waiting out, arm it again",
+            watcher.repeat_failures
+        );
+        return Some(finish(watcher, WatcherTrigger::Failed, reason, bounded));
+    }
 
     if let Some(fail_cmd) = &watcher.spec.fail_probe {
         match crate::goal::ShellCheck::new(fail_cmd, cwd, checker)
@@ -547,6 +580,13 @@ pub fn render_row(job: &Job, now_ms: u64) -> String {
     if let Some(w) = &job.watcher {
         if let Some(progress) = &w.last_progress {
             parts.push(format!("progress: {progress}"));
+        }
+        if job.status == JobStatus::Active
+            && job
+                .last_skipped_at
+                .is_some_and(|held| w.last_probe_at.is_none_or(|probed| held > probed))
+        {
+            parts.push("ticks skipped since its last probe; a running turn defers them".to_owned());
         }
         if let Some(at) = w.last_probe_at {
             let ago = format_duration_ms(now_ms.saturating_sub(at));

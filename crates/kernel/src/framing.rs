@@ -2,6 +2,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
 use sha2::Sha256;
 use yi_types::kernel::{JupyterHeader, JupyterMessage};
+use zeromq::ZmqMessage;
 
 pub const DELIM: &[u8] = b"<IDS|MSG>";
 pub const PROTOCOL_VERSION: &str = "5.3";
@@ -60,6 +61,25 @@ pub fn encode(message: &JupyterMessage, key: &str) -> Vec<Vec<u8>> {
     frames.push(sign(&parts, key));
     frames.extend(parts);
     frames
+}
+
+pub(crate) fn zmq_message(frames: Vec<Vec<u8>>) -> Option<ZmqMessage> {
+    let mut iter = frames.into_iter();
+    let mut message = ZmqMessage::from(iter.next()?);
+    for frame in iter {
+        let mut swapped = ZmqMessage::from(frame);
+        swapped.prepend(&message);
+        message = swapped;
+    }
+    Some(message)
+}
+
+pub(crate) fn frames_of(message: ZmqMessage) -> Vec<Vec<u8>> {
+    message
+        .into_vec()
+        .into_iter()
+        .map(|frame| frame.as_ref().to_vec())
+        .collect()
 }
 
 pub fn decode(frames: &[Vec<u8>]) -> Option<JupyterMessage> {

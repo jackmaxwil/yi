@@ -1,0 +1,29 @@
+[IPKernelApp] WARNING | Kernel is running over TCP without encryption. All communication (including code and outputs) is sent in plain text and is susceptible to eavesdropping. Use IPC transport or launch with kernel manager-provisioned CurveZMQ keys to enable transport encryption.
+Fatal Python error: Segmentation fault
+
+Stack (most recent call first):
+  File "/tmp/ohk/ipykernel_18286/524546120.py", line 2 in <module>
+  File "/venv/lib/python3.13/site-packages/IPython/core/interactiveshell.py", line 3823 in run_code
+  File "/venv/lib/python3.13/site-packages/IPython/core/interactiveshell.py", line 3762 in run_ast_nodes
+  File "/venv/lib/python3.13/site-packages/IPython/core/interactiveshell.py", line 3518 in run_cell_async
+  File "/venv/lib/python3.13/site-packages/IPython/core/async_helpers.py", line 140 in _pseudo_sync_runner
+  File "/venv/lib/python3.13/site-packages/IPython/core/interactiveshell.py", line 3305 in _run_cell
+  File "/venv/lib/python3.13/site-packages/IPython/core/interactiveshell.py", line 3248 in run_cell
+  File "/venv/lib/python3.13/site-packages/ipykernel/zmqshell.py", line 686 in run_cell
+  File "/venv/lib/python3.13/site-packages/ipykernel/ipkernel.py", line 460 in do_execute
+  File "/venv/lib/python3.13/site-packages/ipykernel/kernelbase.py", line 891 in execute_request
+  File "/venv/lib/python3.13/site-packages/ipykernel/ipkernel.py", line 372 in execute_request
+  File "/venv/lib/python3.13/site-packages/ipykernel/kernelbase.py", line 508 in dispatch_shell
+  File "/venv/lib/python3.13/site-packages/ipykernel/kernelbase.py", line 678 in shell_main
+  File "/opt/homebrew/Cellar/python@3.13/3.13.18/Frameworks/Python.framework/Versions/3.13/lib/python3.13/asyncio/events.py", line 89 in _run
+  File "/opt/homebrew/Cellar/python@3.13/3.13.18/Frameworks/Python.framework/Versions/3.13/lib/python3.13/asyncio/base_events.py", line 2061 in _run_once
+  File "/opt/homebrew/Cellar/python@3.13/3.13.18/Frameworks/Python.framework/Versions/3.13/lib/python3.13/asyncio/base_events.py", line 684 in run_forever
+  File "/venv/lib/python3.13/site-packages/tornado/platform/asyncio.py", line 203 in start
+  File "/venv/lib/python3.13/site-packages/ipykernel/kernelapp.py", line 768 in start
+  File "/venv/lib/python3.13/site-packages/traitlets/config/application.py", line 1080 in launch_instance
+  File "/venv/lib/python3.13/site-packages/ipykernel_launcher.py", line 18 in <module>
+  File "<frozen runpy>", line 88 in _run_code
+  File "<frozen runpy>", line 203 in _run_module_as_main
+
+Extension modules: zmq.backend.cython._zmq, tornado.speedups, psutil._psutil_osx (total: 3)
+[kernel] unexpected exit signal: 11 (SIGSEGV)

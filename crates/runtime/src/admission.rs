@@ -18,7 +18,6 @@ pub struct HostSample {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resource {
-    Cpu,
     Memory,
     Disk,
 }
@@ -40,11 +39,6 @@ pub enum Admission {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, have, need) = match self.resource {
-            Resource::Cpu => (
-                "load average x1000 (1 minute)",
-                self.have.to_string(),
-                format!("at most {}", self.need),
-            ),
             Resource::Memory => (
                 "free memory KiB",
                 self.have.to_string(),
@@ -65,15 +59,6 @@ impl fmt::Display for Refusal {
 }
 
 pub fn admit(sample: &HostSample, live: usize) -> Admission {
-    let load_cap = u64::try_from(sample.cpus.get())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(LOAD_PER_CPU_MILLI);
-    if let Some(load) = sample.load1_milli
-        && live > 0
-        && load > load_cap
-    {
-        return refuse(Resource::Cpu, load, load_cap, live);
-    }
     let mem_need = MEM_FLOOR_KIB.saturating_add(
         u64::try_from(live)
             .unwrap_or(u64::MAX)
@@ -146,12 +131,63 @@ pub fn fix_roomy_sample() {
     let _first_wins = FIXED.set(ROOMY);
 }
 
-pub fn check(lanes_volume: &Path, live: usize) -> Result<(), Refusal> {
-    let host = FIXED.get().copied().unwrap_or_else(|| sample(lanes_volume));
-    match admit(&host, live) {
-        Admission::Admit => Ok(()),
-        Admission::Refuse(refusal) => Err(refusal),
+/// The reading [`yi_types::HOST_SAMPLE_VAR`] pins, a part it leaves out unread; `None` when the
+/// text names an unknown part or a number that does not parse, so a typo reads the live host.
+pub fn pinned(text: &str) -> Option<HostSample> {
+    let mut host = HostSample {
+        cpus: NonZeroUsize::MIN,
+        load1_milli: None,
+        mem_free_kib: None,
+        disk_free_kib: None,
+        disk_size_kib: None,
+    };
+    for part in text.split_whitespace() {
+        let (name, value) = part.split_once('=')?;
+        let value: u64 = value.parse().ok()?;
+        match name {
+            "cpus" => host.cpus = NonZeroUsize::new(usize::try_from(value).ok()?)?,
+            "load" => host.load1_milli = Some(value),
+            "mem" => host.mem_free_kib = Some(value),
+            "disk" => host.disk_free_kib = Some(value),
+            "disk_size" => host.disk_size_kib = Some(value),
+            _ => return None,
+        }
     }
+    Some(host)
+}
+
+pub fn check(lanes_volume: &Path, live: usize) -> Result<Option<String>, Refusal> {
+    let host = host(lanes_volume);
+    match admit(&host, live) {
+        Admission::Refuse(refusal) => Err(refusal),
+        Admission::Admit => Ok(loaded_notice(&host)),
+    }
+}
+
+/// Incident: a loaded Mac refused children on a box with capacity, and the load average counts
+/// every job on the machine, so a high reading rides the spawn's reply while memory and disk refuse.
+fn host(lanes_volume: &Path) -> HostSample {
+    let set = || std::env::var(yi_types::HOST_SAMPLE_VAR).ok();
+    (FIXED.get().copied())
+        .or_else(|| set().as_deref().and_then(pinned))
+        .unwrap_or_else(|| sample(lanes_volume))
+}
+
+fn loaded_notice(host: &HostSample) -> Option<String> {
+    let milli = host.load1_milli?;
+    let cpus = host.cpus.get();
+    let cap = u64::try_from(cpus)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(LOAD_PER_CPU_MILLI);
+    (milli > cap).then(|| {
+        let cores = match cpus {
+            1 => "1 processor".to_owned(),
+            many => format!("{many} processors"),
+        };
+        format!(
+            "the host is loaded (load average x1000 (1 minute) is {milli} on {cores}, over the {cap} the host is sized for); children run slowly, so keep the fan-out small"
+        )
+    })
 }
 
 /// Incident: a CI job held to 3 of its machine's 12 processors weighed the whole machine's load of 18
@@ -240,18 +276,23 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_refuses_on_load_and_names_the_numbers() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_loaded_host_is_reported_to_the_spawner_and_still_admitted()
+    -> Result<(), Box<dyn std::error::Error>> {
         let sample = HostSample {
             load1_milli: Some(40_000),
             ..roomy()
         };
-        let Admission::Refuse(refusal) = admit(&sample, 3) else {
-            return Err("expected a refusal".into());
+        assert_eq!(admit(&sample, 3), Admission::Admit);
+        let Some(text) = loaded_notice(&sample) else {
+            return Err("expected a load report".into());
         };
-        assert_eq!(refusal.resource, Resource::Cpu);
-        assert_eq!((refusal.have, refusal.need), (40_000, 32_000));
-        let text = refusal.to_string();
-        assert!(text.contains("40000") && text.contains("32000") && text.contains("3 live"));
+        assert!(text.starts_with("the host is loaded"), "{text}");
+        assert!(text.contains("40000") && text.contains("32000"), "{text}");
+        let calm = HostSample {
+            load1_milli: Some(1_000),
+            ..roomy()
+        };
+        assert_eq!(loaded_notice(&calm), None, "a calm host says nothing");
         Ok(())
     }
 
@@ -276,12 +317,14 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_first_child_ignores_load_so_work_can_always_start() {
+    fn a_loaded_host_never_keeps_work_from_starting() {
         let sample = HostSample {
             load1_milli: Some(900_000),
             ..roomy()
         };
-        assert_eq!(admit(&sample, 0), Admission::Admit);
+        for live in [0, 1, 9] {
+            assert_eq!(admit(&sample, live), Admission::Admit, "live {live}");
+        }
     }
 
     #[test]
@@ -331,6 +374,16 @@ mod tests {
             (Resource::Disk, DISK_FLOOR_KIB / 10)
         );
         Ok(())
+    }
+
+    /// Dies with a misspelt pin read as a roomy host: a typo must leave the live reading in force.
+    #[test]
+    fn a_pinned_reading_names_known_parts_or_pins_nothing() {
+        let pinned = super::pinned("cpus=1 load=4001");
+        assert_eq!(pinned.map(|host| host.load1_milli), Some(Some(4001)));
+        for typo in ["cpus=1 loads=1", "cpus=0", "load=high", "cpus"] {
+            assert_eq!(super::pinned(typo), None, "{typo}");
+        }
     }
 
     #[test]

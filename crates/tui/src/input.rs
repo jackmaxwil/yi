@@ -174,6 +174,7 @@ fn paste_into(bottom: &mut Bottom, text: &str) {
         Bottom::Approval(view, _) => view.paste(text),
         Bottom::Question(view) => view.paste(text),
         Bottom::Agents(popup) => popup.paste(text),
+        Bottom::Pick(pick) => pick.paste(text),
         Bottom::Manage(page) => page.paste(text),
         Bottom::Quota(_) => {}
         Bottom::Model(popup) => popup.paste(text),
@@ -225,6 +226,7 @@ pub(crate) fn handle_bottom_key(
         Bottom::Approval(view, _) => view.handle_key(key),
         Bottom::Question(view) => view.handle_key(key),
         Bottom::Agents(popup) => popup.handle_key(key),
+        Bottom::Pick(pick) => pick.handle_key(key),
         Bottom::Manage(page) => page.handle_key(key),
         Bottom::Quota(page) => BottomView::handle_key(page.as_mut(), key),
         Bottom::Model(popup) => popup.handle_key(key),
@@ -264,6 +266,7 @@ impl App {
                             self.stop_child(&child);
                         }
                     }
+                    Bottom::Pick(pick) => self.act_on_pick(pick.act),
                     Bottom::Manage(page) if page.is_busy() => {
                         self.bottom = Some(Bottom::Manage(page));
                     }
@@ -288,8 +291,11 @@ impl App {
                         }
                     }
                     Bottom::Theme(mut picker) => self.commit_theme(&mut picker, text.trim()),
-                    Bottom::Agents(_) | Bottom::Manage(_) | Bottom::Model(_) | Bottom::Quota(_) => {
-                    }
+                    Bottom::Agents(_)
+                    | Bottom::Pick(_)
+                    | Bottom::Manage(_)
+                    | Bottom::Model(_)
+                    | Bottom::Quota(_) => {}
                 }
             }
         }
@@ -362,6 +368,7 @@ pub(crate) fn submit_line(
         Slash::Prompt(text) => text,
     };
     if let Some(bound) = app.reply_bound.take() {
+        app.reply_pick = None;
         let (child_id, question) = (bound.child_id, bound.question);
         let _ = cmd_tx.send(Command::Answer {
             child_id,
@@ -465,6 +472,12 @@ pub(crate) fn handle_action(
         Action::ToggleExpand => app.cycle_mode(),
         Action::ToggleHud => app.hud_hidden = !app.hud_hidden,
         Action::ExternalEditor => app.pending_editor = true,
+        Action::FocusChild if app.picks_agents() => {
+            let mut pick = crate::pick::AgentPick::default();
+            app.sync_pick(&mut pick);
+            app.bottom = Some(Bottom::Pick(pick));
+            app.scheduler.request();
+        }
         Action::FocusChild => focus_move(app, FocusMove::Child),
         Action::FocusParent => focus_move(app, FocusMove::Parent),
         Action::FocusNextSibling => focus_move(app, FocusMove::Next),
@@ -539,11 +552,22 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
         return;
     }
     let now = Instant::now();
+    if app.reply_pick.take().is_some() {
+        app.reply_bound = None;
+        app.scheduler.request();
+        return;
+    }
     if app.focused.is_some() {
         set_focus(app, None);
         return;
     }
     if app.running {
+        if !app.steering.is_empty() {
+            // Invariant: sent once; a habitual second Esc only arms, so it cannot stop the new turn.
+            (app.esc_armed_at, app.steering) = (None, Vec::new());
+            let _ = cmd_tx.send(Command::InterruptToSend);
+            return;
+        }
         match app.esc_armed_at {
             Some(at) if now.duration_since(at) < ESC_WINDOW => {
                 let _ = cmd_tx.send(Command::Abort);

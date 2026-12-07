@@ -276,13 +276,14 @@ async fn a_compaction_that_fails_to_write_is_not_applied() -> Result<(), Box<dyn
         .is_ok_and(|outcome| outcome.applied());
     let live = session.messages();
     let error = session.store_error().unwrap_or_default();
-    session.prompt("next ask")?;
-    session.wait_idle().await;
+    // The file is back before the next turn: a turn whose own save fails stops (a separate test).
     std::fs::remove_dir(&path)?;
     std::fs::rename(&aside, &path)?;
-
     let resumed = session_for_compaction(Arc::new(ProviderStream::new(None)));
     resumed.attach_store(repo.open("unsaved")?)?;
+    session.prompt("next ask")?;
+    session.wait_idle().await;
+
     assert_eq!(
         live,
         resumed.messages(),
@@ -323,6 +324,18 @@ async fn a_compaction_that_fails_to_write_is_not_applied() -> Result<(), Box<dyn
                 && text.ends_with("history left uncompacted, /compact retries]")),
         "the next request must carry the notice: {texts:#?}"
     );
+
+    // A prompt arriving while the file is broken again is refused: the run stops unsaved.
+    std::fs::rename(&path, &aside)?;
+    std::fs::create_dir(&path)?;
+    session.prompt("while broken")?;
+    session.wait_idle().await;
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(&aside, &path)?;
+    let refused = session.take_save_failure().unwrap_or_default();
+    assert!(refused.contains("could not save this session"), "{refused}");
+    assert!(refused.contains("reopen it to continue"), "{refused}");
+    assert_eq!(session.status(), yi_runtime::Status::Idle);
     Ok(())
 }
 

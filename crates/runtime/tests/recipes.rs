@@ -72,7 +72,7 @@ fn rig(tag: &str) -> Result<Rig, Box<dyn Error>> {
             Ok(serde_json::Map::new())
         })
     });
-    registry.register_exec((repo.clone(), None), || None, None);
+    registry.register_exec((repo.clone(), None), || Ok(None), None);
     let service = Arc::new(KernelService::new(KernelServiceOptions {
         cwd: repo.clone(),
         home: std::env::var_os("HOME")

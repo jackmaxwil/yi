@@ -1,7 +1,7 @@
-"""A tape of one process's forge and git calls, and a replay of it that reaches neither.
+"""A tape of one process's forge and git calls and model launches, and a replay of it that reaches none of them.
 
 Off unless QUEUE_TAPE names a file. Each call `forge.fgj` or `gitrun.run` makes is appended as one JSON line, with
-its answer, credentials scrubbed. Recording is passive: an append that fails or would pass CAP is dropped and counted,
+its answer, credentials scrubbed; a model launch is one line naming what was launched (`launch`), never its prompt or answer. Recording is passive: an append that fails or would pass CAP is dropped and counted,
 never raised, and the answer the caller gets is the one the call gave."""
 import atexit
 import json
@@ -67,6 +67,29 @@ def taped(seam, command, given, call, env=None):
         raise
     keep(path, seam, command, given, env, out=out)
     return out
+
+
+def launch(fields):
+    """Put one model launch on the tape, `fields` its pull request, head, what it reads and its tier, as strings."""
+    mark("ask", ["ask", str(fields.get("what", ""))], launch={k: scrub(str(v)) for k, v in fields.items()})
+
+
+def ended(code):
+    """Put the process's exit code on the tape: what a job's check shows for the call."""
+    mark("exit", ["exit"], code=code if isinstance(code, int) else 1 if code else 0)
+
+
+def mark(seam, command, **fields):
+    """One row that is no call: passive as every append here, dropped and counted when it cannot be written."""
+    global dropped
+    path = os.environ.get(VAR)
+    if not path or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    try:
+        if stopped == path or not append(path, json.dumps({"at": time.time(), "seam": seam, "command": command, "input": None, **fields}) + "\n", CAP):
+            dropped += 1
+    except Exception:
+        dropped += 1
 
 
 def keep(path, seam, command, given, env, out=None, raised=None):

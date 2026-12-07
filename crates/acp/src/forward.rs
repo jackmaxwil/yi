@@ -9,12 +9,13 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::Value;
 use tokio::task::JoinSet;
 use yi_runtime::session_store::{
-    BranchBounds, EntryOrder, EntryQuery, SharedSession, lock_session,
+    BranchBounds, EntryOrder, EntryQuery, LogMark, SharedSession, lock_session,
 };
 use yi_runtime::{AgentSession, SubagentHost};
-use yi_types::acp_update::AcpPlanProgress;
+use yi_types::acp_update::{AcpPlanProgress, AcpTurn};
+use yi_types::ask_close::FinalKind;
 use yi_types::entry::Entry;
-use yi_types::event::AgentEvent;
+use yi_types::event::{AgentEvent, RunEnd};
 use yi_types::message::AgentMessage;
 use yi_types::subagent::ChildId;
 
@@ -92,6 +93,9 @@ pub(crate) struct Parent {
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,
     ledger: crate::turn::Ledger,
+    pub(crate) checks: crate::check::Checks,
+    released: tokio::sync::mpsc::UnboundedReceiver<crate::check::Released>,
+    held: crate::check::Hold,
 }
 
 impl Parent {
@@ -108,6 +112,8 @@ impl Parent {
         let titled = store.name().is_some();
         let last_committed_id = store.find_on_branch("main", |entry| Some(entry.id().to_owned()));
         let ledger = crate::turn::Ledger::new(&store);
+        let (done, released) = tokio::sync::mpsc::unbounded_channel();
+        let checks = crate::check::Checks::new(done);
         Self {
             forward,
             session,
@@ -127,6 +133,9 @@ impl Parent {
             turns: Arc::default(),
             turn: crate::turn::Turn::default(),
             ledger,
+            checks,
+            released,
+            held: crate::check::Hold::default(),
         }
     }
 
@@ -277,6 +286,11 @@ impl Parent {
             let update = match yi_runtime::title::title_session(&session).await {
                 Ok(Some(name)) => crate::update::name_update(name),
                 Ok(None) => return,
+                // The session was handed on while its title was asked for: the new owner titles it.
+                Err(error) if (session.store()).is_some_and(|s| lock_session(&s).is_retired()) => {
+                    eprintln!("worker: a late title dropped: {error}");
+                    return;
+                }
                 Err(error) => notice(format!("session title: {error}")),
             };
             forward.emit(update);
@@ -306,21 +320,18 @@ impl Parent {
         self.turn.observe(event);
         let mut updates = to_updates(event, &mut self.ids);
         if matches!(event, AgentEvent::AgentEnd { .. }) {
-            let turn = std::mem::take(&mut self.turn);
-            let wanted = turn.wanted(self.turns.load(Ordering::Relaxed));
-            let usage = self.session.store().map(|store| {
-                let store = lock_session(&store);
-                let span = self.ledger.next(&store, turn.lost_events());
-                wanted.then(|| crate::turn::run_usage(&store, span))
-            });
-            if wanted {
-                let usage = usage
-                    .flatten()
-                    .unwrap_or_else(yi_types::message::Usage::zero);
-                let mut record = turn.record(usage);
-                record.leftovers = crate::turn::leftovers(&self.host);
-                for update in &mut updates {
-                    crate::update::with_turn(update, &record);
+            let lost = self.turn.lost_events();
+            let span =
+                (self.session.store()).map(|store| self.ledger.next(&lock_session(&store), lost));
+            if self.checks.is_open() {
+                self.held.end(&mut updates, span);
+            } else {
+                let turn = std::mem::take(&mut self.turn);
+                if turn.wanted(self.turns.load(Ordering::Relaxed)) {
+                    let record = self.record(turn, span);
+                    for update in &mut updates {
+                        crate::update::with_turn(update, &record);
+                    }
                 }
             }
         }
@@ -358,6 +369,9 @@ impl Parent {
                 {
                     self.watch_claims();
                 }
+                if let Some(said) = self.session.take_save_failure() {
+                    self.forward.emit(notice(said));
+                }
                 if matches!(event, AgentEvent::AgentEnd { .. }) {
                     (self.last_active).store(crate::daemon::now_ms(), Ordering::Relaxed);
                     self.title();
@@ -368,14 +382,62 @@ impl Parent {
     }
 }
 
+impl Parent {
+    fn record(&self, turn: crate::turn::Turn, span: Option<(LogMark, LogMark)>) -> AcpTurn {
+        let store = self.session.store();
+        let usage = (store.zip(span))
+            .map(|(store, span)| crate::turn::run_usage(&lock_session(&store), span))
+            .unwrap_or_else(yi_types::message::Usage::zero);
+        let mut record = turn.record(usage, self.session.lease_spent());
+        record.leftovers = crate::turn::leftovers(&self.host);
+        record
+    }
+
+    /// Invariant: the loop releases after its last run went idle, so that run's end was sent
+    /// before the release, and the biased select below reads it first.
+    fn release(&mut self, (line, cancelled): crate::check::Released) {
+        let (mut idle, span) = std::mem::take(&mut self.held).release(cancelled);
+        let mut turn = std::mem::take(&mut self.turn);
+        turn.check = Some(line);
+        if turn.wanted(self.turns.load(Ordering::Relaxed)) {
+            let mut record = self.record(turn, span);
+            if cancelled {
+                (record.end, record.kind) = (RunEnd::Aborted, FinalKind::NoAnswer);
+            }
+            crate::update::with_turn(&mut idle, &record);
+        }
+        let session = Arc::clone(&self.session);
+        self.checks.finish(move || session.pause_wakes(false));
+        self.forward.emit(idle);
+    }
+}
+
 pub(crate) async fn forward_parent(
     mut events: tokio::sync::broadcast::Receiver<AgentEvent>,
     mut parent: Parent,
 ) {
-    while let Some(next) = yi_runtime::next_event(&mut events).await {
-        match next {
-            Ok(event) => parent.reduce(&event),
-            Err(gap) => lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped),
+    loop {
+        tokio::select! {
+            biased;
+            next = yi_runtime::next_event(&mut events) => match next {
+                Some(Ok(event)) => parent.reduce(&event),
+                Some(Err(gap)) => {
+                    halt_refused(&parent.checks, &parent.ids);
+                    lag(&parent.forward, &mut parent.turn, &parent.ids, gap.dropped);
+                }
+                None => break,
+            },
+            Some(released) = parent.released.recv() => parent.release(released),
+        }
+    }
+}
+
+/// A lag refuses every prompt whose insertion it may have dropped; a checked one's loop stops
+/// with it, or it would go on re-prompting for a caller already told it failed.
+fn halt_refused(checks: &crate::check::Checks, ids: &IdMap) {
+    for prompt in crate::update::queued(ids.waiting()).iter() {
+        if prompt.request.is_some() {
+            checks.halt(Some(&prompt.message_id));
         }
     }
 }
@@ -457,3 +519,7 @@ mod committed_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/forward_lag.rs"]
+mod lag_tests;

@@ -804,11 +804,11 @@ impl App {
                 "_yi/steer",
                 steer_images_params(id, &text, &images),
             ),
-            Command::Abort => self.send_request(
+            Command::Abort | Command::InterruptToSend => self.send_request(
                 outbound,
                 RequestKind::Cancel,
                 "session/cancel",
-                json!({"sessionId": id}),
+                json!({"sessionId": id, "_meta": {"yi": {"sendQueued": matches!(command, Command::InterruptToSend)}}}),
             ),
             Command::StopChild(child) => self.send_request(
                 outbound,

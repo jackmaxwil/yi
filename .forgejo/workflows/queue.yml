@@ -47,17 +47,20 @@ jobs:
           ref=$(fgj api --hostname git.example.invalid "repos/${{ github.repository }}/branches/queue%2Fcandidate" >/dev/null 2>&1 && echo 1 || echo 0)
           [ "$labelled$ref" = "00" ] && [ "$STATE_REPORT" != on ] && [ "$QUEUE_ROWS" != on ] && [ "$QUEUE_ROWS" != shadow ] && echo "run=no" >> "$GITHUB_OUTPUT" || echo "run=yes" >> "$GITHUB_OUTPUT"
       - if: steps.work.outputs.run == 'yes'
-        uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses,artipacked] Mirror SHA is unverified offline; the tick pushes candidates and main with the checkout's token.
+        uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.RECORDER_TOKEN }}
+          # A candidate's build runs in this checkout, so no token is kept in its git config.
+          persist-credentials: false
       - name: tick
         if: steps.work.outputs.run == 'yes'
         env:
           # Incident: the first tick died reading comments, since the recorder's token only pushes. The
           # API goes as yi-bot, which already comments and labels for the fixer; git goes as the recorder.
           FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+          # The tick's fetches and pushes carry it in their own environment alone (pr_queue.git).
+          RECORDER_TOKEN: ${{ secrets.RECORDER_TOKEN }}
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
           # `on` writes one `yi/state` status per open head; nothing reads it to decide.
           STATE_REPORT: ${{ vars.STATE_REPORT }}
@@ -71,6 +74,7 @@ jobs:
             export QUEUE_TAPE="$RUNNER_TEMP/queue-tape.jsonl"
             rm -f "$QUEUE_TAPE" "$RUNNER_TEMP/queue-shadow-ran" "$RUNNER_TEMP/queue-shadow.json"
             date +%s > "$RUNNER_TEMP/queue-tick-start"
+            git rev-parse HEAD > "$RUNNER_TEMP/queue-job-head"
           fi
           python3 scripts/pr_queue.py
       # Same job, not its own: the fixer's heartbeat counts every queue.yml job record, so a red shadow job would read as
@@ -81,7 +85,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          # No token: the program reads the tape alone and has no way to the forge.
+          # No token in the env, and the checkout keeps none in .git/config: the program reads the tape alone.
           MERGE_QUEUE: ${{ vars.MERGE_QUEUE }}
           STATE_REPORT: ${{ vars.STATE_REPORT }}
           QUEUE_ROWS: ${{ vars.QUEUE_ROWS }}
@@ -90,6 +94,11 @@ jobs:
           spent=$(( $(date +%s) - $(cat "$RUNNER_TEMP/queue-tick-start" 2>/dev/null || echo 0) ))
           if [ "$spent" -gt 240 ]; then
             echo "queue shadow: skipped, the tick ended ${spent} s after it started, past the 240 s that leaves the shadow room"
+            exit 0
+          fi
+          # Incident: a build leaves the checkout on the candidate, so these steps ran scripts a pull request wrote; run main's.
+          if ! git checkout -q --force --detach "$(cat "$RUNNER_TEMP/queue-job-head")"; then
+            echo "queue shadow: skipped, the job's own head could not be checked out again"
             exit 0
           fi
           touch "$RUNNER_TEMP/queue-shadow-ran"

@@ -535,6 +535,9 @@ impl CodeView {
                 Span::new(put.start.saturating_add(1), put.end.saturating_sub(1)).bg(l.inlay, 3.0),
             );
         }
+        for (put, _) in shown.puts().iter().filter(|(_, kind)| *kind == Put::Cut) {
+            spans.push(Span::new(put.start, put.end).color(l.faint));
+        }
 
         let mut under = Shape::new();
         let mut highlights: Vec<TextHighlight> = hovered

@@ -1,12 +1,13 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::callout::callout;
-use crate::colors::{ColorTier, Theme, name_accent};
-use crate::diffview::{self, DiffBudget};
+use crate::colors::{Theme, name_accent};
+use crate::diffview;
 use crate::markdown;
+use crate::result_paint::CommandCache;
 use crate::wrap::{capped, clipped, wrap_line};
 use yi_types::status_mark::StatusMark;
 use yi_types::subagent::{ChildActivity, ChildFlag};
@@ -80,10 +81,6 @@ pub struct ToolCell {
     /// merged from the call's arguments and its result.
     pub details: Value,
 }
-type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
-
-#[derive(Default)]
-pub(crate) struct CommandCache(Option<CachedCommand>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -98,7 +95,6 @@ pub struct TaskCell {
     pub description: String,
     pub status: TaskStatus,
     pub last_tool: Option<String>,
-    pub prev_tool: Option<String>,
     pub toolcalls: u32,
     pub tokens: u64,
     pub elapsed_ms: u64,
@@ -106,25 +102,44 @@ pub struct TaskCell {
     /// The spawning cell's code preview; None for a child born outside a drawn cell.
     pub spawn: Option<String>,
     pub answer: Option<String>,
-    pub answer_dropped: usize,
     pub activity: ChildActivity,
     pub flag: Option<ChildFlag>,
+    /// How the run ended where that says more than failed: `stopped`, `reaped`.
+    pub outcome: Option<&'static str>,
+    pub cost: Option<f64>,
 }
-
-pub const REPLY_HINT: &str = "focus it (alt-↓) and type your answer";
 
 #[derive(Debug, Clone)]
 pub enum Cell {
-    User { text: String },
-    Assistant { markdown: String },
-    Thought { markdown: String, took: Option<u64> },
+    User {
+        text: String,
+    },
+    Assistant {
+        markdown: String,
+    },
+    Thought {
+        markdown: String,
+        took: Option<u64>,
+    },
     Tool(ToolCell),
     Explored(Vec<ToolCell>),
-    Task(TaskCell),
-    Advisory { source: String, text: String },
-    Notice { text: String },
-    Footer { text: String },
-    Rule { text: String, accent_name: String },
+    /// Children that ended together, drawn as one table.
+    Agents(Vec<TaskCell>),
+    Advisory {
+        source: String,
+        text: String,
+    },
+    Notice {
+        text: String,
+    },
+    Footer {
+        text: String,
+    },
+    Rule {
+        text: String,
+        accent_name: String,
+    },
+    Section(crate::section::Mark),
     Divider,
 }
 
@@ -264,7 +279,7 @@ pub(crate) fn subject_spans(
 ) -> Vec<Span<'static>> {
     let plain = style.fg == Some(theme.text);
     let hue = match tool {
-        "grep" if plain => Some(theme.orange),
+        "grep" if plain && theme.call_color => Some(theme.orange),
         _ => None,
     };
     if let Some(hue) = hue {
@@ -312,7 +327,9 @@ impl ToolCell {
         if self.name == "ipython" {
             return crate::pycell::lines(self, width, theme, mode, spinner_phase);
         }
-        if let Some(own) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode) {
+        if let Some(own) = crate::waitcard::lines(self, self.elapsed_ms, width, theme, mode)
+            .or_else(|| crate::planrow::lines(self, width, theme, mode))
+        {
             return own;
         }
         let expanded = mode == TranscriptMode::Verbose;
@@ -349,7 +366,7 @@ impl ToolCell {
             if mode != TranscriptMode::Thinking || self.patch().is_some() || self.name == "todo" {
                 (Vec::new(), false)
             } else {
-                let body = self.body(theme);
+                let body = self.body(theme, cache);
                 let keep = crate::budget::shown_rows(budget, body.len());
                 let cut = keep < body.len();
                 let elision = |row: &Line| {
@@ -359,6 +376,7 @@ impl ToolCell {
                     span.content.starts_with("… ") && span.content.ends_with(" more lines")
                 };
                 let marker = body.iter().position(elision);
+                crate::metrics::cut_card();
                 match crate::budget::cut_ends(keep, body.len(), marker, failed) {
                     Some((head, tail)) => {
                         let real = head.saturating_add(tail);
@@ -390,9 +408,9 @@ impl ToolCell {
                     == digest.trim()
             })
         };
-        // call failed cannot act on it, whatever mode the cell rendered under.
+        let repeated = digest.as_deref().is_some_and(repeats_digest);
         if let Some(digest) = digest
-            && (failed || !repeats_digest(&digest))
+            && !repeated
         {
             let detail = if failed {
                 Style::default().fg(theme.error)
@@ -408,11 +426,7 @@ impl ToolCell {
             ));
         }
         if let Some(patch) = self.patch() {
-            let budget = if expanded {
-                DiffBudget::FULL
-            } else {
-                DiffBudget::NORMAL
-            };
+            let budget = crate::section::diff_budget(expanded, &self.name, budget);
             body.extend(diffview::render(patch, inner, theme, budget));
             for row in &self.preview {
                 let style = if row.contains("syntax: error") {
@@ -424,7 +438,7 @@ impl ToolCell {
                 body.extend(capped(&row, inner, "  ", theme, ELIDED_ROWS));
             }
         } else if expanded {
-            for line in self.body(theme) {
+            for line in self.body(theme, cache) {
                 body.extend(capped(&line, inner, "     ", theme, revealed));
             }
         } else {
@@ -436,8 +450,15 @@ impl ToolCell {
             };
             let shown = !preview.is_empty();
             let mut left = budget;
-            for line in preview {
-                let rows = capped(&line, inner, "     ", theme, left.max(ELIDED_ROWS));
+            for (at, line) in preview.into_iter().enumerate() {
+                // Invariant: a failed call's reason shows whole, where the preview opens on it too.
+                let whole = failed && repeated && at == 0;
+                let cap = if whole {
+                    revealed
+                } else {
+                    left.max(ELIDED_ROWS)
+                };
+                let rows = capped(&line, inner, "     ", theme, cap);
                 left = left.saturating_sub(rows.len());
                 body.extend(rows);
             }
@@ -449,7 +470,8 @@ impl ToolCell {
             }
         }
         body.extend(self.action_lines(theme));
-        crate::card::card(Line::from(spans), &chips, body, width, theme, self.status)
+        let fold = (self.status, crate::section::head_rows(expanded));
+        crate::card::card(Line::from(spans), &chips, body, width, theme, fold)
     }
 
     /// The counts of the outcome as chips, and the digest that is prose rather than a count,
@@ -514,7 +536,7 @@ impl ToolCell {
         self.details.get("patch")?.as_str()
     }
 
-    /// A shell command is code whatever the card colour: a dim `$`, then the command highlighted.
+    /// A dim `$`, then the command: highlighted on a coloured card, one tone on a grey one.
     fn summary_spans(
         &self,
         summary: &str,
@@ -523,13 +545,12 @@ impl ToolCell {
         cache: &mut CommandCache,
     ) -> Vec<Span<'static>> {
         let Some(command) = summary.strip_prefix("$ ") else {
-            let name = Style::default()
-                .fg(crate::card::tool_hue(theme, &self.name))
-                .add_modifier(Modifier::BOLD);
+            let name = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
             let label = label(&self.name);
             return match summary.split_once(label.as_str()) {
                 Some((glyph, rest)) => {
-                    let mut spans = vec![Span::styled(format!("{glyph}{label}"), name)];
+                    let mark = Span::styled(glyph.to_owned(), theme.muted_style());
+                    let mut spans = vec![mark, Span::styled(label.clone(), name)];
                     // Incident: the label's trailing space hid every path from the split.
                     if let Some(subject) = rest.strip_prefix(' ') {
                         spans.push(Span::raw(" "));
@@ -545,7 +566,7 @@ impl ToolCell {
         let source = self.details.get("command").and_then(Value::as_str);
         let source = source.unwrap_or(command);
         let palette = theme.palette();
-        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.0
+        if let Some((old_source, old_command, old_palette, old_style, spans)) = &cache.summary
             && old_source == source
             && old_command == command
             && *old_palette == palette
@@ -553,15 +574,15 @@ impl ToolCell {
         {
             return spans.clone();
         }
-        let mut spans = vec![Span::styled("$ ".to_owned(), theme.dim_style())];
-        if let Some(mut lang) = crate::highlight::lang_for("bash") {
+        let mut spans = vec![Span::styled("$ ".to_owned(), theme.muted_style())];
+        if let Some(mut lang) = crate::highlight::lang_for("bash").filter(|_| theme.call_color) {
             spans.extend(crate::highlight::flat_spans(
                 source, command, &mut lang, theme, style,
             ));
         } else {
             spans.push(Span::styled(command.to_owned(), style));
         }
-        cache.0 = Some((
+        cache.summary = Some((
             source.to_owned(),
             command.to_owned(),
             palette,
@@ -573,10 +594,22 @@ impl ToolCell {
 
     /// Typed, not a raw dump: a read hangs off a line-number gutter and a search
     /// groups hits under each path rather than repeating it ten times.
-    fn body(&self, theme: &Theme) -> Vec<Line<'static>> {
+    fn body(&self, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
         let running = self.status == ToolStatus::Running;
+        let key = (theme.palette(), self.preview.len(), running);
+        if !running && let Some(rows) = cache.painted(key) {
+            crate::metrics::cache(true);
+            return rows;
+        }
+        crate::metrics::cache(false);
         let subject = subject_of(&self.name, &self.summary);
-        crate::result_paint::body(&self.name, subject, &self.preview, running, theme)
+        let printed = cache.printed(&self.name, subject, theme);
+        let rows =
+            crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed);
+        if !running {
+            cache.keep_painted(key, rows.clone());
+        }
+        rows
     }
 
     pub fn summary_of(name: &str, argument: &str) -> String {
@@ -675,267 +708,21 @@ fn is_verdict(row: &str) -> bool {
     })
 }
 
-pub(crate) fn activity_label(activity: ChildActivity) -> &'static str {
-    match activity {
-        ChildActivity::Waiting => "waiting",
-        ChildActivity::Writing => "writing",
-        ChildActivity::Executing => "executing",
-        ChildActivity::Other(_) => "unknown",
-    }
-}
-
-const ANSWER_CAP: usize = 16 * 1024;
-
-/// Incident: every running card rendered its whole answer each frame to keep four rows, 12 ms a
-/// frame for eight cards in the dist build. The rows are kept until the answer or width changes.
-#[derive(Default)]
-pub struct AnswerRows(std::sync::Mutex<Option<KeptRows>>);
-
-type KeptRows = (usize, u64, String, Vec<Line<'static>>);
-
-impl AnswerRows {
-    fn window<R>(
-        &self,
-        answer: &str,
-        width: usize,
-        theme: &Theme,
-        pick: impl FnOnce(&[Line<'static>]) -> R,
-    ) -> R {
-        let mut held = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fresh = held.as_ref().is_some_and(|(w, palette, source, _)| {
-            (*w, *palette) == (width, theme.palette()) && source == answer
-        });
-        if !fresh {
-            let rows = markdown::render(answer, width.saturating_sub(6), theme).into_iter();
-            let rows = rows.skip_while(|line| line.spans.is_empty()).collect();
-            *held = Some((width, theme.palette(), answer.to_owned(), rows));
-        }
-        pick(held.as_ref().map_or(&[], |(.., rows)| rows.as_slice()))
-    }
-}
+const ANSWER_CAP: usize = 1024;
 
 impl TaskCell {
-    /// A repeated call is the same step, so it does not push itself into the previous row.
-    pub fn step(&mut self, tool: String) {
-        if self.last_tool.as_ref() != Some(&tool) {
-            self.prev_tool = self.last_tool.replace(tool);
-        }
+    /// A child's prose is retained state it controls; the row reads its first line, so the
+    /// head is what is kept, cut on a character.
+    pub fn keep_answer(&mut self, text: &str) {
+        let ends = text
+            .char_indices()
+            .map(|(index, c)| index.saturating_add(c.len_utf8()));
+        let end = ends
+            .take_while(|end| *end <= ANSWER_CAP)
+            .last()
+            .unwrap_or(0);
+        self.answer = Some(text.get(..end).unwrap_or_default().to_owned());
     }
-
-    /// A child's prose is retained state it controls; the card keeps the last 16 KiB.
-    pub fn keep_answer(&mut self, text: String) {
-        let cut = text.len().saturating_sub(ANSWER_CAP);
-        let start = (text.char_indices().map(|(index, _)| index))
-            .find(|index| *index >= cut)
-            .unwrap_or(text.len());
-        self.answer_dropped = start;
-        self.answer = Some(text.get(start..).unwrap_or_default().to_owned());
-    }
-
-    pub fn lines(
-        &self,
-        width: usize,
-        theme: &Theme,
-        mode: TranscriptMode,
-        spinner_phase: usize,
-    ) -> Vec<Line<'static>> {
-        let fresh = AnswerRows::default();
-        self.lines_at(self.elapsed_ms, width, theme, mode, spinner_phase, &fresh)
-    }
-
-    /// [`Self::lines`] at `elapsed_ms`, its answer rows read through `rows`.
-    pub fn lines_at(
-        &self,
-        elapsed_ms: u64,
-        width: usize,
-        theme: &Theme,
-        mode: TranscriptMode,
-        spinner_phase: usize,
-        rows: &AnswerRows,
-    ) -> Vec<Line<'static>> {
-        let activity = activity_label(self.activity.clone());
-        let pulse = crate::motion::pulse_frame(crate::motion::elapsed_of(spinner_phase));
-        let flagged = match (self.status, &self.flag) {
-            (TaskStatus::Running, Some(ChildFlag::NeedsYou { note })) => {
-                Some((StatusMark::NeedsYou.symbol(), "needs you", note))
-            }
-            (TaskStatus::Running, Some(ChildFlag::Stuck { note })) => {
-                Some((StatusMark::Stuck.symbol(), "stuck", note))
-            }
-            _ => None,
-        };
-        let (glyph, state, tone) = match (self.status, flagged) {
-            (_, Some((glyph, state, _))) => (glyph, state, theme.warning),
-            (TaskStatus::Running, None) => (pulse, activity, theme.purple),
-            (TaskStatus::Done, None) => ('↳', "done", theme.purple),
-            (TaskStatus::Failed, None) => (StatusMark::Failed.symbol(), "failed", theme.error),
-        };
-        let (name, hash) = humanize(crate::colors::leaf_name(&self.description));
-        let hash = if hash.is_empty() {
-            hash
-        } else {
-            format!(" · {hash}")
-        };
-        let calls = count_label(
-            usize::try_from(self.toolcalls).unwrap_or(usize::MAX),
-            "tool call",
-        );
-        let elapsed = elapsed_label(elapsed_ms);
-        let title = format!("{glyph} {name}{hash} · {state} {elapsed} · {calls}");
-        let mut body = Vec::new();
-        if let Some((_, _, note)) = flagged {
-            let note: String = note.chars().filter(|c| !c.is_control()).collect();
-            body.push(Line::from(Span::styled(
-                note.clone(),
-                Style::default().fg(theme.warning),
-            )));
-            if note.starts_with("asks ") {
-                body.push(Line::from(Span::styled(REPLY_HINT, theme.dim_style())));
-            }
-        } else if self.status == TaskStatus::Running {
-            let prev = self.prev_tool.as_deref().map(|p| format!("⚙ {p}"));
-            body.push(Line::from(Span::styled(
-                prev.unwrap_or_default(),
-                theme.dim_style(),
-            )));
-            let tool = self.last_tool.as_deref().unwrap_or(activity);
-            let row = format!(
-                "⚙ {tool} · {} tokens",
-                crate::status::fmt_tokens(self.tokens)
-            );
-            body.push(Line::from(Span::styled(row, theme.muted_style())));
-        }
-        if let (TaskStatus::Failed, Some(error)) = (&self.status, &self.error) {
-            let error: String = error.chars().take(80).collect();
-            body.push(Line::from(Span::styled(
-                error,
-                Style::default().fg(theme.error),
-            )));
-        }
-        let answer = self.answer.as_deref().filter(|a| !a.trim().is_empty());
-        let running = self.status == TaskStatus::Running;
-        let window = |total: usize| match (running, mode) {
-            (true, _) => (total.saturating_sub(4), 4),
-            (false, TranscriptMode::Verbose) => (0, total),
-            (false, _) => (0, 3),
-        };
-        let (total, rows): (usize, Vec<Line<'static>>) = match answer {
-            Some(answer) => rows.window(answer, width, theme, |rows| {
-                let (skip, take) = window(rows.len());
-                (
-                    rows.len(),
-                    rows.iter().skip(skip).take(take).cloned().collect(),
-                )
-            }),
-            None => (0, Vec::new()),
-        };
-        if self.answer_dropped > 0 && !running {
-            let kept = answer.map_or(0, str::len);
-            let all = kept.saturating_add(self.answer_dropped);
-            let cap = ANSWER_CAP / 1024;
-            let said = format!(
-                "[…] kept the last {kept} of {all} B · card cap {cap} KiB · alt-↓ opens the child"
-            );
-            body.push(Line::from(Span::styled(said, theme.dim_style())));
-        }
-        let (skip, take) = window(total);
-        let len = rows.len();
-        body.extend(rows.into_iter().enumerate().map(|(index, line)| {
-            let age = if running {
-                len.saturating_sub(index).saturating_sub(1)
-            } else {
-                0
-            };
-            fade(line, age, len, theme)
-        }));
-        if total > skip.saturating_add(take) {
-            let more = format!("… {} more lines", total.saturating_sub(take));
-            body.push(Line::from(Span::styled(more, theme.dim_style())));
-        }
-        boxed(&title, body, width, Style::default().fg(tone))
-    }
-}
-
-fn humanize(name: &str) -> (String, String) {
-    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
-    let hashed = clean
-        .rsplit_once('-')
-        .filter(|(_, tail)| tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_hexdigit()));
-    let (head, hash) = hashed.unwrap_or((clean.as_str(), ""));
-    let mut chars = head.chars();
-    let first: String = chars
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
-    (
-        format!("{first}{}", chars.as_str()).replace('-', " "),
-        hash.to_owned(),
-    )
-}
-
-fn fade(line: Line<'static>, age: usize, total: usize, theme: &Theme) -> Line<'static> {
-    let style = match (age, theme.tier) {
-        (0, _) => return line,
-        (_, ColorTier::TrueColor) => {
-            let alpha = age.saturating_mul(255).checked_div(total).unwrap_or(0);
-            let alpha = u16::try_from(alpha).unwrap_or(u16::MAX);
-            Style::default().fg(crate::motion::blend(theme.muted, theme.dim, alpha))
-        }
-        _ => theme.dim_style(),
-    };
-    let spans = line
-        .spans
-        .into_iter()
-        .map(|s| Span::styled(s.content, s.style.patch(style)));
-    Line::from(spans.collect::<Vec<_>>())
-}
-
-/// Invariant: a box leads and trails one blank row; where two blanks meet they collapse to one.
-/// A rounded frame from `Line`s alone; under eight inner columns the frame is dropped.
-fn boxed(title: &str, body: Vec<Line<'static>>, width: usize, style: Style) -> Vec<Line<'static>> {
-    let inner = width.saturating_sub(6);
-    if inner < 8 {
-        let head = Line::from(Span::styled(format!("  {title}"), style));
-        return [Line::default(), head]
-            .into_iter()
-            .chain(body)
-            .chain([Line::default()])
-            .collect();
-    }
-    let mut used = 0_usize;
-    let title: String = title
-        .chars()
-        .take_while(|c| {
-            used = used.saturating_add(UnicodeWidthChar::width(*c).unwrap_or(0));
-            used <= width.saturating_sub(8)
-        })
-        .collect();
-    let fill = width
-        .saturating_sub(7)
-        .saturating_sub(UnicodeWidthStr::width(title.as_str()));
-    let top = format!("  ╭─ {title} {}╮", "─".repeat(fill));
-    let bottom = format!("  ╰{}╯", "─".repeat(width.saturating_sub(4)));
-    let mut out = vec![Line::default(), Line::from(Span::styled(top, style))];
-    for row in body.iter().flat_map(|line| wrap_line(line, inner, "")) {
-        let used: usize = row
-            .spans
-            .iter()
-            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-            .sum();
-        let mut spans = vec![Span::styled("  │ ", style)];
-        spans.extend(row.spans);
-        spans.push(Span::styled(
-            format!("{} │", " ".repeat(inner.saturating_sub(used))),
-            style,
-        ));
-        out.push(Line::from(spans));
-    }
-    out.push(Line::from(Span::styled(bottom, style)));
-    out.push(Line::default());
-    out
 }
 
 /// Invariant: a run closes into the cell it commits as whatever its length, so the live region
@@ -963,11 +750,11 @@ impl Cell {
                 Cell::Thought { markdown, .. } => ("thought", markdown.len()),
                 Cell::Tool(tool) => ("tool", tool.digest.as_ref().map_or(0, String::len)),
                 Cell::Explored(rows) => ("explored", rows.len()),
-                Cell::Task(_) => ("task", 0),
+                Cell::Agents(cells) => ("agents", cells.len()),
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
                 Cell::Footer { text } => ("footer", text.len()),
-                Cell::Rule { .. } | Cell::Divider => ("rule", 0),
+                Cell::Rule { .. } | Cell::Divider | Cell::Section(_) => ("rule", 0),
             };
             span.set("kind", kind);
             span.set("bytes", bytes);
@@ -1003,30 +790,129 @@ impl Cell {
             }
             Cell::Tool(tool) => tool.lines(width, theme, mode, spinner_phase),
             Cell::Explored(rows) => crate::citations::lines(rows, width, theme, mode),
-            Cell::Task(task) => task.lines(width, theme, mode, spinner_phase),
+            Cell::Agents(cells) => crate::roster::cells(cells, width, theme),
             Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
             Cell::Notice { text } => callout(None, text, width, theme),
             Cell::Footer { text } => {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));
                 wrap_line(&line, width, "    ")
             }
-            Cell::Divider => {
-                let fill: String = std::iter::repeat_n('─', width.saturating_sub(4)).collect();
-                vec![
-                    Line::default(),
-                    Line::from(Span::styled(format!("  {fill}"), theme.dim_style())),
-                ]
-            }
+            Cell::Section(mark) => mark.lines(width, theme),
+            Cell::Divider => vec![Line::default()],
             Cell::Rule { text, accent_name } => {
-                let accent = name_accent(accent_name);
-                let label = format!("── {text} ");
-                let fill_width = width.saturating_sub(label.chars().count()).min(40);
-                let fill: String = std::iter::repeat_n('─', fill_width).collect();
-                vec![Line::from(Span::styled(
-                    format!("{label}{fill}"),
-                    Style::default().fg(accent),
-                ))]
+                vec![crate::section::named(text, name_accent(accent_name), width)]
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::colors::ColorTier;
+
+    fn read_cell() -> ToolCell {
+        ToolCell {
+            name: "read".to_owned(),
+            call_id: String::new(),
+            status: ToolStatus::Done,
+            summary: ToolCell::summary_of("read", "crates/tui/src/lib.rs"),
+            digest: None,
+            preview: vec!["4:pub fn main() {".to_owned(), "5:}".to_owned()],
+            elapsed_ms: 0,
+            calls: 1,
+            details: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn streaming_preview_updates_when_its_row_count_stays_fixed() {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let now = std::time::Instant::now();
+        let mut pen = crate::pen::Pen::new(0, Some("bash".to_owned()), now);
+        let mut cache = CommandCache::default();
+        pen.raw = serde_json::json!({"command": "first\nsecond\nthird"}).to_string();
+        let first = pen.card(now).body(&theme, &mut cache);
+        pen.raw = serde_json::json!({"command": "first\nsecond\nthird\nfourth"}).to_string();
+        let second = pen.card(now).body(&theme, &mut cache);
+        let text = |rows: &[Line<'static>]| {
+            rows.iter()
+                .flat_map(|row| &row.spans)
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        assert!(text(&first).contains("first"));
+        assert!(text(&second).contains("fourth"), "{}", text(&second));
+        assert!(!text(&second).contains("first"), "{}", text(&second));
+    }
+
+    /// Dies with a card re-parsing every row on every frame, which is what a redraw cost before
+    /// the cache: one syntect parse a row.
+    #[test]
+    fn a_second_paint_of_one_card_parses_nothing() {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let cell = read_cell();
+        let mut cache = crate::result_paint::CommandCache::default();
+        let first = cell.body(&theme, &mut cache);
+        let parsed = crate::metrics::snapshot().parses;
+        assert!(parsed > 0, "the first paint reads the rows");
+        let second = cell.body(&theme, &mut cache);
+        assert_eq!(second.len(), first.len());
+        assert_eq!(
+            crate::metrics::snapshot().parses,
+            parsed,
+            "the cache paints the same rows"
+        );
+    }
+
+    /// Dies with a paint nothing measures: a grammar row and a prose row would read the same.
+    #[test]
+    fn a_colour_report_counts_rows_by_grammar_and_prose() {
+        crate::metrics::reset();
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let cell = read_cell();
+        let mut cache = crate::result_paint::CommandCache::default();
+        let first = cell.body(&theme, &mut cache).len();
+        assert!(first > 0);
+        let _ = cell.body(&theme, &mut cache);
+        let counts = crate::metrics::snapshot();
+        assert!(counts.grammar_rows >= 2, "{counts:?}");
+        assert_eq!(counts.prose_rows, 0, "{counts:?}");
+        assert_eq!(counts.cache_misses, 1, "{counts:?}");
+        assert_eq!(counts.cache_hits, 1, "{counts:?}");
+    }
+
+    /// Dies with the counts reaching no file, which is what a report has to read.
+    #[test]
+    fn a_paint_snapshot_is_written_beside_the_frames() -> std::io::Result<()> {
+        crate::metrics::reset();
+        crate::metrics::grammar_row();
+        crate::metrics::prose_row();
+        let dir = std::env::temp_dir().join(format!("yi-paint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        crate::metrics::snapshot().write(&dir.join("paint.json"))?;
+        let raw = std::fs::read(dir.join("paint.json"))?;
+        let read: serde_json::Value = serde_json::from_slice(&raw)?;
+        assert_eq!(read["grammarRows"], 1, "{read}");
+        assert_eq!(read["proseRows"], 1, "{read}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Dies with the two quiet losses silent: a line past the cap and a row the card folded.
+    #[test]
+    fn the_caps_count_themselves() -> Result<(), Box<dyn std::error::Error>> {
+        crate::metrics::reset();
+        let mut lang = crate::highlight::lang_for("rust").ok_or("no rust grammar")?;
+        let long = format!("\"{}\"", "a".repeat(20_000));
+        assert!(crate::highlight::tokens(&long, &mut lang).is_empty());
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut cell = read_cell();
+        cell.preview = vec![format!("4:let line = \"{}\";", "word ".repeat(400))];
+        let _ = Cell::Tool(cell).lines(30, &theme, TranscriptMode::Verbose, 0);
+        let counts = crate::metrics::snapshot();
+        assert_eq!(counts.capped_lines, 1, "{counts:?}");
+        assert!(counts.folded_rows > 0, "{counts:?}");
+        Ok(())
     }
 }

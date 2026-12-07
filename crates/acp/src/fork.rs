@@ -1,8 +1,6 @@
 //! `_yi/fork`: a new session branched from one of this session's messages, attached beside it.
 use serde_json::{Value, json};
-use yi_runtime::session_store::{
-    CreateOptions, ForkPosition, ForkScope, SessionRepo, lock_session,
-};
+use yi_runtime::session_store::{CreateOptions, ForkPosition, ForkScope, lock_session};
 use yi_types::acp::{AcpForkParams, AcpForkPosition};
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, UserContent};
@@ -54,9 +52,8 @@ impl AcpState {
             entry_id: Some(asked.entry_id),
             position: Some(position),
         };
-        let store = self
-            .repo
-            .fork(&session_id, &scope, CreateOptions::default())
+        let options = CreateOptions::default();
+        let store = yi_runtime::wall::fork_narrowed(&mut self.repo, &session_id, &scope, options)
             .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
         let forked = self.attach_later(&store);
         let mut meta = self.session_meta(&forked);

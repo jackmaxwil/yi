@@ -96,11 +96,11 @@ impl App {
     }
 
     /// A browser pane beside the focused one at `url`, or showing why there is no page.
-    fn open_pane(&mut self, url: Result<String, String>) {
+    pub(super) fn open_pane(&mut self, url: Result<String, String>) -> bool {
         let home = self.state.focused_pane_id();
         self.split_share(Direction::Horizontal, 0.5);
         if self.state.focused_pane_id() == home {
-            return;
+            return false;
         }
         if let Some(pane) = self.state.focused_pane_mut() {
             let mut page = BrowserPane::new(url.as_ref().ok().cloned());
@@ -110,6 +110,7 @@ impl App {
             pane.content = PaneContent::Browser(Box::new(page));
         }
         self.state.focus_panes();
+        true
     }
 
     /// Only the panes the screen shows: a hidden pane's frames wait in Chrome's unacked queue.

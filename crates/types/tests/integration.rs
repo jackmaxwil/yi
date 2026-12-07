@@ -20,6 +20,7 @@ mod lease;
 mod mail;
 mod oauth_files;
 mod plan_doc;
+mod plan_row;
 mod scratch_drop;
 mod session_output;
 mod settings;
@@ -28,6 +29,7 @@ mod task;
 mod text_newtypes;
 mod todo;
 mod todo_record;
+mod todo_row;
 mod url;
 mod wire_roundtrip;
 

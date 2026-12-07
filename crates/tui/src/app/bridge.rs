@@ -17,9 +17,28 @@ const QUIT_GRACE: Duration = Duration::from_secs(3);
 /// One bus into the UI queue, the parent's or a child's. A lagged receiver reports the gap
 /// and keeps going, as the ACP forwarder does; only a closed bus or a gone UI ends it.
 pub async fn forward(
+    events: tokio::sync::broadcast::Receiver<AgentEvent>,
+    child_id: Option<String>,
+    ui: Sender<UiEvent>,
+) {
+    relay(events, child_id, ui, || None).await;
+}
+
+/// The root session's forwarder: after each event, a failed save of the conversation is shown.
+/// Invariant: it subscribes before it is spawned, so the opening run's first events reach it.
+fn forward_root(session: Arc<AgentSession>, ui: Sender<UiEvent>) -> impl Future<Output = ()> {
+    let events = session.subscribe();
+    async move {
+        let said = || session.take_save_failure().map(crate::port::Reply::Notice);
+        relay(events, None, ui, said).await;
+    }
+}
+
+async fn relay(
     mut events: tokio::sync::broadcast::Receiver<AgentEvent>,
     child_id: Option<String>,
     ui: Sender<UiEvent>,
+    then: impl Fn() -> Option<crate::port::Reply>,
 ) {
     loop {
         let ui_event = match events.recv().await {
@@ -39,6 +58,11 @@ pub async fn forward(
             Err(RecvError::Closed) => break,
         };
         if ui.send(ui_event).is_err() {
+            break;
+        }
+        if let Some(reply) = then()
+            && ui.send(UiEvent::Reply(reply)).is_err()
+        {
             break;
         }
     }
@@ -82,12 +106,18 @@ pub(crate) fn spawn_runtime_bridge(
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
     let handle = runtime.handle().clone();
-    handle.spawn(forward(session.subscribe(), None, ui_tx.clone()));
+    handle.spawn(forward_root(Arc::clone(session), ui_tx.clone()));
     if let Some(rewriter) = session.rewriter() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.start())));
     }
     if session.suggester().is_some() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Suggester));
+    }
+    if let Some(notice) = yi_types::settings::unset_roles_notice(&session.unset_roles()) {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
+    }
+    if let Some(notice) = crate::highlight::pack_notice() {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
     }
 
     let ask_tx = ui_tx.clone();
@@ -194,6 +224,7 @@ pub(crate) fn spawn_runtime_bridge(
                         }
                     }
                     Command::Abort => driver_session.abort(),
+                    Command::InterruptToSend => driver_session.interrupt_to_send(),
                     Command::Shutdown => {
                         driver_session.abort();
                         let _ended = tokio::time::timeout(SHUTDOWN_GRACE, driver_host.end()).await;

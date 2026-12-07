@@ -13,7 +13,7 @@ pub(crate) struct ReplyTarget {
 
 impl App {
     pub(crate) fn reply_target(&self) -> Option<ReplyTarget> {
-        let id = self.focused.as_ref()?;
+        let id = self.focused.as_ref().or(self.reply_pick.as_ref())?;
         let state = self.tasks.get(id)?;
         let (TaskStatus::Running, Some(ChildFlag::NeedsYou { note })) =
             (state.cell.status, &state.cell.flag)
@@ -32,7 +32,101 @@ impl App {
     pub(crate) fn bind_reply(&mut self) {
         if self.composer.is_empty() {
             self.reply_bound = self.reply_target();
+            if self.reply_bound.is_none() {
+                self.reply_pick = None;
+            }
         }
+    }
+
+    /// The todo a spawning call named in its `todo` argument: `t8`, from `t8` or `t8 done`.
+    pub(crate) fn step_named(&self, call: Option<&str>) -> Option<String> {
+        let tool = self
+            .live_tools
+            .iter()
+            .rev()
+            .find(|tool| Some(tool.call_id.as_str()) == call)?;
+        let named = tool.details.get("todo")?.as_str()?;
+        named.split_whitespace().next().map(str::to_owned)
+    }
+
+    /// The step every live child shares, as the list numbers and names it now.
+    pub(crate) fn shared_step(&self) -> Option<(usize, String)> {
+        let live = self
+            .task_order
+            .iter()
+            .filter(|id| !self.committed_tasks.contains(*id));
+        let mut steps = live
+            .filter_map(|id| self.tasks.get(id))
+            .map(|state| state.step.as_deref());
+        let first = steps.next()??;
+        if !steps.all(|step| step == Some(first)) {
+            return None;
+        }
+        let list = self.todos.as_ref()?;
+        let rows = list.phases.iter().flat_map(|phase| &phase.items);
+        let rows = rows.flat_map(|item| std::iter::once(item).chain(&item.children));
+        let mut rows = rows.enumerate();
+        let (at, row) =
+            rows.find(|(_, row)| row.id.as_ref().is_some_and(|id| id.as_str() == first))?;
+        Some((at.saturating_add(1), row.label.as_str().to_owned()))
+    }
+
+    /// The live children as the table lists them: every child not yet landed in scrollback.
+    pub(crate) fn roster(&self) -> Vec<crate::roster::Child<'_>> {
+        let now = self.clock.now();
+        let mut children = Vec::new();
+        for id in &self.task_order {
+            let Some(state) = self
+                .tasks
+                .get(id)
+                .filter(|_| !self.committed_tasks.contains(id))
+            else {
+                continue;
+            };
+            children.push(crate::roster::Child {
+                cell: &state.cell,
+                elapsed_ms: match state.finished {
+                    None => crate::motion::elapsed_ms(state.started, now),
+                    Some(_) => state.cell.elapsed_ms,
+                },
+            });
+        }
+        children
+    }
+
+    pub(crate) fn sync_pick(&self, pick: &mut crate::pick::AgentPick) {
+        let children = self.roster();
+        let (order, rows) = crate::roster::order(&children, pick.filter());
+        let ids = order.iter().filter_map(|at| children.get(*at));
+        pick.sync(ids.map(|child| child.cell.child_id.clone()).collect(), rows);
+    }
+
+    /// Agent mode has work to do once two children share the table; one child is opened outright.
+    pub(crate) fn picks_agents(&self) -> bool {
+        let live = self.task_order.iter();
+        let live = live.filter(|id| !self.committed_tasks.contains(*id));
+        self.focused.is_none() && live.count() > 1
+    }
+
+    /// Enter on a child that asks binds the next draft to its question; on any other it opens it.
+    pub(crate) fn act_on_pick(&mut self, act: Option<crate::pick::Act>) {
+        match act {
+            Some(crate::pick::Act::Stop(id)) => self.stop_child(&id),
+            Some(crate::pick::Act::Open(id)) => {
+                let asks = self.tasks.get(&id).is_some_and(|state| {
+                    let asking = matches!(state.cell.flag, Some(ChildFlag::NeedsYou { .. }));
+                    asking && state.cell.status == TaskStatus::Running
+                });
+                if asks {
+                    self.reply_pick = Some(id);
+                    self.reply_bound = self.reply_target();
+                } else {
+                    crate::focus::set_focus(self, Some(id));
+                }
+            }
+            None => {}
+        }
+        self.scheduler.request();
     }
 
     pub(crate) fn reply_title(&self) -> Option<String> {

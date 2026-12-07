@@ -34,10 +34,12 @@ pub enum Effect {
     Hook,
     Checkpoint,
     Egress,
+    /// A launcher's check command: `yi ask --check`, a prompt's `_meta.yi.check`.
+    Check,
 }
 
 impl Effect {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Fork,
         Self::Container,
         Self::LaneRemote,
@@ -46,6 +48,7 @@ impl Effect {
         Self::Hook,
         Self::Checkpoint,
         Self::Egress,
+        Self::Check,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -58,6 +61,7 @@ impl Effect {
             Self::Hook => "effect:hook",
             Self::Checkpoint => "effect:checkpoint",
             Self::Egress => "effect:egress",
+            Self::Check => "effect:check",
         }
     }
 }
@@ -98,6 +102,18 @@ impl Table {
     pub fn gate(&self, name: &str, shown: &str, wall: &Wall, lift: &str) -> Option<String> {
         if !wall.binding() || wall.is_empty() {
             return None;
+        }
+        if let Some(why) = wall.unlisted() {
+            let reach = format!(
+                "any working copy of this repository, since git's list of them could not be read ({why}) and no call is judged against part of it"
+            );
+            let kinds = kinds(wall, name).into_iter().filter(|(_, has)| *has);
+            return Some(refusal(
+                shown,
+                &reach,
+                &kinds.map(|(kind, _)| kind).collect::<Vec<_>>(),
+                lift,
+            ));
         }
         if let Some(entry) = wall.unjudged() {
             let why = "no check ever asked git's store about it";
@@ -156,10 +172,7 @@ impl Table {
         .filter(|(meet, (kind, has))| *meet == Confined && *has && open(kind))
         .map(|(_, (kind, _))| kind)
         .collect();
-        let none = match yi_tools::Sandbox::available() {
-            false => "this host, whose sandbox probe found none",
-            true => "this session, which runs with no sandbox profile or in yolo mode",
-        };
+        let none = no_sandbox();
         let reach = match contained {
             true => "any address on the network, since this host's sandbox holds files but not the network, so a process connects past the proxy that holds deny_url".to_owned(),
             false => format!(
@@ -167,6 +180,16 @@ impl Table {
             ),
         };
         (!named.is_empty()).then(|| refusal(name, &reach, &named, lift))
+    }
+
+    /// A write scope binds as a launch wall's `deny_write` does, in every mode: a call whose row a
+    /// sandbox confines runs nowhere when no profile holds it, yolo included (#2587).
+    pub fn scope_unconfined(&self, name: &str, contained: bool) -> Option<String> {
+        let row = self.0.iter().find(|row| row.name == name)?;
+        (!contained && row.write == Confined).then(|| format!(
+            "Denied by the write scope: `{name}` would reach past it to whatever it runs, since only a sandbox confines it and {} has no sandbox to give it. This session's write scope was set when it was launched, and it holds for the whole run in every mode: report what you needed instead.",
+            no_sandbox()
+        ))
     }
 
     pub fn effect(
@@ -201,6 +224,13 @@ pub fn navigation(verb: &str, payload: &Map<String, Value>, wall: &Wall) -> Opti
         .into_iter()
         .find(|text| wall.url_entry(text.trim()).is_some())?;
     Some(yi_tools::wall_refusal(verb, address.trim(), "deny_url"))
+}
+
+fn no_sandbox() -> &'static str {
+    match yi_tools::Sandbox::available() {
+        false => "this host, whose sandbox probe found none",
+        true => "this session, which runs with no sandbox profile or in yolo mode",
+    }
 }
 
 fn refusal(shown: &str, reach: &str, kinds: &[&str], lift: &str) -> String {
@@ -363,4 +393,5 @@ pub static ROWS: &[Row] = &[
     all(Effect::Hook.name(), Inert("the person's own hook command, run on their event; the model names no target")),
     row(Effect::Checkpoint.name(), Checked, Inert("commits the turn's tree to Yi's checkpoint store, never the project"), NOTHING),
     row(Effect::Egress.name(), Inert("the proxy forwards network bytes and opens no file"), NOTHING, Checked),
+    all(Effect::Check.name(), Confined),
 ];

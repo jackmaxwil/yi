@@ -37,8 +37,8 @@ use crate::scratch;
 use crate::support;
 use scratch::Scratch;
 
-use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::{error::Error, sync::Arc};
 
 use yi_runtime::lane::handback::Held;
 use yi_runtime::lane::land::{
@@ -254,6 +254,40 @@ fn a_resumed_session_reclaims_its_slot_with_its_work_and_an_orphan_blocks_others
         "the commit is still on the branch"
     );
     drop(back);
+    Ok(())
+}
+
+#[test]
+fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResult {
+    use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
+    let rig = Rig::new("retire")?;
+    let pool = rig.pool(2)?;
+    let lane = pool.claim("s-evict", ClaimBase::Main)?;
+    let slot = lane.slot();
+    let session = AgentSession::new(
+        SessionConfig {
+            system_prompt: "sys".to_owned(),
+            model: crate::faux_model::faux_model(128_000),
+            thinking_level: None,
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+        },
+        std::sync::Arc::new(ProviderStream::new(None)),
+    );
+    session.set_lane(LaneHandle::new(
+        Some(lane),
+        Some(pool.clone()),
+        None,
+        session.events_sender(),
+        std::sync::Arc::new(|_, _| {}),
+    ));
+    let lane_of = session.lane_handle();
+    session.set_environment(std::sync::Arc::new(move || {
+        lane_of().map(|_| String::new())
+    }));
+    session.retire();
+    drop(session);
+    let back = pool.claim("s-evict", ClaimBase::Main)?;
+    assert_eq!(back.slot(), slot);
     Ok(())
 }
 
@@ -822,8 +856,14 @@ fn a_clean_submodule_frees_its_lane_and_an_edit_in_it_keeps_it() -> TestResult {
     std::fs::write(sub.join("file.txt"), "edited\n")?;
     assert_eq!(lane.release()?.to_string(), "1 uncommitted path");
     let back = pool.claim("s-one", ClaimBase::Main)?;
-    std::fs::write(back.path().join("sub/file.txt"), "one\n")?;
+    let slow = back.path().join("sub");
+    // Incident: on a loaded machine the clean read outran the claim's three-second scan budget and
+    // the release kept the lane as "1 uncommitted path"; a filter makes the read that slow here.
+    git(&slow, &["config", "filter.slow.clean", "sleep 4; cat"])?;
+    std::fs::write(slow.join(".git/info/attributes"), "* filter=slow\n")?;
+    std::fs::write(slow.join("file.txt"), "one\n")?;
     assert_eq!(back.release()?.to_string(), "0 uncommitted paths");
+    git(&slow, &["config", "--unset", "filter.slow.clean"])?;
     let again = pool.claim("s-one", ClaimBase::Main)?;
     let sub = again.path().join("sub");
     // The incident the parent's own status read names: a config that hides new files reads clean.
@@ -3162,6 +3202,34 @@ fn the_repository_root_is_found_once_per_directory() -> TestResult {
     Ok(())
 }
 
+/// Dies with the lane refusal moving the key memory and history are kept under: a submodule's
+/// repository is the folder above its git directory, as before lanes refused it.
+#[test]
+fn a_submodule_keeps_the_repository_key_its_memory_and_history_use() -> TestResult {
+    let rig = Rig::new("submodule-key")?;
+    let top = rig.root.join("super");
+    init_repo(&top)?;
+    let url = rig.repo.display().to_string();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &url,
+        "mod",
+    ];
+    git(&top, &add)?;
+    let key = yi_runtime::lane::canonical_repo(&top.join("mod"));
+    assert_eq!(key, Some(top.join(".git/modules").canonicalize()?));
+    let refused = Pool::open(&rig.home, &top.join("mod"), 1).err();
+    assert!(
+        matches!(refused, Some(LaneError::NoWorkTree(_))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// Incident: a cached session lookup miss hid a worktree created later in the same process
 /// until restart.
 #[test]
@@ -4113,7 +4181,7 @@ fn a_failed_sync_starts_the_session_with_a_notice() -> TestResult {
     git(&rig.repo, &["add", "uv.lock"])?;
     git(&rig.repo, &["commit", "-qm", "lock"])?;
     let pool = rig.pool(1)?;
-    let (lane, notice) = yi_runtime::lane::land::claim_root(&pool, "s-soft")?;
+    let (lane, notice) = yi_runtime::lane::land::claim_root(&pool, "s-soft", &[])?;
     let notice = notice.ok_or("a failed sync said nothing")?;
     assert!(
         notice.starts_with(&format!("lane {}: toolchain sync failed", lane.slot())),
@@ -4127,9 +4195,27 @@ fn a_failed_sync_starts_the_session_with_a_notice() -> TestResult {
     Ok(())
 }
 
-async fn spawn_reply(rig: &Rig) -> Result<(String, Vec<String>), Box<dyn Error>> {
+/// Dies with a kept lane re-synced outside the scope of the session that reclaims it.
+#[test]
+fn a_scoped_claim_syncs_under_the_holders_scope() -> TestResult {
+    let rig = Rig::new("scoped-sync")?;
+    std::fs::write(rig.repo.join("uv.lock"), "not a lockfile\n")?;
+    git(&rig.repo, &["add", "uv.lock"])?;
+    git(&rig.repo, &["commit", "-qm", "lock"])?;
+    let pool = rig.pool(1)?;
+    let scope = ["docs/**".to_owned()];
+    let (_, notice) = yi_runtime::lane::land::claim_root(&pool, "s-scoped", &scope)?;
+    let notice = notice.ok_or("a failed sync said nothing")?;
+    assert!(notice.contains("write scope (docs/**)"), "{notice}");
+    Ok(())
+}
+
+async fn spawn_reply(rig: &Rig, loaded: bool) -> Result<(String, Vec<String>), Box<dyn Error>> {
     let store = support::memory_store("lanes-base");
     let family = support::family(rig.root.to_path_buf(), rig.repo.clone(), store, None);
+    let host = &family.host;
+    host.admit_with(Arc::new(move |_, _| Ok(loaded.then(|| "loaded".into()))));
+
     let mut asked = serde_json::Map::new();
     asked.insert("name".to_owned(), "kid".into());
     asked.insert("role".to_owned(), "root".into());
@@ -4147,21 +4233,18 @@ async fn a_worktree_spawn_names_the_edits_its_child_starts_without() -> TestResu
     let dirty = Rig::new("base-dirty")?;
     std::fs::write(dirty.repo.join("README.md"), "edited\n")?;
     let head = git(&dirty.repo, &["rev-parse", "--short=8", "HEAD"])?;
-    let (next, notices) = spawn_reply(&dirty).await?;
-    let row = format!("the child starts at HEAD {head}, without 1 uncommitted path");
-    assert!(next.starts_with(&row), "{next}");
-    assert!(
-        notices.iter().any(|notice| notice.contains(&row)),
-        "{notices:?}"
-    );
+    for loaded in [true, false] {
+        let (next, notices) = spawn_reply(&dirty, loaded).await?;
+        let row = format!("the child starts at HEAD {head}, without 1 uncommitted path");
+        assert_eq!(next.contains("loaded"), loaded, "{next}");
+        assert!(next.starts_with(&row), "{next}");
+        assert!(notices.iter().any(|n| n.contains(&row)), "{notices:?}");
+    }
 
     let clean = Rig::new("base-clean")?;
-    let (next, notices) = spawn_reply(&clean).await?;
+    let (next, notices) = spawn_reply(&clean, false).await?;
     assert!(!next.contains("uncommitted"), "{next}");
-    assert!(
-        !notices.iter().any(|notice| notice.contains("uncommitted")),
-        "{notices:?}"
-    );
+    assert!(!notices.join("\n").contains("uncommitted"), "{notices:?}");
     Ok(())
 }
 
@@ -4171,7 +4254,7 @@ async fn a_worktree_spawn_whose_status_fails_still_names_the_head() -> TestResul
     let rig = Rig::new("base-unread")?;
     std::fs::write(rig.repo.join(".git/index"), "not an index\n")?;
     let head = git(&rig.repo, &["rev-parse", "--short=8", "HEAD"])?;
-    let (next, _) = spawn_reply(&rig).await?;
+    let (next, _) = spawn_reply(&rig, false).await?;
     let row = format!("the child starts at HEAD {head}; uncommitted paths not counted: git status");
     assert!(next.starts_with(&row), "{next}");
     assert!(next.contains("index"), "git's own cause is dropped: {next}");
@@ -4853,6 +4936,10 @@ fn an_orphan_whose_branch_squash_merged_is_a_free_slot() -> TestResult {
 fn a_question_git_could_not_answer_keeps_the_branch_and_says_why() -> TestResult {
     let rig = ladder("rung-kept")?;
     let pool = rig.pool(1)?;
+    // Incident: these 257 commits set off git's background gc, whose repack raced the reap's
+    // diff ("Could not read <commit>"), and the branch was kept for that reason instead.
+    git(&rig.repo, &["config", "gc.auto", "0"])?;
+    git(&rig.repo, &["config", "maintenance.auto", "false"])?;
     let lane = pool.claim("s-long", ClaimBase::Main)?;
     let slot = lane.slot();
     let branch = lane.branch().as_str().to_owned();

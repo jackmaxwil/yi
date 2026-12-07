@@ -1,0 +1,130 @@
+# Configuration
+
+Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `python3 scripts/guardrails/check_docs_reference.py --write`. Edit the source, then run it.
+
+`~/.yi/config.json` is the one config file. Every key is optional, and an unknown key is an error that names it. The console's settings pane (`⌥,`) and Yi Desktop's settings edit the same file; `yi debug config` prints what Yi read, secrets redacted.
+
+
+## Models
+
+| key | what it does | takes effect |
+|---|---|---|
+| `model` | provider/id a new session starts on; unset, models.primary decides. | next session |
+| `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
+| `models.primary` | the main role; wins over model when both are set. | next session |
+| `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
+| `models.summarizer` | compaction and session titles; unset, the primary. | next session |
+| `models.advisor` | naming one turns the advisor on; unset, it is off. | next session |
+| `models.classifier` | naming one (english) runs the local permission classifier. | daemon restart |
+| `models.selector` | naming one picks the lines that explain a cut bash output. | next session |
+| `models.webSearch` | OpenRouter model for web search; unset is deepseek/deepseek-v4-flash. | next session |
+| `webSearch.engine` | OpenRouter server-search engine; unset is exa. | next session |
+| `models.rewriter` | naming one restates a composer draft before it is sent; unset, no control is drawn. | next session |
+| `models.suggester` | naming one proposes a next prompt in the empty composer when a turn ends and you pause; unset, none is shown. | next session |
+| `rewrite.skill` | a skill whose body guides the rewriter after its own rules; unset, its rules alone. | next session |
+| `rewrite.length` | where the composer's improve control starts: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
+| `rewrite.thinking` | reasoning effort of the rewriter, clamped to its model; unset is low. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
+| `catalog.enabled` | false never fetches a provider's model list. | next session |
+| `catalog.refreshHours` | age past which a session refetches the list (24). | next session |
+| `routing.order` | provider names tried first, comma separated (DeepInfra, Together); others still serve if these fail. | next session |
+| `routing.only` | provider names allowed, comma separated; a request fails when none of them serves the model. | next session |
+| `providers` | endpoints you declare, each speaking one API, addressed provider/id, read once per process; edit in config.json. | daemon restart |
+
+## Permissions
+
+| key | what it does | takes effect |
+|---|---|---|
+| `permissions.mode` | the mode a run starts in; unset is auto. One of `auto`, `ask`, `yolo`. | next session |
+| `permissions.allowWrite` | directories the sandbox lets a run write besides the workspace, comma separated; --allow-write adds more. | next session |
+| `permissions.allow` | calls that run unasked, one per entry as TOOL PATTERN (bash cargo test*); a headless refusal prints the entry that would allow it. | next session |
+| `sandbox.egress` | hosts a contained command reaches unasked, beside the registries Yi seeds; any other host asks. | next session |
+| `sandbox.hostRecipes` | a call and the paths pinned to the trunk on origin, under which it runs outside the sandbox; edit in config.json. | next session |
+| `classifier.url` | the sidecar's address; unset, the daemon starts one. | daemon restart |
+| `classifier.timeoutMs` | one decision's deadline. | next session |
+| `classifier.threshold` | the confidence it acts on; unset is 0.9, 1 records without pointing. | next session |
+| `classifier.approve` | before approval existed: false waits for the user. | next session |
+| `classifier.approval` | when it answers an auto-mode ask; unset is instant. One of `instant`, `after-delay`, `wait-for-user`. | next session |
+| `classifier.allowAt` | confidence at which it allows a command. | next session |
+| `classifier.allowDestructiveAt` | confidence at which it allows a destructive one. | next session |
+| `classifier.askAt` | confidence below which it asks the person. | next session |
+| `classifier.askTimeoutSecs` | after-delay's wait before it answers; 0 never hands over. | next session |
+| `classifier.screenAt` | score at which outside text is marked as addressing the agent; unset is 0.8. | next session |
+| `classifier.screenMaxChars` | how much of a longer outside text the screen reads; unset is 96000. | next session |
+
+## Tools
+
+| key | what it does | takes effect |
+|---|---|---|
+| `bash.autoBackgroundMs` | a command running longer moves to the background; unset, never. | next session |
+| `edit.freeformGrammar` | send the patch language as a provider grammar. | next session |
+| `mcp.enabled` | turn MCP servers on. | next session |
+| `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
+| `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
+| `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
+| `plan.staleReminderTurns` | turns before an untouched plan is mentioned. | next session |
+| `plans.dir` | relative to the workspace; unset is .yi/plans. | next session |
+| `browser.engine` | the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin. One of `moli`, `chrome`. | console restart |
+| `browser.automation` | what the model drives pages with: moli, or agent-browser, the optional plugin. One of `moli`, `agent-browser`. | next session |
+
+## Agents
+
+| key | what it does | takes effect |
+|---|---|---|
+| `rlm.maxDepth` | how deep subagents may nest; unset is 1. | next session |
+| `mail.hopLimit` | letters a chain between sessions may run before a send is refused; unset is 20. | daemon restart |
+| `node.slots` | cap on live kernels this machine holds at once; unset is unlimited. | daemon restart |
+| `node.isolation` | placements a spawn may ask for; edit in config.json. | daemon restart |
+| `lanes.enabled` | start each root session in its own worktree. | next session |
+| `lanes.slots` | worktrees kept per repository. | next session |
+| `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
+| `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
+
+## Budget
+
+| key | what it does | takes effect |
+|---|---|---|
+| `spend.alertTokens` | a notice per multiple a session and its children cross. | next session |
+| `spend.alertUsd` | a notice per multiple of dollars a session crosses. | next session |
+| `spend.dayAlertUsd` | a notice per multiple spent in the local day. | next session |
+| `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
+| `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
+| `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
+
+## Interface
+
+| key | what it does | takes effect |
+|---|---|---|
+| `console.autoSide` | open the Review pane beside a session that edits files. | at once |
+| `console.titleIntro` | play the title animation when the console starts. | console restart |
+| `console.titleWeights` | scene name to weight, e.g. kali 8, echo 2; a weight of 0 turns a scene off, all zero turns the title off; edit in config.json. | console restart |
+| `console.sidebar` | the state the sidebar starts in: rail, full, or hidden; ⌥b cycles it and writes the state it lands on. One of `rail`, `full`, `hidden`. | console restart |
+| `console.projectOrder` | project directories in the order the sidebar lists them; dragging a project header or ⌥⇧↑↓ writes it. | console restart |
+| `browser.path` | a Chrome, Chromium or Moli to run instead of the engine's own; unset, the engine's is found. | console restart |
+| `telemetry.enabled` | write one span per request, tool call and turn beside the session. | next session |
+| `tui.pace` | the streaming speed in both UIs; 0 paints at once. | console restart |
+| `tui.follow` | slide one row, jump half a page, or hold still as text arrives; unset uses Reduce Motion, then page. One of `slide`, `page`, `still`. | at once |
+| `tui.typos` | underline a misspelled prose word in the composer with the Mac's own spelling checker; no marks elsewhere. | console restart |
+| `tui.complete` | the gray ending after the cursor: ngram uses the words of your recent prompts, apple the Mac's dictionary, auto both. One of `off`, `auto`, `ngram`, `apple`. | console restart |
+| `tui.autocorrect` | on space, replace the word just typed with the Mac's correction for it. | console restart |
+| `theme.dark` | a shipped theme or ~/.yi/themes/<name>.json for a dark terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
+| `theme.light` | a shipped theme or ~/.yi/themes/<name>.json for a light terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
+| `theme.callColor` | colour the code a tool call ran, a shell command or a notebook cell; off draws it in one tone. | console restart |
+| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off, the default, draws it in one grey tone with no colour at all. | console restart |
+| `theme.toolColor` | the older single switch: on colours the call and the result; off leaves the call its own colour and the result grey, the defaults above. | console restart |
+| `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
+| `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
+
+## Local
+
+| key | what it does | takes effect |
+|---|---|---|
+| `local.autoStart` | start a local engine when a session picks one of its models and nothing answers; unset is on. | at once |
+| `local.splash` | model, port and extra flags `yi local start splash` serves; set from /local or yi local. | at once |
+| `local.llamaCpp` | model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local. | at once |
+| `local.mlx` | model, port and extra flags `yi local start mlx` serves; set from /local or yi local. | at once |
+
+## Keys
+
+`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. The actions:
+
+`submit`, `insert-newline`, `abort`, `quit`, `history-prev`, `history-next`, `toggle-expand`, `toggle-hud`, `external-editor`, `focus-child`, `focus-parent`, `focus-next-sibling`, `focus-prev-sibling`, `raise-effort`, `lower-effort`, `cycle-model`, `cycle-model-back`, `open-model-picker`, `history-search`, `paste-image`, `cycle-rewrite`.

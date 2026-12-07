@@ -46,6 +46,7 @@ import forge_pr  # noqa: E402
 import forgejo_pr_comment  # noqa: E402
 import gitrun  # noqa: E402
 import ledger  # noqa: E402
+import tape  # noqa: E402
 import forge_tracking  # noqa: E402
 from check_commit_style import subject_errors  # noqa: E402
 from check_pr_metadata import CITE, DRAFT, section, template_problems  # noqa: E402
@@ -726,9 +727,44 @@ _BUILT = threading.Lock()
 _REFRESHED = []
 
 
-def token_free():
-    """The environment for a model or the PR's code: every variable named like a credential is out."""
-    return {k: v for k, v in os.environ.items() if not re.search("TOKEN|SECRET", k)}
+# Incident: the fixer's worker ran a pull request's lanes and hooks with OPENROUTER_API_KEY in their environment (2026-12-03),
+# and a deny-list then still passed AWS_ACCESS_KEY_ID and a proxy's user:pass: what runs PR code keeps only these names.
+URLS = re.compile(r"(?i:https?_proxy|all_proxy|no_proxy)|(?:UV|PIP)_(?:EXTRA_)?INDEX_URL")
+KEPT = re.compile(r"PATH|HOME|TMPDIR|USER|LOGNAME|SHELL|TERM|LANG|LC_\w+|TZ|CI|GITHUB_ACTIONS|NO_COLOR|CARGO_\w+|RUSTUP_\w+|RUST\w*|UV_CACHE_DIR|"
+                  r"PYTHON\w*|SSL_CERT_(?:FILE|DIR)|YI_\w+|BOT_ASK|FIXER_\w+|GIT_(?:AUTHOR|COMMITTER)_\w+|" + URLS.pattern)
+CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|_KEY(?:_ID)?$", re.I)
+# Exactly the keys yi strips from the model's own commands (yi_types::PROVIDER_KEY_VARS): any other would reach them.
+PROVIDER = re.compile(r"(?:ANTHROPIC|OPENAI|OPENROUTER|LYBER|GEMINI)_API_KEY")
+
+
+def token_free(model=False, source=None):
+    """The one rule for what a process's environment keeps: the names KEPT allows and no credential among them, any URL in
+    a value without its `user:pass@`; `model`, the one process that calls the model, adds the provider keys and YI_BIN.
+    Never the tape's path, so a model's own command cannot write rows onto the tape the shadow decides from."""
+    source = os.environ if source is None else source
+    kept = {k: re.sub(r"://[^/@\s]*@", "://", v) for k, v in source.items()
+            if KEPT.fullmatch(k) and not CREDENTIAL.search(k) and (model or k != "YI_BIN")}
+    return {**kept, **({k: v for k, v in source.items() if PROVIDER.fullmatch(k)} if model else {})}
+
+
+class Unpicked(RuntimeError):
+    """The yi a worker was handed (YI_BIN) is not there; a worker never builds or searches for one of its own."""
+
+
+# Incident: #2609's fix died on `cargo build` exit 101 and its comment held a traceback alone: cargo's own words were lost.
+BUILD_LINES = 30
+
+
+class Unbuilt(subprocess.CalledProcessError):
+    """yi did not build from the checkout; it reads as cargo's own last lines, scrubbed, with the cut named."""
+
+    def __str__(self):
+        lines = (self.stderr or "").strip().splitlines()
+        cut = (f"[… the last {BUILD_LINES} of {len(lines)} lines, cut at pr_review.BUILD_LINES; `cargo build -p yi-cli` on that "
+               "checkout prints them all]\n") if len(lines) > BUILD_LINES else ""
+        first = next((line for line in lines[:-BUILD_LINES] if line.startswith("error")), None)
+        lead = f"cargo's first error, above the lines below: {first}\n" if first else ""
+        return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; {lead}cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
 
 
 def yi_bin():
@@ -743,15 +779,22 @@ def yi_bin():
         path_yi = shutil.which("yi")
         debug = target / "debug/yi"
         candidates = [target / "dist/yi", target / "release/yi", debug, *([pathlib.Path(path_yi)] if path_yi else [])]
-        found = os.environ.get("YI_BIN") or next(
-            (str(p) for p in candidates if p.exists() and p.stat().st_mtime >= newest), None)
+        # Invariant: a given YI_BIN is the only yi, never a search: in the fixer's worker every other place is the PR's to write.
+        if (given := os.environ.get("YI_BIN")) and not os.path.isfile(given):
+            raise Unpicked(f"YI_BIN names {given}, which is no file")
+        found = given or next((str(p) for p in candidates if p.exists() and p.stat().st_mtime >= newest), None)
         if not found:
-            subprocess.run(["cargo", "build", "-q", "-p", "yi-cli"], cwd=ROOT, check=True, env=token_free())
+            built = subprocess.run(["cargo", "build", "-q", "-p", "yi-cli"], cwd=ROOT, capture_output=True, text=True, errors="replace", env=token_free())
+            if built.returncode:
+                raise Unbuilt(built.returncode, built.args, built.stdout, (built.stderr or "") + (built.stdout or ""))
             found = str(debug)
-        if not _REFRESHED and not os.environ.get("YI_BIN"):
-            # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's
-            # model as unknown; a failed refresh falls back to the bundle, and a pinned YI_BIN is left alone.
-            _REFRESHED.append(subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+        if not _REFRESHED:
+            # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's model as unknown. A pinned
+            # YI_BIN is left alone: the fixer's host refreshed with the key before it pinned one for a worker that has none.
+            _REFRESHED.append(given or subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+            code = getattr(_REFRESHED[-1], "returncode", 0)
+            print("yi: catalog not refreshed here: YI_BIN pins this yi" if given else
+                  f"yi: catalog refresh {f'exited {code}; the bundled catalog stands' if code else 'done'}")
         return found
 
 
@@ -872,6 +915,10 @@ def sdk_call(binary, schema, cwd, write, model, thinking, env, sessions, flags):
     return run
 
 
+# What a round's caller is asking for, set per worker thread, so a model launch goes on the tape named by its PR and lens.
+LAUNCH = threading.local()
+
+
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
         until=None, flags=(), attempts=None):
     """One `yi ask` answering `schema`; raises forge.Unanswered, and appends each attempt's (exit, error) to `attempts`. A reader runs under --confirm
@@ -890,12 +937,14 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         command += ["--model", model]
     if thinking:
         command += ["--thinking", thinking]
+    path = ask_path()
+    tape.launch({**getattr(LAUNCH, "row", {}), "model": model or "", "thinking": thinking or "", "path": path, "write": write})
     # Measured: 2 of the first 10 replayed rounds lost a lens to two malformed answers in a row,
     # and a forge round lost one to a host that closed mid-answer (exit 1, 503 provider_overloaded).
     # A lens reads PR text; the forge token it never needs stays out of its reach.
-    token_free_env = token_free()
+    token_free_env = token_free(model=True)
     sdk = sdk_call(command[0], schema, cwd, write, model, thinking, env if env is not None else token_free_env, sessions,
-                   flags) if ask_path() == "sdk" else None
+                   flags) if path == "sdk" else None
     # Incident: a fix that timed out was retried with a fresh window, and the runner killed the
     # pass at 45 minutes before it posted anything; a writer's retries share one budget.
     ends = time.monotonic() + deadline + 120
@@ -960,6 +1009,11 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
     raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
 
 
+def chosen_lenses(probes, diff, full_read, narrow=lambda fit: fit):
+    """The lenses a round over `diff` asks: every probe whose paths it touches, narrowed to those a retry still owes."""
+    return list(narrow({name: p for name, p in probes.items() if applies(p, added_at(diff), full_read)}).values())
+
+
 def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=None, carry=(), fix_note="", memory=(), narrow=lambda fit: fit,
                intent=None):
     body = pr.get("body") or ""
@@ -971,12 +1025,13 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     whole diff, a list): a finding that undoes a recorded cut or keep is dropped and its reason appended."""
     added = added_at(diff)
     own = added if own is None else own
-    chosen = list(narrow({name: p for name, p in probes.items() if applies(p, added, full_read)}).values())
+    chosen = chosen_lenses(probes, diff, full_read, narrow)
     unanswered = []
     records, whole, refused = intent or ((), "", [])
     against = 0
 
     def tried(what, *call):
+        LAUNCH.row = {"pr": pr.get("number"), "head": sha, "what": what if what.endswith(" lens") else "refuter"}
         try:
             return answer(*call)
         except forge.Unanswered as err:
@@ -1142,6 +1197,22 @@ def lost_only(probes, attempts, head, holds=on_head):
     return {name: p for name, p in probes.items() if p["id"] in (owed(attempts, head, holds) or ())} or probes
 
 
+def round_range(pr, rounds):
+    """(merge base, the base this round reads from, the diff it reads) for the PR's head, all from the checkout's git."""
+    git, sha = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS), pr["head"]["sha"]
+    git("fetch", "-q", "origin", pr["base"]["ref"])
+    merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
+
+    def is_ancestor(rev):
+        # A round's head a force-push dropped is in no history git holds, so exit 128 reads as "no".
+        try:
+            return forge_pr.ancestor(rev, sha)
+        except gitrun.Failed:
+            return False
+    base = delta_base(rounds, merge_base, is_ancestor, sha)
+    return (merge_base, *review_diff(git, merge_base, base, sha)[::-1])
+
+
 def read_pr(repo, number, allowed):
     """One round's reading of a PR, posted nowhere: the number it would take, its range and
     its findings. Raises forge.Unanswered when a lens or refuter stays silent."""
@@ -1153,16 +1224,7 @@ def read_pr(repo, number, allowed):
     inherit = [f for f in retry["findings"] if f.get("severity") in REPORTED and f.get("lens") not in INTAKE] if retry else []
     with checked_out(sha, f"refs/pull/{number}/head") as tree:
         git = functools.partial(forge_pr.git, timeout=forge_pr.GIT_SECS)
-        git("fetch", "-q", "origin", pr["base"]["ref"])
-        merge_base = git("merge-base", f"origin/{pr['base']['ref']}", sha, check=True)
-        def is_ancestor(rev):
-            # A round's head a force-push dropped is in no history git holds, so exit 128 reads as "no".
-            try:
-                return forge_pr.ancestor(rev, sha)
-            except gitrun.Failed:
-                return False
-        base = delta_base(rounds, merge_base, is_ancestor, sha)
-        diff, base = review_diff(git, merge_base, base, sha)
+        merge_base, base, diff = round_range(pr, rounds)
         whole = git("diff", f"{merge_base}..{sha}")
         own = added_at(whole)
         mine = set(own)
@@ -1591,7 +1653,7 @@ RECORDED = ROOT / "scripts/fixtures/review-rounds"
 def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0):
     """cmd_review on PR `number` at `head` over these comments, every forge and model call stubbed: (exit, the forge writes,
     the lenses asked, what it printed). `message` is the head commit's, `reread` what a comment reads as when fetched
-    alone, `hang` how many writes time out first."""
+    alone, `hang` how many writes time out first; with no `lens` the model call is the real `ask`."""
     writes, lenses, tree = [], [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-run-"))
     (tree / "a.py").write_text("x = 1\n")
     hung = [hang]
@@ -1616,7 +1678,7 @@ def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, n
 
     pr = {"number": number, "title": "t", "body": "", "head": {"sha": head}, "base": {"ref": "main"}}
     stubs = {"comments": lambda repo, n, timeout=None: list(notes), "authors": lambda: {BOT, "jack"}, "holds_for": lambda n, base: on_head,
-             "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), "ask": ask_,
+             "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), **({"ask": ask_} if lens else {}),
              "held": lambda n: contextlib.nullcontext(True), "POST_PAUSE": 0}
     saved, saved_forge = {k: globals()[k] for k in stubs}, (forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git)
     said = io.StringIO()
@@ -2074,6 +2136,46 @@ def cassette(path, replies, cost=0.0):
     return path
 
 
+def faux_shim(binary, reply, verbs, python=sys.executable):
+    """A stand-in yi's text: it notes the verb in `verbs`, swaps the model a bot names for the stand-in model answering the
+    cassette `reply`, and runs the real `binary`."""
+    return (f"#!{python}\nimport os, sys\nargs = sys.argv[1:]\nopen({str(verbs)!r}, 'a').write(args[0] + ' ')\nat = args.index('--model')\n"
+            f"args[at:at + 2] = ['--model', 'faux/faux-1', '--faux', {str(reply)!r}]\nos.execv({binary!r}, [{binary!r}, *args])\n")
+
+
+def round_cases(binary):
+    """A whole round on each BOT_ASK path, the real yi on the stand-in model: every lens the round picks for its diff
+    and each finding's refuter, and the same comment reaches the forge, its seconds aside."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-both-"))
+    finding = {"severity": "medium", "claim": "x is never read", "path": "a.py", "line": 1, "quote": "x = 1"}
+    try:
+        # One reply answers a lens and a refuter alike: each reads only its own keys.
+        reply = cassette(tmp / "round.jsonl", [json.dumps({"findings": [finding], "refuted": False, "reason": "holds"})], 0.25)
+        (tmp / "verbs").write_text("")
+        (tmp / "yi").write_text(faux_shim(binary, reply, tmp / "verbs"))
+        (tmp / "yi").chmod(0o755)
+        got = []
+        for path in ("cli", "sdk"):
+            with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": str(tmp / "yi"), "YI_REVIEW_MODEL": "bot/model",
+                                              "HOME": faux_home(tmp / path)["HOME"]}), \
+                    mock.patch.dict(globals(), JOB_ENDS=time.monotonic() + 300):
+                code, writes, _, said = run_review([], "a" * 40, lens=None)
+            got.append((code, [(m, url, re.sub(r"\bsecs=\d+|· \d+(?:m\d+)?s ·", "", body)) for m, url, body in writes], said))
+        verbs = (tmp / "verbs").read_text()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    (code, writes, said), sdk = got[0], got[1]
+    body = writes[0][2] if len(writes) == 1 else ""
+    # Each lens reports the finding and each finding meets one refuter, so half the calls are lenses, each is paid for,
+    # and a lost refuter, which keeps its finding and its cost, is ruled out by the round's own words.
+    lenses = body.count("| x is never read |")
+    if (code, writes) != sdk[:2] or code != 1 or lenses < 2 or f" cost={lenses * 0.5:.4f} " not in body or f" calls={lenses * 2} " not in body \
+            or "No answer after retries" in body or verbs != "ask " * lenses * 2 + "acp " * lenses * 2:
+        return [f"sdk: a round launched {verbs!r} and said {said[-300:]!r} through yi ask and {sdk[2][-300:]!r} through yi_sdk, reading "
+                f"{(code, writes)} and {sdk[:2]}"[:2400]]
+    return []
+
+
 def sdk_cases(binary):
     """BOT_ASK=sdk beside `yi ask` on the stand-in model: the same value, meter, repair, retries and refusals."""
     yi_sdk = sdk_module()
@@ -2465,6 +2567,7 @@ def selfcheck():
             out = pathlib.Path(cwd) / os.environ.get("CARGO_TARGET_DIR", "target") / "debug"
             out.mkdir(parents=True, exist_ok=True)
             (out / "yi").write_text("")
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
     subprocess.run, shutil.which, globals()["ROOT"] = build, (lambda name: None), root
     try:
@@ -2494,6 +2597,29 @@ def selfcheck():
         _REFRESHED.clear()
         os.utime(stale, (time.time() + 60, time.time() + 60))
         assert yi_bin() == str(stale) and not any(b[0] == "cargo" for b in builds), "a binary newer than the source is run as it is"
+        # A build that fails says what cargo said: its last lines, the cut named, a token-shaped word scrubbed.
+        said = [f"   Compiling crate{n} v0.1.0" for n in range(40)] + ["error[E0425]: cannot find value `gone` in this scope", "token: hunter2hunter2"]
+        subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 101, "", "\n".join(said))
+        stale.unlink()
+        (root / "target/debug/yi").unlink()
+        shutil.which = lambda name: None
+        try:
+            yi_bin()
+            raise AssertionError("a failed build of yi returned a binary")
+        except Unbuilt as err:
+            assert "error[E0425]" in str(err) and "exited 101" in str(err) and f"of {len(said)} lines" in str(err) and "hunter2" not in str(err), str(err)
+        # Incident: the fixer's worker searched the target its PR writes, so a planted newer dist/yi got the key (2026-12-03).
+        given, builds[:], _REFRESHED[:] = root / "given-yi", [], []
+        given.write_text("")
+        os.environ["YI_BIN"] = str(given)
+        assert yi_bin() == str(given) and not builds, ("a given YI_BIN is run, never a newer planted one, built or refreshed", builds)
+        given.unlink()
+        _REFRESHED.clear()
+        try:
+            yi_bin()
+            raise AssertionError("a missing YI_BIN fell back to a search or a build")
+        except Unpicked:
+            assert not builds, ("a missing YI_BIN built one", builds)
     finally:
         _REFRESHED.clear()
         subprocess.run, shutil.which, globals()["ROOT"] = keep[:3]
@@ -3127,14 +3253,24 @@ def selfcheck():
     bad, binary = switch_cases() + stand_in_cases(), built_yi()
     if not binary:
         print("skip pr_review sdk cases (no yi built: cargo build -p yi-cli, or set YI_BIN)")
-    assert not (bad := bad + (sdk_cases(binary) if binary else [])), "\n".join(bad)
+    assert not (bad := bad + (sdk_cases(binary) + round_cases(binary) if binary else [])), "\n".join(bad)
     print("ok   pr_review selfcheck")
 
 
 if __name__ == "__main__":
-    if "--selfcheck" in sys.argv[1:]:
-        with forge.watched():
-            selfcheck()
+    if {"--selfcheck", "--sdk-cases"} & set(sys.argv[1:]):
+        # The seal takes YI_BIN out, so the yi `--sdk-cases` runs on is read first.
+        binary = built_yi()
+        with forge.watched(), forge.sealed():
+            # Invariant: the job's clock was read at import, before the seal took REVIEW_JOB_STARTED out; the cases run on a fresh one.
+            JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
+            if "--selfcheck" in sys.argv[1:]:
+                selfcheck()
+            else:
+                # The cases a selfcheck skips where no yi is built, for the test lane, which always has one (python_sdk.rs).
+                bad = sdk_cases(binary) + round_cases(binary) if binary else ["sdk: no yi to run: YI_BIN names none and target/debug/yi is absent"]
+                assert not bad, "\n".join(bad)
+                print("ok   pr_review sdk cases")
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
     sys.exit(2)

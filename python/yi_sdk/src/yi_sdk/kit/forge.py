@@ -91,7 +91,7 @@ def paged(transport, url):
 
 
 BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "bridge", "forge_tracking",
-        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow")
+        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow", "review_program", "fixer_program")
 
 
 class Unconfirmed(str):
@@ -178,6 +178,69 @@ def watched():
         print(f"FAIL forge: {site} called the forge with no timeout")
     if untimed:
         raise SystemExit(1)
+
+
+# Every `fgj` a fenced selfcheck tried that no case's stand-in served; a selfcheck with any here has a hole to the forge.
+FENCED = []
+# Incident: FIXER_STOPS=shadow, set on the forge, reached the fixer's commit hook, whose selfcheck then refused every fix
+# for a day (2026-12-03). The switches a bot reads from its job; a selfcheck starts with none and sets what a case names.
+# Each with the values the workflows document for it; None is a path or a clock the guardrail fills in (`switched`).
+SWITCHES = {"FIXER_STOPS": ("shadow", "on"), "FIXER_TIER_SPLIT": ("on",), "FIXER_SHADOW": ("on",), "BOT_ASK": ("cli", "sdk"),
+            "QUEUE_ROWS": ("shadow", "on"), "QUEUE_SHADOW": ("on",), "REVIEW_SHADOW": ("on",), "STATE_REPORT": ("on",),
+            "MERGE_QUEUE": ("shadow", "on"), "RECORD_CHANGES": ("on",), "REVIEW_CAP": ("on",), "QUEUE_TAPE": None,
+            "REVIEW_JOB_STARTED": None, "YI_ROUND_AUTHORS": ("yi-bot,jack",), "YI_REVIEW_MODEL": ("openrouter/anthropic/claude-haiku-5.5",),
+            "YI_BIN": None, "CI": ("true",), "GITHUB_ACTIONS": ("true",)}
+ROUNDS = 1 + max(len(values or ()) for values in SWITCHES.values())
+
+
+def switched(n, out):
+    """The NAME=value words of guardrail round `n`: every switch at its n-th documented value (its last once they run
+    out), and in the final round each misspelled, so a selfcheck that reads any value of any switch fails somewhere."""
+    fill = {"QUEUE_TAPE": f"{out}/switched-{n}.tape", "REVIEW_JOB_STARTED": "1", "YI_BIN": f"{out}/switched-{n}-yi"}
+    return [f"{name}={fill[name] if values is None else values[min(n, len(values) - 1)][::-1 if n == ROUNDS - 1 else 1]}"
+            for name, values in SWITCHES.items()]
+
+
+@contextlib.contextmanager
+def sealed():
+    """Around a whole selfcheck: every switch in SWITCHES out of the environment, put back however it ends."""
+    import os
+
+    saved = {name: os.environ.pop(name) for name in SWITCHES if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+class Fenced(Exception):
+    """An `fgj` call a selfcheck's own stand-in did not answer, refused before any process ran."""
+
+
+@contextlib.contextmanager
+def fenced():
+    """Around a whole selfcheck: no `fgj` reaches a forge, whichever case forgot its stand-in. A call through
+    `subprocess.run` is refused as Fenced, and a process that slips past finds a refusing `fgj` first on PATH; both
+    land in FENCED. Invariant: two layers, so a mutant that removes one guard is still refused by the other."""
+    import os, pathlib, tempfile
+    from unittest import mock
+
+    real = subprocess.run
+
+    def run(command, *args, **options):
+        if not isinstance(command, str) and command and str(command[0]) == "fgj":
+            FENCED.append(" ".join(map(str, command[:8])))
+            raise Fenced(f"a selfcheck reached for the forge with no stand-in: {' '.join(map(str, command[:8]))}")
+        return real(command, *args, **options)
+    with tempfile.TemporaryDirectory(prefix="yi-fence-") as tmp:
+        shim, log = pathlib.Path(tmp, "fgj"), pathlib.Path(tmp, "reached")
+        shim.write_text(f'#!/bin/sh\necho "fgj $*" >> {log}\necho "fenced: no forge in a selfcheck" >&2\nexit 1\n')
+        shim.chmod(0o755)
+        try:
+            with mock.patch.object(subprocess, "run", run), mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}"}):
+                yield shim
+        finally:
+            FENCED.extend(log.read_text().splitlines() if log.exists() else [])
 
 
 def untimed_caller(transport):

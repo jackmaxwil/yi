@@ -465,8 +465,23 @@ class AcpTurn:
     answer_error: object = None
     events_dropped: object = None
     leftovers: object = None
+    check: object = None
     extra: object = None
-    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'leftovers': ('leftovers', 'Vec<HostSubagent>'), 'extra': ('extra', 'Map<String, Value>')}
+    WIRE = {'message_ids': ('messageIds', 'Vec<String>'), 'end': ('end', 'RunEnd'), 'kind': ('kind', 'FinalKind'), 'class_': ('class', 'Option<String>'), 'message': ('message', 'Option<String>'), 'usage': ('usage', 'Usage'), 'answer': ('answer', 'Option<Value>'), 'answer_error': ('answerError', 'Option<String>'), 'events_dropped': ('eventsDropped', 'Option<u64>'), 'leftovers': ('leftovers', 'Vec<HostSubagent>'), 'check': ('check', 'Option<CheckLine>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class CheckLine:
+    kind: object = None
+    commands: object = None
+    reds: object = None
+    reprompts: object = None
+    evidence: object = None
+    cap: object = None
+    cut: object = None
+    extra: object = None
+    WIRE = {'kind': ('kind', 'CheckKind'), 'commands': ('commands', 'Vec<String>'), 'reds': ('reds', 'u32'), 'reprompts': ('reprompts', 'u32'), 'evidence': ('evidence', 'String'), 'cap': ('cap', 'Option<u32>'), 'cut': ('cut', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
     __getitem__ = _key
 
 
@@ -892,4 +907,134 @@ class HostHeartbeat:
     __getitem__ = _key
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat}
+@dataclass(frozen=True)
+class HostWorktreeMerge:
+    branch: object = None
+    candidate: object = None
+    files: object = None
+    merged: object = None
+    check: object = None
+    parent_base: object = None
+    conflict_provenance: object = None
+    integrated: object = None
+    published: object = None
+    kept_yours: object = None
+    next: object = None
+    extra: object = None
+    WIRE = {'branch': ('branch', 'String'), 'candidate': ('candidate', 'String'), 'files': ('files', 'Vec<HostChangedFile>'), 'merged': ('merged', 'bool'), 'check': ('check', 'Option<Value>'), 'parent_base': ('parent_base', 'Option<String>'), 'conflict_provenance': ('conflict_provenance', 'Option<Value>'), 'integrated': ('integrated', 'Option<String>'), 'published': ('published', 'Option<Value>'), 'kept_yours': ('kept_yours', 'Option<Value>'), 'next': ('next', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostChangedFile:
+    path: object = None
+    added: object = None
+    removed: object = None
+    extra: object = None
+    WIRE = {'path': ('path', 'String'), 'added': ('added', 'u64'), 'removed': ('removed', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostWorktreeDiscard:
+    branch: object = None
+    candidate: object = None
+    discarded: object = None
+    stopped: object = None
+    merged: object = None
+    extra: object = None
+    WIRE = {'branch': ('branch', 'String'), 'candidate': ('candidate', 'String'), 'discarded': ('discarded', 'bool'), 'stopped': ('stopped', 'Option<String>'), 'merged': ('merged', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+class Entry:
+    TAG = 'type'
+
+    @dataclass(frozen=True)
+    class Message:
+        id: object = None
+        message: object = None
+        terminate: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'message': ('message', 'AgentMessage'), 'terminate': ('terminate', 'Option<bool>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class ModelChange:
+        id: object = None
+        provider: object = None
+        model_id: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'provider': ('provider', 'String'), 'model_id': ('modelId', 'String'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class ThinkingLevelChange:
+        id: object = None
+        thinking_level: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'thinking_level': ('thinkingLevel', 'String'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class ActiveToolsChange:
+        id: object = None
+        active_tool_names: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'active_tool_names': ('activeToolNames', 'Vec<String>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class Compaction:
+        id: object = None
+        summary: object = None
+        retained_tail: object = None
+        tokens_before: object = None
+        details: object = None
+        usage: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'summary': ('summary', 'String'), 'retained_tail': ('retainedTail', 'Vec<AgentMessage>'), 'tokens_before': ('tokensBefore', 'u64'), 'details': ('details', 'Option<Value>'), 'usage': ('usage', 'Option<Usage>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class BranchSummary:
+        id: object = None
+        from_id: object = None
+        summary: object = None
+        details: object = None
+        usage: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'from_id': ('fromId', 'String'), 'summary': ('summary', 'String'), 'details': ('details', 'Option<Value>'), 'usage': ('usage', 'Option<Usage>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class Custom:
+        id: object = None
+        custom_type: object = None
+        data: object = None
+        parent_id: object = None
+        seq: object = None
+        timestamp: object = None
+        WIRE = {'id': ('id', 'String'), 'custom_type': ('customType', 'String'), 'data': ('data', 'Option<Value>'), 'parent_id': ('parentId', 'Option<String>'), 'seq': ('seq', 'u64'), 'timestamp': ('timestamp', 'u64')}
+        __getitem__ = _key
+
+    @dataclass(frozen=True)
+    class Other:
+        raw: object = None
+
+    VARIANTS = {'message': Message, 'model_change': ModelChange, 'thinking_level_change': ThinkingLevelChange, 'active_tools_change': ActiveToolsChange, 'compaction': Compaction, 'branch_summary': BranchSummary, 'custom': Custom}
+
+
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat, 'HostWorktreeMerge': HostWorktreeMerge, 'HostChangedFile': HostChangedFile, 'HostWorktreeDiscard': HostWorktreeDiscard, 'Entry': Entry}

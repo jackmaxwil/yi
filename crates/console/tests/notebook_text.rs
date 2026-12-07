@@ -33,7 +33,7 @@ fn notebook_text_colours_codes_json_and_paths() {
             .any(|(text, style)| text == "FAILED" && style.fg == Some(Color::Indexed(1))),
         "{spans:?}"
     );
-    let path = yi_tui::card::tool_hue(&theme, "read");
+    let path = theme.cyan;
     assert!(
         spans
             .iter()

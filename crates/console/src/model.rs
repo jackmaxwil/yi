@@ -9,6 +9,7 @@ use yi_types::status_mark::StatusMark;
 
 use crate::app::port::RemotePort;
 use crate::layout::{PaneId, PaneIds, TileLayout};
+pub use crate::primes::Primes;
 
 pub use yi_types::wire::SessionId;
 
@@ -210,6 +211,7 @@ pub struct NbCell {
     pub number: usize,
     pub code: String,
     pub stdout: String,
+    pub stdout_capped: bool,
     pub stderr: String,
     pub result: Option<String>,
     /// The display-bundle mime the kernel named for `result`, absent when it named none.
@@ -271,53 +273,7 @@ pub enum PaneContent {
     Browser(Box<crate::browser::BrowserPane>),
 }
 
-pub struct Editor {
-    pub path: String,
-    pub text: Box<tui_textarea::TextArea<'static>>,
-    pub dirty: bool,
-    pub mtime: Option<std::time::SystemTime>,
-    pub stale: bool,
-    pub scroll_top: usize,
-    /// Drawn columns scrolled off the left edge; a long line is reached by sliding, not wrapping.
-    pub scroll_left: usize,
-    pub widest: Option<usize>,
-    pub lang: Option<String>,
-    pub primed: Option<(usize, yi_tui::highlight::Lang)>,
-    pub last_cursor: (usize, usize),
-    pub crlf: bool,
-    pub final_newline: bool,
-    pub workdir: String,
-}
-
-impl Editor {
-    pub fn primed_lang(&mut self) -> Option<yi_tui::highlight::Lang> {
-        let fresh = || self.lang.as_deref().and_then(yi_tui::highlight::lang_for);
-        let (from, mut lang) = match self.primed.take() {
-            Some((at, lang)) if at <= self.scroll_top => (at, lang),
-            _ => (0, fresh()?),
-        };
-        for line in self
-            .text
-            .lines()
-            .get(from..self.scroll_top)
-            .unwrap_or_default()
-        {
-            yi_tui::highlight::tokens(line, &mut lang);
-        }
-        self.primed = Some((self.scroll_top, lang.clone()));
-        Some(lang)
-    }
-
-    pub fn gutter(&self) -> usize {
-        self.text
-            .lines()
-            .len()
-            .max(1)
-            .to_string()
-            .len()
-            .saturating_add(1)
-    }
-}
+pub use crate::editor_model::{Editor, RowsKey};
 
 pub struct FileDiff {
     pub patch: String,

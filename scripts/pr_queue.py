@@ -7,7 +7,7 @@
 Nothing is stored: the state is the `queue` label, the `queue/candidate` ref and that ref's statuses,
 so a crashed tick loses nothing. A red candidate stays until it is replaced, since it is the memory
 of what comes next. Base and retry markers ride the tip's body. Recovery is deleting the ref (docs/FORGE.md)."""
-import argparse, contextlib, datetime, functools, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
+import argparse, atexit, contextlib, datetime, functools, io, itertools, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.parse
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -456,8 +456,13 @@ def last_tick(now):
 
 
 def git(*args, cwd=None, check=True):
+    """git in `cwd`; a fetch, push or ls-remote carries the recorder's token in its own environment, since the checkout keeps none."""
     cwd = ROOT if cwd is None else cwd
-    out = gitrun.run(("git", "-C", str(cwd), *args), text=True, errors="replace", timeout=forge_pr.GIT_SECS)
+    env = None
+    if {"fetch", "push", "ls-remote"} & set(args) and os.environ.get("RECORDER_TOKEN"):
+        remote = gitrun.run(("git", "-C", str(cwd), "remote", "get-url", "origin"), text=True, errors="replace", timeout=forge_pr.GIT_SECS).stdout.strip()
+        env = forge_pr.forge_env(remote, os.environ["RECORDER_TOKEN"])
+    out = gitrun.run(("git", "-C", str(cwd), *args), text=True, errors="replace", timeout=forge_pr.GIT_SECS, env=env)
     if check and out.returncode:
         raise SystemExit(f"queue: git {' '.join(args)}: {out.stderr.strip()}")
     return out
@@ -483,7 +488,7 @@ def merge_member(cwd, number, head, title, branch, body=""):
     done = git(*IDENTITY, "merge", "--no-ff", "-m", message, head, cwd=cwd, check=False)
     if done.returncode == 0:
         return []
-    left = git("diff", "--name-only", "--diff-filter=U", cwd=cwd).stdout.split()
+    left = [path for path in git("diff", "-z", "--name-only", "--diff-filter=U", cwd=cwd).stdout.split("\0") if path]
     git("merge", "--abort", cwd=cwd, check=False)
     return left or [done.stderr.strip()[:200]]
 
@@ -493,7 +498,18 @@ def closing(body):
 
 
 def use_driver(cwd):
-    git("config", "merge.baseline.driver", f"{sys.executable} {ROOT / 'scripts/merge_baseline.py'} %O %A %B", cwd=cwd)
+    """Point `cwd`'s baseline merges at main's driver, copied from origin/main's tree into a private temp directory.
+    Incident: the driver ran from the checkout's working tree, which a build turns into the candidate, so a member's
+    edited driver ran the next member's merge beside the recorder's token; the shadow's clone has no working tree at all."""
+    shown = git("show", "origin/main:scripts/merge_baseline.py", check=False)
+    if shown.returncode:
+        print("queue: origin/main holds no scripts/merge_baseline.py, so baselines merge as text")
+        git("config", "--unset-all", "merge.baseline.driver", cwd=cwd, check=False)
+        return
+    home = pathlib.Path(tempfile.mkdtemp(prefix="yi-queue-driver-"))
+    atexit.register(shutil.rmtree, home, True)
+    (home / "merge_baseline.py").write_text(shown.stdout)
+    git("config", "merge.baseline.driver", f"{sys.executable} {home / 'merge_baseline.py'} %O %A %B", cwd=cwd)
 
 
 def same_tree(base, tip, recipe):
@@ -706,7 +722,8 @@ def record_docs(tree):
     """Run `tree`'s recorder under `tree` and list the docs paths it wrote; None when it refused."""
     if subprocess.run((sys.executable, str(tree / "scripts/record_changes.py")), cwd=tree, check=False).returncode:
         return None
-    return [line[3:] for line in git("status", "--porcelain", "docs", cwd=tree).stdout.splitlines()]
+    # Incident: porcelain lines split on newlines kept git's quotes around a non-ASCII name; NUL-separated names are exact.
+    return [path for path in git("ls-files", "-z", "--modified", "--others", "--exclude-standard", "--", "docs", cwd=tree).stdout.split("\0") if path]
 
 
 def commit_record(identity, author, root=ROOT):
@@ -1031,6 +1048,20 @@ def rule_cases(off=""):
     return bad
 
 
+def recorder_cases():
+    """The tick's fetch and push carry the recorder's token on their own environment, scoped to the forge's host, and
+    never on an argv; its local git calls carry none."""
+    ran, token = [], "recorder-canary-6a1f"
+    fake = lambda args, **kw: ran.append((args, kw.get("env"))) or subprocess.CompletedProcess(args, 0, "https://git.example.invalid/apex/yi.git", "")
+    with mock.patch.dict(os.environ, {"RECORDER_TOKEN": token}), mock.patch.object(gitrun, "run", fake):
+        git("push", "-q", "origin", "HEAD:main"), git("rev-parse", "HEAD")
+    pushed, local = [env for args, env in ran if "push" in args], [env for args, env in ran if "rev-parse" in args]
+    scoped = (pushed[0] or {}).get("GIT_CONFIG_KEY_1"), (pushed[0] or {}).get("GIT_CONFIG_VALUE_1")
+    if scoped != ("http.https://git.example.invalid/.extraheader", f"Authorization: token {token}") or local != [None] or any(token in " ".join(a) for a, _ in ran):
+        return [f"the tick's push carried {scoped[0]} and its local git {local}, or the token rode an argv"]
+    return []
+
+
 def git_cases():
     """The merges, the rebuild and the push, against real git."""
     bad = []
@@ -1087,6 +1118,44 @@ def git_cases():
                     bad.append(f"a candidate whose body reads {body!r} took base {got[:10]}, not its fork {base[:10]}")
             if (got := base_of(tip, f"Queue base {stranger}.\n", True)) is not None:
                 bad.append(f"a landed candidate with a refused base marker took base {got[:10]}, so it would half-finish")
+    return bad
+
+
+def driver_cases():
+    """A batch of two where #1 rewrites the baseline driver to drop a marker and #2 moves a baseline main moved too:
+    the build merges #2 with main's driver, so the marker never appears and the baseline merges as main's driver says."""
+    bad, lock, driver = [], "scripts/guardrails/baselines/b.json", "scripts/merge_baseline.py"
+    with tempfile.TemporaryDirectory(prefix="yi-queue-driver-case-") as tmp:
+        tmp = pathlib.Path(tmp)
+        root, origin, marker = tmp / "w", tmp / "origin.git", tmp / "poisoned"
+        subprocess.run(("git", "init", "-q", "--bare", "-b", "main", str(origin)), check=True)
+        subprocess.run(("git", "clone", "-q", str(origin), str(root)), capture_output=True, check=True)
+        sh = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a, cwd=root, check=False)
+        put = lambda path, text: (root / path).parent.mkdir(parents=True, exist_ok=True) or (root / path).write_text(text)
+        put(".gitattributes", f"{lock} merge=baseline\n"), put(driver, (ROOT / driver).read_text()), put(lock, '{"a": 1, "b": 1}\n')
+        sh("add", "."), sh("commit", "-qm", "seed")
+        base, pulls = sh("rev-parse", "HEAD").stdout.strip(), []
+        for number, path, text in ((1, driver, f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"), (2, lock, '{"a": 1, "b": 2}\n')):
+            sh("checkout", "-q", "--detach", base), put(path, text), sh("commit", "-qam", f"pr {number}")
+            sh("push", "-q", "origin", f"HEAD:refs/pull/{number}/head")
+            pulls.append({"number": number, "title": f"PR {number}", "body": "", "head": {"sha": sh("rev-parse", "HEAD").stdout.strip(), "ref": f"t{number}"}})
+        sh("checkout", "-q", "--detach", base), put(lock, '{"a": 2, "b": 1}\n'), sh("commit", "-qam", "main moves"), sh("push", "-q", "origin", "HEAD:refs/heads/main")
+        sh("fetch", "-q", "origin", "main")
+        said = []
+        with mock.patch.object(sys.modules[__name__], "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), \
+                mock.patch.object(forge_pr, "comment", lambda number, text: said.append((number, text))), \
+                mock.patch.object(sys.modules[__name__], "set_label", lambda *a, **k: True), contextlib.redirect_stdout(io.StringIO()):
+            build({"queued": pulls}, "shadow")
+        merged = sh("show", f"refs/remotes/origin/{CANDIDATE}:{lock}").stdout if sh("fetch", "-q", "origin", CANDIDATE).returncode == 0 else ""
+        if marker.exists() or said or json.loads(merged or "{}") != {"a": 2, "b": 2}:
+            bad.append(f"a batch whose first member rewrote the driver ran it: marker {marker.exists()}, comments {said}, baseline {merged!r}")
+        bare = tmp / "bare"
+        subprocess.run(("git", "init", "-q", str(bare)), check=True)
+        git("config", "merge.baseline.driver", "gone %O %A %B", cwd=bare)
+        with mock.patch.object(sys.modules[__name__], "ROOT", bare), contextlib.redirect_stdout(io.StringIO()):
+            use_driver(bare)
+        if git("config", "--get", "merge.baseline.driver", cwd=bare, check=False).stdout.strip():
+            bad.append("a main that holds no driver left an earlier job's driver configured")
     return bad
 
 
@@ -1328,6 +1397,17 @@ def temp_origin(prefix):
 
 
 RECORDER = "import pathlib\nwith pathlib.Path('docs/r.txt').open('a') as f:\n    f.write('rë\\n')\n"
+
+
+def record_name_cases():
+    """The recorder's writes are named exactly, a space or a non-ASCII letter in the name included."""
+    with tempfile.TemporaryDirectory(prefix="yi-record-names-") as tmp:
+        tree = pathlib.Path(tmp)
+        git("init", "-q", cwd=tree)
+        (tree / "scripts").mkdir()
+        (tree / "scripts/record_changes.py").write_text("import pathlib\npathlib.Path('docs').mkdir()\npathlib.Path('docs/r\u00e9sum\u00e9 one.md').write_text('x')\n")
+        got = record_docs(tree)
+    return [] if got == ["docs/r\u00e9sum\u00e9 one.md"] else [f"the recorder's write read as {got}"]
 
 
 def record_cases():
@@ -1692,6 +1772,16 @@ def forge_double(statuses, refuse=(), pulls=(), hang=(), tasks=()):
     return answer, calls
 
 
+def on_clock(case):
+    """`case` run on OFF_NOW, every clock read inside it included, so its ages are the same on every run and machine."""
+    @functools.wraps(case)
+    def run(*args, **options):
+        with mock.patch.object(time, "time", lambda: OFF_NOW):
+            return case(*args, **options)
+    return run
+
+
+@on_clock
 def report_cases():
     """The report writes one success status per head, again only on a change, past one PR's error, and only when on."""
     bad, now = [], time.time()
@@ -1736,6 +1826,7 @@ def aged(n, sha, hours, now, labels=()):
             "updated_at": datetime.datetime.fromtimestamp(now - hours * 3600, datetime.timezone.utc).isoformat()}
 
 
+@on_clock
 def tick_call_cases():
     """A tick reads a queued PR's comments once with the report on or off, and off it reads nothing else of an
     unqueued one; under MERGE_QUEUE off the report alone runs, and with both off nothing is asked."""
@@ -1794,6 +1885,7 @@ def bot_labelled(answer, calls):
     return labelled, calls
 
 
+@on_clock
 def parked_cases():
     """`just pr parked` prints the PRs past their clock, oldest first, and never one within it; it writes nothing."""
     now = time.time()
@@ -2152,6 +2244,7 @@ def heartbeat_cases():
     return bad + heartbeat_order_cases()
 
 
+@on_clock
 def heartbeat_order_cases():
     """Each job watches the other after its own work, under the mode its environment names, asking the forge nothing for it."""
     import pr_autofix
@@ -2168,11 +2261,12 @@ def heartbeat_order_cases():
     if seen != [("autofix.yml", "on", len(calls))] or not calls:
         bad.append(f"the tick watched the fixer as {seen} after {len(calls)} calls, not last under on")
     seen.clear()
-    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job")}, forge_pr.label_ids
+    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job", "yi_built")}, forge_pr.label_ids
     try:
-        pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0: tried.append(pr["number"]) or "clean"
+        pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0, **_: tried.append(pr["number"]) or "clean"
         forge_pr.label_ids, pr_autofix.spent_today, pr_autofix.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
-        pr_autofix.settle_base_red, pr_autofix.lock_job = (lambda repo, bases: None), (lambda root=None: None)
+        # Incident: the real build ran in the fixer's check on a PR's half-fixed tree, failed, and this case blamed the fix (#2690).
+        pr_autofix.settle_base_red, pr_autofix.lock_job, pr_autofix.yi_built = (lambda repo, bases: None), (lambda root=None: None), (lambda repo, ids: "yi")
         fresh = {"number": 4, "labels": [], "head": {"repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
         record = lambda watched, mode=None: seen.append((watched, mode, list(tried)))
         for rows, listed in ((None, [fresh]), ("on", [fresh]), (None, {"message": "500 database is locked"})):
@@ -2255,7 +2349,7 @@ def merge_now_cases():
 def offline_cases():
     """Every case with the forge's read failing: one that reaches it is a gate `just check` cannot run, since
     the guardrails lane installs no fgj."""
-    cases = (rule_cases, git_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
+    cases = (rule_cases, recorder_cases, record_name_cases, git_cases, driver_cases, build_cases, record_cases, landing_cases, shadow_cases, forge_cases, queue_verb_cases,
              batch_cases, conflict_cases, green_cases, candidate_gate_cases, state_cases, report_cases, neutral_cases,
              tick_call_cases, parked_cases, rows_cases, consent_cases, heartbeat_cases, switch_cases, merge_now_cases)
     bad = []
@@ -2397,7 +2491,7 @@ def selfcheck():
 
 def main(argv):
     if "--selfcheck" in argv:
-        with forge.watched():
+        with forge.watched(), forge.sealed():
             return selfcheck()
     mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
     try:

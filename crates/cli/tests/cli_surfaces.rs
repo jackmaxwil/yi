@@ -71,10 +71,10 @@ fn login_logout_round_trip() -> TestResult {
     assert_eq!(stored["kind"], "key");
     assert_eq!(stored["access"], "sk-newgw");
 
-    // A dotted id config.json accepts logs in too; its token file name rewrites the dot.
+    // A dotted id config.json accepts logs in too, in a token file of its own.
     let dotted = login(&["login", "gw.local"], "sk-dotted\n")?;
     assert_eq!(dotted.status.code(), Some(0), "{:?}", dotted);
-    assert!(home.join(".yi/providers/tokens/gw_local.json").exists());
+    assert!(home.join(".yi/providers/tokens/gw.local.json").exists());
 
     // The documented path: the key comes from stdin, never argv.
     let saved = login(&["login", "openai"], "sk-test-pasted\n")?;
@@ -91,6 +91,12 @@ fn login_logout_round_trip() -> TestResult {
             0o600
         );
     }
+
+    // A shipped provider with no profile of its own takes the same pasted key.
+    assert!(stdout(&listed).contains("fireworks"), "{}", stdout(&listed));
+    let fireworks = login(&["login", "fireworks"], "fw_test_key\n")?;
+    assert_eq!(fireworks.status.code(), Some(0), "{:?}", fireworks);
+    assert!(home.join(".yi/providers/tokens/fireworks.json").exists());
 
     // A token whose profile was never written still logs out.
     std::fs::write(
@@ -782,9 +788,17 @@ fn undo_without_a_turn_end_restores_unscoped_and_says_so() -> TestResult {
     let sessions = workspace.0.join("home/sessions");
     let file = first_session_file(&sessions)?;
     let log = std::fs::read_to_string(&file)?;
-    let (kept, last) = log.trim_end().rsplit_once('\n').ok_or("one-line session")?;
-    assert!(last.contains(r#""at":"turnEnd""#), "{last}");
-    std::fs::write(&file, format!("{kept}\n"))?;
+    // Incident: a call's background tree snapshot can land after the turn end, so the turn end is
+    // found, not assumed last; a process that died before it wrote nothing after it either.
+    let end = (log.lines())
+        .position(|line| line.contains(r#""at":"turnEnd""#))
+        .ok_or("no turn end")?;
+    let kept: String = log
+        .lines()
+        .take(end)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&file, kept)?;
 
     let undone = workspace.yi(&["undo"])?;
     if git_missing(&undone) {

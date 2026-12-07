@@ -1,6 +1,7 @@
 """F1a: resume reads durable state; an attempt nobody can vouch for stays put (plan section 8.3)."""
 from __future__ import annotations
 
+import asyncio
 import unittest
 
 import yi.plan
@@ -42,7 +43,15 @@ class Resume(unittest.IsolatedAsyncioTestCase):
 
         await plan.todo(key="build", run=build, accept=accept)
         await plan.todo(key="deploy", after=["build"], delegate=Writer(accept=accept))
-        first = await plan.run(budget=0.2)
+        # Incident: a 0.2 s budget ran out before the build on a loaded machine; the run is stopped
+        # once the deploy child is up, the state this test needs, never after a duration.
+        first = await plan.run(detach=True)
+
+        async def deploying() -> None:
+            while not (ran and host.spawns):
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(deploying(), 60)
+        await first.stop()
         self.assertEqual((first.outcome, ran, host.spawns), ("unresolved", ["build"], 1))
 
         resumed = await Plan.resume(plan.id)

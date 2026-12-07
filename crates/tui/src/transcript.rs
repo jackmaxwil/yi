@@ -140,18 +140,14 @@ fn patch_targets(patch: &str) -> String {
     }
 }
 
-/// `Todos 7/7` from a todo result whose header counts every item done; None while work is open.
-pub(crate) fn todo_finished(text: &str) -> Option<String> {
-    let counts = text.lines().next()?.strip_prefix("Todos ")?;
-    let (done, rest) = counts.split_once('/')?;
-    let total = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-    (done == total && total.parse::<u64>().ok()? > 0).then(|| format!("Todos {total}/{total}"))
-}
-
 /// Incident: a command drawn on one row was coloured from that row, so a heredoc's Python read
 /// as shell; a cell keeps the lines it was called with, as it keeps a notebook cell's code.
 pub(crate) fn card_source(args: &Value) -> Value {
-    serde_json::json!({ "code": args.get("code"), "command": args.get("command") })
+    serde_json::json!({
+        "code": args.get("code"),
+        "command": args.get("command"),
+        "todo": args.get("todo"),
+    })
 }
 
 /// A result's own record replaces the call's; the command it ran, and what a job call asked

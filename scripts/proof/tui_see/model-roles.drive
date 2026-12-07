@@ -1,0 +1,19 @@
+#! console --size 120x44
+wait-frame 15000 command palette
+key alt-n
+wait-frame 10000 untitled
+key alt-,
+wait-frame 5000 Settings
+key right
+wait-frame 5000 which AI does what
+snap cards
+key down
+key down
+key enter
+wait-frame 5000 pick a model
+type haik
+snap picker
+key esc
+key a
+snap advanced
+quit

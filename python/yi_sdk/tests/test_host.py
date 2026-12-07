@@ -9,10 +9,20 @@ from yi_sdk import _core
 HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
 
 
+def exchanges(host=HOST):
+    """(request, reply) frame per recorded `_yi/host` exchange."""
+    lines = [json.loads(line) for line in host.read_text().splitlines()]
+    return zip(lines[::2], lines[1::2])
+
+
 def recorded(host=HOST):
     """(verb, payload, reply frame) per recorded `_yi/host` exchange."""
-    lines = [json.loads(line) for line in host.read_text().splitlines()]
-    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in zip(lines[::2], lines[1::2])]
+    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in exchanges(host)]
+
+
+def by_id(name):
+    """Each recorded `_yi/host` reply frame in the fixture `name`, by its request id."""
+    return {q["id"]: r for q, r in exchanges(HOST.with_name(name))}
 
 
 def answered(core, gen, reply):
@@ -114,8 +124,7 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(cut[0]["notice"], "[1 of 2 notes · limit 1 · memory.search(\"hook\", limit=2) for all]")
 
     def test_each_recorded_standing_work_reply_reads_as_the_kernels_does(self):
-        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v6.jsonl").read_text().splitlines())] * 2))}
+        frames = by_id("host-v6.jsonl")
         reply = lambda gen, rid: answered(self.core, gen, frames[rid])
         watchers, listed = reply(self.core.host("rlm_watch.list", {}, "Vec<Job>", "watchers"), "s0")
         plan, viewed = reply(self.core.plan_op("view", None, None, None, None), "s10")
@@ -135,8 +144,7 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(sent[0]["params"]["payload"], {"id": "watch-1"})
 
     def test_each_recorded_command_verb_reply_reads_as_the_kernels_does(self):
-        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v8.jsonl").read_text().splitlines())] * 2))}
+        frames = by_id("host-v8.jsonl")
         reply = lambda gen, rid: answered(self.core, gen, frames[rid])
         watcher, watched = reply(self.core.arm_watch("false", {"every": 3600, "fail_probe": None}), "k0")
         job, subscribed = reply(self.core.subscribe("clock://every 1h", {"label": "tick"}, {}), "k4")
@@ -157,8 +165,7 @@ class HostReplies(unittest.TestCase):
         self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
 
     def test_each_recorded_plan_reply_reads_as_the_kernels_plan_does(self):
-        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v10.jsonl").read_text().splitlines())] * 2))}
+        frames = by_id("host-v10.jsonl")
         run = lambda rid: lambda gen: answered(self.core, gen, frames[rid])[0]
         plan, sent = answered(self.core, yi_sdk.plan.opened(run("q0"), self.core, "rec", "q0"), frames["q0"])
         self.assertEqual((plan.id, plan.revision, sent[0]["params"]["payload"]),
@@ -184,6 +191,20 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(yi_sdk.Reader(budget=1000).note_blobs()[0]["spec"]["budget"], 1000)
         self.assertIn("CLIENT_FLOOR_MS", frames["q9"]["result"]["refusal"]["message"])
 
+    def test_each_recorded_worktree_reply_reads_as_the_kernels_does(self):
+        frames = by_id("host-v11.jsonl")
+        reply = lambda gen, rid: answered(self.core, gen, frames[rid])
+        red, sent = reply(self.core.merge_worktree("wt", "false"), "w3")
+        landed, _ = reply(self.core.merge_worktree("wm", None), "w5")
+        gone, dropped = reply(self.core.discard_worktree("wd", False), "w6")
+        self.assertEqual((red.merged, red["check"]["exit"], red.files, sent[0]["params"]["payload"]),
+                         (False, 1, (), {"target": "wt", "check": "false"}))
+        self.assertEqual((landed.merged, landed.published, landed.next), (True, "fast_forward", None))
+        self.assertEqual((gone.discarded, dropped[0]["params"]["payload"]), (True, {"target": "wd", "force": False}))
+        with self.assertRaises(yi_sdk.Failed) as unmerged:
+            reply(self.core.merge_worktree("wt", None), "w4")
+        self.assertIn("has no worktree", str(unmerged.exception))
+
     def test_a_contract_renders_as_the_kernels_does_and_names_its_checker_by_content(self):
         wire, blobs = yi_sdk.contract(yi_sdk.cmd("make -s check", critical=True)).render("inline")
         checker = wire["items"][0]["decider"]["cmd"]["checker"]
@@ -204,6 +225,43 @@ class HostReplies(unittest.TestCase):
         self.assertIsNone(self.core.hosted(ask("touch x", "_yi/host:sdk4")), "another request's ask")
         self.assertIsNone(self.core.hosted(ask("touch x", "")), "a cell's armed command")
         self.assertIsNone(self.core.hosted(ask("touch x", "call-1")), "a turn's own call")
+
+    def test_only_an_ask_about_a_cell_this_program_sent_reaches_approve(self):
+        ask = lambda code, call_id, cell: {"title": "ipython requires permission",
+                                           "description": "tool invocation is not read-only: ipython",
+                                           "subject": {"toolCall": {"toolCallId": call_id, "content": [
+                                               {"type": "diff", "changes": [], "patch": {"format": "git_patch", "text": code}}]}},
+                                           **({"_meta": {"yi": {"cell": cell}}} if cell else {})}
+        _, sent = answered(self.core, self.core.call("_yi/kernel_execute", {"sessionId": "s1", "code": "print(1)"}),
+                           {"result": {"callId": "user-1"}})
+        token = sent[0]["params"]["token"]
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-2", None)), "another client's cell, same code")
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-2", "theirs")), "another client's token")
+        call = self.core.hosted(ask("print(1) # a hook's rewrite", "user-1", token))
+        self.assertEqual((call.tool, call.args, call.id), ("ipython", {"code": "print(1) # a hook's rewrite"}, "user-1"))
+        ended = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "user-1", "status": "completed"}}}
+        pumped = self.core.pump()
+        next(pumped)
+        with self.assertRaises(StopIteration):
+            pumped.send(ended)
+        self.assertEqual((self.core.cells, self.core.cell_calls), ({}, {}), "an ended cell is still held")
+        self.assertIsNone(self.core.hosted(ask("print(1)", "user-1", token)), "an ended cell's token")
+
+    def test_a_closed_or_dropped_session_forgets_its_cells_tokens(self):
+        for end in ("close", "drop"):
+            core = _core.Core({"cwd": "/scratch"})
+            core.sid, core.attached = "s1", end == "close"
+            answered(core, core.call("_yi/kernel_execute", {"sessionId": "s1", "code": "1"}), {"result": {"callId": "user-1"}})
+            core.send("_yi/kernel_execute", {"sessionId": "s1", "code": "2"}).send(None)
+            if end == "close":
+                list(core.close())
+            else:
+                pumped = core.pump()
+                next(pumped)
+                with self.assertRaises(StopIteration):
+                    pumped.send(None)
+            self.assertEqual((core.cells, core.cell_calls), ({}, {}), f"a {end} kept a dead cell's token")
 
     def test_a_tree_is_refused_by_a_session_that_did_not_make_it(self):
         mine, theirs = object.__new__(yi_sdk.Session), object.__new__(yi_sdk.Session)
@@ -237,11 +295,8 @@ class HostReplies(unittest.TestCase):
             next(self.core.child_run("x", {"approve": "yolo"}))
         with self.assertRaises(TypeError) as child_word:
             _core.check({"fork": True}, False)
-        with self.assertRaises(yi_sdk.NotYet) as both:
-            _core.check({"isolation": "worktree"}, False)
         self.assertIn("a root's turn is yi.run or Session.start", str(root_word.exception))
         self.assertEqual(str(child_word.exception), "unknown option fork=; a child takes it: Session.run(prompt, fork=...)")
-        self.assertIn("a child takes it: Session.run(prompt, isolation=...)", str(both.exception))
 
 
 class Tools(unittest.TestCase):

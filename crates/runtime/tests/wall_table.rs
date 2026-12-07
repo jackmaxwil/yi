@@ -162,6 +162,10 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
 ];
 const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
     (
+        "effect:check",
+        "acp_check::a_launch_walled_sessions_check_reaches_nothing_its_wall_names",
+    ),
+    (
         "read",
         "wall_e2e::a_read_deny_binds_reads_and_a_write_deny_does_not",
     ),
@@ -721,7 +725,7 @@ async fn an_edit_to_a_write_walled_file_is_refused_at_the_seam() -> TestResult {
 async fn a_foreign_job_answers_as_unknown_through_the_gated_dispatch() -> TestResult {
     let exec = |wall: Wall| {
         let mut registry = HostRegistry::default();
-        registry.register_exec((std::env::temp_dir(), None), || None, None);
+        registry.register_exec((std::env::temp_dir(), None), || Ok(None), None);
         registry.with_wall(wall)
     };
     let (owner, other) = (
