@@ -2770,7 +2770,8 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
     with workspace(root, sha) as work:
         cut = None
         try:
-            # Incident: the kill came 60 s after the last turn could end, so 16 working fixes in two days died in their own commit hook.
+            # Incident: killed 60 s after its last turn could end, 16 working fixes in two days died in their own commit hook, so every kind
+            # is killed at the pass's end alone. A worker that truly hangs holds its pass till then; each step inside keeps its own timeout.
             fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, wall or job["ends"])
         except Slow as err:
             if kind != "findings" or not bundle_in(work, "kept.bundle"):

@@ -39,9 +39,9 @@ def loop_selfcheck(m):
                 got = err
             return got, calls
 
-        def writes(listed, cwd, model, prompt):
+        def writes(listed, cwd, model, prompt, text="fixed\n"):
             for n in listed:
-                (cwd / f"f{n}.txt").write_text("fixed\n")
+                (cwd / f"f{n}.txt").write_text(text)
             return {"summary": f"fixed {listed}", "declined": []}
         # The cheap tier changes nothing on every turn; the attempt climbs, and the tier above fixes it with the transcript.
         got, calls = run(1, lambda listed, cwd, model, prompt: writes(listed, cwd, model, prompt) if model == m.TIERS[1][0] else None)
@@ -92,7 +92,6 @@ def loop_selfcheck(m):
         # #2692: a worker killed mid-fix pushes what its commit hook had passed, as the hook judged it, and says what waits.
         head = m.sh(tmp, "git", "rev-parse", "origin/hooked").stdout.strip()
         kill = m.Slow("the fixer's worker (fix) was still running 5040 s in, past its pass's end, so it and its processes were killed")
-        put = lambda listed, cwd, text: [(cwd / f"f{n}.txt").write_text(text) for n in listed] and {"summary": f"wrote {listed}", "declined": []}
 
         def cut(k, behave):
             asked = []
@@ -116,18 +115,18 @@ def loop_selfcheck(m):
             and log[0].startswith(f"{m.pr_review.BOT}|{m.RATCHET}") and log[1].startswith(f"{m.pr_review.BOT}|Answer the findings")
         # Refused on each of its first tier's turns and passed on the next tier's, then killed in its second batch: the code,
         # then the Ratchet the hook judged it with, signed by the tier whose turn passed.
-        fields, asked, log, at = cut(4, lambda listed, cwd, n: put(listed, cwd, "one HOOKRED\n" if n <= m.TIER_TURNS else "one\n") if n <= m.TIER_TURNS + 1 else None)
+        fields, asked, log, at = cut(4, lambda listed, cwd, n: writes(listed, cwd, None, "", "one HOOKRED\n" if n <= m.TIER_TURNS else "one\n") if n <= m.TIER_TURNS + 1 else None)
         pushed = m.sh(tmp, "git", "show", "-s", "--format=%B", "origin/hooked").stdout
         if not mine(fields, log) or "was killed" not in fields["summary"] or len(asked) != m.TIER_TURNS + 2 or fields.get("model") != asked[-2] \
                 or f"with {asked[-2]};" not in pushed or "finding(s) 4." not in pushed or not m.pr_review.answered(pushed, 3, 7) \
                 or at("scripts/guardrails/baselines/request_budget.json") != "one\n":
             errs.append(f"a worker killed in its second batch read {fields!r} after {asked}, pushed {log} and {pushed[:300]!r}, not the batch as the hook passed it")
         # Killed while answering the hook's refusal of its second batch: the first is pushed and the refused one is not.
-        fields, _, log, at = cut(6, lambda listed, cwd, n: put(listed, cwd, "two\n" if n == 1 else "two HOOKRED\n") if n < 3 else None)
+        fields, _, log, at = cut(6, lambda listed, cwd, n: writes(listed, cwd, None, "", "two\n" if n == 1 else "two HOOKRED\n") if n < 3 else None)
         if not mine(fields, log) or at("f4.txt") != "a bug\n":
             errs.append(f"a worker killed after the hook refused its second batch read {fields!r} and pushed {log}, f4.txt {at('f4.txt')!r}")
         # A second batch that only declined changed no file, so the push stays the first batch's and names 4 to 6 as waiting still.
-        fields, _, log, at = cut(7, lambda listed, cwd, n: put(listed, cwd, "three\n") if n == 1 else
+        fields, _, log, at = cut(7, lambda listed, cwd, n: writes(listed, cwd, None, "", "three\n") if n == 1 else
                                  {"summary": "all wrong", "declined": [{"n": i, "reason": "f.txt:1 shows it"} for i in listed]} if n == 2 else None)
         pushed = m.sh(tmp, "git", "show", "-s", "--format=%B", "origin/hooked").stdout
         if not mine(fields, log) or "finding(s) 4, 5, 6, 7." not in pushed:
