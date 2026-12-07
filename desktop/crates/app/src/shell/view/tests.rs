@@ -685,10 +685,15 @@ fn every_built_pane_of_everything_draws_its_own_mockup_state() -> Check {
 }
 
 #[test]
-fn the_status_bar_says_how_long_the_server_took_to_answer() -> Check {
+fn the_status_bar_says_the_servers_version_and_how_long_it_took_to_answer() -> Check {
     let shown = runtime("shell/mockup")?.elements();
     let bar = row_text(&shown, "shell.status-bar")?;
-    assert!(bar.ends_with("yi serve 12 ms"), "{bar:?}");
+    assert!(bar.ends_with("yi serve 0.1041.0 · 12 ms"), "{bar:?}");
+    let said = format!(
+        "Yi Desktop {} is talking to yi 0.1041.0; they differ",
+        env!("ARCHITECTURE_VERSION")
+    );
+    assert!(bar.contains(&said), "{bar:?}");
     Ok(())
 }
 

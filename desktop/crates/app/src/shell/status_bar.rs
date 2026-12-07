@@ -183,6 +183,13 @@ fn left(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
     out
 }
 
+/// The notice for a server built from another version of Yi than this app; nothing is replaced.
+fn differs(server: &str) -> Option<String> {
+    let own = env!("ARCHITECTURE_VERSION");
+    (!server.is_empty() && server != own)
+        .then(|| format!("Yi Desktop {own} is talking to yi {server}; they differ"))
+}
+
 fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
     let wire = &hub.model.wire;
     let mut out = Vec::new();
@@ -207,12 +214,27 @@ fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
         let noun = if agents == 1 { "agent" } else { "agents" };
         out.push(item("agents").child(words(format!("{agents} {noun}"), tokens.faint)));
     }
-    // Up, the link says how long the server took to answer; a replay timed nothing.
+    // Up, the link says the server's version and how long it took to answer; a replay timed nothing.
     let link = match &wire.link {
-        Link::Up { latency, .. } => latency.map(|took| format!("{} ms", took.0)),
+        Link::Up {
+            server, latency, ..
+        } => Some(
+            [
+                Some(server.clone()).filter(|version| !version.is_empty()),
+                latency.map(|took| format!("{} ms", took.0)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        )
+        .filter(|state| !state.is_empty()),
         Link::Starting => Some("starting".to_owned()),
         Link::Down { .. } => Some("offline".to_owned()),
     };
+    if let Link::Up { server, .. } = &wire.link {
+        out.extend(differs(server).map(|said| item("differ").child(words(said, tokens.warn))));
+    }
     out.push(
         item("server")
             .child(words("yi serve", tokens.dim))
@@ -248,6 +270,40 @@ mod tests {
     use yd_core::wire::replay::play;
 
     use super::*;
+
+    /// A server restarted onto a newer build answers `initialize` again: the bar must name the
+    /// version of the new answer, and say nothing once it matches this app.
+    #[test]
+    fn the_server_version_follows_each_initialize_and_a_difference_is_said()
+    -> Result<(), Box<dyn Error>> {
+        let own = env!("ARCHITECTURE_VERSION");
+        let mut model = Model::default();
+        let up = |server: &str| {
+            Msg::Wire(WireEvent::Up {
+                at: Millis(1),
+                server: server.to_owned(),
+                latency: None,
+            })
+        };
+        step(&mut model, up("0.0.0-old"));
+        let Link::Up { server, .. } = &model.wire.link else {
+            return Err("link is not up".into());
+        };
+        assert_eq!(
+            differs(server),
+            Some(format!(
+                "Yi Desktop {own} is talking to yi 0.0.0-old; they differ"
+            ))
+        );
+        step(&mut model, up(own));
+        let Link::Up { server, .. } = &model.wire.link else {
+            return Err("link is not up".into());
+        };
+        assert_eq!(server, own);
+        assert_eq!(differs(server), None);
+        assert_eq!(differs(""), None);
+        Ok(())
+    }
 
     /// Dogfood: "turn 1 · 0m" after a 3 m 38 s turn. The running app never ticks the model's
     /// clock; the time comes with the wire's events, as here.
