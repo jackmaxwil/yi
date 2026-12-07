@@ -752,6 +752,14 @@ pub struct AcpWorkerReplaceParams {
         skip_serializing_if = "Option::is_none"
     )]
     pub binary: Option<String>,
+    /// The whole-server form only: a kernel variable its snapshot cannot hold stops blocking, and
+    /// is lost when its worker retires.
+    #[serde(
+        rename = "acceptKernelLoss",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub accept_kernel_loss: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -778,6 +786,15 @@ pub struct AcpServerReplaceResult {
     pub binary: String,
     pub sessions: Vec<String>,
     pub failed: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A server upgrade held until these blockers clear, after which it runs by itself: the error
+/// `data` of a held `_yi/worker_replace`, and `_meta.yi.upgrade` of `initialize`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpUpgradeWaiting {
+    pub waiting: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

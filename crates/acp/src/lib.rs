@@ -872,8 +872,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "session/prompt" => state.prompt(id.clone(), &params, false),
                         "_yi/queue" => state.prompt(id.clone(), &params, true),
                         "_yi/prepare_replace" => {
-                            let inventory = params.get("inventory") == Some(&Value::Bool(true));
-                            Some(Ok(state.prepare_replace(inventory).await))
+                            let asked = |key: &str| params.get(key) == Some(&Value::Bool(true));
+                            let (inventory, loss) = (asked("inventory"), asked("acceptKernelLoss"));
+                            Some(Ok(state.prepare_replace(inventory, loss).await))
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),

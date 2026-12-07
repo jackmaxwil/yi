@@ -32,6 +32,11 @@ pub(crate) struct Swaps {
     pub(crate) image: crate::daemon::handover::Image,
     /// The file a handover onto failed; a connect does not try that same file again.
     pub(crate) upgrade_failed: Option<crate::daemon::handover::Stamp>,
+    pub(crate) pending: Option<crate::daemon::handover::Pending>,
+    /// The file the last probe passed, so a held upgrade's retries do not start it again.
+    pub(crate) probed: Option<crate::daemon::handover::Stamp>,
+    /// Set from the accept's pause until it resumes: client requests are refused, not served.
+    pub(crate) retiring: bool,
 }
 
 impl Swaps {
@@ -230,7 +235,8 @@ impl Supervisor {
                 return self.send_client(client, error_frame(id, BUSY, &refused));
             }
             (None, None) => {
-                let whole = crate::daemon::handover::Trigger::Asked(client, id);
+                let accept = asked.accept_kernel_loss;
+                let whole = crate::daemon::handover::Trigger::Asked(client, id, accept);
                 let _queued = self.input.send(Input::Upgrade(whole));
                 return;
             }
@@ -522,7 +528,7 @@ impl Supervisor {
 
 impl AcpState {
     /// Every reason this worker may not be replaced, named; empty means it may.
-    pub(crate) fn replace_blockers(&self) -> Vec<String> {
+    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool) -> Vec<String> {
         let mut blockers: Vec<String> = self
             .building
             .keys()
@@ -543,7 +549,7 @@ impl AcpState {
                 if kernel.user_cell_running() {
                     blockers.push(format!("session {id} is running a kernel cell"));
                 }
-                if kernel.lossy() {
+                if kernel.lossy() && !accept_kernel_loss {
                     blockers.push(format!(
                         "session {id} has a kernel variable its snapshot cannot hold"
                     ));
@@ -577,8 +583,8 @@ impl AcpState {
 
     /// `_yi/prepare_replace`: the inventory, then a checked flush of every kernel so the next worker
     /// boots the same variables; `inventory` stops before the flush, so no root flushes alone.
-    pub(crate) async fn prepare_replace(&mut self, inventory: bool) -> Value {
-        let blockers = self.replace_blockers();
+    pub(crate) async fn prepare_replace(&mut self, inventory: bool, accept_loss: bool) -> Value {
+        let blockers = self.replace_blockers(accept_loss);
         if !blockers.is_empty() || inventory {
             let prepared = blockers.is_empty();
             return json!({"prepared": prepared, "blockers": blockers, "sessions": []});
@@ -590,7 +596,7 @@ impl AcpState {
             }
         }
         // A scheduler wake can start a turn while the disposes are awaited, so ask again.
-        let blockers = self.replace_blockers();
+        let blockers = self.replace_blockers(accept_loss);
         if !blockers.is_empty() {
             return json!({"prepared": false, "blockers": blockers, "sessions": []});
         }

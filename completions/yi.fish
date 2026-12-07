@@ -60,6 +60,7 @@ complete -c yi -l isolation -r -d 'with ask or acp: worktree claims a lane even 
 complete -c yi -l fix -d 'let doctor or gc change what it reports'
 complete -c yi -l binary -d 'with worker replace: the built yi to serve from now on' -r -F
 complete -c yi -l if-running -d 'with worker replace: no daemon is a success'
+complete -c yi -l accept-kernel-loss -d 'with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back'
 complete -c yi -l adopt -d 'with serve: take over the socket a replaced server passes on'
 complete -c yi -l socket -r -F -d 'daemon socket path'
 complete -c yi -l headless -d 'drive the tui or console without a terminal'

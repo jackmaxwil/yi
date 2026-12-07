@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 use yi_types::acp::{DaemonHandover, DaemonHandoverRoot};
-use yi_types::acp_method::AcpServerReplaceResult;
+use yi_types::acp_method::{AcpServerReplaceResult, AcpUpgradeWaiting};
 
 use super::{ClientId, Input, SessionEntry, Supervisor, error_frame, result_frame};
 use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
@@ -23,6 +23,9 @@ use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 /// resumes.
 const READY: Duration = Duration::from_secs(RESTORE_TIMEOUT.as_secs() + 30);
 const PROBE: Duration = Duration::from_secs(10);
+/// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
+/// idle before its worker stops counting it as running, and some blockers end with no report.
+const RETRY: Duration = Duration::from_secs(2);
 const RESTARTING: &str = "the server is restarting onto a new build; nothing was sent; retry";
 
 /// The file at the path a process started from, as it was then.
@@ -104,11 +107,40 @@ impl Image {
     }
 }
 
-/// What asked for the upgrade: a request answered either way, or a connecting client whose
-/// `initialize` is answered only if this server stays.
+/// What asked for the upgrade: a request answered either way (true accepts kernel loss), a
+/// connecting client whose `initialize` is answered only if this server stays, or a pending one.
 pub(crate) enum Trigger {
-    Asked(ClientId, Value),
+    Asked(ClientId, Value, bool),
     Connect(ClientId, Value, Value),
+    Idle,
+}
+
+/// An upgrade a blocker refused, for the file `stamp` names; new turns are never held back for
+/// it, and an acceptance of kernel loss holds only for that file.
+pub(crate) struct Pending {
+    pub(crate) waiting: AcpUpgradeWaiting,
+    accept_kernel_loss: bool,
+    stamp: Option<Stamp>,
+    armed: bool,
+}
+
+enum Then {
+    Retry,
+    Remember,
+    Wait(Vec<String>),
+}
+
+/// Queues the next attempt of a held upgrade, one at a time.
+fn arm(sup: &mut Supervisor) {
+    let Some(pending) = sup.swap.pending.as_mut().filter(|pending| !pending.armed) else {
+        return;
+    };
+    pending.armed = true;
+    let input = sup.input.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(RETRY).await;
+        let _ = input.send(Input::Upgrade(Trigger::Idle));
+    });
 }
 
 /// The listening socket, the task accepting on it, and the ledger's writer: what a handover
@@ -198,16 +230,50 @@ fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Requests wait, answers pass: nothing a client starts may reach a worker being retired.
+impl Supervisor {
+    /// The answer names an upgrade this server waits to make, and what it waits on.
+    pub(crate) fn initialize(&mut self, client: ClientId, id: Value, frame: &Value) {
+        let requested = frame
+            .pointer("/params/protocolVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let line = match crate::negotiate(requested) {
+            Ok(agreed) => {
+                let mut result = json!({
+                    "protocolVersion": agreed,
+                    "info": {"name": "yi", "version": self.options.agent_version},
+                    "capabilities": {"session": {"delete": {}}},
+                    "authMethods": [],
+                });
+                if let Some(pending) = &self.swap.pending {
+                    result["_meta"] = json!({"yi": {"upgrade": pending.waiting}});
+                }
+                result_frame(id, result)
+            }
+            Err(message) => error_frame(id, -32602, &message),
+        };
+        self.send_client(client, line);
+    }
+}
+
+/// Requests wait, answers pass: nothing a client starts may reach a worker being retired. Until
+/// the accept pauses nothing is, and the prepare after it asks every worker again.
 async fn aside(sup: &mut Supervisor, event: Input, stop: &mut bool) {
     match event {
+        Input::ClientLine(..) | Input::Mail(_) if !sup.swap.retiring => sup.step(event).await,
         Input::ClientLine(client, frame) if frame.get("method").is_some() => {
             if let Some(id) = frame.get("id").cloned() {
                 sup.send_client(client, error_frame(id, BUSY, RESTARTING));
             }
         }
-        Input::Upgrade(Trigger::Asked(client, id) | Trigger::Connect(client, id, _)) => {
+        Input::Upgrade(Trigger::Asked(client, id, _) | Trigger::Connect(client, id, _)) => {
             sup.send_client(client, error_frame(id, BUSY, RESTARTING));
+        }
+        Input::Upgrade(Trigger::Idle) => {
+            if let Some(pending) = &mut sup.swap.pending {
+                pending.armed = false;
+            }
+            arm(sup);
         }
         // Incident: the mail poll finds a waiting request again every two seconds, so whichever
         // server serves next wakes it; a wake now would start a turn on a retiring worker.
@@ -487,18 +553,22 @@ async fn attempt(
     rx: &mut mpsc::UnboundedReceiver<Input>,
     served: &mut Served,
     stop: &mut bool,
-) -> Result<AcpServerReplaceResult, (String, bool)> {
+    accept: bool,
+) -> Result<AcpServerReplaceResult, (String, Then)> {
     if let Some(busy) = sup.swap.active_root() {
-        return Err((
-            format!("a worker replacement is in progress for {busy}"),
-            false,
-        ));
+        let why = format!("a worker replacement is in progress for {busy}");
+        return Err((why.clone(), Then::Wait(vec![why])));
     }
-    probe(&sup.swap.image.path)
-        .await
-        .map_err(|why| (why, true))?;
+    let stamp = sup.swap.image.stale();
+    if sup.swap.probed != stamp {
+        probe(&sup.swap.image.path)
+            .await
+            .map_err(|why| (why, Then::Remember))?;
+        sup.swap.probed = stamp;
+    }
+    let ask = json!({"inventory": true, "acceptKernelLoss": accept});
     let roots: HashMap<String, Value> = (sup.workers.keys())
-        .map(|root| (root.clone(), json!({"inventory": true})))
+        .map(|root| (root.clone(), ask.clone()))
         .collect();
     let named = blockers(
         &ask_all(
@@ -511,16 +581,18 @@ async fn attempt(
         )
         .await,
     );
-    if !named.is_empty() || *stop {
-        let why = if *stop {
-            "the server was stopped".to_owned()
-        } else {
-            named.join("; ")
-        };
-        return Err((why, false));
+    if *stop {
+        return Err(("the server was stopped".to_owned(), Then::Retry));
+    }
+    if !named.is_empty() {
+        return Err((named.join("; "), Then::Wait(named)));
     }
     served.pause();
-    let roots: HashMap<String, Value> = roots.into_keys().map(|root| (root, json!({}))).collect();
+    sup.swap.retiring = true;
+    let ask = json!({"acceptKernelLoss": accept});
+    let roots: HashMap<String, Value> = (roots.into_keys())
+        .map(|root| (root, ask.clone()))
+        .collect();
     let answers = ask_all(
         sup,
         rx,
@@ -546,7 +618,7 @@ async fn attempt(
     let prepared: Vec<String> = record.roots.iter().map(|root| root.cwd.clone()).collect();
     retire(sup, rx, &prepared, stop).await;
     let outcome = if *stop {
-        Err(("the server was stopped".to_owned(), false))
+        Err(("the server was stopped".to_owned(), Then::Retry))
     } else if named.is_empty() {
         hold_ledger(sup, served);
         let written = write_record(&sup.options.socket, &record);
@@ -554,9 +626,9 @@ async fn attempt(
             Ok(()) => successor(sup, served).await,
             Err(why) => Err(why),
         }
-        .map_err(|why| (why, true))
+        .map_err(|why| (why, Then::Remember))
     } else {
-        Err((named.join("; "), false))
+        Err((named.join("; "), Then::Wait(named)))
     };
     if outcome.is_err() {
         let _gone = std::fs::remove_file(record_path(&sup.options.socket));
@@ -570,21 +642,18 @@ async fn attempt(
             let binary = binary.unwrap_or_else(|| sup.swap.image.path.clone());
             let _sessions = sup.notify_replaced(root, generation, &binary);
         }
+        sup.swap.retiring = false;
         if let Err(error) = served.accept(sup.input.clone()) {
             // Invariant: a server that cannot accept stops and unlinks its socket, so the next
             // client starts a new one instead of waiting in a backlog nobody reads.
             *stop = true;
-            return Err((
-                format!("the socket could not be accepted on again: {error}"),
-                true,
-            ));
+            let why = format!("the socket could not be accepted on again: {error}");
+            return Err((why, Then::Remember));
         }
         if !failed.is_empty() {
             let why = outcome.err().map(|(why, _)| why).unwrap_or_default();
-            return Err((
-                format!("{why}; restored with failures: {}", failed.join("; ")),
-                true,
-            ));
+            let why = format!("{why}; restored with failures: {}", failed.join("; "));
+            return Err((why, Then::Remember));
         }
     }
     outcome
@@ -599,40 +668,81 @@ pub(crate) async fn upgrade(
 ) -> bool {
     let mut stop = false;
     let stamp = sup.swap.image.stale();
-    if let Trigger::Connect(client, id, frame) = &trigger
-        && (stamp.is_none() || stamp == sup.swap.upgrade_failed)
-    {
-        sup.initialize(*client, id.clone(), frame);
-        return false;
+    let gone = stamp.is_none() || stamp == sup.swap.upgrade_failed;
+    if gone {
+        sup.swap.pending = None;
     }
-    let outcome = attempt(sup, rx, served, &mut stop).await;
+    if let Some(pending) = &mut sup.swap.pending {
+        pending.armed &= !matches!(trigger, Trigger::Idle);
+        if pending.stamp != stamp {
+            (pending.stamp, pending.accept_kernel_loss) = (stamp, false);
+        }
+    }
+    match &trigger {
+        Trigger::Connect(client, id, frame) if gone => {
+            sup.initialize(*client, id.clone(), frame);
+            return false;
+        }
+        Trigger::Idle if sup.swap.pending.is_none() => return false,
+        Trigger::Asked(..) | Trigger::Connect(..) | Trigger::Idle => {}
+    }
+    let pending = sup.swap.pending.as_ref();
+    let accept = matches!(trigger, Trigger::Asked(_, _, true))
+        || pending.is_some_and(|pending| pending.accept_kernel_loss);
+    let outcome = attempt(sup, rx, served, &mut stop, accept).await;
     if stop {
         let _ = sup.input.send(Input::Shutdown);
     }
+    let staying = outcome.is_err();
     match (outcome, trigger) {
-        (Ok(ready), Trigger::Asked(client, id)) => {
+        (Ok(ready), Trigger::Asked(client, id, _)) => {
             let ready = serde_json::to_value(ready).unwrap_or_default();
             sup.send_client(client, result_frame(id, ready));
-            true
         }
-        (Ok(_), Trigger::Connect(..)) => true,
-        (Err((why, remember)), trigger) => {
-            if remember {
+        (Ok(_), Trigger::Connect(..) | Trigger::Idle) => {}
+        (Err((why, Then::Wait(waiting))), trigger) => {
+            let pending = sup.swap.pending.get_or_insert_with(|| Pending {
+                waiting: AcpUpgradeWaiting::default(),
+                accept_kernel_loss: false,
+                stamp,
+                armed: false,
+            });
+            pending.accept_kernel_loss |= accept;
+            pending.waiting.waiting = waiting;
+            let data = serde_json::to_value(&pending.waiting).unwrap_or_default();
+            arm(sup);
+            match trigger {
+                Trigger::Asked(client, id, _) => {
+                    let held = format!(
+                        "server upgrade held until these finish: {why}; it then runs by itself"
+                    );
+                    let error = json!({"code": BUSY, "message": held, "data": data});
+                    let line = json!({"jsonrpc": "2.0", "id": id, "error": error});
+                    sup.send_client(client, line.to_string());
+                }
+                Trigger::Connect(client, id, frame) => sup.initialize(client, id, &frame),
+                Trigger::Idle => {}
+            }
+        }
+        (Err((why, then)), trigger) => {
+            if let Then::Remember = then {
                 sup.swap.upgrade_failed = stamp;
+                sup.swap.pending = None;
             }
             let refused = format!("server upgrade refused: {why}; this server keeps serving");
             match trigger {
-                Trigger::Asked(client, id) => {
+                Trigger::Asked(client, id, _) => {
                     sup.send_client(client, error_frame(id, BUSY, &refused));
                 }
                 Trigger::Connect(client, id, frame) => {
                     note(&sup.options.socket, &refused);
                     sup.initialize(client, id, &frame);
                 }
+                Trigger::Idle => note(&sup.options.socket, &refused),
             }
-            false
         }
     }
+    !staying
 }
 
 /// A successor's boot: the old server's roots are loaded again before anyone is accepted, then
@@ -659,17 +769,20 @@ pub(crate) async fn adopt(
     }
 }
 
-fn say_ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) {
-    use std::io::Write;
-    let ready = AcpServerReplaceResult {
+fn ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) -> AcpServerReplaceResult {
+    AcpServerReplaceResult {
         pid: std::process::id(),
         version: sup.options.agent_version.clone(),
         binary: sup.swap.image.path.display().to_string(),
         sessions,
         failed,
         extra: serde_json::Map::new(),
-    };
-    let line = serde_json::to_string(&ready).unwrap_or_default();
+    }
+}
+
+fn say_ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) {
+    use std::io::Write;
+    let line = serde_json::to_string(&ready(sup, sessions, failed)).unwrap_or_default();
     // Incident: the old server exits after reading this, so a later write would hit a closed
     // pipe; this is the last write to stdout and a failed one is ignored.
     let mut stdout = std::io::stdout().lock();
