@@ -935,6 +935,14 @@ class Core:
         row = yield from self.host("rlm.delete_subagent", payload, "HostSubagent", "subagent")
         return dataclasses.replace(row, status=ROSTER.get(row.status, row.status))
 
+    def merge_worktree(self, target, check):
+        payload = {"target": _selector(target, "rlm_child_id"), **({} if check is None else {"check": check})}
+        return (yield from self.host("rlm.merge_worktree", payload, "HostWorktreeMerge"))
+
+    def discard_worktree(self, target, force):
+        payload = {"target": _selector(target, "rlm_child_id"), "force": bool(force)}
+        return (yield from self.host("rlm.discard_worktree", payload, "HostWorktreeDiscard"))
+
     def revoke(self, target, grace_s, reason):
         payload = {"target": _selector(target, "rlm_child_id"), "grace_ms": int(grace_s * 1000), "reason": reason}
         return (yield from self.host("rlm.revoke", payload, "HostRevokeReply"))

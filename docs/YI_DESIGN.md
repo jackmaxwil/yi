@@ -267,7 +267,7 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
 ## 5. Provider
 yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a 256-slot channel.
 - Dispatch by `model.api`: `anthropic-messages` (`anthropic`), `openai-responses` (`openai`,
-  `openai-codex`), `openai-completions` (`openrouter`, `google`), `cursor-agent` (`cursor`);
+  `openai-codex`), `openai-completions` (`openrouter`, `google`, `fireworks`), `cursor-agent` (`cursor`);
   `kimi` models take any of the first three by their listed `protocol`, Moonshot's wire rules
   derived from the route. Any other api is faux. Catalog:
   deflated bundle overlaid by `~/.yi/catalog/<provider>.json`, then the `providers` the config
@@ -297,7 +297,8 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   edit takes hold on restart. `yi doctor` has a `providers` row naming each, its api and where
   its key resolved.
 - Credentials: env key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
-  `GEMINI_API_KEY`), else the yi-oauth store; OAuth refreshes before use, falling back to disk.
+  `GEMINI_API_KEY`, `FIREWORKS_API_KEY`), else the yi-oauth store; OAuth refreshes before use,
+  falling back to disk.
 - Retry before the response body only: 408, 409, 429, 5xx, transport errors; 3 attempts, 300 s
   wall; `retry-after(-ms)` if ≤ 60 s, else 0.5 s·2ⁿ ≤ 8 s, no jitter. A
   server wait past 60 s or `x-should-retry: false` ends the turn stamped `retry refused:`, which
@@ -1433,7 +1434,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   theme or `~/.yi/themes/<name>.json` in oh-my-pi's shape, whose `colors` keys replace the roles
   Yi paints (text, markdown, syntax, diff, status); chrome keeps its session hue (D436), a
   16-color terminal keeps its colors, and a 256-color one gets the nearest cube colors. The
-  console's settings pane and solo `/theme` preview a theme live and save it. A tool card has two switches, each on unless set to false: `theme.callColor` colours the code a call ran, a shell command or a notebook cell, and `theme.resultColor` colours its result, code by language, a verdict word at the start of an output row and a path's hue; a shell result takes its language from the files its command printed and each search hit from its own file. Off, that side is one tone on the plain ground with no colour of its own or the program's. `theme.toolColor`, the older switch for both, is read wherever one of the two is unset. A call about a background job (the command that became one, a wait on it, a stop, a result that arrived on its own) is a wait card in place of a tool card: a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed and a thin closing rule, read from the records the bash tool already writes by one vocabulary in yi-types that the desktop app shares. A job records when its command began, its limit and when it became a job; every result about it, and the result that reaches the session on its own, says how long it ran against that limit, so the card measures the job and not the call that waited. A durable watcher keeps each time its probe's output changed (the latest 32), and its wake is shown as a card of those changes and of how the watch ended; before, the wake was a message only the model read. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
+  console's settings pane and solo `/theme` preview a theme live and save it. A tool card has two switches, the call on and the result off unless set: `theme.callColor` colours the code a call ran, a shell command or a notebook cell, and `theme.resultColor` colours its result, code by language, a verdict word at the start of an output row and a path's hue; a shell result takes its language from the files its command printed and each search hit from its own file. Off, that side is one tone on the plain ground with no colour of its own or the program's. `theme.toolColor`, the older switch, colours both sides when on and the result alone when off, so an old false never greys a call. A call about a background job (the command that became one, a wait on it, a stop, a result that arrived on its own) is a wait card in place of a tool card: a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed and a thin closing rule, read from the records the bash tool already writes by one vocabulary in yi-types that the desktop app shares. A job records when its command began, its limit and when it became a job; every result about it, and the result that reaches the session on its own, says how long it ran against that limit, so the card measures the job and not the call that waited. A durable watcher keeps each time its probe's output changed (the latest 32), and its wake is shown as a card of those changes and of how the watch ended; before, the wake was a message only the model read. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
   or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which
@@ -1614,7 +1615,9 @@ Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep
 | `yi --version` | 5.0 ms | minimum of 50 `hyperfine -N` runs after 10 warmups on the dist binary | `check_startup.py`, `baselines/startup_ms_budget.json` |
 | `yi ask --model faux/faux-1 hi` | 178.0 ms | the same, under a scratch HOME (kernel prewarm off) in an empty cwd under `target/` with `GIT_CEILING_DIRECTORIES` above it, so no lane is claimed | same; `--selfcheck` proves each entry can fail on a stand-in binary |
 
-The startup gate runs only after a dist build; a failed build fails it. Under `--fast` both are
+The startup gate runs only after a dist build; a failed build fails it. A reading over budget prints
+`warn startup (…) (warning only, not blocking)` and passes, since machine load decides it; missing
+hyperfine, a hyperfine error or a missing or unknown budget entry still fails. Under `--fast` both are
 skipped by a printed line. When `CI` is set, startup and the dist build are skipped because a
 shared runner cannot resolve the wall-clock budget (D68). Local full guardrails build the dist
 binary and measure startup.

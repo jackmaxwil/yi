@@ -59,7 +59,14 @@ pub struct CodeLogin {
 }
 
 /// Providers whose login is a pasted key: no endpoints, no identity, nothing to supply.
-pub const API_KEY_IDS: [&str; 5] = ["anthropic", "openai", "openrouter", "google", "lyber"];
+pub const API_KEY_IDS: [&str; 6] = [
+    "anthropic",
+    "openai",
+    "openrouter",
+    "google",
+    "lyber",
+    "fireworks",
+];
 /// OAuth-only providers Yi ships no client id for: a pasted key is no login for them.
 pub const PROFILE_ONLY_IDS: [&str; 1] = ["kimi"];
 pub const CURSOR_ID: &str = "cursor";

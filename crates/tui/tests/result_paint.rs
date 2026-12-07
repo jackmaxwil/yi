@@ -796,3 +796,180 @@ fn a_substitution_is_code_and_a_home_path_command_is_one_word() {
     );
     assert!(carries(&spans, "~/go/bin/fgj", Token::Command), "{spans:?}");
 }
+
+/// Dies with a tool result coloured out of the box, which is what the shipped default turns off.
+#[test]
+fn a_fresh_config_colours_a_call_and_greys_its_result() {
+    let theme = yi_tui::theme_file::startup(Some(&yi_types::config::ThemeConfig::default()));
+    assert!(theme.call_color, "a call is coloured unset");
+    assert!(!theme.result_color, "a result is grey unset");
+}
+
+/// Dies with the older single switch greying the call too, which left a user who set it for grey
+/// results with a grey call that the settings row said was on.
+#[test]
+fn the_old_single_switch_leaves_the_call_coloured() {
+    let config = yi_types::config::ThemeConfig {
+        tool_color: Some(false),
+        ..yi_types::config::ThemeConfig::default()
+    };
+    let theme = yi_tui::theme_file::startup(Some(&config));
+    assert!(theme.call_color, "a call keeps its own colour");
+    assert!(!theme.result_color, "the result stays grey");
+}
+
+/// Dies with a hit on a Makefile printing as prose, its location grey too, which is what the dot
+/// test did to every file the pack knows by name and has no extension for.
+#[test]
+fn a_hit_on_a_file_without_an_extension_keeps_its_location_and_its_grammar() {
+    let spans = done(
+        "bash",
+        "rg -n 'CFLAGS' Makefile",
+        &["Makefile:12:CFLAGS := -O2"],
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|(text, style)| text == "Makefile:12" && style.fg == Some(theme().cyan)),
+        "{spans:?}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|(_, style)| style.fg.is_some() && style.fg != Some(theme().text)),
+        "{spans:?}"
+    );
+}
+
+/// Dies with a directory named `go` reading as the Go grammar, which is what dropping the dot
+/// test outright would do to every argument that shares an extension.
+#[test]
+fn a_hit_on_a_directory_that_shares_a_grammars_extension_stays_prose() {
+    let spans = done("bash", "rg -n 'x' go", &["go:12:package main"]);
+    assert!(
+        !spans
+            .iter()
+            .any(|(text, style)| text.starts_with("go:") && style.fg == Some(theme().cyan)),
+        "{spans:?}"
+    );
+}
+
+/// Dies with `git log -p` printing its patch in one tone, which is what reading only a result's
+/// first row did to every patch with a `commit` line in front of it.
+#[test]
+fn a_result_with_a_preamble_still_finds_its_grammar() {
+    let spans = done(
+        "bash",
+        "git log -p -1",
+        &[
+            "commit 6cb476b59",
+            "diff --git a/x.rs b/x.rs",
+            "--- a/x.rs",
+            "+++ b/x.rs",
+            "@@ -1 +1 @@",
+            "-let a = 1;",
+            "+let a = 2;",
+        ],
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|(text, style)| text == "-let a = 1;" && style.fg == Some(theme().error)),
+        "{spans:?}"
+    );
+}
+
+/// Dies with a read row dropped from the card, which is what a padded line number did to it.
+#[test]
+fn a_padded_read_row_is_drawn_not_dropped() {
+    let spans = done(
+        "read",
+        "crates/tui/src/lib.rs",
+        &["  832:let x = 1;", "833:}"],
+    );
+    let text: String = spans.iter().map(|(text, _)| text.as_str()).collect();
+    assert!(text.contains("let x = 1;"), "{spans:?}");
+}
+
+/// Dies with one unparsed row inside a search reading plainer than the rows around it.
+#[test]
+fn a_row_no_shape_matches_keeps_the_blocks_grammar() {
+    let spans = done(
+        "grep",
+        "impl Palette",
+        &["[crates/tui/src/lib.rs#1]", "impl Palette {"],
+    );
+    let keyword = theme().syntax_style(Token::Keyword).fg;
+    assert!(
+        spans
+            .iter()
+            .any(|(text, style)| text == "impl" && style.fg == keyword),
+        "{spans:?}"
+    );
+}
+
+/// A real workload: 62 cards of twelve rows each, read out of this repository's own source, so
+/// the fixture is a file's real shape and not something invented to make the number small.
+fn workload() -> std::io::Result<Vec<ToolCell>> {
+    let mut cells = Vec::new();
+    for name in [
+        "crates/tui/src/highlight.rs",
+        "crates/tui/src/result_paint.rs",
+        "crates/tui/src/cell.rs",
+    ] {
+        let path = format!("{}/../../{name}", env!("CARGO_MANIFEST_DIR"));
+        let source = std::fs::read_to_string(&path)?;
+        for (index, chunk) in source.lines().collect::<Vec<_>>().chunks(12).enumerate() {
+            let preview = chunk
+                .iter()
+                .enumerate()
+                .map(|(at, row)| format!("{}:{}", index * 12 + at + 1, row))
+                .collect::<Vec<_>>();
+            cells.push(ToolCell {
+                name: "read".to_owned(),
+                call_id: format!("{name}-{index}"),
+                status: ToolStatus::Done,
+                summary: ToolCell::summary_of("read", name),
+                digest: None,
+                preview,
+                elapsed_ms: 0,
+                calls: 1,
+                pictures: Vec::new(),
+                details: json!({}),
+            });
+        }
+    }
+    Ok(cells)
+}
+
+/// Dies with a card's paint growing past the budget this run measured: a paint cost is a number,
+/// not a feeling that the transcript is slow.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_frame_paints_within_the_budget() -> Result<(), Box<dyn std::error::Error>> {
+    let cells = workload()?;
+    let theme = theme();
+    let mut slowest = std::time::Duration::ZERO;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        for cell in &cells {
+            let _ = Cell::Tool(cell.clone()).lines(100, &theme, TranscriptMode::Verbose, 0);
+        }
+        slowest = slowest.max(start.elapsed());
+    }
+    let rows: usize = cells.iter().map(|cell| cell.preview.len()).sum();
+    println!(
+        "painted {} cards, {} rows, slowest of five {:?}",
+        cells.len(),
+        rows,
+        slowest
+    );
+    // Dist profile, this machine: 258.6 ms for 2070 rows, so the ceiling is 1.55x that reading.
+    // Raise it only with a new measurement in this comment, and say why it moved.
+    assert!(
+        slowest < std::time::Duration::from_millis(400),
+        "paint regressed: {slowest:?} for {} rows",
+        rows
+    );
+    Ok(())
+}

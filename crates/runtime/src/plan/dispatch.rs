@@ -634,6 +634,7 @@ pub(crate) mod tests {
         let root = Scratch::new("yi-dispatch-child-wake")?;
         let (events, _keep) = tokio::sync::broadcast::channel(16);
         let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+            own_name: "main".to_owned(),
             provider: Arc::new(crate::provider::ProviderStream::new(None)),
             depth: 0,
             max_depth: 1,

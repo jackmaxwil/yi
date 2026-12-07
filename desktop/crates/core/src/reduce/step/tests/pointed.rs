@@ -451,10 +451,14 @@ fn an_address_other_than_a_file_is_a_page_or_the_notebook() {
         page("http://localhost:5173/x")
     );
     assert_eq!(at("out/shot.PNG"), page("file:///work/app/out/shot.PNG"));
-    assert_eq!(at("/tmp/a.jpeg:3"), page("file:///tmp/a.jpeg"));
+    assert_eq!(at("/tmp/a.jpeg:3"), None, "a line makes it a file");
     assert_eq!(
         at("yi://file/site/index.html"),
         page("file:///work/app/site/index.html")
+    );
+    assert_eq!(
+        at("out/chart#2 100%.svg"),
+        page("file:///work/app/out/chart%232%20100%25.svg")
     );
     assert_eq!(at("kernel://self/df"), Some(Other::Notebook));
     assert_eq!(at("job://12"), Some(Other::Job(12)));
@@ -468,6 +472,8 @@ fn an_address_other_than_a_file_is_a_page_or_the_notebook() {
     assert_eq!(at("src/a.rs:12"), None);
     assert_eq!(at("dir.v2/notes"), None);
     assert_eq!(at("out/shot.gif"), None);
+    assert_eq!(at("site/index.html:12"), None, "a line makes it a file");
+    assert_eq!(at("yi://file/site/index.html#L40"), None);
     assert_eq!(at("yi://agent/reviewer"), None);
 }
 

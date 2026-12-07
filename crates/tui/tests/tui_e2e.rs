@@ -29,6 +29,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// sent a prompt, the runtime answered busy, and the bridge dropped the refusal.
 fn host(dir: &Path) -> Arc<SubagentHost> {
     Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
