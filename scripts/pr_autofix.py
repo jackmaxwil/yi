@@ -122,10 +122,10 @@ LANE_SECS = 900
 # Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
 # 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
 LANE_LIMITS = {"desktop": 1800}
-# What each lane takes: measured 2026-12-03, the p90 of the gate job's successful runs 2026-11-20..12-03 in the forge's
-# actions/tasks listing (484 desktop, 599 test, 769 lint, 655 guardrails runs): what a loop's turn leaves room for after
+# What each lane takes: measured 2026-12-06, the p90 of the gate job's successful runs 2026-12-04..06 in the forge's
+# actions/tasks table (61 desktop, 131 test, 154 lint, 94 guardrails runs): what a loop's turn leaves room for after
 # it, and what a gate attempt must fit twice before it starts.
-LANE_P90 = {"desktop": 1151, "test": 841, "lint": 182, "guardrails": 284}
+LANE_P90 = {"desktop": 1299, "test": 975, "lint": 183, "guardrails": 706}
 
 
 def alarm_row(repo, ids, title, row, about):
