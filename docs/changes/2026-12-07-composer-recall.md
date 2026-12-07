@@ -21,6 +21,7 @@ shares: #2688 both extend the tool and command vocabulary; the secret store owns
 shares: #2660 both regenerate the config page; this changes the keys paragraph, theirs the settings rows
 shares: #2656 both regenerate the config page; this changes the keys paragraph, theirs the settings rows
 raise: tests +155
+shares: #2737 both name a method in the ACP dispatch list; this adds `_yi/unsteer` and touches nothing theirs
 ---
 
 Up and down in the composer move the cursor inside a draft and do nothing else, so a prompt already sent has to be retyped to be read again or changed, and a message queued behind a running turn shows in the HUD but cannot be touched.
