@@ -543,7 +543,7 @@ impl AcpState {
                 self.unqueue(params, Some(&asked.message_id))
             }
             "_yi/fork" => self.fork(params),
-            "_yi/steer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
+            "_yi/steer" | "_yi/unsteer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
             | "_yi/child_replay" | "_yi/child_abort" | "_yi/child_answer" => {
                 self.handle_control(method, params)
             }
@@ -557,6 +557,7 @@ impl AcpState {
         let (handle, session_id) = self.session(params)?;
         match method {
             "_yi/steer" => crate::check::steer(handle, params),
+            "_yi/unsteer" => crate::check::unsteer(handle, params),
             "_yi/rewind" => {
                 let asked: AcpRewindParams = method::parse(params);
                 let (rewound, restored) = if asked.files {

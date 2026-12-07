@@ -125,6 +125,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 
 ## Keys
 
-`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. The actions:
+`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. Up and down are bound to `history-prev` and `history-next` unless a config moves them: at the edge row of the box they recall the last prompt, and up takes back a message still waiting to be sent so it can be edited. The actions:
 
 `submit`, `insert-newline`, `abort`, `quit`, `history-prev`, `history-next`, `toggle-expand`, `toggle-hud`, `external-editor`, `focus-child`, `focus-parent`, `focus-next-sibling`, `focus-prev-sibling`, `raise-effort`, `lower-effort`, `cycle-model`, `cycle-model-back`, `open-model-picker`, `history-search`, `paste-image`, `cycle-rewrite`.

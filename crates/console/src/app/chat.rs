@@ -754,6 +754,12 @@ impl App {
                 "_yi/steer",
                 json!({"sessionId": id, "text": text}),
             ),
+            Command::Unsteer(text) => self.send_request(
+                outbound,
+                RequestKind::Steer,
+                "_yi/unsteer",
+                json!({"sessionId": id, "text": text}),
+            ),
             Command::PromptImages(text, images) => self.send_request(
                 outbound,
                 RequestKind::Prompt,

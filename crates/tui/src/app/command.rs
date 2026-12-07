@@ -3,6 +3,8 @@ pub enum Command {
     Steer(String),
     PromptImages(String, Vec<crate::clipboard::ClipImage>),
     SteerImages(String, Vec<crate::clipboard::ClipImage>),
+    /// A queued message the person took back to edit; the run may have read it already.
+    Unsteer(String),
     /// E1: the rewind itself is synchronous on the render thread; the
     /// summarizer call it earns is not.
     SummarizeBranch(yi_runtime::BranchStub),

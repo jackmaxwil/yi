@@ -366,6 +366,18 @@ pub(crate) fn submit_line(
     send_message(app, cmd_tx, text, images);
 }
 
+/// Takes the newest queued message back out of the session's queue and into the box, where the
+/// person edits it instead of recalling an older prompt; false when nothing is queued.
+fn recall_queued(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) -> bool {
+    let Some(text) = app.steering.pop() else {
+        return false;
+    };
+    let _ = cmd_tx.send(Command::Unsteer(text.clone()));
+    app.composer.set_text(&text);
+    app.scheduler.request();
+    true
+}
+
 fn send_message(
     app: &mut App,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
@@ -443,14 +455,19 @@ pub(crate) fn handle_action(
             }
         }
         Action::HistoryPrev => {
-            if !app.composer.move_assist(false) {
-                app.composer.history_prev();
+            if app.composer.move_assist(false) || app.composer.move_row(true) {
+                return;
             }
+            if app.composer.is_empty() && recall_queued(app, cmd_tx) {
+                return;
+            }
+            app.composer.history_prev();
         }
         Action::HistoryNext => {
-            if !app.composer.move_assist(true) {
-                app.composer.history_next();
+            if app.composer.move_assist(true) || app.composer.move_row(false) {
+                return;
             }
+            app.composer.history_next();
         }
         Action::HistorySearch => app.composer.begin_search(),
         Action::PasteImage => attach_clipboard_image(app, true),

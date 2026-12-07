@@ -1070,6 +1070,70 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a steer the person took back still delivering: up arrow loads it into the box to
+    /// edit, so the queue must not also hand it to the run.
+    #[tokio::test]
+    async fn unsteer_takes_back_a_steer_no_run_has_read() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        assert!(session.unsteer("one more thing"));
+        assert_eq!(
+            parts
+                .shared
+                .steer
+                .lock()
+                .map_err(|_| "queue poisoned")?
+                .len(),
+            0,
+            "the queue still holds the message the person is editing"
+        );
+        assert!(
+            !session.unsteer("one more thing"),
+            "a second take-back found a message that was already gone"
+        );
+        Ok(())
+    }
+
+    /// Dies with a take-back reaching a steer the run already read: the person would edit and
+    /// resend a message the model already has.
+    #[tokio::test]
+    async fn unsteer_refuses_a_steer_the_run_already_read() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let taken = owed(&parts.shared, true, true);
+        assert!(taken.is_some(), "the run read nothing to test against");
+        assert!(!session.unsteer("one more thing"));
+        Ok(())
+    }
+
+    /// Dies with a take-back reaching a host note worded like a prompt: only the person's own
+    /// message is the one they can be editing.
+    #[tokio::test]
+    async fn unsteer_leaves_a_host_note_of_the_same_words() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let note =
+            AgentMessage::host_text(yi_types::message::HostSource::Notice, "one more thing", 0);
+        parts
+            .shared
+            .steer
+            .lock()
+            .map_err(|_| "queue poisoned")?
+            .push_back(Queued::new(note, false, None));
+        assert!(session.unsteer("one more thing"));
+        assert_eq!(
+            parts
+                .shared
+                .steer
+                .lock()
+                .map_err(|_| "queue poisoned")?
+                .len(),
+            1,
+            "a host note was taken back in place of the person's message"
+        );
+        Ok(())
+    }
+
     /// Dies with Esc-to-send leaving the message queued: an interrupt that asks for the queue
     /// ends the run and the steer opens the next one, where a plain abort leaves it waiting.
     #[tokio::test]
