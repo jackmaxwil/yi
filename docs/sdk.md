@@ -81,6 +81,7 @@ call. To check up front: `with yi.session() as s: print(s.version)` prints the b
 | `Session.result(target, *, schema=None, timeout=None)` | `HostResultReply` | a finished child's answer (`rlm.result`) |
 | `Session.status(name=None)`, `Session.list_subagents()`, `Session.interrupt(target)` | `HostMember`s, `HostSubagent`s, `HostInterruptReply` | the family's states, its roster, end a child's run |
 | `Session.service(name, brief, restart=3, **kwargs)`, `Session.revoke(target, *, grace_s=30, reason="")`, `Session.delete_subagent(target)` | `HostSpawnReply`, `HostRevokeReply`, `HostSubagent` | start or join a service, take a running child's lease back, delete a child |
+| `Session.merge_worktree(target, *, check=None)`, `Session.discard_worktree(target, force=False)` | `HostWorktreeMerge`, `HostWorktreeDiscard` | land a finished worktree child's work in this checkout, or drop it |
 | `Session.send(target, message, followup=False, ...)`, `Session.request(target, message, timeout=300.0)`, `Session.receive(timeout=300.0)`, `Session.list_agents()` | `HostReceipts`, `HostRequestReply`, envelopes, `HostAgent`s | mail as the session (`parent`): send, ask and wait for the reply, read the session's own inbox, the names it can address |
 | `Session.find_models(query="", limit=8)` | `HostModel`s | the models a credential reaches |
 | `@yi.tool`, `tools=[...]` | `Tool` | lend the session a Python function the model may call |
@@ -437,6 +438,8 @@ included; a `_yi/host` request skips that step and meets its verb's own gates in
 | `await rlm.service(name, brief, restart=3, **kwargs)` | `s.service(name, brief, restart=3, **kwargs)` | `HostSpawnReply`, `attached` true when it joined the running service |
 | `await rlm.revoke(target, *, grace_s=30, reason="")` | `s.revoke(target, *, grace_s=30, reason="")` | `HostRevokeReply` (`receipts`, `revoked`, `grace_ms`) |
 | `await rlm.delete_subagent(target)` | `s.delete_subagent(target)` | the child's last `HostSubagent` row |
+| `await rlm.merge_worktree(target, *, check=None)` | `s.merge_worktree(target, *, check=None)` | `HostWorktreeMerge` (`branch`, `candidate`, `files`, `merged`; `check`, the red check's `exit` and `tail`, or `conflict_provenance` when it kept the work on `branch`; `integrated` and `published` when it landed; `next`) |
+| `await rlm.discard_worktree(target, force=False)` | `s.discard_worktree(target, force=False)` | `HostWorktreeDiscard` (`branch`, `candidate`, `discarded`, `stopped`, `merged`) |
 | `await rlm.find_models(query="", limit=8)` | `s.find_models(query="", limit=8)` | a tuple of `HostModel`; a cut row is printed, as in the kernel |
 | `await rlm.send(target, message, followup=False, *, reply_to=, kind=, ref=, conversation=, deadline_ms=)` | `s.send(...)`, the same | `HostReceipts` (`receipts`, each `target`, `state`, `id`, `presented`) |
 | `await rlm.request(target, message, timeout=300.0)` | `s.request(target, message, timeout=300.0)` | `HostRequestReply` (`reply`, `envelope`, `receipts`, `timeout_ms`, `clamped`) |
@@ -506,7 +509,8 @@ unjudged and are not a wall against one that sends cells): the
 user's gate rules, the wall, the permission mode, and an ask where `bash` would ask. That covers a
 watcher's `probe`, `fail_probe` and `progress`, an `exec://` subscription's command, `t.check`'s
 `cmd` (with none, the project's configured `check.gate`, which is asked about like any other), and
-a goal's `check`, both when it is set and when `goal_update("complete")` runs it. The ask reaches
+a goal's `check`, both when it is set and when `goal_update("complete")` runs it, and
+`merge_worktree`'s `check`, before the child's work is touched. The ask reaches
 `approve=` as a `ToolCall` with `tool` `"bash"` and `args` `{"command": ...}`; with no callable it
 is refused, as every ask is. A refusal raises `Failed` naming why (`Permission denied: ...`, or a
 rule's own words) and leaves nothing stored. An approval covers that command once: a request with
