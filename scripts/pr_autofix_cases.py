@@ -370,6 +370,21 @@ def gate_selfcheck(m):
         harmed = run("harmed", "ok\n")
         if not asked or not isinstance(harmed, m.Missed):
             errs.append(f"a test the base's merge does not clear read {harmed!r} with {len(asked)} model turn(s)")
+        # A non-test lane the base's merge clears takes the merge too; one it leaves red goes to the model.
+        # Incident: #2697's guardrails failed on advisories main had fixed, and two models were paid to bump the lockfile again.
+        for ref, needs in (("advised", "unlocked.txt"), ("wedged", "never.txt")):
+            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "justfile").write_text("lane name:\n    sh guard.sh\n")
+            (tmp / "guard.sh").write_text(f"[ -f {needs} ] || {{ echo 'FAIL check_deny.py'; echo '  --> Cargo.lock:1:1'; exit 1; }}\n")
+            git("add", "-A"); git("commit", "-qm", ref); git("push", "-q", "origin", ref)
+        git("checkout", "-q", "-f", "main"); (tmp / "unlocked.txt").write_text("x\n"); git("add", "-A"); git("commit", "-qm", "unlock")
+        git("push", "-q", "origin", "main"); git("fetch", "-q", "origin")
+        asked.clear()
+        locked = run("advised", "ok\n", lanes=("guardrails",))
+        if asked or not (isinstance(locked, dict) and locked["kind"] == "conflict" and locked["model"] == "none"):
+            errs.append(f"a guardrails lane the base's merge clears read {locked!r} after {len(asked)} model turn(s)")
+        wedged = run("wedged", "ok\n", lanes=("guardrails",))
+        if not asked:
+            errs.append(f"a guardrails lane the base's merge leaves red was merged with no model: {wedged!r}")
         # The trial's own answers: a flake, a head holding the base, a conflict, a run that cannot start.
         real_filtered, answers = m.run_filtered, []
 
