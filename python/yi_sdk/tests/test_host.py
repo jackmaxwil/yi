@@ -9,10 +9,20 @@ from yi_sdk import _core
 HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
 
 
+def exchanges(host=HOST):
+    """(request, reply) frame per recorded `_yi/host` exchange."""
+    lines = [json.loads(line) for line in host.read_text().splitlines()]
+    return zip(lines[::2], lines[1::2])
+
+
 def recorded(host=HOST):
     """(verb, payload, reply frame) per recorded `_yi/host` exchange."""
-    lines = [json.loads(line) for line in host.read_text().splitlines()]
-    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in zip(lines[::2], lines[1::2])]
+    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in exchanges(host)]
+
+
+def by_id(name):
+    """Each recorded `_yi/host` reply frame in the fixture `name`, by its request id."""
+    return {q["id"]: r for q, r in exchanges(HOST.with_name(name))}
 
 
 def answered(core, gen, reply):
@@ -114,8 +124,7 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(cut[0]["notice"], "[1 of 2 notes · limit 1 · memory.search(\"hook\", limit=2) for all]")
 
     def test_each_recorded_standing_work_reply_reads_as_the_kernels_does(self):
-        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v6.jsonl").read_text().splitlines())] * 2))}
+        frames = by_id("host-v6.jsonl")
         reply = lambda gen, rid: answered(self.core, gen, frames[rid])
         watchers, listed = reply(self.core.host("rlm_watch.list", {}, "Vec<Job>", "watchers"), "s0")
         plan, viewed = reply(self.core.plan_op("view", None, None, None, None), "s10")
@@ -135,8 +144,7 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(sent[0]["params"]["payload"], {"id": "watch-1"})
 
     def test_each_recorded_command_verb_reply_reads_as_the_kernels_does(self):
-        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v8.jsonl").read_text().splitlines())] * 2))}
+        frames = by_id("host-v8.jsonl")
         reply = lambda gen, rid: answered(self.core, gen, frames[rid])
         watcher, watched = reply(self.core.arm_watch("false", {"every": 3600, "fail_probe": None}), "k0")
         job, subscribed = reply(self.core.subscribe("clock://every 1h", {"label": "tick"}, {}), "k4")
@@ -157,8 +165,7 @@ class HostReplies(unittest.TestCase):
         self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
 
     def test_each_recorded_plan_reply_reads_as_the_kernels_plan_does(self):
-        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-            HOST.with_name("host-v10.jsonl").read_text().splitlines())] * 2))}
+        frames = by_id("host-v10.jsonl")
         run = lambda rid: lambda gen: answered(self.core, gen, frames[rid])[0]
         plan, sent = answered(self.core, yi_sdk.plan.opened(run("q0"), self.core, "rec", "q0"), frames["q0"])
         self.assertEqual((plan.id, plan.revision, sent[0]["params"]["payload"]),
@@ -183,6 +190,20 @@ class HostReplies(unittest.TestCase):
                                     "q17": ("PlanError", "not_owner")})
         self.assertEqual(yi_sdk.Reader(budget=1000).note_blobs()[0]["spec"]["budget"], 1000)
         self.assertIn("CLIENT_FLOOR_MS", frames["q9"]["result"]["refusal"]["message"])
+
+    def test_each_recorded_worktree_reply_reads_as_the_kernels_does(self):
+        frames = by_id("host-v11.jsonl")
+        reply = lambda gen, rid: answered(self.core, gen, frames[rid])
+        red, sent = reply(self.core.merge_worktree("wt", "false"), "w3")
+        landed, _ = reply(self.core.merge_worktree("wm", None), "w5")
+        gone, dropped = reply(self.core.discard_worktree("wd", False), "w6")
+        self.assertEqual((red.merged, red["check"]["exit"], red.files, sent[0]["params"]["payload"]),
+                         (False, 1, (), {"target": "wt", "check": "false"}))
+        self.assertEqual((landed.merged, landed.published, landed.next), (True, "fast_forward", None))
+        self.assertEqual((gone.discarded, dropped[0]["params"]["payload"]), (True, {"target": "wd", "force": False}))
+        with self.assertRaises(yi_sdk.Failed) as unmerged:
+            reply(self.core.merge_worktree("wt", None), "w4")
+        self.assertIn("has no worktree", str(unmerged.exception))
 
     def test_a_contract_renders_as_the_kernels_does_and_names_its_checker_by_content(self):
         wire, blobs = yi_sdk.contract(yi_sdk.cmd("make -s check", critical=True)).render("inline")

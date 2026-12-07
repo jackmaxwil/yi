@@ -13,13 +13,14 @@ description: >
 Config in `~/.yi/config.json`; all of it is optional.
 
     "theme": { "callColor": true|false,   the code a tool call ran; unset or true: coloured
-               "resultColor": true|false, a tool call's result; unset or true: coloured
+               "resultColor": true|false, a tool call's result; unset or false: one grey tone
                "dark":  "<name>",         the palette on a dark terminal; unset, built in
                "light": "<name>" }        the palette on a light terminal; unset, built in
 
 ## Grey or coloured tool cards
 
-A tool card has two sides and a switch for each. Both are on unless set to `false`.
+A tool card has two sides and a switch for each. The call is on unless set to `false`; the
+result is off unless set to `true`, so a result is grey out of the box.
 
 - `theme.callColor`: the code a call ran, a shell command or a notebook cell. On, it is
   highlighted by its language. Off, it is one tone.
@@ -36,8 +37,8 @@ Neither side mixes: a side that is off holds no colour, a side that is on has no
 rail, a failed call's red, an edit's added and removed rows and the tool's own label are the
 card's frame and stay as they are.
 
-`theme.toolColor` is the older single switch. It is read wherever `callColor` or `resultColor` is
-unset, so `"toolColor": false` alone still turns the whole card grey.
+`theme.toolColor` is the older single switch. It is read for the result wherever `resultColor` is
+unset, and on it colours the call as well, so `"toolColor": false` leaves the call its own colour.
 
 There is no setting per tool. Asked for "colour only on reads", say so and offer the two switches.
 

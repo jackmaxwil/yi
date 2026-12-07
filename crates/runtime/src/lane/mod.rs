@@ -661,7 +661,7 @@ impl Pool {
     /// host refuses on disk first reaps every lane `gc` proves finished, then judges again.
     fn admit_claim(&self) -> Result<(), LaneError> {
         Self::retry_admission(
-            || crate::admission::check(&self.dir, 0),
+            || crate::admission::check(&self.dir, 0).map(|_| ()),
             || self.gc(&self.repo, false).map(|_| ()),
         )
     }
@@ -1108,28 +1108,26 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_refused_on_memory_or_load_skips_the_lane_sweep() {
+    fn a_claim_refused_on_memory_skips_the_lane_sweep() {
         use crate::admission::{Refusal, Resource};
-        for resource in [Resource::Memory, Resource::Cpu] {
-            let refused = Refusal {
-                resource,
-                have: 0,
-                need: 1,
-                live: 0,
-            };
-            let mut swept = false;
-            let outcome = Pool::retry_admission(
-                || Err(refused),
-                || {
-                    swept = true;
-                    Ok(())
-                },
-            );
-            assert!(matches!(outcome, Err(LaneError::Admission(_))));
-            assert!(
-                !swept,
-                "a {resource:?} refusal ran the lane gc, which frees only disk"
-            );
-        }
+        let refused = Refusal {
+            resource: Resource::Memory,
+            have: 0,
+            need: 1,
+            live: 0,
+        };
+        let mut swept = false;
+        let outcome = Pool::retry_admission(
+            || Err(refused),
+            || {
+                swept = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(outcome, Err(LaneError::Admission(_))));
+        assert!(
+            !swept,
+            "a memory refusal ran the lane gc, which frees only disk"
+        );
     }
 }

@@ -116,7 +116,7 @@ child) are different verbs on different objects.
 with yi.session() as s:
     kid = s.run("Summarise the README.", name="reader")   # rlm.run's keywords: role=, schema=, ...
     print(kid.name, s.result("reader", timeout=60).text)  # also s.wait(), s.status(), s.list_subagents(), s.interrupt()
-    s.service("svc", "Answer each request.")              # also s.revoke(), s.delete_subagent(), s.find_models()
+    s.service("svc", "Answer each request.")              # also s.revoke(), s.delete_subagent(), s.find_models(), s.merge_worktree(), s.discard_worktree()
     print(s.request("svc", "What changed?", timeout=120).reply)  # also s.send(), s.receive(), s.list_agents()
     with s.tree().fork("try") as t:                       # also t.head(), t.log(), t.merge(), t.rewind()
         print(t.diff().summary)

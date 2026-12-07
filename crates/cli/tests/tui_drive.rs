@@ -1579,3 +1579,43 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
     assert_eq!(rows, [expected.as_str()], "{last}");
     Ok(())
 }
+
+/// Dies with a colour regression no frame can see: a text dump cannot tell a coloured row apart.
+#[test]
+fn a_coloured_result_row_reaches_the_drive_frame() -> TestResult {
+    let dir = Scratch::new("yi-tui-colour")?;
+    let keys = dir.join("script.keys");
+    std::fs::write(
+        &keys,
+        "wait-frame 5000 faux-1\ntype show me the palette\nkey enter\nwait-idle 30000\nsnap done\nquit\n",
+    )?;
+    let frames = dir.join("frames");
+    let scene = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/proof/tui_see/tool-highlight.jsonl"
+    );
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--faux", scene])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let styles = std::fs::read_to_string(
+        frames
+            .with_file_name("styles")
+            .join("snap-done.styles.jsonl"),
+    )?;
+    assert_eq!(
+        std::fs::read_dir(frames.with_file_name("styles"))?.count(),
+        2
+    );
+    let coloured = styles.lines().any(|row| {
+        row.contains("\"fg\":\"Cyan\"")
+            || row.contains("\"fg\":\"#")
+            || row.contains("\"fg\":\"idx")
+    });
+    assert!(coloured, "no coloured cell reached the frame: {styles}");
+    Ok(())
+}

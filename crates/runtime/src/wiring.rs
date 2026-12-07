@@ -153,6 +153,13 @@ impl RuntimeWiring {
         self.depth == 0 || (self.parent_link.as_ref()).is_some_and(|link| link.supervises)
     }
 
+    /// The name this session's own kernel is filed under in the family's live map.
+    pub(crate) fn own_name(&self) -> String {
+        self.parent_link
+            .as_ref()
+            .map_or_else(|| "main".to_owned(), |link| link.child_name.clone())
+    }
+
     /// The shared board: the root session's `family/<id>` once its store is known (D242), else
     /// the root `rlm_dir`'s `family/`, the first non-`sub-*` ancestor of a child's (D164).
     pub fn family_dir(&self) -> PathBuf {
@@ -332,10 +339,7 @@ fn wire_fetch(
         &wiring.cwd,
     );
     let transcripts = Arc::new(transcripts.walled_by(&wiring.wall));
-    let agent = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let agent = wiring.own_name();
     let mut resolver = crate::fetch::Resolver::for_child(
         wiring.cwd.clone(),
         wiring.wall.clone(),
@@ -429,10 +433,7 @@ fn wire_plan_request(
         deliver,
         log,
     ));
-    let todo_actor = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let todo_actor = wiring.own_name();
     let todos = crate::todo::TodoStore::new(session.store_handle(), todo_actor);
     let mut ops: Arc<dyn crate::plan::ops::OpSink> =
         Arc::new(crate::plan::ledger::SessionOpSink(session.store_handle()));
@@ -664,13 +665,7 @@ fn attach_kernel(
     let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());
     session.set_kernel_service(Arc::clone(&service));
-    wiring.kernels.insert(
-        wiring
-            .parent_link
-            .as_ref()
-            .map_or_else(|| "main".to_owned(), |link| link.child_name.clone()),
-        &service,
-    );
+    wiring.kernels.insert(wiring.own_name(), &service);
     (service, calls)
 }
 
@@ -681,10 +676,7 @@ pub(crate) fn worker_ipython(
     let mut registry = crate::kernel::HostRegistry::default();
     registry.register_exec(wiring.exec_home(), job_profile(wiring, session));
     crate::kernel_state::register_host_stores(&mut registry, wiring);
-    let agent = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let agent = wiring.own_name();
     let plans_dir = crate::plan::resolve_plans_dir(wiring.plans_dir.clone(), &wiring.cwd);
     let mut resolver = crate::fetch::Resolver::for_child(
         wiring.cwd.clone(),
@@ -870,6 +862,7 @@ fn subagent_host(
 ) -> Arc<SubagentHost> {
     let factory = child::child_factory(wiring.clone(), session.screeners());
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: wiring.own_name(),
         depth: wiring.depth,
         max_depth: wiring.max_depth,
         max_children: crate::levers::get().family_max_children,

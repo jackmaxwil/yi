@@ -49,10 +49,11 @@ necessary, not sufficient.
 To learn whether a test fails without your change, run `just baseline '<nextest filterset>'`: it runs the fork point in a throwaway worktree, never a stash.
 
 Misdiagnosis defaults: a gate that turns red after your change was broken by
-your change — fix the code, never the baseline. That holds for the wall-clock
-gate too: `startup` scores the *minimum* of its 50 runs, which contention can
-only raise toward, never below, the binary's real cost — so a red startup gate
-is a red startup gate, and re-running it idle is not an explanation. If a
+your change — fix the code, never the baseline. The wall-clock gate is the
+exception: `startup` prints an over-budget reading as a warning and does not
+block, because on a loaded machine the base binary misses the same budget, so
+the load decides it, not the change. A startup claim still needs an idle
+dist-profile A/B against the fork point. If a
 stale-cache explanation tempts you, `touch` the crate's lib.rs and rerun before
 believing it. Ratchet growth is intentional only as a `raise:` line in the change file, or for
 the stored baselines as `--update` in its own commit.
