@@ -205,6 +205,7 @@ pub const PANES: &[(Command, PaneKind)] = &[
         PaneKind::Containers,
     ),
     (shows("pane.show-vms", "Show VMs"), PaneKind::Vms),
+    (shows("pane.show-hosts", "Show Hosts"), PaneKind::Hosts),
     (
         shows("pane.show-daemons", "Show Daemons"),
         PaneKind::Daemons,
