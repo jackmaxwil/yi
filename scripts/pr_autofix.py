@@ -2030,21 +2030,30 @@ def lane_failures(clone, lanes, base_ref="main"):
     return "\n\n".join(found), shared, own
 
 
-def base_clears(clone, base_ref, tests):
-    """Whether merging the base is what turns `tests` green: red in a scratch worktree of the head, green
-    once the base is merged there, and nothing pushed. Only that says so: main moves on most merges, and a
-    head merely behind it, or a flake, must not earn merge after merge. A trial that cannot run says no.
-    Incident: 19 PRs lacked the fix #1927 landed on main, and a model would have been paid to write it again."""
-    if not tests or forge_pr.ancestor(f"origin/{base_ref}", "HEAD", clone):
+def base_clears(clone, base_ref, tests, lanes=(), ends=None):
+    """Whether merging the base is what turns `tests` green, or one of the red non-test `lanes`: red in a scratch
+    worktree of the head, green once the base is merged there, and nothing pushed. Only that says so: main moves on
+    most merges, and a head merely behind it, or a flake, must not earn merge after merge. A trial that cannot run, or
+    that would outrun `ends`, says no.
+    Incident: 19 PRs lacked the fix #1927 landed on main, and #2697's guardrails failed on advisories main had fixed."""
+    if not (tests or lanes) or forge_pr.ancestor(f"origin/{base_ref}", "HEAD", clone):
         return False
-    expr = filter_of(tests)
+    expr = filter_of(tests) if tests else ""
     try:
         with scratch_worktree(clone, "HEAD") as trial:
-            if not run_filtered(trial, expr).returncode:
+            red = bool(tests) and bool(run_filtered(trial, expr).returncode)
+            if not (red or lanes):
                 return False
             merged = sh(trial, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
                         "merge", "--no-edit", "--no-commit", f"origin/{base_ref}", env=scrubbed(), check=False)
-            return not merged.returncode and not run_filtered(trial, expr).returncode
+            if merged.returncode:
+                return False
+            for lane in lanes:
+                secs = lane_secs(lane) if ends is None else min(lane_secs(lane), int(ends - time.time()))
+                if secs > 0 and not subprocess.run(["just", "lane", lane], cwd=trial, capture_output=True,
+                                                   env=scrubbed(), timeout=secs).returncode:
+                    return True
+            return red and not run_filtered(trial, expr).returncode
     except (subprocess.TimeoutExpired, RuntimeError, OSError):
         return False
 
@@ -2160,7 +2169,8 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
     if ratcheted_down(clone, refused):
         refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
-    if base_clears(clone, pr["base"]["ref"], own):
+    red = [lane for lane in re.findall(r"^`just lane ([^`]+)` failed:", refused, re.M) if lane != "test"]
+    if base_clears(clone, pr["base"]["ref"], own, red, ends):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
         if wrote:
             # Invariant: git merges only into an index at HEAD, so the lockfile goes back; the pass after the merge meets it again.
