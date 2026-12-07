@@ -1,4 +1,6 @@
 ---
+version: 0.1324.0
+decisions: D809, D810
 issue: Closes #2546
 cut: none scripts/queue_shadow.py
 shares: #2708 it adds a clause to the `BOT_ASK` paragraph of docs/FORGE.md; this edits the queue shadow's paragraph, far below it
