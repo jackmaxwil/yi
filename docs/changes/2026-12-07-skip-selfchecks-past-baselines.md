@@ -1,4 +1,5 @@
 ---
+version: 0.1331.0
 issue: Closes #2725
 cut: none scripts/guardrails/check_guardrails.sh
 shares: #2363 it adds one selfcheck line near the queue checks; this edits the bot-skip pathspec further down, so the hunks do not meet
