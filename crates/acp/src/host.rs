@@ -964,8 +964,9 @@ mod tests {
         assert!(message.ends_with("expected u64"), "{message}");
         let (_, refused) =
             (admit(&"v".repeat(100_000), &json!({})).err()).ok_or("an unlisted verb passed")?;
+        let (_, plain) = (admit("v", &json!({})).err()).ok_or("an unlisted verb passed")?;
         assert!(
-            refused.len() < 1000 && refused.contains("kept 200 of 100000 characters"),
+            refused.len() < plain.len() + 400 && refused.contains("kept 200 of 100000 characters"),
             "{refused}"
         );
         let (_, short) = (admit("rlm.wait", &json!({"timeout_ms": "soon"})).err())

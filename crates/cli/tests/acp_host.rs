@@ -1229,6 +1229,35 @@ fn note(name: &str) -> Value {
     json!({"markdown": format!("---\nname: {name}\ndescription: hook for {name}\ntype: project\n---\nbody of {name}\n")})
 }
 
+type Renames<'a> = &'a [(&'a str, &'a str)];
+
+/// Sends each case from a cell and, its names mirrored, from the host; the two outcomes must
+/// match once `names` and the cell's own `words` are mapped onto the host's.
+fn mirrored_alike(
+    client: &mut AcpClient,
+    session: &str,
+    cases: &[(&str, Value)],
+    (names, words): (Renames, Renames),
+) -> TestResult {
+    for (n, (verb, payload)) in cases.iter().enumerate() {
+        let from_cell = by_cell(client, n, session, verb, payload)?;
+        let mirrored = renamed(payload, names)?;
+        let from_host = by_host(client, &format!("eq-{n}"), session, verb, &mirrored)?;
+        // A request naming nothing of its own reads both sides' work, so it compares unrenamed.
+        let from_cell = match mirrored == *payload {
+            true => from_cell,
+            false => renamed(&from_cell, names)?,
+        };
+        let from_cell = renamed(&from_cell, words)?;
+        assert_eq!(
+            normalized(from_cell),
+            normalized(from_host),
+            "{verb} {payload}"
+        );
+    }
+    Ok(())
+}
+
 /// Dies with any tree or memory verb answering a client's `_yi/host` other than the same request
 /// from that client's own cell, refusals included, or a client's save not spending the session's
 /// one save budget: each case runs on mirrored names, the cell's first.
@@ -1277,24 +1306,9 @@ fn each_tree_and_memory_verb_answers_host_and_cell_alike() -> TestResult {
         ("memory.forget", json!({"name": "cellnote"})),
         ("memory.forget", json!({"name": "cellnote"})),
     ];
-    for (n, (verb, payload)) in cases.iter().enumerate() {
-        let from_cell = by_cell(&mut client, n, &session, verb, payload)?;
-        let mirrored = renamed(payload, &names)?;
-        let from_host = by_host(&mut client, &format!("eq-{n}"), &session, verb, &mirrored)?;
-        // A request naming nothing of its own reads both sides' work, so it compares unrenamed.
-        let from_cell = match mirrored == *payload {
-            true => from_cell,
-            false => renamed(&from_cell, &names)?,
-        };
-        // A cut names each caller's own call for the rest: the kernel's for a cell, the verb's here.
-        let own_call = [("the rest: t.log(", "the rest: tree.log(tree=\\\"self\\\", ")];
-        let from_cell = renamed(&from_cell, &own_call)?;
-        assert_eq!(
-            normalized(from_cell),
-            normalized(from_host),
-            "{verb} {payload}"
-        );
-    }
+    // A cut names each caller's own call for the rest: the kernel's for a cell, the verb's here.
+    let own_call = [("the rest: t.log(", "the rest: tree.log(tree=\\\"self\\\", ")];
+    mirrored_alike(&mut client, &session, &cases, (&names, &own_call))?;
     result_of(&host(
         &mut client,
         "s1",
@@ -5093,33 +5107,17 @@ fn each_worktree_verb_answers_host_and_cell_alike() -> TestResult {
         worktree_child(&mut client, &session, name)?;
     }
     let cases = [
-        ("rlm.merge_worktree", "cm", "hm", json!({})),
-        ("rlm.merge_worktree", "cr", "hr", json!({"check": "false"})),
-        ("rlm.discard_worktree", "cx", "hx", json!({})),
-        ("rlm.discard_worktree", "cx", "hx", json!({})),
-        ("rlm.merge_worktree", "nobody", "nobody", json!({})),
+        ("rlm.merge_worktree", json!({"target": "cm"})),
+        (
+            "rlm.merge_worktree",
+            json!({"target": "cr", "check": "false"}),
+        ),
+        ("rlm.discard_worktree", json!({"target": "cx"})),
+        ("rlm.discard_worktree", json!({"target": "cx"})),
+        ("rlm.merge_worktree", json!({"target": "nobody"})),
     ];
-    for (n, (verb, mine, theirs, extra)) in cases.iter().enumerate() {
-        let with = |target: &str| {
-            let mut payload = extra.clone();
-            payload["target"] = json!(target);
-            payload
-        };
-        let from_cell = by_cell(&mut client, n, &session, verb, &with(mine))?;
-        let from_host = by_host(
-            &mut client,
-            &format!("eq-{n}"),
-            &session,
-            verb,
-            &with(theirs),
-        )?;
-        let pairs = [(*mine, *theirs)];
-        assert_eq!(
-            normalized(renamed(&from_cell, &pairs)?),
-            normalized(from_host),
-            "{verb}"
-        );
-    }
+    let mirrored = [("cm", "hm"), ("cr", "hr"), ("cx", "hx")];
+    mirrored_alike(&mut client, &session, &cases, (&mirrored, &[]))?;
     client.finish()
 }
 

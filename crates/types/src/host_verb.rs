@@ -227,7 +227,7 @@ pub struct HostMergeWorktreePayload {
     pub extra: Map<String, Value>,
 }
 
-/// `rlm.discard_worktree` payload: `force` drops changes made on top of the files it was forked with.
+/// `rlm.discard_worktree` payload: `force` drops changes made over the files it was forked with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostDiscardWorktreePayload {
     pub target: String,
@@ -273,7 +273,8 @@ pub struct HostWorktreeMerge {
     pub extra: Map<String, Value>,
 }
 
-/// `rlm.discard_worktree` reply: `stopped` names the jobs still running under the tree it removed.
+/// Invariant: `stopped`, the jobs still running under the removed tree, sits where the host writes
+/// it; flattening [`HostTreeDiscard`] in would move it and write each newer key twice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostWorktreeDiscard {
     pub branch: String,
