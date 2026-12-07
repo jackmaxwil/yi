@@ -87,6 +87,19 @@ After login, `connect` and session commands attach credentials automatically
 Tokens refresh transparently; a session stuck in `unauthorized` needs a new
 login.
 
+## Prompts
+
+```bash
+yi mcp @fs prompts-list                        # list prompts and their arguments
+yi mcp @fs prompt summarize path=README.md     # key=value arguments
+yi mcp @fs prompt summarize README.md          # positionals fill declared order
+```
+
+`prompt` reads the server's `prompts/list` first, so a positional fills the
+next declared argument a named one has not taken, and a missing required
+argument fails before `prompts/get` with exit 2. Human output prints the
+prompt's text blocks; non-text content is named on a `skipped:` line.
+
 ## Output
 
 `--json` prints one MCP-spec-shaped JSON document on stdout; errors go to

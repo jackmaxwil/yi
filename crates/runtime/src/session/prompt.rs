@@ -2,8 +2,29 @@ use std::sync::{Arc, Mutex};
 
 use yi_types::message::{AgentMessage, UserContent};
 
-use super::Shared;
+use super::{AgentSession, SessionError, Shared, task};
 use crate::ext::Host;
+
+impl AgentSession {
+    /// Starts a turn whose visible prompt is the slash line; the fetched MCP
+    /// prompt rides only the request tail and is never persisted as user text.
+    pub fn prompt_mcp(&self, slash: &str, source: &str, body: &str) -> Result<(), SessionError> {
+        if self.status() != crate::Status::Idle {
+            return Err(SessionError::Busy);
+        }
+        let fenced = crate::ext::fence(source, "untrusted", &crate::ext::sanitize(body), None);
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = Some(fenced);
+        }
+        match self.prompt_message(task(slash)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.clear_mcp_tail();
+                Err(error)
+            }
+        }
+    }
+}
 
 pub(super) fn assembled_prompt(
     shared: &Arc<Shared>,

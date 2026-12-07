@@ -395,6 +395,90 @@ pub fn landing_line(landing: &yi_types::lane::Landing) -> String {
     }
 }
 
+/// `/<server>:<prompt>` fetches through the one-shot CLI and attaches the
+/// fenced, untrusted prompt to this turn's request tail.
+pub fn mcp_prompt(
+    session: &AgentSession,
+    host: &crate::subagent::SubagentHost,
+    command: &str,
+    args: &str,
+) -> Option<String> {
+    if command == "mcp" {
+        return None;
+    }
+    let (server, name) = command.split_once(':')?;
+    if !entry_ok(server) || !entry_ok(name) {
+        return None;
+    }
+    let tokens: Vec<String> = args
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    Some(run_prompt(session, host, server, name, tokens))
+}
+
+fn entry_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+}
+
+fn run_prompt(
+    session: &AgentSession,
+    host: &crate::subagent::SubagentHost,
+    server: &str,
+    name: &str,
+    tokens: Vec<String>,
+) -> String {
+    let mut argv = vec![
+        "--json".to_owned(),
+        format!("@{}", yi_types::mcp::default_session_name(server)),
+        "prompt".to_owned(),
+        name.to_owned(),
+    ];
+    argv.extend(tokens.iter().cloned());
+    let fetched = match host.mcp_invoke(&argv) {
+        Ok(text) => text,
+        Err(error) if error.contains("unknown session") => {
+            if let Err(error) = host.mcp_invoke(&["connect".to_owned(), server.to_owned()]) {
+                return error;
+            }
+            match host.mcp_invoke(&argv) {
+                Ok(text) => text,
+                Err(error) => return error,
+            }
+        }
+        Err(error) => return error,
+    };
+    let value: serde_json::Value = match serde_json::from_str(&fetched) {
+        Ok(value) => value,
+        Err(error) => return format!("prompt reply: {error}"),
+    };
+    let (body, skipped) = yi_types::mcp::prompt_text(&value);
+    let slash = if tokens.is_empty() {
+        format!("/{server}:{name}")
+    } else {
+        format!("/{server}:{name} {}", tokens.join(" "))
+    };
+    if body.is_empty() {
+        return if skipped.is_empty() {
+            "prompt returned no text".to_owned()
+        } else {
+            format!("skipped: {}", skipped.join(", "))
+        };
+    }
+    let note = if skipped.is_empty() {
+        String::new()
+    } else {
+        format!("\nskipped: {}", skipped.join(", "))
+    };
+    match session.prompt_mcp(&slash, &format!("mcp:{server}"), &body) {
+        Ok(()) => format!("{slash}{note}"),
+        Err(error) => format!("/{server}:{name}: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

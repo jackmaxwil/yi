@@ -209,7 +209,12 @@ pub(crate) fn spawn_runtime_bridge(
                         });
                     }
                     Command::Slash(line) => {
-                        crate::port::slash_off_thread(&driver_session, line, &reply_tx);
+                        crate::port::slash_off_thread(
+                            &driver_session,
+                            &driver_host,
+                            line,
+                            &reply_tx,
+                        );
                     }
                     Command::KeepSecret { name, value } => {
                         let (ok, text) =

@@ -60,6 +60,13 @@ pub trait McpResourceRead: Send + Sync {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
     }
+
+    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
+    /// child; this trait only carries the request across the crate boundary.
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
+    }
 }
 
 /// Invariant: `agent://` serves a live child alone — a reaped one is reached
@@ -804,6 +811,13 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

@@ -916,3 +916,11 @@ daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
+MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
+MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)
+TUI | `session::run::tests::an_mcp_prompt_rides_only_this_turns_request_tail` (T0)
+TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
+TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
+TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
+TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)
