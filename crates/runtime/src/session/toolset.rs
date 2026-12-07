@@ -65,6 +65,7 @@ impl AgentSession {
                     .with_selector(selector.clone())
                     .with_transcript(self.store_handle())
                     .with_job_owner(self.shared.job_owner)
+                    .with_task_sink(self.task_sink())
                     .with_extensions(Some(self.ext_hook()))
                     .with_claude_hooks(hooks.clone()),
                 ) as Arc<dyn yi_loop::AgentTool>

@@ -58,6 +58,7 @@ impl HostRegistry {
         &mut self,
         (cwd, spawn): (PathBuf, Option<yi_tools::SpawnFn>),
         sandbox: impl Fn() -> Option<yi_tools::Sandbox> + Send + Sync + 'static,
+        tasks: Option<yi_tools::task::TaskSink>,
     ) {
         let (spawned, trees) = (Arc::clone(&self.handles), Arc::clone(&self.trees));
         self.register("exec.spawn", move |payload| {
@@ -65,6 +66,7 @@ impl HostRegistry {
             let sandbox = sandbox();
             let spawn = spawn.clone();
             let spawned = Arc::clone(&spawned);
+            let tasks = tasks.clone();
             Box::pin(async move {
                 let command = payload
                     .str_of("command")
@@ -75,6 +77,7 @@ impl HostRegistry {
                 let cancelled: CancelFlag = Arc::new(|| false);
                 // A fork's first command carries its units and syncs its toolchain, which blocks.
                 let command = command.to_owned();
+                let subject = command.clone();
                 let tree = payload.str_of("tree").map(str::to_owned);
                 let id = tokio::task::spawn_blocking(move || {
                     let Some(name) = tree else {
@@ -101,6 +104,13 @@ impl HostRegistry {
                 })
                 .await
                 .map_err(|error| error.to_string())??;
+                if let Some(sink) = &tasks {
+                    let _row = sink.register(
+                        yi_types::task::TaskKind::Shell,
+                        &subject,
+                        yi_types::task::TaskRef::Shell { job: id.0 },
+                    );
+                }
                 lock(&spawned).push(id);
                 let mut reply = Map::new();
                 reply.insert("job_id".to_owned(), Value::from(id.0));

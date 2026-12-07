@@ -822,6 +822,13 @@ pub fn run_or_background(
                 registry().wait_settled(Some(id), left);
                 let _settled_or_evicted_meanwhile_is_fine = registry().kill(id);
             });
+            if let Some(sink) = &context.task_sink {
+                let _row = sink.register(
+                    yi_types::task::TaskKind::Shell,
+                    shell_command,
+                    yi_types::task::TaskRef::Shell { job: id.0 },
+                );
+            }
             Ok(Run::Backgrounded(id))
         }
         Err(RecvTimeoutError::Timeout) => {

@@ -721,7 +721,7 @@ async fn an_edit_to_a_write_walled_file_is_refused_at_the_seam() -> TestResult {
 async fn a_foreign_job_answers_as_unknown_through_the_gated_dispatch() -> TestResult {
     let exec = |wall: Wall| {
         let mut registry = HostRegistry::default();
-        registry.register_exec((std::env::temp_dir(), None), || None);
+        registry.register_exec((std::env::temp_dir(), None), || None, None);
         registry.with_wall(wall)
     };
     let (owner, other) = (

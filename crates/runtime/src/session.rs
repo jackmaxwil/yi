@@ -17,6 +17,7 @@ mod deadline;
 mod hooks;
 mod prompt;
 pub mod run;
+mod tasks;
 mod toolset;
 
 pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
@@ -93,6 +94,7 @@ struct Shared {
     lane: Mutex<Option<Arc<crate::lane::land::LaneHandle>>>,
     telemetry: Mutex<Option<Arc<crate::telemetry::Telemetry>>>,
     todos: Mutex<Option<Arc<crate::todo::TodoStore>>>,
+    tasks: Mutex<Option<Arc<crate::task::TaskStore>>>,
     spec: Mutex<Option<Arc<crate::spec::SpecStore>>>,
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
     deadline: OnceLock<Deadline>,
@@ -248,6 +250,7 @@ impl AgentSession {
                 lane: Mutex::new(None),
                 telemetry: Mutex::new(None),
                 todos: Mutex::new(None),
+                tasks: Mutex::new(None),
                 spec: Mutex::new(None),
                 rules: Mutex::new(None),
                 on_turn_end: Mutex::new(None),
@@ -679,6 +682,7 @@ impl AgentSession {
             *slot = Some(store);
         }
         self.todos().iter().for_each(|todos| todos.rehydrate());
+        self.attach_tasks();
         // Invariant: bound last, so a tick owed since the last process finds the ledger and list.
         if let Some(service) = self.heartbeat_service() {
             service.bind_session(id);

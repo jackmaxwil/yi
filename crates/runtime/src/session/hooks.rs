@@ -631,6 +631,11 @@ impl AgentSession {
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
         yi_tools::jobs::registry().retire(self.shared.job_owner);
+        let _the_shells_this_session_was_holding_will_never_report_their_own_end =
+            self.tasks().settle_open(
+                &yi_types::task::TaskKind::Shell,
+                yi_types::task::TaskOutcome::Killed,
+            );
         let Some(kernel) = self.kernel_service() else {
             return;
         };

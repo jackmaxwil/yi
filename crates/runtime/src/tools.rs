@@ -25,6 +25,7 @@ pub struct ToolAdapter {
     wall: crate::wall::Wall,
     ext: Option<crate::session::ExtHook>,
     job_owner: Option<yi_tools::jobs::JobOwner>,
+    task_sink: Option<yi_tools::task::TaskSink>,
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     hooks: Option<crate::claude_hooks::Attached>,
@@ -325,6 +326,7 @@ impl ToolAdapter {
             wall: crate::wall::Wall::default(),
             ext: None,
             job_owner: None,
+            task_sink: None,
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hooks: None,
@@ -341,6 +343,11 @@ impl ToolAdapter {
 
     pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
         self.job_owner = Some(owner);
+        self
+    }
+
+    pub fn with_task_sink(mut self, sink: Option<yi_tools::task::TaskSink>) -> Self {
+        self.task_sink = sink;
         self
     }
 
@@ -521,6 +528,7 @@ impl ToolAdapter {
             container: self.wall.container.clone(),
             call_id: tool_call_id.to_owned(),
             job_owner: self.job_owner,
+            task_sink: self.task_sink.clone(),
             waits: self.waits,
             program,
             fuse: yi_tools::Fuse::PROGRAM,

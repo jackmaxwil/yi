@@ -671,7 +671,11 @@ pub(crate) fn worker_ipython(
     wiring: &RuntimeWiring,
 ) -> Arc<dyn yi_tools::Tool> {
     let mut registry = crate::kernel::HostRegistry::default();
-    registry.register_exec(wiring.exec_home(), job_profile(wiring, session));
+    registry.register_exec(
+        wiring.exec_home(),
+        job_profile(wiring, session),
+        session.task_sink(),
+    );
     crate::kernel_state::register_host_stores(&mut registry, wiring);
     let agent = wiring
         .parent_link
@@ -721,7 +725,11 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     let checkpoint_show =
         crate::checkpoint::wire_turn_checkpoints(session, &wiring.home, &wiring.cwd);
     let mut registry = crate::kernel::HostRegistry::default();
-    registry.register_exec(wiring.exec_home(), job_profile(&wiring, session));
+    registry.register_exec(
+        wiring.exec_home(),
+        job_profile(&wiring, session),
+        session.task_sink(),
+    );
     crate::kernel_state::register_host_stores(&mut registry, &wiring);
     if let Some(compactor) = session.compactor() {
         // compact.run only schedules and returns — running inline would abort
