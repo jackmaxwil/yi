@@ -183,11 +183,14 @@ fn left(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
     out
 }
 
-/// The notice for a server built from another version of Yi than this app; nothing is replaced.
+/// The notice for a server built from another version of Yi than this app, or that named none;
+/// nothing is replaced.
 fn differs(server: &str) -> Option<String> {
     let own = env!("ARCHITECTURE_VERSION");
-    (!server.is_empty() && server != own)
-        .then(|| format!("Yi Desktop {own} is talking to yi {server}; they differ"))
+    if server.is_empty() {
+        return Some(format!("yi reported no version; Desktop {own}"));
+    }
+    (server != own).then(|| format!("yi {server} ≠ Desktop {own}"))
 }
 
 fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
@@ -215,26 +218,29 @@ fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
         out.push(item("agents").child(words(format!("{agents} {noun}"), tokens.faint)));
     }
     // Up, the link says the server's version and how long it took to answer; a replay timed nothing.
-    let link = match &wire.link {
+    let (link, notice) = match &wire.link {
         Link::Up {
             server, latency, ..
-        } => Some(
-            [
+        } => {
+            let shown = [
                 Some(server.clone()).filter(|version| !version.is_empty()),
                 latency.map(|took| format!("{} ms", took.0)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · "),
-        )
-        .filter(|state| !state.is_empty()),
-        Link::Starting => Some("starting".to_owned()),
-        Link::Down { .. } => Some("offline".to_owned()),
+            ];
+            let shown: Vec<String> = shown.into_iter().flatten().collect();
+            (
+                Some(shown.join(" · ")).filter(|s| !s.is_empty()),
+                differs(server),
+            )
+        }
+        Link::Starting => (Some("starting".to_owned()), None),
+        Link::Down { .. } => (Some("offline".to_owned()), None),
     };
-    if let Link::Up { server, .. } = &wire.link {
-        out.extend(differs(server).map(|said| item("differ").child(words(said, tokens.warn))));
-    }
+    out.extend(notice.map(|said| {
+        item("differ")
+            .min_w(0.0)
+            .shrink()
+            .child(words(said, tokens.warn).truncate().min_w(0.0).shrink())
+    }));
     out.push(
         item("server")
             .child(words("yi serve", tokens.dim))
@@ -271,6 +277,24 @@ mod tests {
 
     use super::*;
 
+    /// The notice names the version the app was built from; a build script that read another
+    /// line would make every server look different, or none.
+    #[test]
+    fn the_built_from_version_is_the_architecture_files_version_line() -> Result<(), Box<dyn Error>>
+    {
+        let map = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/ARCHITECTURE.md");
+        let text = std::fs::read_to_string(map)?;
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix("version:"))
+            .ok_or("no version line")?;
+        assert_eq!(
+            line.split_whitespace().next(),
+            Some(env!("ARCHITECTURE_VERSION"))
+        );
+        Ok(())
+    }
+
     /// A server restarted onto a newer build answers `initialize` again: the bar must name the
     /// version of the new answer, and say nothing once it matches this app.
     #[test]
@@ -291,9 +315,7 @@ mod tests {
         };
         assert_eq!(
             differs(server),
-            Some(format!(
-                "Yi Desktop {own} is talking to yi 0.0.0-old; they differ"
-            ))
+            Some(format!("yi 0.0.0-old ≠ Desktop {own}"))
         );
         step(&mut model, up(own));
         let Link::Up { server, .. } = &model.wire.link else {
@@ -301,7 +323,10 @@ mod tests {
         };
         assert_eq!(server, own);
         assert_eq!(differs(server), None);
-        assert_eq!(differs(""), None);
+        assert_eq!(
+            differs(""),
+            Some(format!("yi reported no version; Desktop {own}"))
+        );
         Ok(())
     }
 

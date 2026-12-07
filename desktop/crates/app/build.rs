@@ -8,14 +8,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR unset")?,
     )
     .join("../../../docs/ARCHITECTURE.md");
-    let text = std::fs::read_to_string(&map)?;
+    let mut out = std::io::stdout();
+    writeln!(out, "cargo::rerun-if-changed={}", map.display())?;
+    let text = std::fs::read_to_string(&map).map_err(|e| format!("{}: {e}", map.display()))?;
     let version = text
         .lines()
         .find_map(|line| line.strip_prefix("version:"))
         .and_then(|rest| rest.split_whitespace().next())
         .ok_or("docs/ARCHITECTURE.md has no `version:` line")?;
-    let mut out = std::io::stdout();
-    writeln!(out, "cargo::rerun-if-changed={}", map.display())?;
     writeln!(out, "cargo::rustc-env=ARCHITECTURE_VERSION={version}")?;
     Ok(())
 }
