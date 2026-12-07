@@ -10,6 +10,7 @@ shares: #2724 this branch is stacked on it and changes its handover module, its 
 shares: #2736 both edit crates/acp/src/lib.rs, crates/cli/src/doctor.rs, shells.rs, the cli integration test list and docs/YI_DESIGN.md: this stack adds the server handover and its held upgrade, #2736 the config fallback; whichever lands second merges main
 shares: #2729 both edit docs/YI_DESIGN.md: this stack adds the `_yi/worker_replace` row, #2729 the compaction trigger; whichever lands second merges main
 shares: #2726 both edit crates/types/tests/wire_roundtrip.rs: this stack adds the handover record's round trip, #2726 rewind turns; whichever lands second merges main
+cut: none crates/cli/src/args.rs
 ---
 
 A server upgrade no longer gives up when a project is busy. `yi update` and `yi worker replace` say at once what the upgrade waits on, for example a session running a turn, and the server moves onto the new build by itself once those finish: it checks again every two seconds, asking every project without holding anyone up, and the first check that finds every project idle hands over. Nothing is interrupted and new turns start as usual while it waits. A client connecting in the meantime is told the same list in `initialize`, and `yi doctor` prints it beside the server's version.
