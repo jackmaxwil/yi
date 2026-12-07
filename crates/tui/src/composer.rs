@@ -28,7 +28,7 @@ pub struct Composer {
     search: Option<HistorySearch>,
     wrap_width: usize,
     top: usize,
-    assist: crate::assist::Assist,
+    pub(crate) assist: crate::assist::Assist,
     recalled: bool,
     group: Option<Group>,
     foot: Option<ratatui::text::Line<'static>>,
@@ -190,7 +190,7 @@ impl Composer {
         }
     }
 
-    fn apply(&mut self, act: crate::assist::Act, row: usize) -> bool {
+    pub(crate) fn apply(&mut self, act: crate::assist::Act, row: usize) -> bool {
         match act {
             crate::assist::Act::Nope => false,
             crate::assist::Act::Shown => true,
@@ -979,15 +979,6 @@ impl crate::app::App {
         if key.code != KeyCodeValue::Tab || !plain {
             return false;
         }
-        let text = self.composer.text();
-        let at = crate::assist::At {
-            text: &text,
-            row,
-            col,
-            cwd: &self.options.cwd,
-            typed: true,
-        };
-        let act = self.composer.assist.tab(&at);
-        self.composer.apply(act, row)
+        self.accept_assist()
     }
 }

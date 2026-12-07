@@ -842,6 +842,9 @@ ACP v2 server | `acp_host::a_hook_a_clients_cell_left_meets_the_ask_the_models_c
 todo tool + loop coupling | `ask_drive::commands_that_change_no_file_earn_no_nudge_and_no_drive_row`
 todo tool + loop coupling | `ask_drive::commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row`
 TUI | `resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`
+TUI | `assist::a_click_takes_a_completion_row_and_a_repaint_clears_its_hits` (T0)
+TUI | `assist::a_hit_on_a_scrolled_completion_list_keeps_its_row_index` (T0)
+TUI | `app::mouse::tests::a_completion_row_click_focuses_the_pane_and_takes_the_row` (T0)
 TUI | `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`
 TUI | `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`
 TUI | `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`

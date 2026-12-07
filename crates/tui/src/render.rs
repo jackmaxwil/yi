@@ -261,6 +261,9 @@ pub struct ChatLayout {
     working: Vec<Line<'static>>,
     hud: Vec<Line<'static>>,
     bottom: Option<Vec<Line<'static>>>,
+    /// Each selectable completion row after the screen cap, as `(line, row)`: its line
+    /// within `bottom` and its place in the offer.
+    assist_labels: Vec<(usize, usize)>,
     status: Option<Line<'static>>,
     composer_height: u16,
     composer_too: bool,
@@ -354,26 +357,35 @@ pub fn layout_chat(
 
     let mut live_lines = live_lines(app, spinner, &theme);
     let status_input = status_input(app);
-    let bottom_lines: Option<Vec<Line<'static>>> = if let Some(tree) = &app.tree {
-        Some(tree.lines(width, &theme, tree_rows(app.rows)))
-    } else if let Some(plan_tree) = &app.plan_tree {
-        Some(plan_tree.lines(width, &theme, tree_rows(app.rows)))
-    } else {
-        match &app.bottom {
-            Some(Bottom::Approval(view, _)) => Some(view.lines(width, &theme)),
-            Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
-            Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
-            Some(Bottom::Pick(pick)) => Some(pick.lines(width, &theme)),
-            Some(Bottom::Manage(page)) => Some(page.lines(width, &theme)),
-            Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
-            Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
-            Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
-            Some(Bottom::Secret(view)) => Some(view.lines(width, &theme)),
-            None => app.composer.assist_lines(width),
-        }
-    };
-    let show_working =
-        app.running || app.condensing() || matches!(app.bottom, Some(Bottom::Approval(..)));
+    let (bottom_lines, mut assist_labels): (Option<Vec<Line<'static>>>, Vec<(usize, usize)>) =
+        if let Some(tree) = &app.tree {
+            (
+                Some(tree.lines(width, &theme, tree_rows(app.rows))),
+                Vec::new(),
+            )
+        } else if let Some(plan_tree) = &app.plan_tree {
+            (
+                Some(plan_tree.lines(width, &theme, tree_rows(app.rows))),
+                Vec::new(),
+            )
+        } else {
+            match &app.bottom {
+                Some(Bottom::Approval(view, _)) => (Some(view.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Question(view)) => (Some(view.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Agents(popup)) => (Some(popup.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Pick(pick)) => (Some(pick.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Manage(page)) => (Some(page.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Quota(page)) => (Some(page.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Model(popup)) => (Some(popup.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Theme(picker)) => (Some(picker.list.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Secret(view)) => (Some(view.lines(width, &theme)), Vec::new()),
+                None => (
+                    app.composer.assist_lines(width),
+                    app.composer.assist.label_lines(width),
+                ),
+            }
+        };
+    let show_working = app.running || matches!(app.bottom, Some(Bottom::Approval(..)));
     let orb_state = app.orb_state();
     // On kitty the mark is always on screen, spelling `Yi` at rest and rearranging into
     // the orb for the turn. Elsewhere the plain spinner line appears only while a turn runs.
@@ -461,6 +473,7 @@ pub fn layout_chat(
         let existed = lines.len();
         if room == 0 {
             lines.clear();
+            assist_labels.clear();
         } else if existed > room {
             let keep = room - 1;
             let from = (app.composer.assist_selected_line() + 1)
@@ -472,6 +485,14 @@ pub fn layout_chat(
                 "[… {} of {existed} list rows · screen cap {room} rows · type to narrow]",
                 lines.len()
             )));
+            assist_labels = assist_labels
+                .into_iter()
+                .filter_map(|(line, row)| {
+                    line.checked_sub(from)
+                        .filter(|line| *line < keep)
+                        .map(|line| (line, row))
+                })
+                .collect();
         }
     }
     let composer_too = app.tree.is_none()
@@ -496,6 +517,7 @@ pub fn layout_chat(
         working,
         hud: hud_lines,
         bottom: bottom_lines,
+        assist_labels,
         status: (!on_rule).then_some(status_row),
         composer_height,
         composer_too,
@@ -883,6 +905,26 @@ pub fn paint_pane(
         .bottom
         .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
         .map(|rect| (rect.x, rect.y));
+    app.assist_hits.clear();
+    if app.bottom.is_none()
+        && app.tree.is_none()
+        && app.plan_tree.is_none()
+        && app.composer.assist_open()
+        && let Some(bottom) = placed.bottom
+    {
+        for &(line, row) in &layout.assist_labels {
+            let Ok(offset) = u16::try_from(line) else {
+                continue;
+            };
+            if offset < bottom.height {
+                let y = bottom.y.saturating_add(offset);
+                if y < area.bottom() {
+                    app.assist_hits
+                        .push((Rect::new(area.left(), y, area.width, 1), row));
+                }
+            }
+        }
+    }
     thumb
 }
 

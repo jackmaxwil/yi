@@ -64,6 +64,8 @@ pub struct App {
     pub(crate) keymap: Keymap,
     pub(crate) scheduler: FrameScheduler,
     pub(crate) composer: Composer,
+    /// The completion rows the last paint drew: each rectangle and its row in the offer.
+    pub(crate) assist_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub(crate) bottom: Option<Bottom>,
     pub(crate) asked: Vec<crate::question::Question>,
     pub(crate) tree: Option<TreeView>,
@@ -211,6 +213,7 @@ pub struct App {
 }
 
 mod asks;
+mod assist;
 mod bridge;
 mod children;
 mod command;
@@ -242,6 +245,7 @@ impl App {
             keymap,
             scheduler: FrameScheduler::default(),
             composer: Composer::default(),
+            assist_hits: Vec::new(),
             bottom: None,
             tree: None,
             plan_tree: None,
