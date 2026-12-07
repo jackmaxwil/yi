@@ -9,16 +9,20 @@ from yi_sdk import _core
 HOST = pathlib.Path(__file__).resolve().parents[3] / "crates/types/tests/fixtures/acp/host/host-v3.jsonl"
 
 
+def exchanges(host=HOST):
+    """(request, reply) frame per recorded `_yi/host` exchange."""
+    lines = [json.loads(line) for line in host.read_text().splitlines()]
+    return zip(lines[::2], lines[1::2])
+
+
 def recorded(host=HOST):
     """(verb, payload, reply frame) per recorded `_yi/host` exchange."""
-    lines = [json.loads(line) for line in host.read_text().splitlines()]
-    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in zip(lines[::2], lines[1::2])]
+    return [(q["params"]["verb"], q["params"].get("payload"), r) for q, r in exchanges(host)]
 
 
 def by_id(name):
     """Each recorded `_yi/host` reply frame in the fixture `name`, by its request id."""
-    return {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
-        HOST.with_name(name).read_text().splitlines())] * 2))}
+    return {q["id"]: r for q, r in exchanges(HOST.with_name(name))}
 
 
 def answered(core, gen, reply):
