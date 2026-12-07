@@ -2261,11 +2261,12 @@ def heartbeat_order_cases():
     if seen != [("autofix.yml", "on", len(calls))] or not calls:
         bad.append(f"the tick watched the fixer as {seen} after {len(calls)} calls, not last under on")
     seen.clear()
-    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job")}, forge_pr.label_ids
+    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job", "yi_built")}, forge_pr.label_ids
     try:
         pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0, **_: tried.append(pr["number"]) or "clean"
         forge_pr.label_ids, pr_autofix.spent_today, pr_autofix.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
-        pr_autofix.settle_base_red, pr_autofix.lock_job = (lambda repo, bases: None), (lambda root=None: None)
+        # Incident: the real build ran in the fixer's check on a PR's half-fixed tree, failed, and this case blamed the fix (#2690).
+        pr_autofix.settle_base_red, pr_autofix.lock_job, pr_autofix.yi_built = (lambda repo, bases: None), (lambda root=None: None), (lambda repo, ids: "yi")
         fresh = {"number": 4, "labels": [], "head": {"repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
         record = lambda watched, mode=None: seen.append((watched, mode, list(tried)))
         for rows, listed in ((None, [fresh]), ("on", [fresh]), (None, {"message": "500 database is locked"})):
