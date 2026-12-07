@@ -330,6 +330,8 @@ async fn drive(cassette: &Value, root: &Path) -> Result<Recorded, Fatal> {
                     .and_then(Value::as_u64)
                     .unwrap_or(10),
             ),
+            threshold_below: Tokens(0),
+            ..Settings::default()
         });
     }
     // A broker, as every session has one: the gate then previews each call before it runs

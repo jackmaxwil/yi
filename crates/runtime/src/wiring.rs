@@ -37,6 +37,8 @@ pub struct RuntimeWiring {
     pub family_dir: Option<PathBuf>,
     /// §5 roles resolved to models; `None` keeps the session's own model.
     pub summarizer: Option<Model>,
+    /// `compaction.*` config: the ceiling, the reserve, the kept tail, and whether it runs.
+    pub compact: yi_types::config::CompactionConfig,
     /// Naming `models.advisor` in config enables the LLM reviewer (D28).
     pub advisor: Option<Model>,
     /// `plan.staleReminderTurns` config; None keeps the default.
@@ -714,10 +716,11 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     wiring.plans_dir = Some(plans_dir.clone());
     if session.compactor().is_none() {
         session.enable_compaction_with_summarizer(
-            yi_context::Settings::default(),
+            yi_context::Settings::from_config(&wiring.compact),
             wiring.summarizer.clone(),
         );
     }
+    crate::compaction::apply_ceiling(session, wiring.compact.at, wiring.depth);
     let checkpoint_show =
         crate::checkpoint::wire_turn_checkpoints(session, &wiring.home, &wiring.cwd);
     let mut registry = crate::kernel::HostRegistry::default();

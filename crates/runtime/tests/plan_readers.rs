@@ -358,6 +358,7 @@ fn wired(root: &Scratch) -> Result<(AgentSession, Arc<ProviderStream>), Box<dyn 
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             home: home.into(),
             ..crate::wiring::root_wiring(Arc::clone(&provider), root)
         },

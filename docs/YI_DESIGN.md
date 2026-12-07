@@ -221,9 +221,14 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   `call` out of every cut, `discard` waives its age and size floors, and a `finding` (note ≤ 280
   chars) is listed whole under `[Findings]` in every compaction view.
 - Due when scheduled (`/compact`, `compact.run`) or when the whole request would leave less than
-  16,384 tokens of the window for the summary request (last usage + bytes/3 after it; D338), or
+  the reserve of the window for the summary request (last usage + bytes/3 after it; D338), or
   would pass `compaction.at` tokens when that comes first (a root session's ceiling, raised with a
-  warning to `keep_recent` plus twice the reserve, which a compaction can get under). A
+  warning to `keep_recent` plus twice the reserve, which a compaction can get under). The reserve
+  is `compaction.reserve`, 16,384 unset, and never below the model's own output ceiling capped at
+  20,000 plus the 13,000 the summary request needs; `compaction.keepRecent` (20,000 unset) is the
+  tail a cut keeps, and `compaction.enabled` turns auto-compaction off. Three failed summaries in
+  a row, or three compactions refilled within three runs, pause auto-compaction with one notice
+  until `/compact`. The status a surface reads carries that level: ok, warn, compact, blocked. A
   usage the latest compaction kept in its tail is stale, and with none the messages count alone
   at bytes/3.
   The cut keeps 20,000 recent tokens, never at a tool result; up to 64,000 tokens of summarized

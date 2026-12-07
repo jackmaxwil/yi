@@ -781,6 +781,7 @@ mod tests {
             kernel_prewarm: false,
             mcp_read: None,
             sessions_dir: None,
+            compact: Default::default(),
             kernels: crate::fetch::KernelServiceMap::new(),
         }
     }

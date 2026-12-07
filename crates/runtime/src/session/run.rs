@@ -611,6 +611,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         let hook = on_compacted.clone();
         let failed = parts.clone();
         let elided = parts.clone();
+        let paused = parts.clone();
         let announce = Arc::clone(&shared);
         config.maybe_compact = Some(crate::compaction::loop_hook(
             compactor,
@@ -642,6 +643,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
                 elided: Arc::new(move |elision| {
                     queue_compaction_notice(&elided, &elision.to_string())
                 }),
+                notice: Arc::new(move |text| queue_compaction_notice(&paused, text)),
             },
         ));
     }

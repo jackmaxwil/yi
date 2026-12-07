@@ -224,6 +224,7 @@ impl RpcState {
                             "contextWindow": status.context_window,
                             "percent": status.percent,
                             "scheduled": status.scheduled,
+                            "level": status.level.as_str(),
                         }),
                     )
                 }

@@ -167,7 +167,15 @@ fn leaves() -> Vec<String> {
                 day_alert_usd
             }),
         ),
-        ("compaction", fields!(CompactionConfig { at })),
+        (
+            "compaction",
+            fields!(CompactionConfig {
+                at,
+                reserve,
+                keep_recent,
+                enabled
+            }),
+        ),
         ("node", fields!(NodeConfig { slots, isolation })),
         ("skills", fields!(SkillsConfig { global })),
         (

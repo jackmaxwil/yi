@@ -74,6 +74,7 @@ async fn child_kernel_answer(
     let host = attach_runtime(
         &mut parent,
         RuntimeWiring {
+            compact: Default::default(),
             provider: Arc::clone(&provider),
             system_prompt: String::new(),
             tool_execution: ExecutionMode::Sequential,
@@ -223,6 +224,7 @@ pub(crate) fn root_session(
     attach_runtime(
         &mut session,
         RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: ExecutionMode::Sequential,

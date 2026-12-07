@@ -642,12 +642,15 @@ pub struct CheckConfig {
     pub gate_budget_s: Option<u64>,
 }
 
-/// `compaction.at`: compact once a request passes this many tokens, when that comes before the
-/// window's reserve; absent or 0, only the reserve decides.
+/// `compaction.at`, `.reserve`, `.keepRecent`, `.enabled`: where the ceiling sits, the window
+/// kept clear for the summary, the tail a compaction keeps, and whether it runs at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompactionConfig {
     pub at: Option<u64>,
+    pub reserve: Option<u64>,
+    pub keep_recent: Option<u64>,
+    pub enabled: Option<bool>,
 }
 
 /// Keys an older Yi read that this one does not, each with why it went: D182 deleted the
