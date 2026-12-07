@@ -22,6 +22,9 @@ use yi_types::host_verb::{
     HostWatcher, HostWatchers,
 };
 use yi_types::host_verb::{
+    HostDiscardWorktreePayload, HostMergeWorktreePayload, HostWorktreeDiscard, HostWorktreeMerge,
+};
+use yi_types::host_verb::{
     HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNamePayload, HostMemoryNote,
     HostMemorySavePayload, HostMemorySaved, HostMemorySearchPayload, HostTreeDiff,
     HostTreeDiffPayload, HostTreeDiscard, HostTreeFork, HostTreeForkPayload, HostTreeHead,
@@ -79,7 +82,7 @@ type Shape = fn(Value) -> Result<Value, serde_json::Error>;
 
 /// Invariant: the only verbs `_yi/host` dispatches, each with the shape its payload must fit and
 /// the shape its reply is written in; anything else is refused before it reaches the host.
-pub(crate) const OFFERED: [(&str, Shape, Shape); 41] = [
+pub(crate) const OFFERED: [(&str, Shape, Shape); 43] = [
     (
         "rlm.run",
         shaped::<HostRunPayload>,
@@ -280,6 +283,16 @@ pub(crate) const OFFERED: [(&str, Shape, Shape); 41] = [
         "goal.update",
         shaped::<HostGoalUpdatePayload>,
         shaped::<yi_types::goal::Goal>,
+    ),
+    (
+        "rlm.merge_worktree",
+        shaped::<HostMergeWorktreePayload>,
+        shaped::<HostWorktreeMerge>,
+    ),
+    (
+        "rlm.discard_worktree",
+        shaped::<HostDiscardWorktreePayload>,
+        shaped::<HostWorktreeDiscard>,
     ),
 ];
 

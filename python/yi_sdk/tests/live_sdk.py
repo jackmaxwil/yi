@@ -822,6 +822,14 @@ rows = await t.log(1)
 print(json.dumps([f.name, str(t), len(f.base), d["summary"], d["would_conflict"], m["summary"], len(rows)]))
 """
 
+# A worktree child's hand-back: its work, a red check that lands none of it, its branch kept.
+HANDBACK = """import json
+await rlm.run("tidy the note", name="w", isolation="worktree", role="root")
+await rlm.result("w", timeout=60)
+m = await rlm.merge_worktree("w", check="false")
+print(json.dumps([m["merged"], [f["path"] for f in m["files"]], m["check"]["exit"], m["next"].split(";")[0]]))
+"""
+
 # Work that runs or arms a command: a watcher and its check, a subscription, a tree check.
 STANDING = """import json
 w = await rlm.watch("false", every="1h")
@@ -939,6 +947,11 @@ class Children(Live):
         self.assertIn(seen[4], (None, []), here)
         self.assertEqual(seen[:4] + seen[5:], ["probe", "self", 40, "1 file differs", "merged 0 of 0", 2])
         self.assertEqual(there.splitlines()[0], here.rstrip("\n"), there)
+
+    def test_one_worktree_hand_back_runs_alike_outside_yi_and_as_a_kernel_cell(self):
+        here, there = self.twins(HANDBACK, [WRITE, "done", "ok", "ok"])
+        self.assertEqual(json.loads(here), [False, ["note.txt"], 1, "The check failed, so this checkout is unchanged and the child's lane is released"])
+        self.assertEqual((there.splitlines()[0], (self.repo / "note.txt").exists()), (here.rstrip("\n"), False), there)
 
     def test_memory_answers_the_sdk_as_it_answers_a_cell_and_shares_its_save_budget(self):
         note = lambda name: f"---\nname: {name}\ndescription: hook for {name}\ntype: project\n---\nbody\n"

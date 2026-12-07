@@ -184,6 +184,21 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(yi_sdk.Reader(budget=1000).note_blobs()[0]["spec"]["budget"], 1000)
         self.assertIn("CLIENT_FLOOR_MS", frames["q9"]["result"]["refusal"]["message"])
 
+    def test_each_recorded_worktree_reply_reads_as_the_kernels_does(self):
+        frames = {q["id"]: r for q, r in ((json.loads(a), json.loads(b)) for a, b in zip(*[iter(
+            HOST.with_name("host-v11.jsonl").read_text().splitlines())] * 2))}
+        reply = lambda gen, rid: answered(self.core, gen, frames[rid])
+        red, sent = reply(self.core.merge_worktree("wt", "false"), "w3")
+        landed, _ = reply(self.core.merge_worktree("wm", None), "w5")
+        gone, dropped = reply(self.core.discard_worktree("wd", False), "w6")
+        self.assertEqual((red.merged, red["check"]["exit"], red.files, sent[0]["params"]["payload"]),
+                         (False, 1, (), {"target": "wt", "check": "false"}))
+        self.assertEqual((landed.merged, landed.published, landed.next), (True, "fast_forward", None))
+        self.assertEqual((gone.discarded, dropped[0]["params"]["payload"]), (True, {"target": "wd", "force": False}))
+        with self.assertRaises(yi_sdk.Failed) as unmerged:
+            reply(self.core.merge_worktree("wt", None), "w4")
+        self.assertIn("has no worktree", str(unmerged.exception))
+
     def test_a_contract_renders_as_the_kernels_does_and_names_its_checker_by_content(self):
         wire, blobs = yi_sdk.contract(yi_sdk.cmd("make -s check", critical=True)).render("inline")
         checker = wire["items"][0]["decider"]["cmd"]["checker"]

@@ -333,6 +333,12 @@ class Session:
     async def delete_subagent(self, target):
         return await self.pipe.run(self._core.delete_subagent(target))
 
+    async def merge_worktree(self, target, *, check=None):
+        return await self.pipe.run(self._core.merge_worktree(target, check))
+
+    async def discard_worktree(self, target, force=False):
+        return await self.pipe.run(self._core.discard_worktree(target, force))
+
     async def revoke(self, target, *, grace_s=30, reason=""):
         return await self.pipe.run(self._core.revoke(target, grace_s, reason))
 

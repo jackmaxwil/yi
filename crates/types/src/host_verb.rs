@@ -216,6 +216,76 @@ pub struct HostDeleteReply {
     pub extra: Map<String, Value>,
 }
 
+/// `rlm.merge_worktree` payload: `check`, a command judged as a `bash` call with it would be, runs
+/// on the settled commit first; red, nothing lands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostMergeWorktreePayload {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.discard_worktree` payload: `force` drops changes made on top of the files it was forked with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostDiscardWorktreePayload {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One file a child's commit changed, as `git diff --numstat` counts it (a binary file counts 0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostChangedFile {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.merge_worktree` reply: `merged` false with `check` (a red check's verdict) or
+/// `conflict_provenance` keeps the work on `branch`, and `next` says how to land or drop it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWorktreeMerge {
+    pub branch: String,
+    pub candidate: String,
+    pub files: Vec<HostChangedFile>,
+    pub merged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_provenance: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrated: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_yours: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `rlm.discard_worktree` reply: `stopped` names the jobs still running under the tree it removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostWorktreeDiscard {
+    pub branch: String,
+    pub candidate: String,
+    pub discarded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    pub merged: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `rlm.revoke` payload: absent `grace_ms` takes the host's default grace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostRevokePayload {
