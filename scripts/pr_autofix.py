@@ -780,8 +780,9 @@ def main_changes(clone, base_ref, paths):
     return "\n".join(["```diff", *lines[:CUT_LINES], "```", *([cut] if cut else [])])
 
 
-def hooked(clone, pr, books):
-    """The commit hook's FAIL lines for what is staged once formatted, settled and re-measured as the commit will be, or None."""
+def hooked(clone, pr, books, keep=None):
+    """The commit hook's FAIL lines for what is staged once formatted, settled and re-measured as the commit will be, or None.
+    `keep` is called on a pass while the tree is still as the hook judged it."""
     formatted(clone)
     reprice(clone, f"origin/{pr['base']['ref']}", pr, books)
     measured(clone)
@@ -791,8 +792,14 @@ def hooked(clone, pr, books):
     # four times; judged as the pull request's own gate judges it, a head that changes no script skips them.
     print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook starts", file=sys.stderr)
     ran = sh(clone, "bash", "scripts/hooks/pre-commit", env={**scrubbed(), "GITHUB_EVENT_NAME": "pull_request"}, check=False)
-    unmeasured(clone)
     refused = (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
+    if keep and not refused:
+        try:
+            keep()
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as err:
+            # Invariant: the save is a spare; one that cannot be written costs the fix nothing.
+            print(f"autofix: this batch was not saved for a killed worker: {str(err)[:SCAN]}", file=sys.stderr)
+    unmeasured(clone)
     print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook {'refused: ' + refused.splitlines()[0][:SCAN] if refused else 'passed'}", file=sys.stderr)
     return refused
 
@@ -1629,6 +1636,7 @@ def turned(answer, prompt, model, *rest):
     """One model turn, counted on `answer`.
     Invariant: one count per attempt, so fix turns, batches and hook repairs share TIER_TURNS a tier, nine in all."""
     answer.__dict__.setdefault("used", Counter())[model] += 1
+    answer.by = model
     # Incident: a worker killed past its time printed nothing, so its Slow notice could not say which step held the time.
     print(f"{time.strftime('%H:%M:%S')} autofix: model turn {sum(answer.used.values())} starts on {model[0]}", file=sys.stderr)
     return answer(prompt, model, *rest)
@@ -2329,10 +2337,8 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
                 return NOTHING.format(", ".join(map(str, sorted(set(batch) - settled)))) + "".join(
                     f"; your decline {n!r} names no finding listed here" for n in strays)
             # Invariant: a batch is kept only as the commit hook passes it, so a cap or refusal in a later batch still pushes it.
-            refused = hooked(clone, pr, getattr(answer, "books", None)) if len(todo) > BATCH else None
-            if keep and len(todo) > BATCH and not refused:
-                keep("\n\n".join(t.strip() for t in [*said_all, said.get("summary") or ""] if t.strip()), range(batch[-1] + 1, len(todo) + 1), model)
-            return refused
+            told, left = "\n\n".join(t.strip() for t in [*said_all, said.get("summary") or ""] if t.strip()), range(batch[-1] + 1, len(todo) + 1)
+            return hooked(clone, pr, getattr(answer, "books", None), keep and (lambda: keep(told, left, answer.by))) if len(todo) > BATCH else None
 
         secs = ends - time.time()
         try:
@@ -2678,7 +2684,8 @@ BOT_EMAIL = "yi-bot@noreply.example.invalid"
 # The author is set in the environment: git hands a hook's own GIT_AUTHOR_* to every child,
 # which beat `-c user.name`, and prior_fixes counts the bot's commits by author.
 BOT_ENV = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", pr_review.BOT), ("EMAIL", BOT_EMAIL))}
-CUT = "\n\nLeft for the next round, as the worker was killed before it reached them: finding(s) {}."
+CUT = ("\n\nLeft for the next round, as the worker was killed before its own commit: finding(s) {}. A decline or a description "
+       "edit in the batches kept here is recorded by that commit alone, so its finding comes back too.")
 # A fix pushes at most its code commit, a merge's commit and a `Ratchet:` commit.
 FIX_COMMITS = 3
 
@@ -2864,14 +2871,25 @@ def account(subject, summary, signed, model, number):
 
 
 def save_point(work, clone, sha, text):
-    """Leave the staged tree as one commit on `sha` in `work`/kept.bundle, which the host pushes if this worker is killed before
-    its own commit. Invariant: called only on a tree the commit hook just passed, so no hook runs here.
+    """Leave what a findings batch staged as a commit on `sha`, and its `Ratchet:` as the fix's own commit would, in
+    `work`/kept.bundle: the host pushes it if this worker is killed before that commit. A batch that changed no file leaves none.
+    Invariant: called on the tree the commit hook just passed, before `unmeasured`, so no hook runs here and the baselines are the hook's.
     Incident: #2692's worker was killed five times with batches its hook had passed, and each was paid for again from nothing."""
-    made = sh(clone, "git", "commit-tree", sh(clone, "git", "write-tree").stdout.strip(), "-p", sha, input=text, env={**scrubbed(), **BOT_ENV}).stdout.strip()
+    env, tree = {**scrubbed(), **BOT_ENV}, sh(clone, "git", "write-tree").stdout.strip()
+    at = sh(clone, "git", "rev-parse", "-q", "--verify", "refs/yi/kept-code^{tree}", check=(0, 1)).stdout.strip()
+    if tree == (at or sh(clone, "git", "rev-parse", f"{sha}^{{tree}}").stdout.strip()):
+        return
+    code = made = sh(clone, "git", "commit-tree", tree, "-p", sha, input=text, env=env).stdout.strip()
+    if subject := ratchet(clone):
+        index = {**env, "GIT_INDEX_FILE": str(work / "kept.index")}
+        sh(clone, "git", "read-tree", tree, env=index)
+        sh(clone, "git", "add", "--", "scripts/guardrails/baselines", env=index)
+        made = sh(clone, "git", "commit-tree", sh(clone, "git", "write-tree", env=index).stdout.strip(), "-p", code,
+                  input=subject + text[text.index("\n"):], env=env).stdout.strip()
     sh(clone, "git", "update-ref", "refs/yi/kept", made)
-    # ponytail: the kept commit carries no Ratchet; a killed fix that moved a baseline leaves the gate to re-measure it, which needs no model.
     sh(clone, "git", "bundle", "create", "-q", str(work / "kept.tmp"), "refs/yi/kept", f"^{sha}", "--not", "--remotes")
     os.replace(work / "kept.tmp", work / "kept.bundle")
+    sh(clone, "git", "update-ref", "refs/yi/kept-code", code)
 
 
 def cut_fields(root, pr, rnd, new, err):
@@ -2879,7 +2897,7 @@ def cut_fields(root, pr, rnd, new, err):
     sha, body = pr["head"]["sha"], sh(root, "git", "log", "-1", "--format=%B", new).stdout.strip()
     by = re.findall(r"Made by the autofixer with (\S+);", body)
     model = next((tier for tier in TIERS if by and tier[0] == by[-1]), None)
-    touched = listed(root, "diff", "--name-only", sha, new)
+    touched = [path for path in listed(root, "diff", "--name-only", sha, new) if not path.startswith(BASELINES)]
     return {"kind": "findings", "from": sha[:12], "base": pr["base"]["ref"], "model": model[0] if model else "none",
             "tier": TIER_NAMES[TIERS.index(model)] if model else "none", "round": rnd["n"], "arm": "", "files": len(touched), "touched": touched,
             "declined": [], "answer": "", "body": [], "flaked": [], "dec": {},
@@ -2928,7 +2946,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         # A fix after a fix the review did not clear goes up from that fix's tier, never down.
         floor = last_tier(clone, sha) + 1 if before else 0
         subject, signed = f"Answer the findings review round {rnd['n']} confirmed", f"{SIGNED} {rnd['n']} on #{pr['number']}.\n"
-        keep = lambda told, left, by: save_point(work, clone, sha, account(subject, told + (CUT.format(", ".join(map(str, left))) if left else ""), signed, by, pr["number"]))
+        keep = lambda told, left, by: save_point(work, clone, sha, account(subject, told + CUT.format(", ".join(map(str, left)) or "none"), signed, by, pr["number"]))
         summary, model, touched, declined_highs, arm, edits, whole, dec = findings_in(clone, pr, rnd, answer, tried, floor, before, split, ends, decs, keep)
     settle = remeasure if kind == "conflict" else measured
     message = lambda: account(subject, summary, signed, model, pr["number"])
@@ -3950,6 +3968,8 @@ def day_sign(repo, ids, today, spent=None):
 def cmd_autofix(args):
     # Incident: a pass the runner killed had buffered every line it printed, so its log was empty.
     sys.stdout.reconfigure(line_buffering=True)
+    # Invariant: read before the yi build and the forge reads, so the kill at `ends` leaves the job's limit SETUP_SECS for the workflow's own steps alone.
+    started, ends = time.monotonic(), time.time() + PASS_SECS - 120
     lock_job()
     repo = forge_pr.repo()
     ids = forge_pr.label_ids(repo, LABELS)
@@ -3958,7 +3978,7 @@ def cmd_autofix(args):
         return 1
     if args.number:
         pr = forge_pr.pull(forge_pr.pull_number(args.number))
-        print(f"#{pr['number']}: {attempt(repo, pr, ids, asked=True)}")
+        print(f"#{pr['number']}: {attempt(repo, pr, ids, asked=True, ends=ends)}")
         return 0
     pulls = forge_pr.open_pulls()
     if not isinstance(pulls, list):
@@ -3982,7 +4002,6 @@ def cmd_autofix(args):
         if any(label["name"] == "autofix:working" for label in pr.get("labels") or []):
             forge_pr.set_label(repo, pr["number"], ids, "autofix:working", False)
     fixed = 0
-    started, ends = time.monotonic(), time.time() + PASS_SECS - 120
     settle_base_red(repo, {p["base"]["ref"] for p in ours})
     seen = pass_records({p["head"].get("sha"): p["number"] for p in ours})
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
