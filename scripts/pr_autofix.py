@@ -792,7 +792,9 @@ def hooked(clone, pr, books):
     print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook starts", file=sys.stderr)
     ran = sh(clone, "bash", "scripts/hooks/pre-commit", env={**scrubbed(), "GITHUB_EVENT_NAME": "pull_request"}, check=False)
     unmeasured(clone)
-    return (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
+    refused = (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
+    print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook {'refused: ' + refused.splitlines()[0][:SCAN] if refused else 'passed'}", file=sys.stderr)
+    return refused
 
 
 def snapshot(clone):
@@ -2265,7 +2267,7 @@ def declined_before(notes):
     return out
 
 
-def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False, ends=None, before=None):
+def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False, ends=None, before=None, keep=None):
     """Answer a round's high and medium findings in the clone, BATCH at a time: a blocked round's, or a clean one's mediums.
     A batch the time does not reach is left for the next round, and a later batch that cannot pass is undone whole. Returns
     (summary, model, touched, declined highs, the tier split's arm, the description edits, and what answers the round when
@@ -2327,7 +2329,10 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
                 return NOTHING.format(", ".join(map(str, sorted(set(batch) - settled)))) + "".join(
                     f"; your decline {n!r} names no finding listed here" for n in strays)
             # Invariant: a batch is kept only as the commit hook passes it, so a cap or refusal in a later batch still pushes it.
-            return hooked(clone, pr, getattr(answer, "books", None)) if len(todo) > BATCH else None
+            refused = hooked(clone, pr, getattr(answer, "books", None)) if len(todo) > BATCH else None
+            if keep and len(todo) > BATCH and not refused:
+                keep("\n\n".join(t.strip() for t in [*said_all, said.get("summary") or ""] if t.strip()), range(batch[-1] + 1, len(todo) + 1), model)
+            return refused
 
         secs = ends - time.time()
         try:
@@ -2651,14 +2656,14 @@ def worker(alone=False):
     return 0
 
 
-def bundle_in(work):
+def bundle_in(work, name="fix.bundle"):
     """The commit a worker left, or None. Anything else at that path is the PR's code, so it is refused:
     copied as root a symlink reads any file, and skipped it would report a push that moved nothing."""
-    bundle = work / "fix.bundle"
+    bundle = work / name
     if not os.path.lexists(bundle):
         return None
     if bundle.is_symlink() or not bundle.is_file():
-        raise Missed("the worker left something other than a bundle at fix.bundle")
+        raise Missed(f"the worker left something other than a bundle at {name}")
     return bundle
 
 
@@ -2670,6 +2675,10 @@ UNANSWERED = re.compile(r"Could not resolve host|Connection (reset|refused|timed
 UNAUTHORIZED = re.compile(r"Authentication failed for|could not read Username|returned error: 401\b|Permission denied \(publickey", re.I)
 CRED_TITLE = "The forge refuses the fixer's push token"
 BOT_EMAIL = "yi-bot@noreply.example.invalid"
+# The author is set in the environment: git hands a hook's own GIT_AUTHOR_* to every child,
+# which beat `-c user.name`, and prior_fixes counts the bot's commits by author.
+BOT_ENV = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", pr_review.BOT), ("EMAIL", BOT_EMAIL))}
+CUT = "\n\nLeft for the next round, as the worker was killed before it reached them: finding(s) {}."
 # A fix pushes at most its code commit, a merge's commit and a `Ratchet:` commit.
 FIX_COMMITS = 3
 
@@ -2735,10 +2744,10 @@ def push_head(root, ref, new, old=None):
 
 
 def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
-        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=()):
+        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=(), wall=None):
     """One attempt on one PR, a model and the PR's code in a worker; root takes back a bundle, makes the description edits
     the worker asked for, which only it holds a token for, and pushes. `ask` stands in for the model, in-process, in the
-    selfcheck. Returns the ledger fields."""
+    selfcheck. `ends` stops the attempt's model turns; the worker is killed only at `wall`, the pass's own end. Returns the ledger fields."""
     sha, ref = pr["head"]["sha"], pr["head"]["ref"]
     meter = meter or bot_meter.Meter()
     job = {"kind": kind, "rnd": rnd, "tried": tried, "stopped": stopped, "lanes": list(lanes), "split": split, "rooms": rooms,
@@ -2748,20 +2757,28 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
     if kind == "gate" and not ask:
         ready(lanes)
     with workspace(root, sha) as work:
+        cut = None
         try:
-            fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, job["ends"])
+            # Incident: the kill came 60 s after the last turn could end, so 16 working fixes in two days died in their own commit hook.
+            fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, wall or job["ends"])
+        except Slow as err:
+            if kind != "findings" or not bundle_in(work, "kept.bundle"):
+                raise
+            cut = err
         finally:
             for call in () if ask else (work / "sessions").iterdir():
                 meter.add_sessions(call)
         new = sha
         # The worker's uid is dead by now, so nothing can swap this file after the check.
-        bundle = bundle_in(work)
+        bundle = bundle_in(work, "kept.bundle" if cut else "fix.bundle")
         if bundle:
             # Fetched as data from a copy in root's box: `git fetch <path>` on the PR user's own directory would run its repo.
-            kept = work.parent / "fix.bundle"
-            shutil.copyfile(bundle, kept)
-            sh(root, "git", "fetch", "-q", str(kept), "HEAD")
+            copied = work.parent / "fix.bundle"
+            shutil.copyfile(bundle, copied)
+            sh(root, "git", "fetch", "-q", str(copied), "refs/yi/kept" if cut else "HEAD")
             new = sh(root, "git", "rev-parse", "FETCH_HEAD").stdout.strip()
+        if cut:
+            fields = cut_fields(root, pr, rnd, new, cut)
         items = fields.get("body") or []
         if items:
             # Invariant: the worker's edits are the PR's code's to forge, so they are judged again here, on the body the worker read.
@@ -2841,6 +2858,35 @@ def asker(ask, clone, sessions, meter, rooms):
     return answer
 
 
+def account(subject, summary, signed, model, number):
+    """A fix commit's message: what it did, then the signature prior_fixes, last_tier and the review read from the head."""
+    return f"{subject}\n\n{summary}\n\n{signed}Made by the autofixer{f' with {model[0]}' if model else ''}; #{number}.\n"
+
+
+def save_point(work, clone, sha, text):
+    """Leave the staged tree as one commit on `sha` in `work`/kept.bundle, which the host pushes if this worker is killed before
+    its own commit. Invariant: called only on a tree the commit hook just passed, so no hook runs here.
+    Incident: #2692's worker was killed five times with batches its hook had passed, and each was paid for again from nothing."""
+    made = sh(clone, "git", "commit-tree", sh(clone, "git", "write-tree").stdout.strip(), "-p", sha, input=text, env={**scrubbed(), **BOT_ENV}).stdout.strip()
+    sh(clone, "git", "update-ref", "refs/yi/kept", made)
+    # ponytail: the kept commit carries no Ratchet; a killed fix that moved a baseline leaves the gate to re-measure it, which needs no model.
+    sh(clone, "git", "bundle", "create", "-q", str(work / "kept.tmp"), "refs/yi/kept", f"^{sha}", "--not", "--remotes")
+    os.replace(work / "kept.tmp", work / "kept.bundle")
+
+
+def cut_fields(root, pr, rnd, new, err):
+    """The ledger fields of a findings fix whose worker was killed, read from the commit it had kept, now fetched as `new`."""
+    sha, body = pr["head"]["sha"], sh(root, "git", "log", "-1", "--format=%B", new).stdout.strip()
+    by = re.findall(r"Made by the autofixer with (\S+);", body)
+    model = next((tier for tier in TIERS if by and tier[0] == by[-1]), None)
+    touched = listed(root, "diff", "--name-only", sha, new)
+    return {"kind": "findings", "from": sha[:12], "base": pr["base"]["ref"], "model": model[0] if model else "none",
+            "tier": TIER_NAMES[TIERS.index(model)] if model else "none", "round": rnd["n"], "arm": "", "files": len(touched), "touched": touched,
+            "declined": [], "answer": "", "body": [], "flaked": [], "dec": {},
+            "summary": "\n\n".join(body.split("\n\n")[1:-1]) + f"\n\nThe fixer's worker was killed before its own commit ({str(err).splitlines()[0][:SCAN]}). "
+                       "What the commit hook had already passed is pushed as it was checked."}
+
+
 def attempt_fix(work, pr, ask, meter, **job):
     """`fixed` with what its lanes showed: the evidence rides the answer's fields, and a stop as its `seen`."""
     seen = {}
@@ -2881,19 +2927,15 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
             raise Handoff(f"{before} fixes in a row did not clear the review")
         # A fix after a fix the review did not clear goes up from that fix's tier, never down.
         floor = last_tier(clone, sha) + 1 if before else 0
-        summary, model, touched, declined_highs, arm, edits, whole, dec = findings_in(clone, pr, rnd, answer, tried, floor, before, split, ends, decs)
         subject, signed = f"Answer the findings review round {rnd['n']} confirmed", f"{SIGNED} {rnd['n']} on #{pr['number']}.\n"
+        keep = lambda told, left, by: save_point(work, clone, sha, account(subject, told + (CUT.format(", ".join(map(str, left))) if left else ""), signed, by, pr["number"]))
+        summary, model, touched, declined_highs, arm, edits, whole, dec = findings_in(clone, pr, rnd, answer, tried, floor, before, split, ends, decs, keep)
     settle = remeasure if kind == "conflict" else measured
-    message = lambda: (f"{subject}\n\n{summary}\n\n{signed}"
-                       f"Made by the autofixer{f' with {model[0]}' if model else ''}; #{pr['number']}.\n")
-    # The author is set in the environment: git hands a hook's own GIT_AUTHOR_* to every child,
-    # which beat `-c user.name`, and prior_fixes counts the bot's commits by author.
-    bot = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
-           for what, value in (("NAME", pr_review.BOT), ("EMAIL", "yi-bot@noreply.example.invalid"))}
+    message = lambda: account(subject, summary, signed, model, pr["number"])
     # A round answered by declines or the description alone is still answered by a commit, so the review reads it again.
     # Incident: #2666's fix was lost when its commit hook, which builds the workspace, outran git's 300 s under load.
     commit = lambda text: sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", *(["--allow-empty"] if whole else []),
-                             "-F", "-", input=text, env={**scrubbed(), **bot}, check=False, timeout=FIX_SECS)
+                             "-F", "-", input=text, env={**scrubbed(), **BOT_ENV}, check=False, timeout=FIX_SECS)
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
     books = answer.books
@@ -3619,7 +3661,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     tape.launch(launched(pr, kind, rnd, misses(notes), restart_from(notes), lanes, split, rooms, trial, mode, bought(notes, sha), mode != "off" and kind == "gate" and person()))
     try:
         fields = fix(pr, kind=kind, rnd=rnd, tried=misses(notes), meter=meter, stopped=restart_from(notes), lanes=lanes, split=split,
-                     rooms=rooms, ends=attempt_ends, decs=declined_before(notes) if kind == "findings" else None,
+                     rooms=rooms, ends=attempt_ends, wall=ends or time.time() + PASS_SECS, decs=declined_before(notes) if kind == "findings" else None,
                      known=known_flakes(repo, number) if kind == "gate" else (),
                      reran=[d for row in autofix_rows(notes) for d in (row.get("flk") or "").split(",") if d],
                      **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
