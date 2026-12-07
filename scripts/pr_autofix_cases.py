@@ -89,48 +89,49 @@ def loop_selfcheck(m):
                 or "Put back" in got[0] \
                 or len(calls) != 2 or "HOOKRED" not in calls[1][1]:
             errs.append(f"a cap in the second batch read {got!r} after {len(calls)} call(s), not the hook-passed first batch kept")
-        # #2692: a worker killed in its second batch pushes the first as the commit hook passed it: the code, then the Ratchet
-        # the hook judged it with, signed by the tier whose turn passed, and saying what waits.
+        # #2692: a worker killed mid-fix pushes what its commit hook had passed, as the hook judged it, and says what waits.
         head = m.sh(tmp, "git", "rev-parse", "origin/hooked").stdout.strip()
         kill = m.Slow("the fixer's worker (fix) was still running 5040 s in, past its pass's end, so it and its processes were killed")
-        cut_rnd = {"n": 3, "verdict": "blocked", "findings": found(4)}
-        cut_pr = lambda: {"number": 7, "title": "t", "body": body, "base": {"ref": "main"},
-                          "head": {"sha": m.sh(tmp, "git", "rev-parse", "origin/hooked").stdout.strip(), "ref": "hooked"}}
+        put = lambda listed, cwd, text: [(cwd / f"f{n}.txt").write_text(text) for n in listed] and {"summary": f"wrote {listed}", "declined": []}
 
-        def cut(behave):
+        def cut(k, behave):
             asked = []
 
             def stand_in(prompt, schema, cwd, **kw):
-                listed = [int(n) for n in m.re.findall(r"^(\d+)\. \[", prompt, m.re.M)]
-                if 4 in listed:
-                    raise kill
                 asked.append(kw["model"])
-                return behave(listed, m.pathlib.Path(cwd), len(asked))
+                said = behave([int(n) for n in m.re.findall(r"^(\d+)\. \[", prompt, m.re.M)], m.pathlib.Path(cwd), len(asked))
+                if said is None:
+                    raise kill
+                return said
+            m.sh(tmp, "git", "push", "-q", "-f", "origin", f"{head}:refs/heads/hooked"); m.sh(tmp, "git", "fetch", "-q", "origin")
             try:
-                fields = m.fix(cut_pr(), ask=stand_in, root=tmp, kind="findings", rnd=cut_rnd)
+                fields = m.fix({"number": 7, "title": "t", "body": body, "head": {"sha": head, "ref": "hooked"}, "base": {"ref": "main"}}, ask=stand_in,
+                               root=tmp, kind="findings", rnd={"n": 3, "verdict": "blocked", "findings": found(k)})
             except RuntimeError as err:
                 fields = err
             m.sh(tmp, "git", "fetch", "-q", "origin")
-            return fields, asked, m.sh(tmp, "git", "rev-parse", "origin/hooked").stdout.strip()
-        # Killed while answering the hook's refusal of its first batch, it has nothing the hook passed, so nothing is pushed.
-        fields, _, at = cut(lambda listed, cwd, n: hook_writes(listed, cwd, None, "") if n == 1 else (_ for _ in ()).throw(kill))
-        if not isinstance(fields, m.Slow) or at != head:
-            errs.append(f"a worker killed with only a batch the hook refused read {fields!r}, and the branch moved: {at != head}")
-        # A batch that only declined changed no file, so there is no commit to push for it.
-        fields, _, at = cut(lambda listed, cwd, n: {"summary": "all wrong", "declined": [{"n": i, "reason": "f.txt:1 shows it"} for i in listed]})
-        if not isinstance(fields, m.Slow) or at != head:
-            errs.append(f"a worker killed after a batch of declines read {fields!r}, and the branch moved: {at != head}")
-        # Refused on each of its first tier's turns and passed on the next tier's, then killed.
-        fields, asked, at = cut(lambda listed, cwd, n: hook_writes(listed, cwd, None, "HOOKRED" if n > m.TIER_TURNS else ""))
-        log = m.sh(tmp, "git", "log", "--format=%an|%s", f"{head}..origin/hooked").stdout.splitlines()
-        pushed = m.sh(tmp, "git", "show", "--name-only", "--format=%B", "origin/hooked").stdout
-        code = m.sh(tmp, "git", "show", "--name-only", "--format=", "origin/hooked~1").stdout.split()
-        if not isinstance(fields, dict) or fields.get("touched") != ["f1.txt", "f2.txt", "f3.txt"] or "was killed" not in fields["summary"] \
-                or len(asked) != m.TIER_TURNS + 1 or fields.get("model") != asked[-1] or f"with {asked[-1]};" not in pushed \
-                or len(log) != 2 or not log[0].startswith(f"{m.pr_review.BOT}|{m.RATCHET}") or not log[1].startswith(f"{m.pr_review.BOT}|Answer the findings") \
-                or code != ["f1.txt", "f2.txt", "f3.txt"] or "finding(s) 4" not in pushed or not m.pr_review.answered(pushed, 3, 7) \
-                or m.sh(tmp, "git", "show", "origin/hooked:scripts/guardrails/baselines/request_budget.json").stdout != "fixed\n":
+            at = lambda path: m.sh(tmp, "git", "show", f"origin/hooked:{path}").stdout
+            return fields, asked, m.sh(tmp, "git", "log", "--format=%an|%s", f"{head}..origin/hooked").stdout.splitlines(), at
+        mine = lambda fields, log: isinstance(fields, dict) and fields.get("touched") == ["f1.txt", "f2.txt", "f3.txt"] and len(log) == 2 \
+            and log[0].startswith(f"{m.pr_review.BOT}|{m.RATCHET}") and log[1].startswith(f"{m.pr_review.BOT}|Answer the findings")
+        # Refused on each of its first tier's turns and passed on the next tier's, then killed in its second batch: the code,
+        # then the Ratchet the hook judged it with, signed by the tier whose turn passed.
+        fields, asked, log, at = cut(4, lambda listed, cwd, n: put(listed, cwd, "one HOOKRED\n" if n <= m.TIER_TURNS else "one\n") if n <= m.TIER_TURNS + 1 else None)
+        pushed = m.sh(tmp, "git", "show", "-s", "--format=%B", "origin/hooked").stdout
+        if not mine(fields, log) or "was killed" not in fields["summary"] or len(asked) != m.TIER_TURNS + 2 or fields.get("model") != asked[-2] \
+                or f"with {asked[-2]};" not in pushed or "finding(s) 4." not in pushed or not m.pr_review.answered(pushed, 3, 7) \
+                or at("scripts/guardrails/baselines/request_budget.json") != "one\n":
             errs.append(f"a worker killed in its second batch read {fields!r} after {asked}, pushed {log} and {pushed[:300]!r}, not the batch as the hook passed it")
+        # Killed while answering the hook's refusal of its second batch: the first is pushed and the refused one is not.
+        fields, _, log, at = cut(6, lambda listed, cwd, n: put(listed, cwd, "two\n" if n == 1 else "two HOOKRED\n") if n < 3 else None)
+        if not mine(fields, log) or at("f4.txt") != "a bug\n":
+            errs.append(f"a worker killed after the hook refused its second batch read {fields!r} and pushed {log}, f4.txt {at('f4.txt')!r}")
+        # A second batch that only declined changed no file, so the push stays the first batch's and names 4 to 6 as waiting still.
+        fields, _, log, at = cut(7, lambda listed, cwd, n: put(listed, cwd, "three\n") if n == 1 else
+                                 {"summary": "all wrong", "declined": [{"n": i, "reason": "f.txt:1 shows it"} for i in listed]} if n == 2 else None)
+        pushed = m.sh(tmp, "git", "show", "-s", "--format=%B", "origin/hooked").stdout
+        if not mine(fields, log) or "finding(s) 4, 5, 6, 7." not in pushed:
+            errs.append(f"a worker killed after a batch of declines read {fields!r} and pushed {log} saying {pushed[:400]!r}")
         # A finding on the description is answered in `body`; one whose `old` is not in its section is refused and turned again.
         tries = iter([[dict(edit[0], old="ignored by older readers, it says")], edit])
         got, calls = run(1, lambda listed, cwd, model, prompt: {"summary": "the description was wrong", "declined": [], "body": next(tries, edit)}, findings=told)

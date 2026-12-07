@@ -1838,15 +1838,19 @@ def prior_fixes(repo, sha, stopped=0.0, signed=SIGNED):
 STOP_AT, GATE_STREAK = 6, 3
 
 
+def signed_by(body):
+    """The model a fix commit's signature names, or None. The signature closes the body; a summary that quotes one comes before it."""
+    return (re.findall(r"Made by the autofixer with (\S+);", body) or [None])[-1]
+
+
 def last_tier(repo, sha):
     """The tier index of the newest findings fix at the head of `sha`, from its signature, or -1."""
     log = sh(repo, "git", "log", "--first-parent", "-n", "16", "--format=%B%x1e", sha).stdout
     names = [model for model, _ in TIERS]
     for body in log.split("\x1e"):
-        # The signature closes the body; a summary that quotes one comes before it. A model the
-        # tier list no longer names was a tier this streak paid for, so it holds the top one.
-        if SIGNED in body and (found := re.findall(r"Made by the autofixer with (\S+);", body)):
-            return names.index(found[-1]) if found[-1] in names else len(names) - 1
+        # A model the tier list no longer names was a tier this streak paid for, so it holds the top one.
+        if SIGNED in body and (by := signed_by(body)):
+            return names.index(by) if by in names else len(names) - 1
     return -1
 
 
@@ -2887,22 +2891,31 @@ def save_point(work, clone, sha, text):
         made = sh(clone, "git", "commit-tree", sh(clone, "git", "write-tree", env=index).stdout.strip(), "-p", code,
                   input=subject + text[text.index("\n"):], env=env).stdout.strip()
     sh(clone, "git", "update-ref", "refs/yi/kept", made)
-    sh(clone, "git", "bundle", "create", "-q", str(work / "kept.tmp"), "refs/yi/kept", f"^{sha}", "--not", "--remotes")
+    bundled(clone, sha, "refs/yi/kept", work / "kept.tmp")
     os.replace(work / "kept.tmp", work / "kept.bundle")
     sh(clone, "git", "update-ref", "refs/yi/kept-code", code)
+
+
+def bundled(clone, sha, ref, path):
+    """The commits `ref` holds past `sha`, as the bundle a host fetches."""
+    sh(clone, "git", "bundle", "create", "-q", str(path), ref, f"^{sha}", "--not", "--remotes")
+
+
+def row(kind, sha, base_ref, model, rnd, touched, summary):
+    """The ledger fields every fix that left a commit carries."""
+    return {"kind": kind, "from": sha[:12], "base": base_ref, "model": model[0] if model else "none",
+            "tier": TIER_NAMES[TIERS.index(model)] if model else "none", "round": rnd["n"] if rnd else "", "files": len(touched),
+            "summary": summary, "touched": touched}
 
 
 def cut_fields(root, pr, rnd, new, err):
     """The ledger fields of a findings fix whose worker was killed, read from the commit it had kept, now fetched as `new`."""
     sha, body = pr["head"]["sha"], sh(root, "git", "log", "-1", "--format=%B", new).stdout.strip()
-    by = re.findall(r"Made by the autofixer with (\S+);", body)
-    model = next((tier for tier in TIERS if by and tier[0] == by[-1]), None)
+    model = next((tier for tier in TIERS if tier[0] == signed_by(body)), None)
     touched = [path for path in listed(root, "diff", "--name-only", sha, new) if not path.startswith(BASELINES)]
-    return {"kind": "findings", "from": sha[:12], "base": pr["base"]["ref"], "model": model[0] if model else "none",
-            "tier": TIER_NAMES[TIERS.index(model)] if model else "none", "round": rnd["n"], "arm": "", "files": len(touched), "touched": touched,
-            "declined": [], "answer": "", "body": [], "flaked": [], "dec": {},
-            "summary": "\n\n".join(body.split("\n\n")[1:-1]) + f"\n\nThe fixer's worker was killed before its own commit ({str(err).splitlines()[0][:SCAN]}). "
-                       "What the commit hook had already passed is pushed as it was checked."}
+    return row("findings", sha, pr["base"]["ref"], model, rnd, touched, "\n\n".join(body.split("\n\n")[1:-1]) + (
+        f"\n\nThe fixer's worker was killed before its own commit ({str(err).splitlines()[0][:SCAN]}). "
+        "What the commit hook had already passed is pushed as it was checked."))
 
 
 def attempt_fix(work, pr, ask, meter, **job):
@@ -3018,10 +3031,8 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         else:
             summary += f"\n\nThe fix moved what the gates measure, so `{subject_}` follows it as its own commit."
     if sh(clone, "git", "rev-parse", "HEAD").stdout.strip() != sha:
-        sh(clone, "git", "bundle", "create", "-q", str(work / "fix.bundle"), "HEAD", f"^{sha}", "--not", "--remotes")
-    return {"kind": kind, "from": sha[:12], "base": base_ref, "model": model[0] if model else "none",
-            "tier": TIER_NAMES[TIERS.index(model)] if model else "none",
-            "round": rnd["n"] if rnd else "", "arm": arm, "files": len(touched), "summary": summary, "touched": touched,
+        bundled(clone, sha, "HEAD", work / "fix.bundle")
+    return {**row(kind, sha, base_ref, model, rnd, touched, summary), "arm": arm,
             "declined": declined_highs, "answer": whole, "body": edits, "flaked": sorted(flaked), "dec": dec,
             **({"cap": answer.capped.cap, "price": f"{answer.capped.price:.2f}"} if getattr(answer, "capped", None) else {})}
 
@@ -6228,7 +6239,7 @@ def refusal_cases():
             if not (isinstance(got, RuntimeError) and TRANSIENT.search(str(got))) or tries.read_text().count("try") != 2:
                 errs.append(f"a push the forge answered {answer!r} read {got!r} after {tries.read_text().count('try') if tries.exists() else 0} tries, not a blip retried once")
         # The bundle comes from a worker that shares a user with the PR's code: only the fixer's own commits on the head land.
-        bot = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", pr_review.BOT), ("EMAIL", BOT_EMAIL))}
+        bot = BOT_ENV
         git("checkout", "-q", "-f", "t-text"), git("push", "-q", "-f", "origin", "t-text:t-text")
         old = sh(repo, "git", "rev-parse", "HEAD").stdout.strip()
         commit = lambda *args, env=None: (sh(repo, "git", "commit", "-q", "--allow-empty", *args, env={**os.environ, **(env or {})}),
