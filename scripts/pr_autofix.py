@@ -2371,7 +2371,9 @@ EDIT_MAX = 1500
 
 
 def section(body, name):
-    """The text of the description's `## name` section, heading included, or None when it is not there exactly once."""
+    """The text of the description's `## name` section, heading included, or None when it is not there exactly once.
+    Incident: #2656's fix named its section `## Files edited`, heading marker and all, and was refused as `## ## Files edited`."""
+    name = re.sub(r"^#+[ \t]+", "", name.strip())
     starts = [m.start() for m in re.finditer(rf"^## {re.escape(name)}[ \t]*$", body, re.M)]
     if len(starts) != 1:
         return None
