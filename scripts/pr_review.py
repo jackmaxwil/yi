@@ -1653,7 +1653,7 @@ RECORDED = ROOT / "scripts/fixtures/review-rounds"
 def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0):
     """cmd_review on PR `number` at `head` over these comments, every forge and model call stubbed: (exit, the forge writes,
     the lenses asked, what it printed). `message` is the head commit's, `reread` what a comment reads as when fetched
-    alone, `hang` how many writes time out first."""
+    alone, `hang` how many writes time out first; with no `lens` the model call is the real `ask`."""
     writes, lenses, tree = [], [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-run-"))
     (tree / "a.py").write_text("x = 1\n")
     hung = [hang]
@@ -1678,7 +1678,7 @@ def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, n
 
     pr = {"number": number, "title": "t", "body": "", "head": {"sha": head}, "base": {"ref": "main"}}
     stubs = {"comments": lambda repo, n, timeout=None: list(notes), "authors": lambda: {BOT, "jack"}, "holds_for": lambda n, base: on_head,
-             "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), "ask": ask_,
+             "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), **({"ask": ask_} if lens else {}),
              "held": lambda n: contextlib.nullcontext(True), "POST_PAUSE": 0}
     saved, saved_forge = {k: globals()[k] for k in stubs}, (forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git)
     said = io.StringIO()
@@ -2134,6 +2134,44 @@ def cassette(path, replies, cost=0.0):
     said = [r if isinstance(r, dict) and "role" in r else testing.message(r, at) for at, r in enumerate(replies)]
     path.write_text("".join(json.dumps(priced(m)) + "\n" for m in said))
     return path
+
+
+def faux_shim(binary, reply, verbs, python=sys.executable):
+    """A stand-in yi's text: it notes the verb in `verbs`, swaps the model a bot names for the stand-in model answering the
+    cassette `reply`, and runs the real `binary`."""
+    return (f"#!{python}\nimport os, sys\nargs = sys.argv[1:]\nopen({str(verbs)!r}, 'a').write(args[0] + ' ')\nat = args.index('--model')\n"
+            f"args[at:at + 2] = ['--model', 'faux/faux-1', '--faux', {str(reply)!r}]\nos.execv({binary!r}, [{binary!r}, *args])\n")
+
+
+def round_cases(binary):
+    """A whole round on each BOT_ASK path, the real yi on the stand-in model, one lens and its finding's one refuter:
+    the same comment reaches the forge, its seconds aside."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-both-"))
+    finding = {"severity": "medium", "claim": "x is never read", "path": "a.py", "line": 1, "quote": "x = 1"}
+    try:
+        # One reply answers a lens and a refuter alike: each reads only its own keys.
+        reply = cassette(tmp / "round.jsonl", [json.dumps({"findings": [finding], "refuted": False, "reason": "holds"})], 0.25)
+        (tmp / "verbs").write_text("")
+        (tmp / "yi").write_text(faux_shim(binary, reply, tmp / "verbs"))
+        (tmp / "yi").chmod(0o755)
+        name, probe = next(iter(load_probes().items()))
+        one, got = {name: {**probe, "when": {}, "refute": {}}}, []
+        for path in ("cli", "sdk"):
+            with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": str(tmp / "yi"), "YI_REVIEW_MODEL": "bot/model",
+                                              "HOME": faux_home(tmp / path)["HOME"]}), \
+                    mock.patch.dict(globals(), load_probes=lambda: one, JOB_ENDS=time.monotonic() + 300):
+                code, writes, _, said = run_review([], "a" * 40, lens=None)
+            got.append((code, [(m, url, re.sub(r"\bsecs=\d+|· \d+(?:m\d+)?s ·", "", body)) for m, url, body in writes], said))
+        verbs = (tmp / "verbs").read_text()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    (code, writes, said), sdk = got[0], got[1]
+    # A lost refuter keeps its finding and its cost, so the round's exit and its own words rule that out.
+    if (code, writes) != sdk[:2] or code != 1 or len(writes) != 1 or "x is never read" not in writes[0][2] \
+            or " cost=0.5000 " not in writes[0][2] or "No answer after retries" in writes[0][2] or verbs != "ask ask acp acp ":
+        return [f"sdk: a round launched {verbs!r} and said {said[-300:]!r} through yi ask and {sdk[2][-300:]!r} through yi_sdk, reading "
+                f"{(code, writes)} and {sdk[:2]}"[:2400]]
+    return []
 
 
 def sdk_cases(binary):
@@ -3213,7 +3251,7 @@ def selfcheck():
     bad, binary = switch_cases() + stand_in_cases(), built_yi()
     if not binary:
         print("skip pr_review sdk cases (no yi built: cargo build -p yi-cli, or set YI_BIN)")
-    assert not (bad := bad + (sdk_cases(binary) if binary else [])), "\n".join(bad)
+    assert not (bad := bad + (sdk_cases(binary) + round_cases(binary) if binary else [])), "\n".join(bad)
     print("ok   pr_review selfcheck")
 
 

@@ -5072,8 +5072,7 @@ def sdk_fix_selfcheck(tmp, given):
     verbs = tmp / "verbs"
     verbs.write_text("")
     verbs.chmod(0o666)
-    shim = (f"#!{PYTHON}\nimport os, sys\nargs = sys.argv[1:]\nopen({str(verbs)!r}, 'a').write(args[0] + ' ')\nat = args.index('--model')\n"
-            f"args[at:at + 2] = ['--model', 'faux/faux-1', '--faux', {str(reply)!r}]\nos.execv({binary!r}, [{binary!r}, *args])\n")
+    shim = pr_review.faux_shim(binary, reply, verbs, PYTHON)
     errs, seen = [], []
     for path in ("cli", "sdk"):
         with mock.patch.dict(os.environ, {"BOT_ASK": path}):
