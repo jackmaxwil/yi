@@ -730,8 +730,8 @@ mod tests {
         assert!(!on_forge("https://git.example.invalid"));
     }
 
-    /// A release that moved a plugin's pin is only half applied until the installed binary
-    /// syncs; its failure makes the update exit 1, and a failed update spawns nothing.
+    /// The new binary syncs plugins, then moves a running server unless the install changed
+    /// nothing; a failed sync makes the update exit 1, and a failed update spawns nothing.
     #[cfg(unix)]
     #[test]
     fn the_installed_binary_is_asked_to_sync_its_plugins() -> Result<(), Box<dyn std::error::Error>>
@@ -742,12 +742,16 @@ mod tests {
         for (exit, code) in [(0, 0), (3, 1)] {
             let binary = tmp.join(format!("yi-{exit}"));
             let script = format!(
-                "#!/bin/sh\necho \"$@\" > '{}'\nexit {exit}\n",
+                "#!/bin/sh\necho \"$@\" >> '{}'\nexit {exit}\n",
                 argv.display()
             );
             std::fs::write(&binary, script)?;
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))?;
-            assert_eq!(report(Ok(("installed".to_owned(), binary))), code);
+            assert_eq!(report(Ok(("installed".to_owned(), binary.clone()))), code);
+            let asked = std::fs::read_to_string(&argv)?;
+            assert_eq!(asked, "plugin sync\nworker replace --if-running\n");
+            std::fs::remove_file(&argv)?;
+            assert_eq!(report(Ok(("already 0.1".to_owned(), binary))), code);
             assert_eq!(std::fs::read_to_string(&argv)?, "plugin sync\n");
             std::fs::remove_file(&argv)?;
         }
