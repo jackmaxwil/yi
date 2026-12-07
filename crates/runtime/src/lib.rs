@@ -46,6 +46,7 @@ pub mod memory;
 pub mod node;
 mod packed;
 pub mod permission;
+pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod post;

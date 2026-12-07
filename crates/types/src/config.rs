@@ -65,6 +65,8 @@ pub struct UserConfig {
     pub check: Option<CheckConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
+    /// `hosts`: machines a box may be placed on, by name, each reached over ssh.
+    pub hosts: Option<std::collections::BTreeMap<String, HostConfig>>,
     pub skills: Option<SkillsConfig>,
     pub classifier: Option<ClassifierConfig>,
     pub permissions: Option<PermissionsConfig>,
@@ -621,6 +623,14 @@ pub enum ApprovalMode {
 pub struct NodeConfig {
     pub slots: Option<std::num::NonZeroU8>,
     pub isolation: Option<Vec<String>>,
+}
+
+/// One entry of `hosts`: `ssh` is the destination `ssh` takes (`user@machine` or a name from
+/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostConfig {
+    pub ssh: Option<String>,
 }
 
 /// `spend.alertTokens`, `spend.alertUsd` (a session and its children) and `spend.dayAlertUsd`

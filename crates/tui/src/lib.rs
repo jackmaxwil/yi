@@ -26,6 +26,7 @@ pub mod fuzzy;
 pub mod highlight;
 pub mod history;
 pub mod hits;
+pub mod hostcard;
 pub mod hud;
 pub mod input;
 pub mod keymap;

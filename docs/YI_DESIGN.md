@@ -38,9 +38,9 @@ server-side terminal-frame streaming or blit
 encoding in the console (a terminal pane's PTY is the console's own, §17.4) · the console's
 Tape pane, a session's ledger over wall time (left when the terminal pane entered) · a keys overlay beside the settings page (the keys are its tab) · a scheduled job that puts its own text in front of the model or runs saved code
 (a tick creates a todo, §15.2) · a polling probe ladder (an `External` probe is an `exec`
-channel wait, D287) · channel consumer groups and a channel home on another machine · placement on another machine, a VM or a
-cloud, and a kernel or agent loop inside a container (a contained session's kernel stays on the
-host, D286) · a local model server Yi starts or installs (the Laya classifier sidecar left when
+channel wait, D287) · channel consumer groups and a channel home on another machine · placement on a cloud, and a kernel or agent loop inside a container or a VM (a contained or
+boxed session's kernel stays on the host, D286; a microVM or a box on another machine is placed by the
+place broker, §9.2, and is not an agent loop) · a local model server Yi starts or installs (the Laya classifier sidecar left when
 the classifier moved to Jev through OpenRouter) · a model that reviews an auto-mode ask before the
 user (`models.autoReview`, left for `desktop/`, #2257: the classifier settles what it can and the user
 answers the rest).
@@ -787,6 +787,7 @@ A persistent IPython process per session that reaches the host only through host
 | `subagent.rs` | `rlm.run` (returns at admission), `rlm.result/wait/status/list_subagents/delete_subagent/merge_worktree/discard_worktree/find_models`, `model.info`, parent-side `agent_message.send/request/list_agents` |
 | `mailbox.rs`, `lease.rs`, `subagent/service.rs` | child-side `agent_message.send/request/list_agents`, `rlm.receive`; `rlm.interrupt`, `rlm.revoke`; `rlm.service` |
 | `schedule/mod.rs`, `goal/mod.rs`, `plan/mod.rs`, `plan/request.rs` | `rlm_heartbeat.list/create/update/delete`; `goal.get/create/update`; `plan.op` |
+| `place.rs`, `place/` | `place.up/exec/put/get/net/logs/start/stop/restart/inspect/stats/top/kill/signal/down/list`: microVMs the host starts and owns outside the cell's sandbox, typed requests only, a person's yes before a box widens its access, removed with the session; `place/hosts.rs` holds the `hosts` config and the default host `/host` picks |
 | `kernel_tools.rs` | `tool.list` (the session's table, `ipython` and a root's `ask_user` named as excluded), `tool.call {name, args, cell}` |
 
 - `tool.call` runs the session's own adapter, found at call time, so rules, wall and broker judge

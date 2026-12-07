@@ -115,7 +115,7 @@ fn build_session(
     reload_config();
     let args = &refreshed(args);
     drop(yi_runtime::retention::sweep_home_hourly(home()));
-    yi_runtime::node::configure(config().node.clone().unwrap_or_default());
+    yi_runtime::node::configure_from(&config());
     if args.model.is_empty() {
         return Err(Refused {
             code: 2,

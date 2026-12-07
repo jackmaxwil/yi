@@ -32,4 +32,5 @@ Type `/` in a chat to open the list, Tab to fill the highlighted command and Ent
 | `/learn` | read a skill |
 | `/queue` | run a message after this turn |
 | `/quota` | show subscription quota and when it resets |
+| `/host` | list machines boxes can start on, or pick one |
 | `/local` | install, start, stop or remove a local inference engine |

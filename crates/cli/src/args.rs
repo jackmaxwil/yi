@@ -85,8 +85,9 @@ impl Args {
         let scope = self.repo_scope(checkout);
         if let (Some(image), false) = (&self.container, scope.is_empty()) {
             return Err(refused(format!(
-                "--scope {} cannot hold with --isolation container:{image}: a command in the container writes anywhere in its lane, and nothing there reads a scope; drop one",
-                scope.join(", ")
+                "--scope {} cannot hold with --isolation {}: a command in the container writes anywhere in its lane, and nothing there reads a scope; drop one",
+                scope.join(", "),
+                image.tag()
             )));
         }
         if self.deny.is_empty() && self.reopen.deny.is_empty() {
@@ -114,7 +115,7 @@ impl Args {
         let wall = wall.launched_across(&roots);
         let wall = wall.map_err(|why| refused(why.to_string()))?;
         if let Some(image) = &self.container {
-            let (shown, effect) = (format!("--isolation container:{image}"), Effect::Container);
+            let (shown, effect) = (format!("--isolation {}", image.tag()), Effect::Container);
             let lift = "Nothing in a container enforces a deny word: drop the --deny flags or the container.";
             wall.table
                 .effect(effect, &shown, &wall, lift)
@@ -291,7 +292,8 @@ impl Args {
             let (here, worktree, image) = placed.map_err(|e| refused(e.to_string()))?;
             if let Some(image) = image {
                 return Err(refused(format!(
-                    "isolation container:{image}: a daemon session takes no container; open a private session for it"
+                    "isolation {}: a daemon session takes no container; open a private session for it",
+                    image.tag()
                 )));
             }
             (args.here, args.worktree) = (here, worktree);
@@ -330,7 +332,7 @@ impl Args {
                 .file_path()
                 .cloned()
                 .unwrap_or_default();
-            let image = yi_runtime::node::Image::new(image).map_err(|why| {
+            let image = yi_runtime::node::Image::from_record(image).map_err(|why| {
                 format!("session file {} holds a container that is not an image ({why}), so it is refused rather than given to docker", file.display())
             });
             args.keep_container(image.map_err(refused)?)
@@ -364,7 +366,7 @@ impl Args {
             self.flags.iter().any(|flag| flag == "here"),
         ) {
             (Some(given), _) if *given == image => return Ok(()),
-            (Some(other), _) => format!("--isolation container:{other}"),
+            (Some(other), _) => format!("--isolation {}", other.tag()),
             (None, true) => "--here".to_owned(),
             (None, false) if self.worktree => "--isolation worktree".to_owned(),
             (None, false) if self.flags.iter().any(|flag| flag == "isolation") => {
@@ -376,7 +378,8 @@ impl Args {
             }
         };
         Err(format!(
-            "this session runs in --isolation container:{image}, and this reopen asks for {asked}; a session keeps its place for its life: reopen it with --isolation container:{image} or with no place"
+            "this session runs in --isolation {tag}, and this reopen asks for {asked}; a session keeps its place for its life: reopen it with --isolation {tag} or with no place",
+            tag = image.tag()
         ))
     }
 
@@ -756,7 +759,7 @@ fn where_to_work(
         }
         Some("none") => Ok((true, false, None)),
         Some(tag) => match yi_runtime::node::image_of(tag) {
-            None => refused("takes none, worktree or container:<image>"),
+            None => refused("takes none, worktree, container:<image> or boxlite:<image>"),
             Some(Err(why)) => refused(&why),
             Some(Ok(_)) if here => refused(
                 "a container runs over a lane, and --here works in this directory; give one",
