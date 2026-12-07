@@ -7,6 +7,19 @@ raise: crate acp +17
 raise: crate console +6
 raise: crate runtime +81
 raise: crate tui +77
+shares: #2736 both name a method in the ACP dispatch list; this adds `_yi/unsteer` and touches nothing of the config path
+shares: #2730 the composer's command match and the port gain an arm and a seed; the schema deferral moves what is sent, not which keys send it
+shares: #2729 a new arm in the app command enum and the bridge; the compaction trigger changes when a turn ends, not what the box holds
+shares: #2728 a new arm in the app command enum and the bridge; the task board adds its own verbs
+shares: #2726 both touch the rewind path: this seeds the recall history where a rewind resets the transcript, theirs adds the turns rewound to
+shares: #2724 both name a method in the ACP dispatch list; the server handover adds its own
+shares: #2705 both extend the session's tool surface and the console's command map; this adds one verb the box sends
+shares: #2697 both change how the console answers a command; this forwards a take-back, theirs draws pictures
+shares: #2692 both add a line to the console's request map; the shell hand-off adds its own request kind
+shares: #2691 a new arm in the app command enum and the bridge; the background pane owns its rows
+shares: #2688 both extend the tool and command vocabulary; the secret store owns its own verbs
+shares: #2660 both regenerate the config page; this changes the keys paragraph, theirs the settings rows
+shares: #2656 both regenerate the config page; this changes the keys paragraph, theirs the settings rows
 raise: tests +155
 ---
 
