@@ -1,5 +1,5 @@
-//! `yi worker replace`: swap one root's running `yi acp` worker for a freshly built binary.
-//! The supervisor and the console stay up; the sessions resume from the ledger.
+//! `yi worker replace`: swap one root's worker for a freshly built binary, or without `--binary`
+//! the whole server onto the file now at its own path; sessions resume from the ledger.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -9,21 +9,23 @@ use serde_json::{Value, json};
 
 use crate::Args;
 
-/// The daemon's own budget is a prepare plus a restore timeout; this waits past both.
-const ANSWER_MAX: Duration = Duration::from_secs(180);
+/// Past the daemon's own worst case: a server handover's probe, inventory, prepare, retire, ready
+/// line and rollback restore in a row.
+const ANSWER_MAX: Duration = Duration::from_secs(300);
 
 pub(crate) fn run(args: &Args) -> i32 {
-    let Some(binary) = args.binary.as_deref() else {
-        eprintln!("error: yi worker replace needs --binary <path>");
-        return 2;
-    };
     let socket = crate::shells::daemon_socket(args);
-    let root = crate::effective_cwd(args);
+    let params = match args.binary.as_deref() {
+        Some(binary) => {
+            json!({"cwd": crate::effective_cwd(args).to_string_lossy(), "binary": binary})
+        }
+        None => json!({}),
+    };
     let request = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "_yi/worker_replace",
-        "params": {"cwd": root.to_string_lossy(), "binary": binary},
+        "params": params,
     });
     match ask(&socket, &request.to_string()) {
         Ok(answer) => report(args, &answer),
@@ -88,6 +90,17 @@ fn report(args: &Args, answer: &Value) -> i32 {
         .get("sessions")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
+    if let Some(version) = answer.get("version").and_then(Value::as_str) {
+        println!(
+            "server pid {} now serves yi {version} from {binary}; {sessions} session(s) loaded again",
+            field("pid")
+        );
+        let failed = answer.get("failed").and_then(Value::as_array);
+        for why in failed.into_iter().flatten().filter_map(Value::as_str) {
+            println!("  not loaded: {why}");
+        }
+        return 0;
+    }
     println!(
         "worker generation {} -> {} serving {binary}; {sessions} session(s) resumed from the ledger",
         field("from"),

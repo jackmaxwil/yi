@@ -247,6 +247,8 @@ pub fn run_serve_command(args: &Args) -> i32 {
             agent_version: env!("ARCHITECTURE_VERSION").to_owned(),
             home: crate::home().to_path_buf(),
             session_dir: crate::default_session_dir(args),
+            adopt: args.adopt,
+            upgrade_when_stale: crate::update::runs_installed(),
         },
         runtime,
     )

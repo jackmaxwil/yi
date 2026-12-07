@@ -36,7 +36,11 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
     match installed {
         Ok((line, binary)) => {
             println!("{line}");
-            sync(&binary)
+            let synced = sync(&binary);
+            if !line.starts_with("already ") {
+                serve_from(&binary);
+            }
+            synced
         }
         Err(error) => {
             eprintln!("error: {error}");
@@ -81,6 +85,33 @@ fn sync(binary: &Path) -> i32 {
             1
         }
     }
+}
+
+/// The running server moves onto the installed binary now rather than at the next connect; a
+/// refusal is printed and the update still stands.
+fn serve_from(binary: &Path) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the new binary is a different program from this one"
+    )]
+    let status = std::process::Command::new(binary)
+        .args(["worker", "replace", "--if-running"])
+        .status();
+    if let Err(error) = status {
+        eprintln!("error: {}: {error}", binary.display());
+    }
+}
+
+/// Whether this process runs the installed binary: only that server replaces itself when its
+/// file changes, so a development build under a running test server changes nothing.
+pub(crate) fn runs_installed() -> bool {
+    let (Ok(home), Ok(exe)) = (absolute_home(), std::env::current_exe()) else {
+        return false;
+    };
+    let (Ok(prefix), Ok(receipt)) = (prefix_dir(&home), read_receipt(&home)) else {
+        return false;
+    };
+    same_file(&exe, &installed_binary(&prefix, receipt.as_ref()))
 }
 
 struct Apply<'a, F> {
