@@ -2184,7 +2184,7 @@ fn a_headless_drive_claims_no_lane_unless_asked() -> TestResult {
 
 /// A python that cannot boot: the two kernel rows report it and `--fix` builds nothing,
 /// so the doctor tests never pay a venv build in a temp HOME.
-const NO_KERNEL: &[(&str, &str)] = &[("YI_KERNEL_PYTHON", "/nonexistent/python3")];
+pub(crate) const NO_KERNEL: &[(&str, &str)] = &[("YI_KERNEL_PYTHON", "/nonexistent/python3")];
 
 fn doctor_lines(output: &Output) -> Vec<String> {
     stdout(output).lines().map(str::to_owned).collect()
@@ -2352,7 +2352,8 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "cache",
             "sandbox-listeners",
             "plugins",
-            "exec-tools"
+            "exec-tools",
+            "last-good"
         ]
     );
     assert_eq!(rows[13]["detail"], "no session here", "{rows}");

@@ -1311,14 +1311,19 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 - The default permission mode is `permissions.mode`, else `auto`; `--confirm` selects `ask`, `--yolo` selects `yolo` (§8).
 - `yi ask -` reads the prompt from stdin: one argument past Linux's 128 KiB cap is refused before `yi` starts.
 - Exit codes: 0 ok; 1 error; 2 usage, bad flag, bad config (a `permissions.allow` or `--allow` entry
-  that is not `TOOL PATTERN`, a `--name` that is not a title) or refused build; 3 an answer failing
+  that is not `TOOL PATTERN`, a `--name` that is not a title, a `config.json` with no last good copy
+  that loads) or refused build; 3 an answer failing
   `--schema`; 4 a root stopped at its `--tokens` limit (`final` kind `lease_spent`), or a headless `ask` whose last tool
   call was refused with no one to ask: stderr names it, `--json` ends with `{"type": "denied", "tool",
   "args", "reason"}`, and the tool result already carried the `permissions.allow` entry that would run
   that exact call (a `--scope` refusal carries none: no rule lifts it). Under `--json` an agent failure is in-band and exits 0. Errors print `error: …`.
 - `~/.yi/config.json` is the only config file, parsed strictly before dispatch and read again as each
   session starts, since the console's settings page saves it while workers run; every struct is `deny_unknown_fields`
-  and `migrate` drops keys an older build read, reporting each. Keys: `model`, `thinking`,
+  and `migrate` drops keys an older build read, reporting each. Each start that loads it keeps its
+  bytes, when they changed, as `~/.yi/config.last-good.json` (0600, renamed into place); a start
+  whose file fails runs on that copy, naming the key, the file and the copy's time on stderr and in a
+  `_yi/notice` opening every session, and never rewrites the file; `yi --version` never takes the copy,
+  so `yi update`'s probe refuses a release that cannot read the file. Keys: `model`, `thinking`,
   `models{primary,summarizer,advisor,classifier,selector,webSearch}`, `webSearch{engine}`,
   `bash{autoBackgroundMs}`, `plans{dir}`, `plan{staleReminderTurns}`, `mcp{enabled,tokenStore}`,
   `kernel{prewarm}`, `console{autoSide}`,

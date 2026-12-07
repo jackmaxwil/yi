@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::user_config::read_config;
+use crate::user_config::{last_good, read_config};
 use crate::{Args, effective_cwd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +44,7 @@ struct Site {
 type Check = fn(&Site) -> Finding;
 
 /// The rows, in the order a reader wants them: what the process is, then what it owns.
-const ROWS: [(&str, Check); 17] = [
+const ROWS: [(&str, Check); 18] = [
     ("host", host_environment),
     ("home", home_absolute),
     ("config", config_parses),
@@ -62,6 +62,7 @@ const ROWS: [(&str, Check); 17] = [
     ("sandbox-listeners", sandbox_listeners),
     ("plugins", plugins_pinned),
     ("exec-tools", exec_tools),
+    ("last-good", config_last_good),
 ];
 
 fn claude_memory(site: &Site) -> Finding {
@@ -101,6 +102,16 @@ fn config_parses(site: &Site) -> Finding {
                 format!("{row}; {migration}")
             })),
         Err(error) => fail(error),
+    }
+}
+
+fn config_last_good(site: &Site) -> Finding {
+    let shadow = yi_runtime::settings::last_good_path(&site.home);
+    match read_config(&site.home).map_err(|error| last_good(&site.home, error)) {
+        Ok(_) if shadow.exists() => ok(format!("{} is kept", shadow.display())),
+        Ok(_) => ok("none kept yet; the next start that loads config.json keeps one"),
+        Err(Ok((_, text))) => fail(text),
+        Err(Err(_)) => fail("no copy loads, so Yi does not start until config.json does"),
     }
 }
 

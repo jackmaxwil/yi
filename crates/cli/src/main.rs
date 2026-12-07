@@ -36,8 +36,8 @@ use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 use args::{Args, Resume, parse_args};
 use lanes::{SHUTDOWN_GRACE, claim_lane, configured_lanes, end_host, release_lane};
 use user_config::{
-    acp_session_kind, config, configured_auto_background, configured_roles, home, load_config,
-    refreshed, reload_config,
+    acp_session_kind, config, configured_auto_background, configured_roles, home, last_good_notice,
+    load_config, refreshed, reload_config,
 };
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
@@ -786,9 +786,6 @@ fn yi_ai_key(provider: &str) -> Option<yi_runtime::auth::Secret> {
 fn yi_loop_default() -> yi_runtime::ExecutionMode {
     yi_runtime::ExecutionMode::Sequential
 }
-fn mcp_enabled() -> bool {
-    config().mcp.as_ref().and_then(|mcp| mcp.enabled) == Some(true)
-}
 
 mod login;
 mod mcp_hooks;
@@ -798,18 +795,16 @@ use shells::{run_console_command, run_serve_command, run_tui_command};
 /// `yi mcp` answers before argument parsing: it takes the raw argv the one-shot CLI owns.
 fn mcp_fast_path() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        if !mcp_enabled() {
+        let config = config();
+        let mcp = config.mcp.as_ref();
+        if mcp.and_then(|mcp| mcp.enabled) != Some(true) {
             eprintln!(
                 "error: mcp is disabled; set {{\"mcp\": {{\"enabled\": true}}}} in ~/.yi/config.json"
             );
             std::process::exit(2);
         }
         let raw: Vec<String> = std::env::args().skip(2).collect();
-        let config = config();
-        let token_store = config
-            .mcp
-            .as_ref()
-            .and_then(|mcp| mcp.token_store.as_deref());
+        let token_store = mcp.and_then(|mcp| mcp.token_store.as_deref());
         let hooks = mcp_hooks::McpHooks::load();
         let hooks = hooks
             .as_ref()
@@ -970,6 +965,7 @@ fn run_acp(args: &Args) -> i32 {
                     mode: args.mode,
                 })
         }),
+        notice: std::sync::Arc::new(last_good_notice),
     };
     yi_acp::run_acp(options, runtime)
 }
