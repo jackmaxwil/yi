@@ -3258,19 +3258,19 @@ def selfcheck():
 
 
 if __name__ == "__main__":
-    if "--selfcheck" in sys.argv[1:]:
+    if {"--selfcheck", "--sdk-cases"} & set(sys.argv[1:]):
+        # The seal takes YI_BIN out, so the yi `--sdk-cases` runs on is read first.
+        binary = built_yi()
         with forge.watched(), forge.sealed():
             # Invariant: the job's clock was read at import, before the seal took REVIEW_JOB_STARTED out; the cases run on a fresh one.
             JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
-            selfcheck()
+            if "--selfcheck" in sys.argv[1:]:
+                selfcheck()
+            else:
+                # The cases a selfcheck skips where no yi is built, for the test lane, which always has one (python_sdk.rs).
+                bad = sdk_cases(binary) + round_cases(binary) if binary else ["sdk: no yi to run: YI_BIN names none and target/debug/yi is absent"]
+                assert not bad, "\n".join(bad)
+                print("ok   pr_review sdk cases")
         sys.exit(0)
-    if "--sdk-cases" in sys.argv[1:]:
-        # The cases a selfcheck skips where no yi is built, on the yi YI_BIN names; the seal takes YI_BIN out, so it is read first.
-        binary = built_yi()
-        with forge.watched(), forge.sealed():
-            JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
-            bad = sdk_cases(binary) + round_cases(binary) if binary else ["sdk: no yi to run: YI_BIN names none and target/debug/yi is absent"]
-        print("\n".join(bad) or "ok   pr_review sdk cases")
-        sys.exit(1 if bad else 0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
     sys.exit(2)
