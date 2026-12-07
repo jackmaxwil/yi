@@ -1,4 +1,6 @@
 ---
+version: 0.1325.0
+decisions: D811
 issue: Closes #2706
 cut: none crates/cli/tests/acp_host.rs
 cut: none python/yi_sdk/tests/test_host.py

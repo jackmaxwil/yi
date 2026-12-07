@@ -1,4 +1,6 @@
 ---
+version: 0.1326.0
+decisions: D812
 issue: Closes #2511
 cut: none crates/cli/tests/python_sdk.rs
 raise: tests +21
