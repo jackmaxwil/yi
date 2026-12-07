@@ -2144,8 +2144,8 @@ def faux_shim(binary, reply, verbs, python=sys.executable):
 
 
 def round_cases(binary):
-    """A whole round on each BOT_ASK path, the real yi on the stand-in model, one lens and its finding's one refuter:
-    the same comment reaches the forge, its seconds aside."""
+    """A whole round on each BOT_ASK path, the real yi on the stand-in model: every lens the round picks for its diff
+    and each finding's refuter, and the same comment reaches the forge, its seconds aside."""
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-both-"))
     finding = {"severity": "medium", "claim": "x is never read", "path": "a.py", "line": 1, "quote": "x = 1"}
     try:
@@ -2154,21 +2154,23 @@ def round_cases(binary):
         (tmp / "verbs").write_text("")
         (tmp / "yi").write_text(faux_shim(binary, reply, tmp / "verbs"))
         (tmp / "yi").chmod(0o755)
-        name, probe = next(iter(load_probes().items()))
-        one, got = {name: {**probe, "when": {}, "refute": {}}}, []
+        got = []
         for path in ("cli", "sdk"):
             with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": str(tmp / "yi"), "YI_REVIEW_MODEL": "bot/model",
                                               "HOME": faux_home(tmp / path)["HOME"]}), \
-                    mock.patch.dict(globals(), load_probes=lambda: one, JOB_ENDS=time.monotonic() + 300):
+                    mock.patch.dict(globals(), JOB_ENDS=time.monotonic() + 300):
                 code, writes, _, said = run_review([], "a" * 40, lens=None)
             got.append((code, [(m, url, re.sub(r"\bsecs=\d+|· \d+(?:m\d+)?s ·", "", body)) for m, url, body in writes], said))
         verbs = (tmp / "verbs").read_text()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     (code, writes, said), sdk = got[0], got[1]
-    # A lost refuter keeps its finding and its cost, so the round's exit and its own words rule that out.
-    if (code, writes) != sdk[:2] or code != 1 or len(writes) != 1 or "x is never read" not in writes[0][2] \
-            or " cost=0.5000 " not in writes[0][2] or "No answer after retries" in writes[0][2] or verbs != "ask ask acp acp ":
+    body = writes[0][2] if len(writes) == 1 else ""
+    # Each lens reports the finding and each finding meets one refuter, so half the calls are lenses, each is paid for,
+    # and a lost refuter, which keeps its finding and its cost, is ruled out by the round's own words.
+    lenses = body.count("| x is never read |")
+    if (code, writes) != sdk[:2] or code != 1 or lenses < 2 or f" cost={lenses * 0.5:.4f} " not in body or f" calls={lenses * 2} " not in body \
+            or "No answer after retries" in body or verbs != "ask " * lenses * 2 + "acp " * lenses * 2:
         return [f"sdk: a round launched {verbs!r} and said {said[-300:]!r} through yi ask and {sdk[2][-300:]!r} through yi_sdk, reading "
                 f"{(code, writes)} and {sdk[:2]}"[:2400]]
     return []
