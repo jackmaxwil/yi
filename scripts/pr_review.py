@@ -3264,5 +3264,13 @@ if __name__ == "__main__":
             JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
             selfcheck()
         sys.exit(0)
+    if "--sdk-cases" in sys.argv[1:]:
+        # The cases a selfcheck skips where no yi is built, on the yi YI_BIN names; the seal takes YI_BIN out, so it is read first.
+        binary = built_yi()
+        with forge.watched(), forge.sealed():
+            JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
+            bad = sdk_cases(binary) + round_cases(binary) if binary else ["sdk: no yi to run: YI_BIN names none and target/debug/yi is absent"]
+        print("\n".join(bad) or "ok   pr_review sdk cases")
+        sys.exit(1 if bad else 0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
     sys.exit(2)
