@@ -93,14 +93,15 @@ fn capped(line: &[u8]) -> String {
     )
 }
 
-/// Runs `<path> update`, handing each line it prints, stdout and stderr as one stream, to `said`
-/// as it comes; `served` tells it that its parent, a server, moves itself afterwards.
+/// Runs `<path> update` in its own process group, handing each line it prints, stdout and stderr
+/// as one stream, to `said` as it comes; `served` tells it its parent, a server, moves itself.
 pub fn update(
     path: &Path,
     served: bool,
     within: Duration,
     mut said: impl FnMut(String),
 ) -> Updated {
+    use std::os::unix::process::CommandExt;
     let failed = |why: String| Updated {
         status: Err(why),
         last: Vec::new(),
@@ -109,25 +110,8 @@ pub fn update(
         Ok(pipe) => pipe,
         Err(error) => return failed(error.to_string()),
     };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "`yi update` is this program's own verb, run as a child so its lines can be relayed"
-    )]
-    let mut command = std::process::Command::new(path);
-    command.arg("update").stdin(Stdio::null());
-    if served {
-        command.env(yi_types::SERVED_WORKER_VAR, std::process::id().to_string());
-    }
-    let spawned = into
-        .try_clone()
-        .and_then(|out| command.stdout(out).stderr(into).spawn());
-    drop(command);
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => return failed(format!("{}: {error}", path.display())),
-    };
     let (sent, read) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let reader = std::thread::Builder::new().spawn(move || {
         let (mut reader, mut line) = (std::io::BufReader::new(lines), Vec::new());
         while reader
             .read_until(b'\n', &mut line)
@@ -139,8 +123,29 @@ pub fn update(
             line.clear();
         }
     });
+    if let Err(error) = reader {
+        return failed(format!("no thread to read its lines: {error}"));
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`yi update` is this program's own verb, run as a child so its lines can be relayed"
+    )]
+    let mut command = std::process::Command::new(path);
+    command.arg("update").stdin(Stdio::null()).process_group(0);
+    if served {
+        command.env(yi_types::SERVED_WORKER_VAR, std::process::id().to_string());
+    }
+    let spawned = into
+        .try_clone()
+        .and_then(|out| command.stdout(out).stderr(into).spawn());
+    drop(command);
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return failed(format!("{}: {error}", path.display())),
+    };
     let (deadline, mut seen, mut last) = (Instant::now() + within, 0_usize, Vec::new());
-    loop {
+    let mut killed = None;
+    while killed.is_none() {
         match read.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
                 seen = seen.saturating_add(1);
@@ -153,14 +158,14 @@ pub fn update(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
+            // `update` runs `plugin sync` as its own child, which only a group kill reaches.
             Err(RecvTimeoutError::Timeout) => {
-                let _killed = child.kill();
-                let _reaped = child.wait();
-                let why = format!("killed after {} s (UPDATE_MAX)", within.as_secs());
-                return Updated {
-                    status: Err(why),
-                    last,
-                };
+                let group = i32::try_from(child.id()).ok();
+                if let Some(group) = group.and_then(rustix::process::Pid::from_raw) {
+                    let kill = rustix::process::Signal::Kill;
+                    let _gone = rustix::process::kill_process_group(group, kill);
+                }
+                killed = Some(format!("killed after {} s (UPDATE_MAX)", within.as_secs()));
             }
         }
     }
@@ -170,5 +175,9 @@ pub fn update(
         ));
     }
     let status = child.wait().map_err(|error| error.to_string());
+    let status = match killed {
+        Some(why) => Err(why),
+        None => status,
+    };
     Updated { status, last }
 }

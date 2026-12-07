@@ -527,14 +527,24 @@ fn a_console_pane_reattaches_after_a_handover() -> TestResult {
     Ok(())
 }
 
-/// The text of each pane row in a console frame dump: past the pane's border, its `·` dropped.
+/// Every pane row of every frame the console drew: past the pane's border, its `·` dropped.
 fn pane_rows(frames: &Path) -> Result<Vec<String>, Box<dyn Error>> {
-    let text = crate::session_files::frames_text(frames)?;
+    Ok(rows_of(&crate::session_files::frames_text(frames)?))
+}
+
+fn rows_of(text: &str) -> Vec<String> {
     let rows = text
         .lines()
         .filter_map(|line| line.trim_matches('"').split_once('│'));
     let rows = rows.map(|(_, row)| row.trim().trim_start_matches("· ").to_owned());
-    Ok(rows.collect())
+    rows.collect()
+}
+
+/// The rows of the last frame the console drew: what the pane shows when the drive ends.
+fn last_rows(frames: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    let entries = crate::session_files::frame_entries(frames)?;
+    let last = entries.last().ok_or("no frame was dumped")?;
+    Ok(rows_of(&std::fs::read_to_string(last.path())?))
 }
 
 /// `yi console --headless` on `socket`, 160 columns wide so a path stays on one row.
@@ -599,58 +609,116 @@ fn slash_update_in_the_console_shows_the_update_and_moves_the_server() -> TestRe
     )?;
     put(&bin, &dir.join("new-yi"))?;
 
+    // The new server says it after the pane's replay; `/update status` then reaches it alone.
     console(
         &dir,
         &home,
         &socket,
         "wait-frame 8000 1 BE\nkey enter\nwait-frame 15000 faux:\nwait-idle 15000\ntype /update\nkey enter\n\
-         wait-frame 30000 installed 0.1\nwait-frame 60000 session(s) loaded again\nquit\n",
+         wait-frame 30000 installed 0.1\nwait-frame 60000 this session loaded again from disk\n\
+         type /update status\nkey enter\nwait-frame 15000 is still the file the server started from\nquit\n",
     )?;
-    let rows = pane_rows(&dir.join("frames"))?;
     assert!(
-        rows.contains(&said),
+        pane_rows(&dir.join("frames"))?.contains(&said),
         "the update's own line is not a row of the pane"
     );
-    let moved = rows.iter().any(|row| {
-        let pid = row
-            .strip_prefix("server pid ")
-            .and_then(|rest| rest.split(' ').next());
-        pid.is_some_and(|pid| {
-            *row == format!("server pid {pid} now serves yi {version}; 1 session(s) loaded again")
-        })
-    });
-    assert!(
-        moved,
-        "/update was not answered with the move it made: {rows:?}"
-    );
-    wait_until(Instant::now() + Duration::from_secs(60), || {
-        Ok(old.0.try_wait()?.is_some())
-    })?;
-    reconnect(&socket)?;
-    console(
-        &dir,
-        &home,
-        &socket,
-        "wait-frame 8000 1 BE\nkey enter\nwait-frame 15000 faux:\nwait-idle 15000\ntype /update status\nkey enter\n\
-         wait-frame 15000 is still the file the server started from\nquit\n",
-    )?;
-    let rows = pane_rows(&dir.join("frames"))?;
-    let path = path.display();
-    let serving = rows.iter().find_map(|row| {
+    let rows = last_rows(&dir.join("frames"))?;
+    let new_pid = |row: &String, tail: &str| {
         let pid = row.strip_prefix("server pid ")?.split(' ').next()?;
-        let whole = format!("server pid {pid} serves yi {version} from {path}");
-        (*row == whole).then(|| pid.to_owned())
-    });
-    assert_ne!(
-        serving.as_deref(),
-        Some(old.0.id().to_string().as_str()),
-        "the old server answered /update status"
+        let whole = format!("server pid {pid} {tail}");
+        (*row == whole && pid != old.0.id().to_string()).then(|| pid.to_owned())
+    };
+    let moved = format!("now serves yi {version}; this session loaded again from disk");
+    let told = rows.iter().find_map(|row| new_pid(row, &moved));
+    assert!(told.is_some(), "the pane does not keep the move: {rows:?}");
+    let path = path.display();
+    let serving = format!("serves yi {version} from {path}");
+    assert_eq!(
+        rows.iter().find_map(|row| new_pid(row, &serving)),
+        told,
+        "the server that said the move does not answer /update status: {rows:?}"
     );
-    assert!(serving.is_some(), "no row names the new server: {rows:?}");
     assert!(
         rows.contains(&format!("{path} is still the file the server started from")),
         "the new server does not say its file is current: {rows:?}"
     );
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    Ok(())
+}
+
+/// While `/update`'s child runs a second `/update` is refused by name and `/reload all` is held,
+/// since a handover then would wait on the child; once it is done the move it asks for runs.
+#[test]
+fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestResult {
+    let dir = Scratch::new("yi-update-once")?;
+    let home = dir.home()?;
+    let bin = dir.join("bin");
+    let path = put(&bin, &shipped(&home))?;
+    std::fs::create_dir_all(dir.join("repo"))?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&path, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &dir.join("repo"))?;
+    prompt(&mut client, "p", &session, "before the update")?;
+    // A release whose `update` says it started, then waits for `go` (30 s at most, so a failed
+    // run leaves nothing behind); the file is already new, so the server moves once it is done.
+    let go = dir.join("go");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in update) echo started; i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done;; *) exec '{}' \"$@\";; esac\n",
+        go.display(),
+        shipped(&home).display()
+    );
+    std::fs::write(dir.join("new-yi"), script)?;
+    std::fs::set_permissions(
+        dir.join("new-yi"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )?;
+    put(&bin, &dir.join("new-yi"))?;
+    let line = |text: &str| json!({"sessionId": session, "line": text});
+    client.send("u1", "_yi/slash", line("update"))?;
+    client.read_until(|frame| frame["params"]["update"]["text"] == "started")?;
+    let answer = |frame: Value| frame["result"]["text"].as_str().map(str::to_owned);
+    let second = answer(client.request("u2", "_yi/slash", line("update"))?);
+    assert_eq!(
+        second.as_deref(),
+        Some("an /update is already running; its lines go to the session that asked")
+    );
+    let all = answer(client.request("a", "_yi/slash", line("reload all"))?);
+    assert_eq!(
+        all.as_deref(),
+        Some(
+            "server upgrade held until these finish: an /update is running; it then runs by itself"
+        )
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "a handover ran beside the update"
+    );
+    std::fs::write(&go, "")?;
+    let moved = answer(
+        client
+            .read_until(|frame| frame["id"] == "u1")?
+            .pop()
+            .unwrap_or_default(),
+    );
+    assert!(
+        moved
+            .as_deref()
+            .is_some_and(|said| said.contains(" now serves yi ")),
+        "the update's own move did not run once it was done: {moved:?}"
+    );
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
     Ok(())
 }
 
@@ -686,6 +754,8 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
         let answer = frames.iter().find(|frame| frame.get("result").is_some());
         answer.map(|frame| frame["result"]["text"].to_string())
     };
+    let cwd = root.display().to_string();
+    let resume = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
 
     let worker = worker_pids(&root)?;
     let mistyped = ask("m", "_yi/slash", line("reload everything"))?;
@@ -704,25 +774,15 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
         "a session reload restarted the worker"
     );
     // What the pane does on `_yi/worker_replaced`; the sentence lands after its replay.
-    let cwd = root.display().to_string();
-    let resumed = ask(
-        "rs",
-        "session/resume",
-        json!({"sessionId": session, "cwd": cwd, "replayFrom": 0}),
-    )?;
-    let loaded = json!(format!("session {session} loaded again from disk"));
-    let said = resumed
-        .iter()
-        .rposition(|frame| frame["params"]["update"]["text"] == loaded);
-    let history = resumed
-        .iter()
-        .rposition(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/replay");
+    let resumed = ask("rs", "session/resume", resume.clone())?;
+    let loaded = format!("session {session} loaded again from disk");
     assert!(
-        said > history && history.is_some(),
+        said_after_replay(&resumed, |said| said == loaded),
         "the reload is not said after the replay: {resumed:?}"
     );
 
-    // The resume loads the session again, and a swap refuses while a session is starting.
+    // The reopened session builds on a thread, and the worker's `building` blocker refuses a
+    // swap as still starting until it is built.
     let mut moved = Vec::new();
     wait_until(Instant::now() + Duration::from_secs(30), || {
         moved = ask("r", "_yi/slash", line("reload project"))?;
@@ -735,6 +795,12 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
     assert!(
         project.starts_with(&opening) && project.ends_with("; 1 session(s) loaded again\""),
         "{moved:?}"
+    );
+    let resumed = ask("rp", "session/resume", resume.clone())?;
+    let opening = format!("project {cwd} restarted on ");
+    assert!(
+        said_after_replay(&resumed, |said| said.starts_with(&opening)),
+        "the project's restart is not said after the replay: {resumed:?}"
     );
     let restarted = worker_pids(&root)?;
     assert!(restarted.len() == 1 && restarted != worker, "{restarted:?}");
@@ -769,8 +835,7 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
         Ok(old.0.try_wait()?.is_some())
     })?;
     let mut fresh = reconnect(&socket)?;
-    let params = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
-    fresh.send("r2", "session/resume", params)?;
+    fresh.send("r2", "session/resume", resume)?;
     let resumed = fresh.read_until(|frame| frame["id"] == "r2")?;
     assert!(
         resumed
@@ -778,7 +843,31 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
             .any(|frame| frame.to_string().contains("said before the reloads")),
         "the session did not come back after /reload all: {resumed:?}"
     );
+    let old_pid = format!("server pid {} ", old.0.id());
+    let moved = |said: &str| {
+        said.starts_with("server pid ")
+            && !said.starts_with(&old_pid)
+            && said.ends_with("; this session loaded again from disk")
+    };
+    assert!(
+        said_after_replay(&resumed, moved),
+        "the new server's move is not said after the replay: {resumed:?}"
+    );
     Ok(())
+}
+
+/// A notice matching `said` comes after the last replayed frame, so a pane redrawn from the
+/// replay still shows it.
+fn said_after_replay(frames: &[Value], said: impl Fn(&str) -> bool) -> bool {
+    let update = |frame: &Value| frame["params"]["update"].clone();
+    let shown = frames.iter().rposition(|frame| {
+        let update = update(frame);
+        update["sessionUpdate"] == "_yi/notice" && update["text"].as_str().is_some_and(&said)
+    });
+    let history = frames
+        .iter()
+        .rposition(|frame| update(frame)["sessionUpdate"] == "_yi/replay");
+    history.is_some() && shown > history
 }
 
 /// The owner's console after `yi update`: an installed console whose file was replaced by one
@@ -886,10 +975,11 @@ fn an_installed_console_restarts_on_its_replaced_file_with_the_terminal_given_ba
         "the terminal was left in raw mode: {said}"
     );
     let raw = std::fs::read(&raw)?;
+    let marker = b"EXECED";
+    let at = raw.windows(marker.len()).position(|w| w == marker);
     let before = raw
-        .windows(7)
-        .position(|w| w == b"EXECED")
-        .map_or(&raw[..], |at| &raw[..at]);
+        .get(..at.ok_or("the replaced file never ran")?)
+        .unwrap_or_default();
     let count = |escape: &[u8]| {
         before
             .windows(escape.len())

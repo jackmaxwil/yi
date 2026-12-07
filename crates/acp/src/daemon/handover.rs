@@ -205,6 +205,15 @@ fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Clears the `/update` flag however its run ends, a panic included.
+struct Running(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 fn said(id: Value, text: String) -> String {
     result_frame(id, crate::method::text(text))
 }
@@ -259,6 +268,7 @@ impl Supervisor {
         let session = session.unwrap_or_default().to_owned();
         let (input, updating) = (self.input.clone(), Arc::clone(&self.swap.updating));
         tokio::task::spawn_blocking(move || {
+            let running = Running(updating);
             let boot = yi_runtime::image::boot();
             let notice = |line: String| {
                 let notice = crate::update::notice(line);
@@ -267,7 +277,7 @@ impl Supervisor {
             };
             let within = yi_runtime::image::UPDATE_MAX;
             let ran = yi_runtime::image::update(&boot.path, true, within, notice);
-            updating.store(false, Ordering::SeqCst);
+            drop(running);
             let last = ran.last.join(" / ");
             let failed = |why: String| format!("update failed ({why}): {last}");
             let answer = match ran.status {
@@ -513,6 +523,7 @@ pub(crate) async fn restore(
     sup: &mut Supervisor,
     rx: &mut mpsc::UnboundedReceiver<Input>,
     record: &DaemonHandover,
+    said: Option<&str>,
     stop: &mut bool,
 ) -> (Vec<String>, Vec<String>) {
     let mut failed = Vec::new();
@@ -524,7 +535,10 @@ pub(crate) async fn restore(
                 .insert(root.cwd.clone(), PathBuf::from(binary));
         }
         match sup.spawn_worker(&root.cwd) {
-            Ok(()) => drop(params.insert(root.cwd.clone(), json!({"sessions": root.sessions}))),
+            Ok(()) => {
+                let asked = json!({"sessions": root.sessions, "said": said});
+                drop(params.insert(root.cwd.clone(), asked));
+            }
             Err(why) => failed.push(format!("{}: {why}", root.cwd)),
         }
     }
@@ -727,7 +741,7 @@ async fn attempt(
         if served.writer.is_none() {
             resume_ledger(sup, served);
         }
-        let (_, failed) = restore(sup, rx, &record, stop).await;
+        let (_, failed) = restore(sup, rx, &record, None, stop).await;
         for root in &prepared {
             let generation = sup.workers.get(root).map_or(0, |worker| worker.generation);
             let binary = sup.swap.binaries.get(root).cloned();
@@ -758,6 +772,10 @@ pub(crate) async fn upgrade(
     served: &mut Served,
     trigger: Trigger,
 ) -> bool {
+    if sup.swap.updating.load(Ordering::SeqCst) {
+        held_for_update(sup, trigger);
+        return false;
+    }
     let mut stop = false;
     let stamp = sup.swap.image.stale();
     let gone = stamp.is_none() || stamp == sup.swap.upgrade_failed;
@@ -802,7 +820,7 @@ pub(crate) async fn upgrade(
         }
         (Ok(_), Trigger::Connect(..) | Trigger::Idle) => {}
         // Invariant: only a replaced file is waited for; a reload onto the same one is refused.
-        (Err((why, Then::Wait(waiting))), trigger) if stamp.is_some() => {
+        (Err((_, Then::Wait(waiting))), trigger) if stamp.is_some() => {
             let pending = sup.swap.pending.get_or_insert_with(|| Pending {
                 waiting: AcpUpgradeWaiting::default(),
                 accept_kernel_loss: false,
@@ -811,20 +829,9 @@ pub(crate) async fn upgrade(
             });
             pending.accept_kernel_loss |= accept;
             pending.waiting.waiting = waiting;
-            let data = serde_json::to_value(&pending.waiting).unwrap_or_default();
+            let waiting = pending.waiting.clone();
             arm(sup);
-            let held =
-                format!("server upgrade held until these finish: {why}; it then runs by itself");
-            match trigger {
-                Trigger::Asked(client, id, _) => {
-                    let error = json!({"code": BUSY, "message": held, "data": data});
-                    let line = json!({"jsonrpc": "2.0", "id": id, "error": error});
-                    sup.send_client(client, line.to_string());
-                }
-                Trigger::Slash(client, id, _) => sup.send_client(client, said(id, held)),
-                Trigger::Connect(client, id, frame) => sup.initialize(client, id, &frame),
-                Trigger::Idle => {}
-            }
+            tell_held(sup, trigger, &waiting);
         }
         (Err((why, then)), trigger) => {
             if let Then::Remember = then {
@@ -848,6 +855,38 @@ pub(crate) async fn upgrade(
     !staying
 }
 
+/// Invariant: a handover while `/update`'s child runs would wait on it to drop the runtime; the
+/// child's own move comes once it is done, after the flag is cleared.
+fn held_for_update(sup: &mut Supervisor, trigger: Trigger) {
+    if let Trigger::Idle = trigger
+        && let Some(pending) = &mut sup.swap.pending
+    {
+        pending.armed = false;
+        arm(sup);
+    }
+    let waiting = AcpUpgradeWaiting {
+        waiting: vec!["an /update is running".to_owned()],
+        extra: serde_json::Map::new(),
+    };
+    tell_held(sup, trigger, &waiting);
+}
+
+fn tell_held(sup: &mut Supervisor, trigger: Trigger, waiting: &AcpUpgradeWaiting) {
+    let why = waiting.waiting.join("; ");
+    let held = format!("server upgrade held until these finish: {why}; it then runs by itself");
+    match trigger {
+        Trigger::Asked(client, id, _) => {
+            let data = serde_json::to_value(waiting).unwrap_or_default();
+            let error = json!({"code": BUSY, "message": held, "data": data});
+            let line = json!({"jsonrpc": "2.0", "id": id, "error": error});
+            sup.send_client(client, line.to_string());
+        }
+        Trigger::Slash(client, id, _) => sup.send_client(client, said(id, held)),
+        Trigger::Connect(client, id, frame) => sup.initialize(client, id, &frame),
+        Trigger::Idle => {}
+    }
+}
+
 /// A successor's boot: the old server's roots are loaded again before anyone is accepted, then
 /// the one ready line goes to stdout, the only thing a server ever writes there.
 pub(crate) async fn adopt(
@@ -862,7 +901,10 @@ pub(crate) async fn adopt(
         return;
     };
     let mut stop = false;
-    let (sessions, failed) = restore(sup, rx, &record, &mut stop).await;
+    let (pid, version) = (std::process::id(), &sup.options.agent_version);
+    let moved =
+        format!("server pid {pid} now serves yi {version}; this session loaded again from disk");
+    let (sessions, failed) = restore(sup, rx, &record, Some(&moved), &mut stop).await;
     sup.persist();
     if stop {
         let _ = sup.input.send(Input::Shutdown);

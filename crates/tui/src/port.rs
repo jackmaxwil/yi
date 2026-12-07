@@ -69,9 +69,9 @@ pub enum Reply {
         ask: u64,
         outcome: Result<Option<String>, String>,
     },
-    /// A sentence ending in the command that resumes this session: `/update` installed a new
-    /// build, or `/reload` was asked where only a server reloads.
-    Resume(&'static str, &'static str),
+    /// The command that resumes this session, after `/update` installed a new build or a
+    /// `/reload` only a server runs; then why that command alone loses the session's system text.
+    Resume(&'static str, &'static str, Option<&'static str>),
 }
 
 pub trait SessionPort {
@@ -222,7 +222,7 @@ pub(crate) fn slash_off_thread(
             let said = |reply: Reply| {
                 let _shown = reply_tx.send(crate::app::UiEvent::Reply(reply));
             };
-            said(solo(command, args, &said));
+            said(solo(command, args, session.reload_refused(), &said));
             return;
         } else {
             let _entered = runtime.enter();
@@ -235,7 +235,7 @@ pub(crate) fn slash_off_thread(
 
 /// `/update` and `/reload` with no server: `/update` runs this program's own `update` and shows
 /// each line it prints; neither restarts this process, since a restart would drop its flags.
-fn solo(command: &str, args: &str, said: &dyn Fn(Reply)) -> Reply {
+fn solo(command: &str, args: &str, kept: Option<&'static str>, said: &dyn Fn(Reply)) -> Reply {
     let boot = yi_runtime::image::boot();
     let reload = |word: &str| matches!(word, "project" | "all" | "--accept-kernel-loss");
     let failed = |why: String, last: &[String]| {
@@ -260,6 +260,7 @@ fn solo(command: &str, args: &str, said: &dyn Fn(Reply)) -> Reply {
                 _ if boot.stale().is_some() => Reply::Resume(
                     "/update installed a new build",
                     "to continue this session on it",
+                    kept,
                 ),
                 Ok(status) if status.success() => Reply::Notice(
                     "/update: nothing new was installed; this session keeps running".to_owned(),
@@ -271,6 +272,7 @@ fn solo(command: &str, args: &str, said: &dyn Fn(Reply)) -> Reply {
         ("reload", words) if words.split_whitespace().all(reload) => Reply::Resume(
             "/reload runs through the server (yi console), and this TUI has none",
             "to load this session again from disk",
+            kept,
         ),
         _ => Reply::Notice(yi_runtime::image::USAGE.to_owned()),
     }
@@ -688,7 +690,7 @@ impl App {
             }
             Reply::Suggester => self.composer.suggest.enable(),
             Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
-            Reply::Resume(lead, then) => {
+            Reply::Resume(lead, then, kept) => {
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
                 let default = home.map(|home| home.join(".yi/sessions"));
                 let dir = &self.options.session_dir;
@@ -699,8 +701,9 @@ impl App {
                     String::new()
                 };
                 let name = &self.options.session_name;
+                let kept = kept.map(|why| format!("; {why}")).unwrap_or_default();
                 self.notice(format!(
-                    "{lead}; quit and run `yi tui --session {name}{dir}` {then}"
+                    "{lead}; quit and run `yi tui --session {name}{dir}` {then}{kept}"
                 ));
             }
         }

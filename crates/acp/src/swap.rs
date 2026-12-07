@@ -403,6 +403,10 @@ impl Supervisor {
         };
         swap.stage = Stage::Restoring;
         let (id, binary, sessions) = (swap.id, swap.binary.clone(), swap.sessions.clone());
+        // Invariant: a slash line's answer lands before the panes resume, whose replay wipes it.
+        let said = swap
+            .slash
+            .then(|| format!("project {root} restarted on {}", binary.display()));
         if let Some(mut child) = swap.retiring.take() {
             let _reaped = child.start_kill();
         }
@@ -425,7 +429,7 @@ impl Supervisor {
             "jsonrpc": "2.0",
             "id": format!("{RESTORE_ID}{id}"),
             "method": "_yi/restore",
-            "params": {"sessions": sessions},
+            "params": {"sessions": sessions, "said": said},
         });
         if !self.write_worker(root, restore.to_string()).await {
             self.finish_swap(
@@ -657,18 +661,11 @@ impl AcpState {
             .collect()
     }
 
-    /// `/reload`: the session's blockers, then its kernel saved off the request loop, so other
-    /// sessions are served meanwhile; [`AcpState::reload_disposed`] finishes it on the loop.
-    pub(crate) fn reload_session(
-        &mut self,
-        request: Value,
-        params: &Value,
-    ) -> Option<Result<Value, (i64, String)>> {
-        let said = |text: String| Some(Ok(crate::method::text(text)));
-        let id = match Self::session_id(params) {
-            Ok(id) => id,
-            Err(error) => return Some(Err(error)),
-        };
+    /// `/reload`, inline on the request loop so no request for this worker lands mid-way: the
+    /// blockers, the kernel saved, the session loaded again and its clients told to resume.
+    pub(crate) async fn reload_session(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let said = |text: String| Ok(crate::method::text(text));
+        let id = Self::session_id(params)?;
         let line = params
             .get("line")
             .and_then(Value::as_str)
@@ -679,55 +676,36 @@ impl AcpState {
             return said(yi_runtime::image::USAGE.to_owned());
         }
         self.ensure_loaded(&id);
-        let session = match self.session(params) {
-            Ok((handle, _)) => Arc::clone(&handle.session),
-            Err(error) => return Some(Err(error)),
-        };
+        let session = Arc::clone(&self.session(params)?.0.session);
         let blockers = self.reload_blockers(&id, accept);
         let why = session.reload_refused().map(str::to_owned);
         if let Some(why) = why.or_else(|| (!blockers.is_empty()).then(|| blockers.join("; "))) {
             return said(format!("/reload refused: {why}; nothing was reloaded"));
         }
-        let (kernel, wake) = (session.kernel_service(), self.wake.clone());
-        tokio::spawn(async move {
-            if let Some(kernel) = kernel {
-                kernel.dispose().await;
-            }
-            if let Some(wake) = wake.upgrade() {
-                let _ = wake.send(crate::attach::Incoming::Reload(id, request, accept));
-            }
-        });
-        None
-    }
-
-    /// The second half of `/reload`, its kernel saved: a turn started meanwhile refuses it; else
-    /// the session loads again from disk, its clients resume, and say so once they have.
-    pub(crate) fn reload_disposed(&mut self, id: &str, request: Value, accept: bool) {
-        let blockers = self.reload_blockers(id, accept);
-        let answer = if blockers.is_empty() {
-            self.user_cells.close(id);
-            self.drop_session(id);
-            self.open_later(id).map(|_| {
-                let exe = std::env::current_exe()
-                    .unwrap_or_default()
-                    .display()
-                    .to_string();
-                let replaced = crate::update::worker_replaced_update(exe, 0);
-                (self.sink)(&crate::update::update_notification(id, replaced));
-                self.reloaded.insert(id.to_owned());
-                json!({})
-            })
-        } else {
+        if let Some(kernel) = session.kernel_service() {
+            kernel.dispose().await;
+        }
+        // A heartbeat can start a turn while the dispose is awaited, so ask again.
+        let blockers = self.reload_blockers(&id, accept);
+        if !blockers.is_empty() {
             let why = blockers.join("; ");
-            Ok(crate::method::text(format!(
+            return said(format!(
                 "/reload refused: {why}; its kernel was already saved and stopped, and starts again from that save on next use"
-            )))
-        };
-        crate::respond(
-            &self.sink,
-            request,
-            answer.map_err(|why| (crate::INTERNAL_ERROR, why)),
-        );
+            ));
+        }
+        self.user_cells.close(&id);
+        self.drop_session(&id);
+        self.open_later(&id)
+            .map_err(|why| (crate::INTERNAL_ERROR, why))?;
+        let exe = std::env::current_exe()
+            .unwrap_or_default()
+            .display()
+            .to_string();
+        let replaced = crate::update::worker_replaced_update(exe, 0);
+        (self.sink)(&crate::update::update_notification(&id, replaced));
+        let loaded = format!("session {id} loaded again from disk");
+        self.reloaded.insert(id, loaded);
+        Ok(json!({}))
     }
 
     /// `_yi/restore`: load the sessions the previous worker owned, without replay. Their
@@ -743,6 +721,7 @@ impl AcpState {
                     .collect()
             })
             .unwrap_or_default();
+        let said = params.get("said").and_then(Value::as_str);
         let mut restored = Vec::new();
         let mut failed = Vec::new();
         for id in ids {
@@ -754,6 +733,10 @@ impl AcpState {
                 Ok(_) => restored.push(id),
                 Err(why) => failed.push(format!("session {id}: {why}")),
             }
+        }
+        if let Some(said) = said {
+            let told = restored.iter().map(|id| (id.clone(), said.to_owned()));
+            self.reloaded.extend(told);
         }
         json!({"sessions": restored, "failed": failed})
     }
