@@ -153,6 +153,13 @@ def slow_run(notes, sha):
     return sum(1 for _ in itertools.takewhile(lambda r: r.get("verdict") == "slow", reversed(rows)))
 
 
+def slow_fields(kind, sha, err):
+    """A slow row's fields: the lane that outran its limit, or `worker` for a fix outrunning its attempt, under the fix's own kind.
+    Incident: findings fixes on #2690 and #2691 that outran their attempt were written as gate rows and alarmed as a runner's lane."""
+    lane = (re.search(r"`just lane (\w+)`", str(err)) or [None, "worker"])[1]
+    return {"kind": kind, "from": sha[:12], "stop": "slow", "lanes": lane}
+
+
 def lanes_need(lanes):
     """The seconds one run of `lanes` usually takes, by LANE_P90; a lane it does not name is given its limit."""
     return sum(LANE_P90.get(lane.split()[0], lane_secs(lane)) for lane in lanes)
@@ -780,7 +787,9 @@ def hooked(clone, pr, books):
     measured(clone)
     if not (clone / "scripts/hooks/pre-commit").is_file():
         return None
-    ran = sh(clone, "bash", "scripts/hooks/pre-commit", env=scrubbed(), check=False)
+    # Incident: the hook ran every bot selfcheck on #2690 and #2691, changes to no bot, and their findings fixes outran the attempt
+    # four times; judged as the pull request's own gate judges it, a head that changes no script skips them.
+    ran = sh(clone, "bash", "scripts/hooks/pre-commit", env={**scrubbed(), "GITHUB_EVENT_NAME": "pull_request"}, check=False)
     unmeasured(clone)
     return (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
 
@@ -3627,9 +3636,9 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         unready_alarm(repo, ids, err, f"#{number}")
         return "waiting"
     except Slow as err:
-        lane = (re.search(r"`just lane (\w+)`", str(err)) or [None, "worker"])[1]
-        fields, verdict, reason = {"kind": "gate", "from": sha[:12], "stop": "slow", "lanes": lane}, "slow", str(err)
-        if slow_run(notes, sha) + 1 >= 3:
+        fields, verdict, reason = slow_fields(kind, sha, err), "slow", str(err)
+        lane = fields["lanes"]
+        if lane != "worker" and slow_run(notes, sha) + 1 >= 3:
             reason += f"\n\nThis is the third time in a row; the alarm {BOX_TITLE!r} names the lane for a person."
             alarm_row(repo, ids, BOX_TITLE, f"- `{lane}` outran its limit three passes in a row on #{number}", "Gate lanes the fixer's runner cannot finish in time.\n")
     except (Flaky, BaseRed) as err:
@@ -7072,7 +7081,7 @@ def checks():
         errs.append("a round the review job holds for a merge-only head is not the fixer's round, or an unrelated head is")
     # A pass: PRs already labelled failed are skipped without spending its quota of fixes.
     module, tried_prs, climbed = sys.modules[__name__], [], []
-    keep, settled_bases = {name: getattr(module, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red")}, []
+    keep, settled_bases = {name: getattr(module, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "yi_built")}, []
     keep_api, keep_repo, keep_ids = forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids
     try:
         with without_env("CI"):
@@ -7082,6 +7091,8 @@ def checks():
             forge_pr.fgj_api, forge_pr.repo = (lambda *a, **k: stale + [fresh, queued]), (lambda: "o/r")
             forge_pr.label_ids, module.spent_today, module.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
             module.settle_base_red = lambda repo, bases: settled_bases.append(bases)
+            # Incident: a real build of the tree under check failed in the fixer's own check, and the pass tried nothing (#2690).
+            module.yi_built = lambda repo, ids: "yi"
             module.attempt = lambda repo, pr, ids, asked=False, **_: (tried_prs.append(pr["number"]) or
                                                                   decide({l["name"] for l in pr["labels"]}, [], 9e9, False, True))
             cmd_autofix(type("A", (), {"number": None})())

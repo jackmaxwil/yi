@@ -527,6 +527,10 @@ def gate_selfcheck(m):
         row = {"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(m.time.time()), "body": m.render(7, {"kind": "gate", "from": "a", "stop": "slow"}, "slow", str(slow))}
         if asked or not isinstance(slow, m.Slow) or "`just lane lint` did not finish in the 1 seconds" not in str(slow) or m.misses([row, row]):
             errs.append(f"a lane past its limit asked {len(asked)} model turn(s), read {slow!r} and counted {m.misses([row, row])} miss(es)")
+        late = m.Slow("the fixer's worker (fix) was still running 2759 s in, past its pass's end, so it and its processes were killed")
+        if m.slow_fields("gate", "a" * 40, slow)["lanes"] != "lint" or m.slow_fields("findings", "a" * 40, late) != \
+                {"kind": "findings", "from": "a" * 12, "stop": "slow", "lanes": "worker"}:
+            errs.append(f"a slow row read {m.slow_fields('findings', 'a' * 40, late)}, not a findings fix's own kind past its time")
         # A lane that outran its limit after a paid fix runs once more: a second run that finishes pushes the fix, one more
         # timeout is `slow`, and no patch rides any comment.
         mark = tmp.parent / (tmp.name + "-timed")
