@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1321.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1323.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -364,6 +364,7 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D808 | A pull request that changes no script, workflow or kit skips the bot programs' selfchecks in its guardrails lane; the desktop lane caches its build under its own key, saved on main; the box job runs only on a ready head, on a push or an edit, which is how a draft is readied | the five shared runners were saturated and a queue candidate took 50 minutes: the fixer's selfcheck stretched guardrails from 4 to 10 minutes, the desktop lane built cold in 12-22 minutes, and box held 27% of the busy runners on draft pushes | drop the `BOTS` guard in check_guardrails.sh, the desktop `workspaces` key, and box.yml's draft condition |
 | D807 | the model's `show` names a page (an http or https address, or an html, svg, png or jpg file) and the session's notebook (any `kernel://` address) besides a file, and each client puts it in the pane of its kind; it still says what and never where, and never moves, resizes or closes a pane (widens D614's "a file") | the owner, 2026-12-05, asked that Yi "bring the user along visually" by opening its panes, chose "Keep: says what" over layout control, and asked that parity hold: "we must have parity between desktop app and tui" | refuse every address but a file again in both clients' `show` answer |
 | D806 | the startup gate prints a reading over its budget as `warn startup (…) (warning only, not blocking)` and passes; a missing hyperfine, a hyperfine error and a missing or unknown budget entry still fail it, and its selfcheck refutes a mutant that makes an over-budget reading block (revises the done-bar rule that a red startup gate is a red startup gate) | on this Mac under load averages of 80 to 130 an interleaved hyperfine A/B read the base binary at 150, 273 and 238 ms and the head at 311, 279 and 169 ms against a 178 ms budget, so the base fails the same gate under the same load and the machine's load, not the change, decides the verdict; the owner ruled on 2026-12-06 that it warns | send the `over` list back into `errs` in `check_startup.py`'s `errors` and restore the done-bar sentence |
 | D805 | A head whose red lanes pass in the fixer's clone, whose one rerun failed again, and which is behind main with a clean merge gets main merged in once per PR per twelve hours, its row first, before the fixer hands it to a person | #2680's guardrails failed on a selfcheck main had fixed, the rerun ran the same old head, and a person was asked | drop the `merge` rerun branch in `attempt` |
