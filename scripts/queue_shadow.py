@@ -21,6 +21,8 @@ ABOUT = ("The merge queue's program (scripts/queue_program.py) runs in shadow af
          "scripts/review_program.py, the fixer's from scripts/fixer_program.py). Unset the forge variables QUEUE_SHADOW, REVIEW_SHADOW "
          "and FIXER_SHADOW to stop them.")
 ROW_CAP = 50
+# A day comment's first line and its state block, each written and read back through these alone.
+HEAD, STATE = "{} program shadow, {} (UTC)", re.compile(r"<!-- queue-shadow (.*) -->")
 
 
 def live_writes(replay):
@@ -232,7 +234,7 @@ def about(comments, before):
     read from the bots' own day comments."""
     days = {}
     for body in (c.get("body") or "" for c in comments):
-        head, state = re.match(r"(\w+) program shadow, (\d{4}-\d\d-\d\d) \(UTC\)\n", body), re.search(r"<!-- queue-shadow (.*) -->", body)
+        head, state = re.match(re.escape(HEAD).replace(r"\{\}", r"(\S+)") + "\n", body), STATE.search(body)
         # A state that does not parse is left out, and of two comments for one day the first counts, as `say` folds into it.
         with contextlib.suppress(ValueError, LookupError, TypeError):
             if head and state and head.group(2) < before:
@@ -261,9 +263,9 @@ def say(result):
     comments = [c for c in comments if (c.get("user") or {}).get("login") == pr_review.BOT]
     # Invariant: each bot has its own day comment on the one issue, so the queue's marker reads as it always has.
     bot = result.get("bot", "queue")
-    marker = f"{bot.capitalize()} program shadow, {result['day']} (UTC)"
+    marker = HEAD.format(bot.capitalize(), result["day"])
     old = next((c["body"] for c in comments if (c.get("body") or "").startswith(marker)), "")
-    body = render(marker, fold(re.search(r"<!-- queue-shadow (.*) -->", old), result), bot)
+    body = render(marker, fold(STATE.search(old), result), bot)
     write = lambda method, url, payload: comments if method == "GET" else \
         forge.wrote(forge_pr.fgj_api, f"the shadow's comment on #{number}", method, url, payload, timeout=q.FORGE_SECS)
     sent = forgejo_pr_comment.upsert(write, "", repo, number, body)
