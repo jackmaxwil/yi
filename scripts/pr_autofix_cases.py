@@ -370,6 +370,21 @@ def gate_selfcheck(m):
         harmed = run("harmed", "ok\n")
         if not asked or not isinstance(harmed, m.Missed):
             errs.append(f"a test the base's merge does not clear read {harmed!r} with {len(asked)} model turn(s)")
+        # A non-test lane the base's merge clears takes the merge too; one it leaves red goes to the model.
+        # Incident: #2697's guardrails failed on advisories main had fixed, and two models were paid to bump the lockfile again.
+        for ref, needs in (("advised", "unlocked.txt"), ("wedged", "never.txt")):
+            git("checkout", "-q", "-f", "-b", ref, "origin/main"); (tmp / "justfile").write_text("lane name:\n    sh guard.sh\n")
+            (tmp / "guard.sh").write_text(f"[ -f {needs} ] || {{ echo 'FAIL check_deny.py'; echo '  --> Cargo.lock:1:1'; exit 1; }}\n")
+            git("add", "-A"); git("commit", "-qm", ref); git("push", "-q", "origin", ref)
+        git("checkout", "-q", "-f", "main"); (tmp / "unlocked.txt").write_text("x\n"); git("add", "-A"); git("commit", "-qm", "unlock")
+        git("push", "-q", "origin", "main"); git("fetch", "-q", "origin")
+        asked.clear()
+        locked = run("advised", "ok\n", lanes=("guardrails",))
+        if asked or not (isinstance(locked, dict) and locked["kind"] == "conflict" and locked["model"] == "none"):
+            errs.append(f"a guardrails lane the base's merge clears read {locked!r} after {len(asked)} model turn(s)")
+        wedged = run("wedged", "ok\n", lanes=("guardrails",))
+        if not asked:
+            errs.append(f"a guardrails lane the base's merge leaves red was merged with no model: {wedged!r}")
         # The trial's own answers: a flake, a head holding the base, a conflict, a run that cannot start.
         real_filtered, answers = m.run_filtered, []
 
@@ -527,6 +542,16 @@ def gate_selfcheck(m):
         row = {"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(m.time.time()), "body": m.render(7, {"kind": "gate", "from": "a", "stop": "slow"}, "slow", str(slow))}
         if asked or not isinstance(slow, m.Slow) or "`just lane lint` did not finish in the 1 seconds" not in str(slow) or m.misses([row, row]):
             errs.append(f"a lane past its limit asked {len(asked)} model turn(s), read {slow!r} and counted {m.misses([row, row])} miss(es)")
+        late = m.Slow("the fixer's worker (fix) was still running 2759 s in, past its pass's end, so it and its processes were killed")
+        if m.slow_fields("gate", "a" * 40, slow)["lanes"] != "lint" or m.slow_fields("findings", "a" * 40, late) != \
+                {"kind": "findings", "from": "a" * 12, "stop": "slow", "lanes": "worker"}:
+            errs.append(f"a slow row read {m.slow_fields('findings', 'a' * 40, late)}, not a findings fix's own kind past its time")
+        # A worker killed mid-turn shows its last lines, so the turn's line is written before the model runs, not after.
+        said, held = m.io.StringIO(), []
+        with m.mock.patch.object(m.sys, "stderr", said):
+            m.turned(lambda *a: held.append(said.getvalue()) or {}, "fix it", ("openrouter/x/model", "low"))
+        if not held or "model turn 1 starts on openrouter/x/model" not in held[0]:
+            errs.append(f"a model turn began with {held!r} on the worker's stderr, so a kill during it names no step")
         # A lane that outran its limit after a paid fix runs once more: a second run that finishes pushes the fix, one more
         # timeout is `slow`, and no patch rides any comment.
         mark = tmp.parent / (tmp.name + "-timed")

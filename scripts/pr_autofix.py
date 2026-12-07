@@ -153,6 +153,13 @@ def slow_run(notes, sha):
     return sum(1 for _ in itertools.takewhile(lambda r: r.get("verdict") == "slow", reversed(rows)))
 
 
+def slow_fields(kind, sha, err):
+    """A slow row's fields: the lane that outran its limit, or `worker` for a fix outrunning its attempt, under the fix's own kind.
+    Incident: findings fixes on #2690 and #2691 that outran their attempt were written as gate rows and alarmed as a runner's lane."""
+    lane = (re.search(r"`just lane (\w+)`", str(err)) or [None, "worker"])[1]
+    return {"kind": kind, "from": sha[:12], "stop": "slow", "lanes": lane}
+
+
 def lanes_need(lanes):
     """The seconds one run of `lanes` usually takes, by LANE_P90; a lane it does not name is given its limit."""
     return sum(LANE_P90.get(lane.split()[0], lane_secs(lane)) for lane in lanes)
@@ -780,7 +787,10 @@ def hooked(clone, pr, books):
     measured(clone)
     if not (clone / "scripts/hooks/pre-commit").is_file():
         return None
-    ran = sh(clone, "bash", "scripts/hooks/pre-commit", env=scrubbed(), check=False)
+    # Incident: the hook ran every bot selfcheck on #2690 and #2691, changes to no bot, and their findings fixes outran the attempt
+    # four times; judged as the pull request's own gate judges it, a head that changes no script skips them.
+    print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook starts", file=sys.stderr)
+    ran = sh(clone, "bash", "scripts/hooks/pre-commit", env={**scrubbed(), "GITHUB_EVENT_NAME": "pull_request"}, check=False)
     unmeasured(clone)
     return (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
 
@@ -1617,6 +1627,8 @@ def turned(answer, prompt, model, *rest):
     """One model turn, counted on `answer`.
     Invariant: one count per attempt, so fix turns, batches and hook repairs share TIER_TURNS a tier, nine in all."""
     answer.__dict__.setdefault("used", Counter())[model] += 1
+    # Incident: a worker killed past its time printed nothing, so its Slow notice could not say which step held the time.
+    print(f"{time.strftime('%H:%M:%S')} autofix: model turn {sum(answer.used.values())} starts on {model[0]}", file=sys.stderr)
     return answer(prompt, model, *rest)
 
 
@@ -2018,21 +2030,30 @@ def lane_failures(clone, lanes, base_ref="main"):
     return "\n\n".join(found), shared, own
 
 
-def base_clears(clone, base_ref, tests):
-    """Whether merging the base is what turns `tests` green: red in a scratch worktree of the head, green
-    once the base is merged there, and nothing pushed. Only that says so: main moves on most merges, and a
-    head merely behind it, or a flake, must not earn merge after merge. A trial that cannot run says no.
-    Incident: 19 PRs lacked the fix #1927 landed on main, and a model would have been paid to write it again."""
-    if not tests or forge_pr.ancestor(f"origin/{base_ref}", "HEAD", clone):
+def base_clears(clone, base_ref, tests, lanes=(), ends=None):
+    """Whether merging the base is what turns `tests` green, or one of the red non-test `lanes`: red in a scratch
+    worktree of the head, green once the base is merged there, and nothing pushed. Only that says so: main moves on
+    most merges, and a head merely behind it, or a flake, must not earn merge after merge. A trial that cannot run, or
+    that would outrun `ends`, says no.
+    Incident: 19 PRs lacked the fix #1927 landed on main, and #2697's guardrails failed on advisories main had fixed."""
+    if not (tests or lanes) or forge_pr.ancestor(f"origin/{base_ref}", "HEAD", clone):
         return False
-    expr = filter_of(tests)
+    expr = filter_of(tests) if tests else ""
     try:
         with scratch_worktree(clone, "HEAD") as trial:
-            if not run_filtered(trial, expr).returncode:
+            red = bool(tests) and bool(run_filtered(trial, expr).returncode)
+            if not (red or lanes):
                 return False
             merged = sh(trial, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid",
                         "merge", "--no-edit", "--no-commit", f"origin/{base_ref}", env=scrubbed(), check=False)
-            return not merged.returncode and not run_filtered(trial, expr).returncode
+            if merged.returncode:
+                return False
+            for lane in lanes:
+                secs = lane_secs(lane) if ends is None else min(lane_secs(lane), int(ends - time.time()))
+                if secs > 0 and not subprocess.run(["just", "lane", lane], cwd=trial, capture_output=True,
+                                                   env=scrubbed(), timeout=secs).returncode:
+                    return True
+            return red and not run_filtered(trial, expr).returncode
     except (subprocess.TimeoutExpired, RuntimeError, OSError):
         return False
 
@@ -2148,7 +2169,8 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
     if ratcheted_down(clone, refused):
         refused, shared, own = lanes_red(clone, lanes, base_ref, flaked, flakes, ends)
-    if base_clears(clone, pr["base"]["ref"], own):
+    red = [lane for lane in re.findall(r"^`just lane ([^`]+)` failed:", refused, re.M) if lane != "test"]
+    if base_clears(clone, pr["base"]["ref"], own, red, ends):
         # Incident: 19 PRs red only on what main had landed, and a model would be paid to write it again.
         if wrote:
             # Invariant: git merges only into an index at HEAD, so the lockfile goes back; the pass after the merge meets it again.
@@ -3627,9 +3649,9 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         unready_alarm(repo, ids, err, f"#{number}")
         return "waiting"
     except Slow as err:
-        lane = (re.search(r"`just lane (\w+)`", str(err)) or [None, "worker"])[1]
-        fields, verdict, reason = {"kind": "gate", "from": sha[:12], "stop": "slow", "lanes": lane}, "slow", str(err)
-        if slow_run(notes, sha) + 1 >= 3:
+        fields, verdict, reason = slow_fields(kind, sha, err), "slow", str(err)
+        lane = fields["lanes"]
+        if lane != "worker" and slow_run(notes, sha) + 1 >= 3:
             reason += f"\n\nThis is the third time in a row; the alarm {BOX_TITLE!r} names the lane for a person."
             alarm_row(repo, ids, BOX_TITLE, f"- `{lane}` outran its limit three passes in a row on #{number}", "Gate lanes the fixer's runner cannot finish in time.\n")
     except (Flaky, BaseRed) as err:
@@ -3836,8 +3858,9 @@ def tidy(repo, pr):
 
 
 def room(elapsed):
-    """Whether one more fix, its model time, its hook repair and git at both ends, fits the pass."""
-    return elapsed + FIX_SECS + REPAIR_SECS + 120 <= PASS_SECS
+    """Whether one more attempt, its whole ATTEMPT_SECS and git at both ends, fits the pass.
+    Incident: a fix and one repair's time was the bar, pushed fixes took up to 2737 s, and the pass's end killed #2705 and #2692."""
+    return elapsed + ATTEMPT_SECS + 120 <= PASS_SECS
 
 
 def pass_stop(fixed, spent, now=None):
@@ -6314,7 +6337,7 @@ def checks():
         ((set(), ["a.rs"], QUIET, False, False, True), "fix"),
     ]
     errs += [f"decide{args} said {decide(*args)}, not {want}" for args, want in table if decide(*args) != want]
-    if not room(0) or room(PASS_SECS - FIX_SECS - REPAIR_SECS - 119) or not room(PASS_SECS - FIX_SECS - REPAIR_SECS - 120):
+    if not room(0) or room(PASS_SECS - ATTEMPT_SECS - 119) or not room(PASS_SECS - ATTEMPT_SECS - 120):
         errs.append("a pass starts a fix that cannot finish before the runner's limit, or refuses one that fits")
     if decide(set(), ["a.rs"], 60, asked=True) != "fix":
         errs.append("a fix asked for by number waits out the quiet hours")
@@ -7072,7 +7095,7 @@ def checks():
         errs.append("a round the review job holds for a merge-only head is not the fixer's round, or an unrelated head is")
     # A pass: PRs already labelled failed are skipped without spending its quota of fixes.
     module, tried_prs, climbed = sys.modules[__name__], [], []
-    keep, settled_bases = {name: getattr(module, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red")}, []
+    keep, settled_bases = {name: getattr(module, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "yi_built")}, []
     keep_api, keep_repo, keep_ids = forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids
     try:
         with without_env("CI"):
@@ -7082,6 +7105,8 @@ def checks():
             forge_pr.fgj_api, forge_pr.repo = (lambda *a, **k: stale + [fresh, queued]), (lambda: "o/r")
             forge_pr.label_ids, module.spent_today, module.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
             module.settle_base_red = lambda repo, bases: settled_bases.append(bases)
+            # Incident: a real build of the tree under check failed in the fixer's own check, and the pass tried nothing (#2690).
+            module.yi_built = lambda repo, ids: "yi"
             module.attempt = lambda repo, pr, ids, asked=False, **_: (tried_prs.append(pr["number"]) or
                                                                   decide({l["name"] for l in pr["labels"]}, [], 9e9, False, True))
             cmd_autofix(type("A", (), {"number": None})())
