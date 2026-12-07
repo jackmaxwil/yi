@@ -10,7 +10,10 @@ shares: #2697 both edit crates/acp/src/daemon.rs, lib.rs, crates/cli/src/shells.
 shares: #2692 both edit crates/acp/src/daemon.rs, lib.rs, crates/cli/src/shells.rs and crates/types/src/acp.rs: this branch adds the handover's event and options, #2692 adds the command handoff; whichever lands second merges main
 shares: #2691 both edit crates/acp/src/lib.rs, crates/cli/src/shells.rs and crates/types/src/acp.rs: this branch changes the prepare dispatch and serve options, #2691 adds job watching; whichever lands second merges main
 shares: #2688 both edit the completions, crates/cli/src/args.rs, commands.rs and update.rs, the cli integration test list, yi_bin.rs and docs/YI_DESIGN.md: this branch adds the --adopt flag, the end-of-update request, a test module and a §17.2 row, #2688 adds the secret store; whichever lands second merges main
-shares: #2660 both edit the completions, crates/cli/src/args.rs, commands.rs and docs/YI_DESIGN.md: this branch adds the --adopt flag and a §17.2 row, #2660 adds local skill loading; whichever lands second merges main
+shares: #2660 both edit the completions, crates/cli/src/args.rs, commands.rs
+cut: none crates/acp/src/daemon.rs
+cut: none crates/acp/src/swap.rs
+cut: crates/cli/src/worker.rs | eprintln!("error: yi worker replace needs --binary <path>"); | with no --binary the verb now hands the whole server over to the installed build and docs/YI_DESIGN.md: this branch adds the --adopt flag and a §17.2 row, #2660 adds local skill loading; whichever lands second merges main
 ---
 
 `yi serve` now replaces itself when the installed `yi` changes. A client that connects after the file at the server's path was replaced is not answered by the old build: the server checks that the new file starts, asks every project's worker whether it is busy, and if none is, saves every kernel, retires the workers, and hands its listening socket to a new `yi serve` started from the new file. The new server loads every session again from disk before it accepts anyone, and the old one exits. Clients see their connection close and reconnect to the same socket; the console re-attaches its panes without a keypress. On this Mac the gap was about one second with debug builds.
