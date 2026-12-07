@@ -521,7 +521,8 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
                 format!("{command} {args}")
             });
         }
-        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" => {
+        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" | "update"
+        | "reload" => {
             app.pending_slash = Some(line.trim().to_owned());
         }
         _ => app.commit_cell(&Cell::Notice {

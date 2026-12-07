@@ -533,6 +533,7 @@ impl Supervisor {
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -860,6 +861,7 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);

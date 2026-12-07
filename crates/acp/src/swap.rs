@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -31,12 +32,14 @@ pub(crate) struct Swaps {
     active: HashMap<String, Swap>,
     pub(crate) image: crate::daemon::handover::Image,
     /// The file a handover onto failed; a connect does not try that same file again.
-    pub(crate) upgrade_failed: Option<crate::daemon::handover::Stamp>,
+    pub(crate) upgrade_failed: Option<yi_runtime::image::Stamp>,
     pub(crate) pending: Option<crate::daemon::handover::Pending>,
     /// The file the last probe passed, so a held upgrade's retries do not start it again.
-    pub(crate) probed: Option<crate::daemon::handover::Stamp>,
+    pub(crate) probed: Option<yi_runtime::image::Stamp>,
     /// Set from the accept's pause until it resumes: client requests are refused, not served.
     pub(crate) retiring: bool,
+    /// The build each client's `initialize` named, for `/update status`.
+    pub(crate) versions: HashMap<ClientId, String>,
 }
 
 impl Swaps {
@@ -223,14 +226,16 @@ impl Supervisor {
             .is_some_and(|swap| swap.stage == Stage::Exiting && swap.generation == generation)
     }
 
-    /// `_yi/worker_replace {cwd, binary}` replaces one root's worker; `{}` the whole server.
+    /// `_yi/worker_replace {cwd, binary}` replaces one root's worker, by default with the
+    /// server's own build; `{}` the whole server.
     pub(crate) async fn replace(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let asked: AcpWorkerReplaceParams = crate::method::parse(crate::method::params_of(frame));
+        let own = self.swap.image.spawned().display().to_string();
         let (root, binary) = match (asked.cwd, asked.binary) {
-            (Some(root), Some(binary)) => (root, binary),
+            (Some(root), binary) => (root, binary.unwrap_or(own)),
             (None, None) if self.swap.image.stale().is_none() => {
-                let path = self.swap.image.path.display();
+                let path = self.swap.image.path().display();
                 let refused = format!("already serving {path}; nothing was replaced");
                 return self.send_client(client, error_frame(id, BUSY, &refused));
             }
@@ -240,8 +245,8 @@ impl Supervisor {
                 let _queued = self.input.send(Input::Upgrade(whole));
                 return;
             }
-            _ => {
-                let refused = "_yi/worker_replace takes a cwd and a binary";
+            (None, Some(_)) => {
+                let refused = "_yi/worker_replace takes a cwd with a binary";
                 return self.send_client(client, error_frame(id, INVALID_PARAMS, refused));
             }
         };
@@ -285,7 +290,8 @@ impl Supervisor {
             "jsonrpc": "2.0",
             "id": format!("{SWAP_ID}{replacement}"),
             "method": "_yi/prepare_replace",
-            "params": {"replacementId": replacement, "generation": generation},
+            "params": {"replacementId": replacement, "generation": generation,
+                "acceptKernelLoss": asked.accept_kernel_loss},
         });
         if !self.write_worker(&root, prepare.to_string()).await {
             self.refuse_swap(&root, "the worker exited before it answered");
@@ -391,7 +397,12 @@ impl Supervisor {
         if let Some(mut child) = swap.retiring.take() {
             let _reaped = child.start_kill();
         }
-        self.swap.binaries.insert(root.to_owned(), binary);
+        // Invariant: the server's own build is no override, since a successor never has this pin.
+        if std::fs::canonicalize(self.swap.image.spawned()).is_ok_and(|own| own == binary) {
+            self.swap.binaries.remove(root);
+        } else {
+            self.swap.binaries.insert(root.to_owned(), binary);
+        }
         if let Err(error) = self.spawn_worker(root) {
             let why = format!("the requested binary could not serve {root}: {error}");
             self.finish_swap(root, Some(why));
@@ -601,6 +612,61 @@ impl AcpState {
             return json!({"prepared": false, "blockers": blockers, "sessions": []});
         }
         json!({"prepared": true, "blockers": [], "sessions": sessions})
+    }
+
+    /// `/reload`: this session's own blockers, then its kernel saved and the session loaded again
+    /// from disk; its clients are told to resume it, as after a worker replacement.
+    pub(crate) async fn reload_session(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let id = Self::session_id(params)?;
+        let line = params
+            .get("line")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let accept = line
+            .split_whitespace()
+            .any(|word| word == "--accept-kernel-loss");
+        let said = |text: String| Ok(crate::method::text(text));
+        let Some(session) = self
+            .sessions
+            .get(&id)
+            .map(|handle| Arc::clone(&handle.session))
+        else {
+            self.ensure_loaded(&id);
+            return said(format!(
+                "session {id} was not loaded; it loads from disk now"
+            ));
+        };
+        let mine = format!("session {id} ");
+        let blocked = |state: &Self| -> Vec<String> {
+            let blockers = state.replace_blockers(accept).into_iter();
+            blockers.filter(|why| why.starts_with(&mine)).collect()
+        };
+        let refused = |why: &str| said(format!("/reload refused: {why}; nothing was reloaded"));
+        if let Some(why) = session.reload_refused() {
+            return refused(why);
+        }
+        if let Some(kernel) = session
+            .kernel_service()
+            .filter(|_| blocked(self).is_empty())
+        {
+            kernel.dispose().await;
+        }
+        // A scheduler wake can start a turn while the dispose is awaited, so ask again.
+        let blockers = blocked(self);
+        if !blockers.is_empty() {
+            return refused(&blockers.join("; "));
+        }
+        self.user_cells.close(&id);
+        self.drop_session(&id);
+        self.open_later(&id)
+            .map_err(|why| (crate::INTERNAL_ERROR, why))?;
+        let exe = std::env::current_exe()
+            .unwrap_or_default()
+            .display()
+            .to_string();
+        let replaced = crate::update::worker_replaced_update(exe, 0);
+        (self.sink)(&crate::update::update_notification(&id, replaced));
+        said(format!("session {id} loaded again from disk"))
     }
 
     /// `_yi/restore`: load the sessions the previous worker owned, without replay. Their

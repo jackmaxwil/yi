@@ -123,8 +123,18 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         config().theme.as_ref(),
     );
     leave_lane(&session);
+    if yi_runtime::image::relaunch_asked() {
+        return relaunch(["--session", session_name.as_str()]);
+    }
     print_resume_hint(&session, &session_name);
     code
+}
+
+/// Invariant: called once the terminal is given back, since the file it becomes takes it over.
+#[cfg(feature = "tui")]
+fn relaunch(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> i32 {
+    eprintln!("error: {}", yi_runtime::image::exec(args));
+    1
 }
 
 #[cfg(feature = "tui")]
@@ -556,7 +566,12 @@ pub fn run_console_command(args: &Args) -> i32 {
         };
         return yi_console::run_headless(&options, drive);
     }
-    yi_console::run_console(&options, control)
+    yi_runtime::image::boot();
+    let code = yi_console::run_console(&options, control);
+    if yi_runtime::image::relaunch_asked() {
+        return relaunch(std::env::args_os().skip(1));
+    }
+    code
 }
 
 #[cfg(feature = "tui")]

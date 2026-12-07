@@ -1437,6 +1437,9 @@ fn a_pinned_console_restarts_a_killed_daemon_under_its_own_flags() -> TestResult
     outcome
 }
 
+/// A recorded refusal a later decision made a request: `{cwd}` alone reloads that project (#2715).
+const LIFTED: &str = r#"{"jsonrpc":"2.0","id":"r18","method":"_yi/worker_replace","params":{"cwd":"/scratch/run/daemon/repo"}}"#;
+
 /// A malformed daemon request gets the refusal the pre-typing daemon wrote, byte for byte.
 #[test]
 fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
@@ -1458,7 +1461,9 @@ fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
                 let [request, reply] = pair else {
                     return Err("a request without its reply".into());
                 };
-                if serde_json::from_str::<Value>(reply)?.get("error").is_none() {
+                if serde_json::from_str::<Value>(reply)?.get("error").is_none()
+                    || *request == LIFTED
+                {
                     continue;
                 }
                 let request = request
@@ -1484,8 +1489,8 @@ fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
             }
         }
         match refused {
-            9 => Ok(()),
-            other => Err(format!("{other} of 9 recorded refusals replayed").into()),
+            8 => Ok(()),
+            other => Err(format!("{other} of 8 recorded refusals replayed").into()),
         }
     })();
     let _ = daemon.kill();

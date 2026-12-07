@@ -74,3 +74,4 @@ pub use approval::AskChoice;
 pub use approval::AskRequest;
 pub use drive::{DriveOptions, parse_script, run_headless};
 pub use port::{Answer, Reply, SessionPort, tick};
+pub use yi_runtime::image;

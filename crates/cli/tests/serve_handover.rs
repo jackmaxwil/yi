@@ -23,8 +23,13 @@ fn shipped(home: &Path) -> PathBuf {
 /// path, which is what makes a server started from the old one stale. A link where the
 /// filesystem allows it, since the debug binary is over 100 MB.
 fn install(home: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
-    let bin = home.join(".local/bin");
-    std::fs::create_dir_all(&bin)?;
+    put(&home.join(".local/bin"), from)
+}
+
+/// `from` renamed in as `bin/yi`; outside `~/.local/bin` it is a development build, which never
+/// replaces itself on a connect.
+fn put(bin: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    std::fs::create_dir_all(bin)?;
     let staged = bin.join(".yi-new");
     if std::fs::hard_link(from, &staged).is_err() {
         std::fs::copy(from, &staged)?;
@@ -519,5 +524,221 @@ fn a_console_pane_reattaches_after_a_handover() -> TestResult {
         Ok(settle(&mut app, &mut dropped) && dropped)
     })?;
     outbound.shutdown();
+    Ok(())
+}
+
+/// The text of each pane row in a console frame dump: past the pane's border, its `·` dropped.
+fn pane_rows(frames: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    let text = crate::session_files::frames_text(frames)?;
+    let rows = text
+        .lines()
+        .filter_map(|line| line.trim_matches('"').split_once('│'));
+    let rows = rows.map(|(_, row)| row.trim().trim_start_matches("· ").to_owned());
+    Ok(rows.collect())
+}
+
+/// `yi console --headless` on `socket`, 160 columns wide so a path stays on one row.
+fn console(dir: &Path, home: &Path, socket: &Path, script: &str) -> TestResult {
+    let (keys, frames) = (dir.join("keys"), dir.join("frames"));
+    std::fs::write(&keys, script)?;
+    let _fresh = std::fs::remove_dir_all(&frames);
+    let status = crate::yi_bin::yi_command(home)
+        .args(["console", "--headless", "--size", "160x40", "--socket"])
+        .arg(socket)
+        .arg("--cwd")
+        .arg(dir.join("repo"))
+        .arg("--keys")
+        .arg(&keys)
+        .arg("--frames")
+        .arg(&frames)
+        .stdin(std::process::Stdio::null())
+        .status()?;
+    assert!(status.success(), "the console drive exited {status}");
+    Ok(())
+}
+
+/// The owner's demo: `/update` typed in the console shows the update's own lines in the pane and
+/// the server moves onto the file it installed; the session then answers from the new server.
+#[test]
+fn slash_update_in_the_console_shows_the_update_and_moves_the_server() -> TestResult {
+    let dir = Scratch::new("yi-slash-update")?;
+    let home = dir.home()?;
+    let bin = dir.join("bin");
+    let path = put(&bin, &shipped(&home))?;
+    std::fs::create_dir_all(dir.join("repo"))?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&path, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    let hello = client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let version = hello["result"]["info"]["version"].as_str().unwrap_or("?");
+    let session = new_session(&mut client, "n", &dir.join("repo"))?;
+    prompt(&mut client, "p", &session, "before the update")?;
+
+    // A release whose `update` renames a new build over its own path and says so, as
+    // `yi update` does; every other verb is the shipped binary.
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    let (shipped, bin_shown) = (shipped(&home), bin.display());
+    let said = format!("installed 0.1 → 0.2 at {bin_shown}");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in update) ln -f '{}' '{bin_shown}/.yi-new' && mv '{bin_shown}/.yi-new' '{bin_shown}/yi' && echo '{said}';; *) exec '{}' \"$@\";; esac\n",
+        release.display(),
+        shipped.display()
+    );
+    std::fs::write(dir.join("new-yi"), script)?;
+    std::fs::set_permissions(
+        dir.join("new-yi"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )?;
+    put(&bin, &dir.join("new-yi"))?;
+
+    console(
+        &dir,
+        &home,
+        &socket,
+        "wait-frame 8000 1 BE\nkey enter\nwait-frame 15000 faux:\nwait-idle 15000\ntype /update\nkey enter\n\
+         wait-frame 30000 installed 0.1\nquit\n",
+    )?;
+    assert!(
+        pane_rows(&dir.join("frames"))?.contains(&said),
+        "the update's own line is not a row of the pane"
+    );
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    reconnect(&socket)?;
+    console(
+        &dir,
+        &home,
+        &socket,
+        "wait-frame 8000 1 BE\nkey enter\nwait-frame 15000 faux:\nwait-idle 15000\ntype /update status\nkey enter\n\
+         wait-frame 15000 is still the file the server started from\nquit\n",
+    )?;
+    let rows = pane_rows(&dir.join("frames"))?;
+    let path = path.display();
+    let serving = rows.iter().find_map(|row| {
+        let pid = row.strip_prefix("server pid ")?.split(' ').next()?;
+        let whole = format!("server pid {pid} serves yi {version} from {path}");
+        (*row == whole).then(|| pid.to_owned())
+    });
+    assert_ne!(
+        serving.as_deref(),
+        Some(old.0.id().to_string().as_str()),
+        "the old server answered /update status"
+    );
+    assert!(serving.is_some(), "no row names the new server: {rows:?}");
+    assert!(
+        rows.contains(&format!("{path} is still the file the server started from")),
+        "the new server does not say its file is current: {rows:?}"
+    );
+    Ok(())
+}
+
+/// Every `/reload` on a server whose file was never replaced: the session loads again from disk
+/// in the same worker, the project's worker restarts on the server's own build, `/update` with
+/// nothing new leaves the server serving, and `/reload all` hands the socket over anyway.
+#[test]
+fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestResult {
+    let dir = Scratch::new("yi-slash-reload")?;
+    let home = dir.home()?;
+    let path = put(&dir.join("bin"), &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&path, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    prompt(&mut client, "p", &session, "said before the reloads")?;
+    let line = |text: &str| json!({"sessionId": session, "line": text});
+    let mut ask = |id: &str, method: &str, params: Value| -> Result<Vec<Value>, Box<dyn Error>> {
+        client.send(id, method, params)?;
+        let mut frames = client.read_until(|frame| frame["id"] == id)?;
+        // A reloaded session is "still starting" until its worker sends its config again.
+        let config = |frame: &Value| frame["params"]["update"]["sessionUpdate"] == "_yi/config";
+        if id == "s" && !frames.iter().any(config) {
+            frames.extend(client.read_until(config)?);
+        }
+        Ok(frames)
+    };
+    let text = |frames: &[Value]| {
+        let answer = frames.iter().find(|frame| frame.get("result").is_some());
+        answer.map(|frame| frame["result"]["text"].to_string())
+    };
+
+    let worker = worker_pids(&root)?;
+    let reloaded = ask("s", "_yi/slash", line("reload"))?;
+    assert_eq!(
+        text(&reloaded),
+        Some(json!(format!("session {session} loaded again from disk")).to_string()),
+        "{reloaded:?}"
+    );
+    let replaced =
+        |frame: &Value| frame["params"]["update"]["sessionUpdate"] == "_yi/worker_replaced";
+    assert!(
+        reloaded.iter().any(replaced),
+        "the pane is not told to resume: {reloaded:?}"
+    );
+    assert_eq!(
+        worker_pids(&root)?,
+        worker,
+        "a session reload restarted the worker"
+    );
+    let cwd = root.display().to_string();
+
+    let moved = ask("r", "_yi/slash", line("reload project"))?;
+    let answer = moved.last().ok_or("no answer")?;
+    assert!(
+        answer["result"]["to"].as_u64() > answer["result"]["from"].as_u64(),
+        "{answer}"
+    );
+    let restarted = worker_pids(&root)?;
+    assert!(restarted.len() == 1 && restarted != worker, "{restarted:?}");
+
+    let kept = ask("u", "_yi/slash", line("update"))?;
+    let refusal = kept.iter().any(|frame| {
+        let update = &frame["params"]["update"];
+        update["sessionUpdate"] == "_yi/notice"
+            && update["text"]
+                .as_str()
+                .is_some_and(|t| t.ends_with("is not the installed binary"))
+    });
+    assert!(refusal, "the update's own refusal is not relayed: {kept:?}");
+    let last = text(&kept).unwrap_or_default();
+    assert!(
+        last.ends_with(": nothing new was put there; this server keeps serving\""),
+        "{last}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "an update with nothing new moved the server"
+    );
+
+    let _moving = client.send("a", "_yi/slash", line("reload all"));
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    let mut fresh = reconnect(&socket)?;
+    let params = json!({"sessionId": session, "cwd": cwd, "replayFrom": 0});
+    fresh.send("r2", "session/resume", params)?;
+    let resumed = fresh.read_until(|frame| frame["id"] == "r2")?;
+    assert!(
+        resumed
+            .iter()
+            .any(|frame| frame.to_string().contains("said before the reloads")),
+        "the session did not come back after /reload all: {resumed:?}"
+    );
     Ok(())
 }

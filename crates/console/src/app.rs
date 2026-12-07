@@ -364,6 +364,7 @@ impl App {
 
     pub fn reduce_client(&mut self, outbound: &Outbound, event: ClientEvent) {
         match event {
+            ClientEvent::Connected if yi_tui::image::relaunch_if_stale() => self.state.quit = true,
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.banner = None;

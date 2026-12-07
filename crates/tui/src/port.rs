@@ -69,6 +69,7 @@ pub enum Reply {
         ask: u64,
         outcome: Result<Option<String>, String>,
     },
+    Relaunch,
 }
 
 pub trait SessionPort {
@@ -215,6 +216,8 @@ pub(crate) fn slash_off_thread(
         let (command, args) = yi_runtime::slash::split(&line);
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
+        } else if matches!(command, "update" | "reload") {
+            Some(relaunch(&session, command, args, &reply_tx))
         } else {
             let _entered = runtime.enter();
             yi_runtime::slash::run(&session, command, args)
@@ -222,6 +225,41 @@ pub(crate) fn slash_off_thread(
         .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
     });
+}
+
+/// `/update` and `/reload` with no server: `/update` runs this program's `update` and shows each
+/// line it prints; either then restarts this process onto the file now at its path.
+fn relaunch(
+    session: &AgentSession,
+    command: &str,
+    args: &str,
+    reply_tx: &std::sync::mpsc::Sender<crate::app::UiEvent>,
+) -> String {
+    let boot = yi_runtime::image::boot();
+    let said = |line: String| {
+        let _shown = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(line)));
+    };
+    if command == "update" && args == "status" {
+        let changed = if boot.stale().is_some() {
+            "was replaced since; /reload restarts onto it"
+        } else {
+            "is still the file this TUI started from"
+        };
+        return format!("{} {changed}", boot.path.display());
+    }
+    if command == "update" {
+        if let Err(error) = yi_runtime::image::update(&boot.path, said) {
+            return format!("/update: {}: {error}", boot.path.display());
+        }
+        if boot.stale().is_none() {
+            return "/update: nothing new was installed; this session keeps running".to_owned();
+        }
+    }
+    if let Some(why) = session.reload_refused() {
+        return format!("/reload refused: {why}");
+    }
+    let _asked = reply_tx.send(crate::app::UiEvent::Reply(Reply::Relaunch));
+    format!("restarting onto {}", boot.path.display())
 }
 
 /// The active branch only: the whole tree is for the tree view, and a transcript built
@@ -636,6 +674,13 @@ impl App {
             }
             Reply::Suggester => self.composer.suggest.enable(),
             Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
+            Reply::Relaunch if self.running => {
+                self.notice("a turn is running; /reload once it ends restarts onto the file at this program's path");
+            }
+            Reply::Relaunch => {
+                yi_runtime::image::ask_relaunch();
+                self.quit = true;
+            }
         }
         self.scheduler.request();
     }

@@ -26,6 +26,7 @@ pub mod gate;
 pub mod goal;
 pub mod history;
 pub mod host;
+pub mod image;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;
