@@ -73,6 +73,14 @@ impl AcpState {
         self.replay_to = Some(id.clone());
         let resumed = self.handle("session/resume", params);
         self.replay_to = None;
+        // Invariant: said after the replay, which a pane redraws from, so the pane keeps it.
+        if let Ok(session) = Self::session_id(params)
+            && resumed.is_ok()
+            && self.reloaded.remove(&session)
+        {
+            let said = crate::update::notice(format!("session {session} loaded again from disk"));
+            (self.sink)(&crate::update::update_notification(&session, said));
+        }
         resumed
     }
 

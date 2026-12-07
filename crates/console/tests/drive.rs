@@ -705,6 +705,7 @@ fn run_console(
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -754,6 +755,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,

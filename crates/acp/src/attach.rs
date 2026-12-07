@@ -20,9 +20,22 @@ pub(crate) struct Building {
 pub(crate) enum Incoming {
     Line(String),
     Built(String),
+    /// A `/reload` whose kernel was saved: session, request id, kernel loss accepted.
+    Reload(String, serde_json::Value, bool),
 }
 
 impl AcpState {
+    pub(crate) fn finished(&mut self, incoming: Incoming) {
+        match incoming {
+            Incoming::Line(_) => {}
+            Incoming::Built(id) => {
+                self.reload(&id);
+                self.settle(&id);
+            }
+            Incoming::Reload(id, request, accept) => self.reload_disposed(&id, request, accept),
+        }
+    }
+
     pub(crate) fn attach_later(&mut self, store: &SharedSession) -> String {
         let session_id = lock_session(store).metadata().id.clone();
         self.failed.remove(&session_id);

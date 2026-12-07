@@ -64,6 +64,7 @@ mod gate_battery;
 mod git_lane;
 mod goal_e2e;
 mod host_facts;
+mod image_update;
 mod injection_canary;
 mod ipython_faux;
 mod kept_rules;

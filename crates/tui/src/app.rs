@@ -799,7 +799,6 @@ pub fn run_tui(
     mut control: Option<crate::drive::Control>,
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
-    yi_runtime::image::boot();
     crate::highlight::prewarm();
     let (ui_rx, cmd_tx, runtime_thread) =
         spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_millis(300));

@@ -532,7 +532,7 @@ impl Supervisor {
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
-            "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
@@ -1312,7 +1312,7 @@ mod tests {
         supervisor.clients.insert(7, sink);
         let binary = std::env::current_exe().map_err(|error| error.to_string())?;
         let frame = json!({"params": {"cwd": "/repo/", "binary": binary.display().to_string()}});
-        supervisor.replace(7, Some(json!(1)), &frame).await;
+        supervisor.replace(7, Some(json!(1)), &frame, false).await;
         let reply = replies.try_recv().map_err(|error| error.to_string())?;
         assert!(reply.contains("no worker serves /repo/"), "{reply}");
         assert!(supervisor.workers.is_empty(), "a worker was spawned");

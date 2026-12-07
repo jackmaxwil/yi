@@ -229,7 +229,7 @@ impl Supervisor {
             ["reload", "project"] => match self.root_of(frame) {
                 Some(cwd) => {
                     let ask = json!({"params": {"cwd": cwd, "acceptKernelLoss": accept}});
-                    self.replace(client, Some(id), &ask).await;
+                    self.replace(client, Some(id), &ask, true).await;
                 }
                 None => self.send_client(client, said(id, "unknown sessionId".to_owned())),
             },
@@ -238,9 +238,10 @@ impl Supervisor {
                     .input
                     .send(Input::Upgrade(Trigger::Slash(client, id, accept)));
             }
-            ["update", ..] | ["reload", "project" | "all", ..] => {
-                let usage = "usage: /update [status], /reload [project|all] [--accept-kernel-loss]";
-                self.send_client(client, said(id, usage.to_owned()));
+            ["reload"] => return false,
+            ["update" | "reload", ..] => {
+                let usage = yi_runtime::image::USAGE.to_owned();
+                self.send_client(client, said(id, usage));
             }
             _ => return false,
         }
@@ -250,9 +251,13 @@ impl Supervisor {
     /// Runs `<image> update` off the loop, each line it prints a notice to the asking session; a
     /// file it put at this server's path is then moved onto as `/reload all` does.
     fn update(&self, client: ClientId, id: Value, frame: &Value, accept: bool) {
+        if self.swap.updating.swap(true, Ordering::SeqCst) {
+            let busy = "an /update is already running; its lines go to the session that asked";
+            return self.send_client(client, said(id, busy.to_owned()));
+        }
         let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
         let session = session.unwrap_or_default().to_owned();
-        let input = self.input.clone();
+        let (input, updating) = (self.input.clone(), Arc::clone(&self.swap.updating));
         tokio::task::spawn_blocking(move || {
             let boot = yi_runtime::image::boot();
             let notice = |line: String| {
@@ -260,20 +265,24 @@ impl Supervisor {
                 let frame = crate::update::update_notification(&session, notice);
                 let _shown = input.send(Input::Answer(client, frame.to_string()));
             };
-            let ran = yi_runtime::image::update(&boot.path, notice);
-            let next = if boot.stale().is_some() {
-                Input::Upgrade(Trigger::Slash(client, id, accept))
-            } else {
-                let why = ran
-                    .err()
-                    .map_or("nothing new was put there".to_owned(), |e| e.to_string());
-                let path = boot.path.display();
-                Input::Answer(
-                    client,
-                    said(id, format!("{path}: {why}; this server keeps serving")),
-                )
+            let within = yi_runtime::image::UPDATE_MAX;
+            let ran = yi_runtime::image::update(&boot.path, true, within, notice);
+            updating.store(false, Ordering::SeqCst);
+            let last = ran.last.join(" / ");
+            let failed = |why: String| format!("update failed ({why}): {last}");
+            let answer = match ran.status {
+                _ if boot.stale().is_some() => {
+                    let _queued = input.send(Input::Upgrade(Trigger::Slash(client, id, accept)));
+                    return;
+                }
+                Ok(status) if status.success() => {
+                    format!("nothing new was put at {}", boot.path.display())
+                }
+                Ok(status) => failed(status.to_string()),
+                Err(why) => failed(why),
             };
-            let _queued = input.send(next);
+            let answer = format!("{answer}; this server keeps serving");
+            let _queued = input.send(Input::Answer(client, said(id, answer)));
         });
     }
 

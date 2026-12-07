@@ -820,6 +820,7 @@ fn mcp_fast_path() {
 }
 
 fn main() {
+    yi_runtime::image::boot();
     contain::early();
     doctor::early();
     update::early();
@@ -831,13 +832,10 @@ fn main() {
     }
     login::fast_path();
     mcp_fast_path();
-    let args = match parse_args() {
-        Ok(args) => args,
-        Err(error) => {
-            eprintln!("error: {error}");
-            std::process::exit(2);
-        }
-    };
+    let args = parse_args().unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        std::process::exit(2);
+    });
     let code = dispatch(args);
     yi_runtime::kill_running_jobs();
     std::process::exit(code);

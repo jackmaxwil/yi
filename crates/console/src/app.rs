@@ -213,7 +213,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn note(&mut self, text: &str) {
+    pub(crate) fn note(&mut self, text: &str) {
         match self.focused_chat() {
             Some(chat) => chat.app.notice(text),
             None => self.state.banner = Some(text.to_owned()),
@@ -364,7 +364,6 @@ impl App {
 
     pub fn reduce_client(&mut self, outbound: &Outbound, event: ClientEvent) {
         match event {
-            ClientEvent::Connected if yi_tui::image::relaunch_if_stale() => self.state.quit = true,
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.banner = None;

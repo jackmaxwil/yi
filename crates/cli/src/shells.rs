@@ -123,18 +123,52 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         config().theme.as_ref(),
     );
     leave_lane(&session);
-    if yi_runtime::image::relaunch_asked() {
-        return relaunch(["--session", session_name.as_str()]);
-    }
     print_resume_hint(&session, &session_name);
     code
 }
 
-/// Invariant: called once the terminal is given back, since the file it becomes takes it over.
+/// The console's [`yi_console::Restart`]: only an installed console restarts, as only an installed
+/// server hands over, and only onto a file that answers `--version`; `due` records the yes.
 #[cfg(feature = "tui")]
-fn relaunch(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> i32 {
-    eprintln!("error: {}", yi_runtime::image::exec(args));
-    1
+fn restart_check(due: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> yi_console::Restart {
+    let (installed, due) = (crate::update::runs_installed(), std::sync::Arc::clone(due));
+    std::sync::Arc::new(move || {
+        let boot = yi_runtime::image::boot();
+        boot.stale().filter(|_| installed)?;
+        let path = boot.path.display();
+        let answered = answers_version(&boot.path).map_err(|why| {
+            format!("{path} was replaced, but the new file does not start ({why}); this console keeps running")
+        });
+        due.store(answered.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        Some(answered)
+    })
+}
+
+/// `<path> --version`, given ten seconds.
+#[cfg(feature = "tui")]
+fn answers_version(path: &std::path::Path) -> Result<(), String> {
+    use std::process::Stdio;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the console's own replaced file is probed before the console runs it"
+    )]
+    let mut child = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    for _ in 0..100 {
+        match child.try_wait().map_err(|error| error.to_string())? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("--version {status}")),
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    let _killed = child.kill();
+    let _reaped = child.wait();
+    Err("no answer to --version within 10 s".to_owned())
 }
 
 #[cfg(feature = "tui")]
@@ -507,6 +541,7 @@ pub fn run_console_command(args: &Args) -> i32 {
             ensure_daemon(&flags, &socket);
         }) as yi_console::client::RespawnDaemon
     });
+    let due = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let options = yi_console::ConsoleOptions {
         socket,
         root: effective_cwd(args).display().to_string(),
@@ -540,6 +575,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         home: std::env::var("HOME").ok(),
         theme: config().theme.clone(),
         ensure_daemon: ensure,
+        restart: Some(restart_check(&due)),
     };
     let control = match control(args) {
         Ok(control) => control,
@@ -566,12 +602,16 @@ pub fn run_console_command(args: &Args) -> i32 {
         };
         return yi_console::run_headless(&options, drive);
     }
-    yi_runtime::image::boot();
     let code = yi_console::run_console(&options, control);
-    if yi_runtime::image::relaunch_asked() {
-        return relaunch(std::env::args_os().skip(1));
+    if !due.load(std::sync::atomic::Ordering::SeqCst) {
+        return code;
     }
-    code
+    // Invariant: the console has given the terminal back, so the file it becomes takes it over.
+    eprintln!(
+        "error: {}",
+        yi_runtime::image::exec(std::env::args_os().skip(1))
+    );
+    1
 }
 
 #[cfg(feature = "tui")]

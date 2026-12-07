@@ -7,7 +7,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -53,23 +54,13 @@ pub fn boot() -> &'static Image {
     })
 }
 
-static RELAUNCH: AtomicBool = AtomicBool::new(false);
-
-pub fn ask_relaunch() {
-    RELAUNCH.store(true, Ordering::SeqCst);
-}
-
-pub fn relaunch_if_stale() -> bool {
-    let stale = boot().stale().is_some();
-    if stale {
-        ask_relaunch();
-    }
-    stale
-}
-
-pub fn relaunch_asked() -> bool {
-    RELAUNCH.load(Ordering::SeqCst)
-}
+/// What `/update` and `/reload` take, said wherever a line asks for something else.
+pub const USAGE: &str = "usage: /update [status], /reload [project|all] [--accept-kernel-loss]";
+/// Each relayed line in characters, and the lines one run relays; past either a `[…]` row.
+pub const UPDATE_LINE_MAX: usize = 400;
+pub const UPDATE_LINES_MAX: usize = 200;
+/// Past this a running `update` is killed, so a stalled download never holds `/update` open.
+pub const UPDATE_MAX: Duration = Duration::from_secs(600);
 
 /// Replaces this process with the file at its image's path; returns only why it could not.
 pub fn exec(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> String {
@@ -83,22 +74,101 @@ pub fn exec(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> String {
     format!("{}: {error}", path.display())
 }
 
+/// How one `update` run ended, and the last lines it printed, for a failure's answer.
+pub struct Updated {
+    pub status: Result<ExitStatus, String>,
+    pub last: Vec<String>,
+}
+
+fn capped(line: &[u8]) -> String {
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim_end();
+    let total = text.chars().count();
+    if total <= UPDATE_LINE_MAX {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(UPDATE_LINE_MAX).collect();
+    format!(
+        "{kept} [… kept {UPDATE_LINE_MAX} of {total} characters; UPDATE_LINE_MAX = {UPDATE_LINE_MAX}; run `yi update` in a shell for the whole line]"
+    )
+}
+
 /// Runs `<path> update`, handing each line it prints, stdout and stderr as one stream, to `said`
-/// as it comes.
-pub fn update(path: &Path, mut said: impl FnMut(String)) -> std::io::Result<ExitStatus> {
-    let (lines, into) = std::io::pipe()?;
+/// as it comes; `served` tells it that its parent, a server, moves itself afterwards.
+pub fn update(
+    path: &Path,
+    served: bool,
+    within: Duration,
+    mut said: impl FnMut(String),
+) -> Updated {
+    let failed = |why: String| Updated {
+        status: Err(why),
+        last: Vec::new(),
+    };
+    let (lines, into) = match std::io::pipe() {
+        Ok(pipe) => pipe,
+        Err(error) => return failed(error.to_string()),
+    };
     #[expect(
         clippy::disallowed_methods,
         reason = "`yi update` is this program's own verb, run as a child so its lines can be relayed"
     )]
-    let mut child = std::process::Command::new(path)
-        .arg("update")
-        .stdin(Stdio::null())
-        .stdout(into.try_clone()?)
-        .stderr(into)
-        .spawn()?;
-    for line in std::io::BufReader::new(lines).lines().map_while(Result::ok) {
-        said(line);
+    let mut command = std::process::Command::new(path);
+    command.arg("update").stdin(Stdio::null());
+    if served {
+        command.env(yi_types::SERVED_WORKER_VAR, std::process::id().to_string());
     }
-    child.wait()
+    let spawned = into
+        .try_clone()
+        .and_then(|out| command.stdout(out).stderr(into).spawn());
+    drop(command);
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return failed(format!("{}: {error}", path.display())),
+    };
+    let (sent, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut reader, mut line) = (std::io::BufReader::new(lines), Vec::new());
+        while reader
+            .read_until(b'\n', &mut line)
+            .is_ok_and(|read| read > 0)
+        {
+            if sent.send(capped(&line)).is_err() {
+                return;
+            }
+            line.clear();
+        }
+    });
+    let (deadline, mut seen, mut last) = (Instant::now() + within, 0_usize, Vec::new());
+    loop {
+        match read.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                seen = seen.saturating_add(1);
+                if seen <= UPDATE_LINES_MAX {
+                    said(line.clone());
+                }
+                last.push(line);
+                if last.len() > 3 {
+                    last.remove(0);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                let _killed = child.kill();
+                let _reaped = child.wait();
+                let why = format!("killed after {} s (UPDATE_MAX)", within.as_secs());
+                return Updated {
+                    status: Err(why),
+                    last,
+                };
+            }
+        }
+    }
+    if seen > UPDATE_LINES_MAX {
+        said(format!(
+            "[… kept {UPDATE_LINES_MAX} of {seen} lines; UPDATE_LINES_MAX = {UPDATE_LINES_MAX}; run `yi update` in a shell for every line]"
+        ));
+    }
+    let status = child.wait().map_err(|error| error.to_string());
+    Updated { status, last }
 }

@@ -1621,19 +1621,21 @@ fn a_coloured_result_row_reaches_the_drive_frame() -> TestResult {
 }
 
 /// With no server the solo TUI's `/update` runs this program's own update and shows each line it
-/// prints, and a session with its own system text refuses `/reload` with why: a restart drops it.
+/// prints and how it failed, `/reload` says it runs through the server and names the command that
+/// resumes this session, and a mistyped form gets the usage line.
 #[test]
-fn solo_update_shows_its_lines_and_reload_refuses_its_own_system_text() -> TestResult {
+fn solo_update_shows_its_lines_and_reload_names_the_resume_command() -> TestResult {
     let dir = Scratch::new("yi-tui-reload")?;
     let keys = dir.join("script.keys");
     std::fs::write(
         &keys,
-        "wait-idle 10000\ntype /reload\nkey enter\nwait-frame 10000 /reload refused\n\
-         type /update\nkey enter\nwait-frame 30000 /update: nothing new\nquit\n",
+        "wait-idle 10000\ntype /reload\nkey enter\nwait-frame 10000 /reload runs\n\
+         type /reload everything\nkey enter\nwait-frame 10000 usage: /update\n\
+         type /update\nkey enter\nwait-frame 30000 /update failed\nquit\n",
     )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
-        .args(["--size", "200x40", "--system", "be terse", "--cwd"])
+        .args(["--size", "320x40", "--cwd"])
         .arg(&dir)
         .arg("ping")
         .output()?;
@@ -1646,16 +1648,23 @@ fn solo_update_shows_its_lines_and_reload_refuses_its_own_system_text() -> TestR
     let rows: Vec<&str> = (text.lines())
         .map(|line| line.trim_matches('"').trim().trim_start_matches("· "))
         .collect();
-    let refused = "/reload refused: this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead";
-    assert!(rows.contains(&refused), "no row refuses /reload: {rows:?}");
-    let relayed = rows
-        .iter()
-        .any(|row| row.ends_with("is not the installed binary"));
-    assert!(relayed, "the update's own line is not shown: {rows:?}");
-    let kept = "/update: nothing new was installed; this session keeps running";
-    assert!(
-        rows.contains(&kept),
-        "no row says nothing was installed: {rows:?}"
+    let lead = "/reload runs through the server (yi console), and this TUI has none; quit and run `yi tui --session ";
+    let tail = format!(
+        " --session-dir {}` to load this session again from disk",
+        dir.join("sessions").display()
     );
+    let resume = rows
+        .iter()
+        .any(|row| row.starts_with(lead) && row.ends_with(&tail));
+    assert!(resume, "no row names the resume command: {rows:?}");
+    assert!(
+        rows.contains(&yi_runtime::image::USAGE),
+        "no usage row: {rows:?}"
+    );
+    let failed = rows.iter().any(|row| {
+        row.starts_with("/update failed (exit status: 1): error: ")
+            && row.ends_with("is not the installed binary")
+    });
+    assert!(failed, "the update's failure is not said: {rows:?}");
     Ok(())
 }

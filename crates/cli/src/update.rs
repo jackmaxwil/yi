@@ -37,7 +37,8 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
         Ok((line, binary)) => {
             println!("{line}");
             let synced = sync(&binary);
-            if !line.starts_with("already ") {
+            // Invariant: run by a server's `/update`, the server moves itself once this exits.
+            if !line.starts_with("already ") && !yi_acp::daemon::served_worker() {
                 serve_from(&binary);
             }
             synced

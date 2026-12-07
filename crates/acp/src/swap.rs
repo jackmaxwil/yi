@@ -40,6 +40,8 @@ pub(crate) struct Swaps {
     pub(crate) retiring: bool,
     /// The build each client's `initialize` named, for `/update status`.
     pub(crate) versions: HashMap<ClientId, String>,
+    /// Set while a `/update` child runs; a second one is refused rather than run beside it.
+    pub(crate) updating: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Swaps {
@@ -59,6 +61,7 @@ struct Swap {
     binary: PathBuf,
     client: ClientId,
     request: Value,
+    slash: bool,
     stage: Stage,
     sessions: Vec<String>,
     retiring: Option<tokio::process::Child>,
@@ -228,8 +231,15 @@ impl Supervisor {
 
     /// `_yi/worker_replace {cwd, binary}` replaces one root's worker, by default with the
     /// server's own build; `{}` the whole server.
-    pub(crate) async fn replace(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+    pub(crate) async fn replace(
+        &mut self,
+        client: ClientId,
+        id: Option<Value>,
+        frame: &Value,
+        slash: bool,
+    ) {
         let Some(id) = id else { return };
+        let refuse = |code: i64, why: String| Err((code, why));
         let asked: AcpWorkerReplaceParams = crate::method::parse(crate::method::params_of(frame));
         let own = self.swap.image.spawned().display().to_string();
         let (root, binary) = match (asked.cwd, asked.binary) {
@@ -237,7 +247,7 @@ impl Supervisor {
             (None, None) if self.swap.image.stale().is_none() => {
                 let path = self.swap.image.path().display();
                 let refused = format!("already serving {path}; nothing was replaced");
-                return self.send_client(client, error_frame(id, BUSY, &refused));
+                return self.told(client, id, slash, refuse(BUSY, refused));
             }
             (None, None) => {
                 let accept = asked.accept_kernel_loss;
@@ -246,8 +256,8 @@ impl Supervisor {
                 return;
             }
             (None, Some(_)) => {
-                let refused = "_yi/worker_replace takes a cwd with a binary";
-                return self.send_client(client, error_frame(id, INVALID_PARAMS, refused));
+                let refused = "_yi/worker_replace takes a cwd with a binary".to_owned();
+                return self.told(client, id, slash, refuse(INVALID_PARAMS, refused));
             }
         };
         if let Some(swap) = self.swap.active.get(&root) {
@@ -255,13 +265,11 @@ impl Supervisor {
                 "worker replacement {} is already in progress for {root}",
                 swap.id
             );
-            return self.send_client(client, error_frame(id, BUSY, &busy));
+            return self.told(client, id, slash, refuse(BUSY, busy));
         }
         let binary = match executable(&binary) {
             Ok(binary) => binary,
-            Err(refused) => {
-                return self.send_client(client, error_frame(id, INVALID_PARAMS, &refused));
-            }
+            Err(refused) => return self.told(client, id, slash, refuse(INVALID_PARAMS, refused)),
         };
         let Some(generation) = self.workers.get(&root).map(|worker| worker.generation) else {
             let mut served: Vec<&str> = self.workers.keys().map(String::as_str).collect();
@@ -270,7 +278,7 @@ impl Supervisor {
                 "no worker serves {root}; nothing was replaced; served roots: [{}]",
                 served.join(", ")
             );
-            return self.send_client(client, error_frame(id, INVALID_PARAMS, &refused));
+            return self.told(client, id, slash, refuse(INVALID_PARAMS, refused));
         };
         let replacement = self.swap.fresh_id();
         self.swap.active.insert(
@@ -281,6 +289,7 @@ impl Supervisor {
                 binary,
                 client,
                 request: id,
+                slash,
                 stage: Stage::Preparing,
                 sessions: Vec::new(),
                 retiring: None,
@@ -469,7 +478,7 @@ impl Supervisor {
             return;
         };
         let failed = format!("worker replacement failed for {root}: {why}");
-        self.send_client(swap.client, error_frame(swap.request, BUSY, &failed));
+        self.told(swap.client, swap.request, swap.slash, Err((BUSY, failed)));
     }
 
     /// A replacement that did not happen: the old worker keeps serving and its caller is told.
@@ -478,7 +487,7 @@ impl Supervisor {
             return;
         };
         let refused = format!("worker replacement refused for {root}: {why}; nothing was replaced");
-        self.send_client(swap.client, error_frame(swap.request, BUSY, &refused));
+        self.told(swap.client, swap.request, swap.slash, Err((BUSY, refused)));
     }
 
     /// A replacement that happened, with or without a restore failure: success is answered
@@ -495,8 +504,13 @@ impl Supervisor {
         if let Some(why) = failed {
             let refused =
                 format!("worker replacement failed for {root}: {why}; generation {to} is serving");
-            return self.send_client(swap.client, error_frame(swap.request, BUSY, &refused));
+            return self.told(swap.client, swap.request, swap.slash, Err((BUSY, refused)));
         }
+        let (binary, loaded) = (swap.binary.display(), sessions.len());
+        let text = format!(
+            "project {root} restarted on {binary}, generation {} -> {to}; {loaded} session(s) loaded again",
+            swap.generation
+        );
         let result = crate::method::worker_replace(AcpWorkerReplaceResult {
             replacement_id: swap.id,
             from: swap.generation,
@@ -505,7 +519,27 @@ impl Supervisor {
             sessions,
             extra: serde_json::Map::new(),
         });
-        self.send_client(swap.client, result_frame(swap.request, result));
+        self.told(swap.client, swap.request, swap.slash, Ok((result, text)));
+    }
+
+    /// A slash line is answered as `{text}`, which every client shows; a request, as its frame.
+    fn told(
+        &self,
+        client: ClientId,
+        id: Value,
+        slash: bool,
+        answer: Result<(Value, String), (i64, String)>,
+    ) {
+        self.send_client(
+            client,
+            match answer {
+                Ok((_, text)) | Err((_, text)) if slash => {
+                    result_frame(id, crate::method::text(text))
+                }
+                Ok((result, _)) => result_frame(id, result),
+                Err((code, why)) => error_frame(id, code, &why),
+            },
+        );
     }
 
     /// Tells every attached client its session must resume from the ledger, and answers the
@@ -614,59 +648,86 @@ impl AcpState {
         json!({"prepared": true, "blockers": [], "sessions": sessions})
     }
 
-    /// `/reload`: this session's own blockers, then its kernel saved and the session loaded again
-    /// from disk; its clients are told to resume it, as after a worker replacement.
-    pub(crate) async fn reload_session(&mut self, params: &Value) -> Result<Value, (i64, String)> {
-        let id = Self::session_id(params)?;
+    /// Every blocker but another session's: a job or a permission ask belongs to the worker.
+    fn reload_blockers(&self, id: &str, accept: bool) -> Vec<String> {
+        let mine = format!("session {id} ");
+        let blockers = self.replace_blockers(accept).into_iter();
+        blockers
+            .filter(|why| why.starts_with(&mine) || !why.starts_with("session "))
+            .collect()
+    }
+
+    /// `/reload`: the session's blockers, then its kernel saved off the request loop, so other
+    /// sessions are served meanwhile; [`AcpState::reload_disposed`] finishes it on the loop.
+    pub(crate) fn reload_session(
+        &mut self,
+        request: Value,
+        params: &Value,
+    ) -> Option<Result<Value, (i64, String)>> {
+        let said = |text: String| Some(Ok(crate::method::text(text)));
+        let id = match Self::session_id(params) {
+            Ok(id) => id,
+            Err(error) => return Some(Err(error)),
+        };
         let line = params
             .get("line")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let accept = line
-            .split_whitespace()
-            .any(|word| word == "--accept-kernel-loss");
-        let said = |text: String| Ok(crate::method::text(text));
-        let Some(session) = self
-            .sessions
-            .get(&id)
-            .map(|handle| Arc::clone(&handle.session))
-        else {
-            self.ensure_loaded(&id);
-            return said(format!(
-                "session {id} was not loaded; it loads from disk now"
-            ));
+        let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+        let accept = words == ["--accept-kernel-loss"];
+        if !words.is_empty() && !accept {
+            return said(yi_runtime::image::USAGE.to_owned());
+        }
+        self.ensure_loaded(&id);
+        let session = match self.session(params) {
+            Ok((handle, _)) => Arc::clone(&handle.session),
+            Err(error) => return Some(Err(error)),
         };
-        let mine = format!("session {id} ");
-        let blocked = |state: &Self| -> Vec<String> {
-            let blockers = state.replace_blockers(accept).into_iter();
-            blockers.filter(|why| why.starts_with(&mine)).collect()
+        let blockers = self.reload_blockers(&id, accept);
+        let why = session.reload_refused().map(str::to_owned);
+        if let Some(why) = why.or_else(|| (!blockers.is_empty()).then(|| blockers.join("; "))) {
+            return said(format!("/reload refused: {why}; nothing was reloaded"));
+        }
+        let (kernel, wake) = (session.kernel_service(), self.wake.clone());
+        tokio::spawn(async move {
+            if let Some(kernel) = kernel {
+                kernel.dispose().await;
+            }
+            if let Some(wake) = wake.upgrade() {
+                let _ = wake.send(crate::attach::Incoming::Reload(id, request, accept));
+            }
+        });
+        None
+    }
+
+    /// The second half of `/reload`, its kernel saved: a turn started meanwhile refuses it; else
+    /// the session loads again from disk, its clients resume, and say so once they have.
+    pub(crate) fn reload_disposed(&mut self, id: &str, request: Value, accept: bool) {
+        let blockers = self.reload_blockers(id, accept);
+        let answer = if blockers.is_empty() {
+            self.user_cells.close(id);
+            self.drop_session(id);
+            self.open_later(id).map(|_| {
+                let exe = std::env::current_exe()
+                    .unwrap_or_default()
+                    .display()
+                    .to_string();
+                let replaced = crate::update::worker_replaced_update(exe, 0);
+                (self.sink)(&crate::update::update_notification(id, replaced));
+                self.reloaded.insert(id.to_owned());
+                json!({})
+            })
+        } else {
+            let why = blockers.join("; ");
+            Ok(crate::method::text(format!(
+                "/reload refused: {why}; its kernel was already saved and stopped, and starts again from that save on next use"
+            )))
         };
-        let refused = |why: &str| said(format!("/reload refused: {why}; nothing was reloaded"));
-        if let Some(why) = session.reload_refused() {
-            return refused(why);
-        }
-        if let Some(kernel) = session
-            .kernel_service()
-            .filter(|_| blocked(self).is_empty())
-        {
-            kernel.dispose().await;
-        }
-        // A scheduler wake can start a turn while the dispose is awaited, so ask again.
-        let blockers = blocked(self);
-        if !blockers.is_empty() {
-            return refused(&blockers.join("; "));
-        }
-        self.user_cells.close(&id);
-        self.drop_session(&id);
-        self.open_later(&id)
-            .map_err(|why| (crate::INTERNAL_ERROR, why))?;
-        let exe = std::env::current_exe()
-            .unwrap_or_default()
-            .display()
-            .to_string();
-        let replaced = crate::update::worker_replaced_update(exe, 0);
-        (self.sink)(&crate::update::update_notification(&id, replaced));
-        said(format!("session {id} loaded again from disk"))
+        crate::respond(
+            &self.sink,
+            request,
+            answer.map_err(|why| (crate::INTERNAL_ERROR, why)),
+        );
     }
 
     /// `_yi/restore`: load the sessions the previous worker owned, without replay. Their

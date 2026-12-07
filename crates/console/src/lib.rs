@@ -76,6 +76,24 @@ pub struct ConsoleOptions {
     pub theme: Option<yi_types::config::ThemeConfig>,
     pub assist: Option<(yi_tui::assist::AssistSettings, PathBuf)>,
     pub ensure_daemon: Option<client::RespawnDaemon>,
+    pub restart: Option<Restart>,
+}
+
+/// Asked at each connect: `Some(Ok)` when this console's own installed file was replaced by
+/// one that starts, so it quits for its caller to run that file; `Some(Err)` says why not.
+pub type Restart = std::sync::Arc<dyn Fn() -> Option<Result<(), String>> + Send + Sync>;
+
+/// Invariant: asked once per connect, so a console restarts only with its server back to resume
+/// its panes on; a reconnect inside one drain still counts.
+fn restart_due(app: &mut App, connected: bool, restart: Option<&Restart>) -> bool {
+    match restart.filter(|_| connected).and_then(|check| check()) {
+        Some(Ok(())) => true,
+        Some(Err(why)) => {
+            app.note(&why);
+            false
+        }
+        None => false,
+    }
 }
 
 pub struct DriveOptions {
@@ -222,11 +240,17 @@ fn tick(
 /// The idle tick: request deadlines, the list poll and animations advance at least this often.
 const IDLE_POLL: Duration = Duration::from_millis(50);
 
-fn drain(app: &mut App, outbound: &Outbound, events: &std::sync::mpsc::Receiver<ClientEvent>) {
+/// Whether a connect was among the events.
+fn drain(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+) -> bool {
     let mut span = yi_types::trace::span("console.drain");
-    let mut count = 0_u64;
+    let (mut count, mut connected) = (0_u64, false);
     while let Ok(event) = events.try_recv() {
         count = count.saturating_add(1);
+        connected |= matches!(event, ClientEvent::Connected);
         app.reduce_client(outbound, event);
     }
     span.set("events", count);
@@ -234,6 +258,7 @@ fn drain(app: &mut App, outbound: &Outbound, events: &std::sync::mpsc::Receiver<
     app.tick(outbound);
     app.settle_theme_preview();
     title_tick(app);
+    connected
 }
 
 fn draw<B: Backend>(
@@ -338,7 +363,15 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     let stop_input = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let input = client::spawn_input(event_tx, std::sync::Arc::clone(&stop_input));
     drop(setup);
-    let code = run_interactive(&mut app, &mut terminal, &events, &outbound, control);
+    let restart = options.restart.as_ref();
+    let code = run_interactive(
+        &mut app,
+        &mut terminal,
+        &events,
+        &outbound,
+        control,
+        restart,
+    );
     stop_input.store(true, std::sync::atomic::Ordering::SeqCst);
     restore_terminal();
     let _ = input.join();
@@ -352,11 +385,16 @@ fn run_interactive(
     events: &std::sync::mpsc::Receiver<ClientEvent>,
     outbound: &Outbound,
     mut control: Option<Control>,
+    restart: Option<&Restart>,
 ) -> i32 {
     let mut orb_owners = std::collections::HashMap::new();
     let mut scheduler = yi_tui::frame::FrameScheduler::default();
+    let mut connected = false;
     while !app.state.quit {
-        drain(app, outbound, events);
+        connected |= drain(app, outbound, events);
+        if restart_due(app, std::mem::take(&mut connected), restart) {
+            return 0;
+        }
         if app.dirty {
             scheduler.request();
         }
@@ -377,11 +415,14 @@ fn run_interactive(
                 eprintln!("error: input: {error}");
                 return 1;
             }
-            Ok(event) => app.reduce_client(outbound, event),
+            Ok(event) => {
+                connected |= matches!(event, ClientEvent::Connected);
+                app.reduce_client(outbound, event);
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return 1,
         }
-        drain(app, outbound, events);
+        connected |= drain(app, outbound, events);
         if yi_tui::drive::serve(&mut control, |step, at| {
             timing_step(app, outbound, events, step, at)
         }) {
@@ -688,7 +729,10 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             exit_code = 1;
             break;
         }
-        drain(&mut app, &outbound, &events);
+        let connected = drain(&mut app, &outbound, &events);
+        if restart_due(&mut app, connected, options.restart.as_ref()) {
+            eprintln!("console: this program's file was replaced; a headless console carries on");
+        }
 
         let step = match current.take() {
             Some(pending) => pending,
