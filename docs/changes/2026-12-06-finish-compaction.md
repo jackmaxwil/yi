@@ -5,6 +5,8 @@ shares: #2726 the compaction reserve shares additive runtime seams with the rewi
 shares: #2728 the compaction reserve shares additive runtime seams with the task-board changes
 cut: none crates/context/tests/primitives.rs
 cut: none crates/runtime/src/compaction.rs
+shares: #2724 the compaction reserve adds one config/design paragraph beside this PR's changes
+shares: #2656 the compaction reserve adds config keys beside this PR's settings changes
 growth: +221 the derived reserve, the two breakers and the config keys; weighed deleting the usage level's wire name and kept it, because the status frame needs one word per level
 raise: tests +143, comments +31, crate context +106, crate runtime +114, crate types +3
 decision: compaction's reserve is the model's own output ceiling, capped at 20,000, plus the 13,000 the summary request needs, never below `compact.reserve` | a fixed 16,384 reserve let the summary request itself overflow on a model that writes 20,000 tokens, and the request that must fit is the summary | reversible through `compact.reserve`, which is the floor a config raises
