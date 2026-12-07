@@ -227,6 +227,26 @@ def render(marker, state, bot="queue"):
     return "\n".join(lines) + "\n"
 
 
+def about(comments, before):
+    """The issue's body: what the shadows are, then each bot's finished days (those before `before`) summed in one row,
+    read from the bots' own day comments."""
+    days = {}
+    for body in (c.get("body") or "" for c in comments):
+        head, state = re.match(r"(\w+) program shadow, (\d{4}-\d\d-\d\d) \(UTC\)\n", body), re.search(r"<!-- queue-shadow (.*) -->", body)
+        # A state that does not parse is left out, and of two comments for one day the first counts, as `say` folds into it.
+        with contextlib.suppress(ValueError, LookupError, TypeError):
+            if head and state and head.group(2) < before:
+                tally = json.loads(state.group(1))["tally"]
+                days.setdefault(head.group(1).lower(), {}).setdefault(head.group(2), {name: int(tally[name]) for name in ("compared", *ORDER)})
+    lines = [ABOUT, "", f"Every day finished before {before} (UTC), summed per bot:", "",
+             "| bot | first day | days | ticks | " + " | ".join(ORDER) + " | days that differed or went unread |", "|---|---|---|---|---|---|---|---|---|"]
+    for bot, held in sorted(days.items()):
+        odd = ", ".join(day for day, tally in sorted(held.items()) if tally["differed"] or tally["unread"])
+        lines.append(f"| {bot} | {min(held)} | {len(held)} | " + " | ".join(str(sum(t[name] for t in held.values())) for name in ("compared", *ORDER))
+                     + f" | {odd or 'none'} |")
+    return "\n".join(lines if days else lines[:1]) + "\n"
+
+
 def say(result):
     repo = forge_pr.repo()
     have = forge_pr.alarm_of(repo, TITLE)
@@ -246,11 +266,14 @@ def say(result):
     body = render(marker, fold(re.search(r"<!-- queue-shadow (.*) -->", old), result), bot)
     write = lambda method, url, payload: comments if method == "GET" else \
         forge.wrote(forge_pr.fgj_api, f"the shadow's comment on #{number}", method, url, payload, timeout=q.FORGE_SECS)
-    forgejo_pr_comment.upsert(write, "", repo, number, body)
+    sent = forgejo_pr_comment.upsert(write, "", repo, number, body)
+    # One more write a day per bot, not per tick: the body is summed again only when a bot's day comment is new and landed.
+    if have and not old and not isinstance(sent, forge.Unconfirmed):
+        forge_pr.alarm(repo, None, TITLE, about(comments, result["day"]), have, timeout=q.FORGE_SECS)
 
 
 def post(result_path, tape_path, bot="queue"):
-    """The one forge write the shadow makes: this tick's result folded into `bot`'s day comment. It never raises, and it
+    """The shadow's forge writes: this tick's result folded into `bot`'s day comment, and on a new day the issue's body. It never raises, and it
     removes the tape unless the tick differed."""
     try:
         result = json.loads(pathlib.Path(result_path).read_text())
@@ -533,11 +556,14 @@ def issue_forge(fail=""):
             return issues
         if rest.startswith("labels?"):
             return [{"name": "area:forge-ci", "id": 5}]
-        if fail and method != "GET":
+        if method != "GET" and (fail == "writes" or fail == "comments" and "comments" in rest):
             return {"message": "database is locked"}
         if rest == "issues":
             issues.append({**payload, "number": 40, "state": "open", "user": {"login": pr_review.BOT}})
             return issues[-1]
+        if rest == "issues/40":
+            issues[0]["body"] = payload["body"]
+            return issues[0]
         if rest == "issues/40/comments":
             if method == "POST":
                 comments.append({"id": 100 + len(comments), "body": payload["body"], "user": {"login": pr_review.BOT}})
@@ -558,8 +584,10 @@ def comment_cases():
     # A person's comment that copies the day's marker and a state block of its own: it must hold nothing.
     planted = {"id": 99, "user": {"login": "mallory"}, "body": "Queue program shadow, 2026-12-02 (UTC)\n<!-- queue-shadow "
                + json.dumps({"tally": {"compared": 40, "matched": 40, "explained": 0, "unread": 0, "differed": 0}, "rows": [], "cut": 0}) + " -->"}
+    # Another bot's comment for a day still running: its ticks are summed only once that day has finished.
+    running = {"id": 98, "user": {"login": pr_review.BOT}, "body": planted["body"].replace("Queue", "Review").replace("12-02", "12-03")}
     answer("POST", "repos/apex/yi/issues", {"title": TITLE}, None)
-    comments.append(planted)
+    comments[:] = [planted, running]
     with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, forge_at(answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
             contextlib.redirect_stdout(io.StringIO()):
         result, tape_path = pathlib.Path(tmp, "r.json"), pathlib.Path(tmp, "t.jsonl")
@@ -571,13 +599,18 @@ def comment_cases():
                 bad.append(f"a {verdict} tick left the tape {'in place' if tape_path.exists() else 'gone'}")
         if comments[0] != planted:
             bad.append(f"a person's comment was edited: {comments[0]}")
-        comments.remove(planted)
+        comments[:] = [c for c in comments if c not in (planted, running)]
         first = comments[0]["body"] if comments else ""
         if len(comments) != 2 or "| #7 | aaaaaaaaaa | — | POST statuses/aaaaaaaaaa yi/would: x | differed | 2 | 9 |" not in first \
                 or "Ticks compared 2: matched 0, differed 2, unread 0, explained 0." not in first or "matched 1," not in comments[1]["body"]:
             bad.append(f"two ticks and a new day wrote {comments}"[:900])
-        if [path for method, path in calls if method != "GET" and not re.fullmatch(r"repos/apex/yi/issues(/40/comments|/comments/\d+)?", path)]:
+        if [path for method, path in calls if method != "GET" and not re.fullmatch(r"repos/apex/yi/issues(/40(/comments)?|/comments/\d+)?", path)]:
             bad.append(f"the shadow wrote outside its issue: {calls}")
+        # The planted comment's forty ticks are a person's, and the second tick of a day sums nothing again.
+        summed, sums = "| queue | 2026-12-02 | 1 | 2 | 0 | 0 | 0 | 2 | 2026-12-02 |", calls.count(("PATCH", "repos/apex/yi/issues/40"))
+        body = answer("GET", "repos/apex/yi/issues?state=open")[0].get("body", "")
+        if summed not in body or body.count("\n| ") != 2 or sums != 2:
+            bad.append(f"two days of ticks summed the issue's body {sums} time(s) as {body!r}")
         for rows, cut in ((ROW_CAP, False), (ROW_CAP + 3, True)):
             result.write_text(json.dumps({"day": f"2027-01-0{rows % 9}", "run": "9", "verdict": "differed",
                                           "rows": [[f"#{n}", "", "—", "x", "differed"] for n in range(rows)]}))
@@ -599,8 +632,10 @@ def comment_cases():
     state = lambda text: json.dumps({"context": q.STATE, "description": text})
     if any("765 h" in side for side in field(state(words.format(765)), state("blocked " + words.format(765)), "")):
         bad.append("a yi/state row's differing field named its age")
-    for fail in ("writes", "everything"):
-        answer, comments, _ = issue_forge(fail)
+    for fail in ("writes", "everything", "comments"):
+        answer, comments, calls = issue_forge(fail)
+        if fail == "comments":
+            answer("POST", "repos/apex/yi/issues", {"title": TITLE}, None)
         with tempfile.TemporaryDirectory(prefix="yi-queue-shadow-") as tmp, forge_at(answer), mock.patch.object(forge_pr, "repo", lambda: "apex/yi"), \
                 contextlib.redirect_stdout(io.StringIO()) as said:
             pathlib.Path(tmp, "r.json").write_text(json.dumps({"day": "2026-12-02", "run": "9", "verdict": "differed", "rows": [row]}))
@@ -610,6 +645,8 @@ def comment_cases():
                 bad.append(f"a forge refusing {fail} raised {err!r}")
             if "database is locked" not in said.getvalue() and "did not list" not in said.getvalue():
                 bad.append(f"a forge refusing {fail} went unsaid: {said.getvalue()!r}")
+            if ("PATCH", "repos/apex/yi/issues/40") in calls:
+                bad.append("a day comment the forge refused still summed the issue's body, as every later tick would")
     return bad
 
 
