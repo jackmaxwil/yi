@@ -8,6 +8,7 @@ use crate::colors::Theme;
 const RUN_CHIP: &str = " ▶ run ";
 const VIEW_CHIP: &str = " ◆ view ";
 const SHELL_LANGS: [&str; 4] = ["bash", "sh", "shell", "zsh"];
+const PAGE_FILES: [&str; 6] = [".html", ".htm", ".svg", ".png", ".jpg", ".jpeg"];
 
 /// What a pressed chip stands for: a shell block to run, an html or svg page to view, a linked
 /// file to open as a page, or a tool result's picture as its mime and base64 body.
@@ -38,8 +39,14 @@ pub fn picture_rows(mime: &str, data: &str, theme: &Theme) -> Vec<Line<'static>>
 pub(super) fn is_page(dest: &str) -> bool {
     let path = dest.split(['?', '#']).next().unwrap_or_default();
     let lower = path.to_ascii_lowercase();
-    let drawn = [".html", ".svg", ".png", ".jpg", ".jpeg"];
-    !path.contains("://") && drawn.iter().any(|ext| lower.ends_with(ext))
+    !path.contains("://") && PAGE_FILES.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub fn is_page_extension(extension: &str) -> bool {
+    PAGE_FILES.iter().any(|ext| {
+        ext.strip_prefix('.')
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    })
 }
 
 pub(super) fn view_chip(theme: &Theme) -> [Span<'static>; 2] {

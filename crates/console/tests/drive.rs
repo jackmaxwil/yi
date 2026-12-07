@@ -1533,6 +1533,43 @@ fn job_output(frame: &Value) -> Vec<Value> {
     vec![ok(frame, output)]
 }
 
+fn settings_watch_enabled(frame: &Value) -> Vec<Value> {
+    let mut rows = yi_types::settings::rows();
+    for row in &mut rows {
+        if row.id == "console.autoWatch" {
+            row.value = json!(true);
+        }
+    }
+    vec![ok(frame, json!({"rows": rows}))]
+}
+
+fn backgrounded_command() -> Vec<Value> {
+    vec![update(
+        "s-alpha",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "title": "bash",
+            "kind": "execute", "status": "completed", "rawOutput": {"job": 3, "backgrounded": true}}),
+    )]
+}
+
+#[test]
+fn settings_reply_enables_watch_for_a_later_backgrounded_command() -> TestResult {
+    run(
+        "settings-auto-watch",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("_yi/settings", settings_watch_enabled),
+            Step::Push(backgrounded_command),
+            Step::Expect("_yi/job_output", job_output),
+        ],
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         key alt-,\nwait-frame 5000 Compiling yi-console\nwait-frame 5000 [exited 0]\nquit\n",
+    )
+}
+
 fn notebook_request() -> Vec<Value> {
     vec![json!({
         "jsonrpc": "2.0", "id": "show_s-alpha_1", "method": "_yi/show",

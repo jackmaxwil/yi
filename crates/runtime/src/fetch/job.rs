@@ -1,13 +1,13 @@
-use yi_tools::jobs::{JobId, JobState, Outcome, registry};
+use yi_tools::jobs::{JobId, JobOwner, JobState, Outcome, registry};
 use yi_types::acp::AcpJobOutput;
 use yi_types::url::Url;
 
 use super::{FetchError, Resolver};
 
-pub fn job_output(job: u64, since: u64) -> Option<AcpJobOutput> {
+pub fn job_output(job: u64, since: u64, owner: Option<JobOwner>) -> Option<AcpJobOutput> {
     let jobs = registry();
-    let report = jobs.report(JobId(job))?;
-    let chunk = jobs.output_since(JobId(job), since).ok()?;
+    let report = jobs.report_for(JobId(job), owner)?;
+    let chunk = jobs.output_since_for(JobId(job), owner, since).ok()?;
     let (done, exit_code) = match report.state {
         JobState::Running => (false, None),
         JobState::Settled(Outcome::Exited { code }) => (true, code),
@@ -30,7 +30,7 @@ impl Resolver {
             url: url.to_string(),
             detail: "a job address is job://<id>, the number bash gave the job".to_owned(),
         })?;
-        let output = job_output(job, 0).ok_or_else(|| FetchError::NotFound {
+        let output = job_output(job, 0, self.job_owner).ok_or_else(|| FetchError::NotFound {
             url: url.to_string(),
             what: format!("job {job} in this session's process"),
         })?;
@@ -55,14 +55,23 @@ impl Resolver {
 #[cfg(test)]
 mod tests {
     use std::error::Error;
-    use std::sync::Arc;
     use std::time::Duration;
 
     use super::*;
 
     fn run(command: &str) -> Result<JobId, Box<dyn Error>> {
-        let never: yi_tools::CancelFlag = Arc::new(|| false);
-        let id = yi_tools::jobs::spawn_job(command, &std::env::temp_dir(), &never, None, None)?;
+        let context = yi_tools::ToolContext::new(std::env::temp_dir());
+        let run = yi_tools::run_or_background(
+            command,
+            &context,
+            Some(Duration::ZERO),
+            Duration::from_secs(20),
+            None,
+            None,
+        )?;
+        let yi_tools::Run::Backgrounded(id) = run else {
+            return Err("the command did not become a job".into());
+        };
         registry().wait_settled(Some(id), Duration::from_secs(20));
         Ok(id)
     }
@@ -95,6 +104,43 @@ mod tests {
         assert!(text.contains(&cut), "{:.200}", text);
         let missing = read("job://999999").map_err(|error| error.to_string());
         assert!(missing.is_err_and(|error| error.contains("not found")));
+        Ok(())
+    }
+    #[test]
+    fn a_job_address_does_not_reveal_another_sessions_output() -> Result<(), Box<dyn Error>> {
+        let mut context = yi_tools::ToolContext::new(std::env::temp_dir());
+        context.job_owner = Some(yi_tools::jobs::JobOwner::mint());
+        let run = yi_tools::run_or_background(
+            "printf 'private job output'",
+            &context,
+            Some(Duration::ZERO),
+            Duration::from_secs(20),
+            None,
+            None,
+        )?;
+        let yi_tools::Run::Backgrounded(id) = run else {
+            return Err("the command did not become a job".into());
+        };
+        registry().wait_settled(Some(id), Duration::from_secs(20));
+        let address = format!("job://{}", id.0);
+        let leaked = read(&address);
+        let owner = context.job_owner.ok_or("no owner")?;
+        let own = Resolver::new(std::env::temp_dir(), crate::Wall::default()).with_job_owner(owner);
+        let other = Resolver::new(std::env::temp_dir(), crate::Wall::default())
+            .with_job_owner(JobOwner::mint());
+        assert!(
+            own.fetch(&address.parse()?)?
+                .text
+                .contains("private job output")
+        );
+        assert!(other.fetch(&address.parse()?).is_err());
+        assert!(job_output(id.0, 0, Some(JobOwner::mint())).is_none());
+        let output = job_output(id.0, 0, Some(owner)).ok_or("owner cannot read job")?;
+        assert_eq!(output.text, "private job output");
+        assert!(
+            job_output(id.0, output.next, Some(owner)).is_some_and(|next| next.text.is_empty())
+        );
+        assert!(leaked.is_err(), "another session read {leaked:?}");
         Ok(())
     }
 }

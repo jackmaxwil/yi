@@ -179,6 +179,7 @@ pub enum Link {
 /// Solo's chat bound to one pane: the same `App`, fed over the daemon link.
 pub struct Chat {
     pub app: yi_tui::app::App,
+    pub(crate) pages: crate::app::browser::LinkedCache,
     pub port: RemotePort,
     pub orb: yi_tui::orb::Tick,
     pub phase: usize,

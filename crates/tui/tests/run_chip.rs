@@ -268,6 +268,13 @@ fn a_chip_past_its_pane_is_clamped_to_it_and_one_entirely_outside_is_not_offered
     );
     Ok(())
 }
+#[test]
+fn htm_links_get_the_same_page_chip_as_html_links() {
+    assert_eq!(
+        chip_blocks("![report](out/report.HTM)"),
+        [Block::File("out/report.HTM".to_owned())]
+    );
+}
 
 /// Dies with a linked page or picture given no chip (nothing to press to open it), a GIF or a
 /// web address chipped as one, the file's chip counted out of draw order, or no rows kept for it.
@@ -517,6 +524,9 @@ fn a_tool_results_picture_ends_its_card_in_a_view_chip_and_its_rows() -> TestRes
         app.chip_block(*cell, *ordinal),
         Some(Block::Picture("image/png".to_owned(), png.clone()))
     );
+    let (_, body) = app.chip_picture(*cell, *ordinal).ok_or("picture missing")?;
+    let (_, again) = app.chip_picture(*cell, *ordinal).ok_or("picture missing")?;
+    assert!(std::ptr::eq(body.as_ptr(), again.as_ptr()));
     assert!(
         rows.iter()
             .any(|row| row.contains("It is a 64 by 64 checkerboard."))

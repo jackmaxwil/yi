@@ -16,8 +16,6 @@ use crate::model::{PaneContent, SessionId};
 /// The owner's rule for `front`: "Front only if you are idle there"; this long without input.
 const IDLE: Duration = Duration::from_secs(10);
 
-const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
-
 const REFUSED_KIND: &str = "The console shows files, pages (an http or https address, or an \
     html, svg, png or jpg file), the notebook (a kernel:// address) and a background command (a \
     job:// address); this address is none.";
@@ -61,8 +59,7 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
     };
     let path = Path::new(cwd).join(path);
     let extension = path.extension().and_then(|ext| ext.to_str());
-    let page = line.is_none()
-        && extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
+    let page = line.is_none() && extension.is_some_and(yi_tui::markdown::is_page_extension);
     Some(match page {
         true => Shown::PageFile(path),
         false => Shown::File(path, line),

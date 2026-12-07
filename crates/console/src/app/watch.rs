@@ -102,15 +102,12 @@ impl App {
     pub(super) fn open_watch(&mut self, session: &SessionId, job: u64) -> Result<(), String> {
         let pty =
             crate::pty::Pty::watch(session.clone(), job).map_err(|error| error.to_string())?;
-        let home = self.state.focused_pane_id();
-        self.split_share(ratatui::layout::Direction::Horizontal, 0.5);
-        if self.state.focused_pane_id() == home {
-            return Err("There is no room for another pane.".to_owned());
-        }
-        if let Some(pane) = self.state.focused_pane_mut() {
-            pane.content = PaneContent::Terminal(Box::new(pty));
-            pane.scroll_from_bottom = 0;
-        }
+        let home = self
+            .state
+            .focused_pane_id()
+            .ok_or("There is no room for another pane.")?;
+        self.place_terminal(home, pty)
+            .ok_or("There is no room for another pane.")?;
         self.dirty = true;
         Ok(())
     }

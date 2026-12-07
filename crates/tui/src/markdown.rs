@@ -10,7 +10,9 @@ use words::{code_hue, marked_words};
 mod run;
 mod settled;
 pub(crate) mod words;
-pub use run::{Block, VISUAL_ROWS, chip_blocks, picture_rows, render_answer, run_chip};
+pub use run::{
+    Block, VISUAL_ROWS, chip_blocks, is_page_extension, picture_rows, render_answer, run_chip,
+};
 pub(crate) use run::{holds, quiet, unquote, visual};
 pub use settled::Settled;
 
