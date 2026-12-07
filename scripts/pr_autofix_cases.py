@@ -531,6 +531,12 @@ def gate_selfcheck(m):
         if m.slow_fields("gate", "a" * 40, slow)["lanes"] != "lint" or m.slow_fields("findings", "a" * 40, late) != \
                 {"kind": "findings", "from": "a" * 12, "stop": "slow", "lanes": "worker"}:
             errs.append(f"a slow row read {m.slow_fields('findings', 'a' * 40, late)}, not a findings fix's own kind past its time")
+        # A worker killed mid-turn shows its last lines, so the turn's line is written before the model runs, not after.
+        said, held = m.io.StringIO(), []
+        with m.mock.patch.object(m.sys, "stderr", said):
+            m.turned(lambda *a: held.append(said.getvalue()) or {}, "fix it", ("openrouter/x/model", "low"))
+        if not held or "model turn 1 starts on openrouter/x/model" not in held[0]:
+            errs.append(f"a model turn began with {held!r} on the worker's stderr, so a kill during it names no step")
         # A lane that outran its limit after a paid fix runs once more: a second run that finishes pushes the fix, one more
         # timeout is `slow`, and no patch rides any comment.
         mark = tmp.parent / (tmp.name + "-timed")

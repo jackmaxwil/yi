@@ -789,6 +789,7 @@ def hooked(clone, pr, books):
         return None
     # Incident: the hook ran every bot selfcheck on #2690 and #2691, changes to no bot, and their findings fixes outran the attempt
     # four times; judged as the pull request's own gate judges it, a head that changes no script skips them.
+    print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook starts", file=sys.stderr)
     ran = sh(clone, "bash", "scripts/hooks/pre-commit", env={**scrubbed(), "GITHUB_EVENT_NAME": "pull_request"}, check=False)
     unmeasured(clone)
     return (failures(ran.stdout + ran.stderr) or "the commit hook refused and printed nothing") if ran.returncode else None
@@ -1626,6 +1627,8 @@ def turned(answer, prompt, model, *rest):
     """One model turn, counted on `answer`.
     Invariant: one count per attempt, so fix turns, batches and hook repairs share TIER_TURNS a tier, nine in all."""
     answer.__dict__.setdefault("used", Counter())[model] += 1
+    # Incident: a worker killed past its time printed nothing, so its Slow notice could not say which step held the time.
+    print(f"{time.strftime('%H:%M:%S')} autofix: model turn {sum(answer.used.values())} starts on {model[0]}", file=sys.stderr)
     return answer(prompt, model, *rest)
 
 
@@ -3845,8 +3848,9 @@ def tidy(repo, pr):
 
 
 def room(elapsed):
-    """Whether one more fix, its model time, its hook repair and git at both ends, fits the pass."""
-    return elapsed + FIX_SECS + REPAIR_SECS + 120 <= PASS_SECS
+    """Whether one more attempt, its whole ATTEMPT_SECS and git at both ends, fits the pass.
+    Incident: a fix and one repair's time was the bar, pushed fixes took up to 2737 s, and the pass's end killed #2705 and #2692."""
+    return elapsed + ATTEMPT_SECS + 120 <= PASS_SECS
 
 
 def pass_stop(fixed, spent, now=None):
@@ -6323,7 +6327,7 @@ def checks():
         ((set(), ["a.rs"], QUIET, False, False, True), "fix"),
     ]
     errs += [f"decide{args} said {decide(*args)}, not {want}" for args, want in table if decide(*args) != want]
-    if not room(0) or room(PASS_SECS - FIX_SECS - REPAIR_SECS - 119) or not room(PASS_SECS - FIX_SECS - REPAIR_SECS - 120):
+    if not room(0) or room(PASS_SECS - ATTEMPT_SECS - 119) or not room(PASS_SECS - ATTEMPT_SECS - 120):
         errs.append("a pass starts a fix that cannot finish before the runner's limit, or refuses one that fits")
     if decide(set(), ["a.rs"], 60, asked=True) != "fix":
         errs.append("a fix asked for by number waits out the quiet hours")
