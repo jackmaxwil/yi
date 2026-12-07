@@ -28,16 +28,18 @@ pub(crate) fn load_config() -> Result<(), String> {
     let home = HOME.get_or_init(|| home);
     setup::early();
     yi_runtime::set_catalog_cache_dir(home.join(".yi/catalog"));
+    // Invariant: `yi update` probes a release with `--version`, a probe and not a start, so it
+    // neither keeps the copy nor runs on it.
+    let probe = std::env::args().nth(1).as_deref() == Some("--version");
     let (config, migrations) = match read_at(&yi_runtime::settings::config_path(home)) {
-        Ok((loaded, Some(raw))) => {
+        Ok((loaded, Some(raw))) if !probe => {
             if let Err(error) = yi_runtime::settings::keep_last_good(home, &raw) {
                 eprintln!("warning: {error}; the last good copy of the config was not kept");
             }
             loaded
         }
-        Ok((loaded, None)) => loaded,
-        // Invariant: `yi update` probes a release with `--version`, so it never takes the copy.
-        Err(error) if std::env::args().nth(1).as_deref() == Some("--version") => return Err(error),
+        Ok((loaded, _)) => loaded,
+        Err(error) if probe => return Err(error),
         Err(error) => {
             let (loaded, text) = last_good(home, error)?;
             eprintln!("warning: {text}");
@@ -58,11 +60,14 @@ type Loaded = (UserConfig, Vec<ConfigMigration>);
 
 static LAST_GOOD: Mutex<Option<String>> = Mutex::new(None);
 
+/// Invariant: asked as a session opens, before its build reads the file again, so a file fixed
+/// since this process started says nothing.
 pub(crate) fn last_good_notice() -> Option<String> {
-    LAST_GOOD
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    let mut held = LAST_GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+    if held.is_some() && read_config(home()).is_ok() {
+        *held = None;
+    }
+    held.clone()
 }
 
 /// The copy [`yi_runtime::settings::keep_last_good`] kept, and the line saying it is in use; with
@@ -99,7 +104,7 @@ pub(crate) fn read_config(home: &Path) -> Result<Loaded, String> {
     read_at(&yi_runtime::settings::config_path(home)).map(|(loaded, _)| loaded)
 }
 
-fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
+pub(crate) fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -107,9 +112,28 @@ fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let loaded =
-        yi_types::config::parse(&raw).map_err(|error| format!("{}: {error}", path.display()))?;
+    let loaded = yi_types::config::parse(&raw)
+        .map_err(|error| format!("{}: {}", path.display(), unquoted(&error.to_string())))?;
     Ok((loaded, Some(raw)))
+}
+
+/// Invariant: no value from the file reaches the notice, which every client of the server gets;
+/// a quoted value (an API key pasted where a map belongs) becomes `"…"`, backticked keys stay.
+fn unquoted(error: &str) -> String {
+    let (mut out, mut inside, mut escaped) = (String::with_capacity(error.len()), false, false);
+    for c in error.chars() {
+        match (inside, escaped, c) {
+            (true, true, _) => escaped = false,
+            (true, false, '\\') => escaped = true,
+            (_, _, '"') => {
+                inside = !inside;
+                out.push_str(if inside { "\"…" } else { "\"" });
+            }
+            (true, false, _) => {}
+            (false, _, _) => out.push(c),
+        }
+    }
+    out
 }
 
 /// Invariant: nothing may read the config before this lands it, or the strict
@@ -140,10 +164,6 @@ pub(crate) fn config() -> Arc<UserConfig> {
 pub(crate) fn reload_config() {
     match read_config(home()) {
         Ok((fresh, _)) => {
-            LAST_GOOD
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
             *CONFIG
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(fresh));

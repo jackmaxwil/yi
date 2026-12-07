@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::user_config::{last_good, read_config};
+use crate::user_config::{last_good, read_at, read_config};
 use crate::{Args, effective_cwd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,11 +107,14 @@ fn config_parses(site: &Site) -> Finding {
 
 fn config_last_good(site: &Site) -> Finding {
     let shadow = yi_runtime::settings::last_good_path(&site.home);
-    match read_config(&site.home).map_err(|error| last_good(&site.home, error)) {
-        Ok(_) if shadow.exists() => ok(format!("{} is kept", shadow.display())),
-        Ok(_) => ok("none kept yet; the next start that loads config.json keeps one"),
-        Err(Ok((_, text))) => fail(text),
-        Err(Err(_)) => fail("no copy loads, so Yi does not start until config.json does"),
+    match read_config(&site.home).map(|_| read_at(&shadow)) {
+        Ok(Ok((_, Some(_)))) => ok(format!("{} loads", shadow.display())),
+        Ok(Ok((_, None))) => ok("none kept yet; the next start that loads config.json keeps one"),
+        Ok(Err(error)) => fail(format!("{error}; this build has no copy to start on")),
+        Err(error) => match last_good(&site.home, error) {
+            Ok((_, text)) => fail(text),
+            Err(_) => fail("no copy loads, so Yi does not start until config.json does"),
+        },
     }
 }
 

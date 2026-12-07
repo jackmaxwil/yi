@@ -95,6 +95,12 @@ type Bridge = (
     std::thread::JoinHandle<()>,
 );
 
+static START_NOTICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn set_start_notice(text: String) {
+    let _ = START_NOTICE.set(text);
+}
+
 /// Every session call happens inside the runtime context; `spawn_run` needs it.
 pub(crate) fn spawn_runtime_bridge(
     runtime: tokio::runtime::Runtime,
@@ -115,6 +121,9 @@ pub(crate) fn spawn_runtime_bridge(
     }
     if let Some(notice) = yi_types::settings::unset_roles_notice(&session.unset_roles()) {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
+    }
+    if let Some(notice) = START_NOTICE.get() {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice.clone())));
     }
     if let Some(notice) = crate::highlight::pack_notice() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));

@@ -1320,10 +1320,15 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 - `~/.yi/config.json` is the only config file, parsed strictly before dispatch and read again as each
   session starts, since the console's settings page saves it while workers run; every struct is `deny_unknown_fields`
   and `migrate` drops keys an older build read, reporting each. Each start that loads it keeps its
-  bytes, when they changed, as `~/.yi/config.last-good.json` (0600, renamed into place); a start
-  whose file fails runs on that copy, naming the key, the file and the copy's time on stderr and in a
-  `_yi/notice` opening every session, and never rewrites the file; `yi --version` never takes the copy,
-  so `yi update`'s probe refuses a release that cannot read the file. Keys: `model`, `thinking`,
+  bytes, when they changed, as `~/.yi/config.last-good.json` (0600, renamed into place), so a file
+  broken since the last start that loaded it (a hand edit, a typo) does not stop Yi: a start whose
+  file fails runs on that copy, never rewrites the file, and names the error (values in it elided),
+  the file and the copy's time on stderr, as a `_yi/notice` opening each ACP session its worker opens
+  or resumes while the file still fails, and as a notice opening a solo TUI session; `yi doctor`'s
+  `last-good` row fails while it is in use or when this build cannot read it. A key a newer build
+  wrote is not covered: that build's first start keeps the copy with the key in it. `yi --version`,
+  a probe and not a start, neither keeps nor takes the copy, so `yi update`'s probe refuses a
+  release that cannot read the file. Keys: `model`, `thinking`,
   `models{primary,summarizer,advisor,classifier,selector,webSearch}`, `webSearch{engine}`,
   `bash{autoBackgroundMs}`, `plans{dir}`, `plan{staleReminderTurns}`, `mcp{enabled,tokenStore}`,
   `kernel{prewarm}`, `console{autoSide}`,

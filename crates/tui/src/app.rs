@@ -228,7 +228,7 @@ mod working;
 pub use crate::frame::next_spinner_wake;
 pub(crate) use asks::custom_cell;
 pub(crate) use bridge::spawn_runtime_bridge;
-pub use bridge::{forward, submit};
+pub use bridge::{forward, set_start_notice, submit};
 pub use options::TuiOptions;
 
 impl App {

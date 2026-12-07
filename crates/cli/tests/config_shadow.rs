@@ -20,7 +20,8 @@ const GOOD: &str = r#"{
   "console": { "sidebar": "hidden", "projectOrder": ["/tmp/other-root"] },
   "mcp": { "enabled": false },
   "bash": { "autoBackgroundMs": 60000 },
-  "plans": { "dir": "docs/plans" }
+  "plans": { "dir": "docs/plans" },
+  "memory": { "importClaude": false }
 }
 "#;
 
@@ -45,10 +46,10 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// A key a newer build wrote (#2023) once stopped every start; now Yi runs on the copy the last
-/// good start kept, says so on stderr and in a new session, and never rewrites the user's file.
+/// A hand edit that breaks one key among many good ones once stopped every start; now Yi runs on
+/// the copy the last good start kept, says so, and never rewrites the user's file.
 #[test]
-fn one_bad_key_runs_on_the_last_good_copy_and_every_new_session_says_so() -> TestResult {
+fn one_bad_key_runs_on_the_last_good_copy_and_says_so() -> TestResult {
     let workspace = Workspace::new("config-shadow")?;
     let [config, shadow] = paths(&workspace);
     std::fs::write(&config, GOOD)?;
@@ -70,11 +71,7 @@ fn one_bad_key_runs_on_the_last_good_copy_and_every_new_session_says_so() -> Tes
     );
     assert_eq!(std::fs::read_to_string(&config)?, bad());
     assert_eq!(std::fs::read_to_string(&shadow)?, GOOD);
-    let doctor = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
-    let rows: Value = serde_json::from_slice(&doctor.stdout)?;
-    let row = (rows.as_array().ok_or("doctor rows")?.iter())
-        .find(|row| row["name"] == "last-good")
-        .ok_or_else(|| format!("no last-good row in {rows}"))?;
+    let row = doctor_row(&workspace, "last-good")?;
     assert_eq!(row["status"], "fail", "{row}");
     assert!(
         row["detail"]
@@ -82,7 +79,113 @@ fn one_bad_key_runs_on_the_last_good_copy_and_every_new_session_says_so() -> Tes
             .is_some_and(|said| said.contains("dock")),
         "{row}"
     );
+    let memory = doctor_row(&workspace, "claude-memory")?;
+    let off = (memory["detail"].as_str())
+        .is_some_and(|said| said.starts_with("memory.importClaude is off"));
+    assert!(
+        off,
+        "the copy's opt-out reaches readers outside the start: {memory}"
+    );
+    Ok(())
+}
 
+fn doctor_row(workspace: &Workspace, name: &str) -> Result<Value, Box<dyn Error>> {
+    let doctor = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
+    let rows: Value = serde_json::from_slice(&doctor.stdout)?;
+    let row = (rows.as_array().ok_or("doctor rows")?.iter())
+        .find(|row| row["name"] == name)
+        .ok_or_else(|| format!("no {name} row in {rows}"))?;
+    Ok(row.clone())
+}
+
+/// The run takes its settings from the copy: the model is set nowhere but there, so a copy read
+/// as an empty config would end `yi ask` with "no model configured".
+#[test]
+fn a_run_on_the_copy_takes_the_copys_settings() -> TestResult {
+    let workspace = Workspace::new("config-shadow-ask")?;
+    let [config, shadow] = paths(&workspace);
+    std::fs::write(&shadow, GOOD)?;
+    std::fs::write(&config, bad())?;
+    let asked = workspace.yi(&["ask", "hello"])?;
+    assert_eq!(asked.status.code(), Some(0), "{}", stderr(&asked));
+    Ok(())
+}
+
+/// Each session a worker opens or resumes starts with the notice while the file is broken, and
+/// none does once the file loads again, though the worker started on the copy.
+#[test]
+fn every_session_opens_with_the_notice_until_the_file_loads() -> TestResult {
+    let workspace = Workspace::new("config-shadow-sessions")?;
+    let [config, shadow] = paths(&workspace);
+    std::fs::write(&shadow, GOOD)?;
+    std::fs::write(&config, bad())?;
+    let home = workspace.0.join("home");
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(
+        crate::yi_bin::yi_command(&home),
+        &workspace.project(),
+        &["--model", "faux/faux-1"],
+    )?;
+    client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = json!({"cwd": workspace.project(), "mcpServers": []});
+    let first_update = |frames: &[Value]| {
+        let update = frames
+            .iter()
+            .find(|frame| frame["method"] == "session/update");
+        update.map(|frame| frame["params"]["update"].clone())
+    };
+    let mut id = String::new();
+    for n in ["2", "3"] {
+        let frames = client.request(n, "session/new", cwd.clone())?;
+        let first = first_update(&frames).ok_or_else(|| format!("no update in {frames:?}"))?;
+        assert_eq!(first["sessionUpdate"], "_yi/notice", "{frames:?}");
+        assert!(
+            first["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("dock"))
+        );
+        id = (frames.last())
+            .and_then(|frame| frame["result"]["sessionId"].as_str())
+            .ok_or("no id")?
+            .to_owned();
+        let built = |frame: &Value| frame["params"]["sessionId"] == id.as_str();
+        client.read_until(|frame| {
+            built(frame) && frame["params"]["update"]["sessionUpdate"] == "_yi/config"
+        })?;
+    }
+    client.request("4", "session/close", json!({"sessionId": id}))?;
+    let resume = json!({"sessionId": id, "cwd": workspace.project()});
+    let frames = client.request("5", "session/resume", resume.clone())?;
+    let first = first_update(&frames).ok_or_else(|| format!("no update in {frames:?}"))?;
+    assert_eq!(first["sessionUpdate"], "_yi/notice", "{frames:?}");
+
+    std::fs::write(&config, GOOD)?;
+    client.request("6", "session/close", json!({"sessionId": id}))?;
+    let frames = client.request("7", "session/resume", resume)?;
+    assert!(
+        first_update(&frames).is_none_or(|update| update["sessionUpdate"] != "_yi/notice"),
+        "{frames:?}"
+    );
+    client.finish()
+}
+
+/// A value pasted where a map belongs, an API key say, is quoted by the parse error; the notice
+/// goes to every client of the server, so neither it nor stderr may carry the value.
+#[test]
+fn a_misplaced_value_never_reaches_the_notice_or_stderr() -> TestResult {
+    let workspace = Workspace::new("config-shadow-secret")?;
+    let [config, shadow] = paths(&workspace);
+    std::fs::write(&shadow, GOOD)?;
+    let secret = "pasted-value-7f3a";
+    std::fs::write(
+        &config,
+        GOOD.replace(r#"{ "enabled": false }"#, &format!("\"{secret}\"")),
+    )?;
+    let ran = start(&workspace)?;
+    let said = stderr(&ran);
+    assert!(
+        said.contains("last good copy") && !said.contains(secret),
+        "{said}"
+    );
     let frames = workspace.acp(
         &["--model", "faux/faux-1"],
         &[
@@ -92,14 +195,49 @@ fn one_bad_key_runs_on_the_last_good_copy_and_every_new_session_says_so() -> Tes
                 "params": {"cwd": workspace.project(), "mcpServers": []}}),
         ],
     )?;
-    let notice = frames
-        .iter()
+    let notice = (frames.iter())
         .find(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/notice")
         .and_then(|frame| frame["params"]["update"]["text"].as_str())
         .ok_or_else(|| format!("no _yi/notice in {frames:?}"))?;
     assert!(
-        notice.contains("dock") && notice.contains("last good copy"),
+        notice.contains("line 8") && !notice.contains(secret),
         "{notice}"
+    );
+    Ok(())
+}
+
+/// The solo TUI draws over the stderr line, so its session opens with the same notice in-app.
+#[test]
+fn a_solo_session_on_the_copy_shows_the_notice() -> TestResult {
+    let workspace = Workspace::new("config-shadow-tui")?;
+    let [config, shadow] = paths(&workspace);
+    std::fs::write(&shadow, GOOD)?;
+    std::fs::write(&config, bad())?;
+    let (keys, frames) = (workspace.0.join("keys"), workspace.0.join("frames"));
+    std::fs::write(&keys, "wait-frame 5000 faux-1\nquit\n")?;
+    let drove = crate::yi_bin::yi_command(&workspace.0.join("home"))
+        .args([
+            "tui",
+            "--headless",
+            "--model",
+            "faux/faux-1",
+            "--size",
+            "250x30",
+        ])
+        .arg("--session-dir")
+        .arg(workspace.0.join("sessions"))
+        .arg("--keys")
+        .arg(&keys)
+        .arg("--frames")
+        .arg(&frames)
+        .current_dir(workspace.project())
+        .output()?;
+    assert!(drove.status.success(), "{}", stderr(&drove));
+    let entries = crate::session_files::frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    assert!(
+        last.lines().any(|row| row.contains("unknown field `dock`")),
+        "{last}"
     );
     Ok(())
 }
@@ -115,6 +253,22 @@ fn the_update_probe_refuses_a_config_it_cannot_read_even_with_a_copy_kept() -> T
     let probed = workspace.yi(&["--version"])?;
     assert_eq!(probed.status.code(), Some(2));
     assert!(stderr(&probed).contains("dock"), "{}", stderr(&probed));
+    std::fs::remove_file(&shadow)?;
+    std::fs::write(&config, GOOD)?;
+    assert_eq!(workspace.yi(&["--version"])?.status.code(), Some(0));
+    assert!(!shadow.exists(), "a probe is not a start and keeps no copy");
+    Ok(())
+}
+
+/// A copy this build cannot read is no fallback, so `yi doctor` fails it while the file loads.
+#[test]
+fn the_doctor_fails_a_copy_this_build_cannot_read() -> TestResult {
+    let workspace = Workspace::new("config-shadow-doctor")?;
+    let [config, shadow] = paths(&workspace);
+    std::fs::write(&config, GOOD)?;
+    std::fs::write(&shadow, bad())?;
+    let row = doctor_row(&workspace, "last-good")?;
+    assert_eq!(row["status"], "fail", "{row}");
     Ok(())
 }
 

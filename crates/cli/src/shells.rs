@@ -66,6 +66,9 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         .lane()
         .and_then(|lane| lane.row())
         .map(|(_, row)| row);
+    if let Some(text) = crate::last_good_notice() {
+        yi_tui::app::set_start_notice(text);
+    }
     let options = yi_tui::TuiOptions {
         model: model.clone(),
         session_name: session_name.clone(),

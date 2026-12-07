@@ -466,6 +466,7 @@ impl AcpState {
             "session/resume" => {
                 let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
+                self.emit_start_notices(&id, params);
                 let store = match self.store_of(&id) {
                     Some(store) => store,
                     None => self
@@ -477,7 +478,6 @@ impl AcpState {
                     .map(|entry| crate::replay::branch_after(&store, entry))
                     .transpose()?;
                 self.lend_resumed(&id, lent)?;
-                self.emit_start_notices(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
