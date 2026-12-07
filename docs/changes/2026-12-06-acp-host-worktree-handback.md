@@ -1,6 +1,7 @@
 ---
 issue: Closes #2706
 cut: none crates/cli/tests/acp_host.rs
+cut: none python/yi_sdk/tests/test_host.py
 raise: crate acp +14
 raise: crate types +71
 raise: tests +147
