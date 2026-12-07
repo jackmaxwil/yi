@@ -793,7 +793,6 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
         let warm = Arc::clone(&service);
         tokio::spawn(async move { warm.prewarm().await });
     }
-
     let mut tools = (wiring.tools)();
     crate::web_search::wire_search(&wiring, &mut tools, &resolver, session.screeners());
     let ipython = crate::kernel_tools::ipython_tool(Arc::clone(&service), Some(calls));
@@ -803,6 +802,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle(), &tools));
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
+    crate::session_tools::wire_tools(&mut tools, &wiring, session.store_id_hook()());
     crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));

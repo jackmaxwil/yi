@@ -64,8 +64,22 @@ pub fn handle_terminal_event(
                 MouseEventKind::ScrollDown => Some(BottomMouse::ScrollDown),
                 _ => None,
             };
-            if let Some(event) = event {
-                app.handle_bottom_mouse(event);
+            if app.bottom_open() {
+                if let Some(event) = event {
+                    app.handle_bottom_mouse(event);
+                }
+            } else if let Some(BottomMouse::Down(x, y)) = event {
+                if let Some(action) = app.offer_action_at(x, y) {
+                    submit_line(
+                        app,
+                        cmd_tx,
+                        crate::hits::offer_choice_text(&action),
+                        Vec::new(),
+                    );
+                } else if let Some(action) = app.session_action_at(x, y) {
+                    app.pending_open_session = Some(action);
+                    app.scheduler.request();
+                }
             }
         }
         CtEvent::Key(key_event) if key_event.kind != KeyEventKind::Release => {

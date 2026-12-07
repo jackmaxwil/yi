@@ -80,7 +80,6 @@ pub struct ToolCell {
     /// merged from the call's arguments and its result.
     pub details: Value,
 }
-
 type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
 
 #[derive(Default)]
@@ -449,6 +448,7 @@ impl ToolCell {
                 )));
             }
         }
+        body.extend(self.action_lines(theme));
         crate::card::card(Line::from(spans), &chips, body, width, theme, self.status)
     }
 

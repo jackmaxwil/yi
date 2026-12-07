@@ -822,3 +822,11 @@ todo tool + loop coupling | `todo_drive::an_edit_in_a_root_session_adds_one_driv
 todo tool + loop coupling | `todo_drive::a_drive_rows_done_is_held_until_printed_output_and_a_picture`
 todo tool + loop coupling | `todo_drive::the_stop_ladder_names_what_closes_a_running_drive_row`
 todo tool + loop coupling | `ask_drive::an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back`
+mail between sessions | `session_tools::session_new_creates_a_full_session_with_a_name` (T0)
+mail between sessions | `session_tools::session_search_finds_a_session_by_transcript_text` (T0)
+mail between sessions | `session_tools::session_search_excludes_the_session_that_called_it` (T0)
+TUI | `toolcells::a_session_tool_card_shows_an_open_action_for_each_session` (T0)
+console right-click menu and pane close mark | `toolcells::a_session_tool_card_shows_an_open_action_for_each_session` (T0)
+mail between sessions | `session_tools::offer_presents_do_here_and_new_parent` (T0)
+TUI | `toolcells::an_offer_card_shows_do_here_and_a_new_parent` (T0)
+console right-click menu and pane close mark | `toolcells::an_offer_card_shows_do_here_and_a_new_parent` (T0)

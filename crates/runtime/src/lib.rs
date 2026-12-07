@@ -66,6 +66,7 @@ pub mod schema;
 mod scratch;
 pub mod select;
 pub mod session;
+pub mod session_tools;
 pub mod settings;
 mod show;
 pub mod skills;

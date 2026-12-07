@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use super::App;
 use crate::client::Outbound;
+use crate::layout::PaneId;
 use crate::model::{SessionId, SessionRow, SessionStatus};
 
 impl App {
@@ -43,6 +44,9 @@ impl App {
             );
         }
         self.mark_seen(outbound, &session);
+        if let Some(prompt) = self.pending_prompts.remove(&session) {
+            self.send_prompt_text(outbound, &session, prompt);
+        }
     }
 
     pub(super) fn merge_worker_list(&mut self, result: &Value) {
@@ -153,6 +157,31 @@ impl App {
                 pinned,
             });
         }
+    }
+}
+
+impl App {
+    pub(crate) fn choose_offer(
+        &mut self,
+        outbound: &Outbound,
+        pane_id: PaneId,
+        action: yi_tui::hits::OfferAction,
+    ) {
+        let session = self
+            .state
+            .panes
+            .get(&pane_id)
+            .and_then(|pane| match &pane.content {
+                crate::model::PaneContent::Session { session, .. } => session.clone(),
+                _ => None,
+            });
+        let Some(session) = session else {
+            self.note("no session in this pane can take the offer");
+            return;
+        };
+        let text = yi_tui::hits::offer_choice_text(&action);
+        self.send_prompt_text(outbound, &session, text);
+        self.dirty = true;
     }
 }
 
