@@ -91,7 +91,7 @@ impl App {
             return;
         }
         let (home, zone) = (self.state.focused_pane_id(), self.state.zone);
-        if self.open_watch(session, job).is_ok() {
+        if self.show_job(session, job, false).is_ok() {
             if let (Some(home), Some(tab)) = (home, self.state.tab_mut()) {
                 tab.layout.focus_pane(home);
             }
@@ -258,6 +258,31 @@ mod tests {
 #[cfg(test)]
 mod auto {
     use super::*;
+
+    #[test]
+    fn repeated_updates_reuse_the_watch() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/r".to_owned(), theme);
+        let home = app.state.focused_pane_id().ok_or("a pane")?;
+        let session = SessionId("s1".to_owned());
+        let pane = app.state.panes.get_mut(&home).ok_or("the pane")?;
+        pane.content = PaneContent::Session {
+            session: Some(session.clone()),
+            chat: None,
+        };
+        app.state.auto_watch = true;
+        let moved = acp::SessionUpdate::ToolCallUpdate(
+            acp::ToolCallUpdate::new("c1").raw_output(json!({"job": 4, "backgrounded": true})),
+        );
+        app.absorb_job(&session, &moved);
+        app.absorb_job(&session, &moved);
+        let watches = app.state.panes.values().filter(|pane| {
+            matches!(&pane.content, PaneContent::Terminal(pty) if pty.watching().is_some())
+        }).count();
+        assert_eq!(watches, 1, "a repeated update must not duplicate the watch");
+        assert_eq!(app.state.focused_pane_id(), Some(home));
+        Ok(())
+    }
 
     /// Dies with `console.autoWatch` off opening a pane, on opening none, or taking the keys.
     #[test]

@@ -72,7 +72,8 @@ impl Watch {
                 .cut
                 .saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
         }
-        (self.command, self.next, self.dropped) = (output.command, output.next, output.dropped);
+        (self.command, self.next) = (output.command, output.next);
+        self.dropped = self.dropped.saturating_add(output.dropped);
         if output.done {
             let code = output.exit_code.map(|code| format!("exited {code}"));
             self.ended

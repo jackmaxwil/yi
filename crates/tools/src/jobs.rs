@@ -327,10 +327,10 @@ impl Jobs {
             .map(|(id, job)| render(*id, job))
     }
 
-    pub(crate) fn report_for(&self, id: JobId, owner: Option<JobOwner>) -> Option<JobReport> {
+    pub fn report_for(&self, id: JobId, owner: Option<JobOwner>) -> Option<JobReport> {
         self.lock()
             .get(&id.0)
-            .filter(|job| owned_by(job, owner))
+            .filter(|job| !job.retired && owned_by(job, owner))
             .map(|job| render(id.0, job))
     }
 

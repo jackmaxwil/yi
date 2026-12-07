@@ -70,6 +70,30 @@ fn watching(at: u64) -> Result<Model, Box<dyn std::error::Error>> {
     Ok(model)
 }
 
+#[test]
+fn dropped_bytes_remain_visible_across_reads() -> Check {
+    let mut model = watching(1_000)?;
+    let first = tick(&mut model, 1_000)?;
+    let output = json!({"command": "cargo build", "text": "one\n", "next": 104,
+        "dropped": 100, "done": false});
+    reply(&mut model, &first, json!({"result": output}))?;
+    let second = tick(&mut model, 1_000 + POLL.0)?;
+    let output = json!({"command": "cargo build", "text": "two\n", "next": 108,
+        "dropped": 0, "done": false});
+    reply(&mut model, &second, json!({"result": output}))?;
+    assert_eq!(
+        read(&model, 3)?.dropped,
+        100,
+        "a later read erased the cut notice"
+    );
+    let third = tick(&mut model, 1_000 + 2 * POLL.0)?;
+    let output = json!({"command": "cargo build", "text": "three\n", "next": 164,
+        "dropped": 50, "done": false});
+    reply(&mut model, &third, json!({"result": output}))?;
+    assert_eq!(read(&model, 3)?.dropped, 150, "both gaps must be counted");
+    Ok(())
+}
+
 /// Dies with a watch that reads from the wrong offset, asks again before its answer or its
 /// poll, loses a line break, or keeps asking after its job settled.
 #[test]
