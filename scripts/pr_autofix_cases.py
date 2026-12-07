@@ -39,9 +39,9 @@ def loop_selfcheck(m):
                 got = err
             return got, calls
 
-        def writes(listed, cwd, model, prompt):
+        def writes(listed, cwd, model, prompt, text="fixed\n"):
             for n in listed:
-                (cwd / f"f{n}.txt").write_text("fixed\n")
+                (cwd / f"f{n}.txt").write_text(text)
             return {"summary": f"fixed {listed}", "declined": []}
         # The cheap tier changes nothing on every turn; the attempt climbs, and the tier above fixes it with the transcript.
         got, calls = run(1, lambda listed, cwd, model, prompt: writes(listed, cwd, model, prompt) if model == m.TIERS[1][0] else None)
@@ -89,6 +89,48 @@ def loop_selfcheck(m):
                 or "Put back" in got[0] \
                 or len(calls) != 2 or "HOOKRED" not in calls[1][1]:
             errs.append(f"a cap in the second batch read {got!r} after {len(calls)} call(s), not the hook-passed first batch kept")
+        # #2692: a worker killed mid-fix pushes what its commit hook had passed, as the hook judged it, and says what waits.
+        head = m.sh(tmp, "git", "rev-parse", "origin/hooked").stdout.strip()
+        kill = m.Slow("the fixer's worker (fix) was still running 5040 s in, past its pass's end, so it and its processes were killed")
+
+        def cut(k, behave):
+            asked = []
+
+            def stand_in(prompt, schema, cwd, **kw):
+                asked.append(kw["model"])
+                said = behave([int(n) for n in m.re.findall(r"^(\d+)\. \[", prompt, m.re.M)], m.pathlib.Path(cwd), len(asked))
+                if said is None:
+                    raise kill
+                return said
+            m.sh(tmp, "git", "push", "-q", "-f", "origin", f"{head}:refs/heads/hooked"); m.sh(tmp, "git", "fetch", "-q", "origin")
+            try:
+                fields = m.fix({"number": 7, "title": "t", "body": body, "head": {"sha": head, "ref": "hooked"}, "base": {"ref": "main"}}, ask=stand_in,
+                               root=tmp, kind="findings", rnd={"n": 3, "verdict": "blocked", "findings": found(k)})
+            except RuntimeError as err:
+                fields = err
+            m.sh(tmp, "git", "fetch", "-q", "origin")
+            at = lambda path: m.sh(tmp, "git", "show", f"origin/hooked:{path}").stdout
+            return fields, asked, m.sh(tmp, "git", "log", "--format=%an|%s", f"{head}..origin/hooked").stdout.splitlines(), at
+        mine = lambda fields, log: isinstance(fields, dict) and fields.get("touched") == ["f1.txt", "f2.txt", "f3.txt"] and len(log) == 2 \
+            and log[0].startswith(f"{m.pr_review.BOT}|{m.RATCHET}") and log[1].startswith(f"{m.pr_review.BOT}|Answer the findings")
+        # Refused on each of its first tier's turns and passed on the next tier's, then killed in its second batch: the code,
+        # then the Ratchet the hook judged it with, signed by the tier whose turn passed.
+        fields, asked, log, at = cut(4, lambda listed, cwd, n: writes(listed, cwd, None, "", "one HOOKRED\n" if n <= m.TIER_TURNS else "one\n") if n <= m.TIER_TURNS + 1 else None)
+        pushed = m.sh(tmp, "git", "show", "-s", "--format=%B", "origin/hooked").stdout
+        if not mine(fields, log) or "was killed" not in fields["summary"] or len(asked) != m.TIER_TURNS + 2 or fields.get("model") != asked[-2] \
+                or f"with {asked[-2]};" not in pushed or "finding(s) 4." not in pushed or not m.pr_review.answered(pushed, 3, 7) \
+                or at("scripts/guardrails/baselines/request_budget.json") != "one\n":
+            errs.append(f"a worker killed in its second batch read {fields!r} after {asked}, pushed {log} and {pushed[:300]!r}, not the batch as the hook passed it")
+        # Killed while answering the hook's refusal of its second batch: the first is pushed and the refused one is not.
+        fields, _, log, at = cut(6, lambda listed, cwd, n: writes(listed, cwd, None, "", "two\n" if n == 1 else "two HOOKRED\n") if n < 3 else None)
+        if not mine(fields, log) or at("f4.txt") != "a bug\n":
+            errs.append(f"a worker killed after the hook refused its second batch read {fields!r} and pushed {log}, f4.txt {at('f4.txt')!r}")
+        # A second batch that only declined changed no file, so the push stays the first batch's and names 4 to 6 as waiting still.
+        fields, _, log, at = cut(7, lambda listed, cwd, n: writes(listed, cwd, None, "", "three\n") if n == 1 else
+                                 {"summary": "all wrong", "declined": [{"n": i, "reason": "f.txt:1 shows it"} for i in listed]} if n == 2 else None)
+        pushed = m.sh(tmp, "git", "show", "-s", "--format=%B", "origin/hooked").stdout
+        if not mine(fields, log) or "finding(s) 4, 5, 6, 7." not in pushed:
+            errs.append(f"a worker killed after a batch of declines read {fields!r} and pushed {log} saying {pushed[:400]!r}")
         # A finding on the description is answered in `body`; one whose `old` is not in its section is refused and turned again.
         tries = iter([[dict(edit[0], old="ignored by older readers, it says")], edit])
         got, calls = run(1, lambda listed, cwd, model, prompt: {"summary": "the description was wrong", "declined": [], "body": next(tries, edit)}, findings=told)
@@ -445,6 +487,21 @@ def gate_selfcheck(m):
         finally:
             vars(m).update(NEEDS=real_needs, in_worker=real_worker)
             m.LACKS.clear()
+        # A fix's turns stop at `ends` and its worker is killed only at `wall`: the commit hook after the last turn needs the time between.
+        ends, wall, deadlines = m.time.time() + 1000, m.time.time() + 4000, []
+
+        def stands_in(work, op, args, deadline):
+            deadlines.append((args["ends"], deadline))
+            raise m.Handoff("stood in")
+        vars(m).update(in_worker=stands_in)
+        try:
+            m.fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, ends=ends, wall=wall)
+        except m.Handoff:
+            pass
+        finally:
+            vars(m).update(in_worker=real_worker)
+        if deadlines != [(ends, wall)]:
+            errs.append(f"a fix whose turns end at {ends:.0f} and whose pass ends at {wall:.0f} gave its worker {deadlines}")
         # The same evidence at the same tier is bought once: a lane that names a.txt, on a head that already paid for it.
         git("checkout", "-q", "-f", "-b", "again", "origin/main"); (tmp / "a.txt").write_text("bug\n")
         (tmp / "lane.sh").write_text("if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi\n")
@@ -1149,6 +1206,12 @@ def outage_flow_selfcheck(m):
         meta = m.re.search(r"yi-autofix-meta[^\n]*", posted[-1]).group(0)
         if said != "missed" or f"arm={want[1]}" not in meta or f"tier={m.TIER_NAMES[m.TIERS.index(want[0])]}" not in meta:
             errs.append(f"a missed attempt in the tier split left its arm {want} off its row: {meta}")
+        # A pass gives a fix 45 minutes of turns and its own end as the only kill: #2692 was killed at 46 minutes of a 90-minute pass.
+        notes[:], given, pass_ends = [], [], m.time.time() + m.PASS_SECS
+        with m.mock.patch.object(module, "fix", lambda pr, **kw: given.append((kw["ends"], kw.get("wall"))) or (_ for _ in ()).throw(m.Handoff("stood in"))):
+            m.attempt("o/r", pr, AREA, False, None, 0.0, pass_ends)
+        if len(given) != 1 or given[0][1] != pass_ends or not given[0][0] <= pass_ends - 600:
+            errs.append(f"a pass ending at {pass_ends:.0f} gave its fix (turns' end, kill) {given}")
     finally:
         for (mod, name), value in zip(stub, saved):
             setattr(mod, name, value)
