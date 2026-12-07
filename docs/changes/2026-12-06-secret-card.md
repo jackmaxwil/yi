@@ -1,6 +1,7 @@
 ---
 issue: #2686
 decision: a secret is entered into its own card, not the chat composer | the composer flag left the value in prompt history and in scope of the rewriter, spelling assist and the external editor, while a dim notice line was the only sign that the field existed, and an invalid name could reach the placeholder and keychain | delete the card, restore `Composer::set_masked` and the `/secret` notice line, and keep only the CLI verbs
+ledger=: secret store | 7, 8 | core | H | M | the model writes `{{secret:name}}` while the value stays in a `yi __broker` process, filled into a loopback route's header or a contained command after a consent row, and kept in the keychain with no read-back; `/secret <name>` and `yi secret add` share one `SecretName` grammar, the TUI and `yi console` draw the same card with its destination before Enter, grouped dots, a Tab peek and a typed green or red outcome, and a cancelled value never leaves the card (`secret_field::a_secret_is_kept_once_and_never_sent_as_text`, `secret_field::a_secret_never_comes_back_from_prompt_history`, T0)
 growth: +551 src and test lines in this change; the `RequestKind` enum moved out of a console file past its ceiling rather than growing it, the composer mask branch and the three secret methods were deleted, and the card reuses `BottomView` instead of adding a second input surface.
 raise: crate acp +16
 raise: crate cli +10
@@ -8,7 +9,7 @@ raise: crate console +26
 raise: crate runtime +2
 raise: crate tui +408
 raise: crate types +55
-raise: tests +216
+raise: tests +223
 cut: none crates/tui/src/composer.rs
 cut: none crates/tui/src/app.rs
 cut: none crates/console/src/app.rs

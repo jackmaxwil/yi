@@ -121,7 +121,7 @@ fn a_path_is_not_a_secret_name() -> TestResult {
 }
 
 #[test]
-fn escape_cancels_without_sending_anything() -> TestResult {
+fn escape_cancels_without_history_or_a_command() -> TestResult {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = app();
     open_secret(&mut app, &tx, "github.token");
@@ -130,6 +130,13 @@ fn escape_cancels_without_sending_anything() -> TestResult {
     press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
     let seen = commands(&mut rx);
     assert!(seen.is_empty(), "{seen:?}");
+    press(&mut app, &tx, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    type_text(&mut app, &tx, "ghp");
+    assert!(
+        !app.composer_text().contains(VALUE),
+        "cancel left the value in prompt history: {}",
+        app.composer_text()
+    );
     Ok(())
 }
 
