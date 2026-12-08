@@ -164,7 +164,7 @@ pub fn card(
         .collect();
     let skip = {
         let all = asked.clone();
-        wrapping(tokens, Button::Ghost, "Skip", Some("s"))
+        wrapping(tokens, Button::Ghost, "s  Skip", None)
             .key(format!("{card}.skip"))
             .on_press(move |win: &mut Win| answer(win, pane, &all, SKIPPED.to_owned()))
     };
