@@ -348,9 +348,13 @@ pub fn run(native: bool) {
     {
         hub.hold();
     }
-    // Invariant: only the native app reads the user's own files; a scene or a test is
-    // given a folder of its own, or none.
-    if native && let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), start::Files::app()) {
+    // Invariant: only the native app reads the user's own files; a headless run is given a
+    // folder of its own with `--files`, or none.
+    let files = match native {
+        true => start::Files::app(),
+        false => start::Files::told(rune::extra_args()),
+    };
+    if let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), files) {
         // The Keys rows go in before the file is read, so a key the user set is found; a
         // scene's settings list would otherwise start with seventy of them.
         let keys = yd_core::command::keys::settings(&command_box::table(&hub));

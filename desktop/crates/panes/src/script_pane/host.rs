@@ -43,7 +43,9 @@ ctx, the only way out of the sandbox:
   ctx.store.get(key), ctx.store.set(key, value): the pane's own store, 256 KiB, kept
   ctx.feed(\"threads\" | \"findings\" | \"logs\"): the app's rows, read only, newest 200
 
-The app reloads the pane when either file is saved; it keeps its store.";
+The app reloads the pane when either file is saved; it keeps its store. It writes status.json \
+beside them: {\"version\", \"error\" (null, or the failing line), \"pieces\", \"waiting\", \
+\"ungranted\"}. Read it a second after saving, and fix what error names.";
 
 /// The pieces module, `require(\"@yi/pane\")`: each piece is a plain object the app draws.
 const PIECES: &str = r#"(function (require, module, exports) {

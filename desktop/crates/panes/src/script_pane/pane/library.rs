@@ -125,6 +125,8 @@ pub struct Plugin {
     reached: BTreeSet<String>,
     /// The URLs its last run read, the first [`MAX_ADDRESSES`]: answers it still draws from.
     reads: BTreeSet<String>,
+    /// The `status.json` last handed to the disk: written again only when it changes.
+    said: Option<String>,
 }
 
 impl Plugin {
@@ -155,6 +157,7 @@ impl Plugin {
             pending: BTreeSet::new(),
             reached: BTreeSet::new(),
             reads: BTreeSet::new(),
+            said: None,
         }
     }
 
@@ -251,6 +254,47 @@ impl Plugin {
         let mut b = self.bridge.try_borrow_mut().ok()?;
         let dirty = std::mem::take(&mut b.dirty);
         dirty.then(|| host::store_text(&b.store))
+    }
+
+    /// How the plugin stands, as the `status.json` its author reads: the loaded version, the
+    /// error if any, the pieces drawn, addresses never yet answered and hosts not switched on.
+    pub fn status(&self) -> String {
+        let bridge = self.bridge.try_borrow().ok();
+        let granted = |host: &&String| bridge.as_ref().is_some_and(|b| b.reach.contains(*host));
+        let mut off = self.reach().iter().filter(|host| !granted(host));
+        // An address answered before is being fetched again on its timer, not waited on: left
+        // out, the file is written when something changes and not on every refresh.
+        let answered = |url: &&String| {
+            bridge
+                .as_ref()
+                .is_some_and(|b| b.answers.contains_key(*url))
+        };
+        let mut waiting = self.pending.iter().filter(|url| !answered(url));
+        let list = |items: &mut dyn Iterator<Item = &String>| {
+            Json::Array(items.map(|item| Json::from(item.as_str())).collect())
+        };
+        let error = match (&self.manifest, &self.error) {
+            (Err(why), _) | (Ok(_), Some(why)) => Json::from(why.as_str()),
+            (Ok(_), None) => Json::Null,
+        };
+        let fields = [
+            ("version", Json::from(self.version)),
+            ("error", error),
+            ("pieces", Json::from(self.picture.len())),
+            ("waiting", list(&mut waiting)),
+            ("ungranted", list(&mut off)),
+        ];
+        let fields = fields.into_iter().map(|(k, v)| (k.to_owned(), v));
+        Json::Object(fields.collect()).to_string()
+    }
+
+    /// The status to write, once after each change.
+    fn unsaid(&mut self) -> Option<String> {
+        let now = self.status();
+        (self.said.as_ref() != Some(&now)).then(|| {
+            self.said = Some(now.clone());
+            now
+        })
     }
 
     pub fn store(&self) -> BTreeMap<String, Data> {
@@ -575,6 +619,11 @@ impl Library {
             }
             if let (Some(text), Some(dir)) = (plugin.unsaved(), &plugin.dir) {
                 asks.writes.push((dir.join("store.json"), text));
+            }
+            if let Some(dir) = plugin.dir.clone()
+                && let Some(text) = plugin.unsaid()
+            {
+                asks.writes.push((dir.join("status.json"), text));
             }
         }
         if std::mem::take(&mut self.changed) || !fresh.is_empty() || asks.drawn {
