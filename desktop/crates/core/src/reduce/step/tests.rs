@@ -15,6 +15,8 @@ mod pointed;
 #[cfg(test)]
 mod resume;
 #[cfg(test)]
+mod tree;
+#[cfg(test)]
 mod turn;
 #[cfg(test)]
 mod unknown;

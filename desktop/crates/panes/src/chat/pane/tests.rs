@@ -13,6 +13,7 @@ use super::{DEF, scenes};
 mod agents;
 mod composer;
 mod plan;
+mod tree;
 
 fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     let Ok(hub) = win.hub.try_borrow() else {

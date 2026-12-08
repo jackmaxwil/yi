@@ -1,5 +1,7 @@
 //! The thread list: titles, states, pins and what is unseen.
 
+pub mod tree;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +11,7 @@ use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildFlag;
 
 use crate::address::uri::{Address, AddressError};
-use crate::ids::{AgentId, ApprovalId, Millis, ThreadId};
+use crate::ids::{AgentId, ApprovalId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::agents::{self, Agent};
 use crate::reduce::state::Wire;
@@ -20,6 +22,9 @@ use crate::wire::frame::{Kept, Replay};
 use crate::wire::replay::Sync;
 use crate::wire::request::RequestId;
 use crate::wire::shapes::{AcpConfigOption, AcpStopReason};
+use yi_types::acp_method::AcpPlanResult;
+pub use yi_types::plan::doc::{Check, Plan, PlanTier};
+pub use yi_types::status_mark::StatusMark;
 
 /// What the server says a thread is doing.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,12 +113,25 @@ pub struct Thread {
     pub options: Vec<AcpConfigOption>,
     pub usage: Usage,
     pub transcript: Transcript,
+    /// Every stored entry, branches a rewind left included: what `/tree` lists.
+    pub entries: tree::Entries,
+    /// The plan ledger `/plantree` asked for, as it last read.
+    pub ledger: Option<Ledger>,
     pub work: Work,
     pub agents: Vec<Agent>,
     pub notes: Vec<Note>,
     /// The last update of each kind newer than this app, as written.
     pub extras: BTreeMap<String, Value>,
     pub sync: Sync,
+}
+
+/// The plan ledger as `_yi/plan` answered: the plan and the subplans its todos own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ledger {
+    Asked,
+    Read(Box<AcpPlanResult>),
+    /// The server's words for why there is none, such as no plan being open.
+    Refused(String),
 }
 
 /// Why a thread wants the user.
@@ -167,6 +185,8 @@ impl Thread {
             options: Vec::new(),
             usage: Usage::default(),
             transcript: Transcript::default(),
+            entries: tree::Entries::default(),
+            ledger: None,
             work: Work::default(),
             agents: Vec::new(),
             notes: Vec::new(),
@@ -300,6 +320,11 @@ impl Thread {
 
     /// Takes in entries the server just stored; gives the tool calls whose asks they answer.
     pub(crate) fn commit(&mut self, entries: Vec<Kept<Entry>>) -> Vec<CallId> {
+        entries.iter().for_each(|entry| self.entries.take(entry));
+        // The entry just stored comes last, after the ancestors it carried: the new leaf.
+        if let Some(Kept::Known(entry)) = entries.last() {
+            self.entries.leaf = Some(EntryId::new(entry.id()));
+        }
         let facts: Vec<Fact> = entries
             .into_iter()
             .filter_map(|entry| self.transcript.absorb(entry, true))
@@ -327,6 +352,14 @@ impl Thread {
                 if replay.stats.is_some() {
                     self.usage.ledger = replay.stats;
                 }
+                if whole {
+                    self.entries.clear();
+                }
+                replay
+                    .entries
+                    .iter()
+                    .for_each(|entry| self.entries.take(entry));
+                self.entries.leaf = replay.leaf.or(self.entries.leaf.take());
                 fold(&mut self.transcript, replay.entries, whole)
             }
         };

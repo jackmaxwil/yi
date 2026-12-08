@@ -79,6 +79,7 @@ pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
 pub const FORK: &str = "_yi/fork";
 pub const REWIND: &str = "_yi/rewind";
+pub const PLAN: &str = "_yi/plan";
 pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";

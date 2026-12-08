@@ -5,7 +5,7 @@ use yd_core::command::table::Route;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::step::commands::SLASH;
+use yd_core::reduce::step::commands::{SAY, SLASH};
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{META, colour};
@@ -14,12 +14,15 @@ use yd_ui::win::{Win, dispatch};
 use crate::chat::messages::line;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
-/// `_yi/slash` but the four [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 23] = [
+/// `_yi/slash` but the seven [`run`] opens here; Yi refuses any other word in its own words.
+pub(crate) const COMMANDS: [(&str, &str); 26] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
+    ("tree", "open the entry tree"),
+    ("editor", "edit the draft in an editor"),
     ("advisor", "ask the advisor"),
     ("plan", "open a plan"),
+    ("plantree", "show the plan tree"),
     ("goal", "set the session goal"),
     ("agents", "show the agents"),
     ("mcp", "manage MCP servers"),
@@ -43,6 +46,9 @@ pub(crate) const COMMANDS: [(&str, &str); 23] = [
         "install, start, stop or remove a local inference engine",
     ),
 ];
+
+/// What `/editor` says until Desktop can hand the draft to an external editor.
+const NO_EDITOR: &str = "/editor is not in Yi Desktop yet: edit the draft in the box";
 
 /// What a sent draft is.
 #[derive(Debug, PartialEq, Eq)]
@@ -103,6 +109,13 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
         }
         "theme" => {
             show_pane(win, tx, PaneKind::Themes);
+        }
+        "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
+        "plantree" => crate::chat::pane::tree::open_plan(win, tx, pane, key),
+        "editor" => {
+            if let Some(run) = super::thread_run(win, pane, SAY, Some(NO_EDITOR.to_owned())) {
+                dispatch(win, Msg::Command(Route::Wire, run));
+            }
         }
         _ => {
             if let Some(run) = super::thread_run(win, pane, SLASH, Some(line.to_owned())) {

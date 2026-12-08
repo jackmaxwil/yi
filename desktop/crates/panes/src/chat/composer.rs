@@ -265,7 +265,10 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event) {
         return true;
     }
-    event.key == rune::Key::Escape && *to == Send::Prompt && escape(win, pane)
+    let empty = |win: &mut Win| edit(win, pane).text.is_empty();
+    let twice =
+        |win: &mut Win, tx: &mut Tx| empty(win) && super::pane::tree::twice(win, tx, pane, key);
+    event.key == rune::Key::Escape && *to == Send::Prompt && (escape(win, pane) || twice(win, tx))
 }
 
 fn arm(win: &mut Win, pane: PaneId, turn: Option<usize>) {

@@ -14,7 +14,7 @@ use crate::msg::Effect;
 use crate::reduce::agents;
 use crate::reduce::pointed;
 use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
-use crate::reduce::threads::{MAX_THREADS, Run, Thread, Workdir};
+use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::usage::Tokens;
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::{Frame, Kept, Refusal, Update};
@@ -370,6 +370,12 @@ impl Wire {
                     self.thread(&told).answer(at, said);
                 }
             }
+            Asked::Plan(read) => {
+                self.thread(&read).ledger = Some(match serde_json::from_value(result) {
+                    Ok(ledger) => Ledger::Read(Box::new(ledger)),
+                    Err(why) => Ledger::Refused(format!("the plan did not read: {why}")),
+                });
+            }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Other { .. } => {}
         }
@@ -420,6 +426,12 @@ impl Wire {
                 self.thread(told).answer(at, message.clone());
             }
             (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
+            (Asked::Plan(read), Refusal::Server { message, .. }) => {
+                self.thread(read).ledger = Some(Ledger::Refused(message.clone()));
+            }
+            (Asked::Plan(read), other) => {
+                self.thread(read).ledger = Some(Ledger::Refused(other.to_string()));
+            }
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (
