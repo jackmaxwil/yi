@@ -1,4 +1,5 @@
 ---
+version: 0.1348.0
 issue: Refs #2754
 shares: #2727 it changes the fixer's daily cap, worker start and asker; this changes one pinned ledger line in a fixer case and touches none of those
 cut: none scripts/bot_meter.py
