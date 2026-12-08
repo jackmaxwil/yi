@@ -3022,6 +3022,49 @@ fn stats_rolls_sessions_up_by_day_and_window() -> TestResult {
     Ok(())
 }
 
+/// Dies when a host switch goes uncounted or is charged to the host it left: the session's last
+/// reply alone is rewritten to Wafer, so OpenRouter moved the route once, onto Wafer.
+#[test]
+fn stats_counts_each_host_switch_on_the_host_it_moved_to() -> TestResult {
+    let workspace = Workspace::new("rollup-switches")?;
+    let host = "\"details\":{\"provider\":\"Together\"}";
+    let mut replies = TOGETHER.split(host);
+    let head: Vec<&str> = replies.by_ref().take(30).collect();
+    let rest: Vec<&str> = replies.collect();
+    let moved = format!(
+        "{}{}{}",
+        head.join(host),
+        host.replace("Together", "Wafer"),
+        rest.join(host)
+    );
+    with_priced_sessions(&workspace, &moved)?;
+    let rows = rolled(&workspace, &["stats", "--by", "upstream", "--json"])?;
+    let switches = |key: &str| {
+        rows["rows"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["key"] == key)
+                .map(|row| (row["requests"].clone(), row["switches"].clone()))
+        })
+    };
+    let glm = "openrouter/z-ai/glm-5.3-flash";
+    assert_eq!(
+        switches(&format!("Wafer {glm}")),
+        Some((json!(1), json!(1))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Together {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Fireworks {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
+    Ok(())
+}
+
 /// A faux session whose every turn is a `plan` call, then the one text turn: the engine inside
 /// `yi ask` writes the session ledger and the journal itself. Returns the session file it wrote.
 fn plan_session(

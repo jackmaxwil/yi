@@ -411,6 +411,45 @@ fn an_unpriced_cache_write_takes_the_rest_of_the_charge() -> TestResult {
         (sum - 0.050003).abs() < 1e-9,
         "the parts add up to the charge: {cost:?}"
     );
+    assert!(
+        (part(&cost.output) - 0.00064).abs() < 1e-12,
+        "the output is the host's completions cost: {cost:?}"
+    );
+    Ok(())
+}
+
+/// Dies when the catalog's Kimi input rate stands in for what InferenceNet billed: $0.0731646
+/// for 27,098 uncached K3.1 Pro prompt tokens on 2026-12-07; the bundled catalog carries K2.6.
+#[test]
+fn the_hosts_own_prompt_and_completion_costs_set_the_parts() -> TestResult {
+    let model = model("moonshotai/kimi-k2.6")?;
+    let mut mapper = ChunkMapper::new(&model);
+    for chunk in [
+        json!({"id": "gen-1", "choices": [{"delta": {"content": "OK"}}]}),
+        json!({"id": "gen-1", "provider": "InferenceNet",
+               "choices": [{"delta": {}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 27098, "completion_tokens": 87, "cost": 0.0743391,
+                          "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                          "cost_details": {"upstream_inference_prompt_cost": 0.0731646,
+                                           "upstream_inference_completions_cost": 0.0011745}}}),
+    ] {
+        mapper.push_chunk(&chunk);
+    }
+    let Some(yi_types::event::AssistantMessageEvent::Done { message, .. }) = mapper.finish().pop()
+    else {
+        return Err("expected a done event".into());
+    };
+    let AgentMessage::Assistant { usage, .. } = message else {
+        return Err("expected an assistant message".into());
+    };
+    let part = |number: &serde_json::Number| number.as_f64().unwrap_or(f64::NAN);
+    let cost = &usage.cost;
+    assert!((part(&cost.input) - 0.0731646).abs() < 1e-12, "{cost:?}");
+    assert!((part(&cost.output) - 0.0011745).abs() < 1e-12, "{cost:?}");
+    assert_eq!(
+        (part(&cost.cache_read), part(&cost.cache_write)),
+        (0.0, 0.0)
+    );
     Ok(())
 }
 

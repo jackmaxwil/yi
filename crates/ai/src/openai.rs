@@ -582,19 +582,51 @@ pub(crate) fn parse_chunk_usage(raw: &Value, model: &Model) -> Usage {
         && let Some(total) = serde_json::Number::from_f64(cost)
     {
         usage.cost.total = total;
-        // Incident: Bedrock billed Kimi's cache writes while the catalog priced them at nothing,
-        // so the parts said $0 of a $1.69 charge; the write is what the charge leaves.
-        if usage.cache_write > 0 {
-            let part = |number: &serde_json::Number| number.as_f64().unwrap_or(0.0);
-            let priced =
-                part(&usage.cost.input) + part(&usage.cost.output) + part(&usage.cost.cache_read);
-            if let Some(write) = serde_json::Number::from_f64((cost - priced).max(0.0)) {
-                usage.cost.cache_write = write;
-            }
-        }
+        split_charge(raw, cost, &mut usage);
     }
     usage.unknown = crate::request::nothing_reported(&usage);
     usage
+}
+
+/// Incident: Bedrock billed Kimi's cache writes while the catalog priced them at nothing, so the
+/// parts said $0 of a $1.69 charge; the host's own prompt and completion costs set the parts.
+fn split_charge(raw: &Value, charge: f64, usage: &mut Usage) {
+    let part = |number: &serde_json::Number| number.as_f64().unwrap_or(0.0);
+    let upstream = |key: &str| {
+        raw.get("cost_details")
+            .and_then(|details| details.get(key))
+            .and_then(Value::as_f64)
+    };
+    let (prompt, output) = match (
+        upstream("upstream_inference_prompt_cost"),
+        upstream("upstream_inference_completions_cost"),
+    ) {
+        (Some(prompt), Some(output)) => (prompt, output),
+        _ if usage.cache_write > 0 => {
+            let output = part(&usage.cost.output);
+            (charge - output, output)
+        }
+        _ => return,
+    };
+    let read = part(&usage.cost.cache_read).clamp(0.0, prompt.max(0.0));
+    let rest = (prompt - read).max(0.0);
+    // An unpriced write takes what input leaves; with no write, input is the whole rest.
+    let input = if usage.cache_write > 0 {
+        part(&usage.cost.input).min(rest)
+    } else {
+        rest
+    };
+    let cost = &mut usage.cost;
+    for (slot, value) in [
+        (&mut cost.input, input),
+        (&mut cost.output, output),
+        (&mut cost.cache_read, read),
+        (&mut cost.cache_write, rest - input),
+    ] {
+        if let Some(number) = serde_json::Number::from_f64(value.max(0.0)) {
+            *slot = number;
+        }
+    }
 }
 
 struct ToolSlot {
