@@ -20,7 +20,7 @@ use yd_core::feed::FILES;
 use yd_core::ids::{CommandId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::{ALLOW, ALWAYS, DENY, NEW};
+use yd_core::reduce::step::commands::{ALLOW, ALWAYS, DENY, NEW, PIN};
 use yd_core::row::Rows;
 
 use crate::grid_view;
@@ -202,8 +202,8 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(id) = hit else { return false };
     let mut asked = Run::new(id);
     // Incident: Return on New chat answered another thread's ask, with no card in view. A key
-    // answers only the ask of the thread this window shows.
-    if [ALLOW, ALWAYS, DENY].contains(&id) {
+    // answers only the ask of the thread this window shows, and pins only that thread.
+    if [ALLOW, ALWAYS, DENY, PIN].contains(&id) {
         let thread = win.hub.try_borrow().ok().and_then(|hub| {
             let shown = shown::thread(&hub, win.window).filter(|_| !shown::fresh(&hub, win.window));
             shown?.address().ok()

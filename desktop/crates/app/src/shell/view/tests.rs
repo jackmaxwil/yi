@@ -37,6 +37,7 @@ mod opens;
 mod outside;
 mod panes;
 mod peek;
+mod pinned;
 mod places;
 mod pointed;
 mod project;
