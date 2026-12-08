@@ -452,6 +452,26 @@ fn what_a_slash_command_answers_is_kept_as_a_note() -> Check {
 }
 
 #[test]
+fn a_slash_line_the_server_refuses_says_why_in_its_thread() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(
+        &mut model,
+        SLASH,
+        address(Kind::Thread, LIVE)?,
+        Some("tree"),
+    ))?;
+    let id = frames.first().map(|frame| frame["id"].clone());
+    // What Yi's `_yi/slash` answers for a verb only the terminal knows.
+    let error = json!({"code": -32602, "message": "unknown command: /tree"});
+    let reply = json!({"jsonrpc": "2.0", "id": id.ok_or("nothing sent")?, "error": error});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let notes = &thread(&model, LIVE)?.notes;
+    let last = notes.last().map(|note| note.text.as_str());
+    assert_eq!(last, Some("unknown command: /tree"));
+    Ok(())
+}
+
+#[test]
 fn a_rewind_puts_the_prompt_it_took_back_in_the_composer() -> Check {
     let message = Target::Thing(message_address(&ThreadId::new(LIVE), &EntryId::new(ENTRY))?);
     // The shape Yi's `acp` crate gives `_yi/rewind`; `unsent` is the prompt it undid.

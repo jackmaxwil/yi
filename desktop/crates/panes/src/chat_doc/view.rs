@@ -607,6 +607,14 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     blocks.extend(earlier.iter().skip(hidden).map(|turn| page.folded(*turn)));
     let popover = current.and_then(|turn| page.current(turn, &mut blocks));
+    let since = current.map_or(Millis(0), |turn| turn.started);
+    let notes = thread.notes.iter().enumerate();
+    let answers = notes.filter(|(_, note)| note.asked && note.at >= since);
+    blocks.extend(answers.map(|(n, note)| {
+        let said = text(note.text.clone()).font(READ_SMALL).wrap();
+        said.key(format!("{key}.answer-note.{n}"))
+            .color(colour(tokens.dim))
+    }));
     let pick = pane.state::<Chat>().map_or(0, |chat| chat.pick);
     let (waiting, pick) = queue(&model.wire.asks, thread, pick);
     let card = Card {
@@ -629,6 +637,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         held: model.wire.holds(&thread.id),
         files: model.tables.get(yd_core::feed::FILES),
         hint: "Reply, or ask for a change to any section",
+        stopping: crate::chat::composer::stopping(pane, thread),
         form: Form::Reading { gap: 10.0 },
         send: Send::Prompt,
     };

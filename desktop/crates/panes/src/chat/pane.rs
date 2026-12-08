@@ -172,6 +172,26 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::empty,
         },
         Scene {
+            name: "chat/thought",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::thought,
+        },
+        Scene {
+            name: "chat/thought-open",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::thought_open,
+        },
+        Scene {
+            name: "chat/esc-once",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::esc_once,
+        },
+        Scene {
+            name: "chat/slash-menu",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::slash_menu,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {
@@ -226,6 +246,18 @@ pub(crate) fn chat_mut(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Cha
     {
         change(chat);
     }
+}
+
+/// Opens the step, run of notices or thought `id` in place, or folds it again.
+pub(crate) fn toggle(win: &mut Win, pane: PaneId, id: &CallId) {
+    chat_mut(win, pane, |chat| {
+        match chat.steps.iter().position(|step| step == id) {
+            Some(at) => {
+                chat.steps.remove(at);
+            }
+            None => chat.steps.push(id.clone()),
+        }
+    });
 }
 
 /// The way back to the newest line once the reader scrolled away from it: a chip that
@@ -426,6 +458,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         } else {
             "Ask about what you attached"
         },
+        stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         form: Form::Pane,
         send: Send::Prompt,
     }

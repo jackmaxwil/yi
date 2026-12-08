@@ -35,6 +35,8 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+mod slash;
+
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 
@@ -47,6 +49,17 @@ const MODEL: &[&str] = &["thought_level", "model"];
 /// with the pane. The window that edits them holds the field itself (`Win.edits`).
 #[derive(Clone, Default)]
 pub struct Draft(pub TextEdit);
+
+/// The turn, by its number, an Esc in the composer was pressed in while it ran: a second Esc
+/// in the same turn stops it, and any other key forgets it.
+#[derive(Clone, Copy, Default)]
+pub struct Stopping(pub Option<usize>);
+
+/// Whether the pane's last Esc was pressed in `thread`'s running turn.
+pub fn stopping(pane: &PaneCx<'_>, thread: &Thread) -> bool {
+    let turn = thread.transcript.turns().len();
+    pane.state::<Stopping>().and_then(|s| s.0) == Some(turn)
+}
 
 /// Where a sent draft goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,9 +149,14 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
     aimed(win, pane, &Send::Prompt, command, words)
 }
 
+fn clear(win: &mut Win, pane: PaneId) {
+    edit(win, pane).clear();
+    sync(win, pane);
+}
+
 /// Sends the draft: a prompt, which the server queues while a turn runs, or a new thread.
-/// With nothing written it sends the prompts a Stop held.
-fn send(win: &mut Win, pane: PaneId, to: &Send) {
+/// With nothing written it sends the prompts a Stop held; a slash line is a command.
+fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
     let words = edit(win, pane).text.trim().to_owned();
     if words.is_empty() {
         if *to == Send::Prompt {
@@ -146,6 +164,15 @@ fn send(win: &mut Win, pane: PaneId, to: &Send) {
         }
         return;
     }
+    let words = match (to, slash::read(&words)) {
+        (Send::Prompt, slash::Typed::Command(line)) => {
+            let line = line.to_owned();
+            clear(win, pane);
+            return slash::run(win, tx, pane, key, &line);
+        }
+        (Send::Prompt, slash::Typed::Words(said)) => said.to_owned(),
+        (Send::New(_) | Send::Answer(_), _) => words,
+    };
     let command = match to {
         Send::Prompt => PROMPT,
         Send::New(_) => NEW,
@@ -154,8 +181,7 @@ fn send(win: &mut Win, pane: PaneId, to: &Send) {
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
         return;
     };
-    edit(win, pane).clear();
-    sync(win, pane);
+    clear(win, pane);
     if let Send::New(folder) = to {
         crate::new_chat::view::record(win, folder);
         yd_ui::shown::sent(win, pane, run.text.clone().unwrap_or_default());
@@ -208,14 +234,24 @@ fn stop(win: &mut Win, pane: PaneId) {
     }
 }
 
-/// With nothing written, the keys go to the approval card; while an `@` word is being written,
-/// Return attaches the first file it finds. Esc in New chat's own composer leaves the page.
-fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, page: bool) -> bool {
+/// With nothing written, the keys go to the approval card; Return attaches the first file an
+/// `@` word finds, or runs the first verb a `/` word lists. Esc in New chat leaves the page.
+fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, to: &Send) -> bool {
+    let page = matches!(to, Send::New(_));
     if page && event.key == rune::Key::Escape {
         return yd_ui::shown::leave(win);
     }
+    if event.key != rune::Key::Escape {
+        arm(win, pane, None);
+    }
     if event.key == rune::Key::Enter {
         let draft = edit(win, pane).text.clone();
+        let verb = slash::matching(&draft).and_then(|found| found.first().map(|(name, _)| *name));
+        if let (Send::Prompt, Some(verb), false) = (to, verb, event.mods.shift) {
+            clear(win, pane);
+            slash::run(win, tx, pane, key, verb);
+            return true;
+        }
         let hub = win.hub.try_borrow().ok();
         let files = hub.as_ref().and_then(|hub| hub.model.tables.get(FILES));
         let first = files.and_then(|files| found(files, &draft).into_iter().next());
@@ -226,7 +262,42 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, page: bool) -> bool {
         }
     }
     // New chat shows no ask's card, so its keys answer none.
-    !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event)
+    if !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event) {
+        return true;
+    }
+    event.key == rune::Key::Escape && *to == Send::Prompt && escape(win, pane)
+}
+
+fn arm(win: &mut Win, pane: PaneId, turn: Option<usize>) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if let Some(kept) = hub.panes.get_mut::<Stopping>(Some(pane)) {
+        kept.0 = turn;
+    }
+}
+
+/// Esc while the shown thread's turn runs: the first says a second stops it, the second does.
+fn escape(win: &mut Win, pane: PaneId) -> bool {
+    let (turn, armed) = {
+        let Ok(hub) = win.hub.try_borrow() else {
+            return false;
+        };
+        let running = |t: &&Thread| matches!(t.state, State::Running | State::NeedsYou);
+        let Some(thread) = shown(&hub, pane).filter(running) else {
+            return false;
+        };
+        let turn = thread.transcript.turns().len();
+        let armed = hub.panes.get::<Stopping>(Some(pane)).and_then(|s| s.0);
+        (turn, armed == Some(turn))
+    };
+    if armed {
+        arm(win, pane, None);
+        stop(win, pane);
+    } else {
+        arm(win, pane, Some(turn));
+    }
+    true
 }
 
 /// Files of the shown thread's project a finder lists at most.
@@ -426,6 +497,8 @@ pub struct Composer<'a> {
     pub files: Option<&'a Table>,
     /// What the empty box says.
     pub hint: &'static str,
+    /// One Esc was pressed in the running turn: [`stopping`].
+    pub stopping: bool,
     pub form: Form,
     pub send: Send,
 }
@@ -440,8 +513,8 @@ impl Composer<'_> {
             Form::Pane => (BODY.lh(17.0), 6),
             Form::Reading { .. } => (READ_PROSE.lh(19.0), 8),
         };
-        let to = self.send.clone();
-        let page = matches!(to, Send::New(_));
+        let (to, keyed) = (self.send.clone(), self.send.clone());
+        let (key, sent) = (self.key.to_owned(), self.key.to_owned());
         let field = text_input(draft, style)
             .key(format!("{}.composer.input", self.key))
             .w_full()
@@ -451,10 +524,10 @@ impl Composer<'_> {
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .on_edit(move |win: &mut Win| edit(win, pane))
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
-            .on_submit(move |win: &mut Win, _tx: &mut Tx| send(win, pane, &to))
-            .on_input_key(move |win: &mut Win, event: &KeyEvent, _tx: &mut Tx| {
+            .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
+            .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();
-                keys(win, pane, event, page)
+                keys(win, tx, pane, &key, event, &keyed)
             });
         // A run held by a lost approval takes no prompt: say so rather than queued for ever.
         let said = match self.thread.is_some_and(Thread::lost) {
@@ -468,6 +541,11 @@ impl Composer<'_> {
                 .truncate()
         });
         let held = self.held.then(|| self.held_row());
+        let stopping = (self.stopping && self.running()).then(|| {
+            let said = text("Esc again stops the turn").font(META);
+            said.key(format!("{}.composer.stopping", self.key))
+                .color(colour(tokens.faint))
+        });
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -495,7 +573,9 @@ impl Composer<'_> {
             .gap(4.0)
             .children(queued)
             .children(held)
+            .children(stopping)
             .children(self.finder(&draft.text))
+            .children(self.commands(&draft.text))
             .child(boxed)
     }
 
@@ -536,6 +616,13 @@ impl Composer<'_> {
                 .on_press(move |win: &mut Win| pick(win, pane, &path))
         });
         Some(list.children(rows))
+    }
+
+    /// The `/` menu, in a thread's own composer.
+    fn commands(&self, draft: &str) -> Option<El> {
+        let ours = self.send == Send::Prompt;
+        ours.then(|| slash::menu(self.tokens, self.key, self.pane, draft))
+            .flatten()
     }
 
     /// What a Stop left queued: it says so, and Send sends it.
@@ -617,6 +704,7 @@ impl Composer<'_> {
             glyph(&SEND, 14.0, tokens.fg)
         };
         let to = self.send.clone();
+        let key = self.key.to_owned();
         row()
             .key(format!("{}.composer.send", self.key))
             .size(side, side)
@@ -626,11 +714,11 @@ impl Composer<'_> {
             .cursor(Cursor::Pointer)
             .label(if running { "Stop" } else { "Send" })
             .child(face)
-            .on_press(move |win: &mut Win| {
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
                 if running {
                     stop(win, pane)
                 } else {
-                    send(win, pane, &to)
+                    send(win, tx, pane, &key, &to)
                 }
             })
     }

@@ -928,3 +928,42 @@ fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_lis
     );
     Ok(())
 }
+
+/// An earlier turn is kept between frames; opening its thought must still draw the whole.
+#[test]
+fn a_thought_in_an_earlier_turn_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::thought_earlier, (480.0, 1400.0))?;
+    let face = "chat-0.message.1.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(
+        has(&rt.elements(), "Did you finish?"),
+        "the second turn is drawn"
+    );
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    assert!(
+        has(&rt.elements(), end),
+        "a press opens the earlier turn's thought"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+#[test]
+fn a_press_opens_a_long_thought_whole_in_place_and_a_second_folds_it() -> Result<(), Box<dyn Error>>
+{
+    let mut rt = draw(scenes::thought, (480.0, 900.0))?;
+    let face = "chat-0.message.0.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    let whole = inside(&rt.elements(), &format!("{face}.whole"))?;
+    assert!(
+        whole.starts_with("The unwraps: 53 in runtime/src") && whole.ends_with(end),
+        "a press shows all of it: {whole:?}"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}

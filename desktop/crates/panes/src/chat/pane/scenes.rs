@@ -740,3 +740,104 @@ pub(crate) fn waits(hub: &mut Hub) {
 pub(crate) fn idle() -> String {
     update(r#""sessionUpdate":"state_update","state":"idle","stopReason":"cancelled""#)
 }
+
+/// A scrubbed real session whose assistant entry opens with a 2,954-character thought.
+const THOUGHT: &str =
+    include_str!("../../../../../../crates/tui/tests/fixtures/sessions/01a0d6e4.jsonl");
+
+/// That session's long-thought answer, stepped in as Yi streams a message.
+pub(crate) fn thought(hub: &mut Hub) {
+    let entry = THOUGHT
+        .lines()
+        .find(|line| line.contains("The unwraps: 53 in runtime/src"));
+    let message = entry
+        .and_then(|line| line.split_once(r#""message":"#))
+        .and_then(|(_, rest)| rest.rsplit_once(r#","parentId""#))
+        .map_or("{}", |(message, _)| message);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{message}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+}
+
+/// [`thought`] with its turn ended and a second turn after it, so the thought is in a kept turn.
+#[cfg(test)]
+pub(crate) fn thought_earlier(hub: &mut Hub) {
+    let long = "The unwraps sit in three crates. ".repeat(8);
+    let thinking = format!(
+        r#"{{"type":"thinking","thinking":"{long}Write the answer now, mark todos done."}}"#
+    );
+    let message = assistant(&thinking, 1, "0");
+    let first = user(&quote("Count the unwraps."));
+    let asked = user(&quote("Did you finish?"));
+    let said = assistant(r#"{"type":"text","text":"Yes."}"#, 1, "0");
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{first}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{first}}}"#))
+        .event(&format!(r#"{{"type":"message_start","message":{message}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#))
+        .event(r#"{"type":"agent_end","messages":[]}"#)
+        .at(ASKED.saturating_add(40_000))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{asked}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#))
+        .event(&format!(r#"{{"type":"message_start","message":{said}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{said}}}"#))
+        .event(r#"{"type":"agent_end","messages":[]}"#);
+}
+
+/// [`thought`] with the thought opened in place.
+pub(crate) fn thought_open(hub: &mut Hub) {
+    thought(hub);
+    if let Some(chat) = hub.panes.get_mut::<Chat>(Some(SCENE_PANE)) {
+        chat.steps = vec![CallId::new("thought.0.0")];
+    }
+}
+
+/// [`mockup`] with `/p` written in the composer: the `/` menu lists the verbs it starts.
+pub(crate) fn slash_menu(hub: &mut Hub) {
+    mockup(hub);
+    if let Some(draft) = hub
+        .panes
+        .get_mut::<crate::chat::composer::Draft>(Some(SCENE_PANE))
+    {
+        draft.0.replace_text("/p".to_owned());
+    }
+}
+
+/// [`mockup`] after one Esc in its running turn: the composer says a second stops it.
+pub(crate) fn esc_once(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    let thread = hub.model.wire.threads.get(&id);
+    let turn = thread.map(|thread| thread.transcript.turns().len());
+    if let Some(kept) = hub
+        .panes
+        .get_mut::<crate::chat::composer::Stopping>(Some(SCENE_PANE))
+    {
+        kept.0 = turn;
+    }
+}

@@ -4,21 +4,21 @@ use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use rune::{Cursor, Cycle, El, GrowthSpec, col, el, memo, row, text};
+use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::Address;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::reduce::said::{Level, Notice};
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{Message, ToolState, Transcript, Turn};
+use yd_core::reduce::turns::{CallId, Message, ToolState, Transcript, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::theme::scale::RADIUS_CARET;
 
-use crate::chat::pane::chat_mut;
 use crate::chat::pane::child::spawned;
+use crate::chat::pane::{chat_mut, toggle};
 use crate::chat::{notices, plan, tools, waits};
 use yd_ui::win::Win;
 
@@ -206,6 +206,15 @@ impl Frame<'_> {
         what.hash(&mut hasher);
         let reader = (self.folded.contains(&turn.number), self.plans, self.stamp);
         (reader, self.moving, self.folder, self.held).hash(&mut hasher);
+        // A thought's open state is keyed by its message index, not by a call.
+        let thoughts = self.steps.iter().map(CallId::as_str).filter(|step| {
+            let at = step
+                .strip_prefix("thought.")
+                .and_then(|rest| rest.split('.').next());
+            at.and_then(|at| at.parse::<usize>().ok())
+                .is_some_and(|at| (turn.first..end).contains(&at))
+        });
+        thoughts.for_each(|step| step.hash(&mut hasher));
         for id in messages.iter().flat_map(Message::calls) {
             let call = self.transcript.tools.get(id);
             if call.is_some_and(|call| !matches!(call.state, ToolState::Done | ToolState::Failed)) {
@@ -304,7 +313,7 @@ impl Frame<'_> {
         let notes = self.thread.notes.iter().enumerate();
         for (n, note) in notes.filter(|(_, note)| note.at >= since) {
             let notice = Notice::read(None, &note.text);
-            if let Some(notice) = notice.filter(|notice| notice.level.yours()) {
+            if let Some(notice) = notice.filter(|notice| note.asked || notice.level.yours()) {
                 out.push(notices::one(
                     self,
                     &format!("{}.note.{n}", self.key),
@@ -319,6 +328,39 @@ impl Frame<'_> {
             .font(META)
             .color(colour(self.tokens.faint))
             .wrap()
+    }
+
+    /// A thought as one line, which a press opens to the whole thought in place and folds again.
+    fn thought(&self, key: &str, id: CallId, words: &str) -> Vec<El> {
+        let open = self.steps.contains(&id);
+        let (pane, faint, held) = (self.pane, colour(self.tokens.faint), key.to_owned());
+        let head = match open {
+            true => "Thought".to_owned(),
+            false => format!("Thought · {}", line(words, 160)),
+        };
+        let said = text(head).font(BODY).color(faint).truncate();
+        let face = row()
+            .key(key)
+            .w_full()
+            .gap(5.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .label(if open {
+                "Close the thought"
+            } else {
+                "Open the thought"
+            })
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                tx.keep_on_screen(held.clone());
+                toggle(win, pane, &id);
+            })
+            .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
+            .child(said.grow(1.0).min_w(0.0));
+        let whole = open.then(|| {
+            let whole = text(words).key(format!("{key}.whole")).font(BODY);
+            whole.color(faint).wrap()
+        });
+        std::iter::once(face).chain(whole).collect()
     }
 
     /// The line over a turn before the open one: what was asked, its steps and its time. A
@@ -417,7 +459,7 @@ impl Frame<'_> {
                     .color(colour(self.tokens.warn)),
             );
         }
-        for block in &said.blocks {
+        for (n, block) in said.blocks.iter().enumerate() {
             match block {
                 Block::Text(words) => {
                     plan.said(self, steps);
@@ -442,12 +484,8 @@ impl Frame<'_> {
                 }
                 Block::Thinking(words) => {
                     flush(steps, out);
-                    out.push(
-                        text(format!("Thought · {}", line(words, 160)))
-                            .font(BODY)
-                            .color(colour(self.tokens.faint))
-                            .truncate(),
-                    );
+                    let id = CallId::new(format!("thought.{}.{n}", place.at));
+                    out.extend(self.thought(&format!("{key}.thought.{n}"), id, words));
                 }
                 Block::Call(id) => {
                     if let Some(call) = self.transcript.tools.get(id.as_str()) {

@@ -69,6 +69,8 @@ pub struct Workdir {
 pub struct Note {
     pub at: Millis,
     pub text: String,
+    /// The answer to a slash line the person sent: shown in the chat whatever its kind.
+    pub asked: bool,
 }
 
 /// Notes one thread keeps; the oldest go first.
@@ -228,10 +230,24 @@ impl Thread {
     }
 
     pub(crate) fn note(&mut self, at: Millis, text: String) {
+        self.keep_note(Note {
+            at,
+            text,
+            asked: false,
+        });
+    }
+
+    /// What Yi answered a slash line the person sent, or why it refused it.
+    pub(crate) fn answer(&mut self, at: Millis, text: String) {
+        let asked = true;
+        self.keep_note(Note { at, text, asked });
+    }
+
+    fn keep_note(&mut self, note: Note) {
         if self.notes.len() >= MAX_NOTES {
             self.notes.remove(0);
         }
-        self.notes.push(Note { at, text });
+        self.notes.push(note);
     }
 
     /// Keeps the last update of a kind this build has no fold for.

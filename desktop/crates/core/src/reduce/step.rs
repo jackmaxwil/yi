@@ -363,7 +363,7 @@ impl Wire {
             }
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
-                    self.thread(&told).note(at, said);
+                    self.thread(&told).answer(at, said);
                 }
             }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
@@ -411,6 +411,11 @@ impl Wire {
             (Asked::Child { thread, child }, Refusal::Server { .. }) => {
                 self.gone(thread, child, true, at);
             }
+            // A typed slash line was the person's own: its refusal is said where they typed it.
+            (Asked::Slash(told), Refusal::Server { message, .. }) => {
+                self.thread(told).answer(at, message.clone());
+            }
+            (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (
@@ -424,7 +429,6 @@ impl Wire {
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
-                | Asked::Slash(_)
                 | Asked::Child { .. }
                 | Asked::Other { .. },
                 _,

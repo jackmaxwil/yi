@@ -366,7 +366,12 @@ fn pinned(win: &Win, hub: &Hub) -> Vec<El> {
     let picked = current(hub, win.window).map(|thread| &thread.id);
     let head = label(tokens, "Pinned", pins.len(), None).key("shell.pinned.sidebar-label");
     let rows = pins.into_iter().map(|thread| {
-        let item = Item::of(wire, hub.model.now, picked == Some(&thread.id), (thread, Place::Root));
+        let item = Item::of(
+            wire,
+            hub.model.now,
+            picked == Some(&thread.id),
+            (thread, Place::Root),
+        );
         tree_row(tokens, &item).key(["shell.pinned.", thread.id.as_str(), ".sidebar-row"].concat())
     });
     std::iter::once(head).chain(rows).collect()
