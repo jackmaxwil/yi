@@ -26,6 +26,7 @@ pub fn tool_cell(
         elapsed_ms: 0,
         calls: 1,
         details: details.clone(),
+        pictures: Vec::new(),
     }
 }
 

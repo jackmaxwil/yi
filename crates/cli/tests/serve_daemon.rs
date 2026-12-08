@@ -247,7 +247,7 @@ fn reconnect_keeps_heartbeats() -> TestResult {
     outcome
 }
 
-fn new_session(
+pub(crate) fn new_session(
     client: &mut DaemonClient,
     id: &str,
     root: &std::path::Path,
@@ -1059,7 +1059,7 @@ fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult
 }
 
 /// The pids of the workers serving `root`, read from the process table.
-fn worker_pids(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+pub(crate) fn worker_pids(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the worker is a grandchild the test can only see through the process table"

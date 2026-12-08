@@ -813,24 +813,11 @@ pub fn paint_pane(
     } else {
         theme.accent_style()
     };
-    let mut offer_rows: Vec<_> = shown
-        .iter()
-        .zip(&cells)
-        .map(|(line, (cell, _))| {
-            let tool = app.history.tool_cell(*cell)?;
-            tool.offer_actions()
-                .iter()
-                .enumerate()
-                .find_map(|(ordinal, action)| {
-                    let label = crate::session_actions::offer_label(action, ordinal);
-                    line.spans
-                        .iter()
-                        .any(|span| span.style == offer_style && span.content == label)
-                        .then_some((*cell, ordinal))
-                })
-        })
-        .collect();
-    offer_rows.resize(shown.len(), None);
+    let offer_rows = ordinal_rows(&shown, &cells, |span| {
+        span.style == offer_style
+            && (span.content.starts_with(crate::hits::OFFER_HERE_PREFIX)
+                || span.content.starts_with(crate::hits::OFFER_NEW_PREFIX))
+    });
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {

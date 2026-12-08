@@ -4,7 +4,7 @@ shares: #2705 the task board builds on the session-tools branch; this PR does no
 shares: #2726 the task board adds additive board types and one runtime seam beside the rewind changes
 shares: #2724 the task board adds task wire types beside that PR's roundtrip changes
 growth: +1057 the task board's shapes, its store, ops, view and the tools seam, plus the shell registration; weighed deleting the notifier move (it is a move, not a copy, and lands with the panel) and building each surface's rows instead of one shared view
-raise: tests +662, comments +48, crate tools +67, crate types +316, crate runtime +693
+raise: tests +717, comments +49, crate tools +67, crate types +316, crate runtime +702
 ---
 
 A session's transcript now carries a task board: every background shell it leaves running is a

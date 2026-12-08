@@ -105,6 +105,15 @@ pub fn page_html(mime: &str, body: &str) -> String {
     }
 }
 
+/// A picture fitted to a page; a tool's `data` is checked by [`yi_types::image::is_page_picture`] first.
+#[must_use]
+pub fn picture_page(mime: &str, data: &str) -> String {
+    format!(
+        "<img alt=\"\" src=\"data:{mime};base64,{data}\" \
+         style=\"display:block;max-width:100%;max-height:100vh\">"
+    )
+}
+
 /// Characters of one fence drawn; a longer one is drawn as its code with the cap named.
 pub const MAX_FENCE: usize = 16_384;
 

@@ -3,9 +3,36 @@ use serde_json::Value;
 use super::App;
 use crate::client::Outbound;
 use crate::layout::PaneId;
-use crate::model::{PaneContent, SessionId, SessionRow, SessionStatus};
+use crate::model::{SessionId, SessionRow, SessionStatus};
 
 impl App {
+    pub fn accent_of(&self, key: &str, seed: &str) -> usize {
+        self.accents
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| yi_tui::colors::accent_index(seed))
+    }
+
+    pub fn assign_accents(&mut self) {
+        let mut keys: Vec<(String, String)> = Vec::new();
+        for index in self.state.visible_rows() {
+            let Some(id) = self.state.order.get(index) else {
+                continue;
+            };
+            let Some(row) = self.state.sessions.get(id) else {
+                continue;
+            };
+            keys.push((id.0.clone(), crate::avatar::hue_seed(row).to_owned()));
+        }
+        let seeds: Vec<&str> = keys.iter().map(|(_, seed)| seed.as_str()).collect();
+        let hues = crate::avatar::assign_accents(&seeds);
+        self.accents = keys
+            .into_iter()
+            .zip(hues)
+            .map(|((key, _), hue)| (key, hue))
+            .collect();
+    }
+
     pub(super) fn finish_resume(
         &mut self,
         outbound: &Outbound,
@@ -46,15 +73,8 @@ impl App {
         self.mark_seen(outbound, &session);
         if let Some(prompt) = self.pending_prompts.remove(&session) {
             let mut placed = false;
-            for pane in self.state.panes.values_mut() {
-                if let PaneContent::Session {
-                    session: Some(id),
-                    chat: Some(chat),
-                } = &mut pane.content
-                    && *id == session
-                {
-                    placed |= chat.app.set_draft_if_empty(&prompt);
-                }
+            for chat in self.state.chats_mut(&session) {
+                placed |= chat.app.set_draft_if_empty(&prompt);
             }
             if !placed {
                 self.pending_prompts.insert(session, prompt);

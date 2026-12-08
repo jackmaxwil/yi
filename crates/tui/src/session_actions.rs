@@ -91,13 +91,20 @@ impl ToolCell {
                     "Model proposal (control characters escaped):",
                     theme.muted_style(),
                 ));
-                let visible: String = action.prompt.chars().flat_map(|ch| {
-                    if ch != '\n' && (ch.is_control() || matches!(ch, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
-                        ch.escape_default().collect::<String>().chars().collect::<Vec<_>>()
-                    } else {
-                        vec![ch]
-                    }
-                }).collect();
+                let visible: String = action
+                    .prompt
+                    .chars()
+                    .flat_map(|ch| {
+                        if ch != '\n' && (ch.is_control() || yi_runtime::ext::bidi_control(ch)) {
+                            ch.escape_default()
+                                .collect::<String>()
+                                .chars()
+                                .collect::<Vec<_>>()
+                        } else {
+                            vec![ch]
+                        }
+                    })
+                    .collect();
                 for line in visible.split('\n') {
                     rows.extend(crate::wrap::hard_wrap(
                         &Line::raw(line.to_owned()),

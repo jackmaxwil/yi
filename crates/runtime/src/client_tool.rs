@@ -61,6 +61,12 @@ pub enum ClientAnswer {
     Cancelled,
 }
 
+impl ClientAnswer {
+    pub const GONE: &'static str = "the client that lent it is gone; it may or may not have run";
+    pub const ABSENT: &'static str =
+        "the client that lent it is gone, so the call never reached it and did not run";
+}
+
 pub type ClientCaller = Arc<dyn Fn(&ClientCall<'_>) -> ClientAnswer + Send + Sync>;
 
 struct ClientTool {
@@ -147,8 +153,12 @@ fn lendable(
                 "tool `{name}` is one of the session's own tools; a lent tool never shadows one"
             ));
         }
-        if lent.iter().take(at).any(|seen| seen.name == *name) {
-            return Err(format!("tool `{name}` is lent twice"));
+        if let Some(seen) = (lent.iter().take(at)).find(|seen| seen.name.eq_ignore_ascii_case(name))
+        {
+            let first = &seen.name;
+            return Err(format!(
+                "tool `{name}` is lent twice, first as `{first}`; lent names differ ignoring case"
+            ));
         }
         tools.push(checked);
     }
@@ -208,9 +218,7 @@ impl ClientTool {
                 "The call to `{name}` got no result: {}",
                 capped(name, why)
             )),
-            ClientAnswer::Gone => error_output(format!(
-                "The client that lent `{name}` is gone, so no answer will come. Do not assume the call ran."
-            )),
+            ClientAnswer::Gone => self.said(ClientAnswer::Refused(ClientAnswer::GONE.to_owned())),
             ClientAnswer::Silent => error_output(format!(
                 "The client did not answer `{name}` within {ms} ms (its timeoutMs; CLIENT_TOOL_WAIT_MAX_MS is {CLIENT_TOOL_WAIT_MAX_MS}), so the call was abandoned. It may or may not have run."
             )),
