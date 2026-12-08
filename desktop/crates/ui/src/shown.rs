@@ -179,14 +179,21 @@ pub fn roots(wire: &Wire) -> Vec<&Thread> {
     wire.listed().into_iter().filter(top).collect()
 }
 
-/// The thread `window` shows: the one picked there, else the first the list shows.
+/// The root thread worked in last: a pin heads the list, never what a window opens.
+fn newest(wire: &Wire) -> Option<&Thread> {
+    roots(wire)
+        .into_iter()
+        .min_by_key(|thread| std::cmp::Reverse(thread.last_activity))
+}
+
+/// The thread `window` shows: the one picked there, else the newest.
 pub fn thread(hub: &Hub, window: WindowId) -> Option<&Thread> {
     let wire = &hub.model.wire;
     let shown = hub.panes.get::<Shown>(None);
     let picked = shown.and_then(|shown| shown.picked.get(&window));
     picked
         .and_then(|id| wire.threads.get(id))
-        .or_else(|| roots(wire).into_iter().next())
+        .or_else(|| newest(wire))
 }
 
 /// The thread `pane` shows: its window's, or the first window's for a pane drawn alone.
@@ -291,7 +298,7 @@ fn learn(hub: &mut Hub, window: WindowId) {
     let Hub { model, panes, .. } = hub;
     let picked = panes.get::<Shown>(None).and_then(|s| s.picked.get(&window));
     let thread = picked.and_then(|id| model.wire.threads.get(id));
-    let Some(thread) = thread.or_else(|| roots(&model.wire).into_iter().next()) else {
+    let Some(thread) = thread.or_else(|| newest(&model.wire)) else {
         return;
     };
     let row = RowId::new(["worktree:", &thread.branch()].concat());
@@ -762,6 +769,24 @@ mod tests {
             Some(Some(Fresh::Open)),
             "a second send is not waited on as the first"
         );
+        Ok(())
+    }
+
+    /// Dies with a window that picked nothing opening a pinned thread, the Pinned group's
+    /// first, over the thread worked in last.
+    #[test]
+    fn a_window_that_picked_nothing_shows_the_newest_thread_pinned_or_not()
+    -> Result<(), Box<dyn Error>> {
+        let (win, _) = window()?;
+        let mut hub = win.hub.try_borrow_mut()?;
+        let listed = hub.model.wire.listed();
+        let newest = listed.first().ok_or("no thread")?.id.clone();
+        let oldest = listed.last().ok_or("no thread")?.id.clone();
+        assert_ne!(newest, oldest, "one thread only");
+        let pinned = hub.model.wire.threads.get_mut(&oldest).ok_or("no thread")?;
+        pinned.pinned = Some(yd_core::ids::Millis(1));
+        let shown = thread(&hub, WINDOW).map(|t| t.id.clone());
+        assert_eq!(shown, Some(newest));
         Ok(())
     }
 }
