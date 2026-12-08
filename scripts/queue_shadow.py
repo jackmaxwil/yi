@@ -328,7 +328,7 @@ JOB = {"GITHUB_ACTIONS": "true"}
 def ticking(stamp, tape_path=None, writer=None):
     """A fresh two-PR git scenario on one fixed clock and commit date, so two of them hold the same shas and words; the
     tape at `tape_path`, appended through `writer` when given. Yields the stand-in forge and the forge writes it took."""
-    dates = {"GIT_AUTHOR_DATE": f"@{stamp} +0000", "GIT_COMMITTER_DATE": f"@{stamp} +0000"}
+    dates = qp.dates(stamp)
     sent = []
     with mock.patch.dict(os.environ, dates), qp.scenario({1: {}, 2: {}}) as (answer, _), mock.patch.object(time, "time", lambda: stamp + 120), \
             mock.patch.object(tape, "append", writer or tape.append), mock.patch.object(tape.atexit, "register", lambda call: None):

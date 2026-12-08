@@ -55,22 +55,20 @@ def read_holds(number, base, reviewed, head, merged):
 
 
 def aloud(read, *args):
-    """`read`'s answer and the lines it printed, which the tick says where the live tick does, not when the snapshot is
-    read; a read that raises carries the lines it printed first as its error's `heard`."""
+    """`read`'s answer, the lines it printed, and the error it raised after them, if any: the tick says the lines where the
+    live tick prints them, not when the snapshot is read."""
+    answer, err = None, None
     with contextlib.redirect_stdout(io.StringIO()) as said:
         try:
-            return read(*args), said.getvalue().splitlines()
-        except (Exception, SystemExit) as err:
-            err.heard = said.getvalue().splitlines()
-            raise
+            answer = read(*args)
+        except (Exception, SystemExit) as raised:
+            err = raised
+    return answer, said.getvalue().splitlines(), err
 
 
 def told(snap, kind, *args, also=(), pr=None):
     """A read made `aloud`: the lines it printed said as `pr`'s (none: the tick's), then its answer or its failure."""
-    try:
-        (answer, heard), err = snap.get(kind, *args, also=also), None
-    except (Exception, SystemExit) as raised:
-        answer, heard, err = None, getattr(raised, "heard", []), raised
+    answer, heard, err = snap.get(kind, *args, also=also)
     yield from (Act("say", pr, line) for line in heard)
     if err is not None:
         raise err
@@ -138,7 +136,8 @@ class Snapshot:
 
 
 def switches():
-    return {"queue": os.environ.get("MERGE_QUEUE", "off"), "report": os.environ.get("STATE_REPORT") == "on", "rows": q.rows_mode(), "who": None}
+    queue, report, rows = q.switches()
+    return {"queue": queue, "report": report, "rows": rows, "who": None}
 
 
 def read(now=None, watched="autofix.yml"):
@@ -255,10 +254,6 @@ def pr_acts(snap, pr, every, who, held, off=""):
         yield Act(act, pr, notes)
 
 
-def written(heads, done):
-    return f"queue: state written on {sum(a.kind == 'status' and a.what[1] == q.STATE for a in done)} of {heads} open heads"
-
-
 def beat_acts(snap):
     if snap.rows != "on":
         return
@@ -300,7 +295,7 @@ def deciding(snap, off=""):
                 except (Exception, SystemExit) as err:
                     yield Act("say", what=f"queue: no state for #{pr['number']}: {err}"[:300])
             if snap.report:
-                yield Act("say", what=functools.partial(written, len(every)))
+                yield Act("tally", what=len(every))
     except (Exception, SystemExit) as err:
         yield Act("stop", what=str(err))
 
@@ -333,7 +328,7 @@ def acts_of(snap, off=""):
 def reconcile(snap, off=""):
     """The tick's acts from the snapshot alone, in the order the live tick does them, without the lines it prints;
     `off` switches one table row off."""
-    return [act for act in acts_of(snap, off) if act.kind != "say"]
+    return [act for act in acts_of(snap, off) if act.kind not in ("say", "tally")]
 
 
 DO = {
@@ -346,6 +341,7 @@ DO = {
     "repoint": lambda act: q.do(act.pr, "repoint", act.what),
     "beat": lambda act: q.beat_do(*act.what),
     "say": lambda act: print(act.what),
+    "tally": None,
 }
 KINDS = tuple(DO)
 TICK = ("dequeue", "stop", "tick")
@@ -355,20 +351,23 @@ def perform(acts, unread=None):
     """Do the acts as the live tick would: a tick act that fails stops all but the heartbeat, a PR's failure that PR alone.
     An act that needed a read the snapshot lacks fails the same way and is named in `unread`. A line that cannot be
     printed fails as its PR's act, or as a tick act when it has none. `acts` may be decided as they are done (`acts_of`);
-    a payload that is a function is of the acts done before it."""
-    failed, skipped, done, unread, acts = None, set(), [], [] if unread is None else unread, iter(acts)
+    a `tally` prints how many `yi/state` rows were written of its count of open heads, as `report` does."""
+    failed, skipped, wrote, unread, acts = None, set(), 0, [] if unread is None else unread, iter(acts)
     for act in acts:
         number = act.pr and act.pr["number"]
-        if act.kind not in ("beat", "say") and (failed is not None or number in skipped and act.kind not in TICK):
+        if act.kind not in ("beat", "say", "tally") and (failed is not None or number in skipped and act.kind not in TICK):
             continue
         try:
             try:
-                DO[act.kind](dataclasses.replace(act, what=act.what(done)) if callable(act.what) else act)
-                done.append(act)
+                if act.kind == "tally":
+                    print(f"queue: state written on {wrote} of {act.what} open heads")
+                else:
+                    DO[act.kind](act)
+                wrote += act.kind == "status" and act.what[1] == q.STATE
             except (Exception, SystemExit, Unread) as err:
                 if isinstance(err, Unread):
                     unread.append((act.kind, number, str(err)))
-                if act.kind in TICK or act.kind == "say" and act.pr is None:
+                if act.kind in TICK or act.kind in ("say", "tally") and act.pr is None:
                     raise
                 print(f"heartbeat: {act.what[0]} unread, so nothing is said of it: {err}"[:300] if act.kind == "beat"
                       else f"queue: no state for #{number}: {err}"[:300])
@@ -660,6 +659,7 @@ def rows_variants(cases, parked):
     yield "the round authors unread", cases, {"hang": ("user",), "env": {"YI_ROUND_AUTHORS": ""}}
     yield "a closed stdout at the tally", cases, {"broken": "queue: state written"}
     yield "a closed stdout at a refused write's line", cases, {"refuse": {"/statuses/"}, "broken": "queue: no state"}
+    yield "a refused state write", cases, {"refuse": {f"/statuses/{plain['pr']['head']['sha']}"}}
     yield "an unreadable parent whose line cannot be printed", [child, plain], {"parents": {base: {"message": "500 base verrouillée"}},
                                                                                "stdout": "ascii"}
     yield "an interrupt in the parent read", [child, plain], {"interrupt": ("pulls/main/",)}
@@ -752,8 +752,9 @@ def beat_cases():
 BLOCKING = [{"lens": "reuse", "severity": "high", "claim": "c", "path": "a.py", "line": 1, "quote": "x = 1"}]
 
 
-def dated(clock):
-    return mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": f"@{clock} +0000", "GIT_COMMITTER_DATE": f"@{clock} +0000"})
+def dates(clock):
+    """The git environment that dates every commit at `clock`, so two worlds built alike hold the same shas."""
+    return {"GIT_AUTHOR_DATE": f"@{clock} +0000", "GIT_COMMITTER_DATE": f"@{clock} +0000"}
 
 
 @contextlib.contextmanager
@@ -766,7 +767,7 @@ def scenario(specs, clock=None, shared=False, red=None, refused_base=False, stal
     `late` blocks that PR's round once the candidate is pushed, `unpulled` PRs answer no read of themselves, `lost` PRs no
     timeline, and `broken` closes stdout at a line starting so."""
     deaf = dict(deaf or {})
-    with tempfile.TemporaryDirectory(prefix="yi-queue-program-scenario-") as tmp, (contextlib.nullcontext() if clock is None else dated(clock)):
+    with tempfile.TemporaryDirectory(prefix="yi-queue-program-scenario-") as tmp, mock.patch.dict(os.environ, {} if clock is None else dates(clock)):
         tmp = pathlib.Path(tmp)
         root, origin = tmp / "w", tmp / "origin.git"
         sh = lambda *a: subprocess.run(("git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a),
@@ -949,7 +950,7 @@ def scenario_cases(only=None, first=False):
                     for tick in ticking:
                         writes = []
                         with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off", **switches}, answer, writes, holds=False), \
-                                mock.patch.object(time, "time", lambda: clock), dated(clock):
+                                mock.patch.object(time, "time", lambda: clock), mock.patch.dict(os.environ, dates(clock)):
                             if tick is frozen_tick:
                                 # Invariant: the shadow's path spends none of a budgeted answer the live tick is meant to meet.
                                 spent = dict(w["deaf"])
@@ -1172,9 +1173,9 @@ MUTANTS = (
      'except SystemExit as err:\n        yield Act("stop"', "a fetch of main that times out"),
     ("the heartbeat runs only under QUEUE_ROWS on", "beat_acts", 'if snap.rows != "on":', "if False:", "a green batch of four"),
     ("a failed tick act stops all but the heartbeat", "perform", "(failed is not None or number in skipped", "(number in skipped", "list"),
-    ("a line that cannot be printed stops the tick", "perform", 'if act.kind in TICK or act.kind == "say" and act.pr is None:',
+    ("a line that cannot be printed stops the tick", "perform", 'if act.kind in TICK or act.kind in ("say", "tally") and act.pr is None:',
      "if act.kind in TICK:", "a closed stdout before the dispatch"),
-    ("the heartbeat runs after a failed tick act", "perform", 'if act.kind not in ("beat", "say") and (', "if (", "a fetch of main that times out"),
+    ("the heartbeat runs after a failed tick act", "perform", 'if act.kind not in ("beat", "say", "tally") and (', "if (", "a fetch of main that times out"),
     ("a stopped tick exits nonzero", "run", "perform(acts_of(snap, off))", "with contextlib.suppress(Exception, SystemExit): perform(acts_of(snap, off))",
      "a fetch of main that times out"),
 )
