@@ -67,7 +67,6 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--isolation <kind>` | with ask or acp: worktree claims a lane even with lanes off; none is --here; container:<image> is a lane whose commands run in that image |
 | `--binary <path>` | with worker replace: the built yi to serve from now on |
 | `--if-running` | with worker replace: no daemon is a success |
-| `--adopt` | with serve: take over the socket a replaced server passes on |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |

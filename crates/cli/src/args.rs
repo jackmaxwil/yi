@@ -609,7 +609,8 @@ pub(super) fn parse_from(
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
         if let Long(name) = argument {
-            if crate::commands::find_flag(name).is_none() {
+            // Invariant: --adopt is internal, passed only by a retiring server to its successor.
+            if name != "adopt" && crate::commands::find_flag(name).is_none() {
                 return Err(argument.unexpected());
             }
             given.push(name.to_owned());

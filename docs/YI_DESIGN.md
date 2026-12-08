@@ -1385,7 +1385,8 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   `daemon.handover.json` (`DaemonHandover`), and a file a handover failed onto is not tried again
   on connect. A development build hands over only when asked, and `yi update` asks. Workers start
   from a hard link to the server's own file beside the socket, so a failed handover restarts them on
-  the build that was working.
+  the build that was working. Where no link can be made (the socket on another filesystem) workers
+  start from the path instead, and the handover is refused by name, remembered as a failed probe is.
 - Owner: [`lib.rs`](../crates/acp/src/lib.rs), [`daemon.rs`](../crates/acp/src/daemon.rs)
 - State: `Input{Client, ClientLine, ClientClosed, WorkerLine, WorkerReply, WorkerClosed, Upgrade, Shutdown}`,
   `SessionEntry{root, attached, unseen, last_state, last_event_ms, name, provisional}` (daemon.rs)
