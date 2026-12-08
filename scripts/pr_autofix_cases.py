@@ -1337,3 +1337,80 @@ def free_handoff_selfcheck(m):
         for gate in ("deps", "commit_style", "workflows"):
             ran(gate).unlink(missing_ok=True)
     return errs
+
+
+def batch_books_selfcheck(m, branch, attempt, landed):
+    """#2690, #2691: four misses where a complete fix grew a ratchet by a line or two the fixer may price, and a model turn
+    was bought to shrink it, or none was left. The host prices it the first time on every path."""
+    errs, lib, start = [], "crates/a/src/k.rs", "".join(f"pub fn k{i}() {{}}\n" for i in range(3))
+    grow = lambda text: lambda cwd: (cwd / lib).write_text((cwd / lib).read_text() + text)
+    turns = lambda *edits: lambda cwd, n: edits[n - 1](cwd) if n <= len(edits) else None
+    rename = lambda cwd: (cwd / lib).write_text((cwd / lib).read_text().replace("fn k0", "fn d0"))
+    line, book = "// Incident: the census.\npub fn c() {}\n", lambda name: f"docs/changes/2026-01-02-{name}.md"
+    priced = lambda name, n: "---\nissue: Refs #41\nraise: crate a +%d%s\n---\nX.\n" % (n, ", comments +1" if n > 3 else "")
+    # Four findings, three a batch: the first batch's comment line is priced as the hook judges it, and the second batch goes on.
+    # The PR cut five lines of crate a and added three, so the room the model is told of is two.
+    cut = "".join(landed("main", "crates/a/src/lib.rs").splitlines(True)[:-5])
+    branch("batch", {lib: start, "crates/a/src/lib.rs": cut, book("batch"): "---\nissue: Refs #41\n---\nX.\n"}, "origin/main")
+    got, asked = attempt("batch", turns(grow(line), rename), k=4)
+    if not isinstance(got, dict) or len(asked) != 2 or "raised its ceiling by 1" not in got["summary"] \
+            or "as this branch stood before the fix: crate a 2, test lines 0, comment lines 0. Stay inside it" not in asked[0] \
+            or landed("batch", lib) != start.replace("fn k0", "fn d0") + line or landed("batch", book("batch")) != "---\nissue: Refs #41\nraise: comments +1\n---\nX.\n":
+        errs.append(f"a batch's owed comment line read {type(got).__name__} {str(got)[:400]!r} after {len(asked)} turn(s)")
+    # The second batch grows the raise the first one priced: the pushed change file says it once, at both batches' sum.
+    branch("batch-sum", {lib: start, book("batch-sum"): priced("batch-sum", 3)}, "origin/main")
+    got, asked = attempt("batch-sum", turns(grow("// Incident: one.\npub fn c() {}\n"), grow("// Incident: two.\npub fn d() {}\n")), k=4)
+    if not isinstance(got, dict) or len(asked) != 2 or landed("batch-sum", book("batch-sum")) != "---\nissue: Refs #41\nraise: crate a +7, comments +2\n---\nX.\n":
+        errs.append(f"a raise two batches grew read {type(got).__name__} {str(got)[:300]!r}: {landed('batch-sum', book('batch-sum'))!r}")
+    # A second batch that adds a comment run past the two-line cap and never shrinks it is undone and left for the next round,
+    # its repair turns told to shrink it; the first batch is pushed and no raise is written for the run.
+    branch("batch-cap", {lib: start, book("batch-cap"): priced("batch-cap", 3)}, "origin/main")
+    got, asked = attempt("batch-cap", turns(rename, grow("// Incident: one.\n// two.\n// three.\npub fn c() {}\n")), k=4)
+    if not isinstance(got, dict) or "finding(s) 4" not in got["summary"] or len(asked) < 3 or "Shrink the fix" not in asked[2] \
+            or landed("batch-cap", lib) != start.replace("fn k0", "fn d0") or landed("batch-cap", book("batch-cap")) != priced("batch-cap", 3):
+        errs.append(f"a batch past the comment cap read {type(got).__name__} {str(got)[:300]!r} after {len(asked)} call(s)")
+    # A gate fix that clears its lane and adds a comment line is priced on its one turn; one whose second turn takes the
+    # line back out, after the lane refused the first, leaves no `comments` raise at all.
+    lane = "sh scripts/hooks/pre-commit || exit 1\nif grep -q BUG notes.txt; then echo 'FAIL notes'; echo '  notes.txt holds BUG'; exit 1; fi\n"
+    clear = lambda cwd: (cwd / "notes.txt").write_text("ok\n")
+    back = lambda cwd: (clear(cwd), (cwd / lib).write_text(start))
+    for name, edit, calls, want in (("gate", lambda cwd: (clear(cwd), grow(line)(cwd)), 1, 5), ("fit", turns(grow("// Incident: one.\n"), back), 2, 3)):
+        branch(name, {lib: start, "notes.txt": "BUG\n", "justfile": "lane name:\n    sh lane.sh\n", "lane.sh": lane, "needs.sh": "exit 0\n",
+                      book(name): priced(name, 3)}, "origin/main")
+        with m.mock.patch.object(m, "NEEDS", m.pathlib.Path("needs.sh")):
+            got, asked = attempt(name, edit if name == "fit" else lambda cwd, n: edit(cwd), kind="gate", lanes=["books"])
+        if not isinstance(got, dict) or len(asked) != calls or ("raised its ceiling by 1" in got["summary"]) != (want > 3) \
+                or landed(name, book(name)) != priced(name, want):
+            errs.append(f"a gate fix ({name}) read {type(got).__name__} {str(got)[:300]!r} after {len(asked)} turn(s): {landed(name, book(name))!r}")
+    # The last of the attempt's turns makes the fix: its comment line is priced with no turn left to buy.
+    last = m.TIER_TURNS * len(m.TIERS)
+    branch("spent", {lib: start, book("spent"): priced("spent", 3)}, "origin/main")
+    got, asked = attempt("spent", lambda cwd, n: grow(line)(cwd) if n == last else None)
+    if len(asked) != last or not isinstance(got, dict) or "raised its ceiling by 1" not in got["summary"] or landed("spent", book("spent")) != priced("spent", 5):
+        errs.append(f"a fix whose turns were spent read {type(got).__name__} {str(got)[:300]!r} after {len(asked)} turn(s): {landed('spent', book('spent'))!r}")
+    # A conflict whose resolution adds a comment line is priced with the merge, on its one model call. Main moves from here on.
+    branch("cf", {lib: start, "side.txt": "ours\n", book("cf"): priced("cf", 3)}, "origin/main")
+    branch("main", {"side.txt": "theirs\n"})
+    got, asked = attempt("cf", lambda cwd, n: ((cwd / "side.txt").write_text("both\n"), grow(line)(cwd)), kind="conflict")
+    if not isinstance(got, dict) or len(asked) != 1 or "raised its ceiling by 1" not in got["summary"] or landed("cf", book("cf")) != priced("cf", 5):
+        errs.append(f"a conflict fix's owed comment line read {type(got).__name__} {str(got)[:300]!r} after {len(asked)} call(s): {landed('cf', book('cf'))!r}")
+    # The branch declares crate a +5 in a change file main holds, the head measures 3 and the fix adds 2: the PR's own file
+    # prices 5, the fix's 2 and the carried 3, never the carried 5 on top of the fix's 2.
+    held = "docs/changes/2026-01-01-held.md"
+    branch("main", {held: "---\nissue: Refs #3\n---\nHeld.\n"})
+    branch("carry", {lib: start, held: "---\nissue: Refs #3\nraise: crate a +5\n---\nHeld.\n"}, "origin/main")
+    got, asked = attempt("carry", turns(grow("pub fn c() {}\npub fn d() {}\n")))
+    mine = f"docs/changes/{m.datetime.datetime.now(m.datetime.timezone.utc).date().isoformat()}-pr-9.md"
+    if not isinstance(got, dict) or len(asked) != 1 or landed("carry", held) != "---\nissue: Refs #3\n---\nHeld.\n" \
+            or landed("carry", mine) != "---\nissue: Closes #41\nraise: crate a +5\n---\nDraw the thing.\n" \
+            or "raised its ceiling by 2" not in got["summary"]:
+        errs.append(f"a fix over a carried raise read {type(got).__name__} {str(got)[:300]!r} after {len(asked)} call(s): {landed('carry', mine)!r}")
+    # The same fix with a comment run past the cap: the first pass crosses and carries the branch's whole +5, said in the
+    # summary, and the repair turn that takes the run out keeps that sentence beside the fix's own raise of 2.
+    branch("carry-cap", {lib: start, held: "---\nissue: Refs #3\nraise: crate a +5\n---\nHeld.\n"}, "origin/main")
+    got, asked = attempt("carry-cap", turns(grow("// Incident: one.\n// two.\n// three.\npub fn c() {}\npub fn d() {}\n"),
+                                            lambda cwd: (cwd / lib).write_text(start + "pub fn c() {}\npub fn d() {}\n")))
+    if not isinstance(got, dict) or len(asked) != 2 or "Carried raise: crate a +5 that the branch declared" not in got["summary"] \
+            or "raised its ceiling by 2" not in got["summary"] or landed("carry-cap", mine) != "---\nissue: Closes #41\nraise: crate a +5\n---\nDraw the thing.\n":
+        errs.append(f"a crossing fix over a carried raise read {type(got).__name__} {str(got)[:400]!r} after {len(asked)} call(s): {landed('carry-cap', mine)!r}")
+    return errs
