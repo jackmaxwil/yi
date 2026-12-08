@@ -30,20 +30,6 @@ pub const MAX_FOLDED: usize = 50;
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
-// Incident: this crate cannot name yi-types or serde_json, so a message reaches plain JSON
-// through Rune's in-memory JSON store; a `ToolCall` only lends its JSON-typed field.
-macro_rules! plain {
-    ($value:expr) => {{
-        let mut store = rune::prefs::Prefs::memory();
-        let mut holder = yd_core::reduce::turns::ToolCall::default();
-        if store.set("v", $value).is_ok() {
-            holder.args = store.get("v").unwrap_or_default();
-        }
-        holder.args
-    }};
-}
-pub(crate) use plain;
-
 pub use yd_core::reduce::said::{Block, Said};
 
 /// `text` with control and direction marks taken out, cut at `cap` characters; the second

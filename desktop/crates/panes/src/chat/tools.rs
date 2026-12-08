@@ -21,7 +21,7 @@ use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
 use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
-use crate::chat::messages::{Frame, clean, line, plain};
+use crate::chat::messages::{Frame, clean, line};
 use crate::chat::pane::chat_mut;
 use crate::chat::waits;
 
@@ -199,12 +199,8 @@ fn show_me(win: &mut Win, tx: &mut Tx, path: &str, line: Option<u32>) {
 
 /// The text a call printed.
 pub fn output(call: &ToolCall) -> String {
-    let blocks = plain!(&call.output);
-    let texts = blocks.as_array().map(|blocks| {
-        let words = blocks.iter().filter_map(|b| b.get("text")?.as_str());
-        words.collect::<Vec<_>>().join("\n")
-    });
-    texts.unwrap_or_default()
+    // Incident: read through a JSON round trip, a turn's outputs were copied twice a view run.
+    call.printed()
 }
 
 /// The short result: a diff's counts, a read's lines, a search's matches, else its first line.

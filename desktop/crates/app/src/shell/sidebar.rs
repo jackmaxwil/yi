@@ -1,8 +1,14 @@
 //! The sidebar: the thread tree grouped by project. It is open or hidden, never folded.
 
-use rune::{Cursor, Cx, Drag, El, Icon, Phase, ScrollSpec, Tx, col, el, row, text};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use rune::{
+    Cursor, Cx, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, Tx, col, el, memo, row, text,
+};
 use yd_core::command::table::OPEN_FOLDER;
-use yd_core::ids::{CommandId, Millis};
+use yd_core::ids::{CommandId, Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::reduce::state::Wire;
 use yd_core::reduce::step::commands::NEW;
@@ -14,7 +20,7 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
-use yd_ui::theme::look::{BODY, LABEL, META, colour};
+use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
 use yd_ui::theme::scale::{
     DOT_HOLLOW, HOVER_QUIET, LINE_BAR, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP,
 };
@@ -53,7 +59,7 @@ static LAST: Icon = Icon {
 };
 
 /// Where a row sits in the tree, which picks its gutter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
     Root,
     /// A root with children under it.
@@ -63,14 +69,17 @@ enum Place {
     Last,
 }
 
-/// The threads under `parent`, oldest activity first.
-fn children<'a>(wire: &'a Wire, parent: &Thread) -> Vec<&'a Thread> {
-    let mut under: Vec<&Thread> = wire
-        .threads
-        .values()
-        .filter(|thread| thread.forked_from.as_ref() == Some(&parent.id))
-        .collect();
-    under.sort_by_key(|thread| thread.last_activity);
+/// Each parent's threads, oldest activity first.
+fn children(wire: &Wire) -> BTreeMap<&ThreadId, Vec<&Thread>> {
+    let mut under: BTreeMap<&ThreadId, Vec<&Thread>> = BTreeMap::new();
+    for thread in wire.threads.values() {
+        if let Some(parent) = &thread.forked_from {
+            under.entry(parent).or_default().push(thread);
+        }
+    }
+    for threads in under.values_mut() {
+        threads.sort_by_key(|thread| thread.last_activity);
+    }
     under
 }
 
@@ -86,13 +95,69 @@ fn title(thread: &Thread) -> &str {
     thread.title.as_deref().unwrap_or(thread.id.as_str())
 }
 
-fn row_key(form: &str, thread: &Thread) -> String {
-    ["shell.", form, ".", thread.id.as_str(), ".sidebar-row"].concat()
+/// One row of the tree as what it draws, so a row is built again only when its hash moves.
+#[derive(Hash)]
+enum Entry {
+    Label {
+        name: String,
+        count: usize,
+        base: Option<String>,
+    },
+    Thread(Item),
+}
+
+#[derive(Hash)]
+struct Item {
+    id: String,
+    title: String,
+    place: Place,
+    dot: Dot,
+    picked: bool,
+    age: Option<String>,
+}
+
+impl Item {
+    fn of(wire: &Wire, now: Millis, picked: bool, at: (&Thread, Place)) -> Self {
+        let (thread, place) = at;
+        let then = thread.last_activity;
+        Self {
+            id: thread.id.as_str().to_owned(),
+            title: title(thread).to_owned(),
+            place,
+            dot: dot(wire, thread),
+            picked,
+            age: (then != Millis(0)).then(|| now.age(then)),
+        }
+    }
+}
+
+impl Entry {
+    fn ident(&self) -> (bool, &str) {
+        match self {
+            Entry::Label { name, .. } => (false, name),
+            Entry::Thread(item) => (true, &item.id),
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            Entry::Label { name, .. } => ["shell.group.", name, ".sidebar-label"].concat(),
+            Entry::Thread(item) => ["shell.thread.", &item.id, ".sidebar-row"].concat(),
+        }
+    }
+
+    fn draw(&self, tokens: &Tokens) -> El {
+        match self {
+            Entry::Label { name, count, base } => label(tokens, name, *count, base.as_deref()),
+            Entry::Thread(item) => tree_row(tokens, item),
+        }
+    }
 }
 
 /// A thread row: picking it shows the thread in this window.
-fn line(tokens: &Tokens, key: String, picked: bool, thread: &Thread) -> El {
-    let id = thread.id.clone();
+fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
+    let key = ["shell.thread.", id, ".sidebar-row"].concat();
+    let id = ThreadId::new(id);
     let base = a11y::item(row(), tokens, picked)
         .key(key)
         .h(ROW_H)
@@ -110,12 +175,10 @@ fn line(tokens: &Tokens, key: String, picked: bool, thread: &Thread) -> El {
     }
 }
 
-/// How long ago `then` was; nothing for a thread whose list row gave no time at all.
-fn age_text(tokens: &Tokens, now: Millis, then: Millis) -> Option<El> {
-    let words = (then != Millis(0)).then(|| now.age(then))?;
-    let ink = ink(&words, tokens);
+/// How long ago the thread was active, in `words`.
+fn age_text(tokens: &Tokens, words: &str) -> El {
     let age = text(words).font(META.features("'tnum' 1"));
-    Some(age.color(colour(ink)))
+    age.color(colour(ink(words, tokens)))
 }
 
 /// The gutter: connector lines, and the dot filled for need and done, a ring otherwise.
@@ -150,21 +213,20 @@ fn gutter(tokens: &Tokens, place: Place, state: Dot) -> El {
         .child(mark)
 }
 
-fn tree_row(tokens: &Tokens, wire: &Wire, now: Millis, picked: bool, at: (&Thread, Place)) -> El {
-    let (thread, place) = at;
-    let ink = if picked { tokens.fg } else { tokens.dim };
-    line(tokens, row_key("thread", thread), picked, thread)
+fn tree_row(tokens: &Tokens, item: &Item) -> El {
+    let ink = if item.picked { tokens.fg } else { tokens.dim };
+    line(tokens, item.picked, &item.id)
         .pr(5.0)
-        .child(gutter(tokens, place, dot(wire, thread)))
+        .child(gutter(tokens, item.place, item.dot))
         .child(
-            text(title(thread))
+            text(item.title.as_str())
                 .font(BODY)
                 .color(colour(ink))
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .children(age_text(tokens, now, thread.last_activity).map(|age| age.ml(5.0)))
+        .children(item.age.as_deref().map(|age| age_text(tokens, age).ml(5.0)))
 }
 
 /// A project's label row, with its root count and the branch its repository is based on.
@@ -291,12 +353,12 @@ fn head(hub: &Hub, part: &str, icon: &'static Icon, said: &str, command: Command
         .child(text(said).font(BODY).color(colour(tokens.dim)))
 }
 
-fn tree(win: &Win, hub: &Hub) -> Vec<El> {
-    let tokens = &hub.model.tokens;
+fn tree(win: &Win, hub: &Hub) -> Vec<Entry> {
     let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| thread.id.clone());
     let now = hub.model.now;
     let roots = roots(wire);
+    let mut forks = children(wire);
     let mut projects: Vec<&str> = Vec::new();
     let chosen = yd_ui::shown::chosen(hub, win.window).map(project);
     for name in roots
@@ -315,16 +377,23 @@ fn tree(win: &Win, hub: &Hub) -> Vec<El> {
             .filter(|thread| project(&thread.cwd) == name)
             .collect();
         let base = base(&hub.model, name);
-        out.push(label(tokens, name, members.len(), base));
+        let count = members.len();
+        let (name, base) = (name.to_owned(), base.map(str::to_owned));
+        out.push(Entry::Label { name, count, base });
         for root in members {
-            let under = children(wire, root);
+            let under = forks.remove(&root.id).unwrap_or_default();
             let place = if under.is_empty() {
                 Place::Root
             } else {
                 Place::Parent
             };
             let chosen = |thread: &Thread| picked.as_ref() == Some(&thread.id);
-            out.push(tree_row(tokens, wire, now, chosen(root), (root, place)));
+            out.push(Entry::Thread(Item::of(
+                wire,
+                now,
+                chosen(root),
+                (root, place),
+            )));
             let last = under.len().saturating_sub(1);
             for (index, child) in under.into_iter().enumerate() {
                 let place = if index == last {
@@ -332,7 +401,8 @@ fn tree(win: &Win, hub: &Hub) -> Vec<El> {
                 } else {
                     Place::Mid
                 };
-                out.push(tree_row(tokens, wire, now, chosen(child), (child, place)));
+                let item = Item::of(wire, now, chosen(child), (child, place));
+                out.push(Entry::Thread(item));
             }
         }
     }
@@ -359,13 +429,34 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>, top: f32) -> El {
             OPEN_FOLDER,
         ));
     let place = current(hub, win.window).map(|thread| thread.cwd.clone());
+    // Incident: 306 threads were built, laid out and drawn every view run, past half a frame.
+    let entries = Rc::new(tree(win, hub));
+    let order: Vec<(bool, &str)> = entries.iter().map(Entry::ident).collect();
+    let (keyed, built, look) = (Rc::clone(&entries), Rc::clone(&entries), stamp(tokens));
+    let rows = col()
+        .key("shell.sidebar.rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            entries.len(),
+            ROW_H,
+            move |_: &Win, at| Cow::Owned(keyed.get(at).map(Entry::key).unwrap_or_default()),
+            move |win: &Win, at| {
+                let (Some(entry), Ok(hub)) = (built.get(at), win.hub.try_borrow()) else {
+                    return el();
+                };
+                memo(entry.key(), (look, entry), || entry.draw(&hub.model.tokens))
+            },
+        )
+        .virtual_rows_version(&order);
     let list = a11y::list(col(), "Threads")
         .w_full()
         .px(2.0)
         .py(1.0)
-        .children(tree(win, hub))
+        .child(rows)
         .child(new_row(tokens, place));
     let scroll = col()
+        .key("shell.sidebar.scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)

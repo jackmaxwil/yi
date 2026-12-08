@@ -213,6 +213,7 @@ In-app drag and drop; a code viewer; a PTY and escape-code parser; the feed and 
 | One change with three windows | 0.3 to 0.5 ms |
 | Wire | 680 frames a second on one connection; a 16 ms drain batches 54 frames at p50 |
 | Debug builds | 10 to 20 times slower; measure in release |
+| A frame at 120 Hz | half a refresh, 4.2 ms from tick to submit, not 8.3: past it the display link refuses the next tick and the window draws at 60 (`docs/rune-patches.md`). A view run with 306 threads and a turn of tool calls took 7.2 ms (now about 4 on a loaded machine) |
 
 ## Yi's server, as the wire client found it
 
