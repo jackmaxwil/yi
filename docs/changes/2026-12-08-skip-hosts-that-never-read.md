@@ -1,6 +1,7 @@
 ---
 issue: Closes #2758
 raise: tests +187, comments +12, crate ai +28, crate runtime +55
+shares: #2727 both edit crates/runtime/src/provider.rs: #2727 passes the session id to the Anthropic options, this branch passes the skipped hosts to the OpenAI options; whichever lands second merges main
 cut: none crates/ai/src/openai.rs
 cut: crates/runtime/src/cache_miss.rs | const SWITCH_WINDOW_MS: u64 = 30 * 60 * 1000; | one switch miss now pins the host that last read the entry, so the 30-minute window that held the first miss has nothing left to count
 cut: crates/runtime/tests/cache_miss.rs | fn an_upstream_pin_needs_two_switch_misses_inside_half_an_hour() -> Result<(), Box<dyn Error>> { | the two-miss rule it defended is gone; one_switch_miss_pins_the_host_that_read_the_entry defends the one-miss rule
