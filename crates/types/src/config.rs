@@ -169,6 +169,14 @@ pub fn not_a_provider_id(id: &str) -> String {
 /// Ids a custom provider may not take beside the catalog's: the classifier's bearer, the script.
 const RESERVED_PROVIDERS: [&str; 2] = ["laya", "faux"];
 
+/// A catalog provider's id or a reserved one: public names, never a user's value.
+pub fn is_builtin_provider(id: &str) -> bool {
+    crate::CATALOG_PROVIDERS
+        .iter()
+        .chain(&RESERVED_PROVIDERS)
+        .any(|known| *known == id)
+}
+
 /// Invariant: no id is a built-in provider's, empty, or holds `/`, which splits `provider/id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "std::collections::BTreeMap<String, CustomProvider>")]
@@ -178,11 +186,7 @@ impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
     type Error = String;
 
     fn try_from(map: std::collections::BTreeMap<String, CustomProvider>) -> Result<Self, String> {
-        let builtin = crate::CATALOG_PROVIDERS.iter().chain(&RESERVED_PROVIDERS);
-        if let Some(taken) = map
-            .keys()
-            .find(|id| builtin.clone().any(|known| known == id))
-        {
+        if let Some(taken) = map.keys().find(|id| is_builtin_provider(id)) {
             return Err(format!(
                 "providers: `{taken}` is a built-in provider id; name the custom one otherwise"
             ));

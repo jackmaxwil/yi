@@ -128,21 +128,27 @@ pub(crate) fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
     Ok((loaded, Some(raw)))
 }
 
-/// Invariant: no value from the file reaches the notice, which every client of the server gets;
-/// a quoted value becomes `…`, and a backticked one too unless it names a field.
+/// Invariant: no file value reaches the notice every client gets: a quoted or backticked one
+/// becomes `…`, unless a backticked one names a field or a built-in provider.
 fn unquoted(error: &str) -> String {
     const NAMED: [&str; 3] = ["unknown field ", "missing field ", "duplicate field "];
     let (mut out, mut open, mut escaped, mut keep) = (String::new(), None, false, false);
+    let mut token = String::new();
     for c in error.chars() {
         match open {
             Some('"') if escaped => escaped = false,
             Some('"') if c == '\\' => escaped = true,
             Some(quote) if c == quote => {
                 open = None;
+                if quote == '`' && yi_types::config::is_builtin_provider(&token) {
+                    out.pop();
+                    out.push_str(&token);
+                }
+                token.clear();
                 out.push(c);
             }
             Some(_) if keep => out.push(c),
-            Some(_) => {}
+            Some(_) => token.push(c),
             None if c == '"' || c == '`' => {
                 let named = NAMED.iter().any(|name| out.ends_with(name));
                 keep = c == '`' && (named || out.contains("expected"));
