@@ -169,13 +169,12 @@ pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
-        .unwrap_or_default();
-    let mime = match extension.to_ascii_lowercase().as_str() {
-        "html" => return String::from_utf8(bytes).map_err(std::io::Error::other),
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        _ => "image/jpeg",
-    };
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension == "html" {
+        return String::from_utf8(bytes).map_err(std::io::Error::other);
+    }
+    let mime = yi_browser::mime(&path.with_extension(&extension));
     let data = yi_types::encoding::base64(&bytes);
     Ok(format!(
         "<img alt=\"\" src=\"data:{mime};base64,{data}\" \
