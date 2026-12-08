@@ -558,6 +558,14 @@ mod scene {
         for repo in rows(REPO) {
             step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Upsert(repo)));
         }
+        let defaults = [
+            ("mode", "supervised"),
+            ("model", "anthropic/claude-opus-5-5"),
+            ("thought_level", "high"),
+        ];
+        hub.model.wire.defaults = (defaults.iter())
+            .map(|(id, value)| ((*id).to_owned(), (*value).to_owned()))
+            .collect();
     }
 }
 
