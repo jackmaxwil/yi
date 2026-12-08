@@ -1,4 +1,5 @@
 ---
+issue: Refs #2369
 ledger+: desktop app | it draws on the Rune fork rebased onto upstream `f879114b5`, whose pacing holds 120 Hz for frames well under a refresh, a busy Mac's `Fair` thermal state included (`display_link_machine::tests::frames_well_under_a_refresh_keep_every_120hz_tick_whatever_their_submit_time`, `just feel-live`, T0)
 ---
 Yi Desktop now runs on the owner's Rune fork rebased onto upstream Rune `dev@f879114b5` (2026-12-08), 2,300 commits newer than the `4a2e4379` it was built on. Three of the fork's four patches were already fixed upstream and are gone; the titlebar fix (a second stroke on the title bar drags again rather than zooming the window) is kept. Upstream dropped `rune-luau`, the Luau engine script panes run on, for a JavaScript one; the fork keeps `rune-luau` so script panes work unchanged.

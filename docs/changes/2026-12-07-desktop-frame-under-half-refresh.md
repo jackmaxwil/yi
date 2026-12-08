@@ -1,6 +1,8 @@
 ---
+issue: Refs #2369
 ledger+: desktop app | a frame that runs the view is cut toward half a 120 Hz refresh, the most Rune's display-link pacing allows before it halves the frame rate: the sidebar builds only the thread rows near its view, each kept until what it draws changes (`shell::view::tests::a_long_thread_list_builds_only_the_rows_near_its_view_and_still_reaches_the_oldest`, `theme::look::tests::a_token_colour_is_the_colour_its_hex_names`, T0)
 cut: none desktop/crates/panes/src/chat/messages.rs
+cut: desktop/crates/panes/src/chat/tools.rs | let blocks = plain!(&call.output); | a tool row reads its output text in place, where it copied the whole output through a JSON round trip every view run
 ---
 Yi Desktop did not scroll, stream or open panes smoothly on a 120 Hz ProMotion display. Rune's
 display link refuses the next refresh whenever a frame took more than half of one (4.2 ms at
