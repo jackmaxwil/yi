@@ -356,6 +356,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         pane: pane.pane,
         tokens,
         thread: None,
+        starting: &[],
         draft: drawn(pane),
         queued: Vec::new(),
         held: false,

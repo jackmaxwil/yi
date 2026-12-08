@@ -49,6 +49,8 @@ pub struct Wire {
     pub dropped: u64,
     /// The server has answered a thread list: an empty one now means it has none.
     pub listed: bool,
+    /// The options New chat picked, `(option, value)`: the next new thread is set to them.
+    pub starting: Vec<(String, String)>,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -89,10 +91,12 @@ pub enum Link {
 pub enum Asked {
     /// The threads of one folder, or with none the server's live ones.
     Threads(Option<String>),
-    /// A new thread in `cwd`, and the prompt to send it once it exists.
+    /// A new thread in `cwd`, and the options it is set to and the prompt it is sent once
+    /// it exists.
     New {
         cwd: String,
         first: Vec<Value>,
+        set: Vec<(String, String)>,
     },
     Resume(ThreadId),
     Prompt {
@@ -167,6 +171,7 @@ impl Asked {
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
+                set: Vec::new(),
             },
             (request::PROMPT, Some(thread)) => Self::Prompt {
                 thread,

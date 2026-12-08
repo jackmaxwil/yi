@@ -162,7 +162,8 @@ impl Wire {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
                     let id = self.call(request::NEW, request::new_thread(cwd), at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
-                    self.first_prompt(&id, first);
+                    let set = std::mem::take(&mut self.starting);
+                    self.first_prompt(&id, first, set);
                 }
             }
             RECONNECT => {
@@ -226,6 +227,13 @@ impl Wire {
                 }
             }
             CHILD_ANSWER => self.answer_child(&run.target, text, at, out),
+            // Aimed at no thread: New chat's pick, kept for the thread its words make.
+            SET_OPTION if run.target == Target::App => {
+                if let Some((option, value)) = text.and_then(|text| text.split_once('=')) {
+                    self.starting.retain(|(kept, _)| kept != option);
+                    self.starting.push((option.to_owned(), value.to_owned()));
+                }
+            }
             _ => {
                 if let Some(thread) = aimed(&run.target, Kind::Thread).map(ThreadId::new) {
                     self.aim(run.command, &thread, text, attached, at, out);
@@ -363,12 +371,15 @@ impl Wire {
         self.call(request::CHILD_ANSWER, params, at, out);
     }
 
-    /// Remembers the prompt a new thread is to be given as soon as the server has made it.
-    fn first_prompt(&mut self, id: &RequestId, first: Vec<Value>) {
-        if let Some(Asked::New { first: slot, .. }) =
-            self.pending.get_mut(id).map(|pending| &mut pending.asked)
+    /// Remembers the options and prompt a new thread is given as soon as the server made it.
+    fn first_prompt(&mut self, id: &RequestId, first: Vec<Value>, set: Vec<(String, String)>) {
+        if let Some(Asked::New {
+            first: slot,
+            set: options,
+            ..
+        }) = self.pending.get_mut(id).map(|pending| &mut pending.asked)
         {
-            *slot = first;
+            (*slot, *options) = (first, set);
         }
     }
 }

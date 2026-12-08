@@ -247,7 +247,7 @@ pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
 }
 
 /// A folder's name: its last part.
-fn name(folder: &str) -> &str {
+pub fn name(folder: &str) -> &str {
     folder
         .rsplit('/')
         .find(|part| !part.is_empty())
@@ -373,8 +373,18 @@ fn branch(model: &Model) -> Option<String> {
     Some(line(name, 60))
 }
 
-/// The page, under its title: what a window shows in place of its shell.
-pub fn page(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
+/// The page under its title, as its scene draws it alone.
+pub fn page(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    let folder = folder(hub, win.window).unwrap_or_default();
+    col()
+        .w_full()
+        .h_full()
+        .child(top(&hub.model.tokens, "New chat", name(&folder)))
+        .child(body(win, hub, cx))
+}
+
+/// The page below the window's top bar: the greeting, the box, the project and the cards.
+pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let tokens = &hub.model.tokens;
     let model = &hub.model;
     let pane = PaneCx {
@@ -391,6 +401,7 @@ pub fn page(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         pane: SCENE_PANE,
         tokens,
         thread: shown,
+        starting: &model.wire.starting,
         draft: drawn(&pane),
         queued: Vec::new(),
         held: false,
@@ -441,11 +452,7 @@ pub fn page(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
                 .gap(10.0)
                 .children(cards.iter().map(|w| card(tokens, w)))
         }));
-    col()
-        .w_full()
-        .h_full()
-        .child(top(tokens, "New chat", &project))
-        .child(col().w_full().grow(1.0).min_h(0.0).center().child(column))
+    col().w_full().grow(1.0).min_h(0.0).center().child(column)
 }
 
 mod scene {

@@ -40,6 +40,8 @@ static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 
 /// Chips in the reading-size box: 11.5 dim on 22.
 const CHIP: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
+/// The options the model chip picks: its effort, then the model.
+const MODEL: &[&str] = &["thought_level", "model"];
 
 /// The words being written in one pane, as last changed: kept in the hub so they travel
 /// with the pane. The window that edits them holds the field itself (`Win.edits`).
@@ -285,17 +287,36 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
 
 /// The current choice's name of the option `id`.
 pub(crate) fn current(thread: &Thread, id: &str) -> Option<String> {
+    picked(thread, id, &[])
+}
+
+/// The value of option `id` a new thread starts on: the one `starting` holds, else the thread's.
+fn value<'a>(thread: &'a Thread, id: &str, starting: &'a [(String, String)]) -> Option<&'a str> {
+    let kept = starting.iter().find(|(option, _)| option == id);
+    let own = || {
+        thread
+            .option(id)
+            .map(|option| option.current_value.as_str())
+    };
+    kept.map(|(_, value)| value.as_str()).or_else(own)
+}
+
+/// The name of the choice of option `id` that [`value`] gives.
+fn picked(thread: &Thread, id: &str, starting: &[(String, String)]) -> Option<String> {
     let option = thread.option(id)?;
-    let choice = option
-        .options
-        .iter()
-        .find(|c| c.value == option.current_value);
-    Some(line(choice.map_or(&option.current_value, |c| &c.name), 40))
+    let value = value(thread, id, starting)?;
+    let choice = option.options.iter().find(|c| c.value == value);
+    Some(line(choice.map_or(value, |c| &c.name), 40))
 }
 
 /// The picker's groups, each item `<option>=<value>`, its name and whether it is current:
 /// the options of `ids` in turn, and of the models those any thread answered with first.
-pub(crate) fn groups(hub: &Hub, thread: &Thread, ids: &[&str]) -> Vec<Vec<(String, String, bool)>> {
+pub(crate) fn groups(
+    hub: &Hub,
+    thread: &Thread,
+    ids: &[&str],
+    starting: &[(String, String)],
+) -> Vec<Vec<(String, String, bool)>> {
     let said = hub
         .model
         .wire
@@ -309,11 +330,12 @@ pub(crate) fn groups(hub: &Hub, thread: &Thread, ids: &[&str]) -> Vec<Vec<(Strin
             continue;
         };
         let models = *id == "model";
+        let now = value(thread, id, starting);
         let (first, rest): (Vec<_>, Vec<_>) =
             (option.options.iter()).partition(|c| models && used.contains(&c.value));
         for group in [first, rest].into_iter().filter(|g| !g.is_empty()) {
             let items = group.into_iter().map(|c| {
-                let picked = c.value == option.current_value;
+                let picked = now == Some(c.value.as_str());
                 (format!("{id}={}", c.value), line(&c.name, 60), picked)
             });
             out.push(items.collect());
@@ -330,16 +352,31 @@ fn said_model(message: &yd_core::reduce::turns::Message) -> Option<String> {
         .map(|said| said.model)
 }
 
-/// A picker over the choices of `ids`, one group each; a pick sets that option.
-fn picker(win: &mut Win, tx: &mut Tx, pane: PaneId, ids: &'static [&'static str], anchor: String) {
+/// A picker over the choices of `ids`, one group each; a pick sets that option. In New chat
+/// (`fresh`) it lists the window's thread's choices and a pick waits for the thread to be made.
+fn picker(
+    win: &mut Win,
+    tx: &mut Tx,
+    pane: PaneId,
+    ids: &'static [&'static str],
+    anchor: String,
+    fresh: bool,
+) {
     let Ok(hub) = win.hub.try_borrow() else {
         return;
     };
-    let Some(thread) = shown(&hub, pane) else {
+    let (thread, starting) = match fresh {
+        true => (
+            yd_ui::shown::thread(&hub, win.window),
+            hub.model.wire.starting.as_slice(),
+        ),
+        false => (shown(&hub, pane), &[][..]),
+    };
+    let Some(thread) = thread else {
         return;
     };
     let mut menu = PopupMenu::new();
-    for (n, group) in groups(&hub, thread, ids).into_iter().enumerate() {
+    for (n, group) in groups(&hub, thread, ids, starting).into_iter().enumerate() {
         if n > 0 {
             menu = menu.separator();
         }
@@ -356,7 +393,15 @@ fn picker(win: &mut Win, tx: &mut Tx, pane: PaneId, ids: &'static [&'static str]
             let Some(picked) = picked else {
                 return;
             };
-            if let Some(run) = thread_run(win, pane, SET_OPTION, Some(picked.to_owned())) {
+            let text = Some(picked.to_owned());
+            let run = match fresh {
+                true => Some(Run {
+                    text,
+                    ..Run::new(SET_OPTION)
+                }),
+                false => thread_run(win, pane, SET_OPTION, text),
+            };
+            if let Some(run) = run {
                 dispatch(win, Msg::Command(Route::Wire, run));
             }
         },
@@ -370,6 +415,8 @@ pub struct Composer<'a> {
     pub tokens: &'a Tokens,
     /// The thread whose mode and model the chips show, and whose turn send stops.
     pub thread: Option<&'a Thread>,
+    /// The options picked for the thread New chat makes, shown over [`Composer::thread`]'s.
+    pub starting: &'a [(String, String)],
     /// The field to draw: [`drawn`].
     pub draft: Option<&'a TextEdit>,
     pub queued: Vec<&'a str>,
@@ -518,14 +565,45 @@ impl Composer<'_> {
 
     /// The model with its effort, and the mode, as the thread's options name them.
     fn options(&self) -> (Option<String>, Option<String>) {
+        let named = |t: &Thread, id: &str| picked(t, id, self.starting);
         let model = self.thread.and_then(|t| {
-            let model = current(t, "model")?;
-            Some(match current(t, "thought_level") {
+            let model = named(t, "model")?;
+            Some(match named(t, "thought_level") {
                 Some(effort) => format!("{model} · {effort}"),
                 None => model,
             })
         });
-        (model, self.thread.and_then(|t| current(t, "mode")))
+        (model, self.thread.and_then(|t| named(t, "mode")))
+    }
+
+    /// The model and mode chips: each a press that opens the picker of its options.
+    fn menu(&self, words: String, part: &'static str, ids: &'static [&'static str]) -> El {
+        let (pane, fresh) = (self.pane, matches!(self.send, Send::New(_)));
+        let anchor = format!("{}.composer.{part}", self.key);
+        let open = anchor.clone();
+        let face = match self.form {
+            Form::Pane => chip(self.tokens, Chip::Plain, &words, None, false),
+            Form::Reading { .. } => self.reading_chip(words, None),
+        };
+        face.key(anchor)
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                picker(win, tx, pane, ids, open.clone(), fresh)
+            })
+    }
+
+    /// A reading-size chip: 11.5 dim on 22, after the icon `lead`.
+    fn reading_chip(&self, words: String, lead: Option<&'static Icon>) -> El {
+        let tokens = self.tokens;
+        row()
+            .h(22.0)
+            .px(8.0)
+            .gap(5.0)
+            .center_y()
+            .radius(5.0)
+            .fill(colour(tokens.raised))
+            .children(lead.map(|drawing| glyph(drawing, 11.0, tokens.dim)))
+            .child(text(words).font(CHIP).color(colour(tokens.dim)))
     }
 
     /// Send, or stop while the thread's turn runs; `side` square with `radius` corners.
@@ -558,61 +636,38 @@ impl Composer<'_> {
     }
 
     fn chips(&self) -> El {
-        let tokens = self.tokens;
-        let pane = self.pane;
         let (model, mode) = self.options();
-        let menu = |words: String, part: &'static str, ids: &'static [&'static str]| {
-            let anchor = format!("{}.composer.{part}", self.key);
-            chip(tokens, Chip::Plain, &words, None, false)
-                .key(anchor.clone())
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                    picker(win, tx, pane, ids, anchor.clone())
-                })
-        };
+        let model = model.map(|words| self.menu(words, "model", MODEL));
+        let mode = mode.map(|words| self.menu(words, "mode", &["mode"]));
         row()
             .w_full()
             .h(22.0)
             .gap(8.0)
             .center_y()
-            .children(model.map(|words| {
-                menu(words, "model", &["thought_level", "model"])
-                    .shrink()
-                    .min_w(0.0)
-            }))
-            .children(mode.map(|words| menu(words, "mode", &["mode"]).shrink().min_w(0.0)))
+            .children(model.map(|chip| chip.shrink().min_w(0.0)))
+            .children(mode.map(|chip| chip.shrink().min_w(0.0)))
             .child(spacer())
-            .child(self.button(22.0, RADIUS_BUTTON.of(tokens)))
+            .child(self.button(22.0, RADIUS_BUTTON.of(self.tokens)))
     }
 
     fn reading_chips(&self) -> El {
-        let tokens = self.tokens;
-        let chip = |words: String, lead: Option<&'static Icon>, part: &str| {
-            row()
-                .key(format!("{}.composer.{part}", self.key))
-                .h(22.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(5.0)
-                .fill(colour(tokens.raised))
-                .children(lead.map(|drawing| glyph(drawing, 11.0, tokens.dim)))
-                .child(text(words).font(CHIP).color(colour(tokens.dim)))
-        };
         let (model, mode) = self.options();
+        let attach_chip = self.reading_chip(labels::ATTACH.to_owned(), Some(&PLUS));
         row()
             .w_full()
             .h(28.0)
             .gap(6.0)
             .center_y()
             .child(
-                chip(labels::ATTACH.to_owned(), Some(&PLUS), "attach")
+                attach_chip
+                    .key(format!("{}.composer.attach", self.key))
                     .cursor(Cursor::Pointer)
                     .label("Attach a file")
                     .on_press_tx(attach),
             )
             .child(spacer())
-            .children(mode.map(|words| chip(words, None, "mode")))
-            .children(model.map(|words| chip(words, None, "model")))
+            .children(mode.map(|words| self.menu(words, "mode", &["mode"])))
+            .children(model.map(|words| self.menu(words, "model", MODEL)))
             .child(self.button(28.0, 8.0).ml(4.0))
     }
 }

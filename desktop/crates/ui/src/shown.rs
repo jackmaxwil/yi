@@ -101,6 +101,13 @@ pub fn start(win: &mut Win) {
     set_fresh(win, |_| Some(Fresh::Open));
 }
 
+/// Shows New chat in `window` before any window runs, as a scene sets it.
+pub fn start_in(hub: &mut Hub, window: WindowId) {
+    if let Some(shown) = hub.panes.get_mut::<Shown>(None) {
+        shown.fresh.insert(window, Fresh::Open);
+    }
+}
+
 /// Shows New chat in this window, its thread to start in `folder`.
 pub fn choose(win: &mut Win, folder: String) {
     start(win);

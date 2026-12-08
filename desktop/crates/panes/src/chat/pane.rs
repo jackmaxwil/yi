@@ -410,6 +410,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         pane: pane.pane,
         tokens: pane.tokens(),
         thread,
+        starting: &[],
         draft: drawn(pane),
         queued: thread
             .map(|t| model.wire.queued(&t.id).collect())

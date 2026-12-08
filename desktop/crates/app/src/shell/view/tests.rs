@@ -29,6 +29,7 @@ mod dragged;
 mod environment;
 mod fill;
 mod first_look;
+mod home;
 mod ipython;
 mod joined;
 mod kept;

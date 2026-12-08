@@ -99,7 +99,7 @@ fn the_model_picker_offers_the_effort_first_and_the_used_models_next() -> Result
         .copied()
         .ok_or("no thread")?
         .clone();
-    let groups = crate::chat::composer::groups(&hub, &thread, &["thought_level", "model"]);
+    let groups = crate::chat::composer::groups(&hub, &thread, &["thought_level", "model"], &[]);
     let names: Vec<Vec<&str>> = groups
         .iter()
         .map(|g| g.iter().map(|i| i.1.as_str()).collect())
