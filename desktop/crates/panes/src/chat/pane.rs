@@ -179,6 +179,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::thought_open,
         },
         Scene {
+            name: "chat/esc-once",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::esc_once,
+        },
+        Scene {
             name: "chat/slash-menu",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::slash_menu,
@@ -448,6 +453,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         } else {
             "Ask about what you attached"
         },
+        stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         form: Form::Pane,
         send: Send::Prompt,
     }

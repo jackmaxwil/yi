@@ -789,3 +789,17 @@ pub(crate) fn slash_menu(hub: &mut Hub) {
         draft.0.replace_text("/p".to_owned());
     }
 }
+
+/// [`mockup`] after one Esc in its running turn: the composer says a second stops it.
+pub(crate) fn esc_once(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    let thread = hub.model.wire.threads.get(&id);
+    let turn = thread.map(|thread| thread.transcript.turns().len());
+    if let Some(kept) = hub
+        .panes
+        .get_mut::<crate::chat::composer::Stopping>(Some(SCENE_PANE))
+    {
+        kept.0 = turn;
+    }
+}

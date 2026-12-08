@@ -48,6 +48,17 @@ const CHIP: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 #[derive(Clone, Default)]
 pub struct Draft(pub TextEdit);
 
+/// The turn, by its number, an Esc in the composer was pressed in while it ran: a second Esc
+/// in the same turn stops it, and any other key forgets it.
+#[derive(Clone, Copy, Default)]
+pub struct Stopping(pub Option<usize>);
+
+/// Whether the pane's last Esc was pressed in `thread`'s running turn.
+pub fn stopping(pane: &PaneCx<'_>, thread: &Thread) -> bool {
+    let turn = thread.transcript.turns().len();
+    pane.state::<Stopping>().and_then(|s| s.0) == Some(turn)
+}
+
 /// Where a sent draft goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Send {
@@ -228,6 +239,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if page && event.key == rune::Key::Escape {
         return yd_ui::shown::leave(win);
     }
+    if event.key != rune::Key::Escape {
+        arm(win, pane, None);
+    }
     if event.key == rune::Key::Enter {
         let draft = edit(win, pane).text.clone();
         let verb = slash::matching(&draft).and_then(|found| found.first().map(|(name, _)| *name));
@@ -246,7 +260,42 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         }
     }
     // New chat shows no ask's card, so its keys answer none.
-    !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event)
+    if !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event) {
+        return true;
+    }
+    event.key == rune::Key::Escape && *to == Send::Prompt && escape(win, pane)
+}
+
+fn arm(win: &mut Win, pane: PaneId, turn: Option<usize>) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if let Some(kept) = hub.panes.get_mut::<Stopping>(Some(pane)) {
+        kept.0 = turn;
+    }
+}
+
+/// Esc while the shown thread's turn runs: the first says a second stops it, the second does.
+fn escape(win: &mut Win, pane: PaneId) -> bool {
+    let (turn, armed) = {
+        let Ok(hub) = win.hub.try_borrow() else {
+            return false;
+        };
+        let running = |t: &&Thread| matches!(t.state, State::Running | State::NeedsYou);
+        let Some(thread) = shown(&hub, pane).filter(running) else {
+            return false;
+        };
+        let turn = thread.transcript.turns().len();
+        let armed = hub.panes.get::<Stopping>(Some(pane)).and_then(|s| s.0);
+        (turn, armed == Some(turn))
+    };
+    if armed {
+        arm(win, pane, None);
+        stop(win, pane);
+    } else {
+        arm(win, pane, Some(turn));
+    }
+    true
 }
 
 /// Files of the shown thread's project a finder lists at most.
@@ -401,6 +450,8 @@ pub struct Composer<'a> {
     pub files: Option<&'a Table>,
     /// What the empty box says.
     pub hint: &'static str,
+    /// One Esc was pressed in the running turn: [`stopping`].
+    pub stopping: bool,
     pub form: Form,
     pub send: Send,
 }
@@ -443,6 +494,11 @@ impl Composer<'_> {
                 .truncate()
         });
         let held = self.held.then(|| self.held_row());
+        let stopping = (self.stopping && self.running()).then(|| {
+            let said = text("Esc again stops the turn").font(META);
+            said.key(format!("{}.composer.stopping", self.key))
+                .color(colour(tokens.faint))
+        });
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -470,6 +526,7 @@ impl Composer<'_> {
             .gap(4.0)
             .children(queued)
             .children(held)
+            .children(stopping)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .child(boxed)

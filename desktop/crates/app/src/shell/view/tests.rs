@@ -44,6 +44,7 @@ mod replay;
 mod sidebar;
 mod slash;
 mod steps;
+mod stop;
 mod tabs;
 mod tools;
 
