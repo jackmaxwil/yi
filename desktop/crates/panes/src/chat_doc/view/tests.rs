@@ -266,3 +266,10 @@ fn a_long_word_in_a_prompt_breaks_inside_the_column() -> Check {
     );
     Ok(())
 }
+
+#[test]
+fn the_document_shows_the_question_a_turn_ended_on() -> Check {
+    let rt = draw(crate::chat::pane::scenes::asked)?;
+    assert!(has(&rt.elements(), "Keep the reader's cache, or drop it?"));
+    Ok(())
+}

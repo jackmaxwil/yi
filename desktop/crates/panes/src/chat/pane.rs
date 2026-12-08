@@ -4,7 +4,7 @@ pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
-mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
@@ -52,6 +52,8 @@ pub struct Chat {
     /// The thread whose waiting card last had the keyboard handed to it; a layout that moves
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
+    /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
+    pub answers: Vec<(CallId, String)>,
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -408,6 +410,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
     let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
+    let answered = chat.map(|chat| chat.answers.as_slice()).unwrap_or_default();
+    let question = pinned.and_then(|thread| {
+        let asked = crate::chat::question::waiting(thread);
+        crate::chat::question::card(tokens, &key, id, asked, answered)
+    });
     let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
@@ -442,6 +449,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                         .flatten(),
                 )
                 .children(card)
+                .children(question)
                 .children(goal)
                 .children(pinned)
                 .child(foot),

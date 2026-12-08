@@ -1,0 +1,203 @@
+//! The card an `ask_user` call that ended the turn puts over the composer, as the terminal's
+//! does: one question at a time, a button an option, and the answers sent as the next prompt.
+
+use rune::{El, Key, KeyEvent, TextStyle, col, row, text};
+use yd_core::ids::PaneId;
+use yd_core::reduce::threads::{Run, Thread};
+use yd_core::reduce::turns::{CallId, ToolState};
+use yd_core::tokens::Tokens;
+use yd_ui::kit::button::{Button, wrapping};
+use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale::{RADIUS_CARD, SEMIBOLD, SOFT};
+use yd_ui::win::Win;
+
+use crate::chat::messages::line;
+use crate::chat::pane::chat_mut;
+
+/// The terminal's words for a skip, so the model reads the same thing from either.
+const SKIPPED: &str = "Skip: go with your recommendation and say which.";
+const KIND: TextStyle = TextStyle::new(9.5, SEMIBOLD).lh(14.0).tracking(0.57);
+
+/// One question the model asked, and the options it offered with what each costs or buys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub call: CallId,
+    pub prompt: String,
+    pub options: Vec<(String, Option<String>)>,
+}
+
+/// The `ask_user` calls the newest turn ended on; none once a prompt opened another turn.
+pub fn waiting(thread: &Thread) -> Vec<Asked> {
+    let transcript = &thread.transcript;
+    let Some(turn) = transcript.turns().last().copied() else {
+        return Vec::new();
+    };
+    if turn.ended.is_none() || matches!(thread.state, Run::Running | Run::NeedsYou) {
+        return Vec::new();
+    }
+    let messages = transcript.messages.iter().skip(turn.first).take(turn.len);
+    let calls = messages.flat_map(|message| message.calls());
+    let calls = calls.filter_map(|id| transcript.tools.get(id));
+    calls
+        .filter(|call| call.name == "ask_user" && call.state == ToolState::Done)
+        .filter_map(|call| {
+            let text = |said: Option<&str>| {
+                let said = said?.trim();
+                (!said.is_empty()).then(|| said.to_owned())
+            };
+            let prompt = text(call.args.get("question").and_then(|v| v.as_str()))?;
+            let offered = call.args.get("options").and_then(|v| v.as_array());
+            let options = offered.into_iter().flatten().filter_map(|option| {
+                let named = |key: &str| text(option.get(key).and_then(|v| v.as_str()));
+                let label = text(option.as_str()).or_else(|| named("label"))?;
+                Some((label, named("description")))
+            });
+            Some(Asked {
+                call: call.id.clone(),
+                prompt,
+                options: options.collect(),
+            })
+        })
+        .collect()
+}
+
+/// Records `answer` to the question on the card; the last one sends every answer as one
+/// prompt, `question → answer` a line when there were several.
+fn answer(win: &mut Win, pane: PaneId, asked: &[Asked], answer: String) {
+    let mut reply = None;
+    chat_mut(win, pane, |chat| {
+        chat.answers
+            .retain(|(call, _)| asked.iter().any(|a| a.call == *call));
+        let Some(open) = asked
+            .iter()
+            .find(|a| !chat.answers.iter().any(|(c, _)| *c == a.call))
+        else {
+            return;
+        };
+        chat.answers.push((open.call.clone(), answer.clone()));
+        if chat.answers.len() < asked.len() {
+            return;
+        }
+        let said = |a: &Asked| chat.answers.iter().find(|(c, _)| *c == a.call);
+        let lines: Vec<String> = match asked {
+            [_] => vec![answer.clone()],
+            many => many
+                .iter()
+                .filter_map(|a| Some(format!("{} → {}", a.prompt, said(a)?.1)))
+                .collect(),
+        };
+        reply = Some(lines.join("\n"));
+        chat.answers.clear();
+    });
+    if let Some(reply) = reply {
+        crate::chat::composer::reply(win, pane, &reply);
+    }
+}
+
+/// A digit picks its option, `s` skips, as on the terminal's card.
+fn key(win: &mut Win, pane: PaneId, asked: &[Asked], open: &Asked, event: &KeyEvent) -> bool {
+    let Key::Text(typed) = &event.key else {
+        return false;
+    };
+    if event.mods.cmd || event.mods.ctrl {
+        return false;
+    }
+    let picked = match typed.as_str() {
+        "s" => SKIPPED.to_owned(),
+        digit => {
+            let nth = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            match nth.and_then(|n| open.options.get(n)) {
+                Some((label, _)) => label.clone(),
+                None => return false,
+            }
+        }
+    };
+    answer(win, pane, asked, picked);
+    true
+}
+
+/// The card for the first question not yet answered; none while nothing waits.
+pub fn card(
+    tokens: &Tokens,
+    key_root: &str,
+    pane: PaneId,
+    asked: Vec<Asked>,
+    answered: &[(CallId, String)],
+) -> Option<El> {
+    let at = asked
+        .iter()
+        .position(|a| !answered.iter().any(|(call, _)| *call == a.call))?;
+    let open = asked.get(at)?.clone();
+    let card = format!("{key_root}.question");
+    let mut head = String::from("QUESTION");
+    if asked.len() > 1 {
+        head.push_str(&format!(" · {} of {}", at.saturating_add(1), asked.len()));
+    }
+    let options: Vec<El> = (1_usize..)
+        .zip(&open.options)
+        .map(|(n, (label, about))| {
+            let (all, said) = (asked.clone(), label.clone());
+            let button = wrapping(
+                tokens,
+                Button::Plain,
+                &format!("{n}  {}", line(label, 80)),
+                None,
+            )
+            .key(format!("{card}.option.{n}"))
+            .label(format!("Answer {label}"))
+            .on_press(move |win: &mut Win| answer(win, pane, &all, said.clone()));
+            let about = about.as_ref().map(|about| {
+                text(line(about, 200))
+                    .font(META)
+                    .color(colour(tokens.dim))
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0)
+            });
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(button)
+                .children(about)
+        })
+        .collect();
+    let skip = {
+        let all = asked.clone();
+        wrapping(tokens, Button::Ghost, "Skip", Some("s"))
+            .key(format!("{card}.skip"))
+            .on_press(move |win: &mut Win| answer(win, pane, &all, SKIPPED.to_owned()))
+    };
+    let foot = row().w_full().gap(8.0).center_y().child(skip).child(
+        text("or type your own answer below")
+            .font(META)
+            .color(colour(tokens.faint)),
+    );
+    let keyed = (asked, open.clone());
+    Some(
+        col()
+            .key(card.clone())
+            .w_full()
+            .gap(6.0)
+            .pl(11.0)
+            .pr(7.0)
+            .py(7.0)
+            .radius(RADIUS_CARD.of(tokens))
+            .fill(colour(SOFT.of(tokens)))
+            .border_sides([0.0, 0.0, 0.0, 3.0], colour(tokens.need))
+            .focusable(true)
+            .on_key(move |win: &mut Win, event: &KeyEvent, _: &mut rune::Tx| {
+                key(win, pane, &keyed.0, &keyed.1, event)
+            })
+            .child(text(head).font(KIND).color(colour(tokens.dim)))
+            .child(
+                text(crate::chat::messages::clean(&open.prompt, 2_000).0)
+                    .key(format!("{card}.prompt"))
+                    .font(BODY)
+                    .color(colour(tokens.fg))
+                    .wrap(),
+            )
+            .children(options)
+            .child(foot),
+    )
+}

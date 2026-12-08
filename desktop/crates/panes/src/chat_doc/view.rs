@@ -626,6 +626,10 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         wide: true,
     }
     .view(&waiting, pick);
+    let answered = pane.state::<Chat>().map(|chat| chat.answers.as_slice());
+    let asked = crate::chat::question::waiting(thread);
+    let question =
+        crate::chat::question::card(tokens, &key, pane.pane, asked, answered.unwrap_or_default());
     let composer = Composer {
         key: &key,
         pane: pane.pane,
@@ -682,6 +686,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .children(down(pane).map(|down| bar(pane, &key, &down, &SERVER)))
                 .children(crate::chat::tray::view(pane))
                 .children(card)
+                .children(question)
                 .child(composer.view()),
         ))
         .child(
