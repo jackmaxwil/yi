@@ -609,20 +609,28 @@ fn quitting_answers_every_waiting_approval_cancelled_once() -> Result<(), Box<dy
     Ok(())
 }
 
-/// The owner's first look: closing the app's last window quits it, status item and all.
+fn main_shows(shared: &Shared) -> Result<bool, Box<dyn Error>> {
+    let hub = shared.try_borrow()?;
+    let registry = hub.panes.get::<Registry>(None).ok_or("no registry")?;
+    Ok(registry.shows(MAIN))
+}
+
+/// The owner, 2026-12-07: closing the last window leaves the app running behind its status
+/// item, asks still waiting; the window comes back, and only a quit ends them.
 #[test]
-fn closing_the_last_window_quits_the_app() -> Result<(), Box<dyn Error>> {
+fn closing_the_last_window_keeps_the_app_running_until_it_quits() -> Result<(), Box<dyn Error>> {
     let (shared, asked, _specs) = started(docked)?;
     let (asks, _) = waiting(&shared, &asked)?;
     assert!(asks > 0, "the scene has an approval waiting");
     let mut main = window(&shared, MAIN);
     main.frame(1.0 / 60.0);
     main.update(closed);
-    assert_eq!(
-        waiting(&shared, &asked)?,
-        (0, asks),
-        "the app goes, asks end"
-    );
+    assert_eq!(waiting(&shared, &asked)?, (asks, 0), "the asks still wait");
+    assert!(!main_shows(&shared)?, "the window is away");
+    main.update(|win, tx| visible(win, true, tx));
+    assert!(main_shows(&shared)?, "the Dock or the item brought it back");
+    main.update(root::quit);
+    assert_eq!(waiting(&shared, &asked)?, (0, asks), "a quit ends them");
     Ok(())
 }
 
