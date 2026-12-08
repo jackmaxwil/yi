@@ -182,6 +182,8 @@ impl Wire {
                 }
             }
             SETTINGS_WRITE => {
+                // Invariant: a saved default may change what a new thread starts on; unknown again.
+                self.defaults.clear();
                 if let (Some(setting), Some(text)) = (aimed(&run.target, Kind::Setting), text) {
                     // A value that is not JSON is the text itself: `high`, not `"high"`.
                     let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));

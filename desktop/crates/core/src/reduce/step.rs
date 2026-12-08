@@ -312,7 +312,11 @@ impl Wire {
                 thread.sync = Sync::Live(None);
                 thread.last_activity = thread.last_activity.max(at);
                 if let Some(options) = options(&result) {
-                    thread.options = options;
+                    let start = options
+                        .iter()
+                        .map(|o| (o.config_id.clone(), o.current_value.clone()));
+                    self.defaults = start.collect();
+                    self.thread(&made).options = options;
                 }
                 for (option, value) in set {
                     let params = request::set_option(&made, &option, &value);

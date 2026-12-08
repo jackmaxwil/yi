@@ -396,12 +396,13 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let folder = folder(hub, win.window).unwrap_or_default();
     let project = name(&folder).to_owned();
     let shown = yd_ui::shown::thread(hub, win.window);
+    let fresh = model.wire.fresh();
     let composer = Composer {
         key: KEY,
         pane: SCENE_PANE,
         tokens,
         thread: shown,
-        starting: &model.wire.starting,
+        starting: &fresh,
         draft: drawn(&pane),
         queued: Vec::new(),
         held: false,
