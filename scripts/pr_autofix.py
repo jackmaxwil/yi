@@ -3391,8 +3391,11 @@ LOST_ROW = re.compile(r"^### #(\d+) ([0-9a-f]{16})\n(.*?)\n### end$", re.M | re.
 
 
 def signed(number, body):
-    """A lost row's seal, keyed by the job's token: anyone may edit the alarm, so only a row the fixer wrote is posted."""
-    return hmac.new(os.environ.get("FGJ_TOKEN", "").encode(), f"{number}\n{body}".encode(), "sha256").hexdigest()[:16]
+    """A lost row's seal, keyed by the job's token: anyone may edit the alarm, so only a row the fixer wrote is posted.
+    The seal is taped, so a shadow that is never given the token reads the live pass's own."""
+    seal = hmac.new(os.environ.get("FGJ_TOKEN", "").encode(), f"{number}\n{body}".encode(), "sha256").hexdigest()[:16]
+    tape.mark("seal", ["seal", str(number), digest([body])], seal=seal)
+    return seal
 
 
 def lose(number, body, ids=None):
