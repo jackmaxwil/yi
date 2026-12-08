@@ -123,6 +123,8 @@ struct SessionHandle {
     last_active: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     checks: crate::check::Checks,
+    /// Each request id's first answer in this worker; the log's records answer after a restart.
+    answered: HashMap<yi_types::acp::PromptRequestId, yi_types::acp::AcpPromptResult>,
 }
 
 impl Drop for SessionHandle {
@@ -296,6 +298,7 @@ impl AcpState {
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
+                answered: HashMap::new(),
             },
         );
         self.evict_idle(&session_id);
