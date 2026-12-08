@@ -37,6 +37,7 @@ use crate::copy::labels;
 
 pub(crate) mod history;
 mod image;
+mod options;
 mod paste;
 mod slash;
 
@@ -251,6 +252,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         arm(win, pane, None);
     }
     if *to == Send::Prompt && history::key(win, tx, pane, event) {
+        return true;
+    }
+    if options::key(win, tx, pane, key, event, to) {
         return true;
     }
     if event.key == rune::Key::Enter {

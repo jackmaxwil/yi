@@ -36,6 +36,7 @@ mod joined;
 mod kept;
 mod narrow;
 mod opens;
+mod options;
 mod outside;
 mod panes;
 mod paste;
