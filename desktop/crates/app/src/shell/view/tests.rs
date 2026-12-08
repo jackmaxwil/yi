@@ -33,6 +33,7 @@ mod home;
 mod ipython;
 mod joined;
 mod kept;
+mod lists;
 mod narrow;
 mod opens;
 mod outside;

@@ -35,6 +35,7 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+mod lists;
 mod slash;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
@@ -252,6 +253,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             slash::run(win, tx, pane, key, verb);
             return true;
         }
+        if !event.mods.shift && lists::enter(win, pane) {
+            return true;
+        }
         let hub = win.hub.try_borrow().ok();
         let files = hub.as_ref().and_then(|hub| hub.model.tables.get(FILES));
         let first = files.and_then(|files| found(files, &draft).into_iter().next());
@@ -338,22 +342,27 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
         .rsplit_once('@')
         .map_or("", |(kept, _)| kept)
         .to_owned();
-    // The hub's copy first: a field that lost the keyboard is seeded again from it.
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
-    {
-        draft.0.replace_text(kept.clone());
-    }
-    let draft = edit(win, pane);
-    let end = kept.len();
-    draft.replace_text(kept);
-    draft.set_caret(end);
+    put(win, pane, kept);
     let thing = Thing {
         label: path.to_owned(),
         address,
         excerpt: None,
     };
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+}
+
+/// Sets the draft to `text`, the caret at its end.
+fn put(win: &mut Win, pane: PaneId, text: String) {
+    // The hub's copy first: a field that lost the keyboard is seeded again from it.
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
+    {
+        draft.0.replace_text(text.clone());
+    }
+    let draft = edit(win, pane);
+    let end = text.len();
+    draft.replace_text(text);
+    draft.set_caret(end);
 }
 
 /// The current choice's name of the option `id`.
@@ -523,7 +532,10 @@ impl Composer<'_> {
             .label(self.hint)
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .on_edit(move |win: &mut Win| edit(win, pane))
-            .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
+            .on_input_change(move |win: &mut Win, _tx: &mut Tx| {
+                lists::swap(win, pane);
+                sync(win, pane)
+            })
             .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();
@@ -576,6 +588,7 @@ impl Composer<'_> {
             .children(stopping)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
+            .children(lists::menu(tokens, self.key, pane, &draft.text))
             .child(boxed)
     }
 

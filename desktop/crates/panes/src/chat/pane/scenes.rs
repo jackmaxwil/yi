@@ -819,12 +819,22 @@ pub(crate) fn thought_open(hub: &mut Hub) {
 
 /// [`mockup`] with `/p` written in the composer: the `/` menu lists the verbs it starts.
 pub(crate) fn slash_menu(hub: &mut Hub) {
+    drafted(hub, "/p");
+}
+
+/// [`mockup`] with `:th` written in the composer: the emoji list shows the names it starts.
+pub(crate) fn emoji_list(hub: &mut Hub) {
+    drafted(hub, "ship it :th");
+}
+
+/// [`mockup`] with `words` written in the composer.
+fn drafted(hub: &mut Hub, words: &str) {
     mockup(hub);
     if let Some(draft) = hub
         .panes
         .get_mut::<crate::chat::composer::Draft>(Some(SCENE_PANE))
     {
-        draft.0.replace_text("/p".to_owned());
+        draft.0.replace_text(words.to_owned());
     }
 }
 
