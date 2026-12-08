@@ -4,10 +4,10 @@ use yi_types::url::Url;
 
 use super::{FetchError, Resolver};
 
-pub fn job_output(owner: JobOwner, job: u64, since: u64) -> Option<AcpJobOutput> {
+pub fn job_output(job: u64, since: u64, owner: Option<JobOwner>) -> Option<AcpJobOutput> {
     let jobs = registry();
-    let report = jobs.report_for(JobId(job), Some(owner))?;
-    let chunk = jobs.output_since_for(JobId(job), since, owner).ok()?;
+    let report = jobs.report_for(JobId(job), owner)?;
+    let chunk = jobs.output_since_for(JobId(job), owner, since).ok()?;
     let (done, exit_code) = match report.state {
         JobState::Running => (false, None),
         JobState::Settled(Outcome::Exited { code }) => (true, code),
@@ -30,13 +30,10 @@ impl Resolver {
             url: url.to_string(),
             detail: "a job address is job://<id>, the number bash gave the job".to_owned(),
         })?;
-        let output = self
-            .job_owner
-            .and_then(|owner| job_output(owner, job, 0))
-            .ok_or_else(|| FetchError::NotFound {
-                url: url.to_string(),
-                what: format!("job {job} in this session's process"),
-            })?;
+        let output = job_output(job, 0, self.job_owner).ok_or_else(|| FetchError::NotFound {
+            url: url.to_string(),
+            what: format!("job {job} in this session's process"),
+        })?;
         let state = match (output.done, output.exit_code) {
             (false, _) => "running".to_owned(),
             (true, Some(code)) => format!("exited {code}"),
@@ -62,10 +59,9 @@ mod tests {
 
     use super::*;
 
-    fn run(owner: JobOwner, command: &str) -> Result<JobId, Box<dyn Error>> {
-        let mut context = yi_tools::ToolContext::new(std::env::temp_dir());
-        context.job_owner = Some(owner);
-        let run = yi_tools::jobs::run_or_background(
+    fn run(command: &str) -> Result<JobId, Box<dyn Error>> {
+        let context = yi_tools::ToolContext::new(std::env::temp_dir());
+        let run = yi_tools::run_or_background(
             command,
             &context,
             Some(Duration::ZERO),
@@ -73,16 +69,15 @@ mod tests {
             None,
             None,
         )?;
-        let yi_tools::jobs::Run::Backgrounded(id) = run else {
-            return Err("job did not background".into());
+        let yi_tools::Run::Backgrounded(id) = run else {
+            return Err("the command did not become a job".into());
         };
         registry().wait_settled(Some(id), Duration::from_secs(20));
         Ok(id)
     }
 
-    fn read(owner: JobOwner, address: &str) -> Result<String, Box<dyn Error>> {
-        let resolver =
-            Resolver::new(std::env::temp_dir(), crate::Wall::default()).with_job_owner(owner);
+    fn read(address: &str) -> Result<String, Box<dyn Error>> {
+        let resolver = Resolver::new(std::env::temp_dir(), crate::Wall::default());
         Ok(resolver.fetch(&address.parse()?)?.text)
     }
 
@@ -90,9 +85,8 @@ mod tests {
     #[test]
     fn a_job_reads_back_by_its_address_naming_what_it_ran_and_what_was_cut()
     -> Result<(), Box<dyn Error>> {
-        let owner = JobOwner::mint();
-        let small = run(owner, "printf 'one\\ntwo\\n'; exit 3")?;
-        let text = read(owner, &format!("job://{}", small.0))?;
+        let small = run("printf 'one\\ntwo\\n'; exit 3")?;
+        let text = read(&format!("job://{}", small.0))?;
         assert_eq!(
             text,
             format!(
@@ -101,59 +95,52 @@ mod tests {
             )
         );
         let past = yi_tools::OUTPUT_CAP + 1;
-        let big = run(owner, &format!("head -c {past} /dev/zero | tr '\\0' x"))?;
-        let text = read(owner, &format!("job://{}", big.0))?;
+        let big = run(&format!("head -c {past} /dev/zero | tr '\\0' x"))?;
+        let text = read(&format!("job://{}", big.0))?;
         let cut = format!(
             "[… 1 earlier bytes not kept (OUTPUT_CAP {} bytes a job); the rest follows]",
             yi_tools::OUTPUT_CAP
         );
         assert!(text.contains(&cut), "{:.200}", text);
-        let missing = read(owner, "job://999999").map_err(|error| error.to_string());
+        let missing = read("job://999999").map_err(|error| error.to_string());
         assert!(missing.is_err_and(|error| error.contains("not found")));
         Ok(())
     }
-
     #[test]
-    fn a_session_cannot_read_another_sessions_job() -> Result<(), Box<dyn Error>> {
-        let owner = yi_tools::jobs::JobOwner::mint();
-        let other = yi_tools::jobs::JobOwner::mint();
+    fn a_job_address_does_not_reveal_another_sessions_output() -> Result<(), Box<dyn Error>> {
         let mut context = yi_tools::ToolContext::new(std::env::temp_dir());
-        context.job_owner = Some(owner);
-        let run = yi_tools::jobs::run_or_background(
-            "printf 'private output'",
+        context.job_owner = Some(yi_tools::jobs::JobOwner::mint());
+        let run = yi_tools::run_or_background(
+            "printf 'private job output'",
             &context,
             Some(Duration::ZERO),
             Duration::from_secs(20),
             None,
             None,
         )?;
-        let yi_tools::jobs::Run::Backgrounded(id) = run else {
-            return Err("job did not background".into());
+        let yi_tools::Run::Backgrounded(id) = run else {
+            return Err("the command did not become a job".into());
         };
         registry().wait_settled(Some(id), Duration::from_secs(20));
-        let resolver = |owner| {
-            Resolver::new(std::env::temp_dir(), crate::Wall::default()).with_job_owner(owner)
-        };
-        let address = format!("job://{}", id.0).parse()?;
+        let address = format!("job://{}", id.0);
+        let leaked = read(&address);
+        let owner = context.job_owner.ok_or("no owner")?;
+        let own = Resolver::new(std::env::temp_dir(), crate::Wall::default()).with_job_owner(owner);
+        let other = Resolver::new(std::env::temp_dir(), crate::Wall::default())
+            .with_job_owner(JobOwner::mint());
         assert!(
-            resolver(owner)
-                .fetch(&address)?
+            own.fetch(&address.parse()?)?
                 .text
-                .contains("private output")
+                .contains("private job output")
         );
-        assert!(matches!(
-            resolver(other).fetch(&address),
-            Err(FetchError::NotFound { .. })
-        ));
-        assert!(job_output(other, id.0, 0).is_none());
-        assert_eq!(
-            job_output(owner, id.0, 8).ok_or("missing output")?.text,
-            "output"
+        assert!(other.fetch(&address.parse()?).is_err());
+        assert!(job_output(id.0, 0, Some(JobOwner::mint())).is_none());
+        let output = job_output(id.0, 0, Some(owner)).ok_or("owner cannot read job")?;
+        assert_eq!(output.text, "private job output");
+        assert!(
+            job_output(id.0, output.next, Some(owner)).is_some_and(|next| next.text.is_empty())
         );
-        assert!(matches!(
-            Resolver::new(std::env::temp_dir(), crate::Wall::default()).fetch(&address),
-            Err(FetchError::NotFound { .. })
-        ));
+        assert!(leaked.is_err(), "another session read {leaked:?}");
         Ok(())
     }
 }

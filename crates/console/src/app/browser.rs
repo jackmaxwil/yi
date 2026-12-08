@@ -75,6 +75,15 @@ impl App {
                     linked_page(&cwd, &path).map(|path| format!("file://{}", path.display())),
                 );
             }
+            Some(yi_tui::markdown::Block::Picture(mime, data)) => {
+                self.focus_pane(pane);
+                let html = yi_browser::picture_page(&mime, &data);
+                self.open_pane(
+                    yi_browser::page_file(&yi_browser::page_html("text/html", &html))
+                        .map(|file| format!("file://{}", file.display()))
+                        .map_err(|error| format!("[picture not drawn: {error}]")),
+                );
+            }
             None => {}
         }
     }
@@ -138,45 +147,33 @@ impl App {
     /// The focused chat's newest html or svg fence or linked picture on screen, live over the rows
     /// it keeps: one page a console, reopened when it changes, dropped once it scrolls away.
     pub(super) fn pump_chat_page(&mut self) {
-        let previous = std::mem::take(&mut self.chat_links);
-        let mut current = Vec::new();
         let due = (|| {
             let pane = self.state.focused_pane_id()?;
             let PaneContent::Session {
-                session,
-                chat: Some(chat),
-            } = &self.state.panes.get(&pane)?.content
+                chat: Some(chat), ..
+            } = &mut self.state.panes.get_mut(&pane)?.content
             else {
                 return None;
             };
-            let cwd = chat.app.cwd();
+            let app = &chat.app;
+            let pages = &mut chat.pages;
+            pages.observe(app.history_stamp());
             let (chip, drawn) =
-                (chat.app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
-                    match chat.app.chip_block(cell, ordinal)? {
+                (app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
+                    if let Some((mime, data)) = app.chip_picture(cell, ordinal) {
+                        let key =
+                            pages.picture((cell, ordinal), || crate::browser::body_key(mime, data));
+                        return Some((rect, Drawn::Picture(mime, data, key)));
+                    }
+                    match app.chip_block(cell, ordinal)? {
                         yi_tui::markdown::Block::Visual(mime, body) => {
                             Some((rect, Drawn::Fence(mime, body)))
                         }
-                        yi_tui::markdown::Block::File(link) => {
-                            let key = LinkKey {
-                                pane,
-                                session: session.clone(),
-                                cell,
-                                ordinal,
-                                cwd: cwd.to_owned(),
-                                link,
-                            };
-                            let path = previous
-                                .iter()
-                                .find(|entry| entry.key == key)
-                                .map(|entry| entry.path.clone())
-                                .unwrap_or_else(|| linked_page(&key.cwd, &key.link).ok());
-                            current.push(LinkedCache {
-                                key: key.clone(),
-                                path: path.clone(),
-                            });
-                            path.map(|path| (rect, Drawn::Linked(key, path)))
-                        }
-                        yi_tui::markdown::Block::Shell(_) => None,
+                        yi_tui::markdown::Block::File(link) => pages
+                            .linked((cell, ordinal), app.cwd(), &link)
+                            .map(|(path, key)| (rect, Drawn::Linked(path, key))),
+                        yi_tui::markdown::Block::Picture(..)
+                        | yi_tui::markdown::Block::Shell(_) => None,
                     }
                 })?;
             let inner = self.hits.as_ref()?.rect_of(pane)?;
@@ -195,31 +192,33 @@ impl App {
             };
             let fits = match &drawn {
                 Drawn::Fence(_, body) => yi_browser::fits(body),
-                Drawn::Linked(_, _) => true,
+                Drawn::Linked(..) | Drawn::Picture(..) => true,
             };
-            (area.height >= 3 && fits).then_some((pane, area, drawn))
+            if area.height < 3 || !fits {
+                return None;
+            }
+            let key = match &drawn {
+                Drawn::Fence(mime, body) => crate::browser::body_key(mime, body),
+                Drawn::Linked(_, key) | Drawn::Picture(_, _, key) => *key,
+            };
+            let open =
+                matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
+            let fresh = (!open).then(|| match drawn {
+                Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
+                Drawn::Linked(path, _) => crate::browser::picture_html(&path)
+                    .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
+                Drawn::Picture(mime, data, _) => {
+                    let html = yi_browser::picture_page(mime, data);
+                    crate::browser::NotebookPage::open("text/html", &html, key)
+                }
+            });
+            Some((pane, area, fresh))
         })();
-        self.chat_links = current;
-        let Some((pane, area, drawn)) = due else {
-            self.chat_page_failed = None;
+        let Some((pane, area, fresh)) = due else {
             self.dirty |= self.state.chat_page.take().is_some();
             return;
         };
-        let key = match &drawn {
-            Drawn::Fence(mime, body) => crate::browser::body_key(mime, body),
-            Drawn::Linked(_, path) => crate::browser::body_key("file", &path.to_string_lossy()),
-        };
-        let open = matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key))
-            || self.chat_page_failed == Some((pane, key));
-        if !open {
-            let page = match drawn {
-                Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
-                Drawn::Linked(link, _) => linked_page(&link.cwd, &link.link)
-                    .map_err(std::io::Error::other)
-                    .and_then(|path| crate::browser::picture_html(&path))
-                    .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
-            };
-            self.chat_page_failed = page.as_ref().err().map(|_| (pane, key));
+        if let Some(page) = fresh {
             self.state.chat_page = page.ok().map(|page| (pane, page));
             self.dirty = true;
         }
@@ -423,24 +422,55 @@ mod tests {
     }
 }
 
-enum Drawn {
+enum Drawn<'a> {
     Fence(&'static str, String),
-    Linked(LinkKey, std::path::PathBuf),
+    Linked(std::path::PathBuf, u64),
+    Picture(&'a str, &'a str, u64),
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct LinkKey {
-    pane: crate::layout::PaneId,
-    session: Option<crate::model::SessionId>,
-    cell: usize,
-    ordinal: usize,
-    cwd: String,
-    link: String,
+#[derive(Default)]
+pub(crate) struct LinkedCache {
+    revision: Option<u64>,
+    epoch: Option<u64>,
+    links: std::collections::BTreeMap<(usize, usize), Option<(std::path::PathBuf, u64)>>,
+    pictures: std::collections::BTreeMap<(usize, usize), u64>,
 }
 
-pub(super) struct LinkedCache {
-    key: LinkKey,
-    path: Option<std::path::PathBuf>,
+impl LinkedCache {
+    fn observe(&mut self, (revision, epoch): (u64, u64)) {
+        if self.revision != Some(revision) {
+            self.links.clear();
+            self.revision = Some(revision);
+        }
+        if self.epoch != Some(epoch) {
+            self.pictures.clear();
+            self.epoch = Some(epoch);
+        }
+    }
+
+    fn picture(&mut self, chip: (usize, usize), key: impl FnOnce() -> u64) -> u64 {
+        *self.pictures.entry(chip).or_insert_with(key)
+    }
+
+    fn linked(
+        &mut self,
+        chip: (usize, usize),
+        cwd: &str,
+        link: &str,
+    ) -> Option<(std::path::PathBuf, u64)> {
+        self.links
+            .entry(chip)
+            .or_insert_with(|| {
+                let path = linked_page(cwd, link).ok()?;
+                let modified = std::fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok();
+                let key =
+                    crate::browser::body_key("file", &format!("{}{modified:?}", path.display()));
+                Some((path, key))
+            })
+            .clone()
+    }
 }
 
 /// A reply's linked page under the chat's folder, or why it is refused: the link is the model's
@@ -472,6 +502,49 @@ fn newest_page<'p>(written: impl Iterator<Item = (&'p str, u64)>) -> Option<&'p 
 
 #[cfg(test)]
 mod page_tests {
+    #[test]
+    fn pictures_are_hashed_once_until_the_transcript_is_replaced() {
+        let mut cache = super::LinkedCache::default();
+        let calls = std::cell::Cell::new(0);
+        let hash = || {
+            calls.set(calls.get() + 1);
+            42
+        };
+        cache.observe((1, 0));
+        assert_eq!(cache.picture((2, 0), hash), 42);
+        cache.observe((2, 0));
+        assert_eq!(cache.picture((2, 0), hash), 42);
+        assert_eq!(calls.get(), 1);
+        cache.observe((3, 1));
+        assert_eq!(cache.picture((2, 0), hash), 42);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn linked_pages_are_rechecked_when_the_transcript_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-linked-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("picture.png"), b"image")?;
+        let cwd = dir.to_string_lossy();
+        let mut cache = super::LinkedCache::default();
+        cache.observe((1, 0));
+        let first = cache
+            .linked((1, 0), &cwd, "picture.png")
+            .ok_or("page missing")?;
+        std::fs::remove_file(dir.join("picture.png"))?;
+        assert_eq!(cache.linked((1, 0), &cwd, "picture.png"), Some(first));
+        cache.observe((2, 0));
+        assert_eq!(cache.linked((1, 0), &cwd, "picture.png"), None);
+        std::fs::write(dir.join("picture.png"), b"new image")?;
+        assert_eq!(cache.linked((1, 0), &cwd, "picture.png"), None);
+        cache.observe((3, 0));
+        assert!(cache.linked((1, 0), &cwd, "picture.png").is_some());
+        assert!(cache.linked((2, 0), &cwd, "../picture.png").is_none());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     /// Dies with the browser key opening an older report, or a written `.rs` file as a page.
     #[test]
     fn the_newest_written_html_file_is_the_page_the_browser_key_opens() {
@@ -483,91 +556,6 @@ mod page_tests {
         ];
         assert_eq!(super::newest_page(written.into_iter()), Some("c.html"));
         assert_eq!(super::newest_page([("x.rs", 1)].into_iter()), None);
-    }
-
-    #[test]
-    fn linked_page_resolution_is_cached_until_the_chips_change()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use super::*;
-        use ratatui::layout::Rect;
-        let dir = std::env::temp_dir().join(format!("yi-linked-cache-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
-        let mut app = App::new(dir.display().to_string(), theme);
-        let pane = app.state.focused_pane_id().ok_or("no pane")?;
-        let session = crate::model::SessionId("cache-test".to_owned());
-        let mut chat = app.make_chat(&session);
-        chat.app.set_rows(30);
-        chat.app.commit_cell(&yi_tui::cell::Cell::Assistant {
-            markdown: "![chart](missing.png)".to_owned(),
-        });
-        let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 80, 30));
-        yi_tui::render::paint_pane(
-            &mut chat.app,
-            None,
-            &mut buffer,
-            Rect::new(0, 0, 80, 30),
-            &mut 0,
-        );
-        assert!(!chat.app.run_chips().is_empty(), "missing linked chip");
-        app.state.panes.get_mut(&pane).ok_or("no pane")?.content = PaneContent::Session {
-            session: Some(session),
-            chat: Some(chat),
-        };
-        app.hits = Some(crate::render::Hits {
-            panes: vec![(pane, Rect::new(0, 0, 80, 30))],
-            ..Default::default()
-        });
-        app.pump_chat_page();
-        assert!(app.state.chat_page.is_none());
-        std::fs::write(dir.join("missing.png"), b"picture")?;
-        app.pump_chat_page();
-        assert!(
-            app.state.chat_page.is_none(),
-            "an unchanged chip resolved again"
-        );
-        let stored = {
-            let slot = app.state.panes.get_mut(&pane).ok_or("no pane")?;
-            std::mem::replace(
-                &mut slot.content,
-                PaneContent::Session {
-                    session: None,
-                    chat: None,
-                },
-            )
-        };
-        app.pump_chat_page();
-        app.state.panes.get_mut(&pane).ok_or("no pane")?.content = stored;
-        app.pump_chat_page();
-        assert!(
-            app.state.chat_page.is_some(),
-            "a reopened chip resolves the file"
-        );
-        std::fs::remove_file(dir.join("missing.png"))?;
-        app.pump_chat_page();
-        assert!(
-            app.state.chat_page.is_some(),
-            "an open page is not restatted"
-        );
-        let stored = {
-            let slot = app.state.panes.get_mut(&pane).ok_or("no pane")?;
-            std::mem::replace(
-                &mut slot.content,
-                PaneContent::Session {
-                    session: None,
-                    chat: None,
-                },
-            )
-        };
-        app.pump_chat_page();
-        app.state.panes.get_mut(&pane).ok_or("no pane")?.content = stored;
-        app.pump_chat_page();
-        assert!(
-            app.state.chat_page.is_none(),
-            "reopening resolves the file again"
-        );
-        std::fs::remove_dir_all(dir)?;
-        Ok(())
     }
 
     /// Dies with a reply's link (the model's words, maybe a fetched page's) opening a page

@@ -21,7 +21,9 @@ throws or draws nothing comes back to you once before the turn ends.\n\
 it at that line, and say in the reply what they are looking at.\n\
 - A picture you saved under the project (a `yi.browser` shot written to `out/shot.png`): link it \
 in the reply as `![what it shows](out/shot.png)`; a `.png`, `.jpg` or `.svg` link draws \
-under your words and a press opens it. An absolute path or one outside the project draws nothing.\n\
+under your words and a press opens it. An absolute path or one outside the project draws nothing. \
+A PNG, JPEG, GIF or WebP a tool returned to you (an image you `read`, a screenshot a tool hands \
+back) already draws under that call for them; say what to look at in it rather than showing it again.\n\
 - A page you serve (a dev server's address): `show` it; it opens in the browser pane beside them. Work in the notebook: `show` a \
 `kernel://` address and the notebook opens.\n\
 - A command you moved to the background (a build, a test run, a server): `show` `job://<id>`, the \

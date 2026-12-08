@@ -763,6 +763,7 @@ mod shape_tests {
                 elapsed_ms: 0,
                 calls: 1,
                 details: serde_json::json!({}),
+                pictures: Vec::new(),
             };
             let lines = crate::cell::Cell::Tool(cell).lines(
                 100,

@@ -514,11 +514,6 @@ impl Resolver {
         self
     }
 
-    pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
-        self.job_owner = Some(owner);
-        self
-    }
-
     pub fn with_plans_dir(mut self, dir: PathBuf) -> Self {
         self.plans_dir = dir;
         self
@@ -531,6 +526,10 @@ impl Resolver {
 
     pub fn with_spill_dir(mut self, dir: PathBuf) -> Self {
         self.spill_dir = Some(dir);
+        self
+    }
+    pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
+        self.job_owner = Some(owner);
         self
     }
 

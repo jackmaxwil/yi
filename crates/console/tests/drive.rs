@@ -1533,6 +1533,38 @@ fn job_output(frame: &Value) -> Vec<Value> {
     vec![ok(frame, output)]
 }
 
+fn backgrounded_command() -> Vec<Value> {
+    vec![update(
+        "s-alpha",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "title": "bash",
+            "kind": "execute", "status": "completed", "rawOutput": {"job": 3, "backgrounded": true}}),
+    )]
+}
+
+#[test]
+fn settings_reply_enables_watch_for_a_later_backgrounded_command() -> TestResult {
+    run_frames_with(
+        "settings-auto-watch",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("_yi/settings", |frame| {
+                settings_rows_with(frame, &[("console.autoWatch", json!(true))])
+            }),
+            Step::Push(backgrounded_command),
+            Step::Expect("_yi/job_output", job_output),
+        ],
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         key alt-,\nwait-frame 5000 Compiling yi-console\nwait-frame 5000 [exited 0]\nquit\n",
+        SidebarMode::Full,
+        240,
+    )
+    .map(drop)
+}
+
 fn notebook_request() -> Vec<Value> {
     vec![json!({
         "jsonrpc": "2.0", "id": "show_s-alpha_1", "method": "_yi/show",
@@ -5109,7 +5141,16 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
 }
 
 fn settings_rows(frame: &Value) -> Vec<Value> {
-    let rows = yi_types::settings::rows();
+    settings_rows_with(frame, &[])
+}
+
+fn settings_rows_with(frame: &Value, overrides: &[(&str, Value)]) -> Vec<Value> {
+    let mut rows = yi_types::settings::rows();
+    for (id, value) in overrides {
+        for row in rows.iter_mut().filter(|row| row.id == *id) {
+            row.value = value.clone();
+        }
+    }
     vec![ok(frame, json!({"rows": rows}))]
 }
 
@@ -5127,56 +5168,6 @@ fn save_auto_side(frame: &Value) -> Vec<Value> {
         }
     }
     vec![ok(frame, json!({"rows": rows}))]
-}
-
-#[test]
-fn watch_setting_opens_a_background_command() -> TestResult {
-    let script = format!(
-        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-,\nwait-frame 3000 Models\n\
-         {}wait-frame 3000 Open Review beside\n{}\
-         wait-frame 3000 Watch commands\nkey enter\n\
-         wait-frame 5000 Compiling yi-console\nwait-frame 5000 [exited 0]\nquit\n",
-        "key right\n".repeat(7),
-        "key down\n".repeat(19),
-    );
-    run_frames_with(
-        "settings-watch",
-        vec![
-            Step::Expect("initialize", init_reply),
-            Step::Expect("session/list", two_session_list),
-            Step::Expect("session/list", empty_list),
-            Step::Expect("session/resume", resume_alpha),
-            Step::Expect("_yi/seen", seen_ok),
-            Step::Expect("_yi/settings", settings_rows),
-            Step::Expect("_yi/set_default", save_auto_watch_and_background),
-            Step::Expect("_yi/job_output", job_output),
-        ],
-        &script,
-        SidebarMode::Full,
-        200,
-    )?;
-    Ok(())
-}
-
-fn save_auto_watch_and_background(frame: &Value) -> Vec<Value> {
-    if frame["params"] != json!({"id": "console.autoWatch", "value": true}) {
-        return refuse(frame, &format!("unexpected {}", frame["params"]));
-    }
-    let mut rows = yi_types::settings::rows();
-    for row in &mut rows {
-        if row.id == "console.autoWatch" {
-            row.value = json!(true);
-        }
-    }
-    vec![
-        ok(frame, json!({"rows": rows})),
-        update(
-            "s-alpha",
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
-            "status": "completed", "rawOutput": {"job": 3, "backgrounded": true}}),
-        ),
-    ]
 }
 
 fn refuse_depth(frame: &Value) -> Vec<Value> {
@@ -6166,6 +6157,7 @@ fn the_banner_that_says_not_connected_clears_when_the_link_comes_up() -> TestRes
 
 const KERNEL_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a0648f.jsonl");
 const EDIT_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a129b6.jsonl");
+const PICTURE_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a24cbc.jsonl");
 
 /// The entries of a session recorded by a real run, as the worker's `_yi/replay` sends them.
 fn recorded(jsonl: &str) -> Vec<Value> {
@@ -6181,6 +6173,10 @@ fn resume_with(frame: &Value, entries: &[Value]) -> Vec<Value> {
         replay("s-alpha", entries, 0, None),
         session_result(frame, "s-alpha", None, json!({})),
     ]
+}
+
+fn resume_picture_session(frame: &Value) -> Vec<Value> {
+    resume_with(frame, &recorded(PICTURE_SESSION))
 }
 
 fn resume_edit_session(frame: &Value) -> Vec<Value> {
@@ -6939,4 +6935,32 @@ fn a_replaced_worker_resumes_the_pane_bound_to_its_session() -> TestResult {
     let script = "wait-frame 5000 command palette\nkey alt-n\nwait-frame 5000 s-new\n\
                   wait-frame 5000 resumed on the new build\nquit\n";
     run("worker-replaced", steps, script)
+}
+
+/// Dies with a tool's picture the user cannot open: the recorded `read` of a PNG ends its card
+/// in a view chip, and a press on that chip opens the picture as a page in a pane beside it.
+#[test]
+fn a_press_on_a_tool_pictures_chip_opens_it_beside_the_chat() -> TestResult {
+    let open = |then: &str| {
+        run_frames(
+            "tool-picture",
+            replayed_session(resume_picture_session),
+            &format!("wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 ◆ view\n{then}quit\n"),
+        )
+    };
+    let shown = open("")?;
+    let (y, x) = (shown.lines().enumerate())
+        .find_map(|(y, row)| Some((y, row.find("◆ view")?)))
+        .ok_or_else(|| format!("no view chip: {shown}"))?;
+    let row = shown.lines().nth(y).unwrap_or_default();
+    assert!(row.contains("picture 64×64"), "the chip's row: {row:?}");
+    let x = row.get(..x).map_or(0, |head| head.chars().count());
+    let pressed = open(&format!(
+        "mouse down {x} {y}\nmouse up {x} {y}\nwait-frame 5000 file://\n"
+    ))?;
+    assert!(
+        pressed.lines().any(|row| row.contains("↻ file://")),
+        "no page beside the chat after the press: {pressed}"
+    );
+    Ok(())
 }

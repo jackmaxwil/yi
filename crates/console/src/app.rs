@@ -127,8 +127,6 @@ pub struct App {
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
     handoffs: Vec<handoff::Handoff>,
-    chat_links: Vec<browser::LinkedCache>,
-    chat_page_failed: Option<(PaneId, u64)>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -179,8 +177,6 @@ impl App {
             window_title: String::new(),
             wake: None,
             handoffs: Vec::new(),
-            chat_links: Vec::new(),
-            chat_page_failed: None,
         }
     }
 
@@ -952,7 +948,7 @@ impl App {
     }
 }
 
-mod browser;
+pub(crate) mod browser;
 mod chat;
 mod diffs;
 mod editor;

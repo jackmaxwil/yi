@@ -1,6 +1,7 @@
 ---
+version: 0.1344.0
 issue: Refs #2481
-raise: crate console +74, crate runtime +2, crate tui +12, tests +37
+raise: crate console +74, crate runtime +2, crate tui +5, tests +37
 growth: +81 chat picture links: the console's live chat page takes a linked picture beside a fence (+60, with its test), the markdown keeps a picture's rows (+5) and the show guide teaches the link (+2); weighed for deletion: a second picture path beside the chat page (not added: the one page draws either) and a kitty placement per picture (not added: one live page, as fences already have)
 cut: none crates/console/src/app/browser.rs
 cut: crates/tui/tests/run_chip.rs | fn an_image_link_to_a_page_file_gets_a_view_chip() { | it pinned a linked PNG drawn as words with no chip; the owner chose "All, click to open live" on 2026-12-05, so a linked picture draws and its press opens it

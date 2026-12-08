@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{Block as Part, MAX_FOLDED, clean, clock, line, model_name};
+use crate::chat::messages::{Block as Part, clean, clock, line, model_name};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
@@ -40,6 +40,8 @@ pub const WIDTH: f32 = 770.0;
 /// The column's side padding: content is 726 wide.
 pub const SIDE: f32 = 22.0;
 const MAX_TEXT: usize = 20_000;
+/// Earlier turns drawn as one folded line each.
+const MAX_FOLDED: usize = 50;
 
 /// How the details are shown: as the pointer finds them, or all at once (the mockup's pose).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

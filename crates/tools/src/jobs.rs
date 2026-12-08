@@ -345,15 +345,14 @@ impl Jobs {
     pub fn output_since_for(
         &self,
         id: JobId,
+        owner: Option<JobOwner>,
         cursor: u64,
-        owner: JobOwner,
     ) -> Result<OutputChunk, JobError> {
         let jobs = self.lock();
         let job = jobs
             .get(&id.0)
-            .filter(|job| !job.retired && owned_by(job, Some(owner)))
-            .ok_or(JobError::UnknownJob(id))?;
-        Ok(job.live.since(cursor))
+            .filter(|job| !job.retired && owned_by(job, owner));
+        Ok(job.ok_or(JobError::UnknownJob(id))?.live.since(cursor))
     }
 
     /// Terminates the child and its group; a job that already settled is left

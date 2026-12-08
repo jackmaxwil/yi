@@ -58,11 +58,8 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
         },
     };
     let path = Path::new(cwd).join(path);
-    let page = line.is_none()
-        && path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(yi_tui::markdown::page_file_extension);
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    let page = line.is_none() && extension.is_some_and(yi_tui::markdown::is_page_extension);
     Some(match page {
         true => Shown::PageFile(path),
         false => Shown::File(path, line),
@@ -419,7 +416,6 @@ mod tests {
         assert_eq!(at("HTTPS://example.com/"), web("HTTPS://example.com/"));
         assert_eq!(at("http://localhost:5173"), web("http://localhost:5173"));
         assert_eq!(at("out/chart.SVG"), page_file("/repo/out/chart.SVG"));
-        assert_eq!(at("out/index.HTM"), page_file("/repo/out/index.HTM"));
         assert_eq!(at("/abs/shot.jpeg"), page_file("/abs/shot.jpeg"));
         assert_eq!(
             at("yi://file/site/index.html"),

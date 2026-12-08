@@ -328,7 +328,7 @@ JOB = {"GITHUB_ACTIONS": "true"}
 def ticking(stamp, tape_path=None, writer=None):
     """A fresh two-PR git scenario on one fixed clock and commit date, so two of them hold the same shas and words; the
     tape at `tape_path`, appended through `writer` when given. Yields the stand-in forge and the forge writes it took."""
-    dates = {"GIT_AUTHOR_DATE": f"@{stamp} +0000", "GIT_COMMITTER_DATE": f"@{stamp} +0000"}
+    dates = qp.dates(stamp)
     sent = []
     with mock.patch.dict(os.environ, dates), qp.scenario({1: {}, 2: {}}) as (answer, _), mock.patch.object(time, "time", lambda: stamp + 120), \
             mock.patch.object(tape, "append", writer or tape.append), mock.patch.object(tape.atexit, "register", lambda call: None):
@@ -887,6 +887,11 @@ def workflow_cases():
                     for verb, a, b in (("compare", "tape", "shadow"), ("post", "shadow", "tape"))]
             if ran != (calls == want) or (not ran and ("skipped" not in said or calls or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
                 bad.append(f"a tick that ended {ago} s after it started ran {calls}, not {want}, and said {said!r}")
+        # A temp directory nothing can be written under, root included: the shadow's bookkeeping fails and the tick still runs.
+        pathlib.Path(tmp, "ran").write_text("")
+        done = step("tick", {"QUEUE_SHADOW": "on", "RUNNER_TEMP": f"{tmp}/absent/temp"}, cwd=repo)
+        if done.returncode or not pathlib.Path(tmp, "ran").read_text().startswith("scripts/pr_queue.py"):
+            bad.append(f"an unwritable temp directory stopped the tick before it ran: {done.stderr[-300:]!r}")
     return bad
 
 

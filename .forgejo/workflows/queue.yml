@@ -72,9 +72,9 @@ jobs:
         run: |
           if [ "$QUEUE_SHADOW" = on ]; then
             export QUEUE_TAPE="$RUNNER_TEMP/queue-tape.jsonl"
-            rm -f "$QUEUE_TAPE" "$RUNNER_TEMP/queue-shadow-ran" "$RUNNER_TEMP/queue-shadow.json"
-            date +%s > "$RUNNER_TEMP/queue-tick-start"
-            git rev-parse HEAD > "$RUNNER_TEMP/queue-job-head"
+            rm -f "$QUEUE_TAPE" "$RUNNER_TEMP/queue-shadow-ran" "$RUNNER_TEMP/queue-shadow.json" || true
+            date +%s > "$RUNNER_TEMP/queue-tick-start" || true
+            git rev-parse HEAD > "$RUNNER_TEMP/queue-job-head" || true
           fi
           python3 scripts/pr_queue.py
       # Same job, not its own: the fixer's heartbeat counts every queue.yml job record, so a red shadow job would read as
