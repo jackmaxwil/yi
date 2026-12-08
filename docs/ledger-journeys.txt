@@ -862,3 +862,6 @@ fireworks provider | `fireworks::the_generated_catalog_matches_the_bundled_floor
 fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_the_session_cache_key` (T0)
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_sigterm_mid_turn_settles_the_daemon_and_exits_0` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_stops_a_settling_daemon_at_once` (T2)
+daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`

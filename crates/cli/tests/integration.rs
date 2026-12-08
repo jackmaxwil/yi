@@ -64,6 +64,7 @@ mod root_words;
 mod rpc_protocol;
 mod serve_daemon;
 mod serve_handover;
+mod serve_signals;
 mod tool_import;
 mod tui_cells;
 mod tui_drive;
