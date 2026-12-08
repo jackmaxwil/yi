@@ -24,15 +24,18 @@ __all__ = ["ALLOW", "ALWAYS", "DENY", "AgentEvent", "Answer", "Ask", "AskOption"
 
 
 def _settle(loop, done, lent, args):
+    raised = None
     try:
-        outcome = (done.set_result, lent.invoke(args))
-    except Exception as error:
-        outcome = (done.set_exception, error)
+        outcome = (True, lent.invoke(args))
+    except BaseException as error:
+        outcome, raised = (False, error), None if isinstance(error, Exception) else error
     try:
-        loop.call_soon_threadsafe(lambda: done.done() or outcome[0](outcome[1]))
+        loop.call_soon_threadsafe(lambda: done.done() or done.set_result(outcome))
     except RuntimeError:
         # Invariant: the loop closed while the tool ran, so Yi's timeout already failed its call.
-        return
+        pass
+    if raised is not None:
+        raise raised
 
 
 class Pipe:
@@ -97,9 +100,13 @@ class Pipe:
             else:
                 loop, done = asyncio.get_running_loop(), asyncio.get_running_loop().create_future()
                 threading.Thread(target=_settle, args=(loop, done, lent, args), daemon=True).start()
-                line = reply(True, await done)
-        except Exception as error:
-            line = reply(False, error)
+                line = reply(*await done)
+        except BaseException as error:
+            # Invariant: a cancelled or exiting call is answered before it goes on, so Yi never waits it out.
+            await asyncio.shield(self.do(("send", reply(False, error))))
+            if not isinstance(error, Exception):
+                raise
+            return
         await self.do(("send", line))
 
     async def do(self, effect, deadline=None):

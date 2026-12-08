@@ -320,8 +320,8 @@ fn a_tap_focuses_the_composer_and_what_is_typed_shows_and_sends() -> Result<(), 
     Ok(())
 }
 
-/// Two thousand turns: the pane opens at the newest answer with the fold said above, and a
-/// reader who scrolls up is offered the way back.
+/// Two thousand turns: the pane opens at the newest answer, a reader who scrolls up is offered
+/// the way back, and the first turn is drawn open where the scroll reaches it.
 #[test]
 fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<dyn Error>> {
     let built = std::time::Instant::now();
@@ -330,8 +330,8 @@ fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<
     println!("2,000 turns: built and first drawn in {opened:.1} ms");
     let tree = rt.elements();
     assert!(
-        has(&tree, "[…] 50 of 1999 earlier turns folded here"),
-        "the fold is not said"
+        !has(&tree, "Question 0"),
+        "the first turn is laid out with the window far from it"
     );
     let view = tree
         .iter()
@@ -354,6 +354,16 @@ fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<
     assert!(
         has(&rt.elements(), "Jump to latest"),
         "scrolled up, no way back"
+    );
+    rt.update(|_, tx| tx.scroll_into_view("chat-0.turns.1".to_owned()));
+    for _ in 0..8 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    assert!(
+        has(&tree, "Question 0") && has(&tree, "Answer 0"),
+        "the first turn is not drawn open: {}",
+        texts(&tree)
     );
     Ok(())
 }
@@ -503,22 +513,28 @@ fn press(rt: &mut Runtime<Win>, key: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// An earlier turn is drawn whole under its line, and a press on the line folds it to it.
 #[test]
-fn a_finished_turn_folds_to_what_it_asked_and_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+fn a_finished_turn_shows_under_what_it_asked_and_folds_on_a_press() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(scenes::dogfood, (336.0, 750.0))?;
-    let folded = inside(&rt.elements(), "chat-0.turn.1")?;
+    let line = inside(&rt.elements(), "chat-0.turn.1")?;
     assert!(
-        folded.contains("What does this project do?") && folded.contains("26.0 s"),
-        "the fold says {folded:?}"
+        line.contains("What does this project do?") && line.contains("26.0 s"),
+        "the line says {line:?}"
     );
     assert!(
+        has(&rt.elements(), "Tally sums CSV text."),
+        "an earlier turn shows its answer"
+    );
+    press(&mut rt, "chat-0.turn.1")?;
+    assert!(
         !has(&rt.elements(), "Tally sums CSV text."),
-        "folded, it hides the answer"
+        "a press folds the turn to its line"
     );
     press(&mut rt, "chat-0.turn.1")?;
     assert!(
         has(&rt.elements(), "Tally sums CSV text."),
-        "a press opens the turn"
+        "a second press opens it again"
     );
     Ok(())
 }
@@ -909,6 +925,73 @@ fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_lis
     assert!(
         inside(&none.elements(), "chat-0.plan-panel").is_err(),
         "a thread with no list has no panel"
+    );
+    Ok(())
+}
+
+/// `crates/runtime/tests/fixtures/documents/checker.png`, the 64x64 PNG Yi's read tests open.
+const CHECKER: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABQklEQVR42u3XkbeDcBwF8EEQBMEgCIJBEAwGQRAMgsEgCAZBMAgGg8EgCILBYBAEgyAIgiAIgkEQBIPBIAiCIBgEnfPe+wd+NHz3y/d8z/nQPXf2QzhBEBaLhSiKkiQtl8vVaiXLsqIopLxpmpZl7fd727YPh8PxeDydTufzmZS/3+9hGEZRFMdxkiRpmmZZluc5Kd80Tdu2Xdf1fT8Mw+fzGcdxmqYZAAAAAAAAXwH+jqIomqYZhmFZdj6fcxzH8zzpkaqq6/Va07TNZrPdbnVdNwxjt9uR8o7juK7red7lcrler7fbzff9IAhI+aIoHo9HWZZVVdV1/Xw+X6/X+/0m5QEAAAAAAPgOgCYGAAAAAMAeQBMDAAAAAGAPoIkBAAAAALAH0MQAAAAAANgDaGIAAAAAAOwBNDEAAAAAwL8B/AL2QboOsbxd2QAAAABJRU5ErkJggg==";
+
+/// The recorded tools turn, its read of `src/lib.rs` (the text ending `67:}`) carrying that
+/// PNG beside its text, the block a read of a picture returns, in every frame that holds it.
+fn pictured(hub: &mut Hub) {
+    let image =
+        format!(r#"67:}}"}},{{"type":"image","data":"{CHECKER}","mimeType":"image/png"}}]"#);
+    for line in scenes::TOOLS.lines() {
+        let _ =
+            yd_core::wire::replay::play_line(&mut hub.model, &line.replace(r#"67:}"}]"#, &image));
+    }
+}
+
+/// Dies with a tool's picture Desktop drops: a read's 64x64 PNG draws under its step at its own
+/// size with a press that opens it; a kernel cell's chart stays in its notebook.
+#[test]
+fn a_tool_results_picture_draws_under_its_step() -> Result<(), Box<dyn Error>> {
+    let rt = draw(pictured, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let drawn = |e: &&ElementInfo| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".step.t2.picture.")
+    };
+    let picture = tree
+        .iter()
+        .find(drawn)
+        .ok_or("no picture under the read's step")?;
+    let [_, _, w, h] = picture.rect;
+    assert!(
+        (w - 64.0).abs() < 0.5 && (h - 64.0).abs() < 0.5,
+        "drawn {w}x{h}"
+    );
+    assert_eq!(
+        picture.label.as_deref(),
+        Some("Open the picture in the web pane")
+    );
+    let others = tree.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".picture.") && !key.contains(".step.t2.")
+    });
+    assert_eq!(
+        others.count(),
+        0,
+        "a step whose result has no picture drew one"
+    );
+
+    let kernel = draw(
+        |hub| {
+            let turn = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
+            let _ = yd_core::wire::replay::play(&mut hub.model, turn);
+        },
+        (336.0, 750.0),
+    )?;
+    let tree = kernel.elements();
+    let key = |e: &ElementInfo| e.key.clone().unwrap_or_default();
+    assert!(
+        tree.iter().any(|e| key(e).ends_with(".step.k4")),
+        "no step for the chart's cell"
+    );
+    assert!(
+        !tree.iter().any(|e| key(e).contains(".picture.")),
+        "the kernel's chart drew in the chat as well as its notebook"
     );
     Ok(())
 }

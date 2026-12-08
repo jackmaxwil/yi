@@ -115,8 +115,7 @@ fn a_question_is_a_chip_and_its_options_send_the_reply() -> Check {
 /// the step no longer asked.
 #[test]
 fn an_answered_question_keeps_its_options_as_words() -> Check {
-    let mut rt = draw(plan_finished, READING)?;
-    press(&mut rt, "chat-0.turn.1")?;
+    let rt = draw(plan_finished, READING)?;
     let tree = rt.elements();
     assert!(!shows(&tree, "chat-0.step.call-2.change.1.option.1"));
     let words = inside(&tree, "chat-0.step.call-2.change.1.options")?;

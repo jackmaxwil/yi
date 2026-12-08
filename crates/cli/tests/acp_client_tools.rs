@@ -246,16 +246,22 @@ pub(crate) fn idle(frame: &Value) -> bool {
         && frame["params"]["update"]["state"] == "idle"
 }
 
-/// The tool result the model reads: the `toolResult` message the turn committed.
-pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Error>> {
-    let message = frames
-        .iter()
+/// Every tool result the model reads, in order: the `toolResult` messages the turn committed.
+fn tool_results(frames: &[Value]) -> Vec<(String, bool)> {
+    (frames.iter())
         .map(|frame| &frame["params"]["update"]["event"])
-        .find(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
         .map(|event| &event["message"])
-        .ok_or("no tool result reached the model")?;
-    let text = message["content"][0]["text"].as_str().unwrap_or_default();
-    Ok((text.to_owned(), message["isError"] == true))
+        .map(|message| {
+            let text = message["content"][0]["text"].as_str().unwrap_or_default();
+            (text.to_owned(), message["isError"] == true)
+        })
+        .collect()
+}
+
+pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Error>> {
+    let first = tool_results(frames).into_iter().next();
+    Ok(first.ok_or("no tool result reached the model")?)
 }
 
 /// A session lending `tools` whose model calls `lookup` with `args`, run until the client is
@@ -479,6 +485,26 @@ fn a_client_gone_mid_call_does_not_hold_the_worker() -> TestResult {
     Ok(())
 }
 
+/// Dies with a client's `isError` reply reaching the model as a success, or without its words.
+#[test]
+fn a_reply_the_client_marks_an_error_is_an_error_the_model_reads() -> TestResult {
+    let (_dir, mut worker, _session, frames) = calling(
+        "is-error",
+        json!([quick()]),
+        json!({"city": "Atlantis"}),
+        "_yi/tool_call",
+    )?;
+    let failed =
+        json!({"content": [{"type": "text", "text": "no such city: Atlantis"}], "isError": true});
+    worker.answer(frames.last().ok_or("no call")?, failed)?;
+    let frames = worker.until(idle)?;
+    assert_eq!(
+        tool_result(&frames)?,
+        ("no such city: Atlantis".to_owned(), true)
+    );
+    Ok(())
+}
+
 /// Dies with a reply that is not a tool result, or holds a block the model cannot read, passing
 /// as one.
 #[test]
@@ -698,7 +724,14 @@ fn each_limit_passes_at_its_value_and_is_refused_one_past() -> TestResult {
             with("inputSchema", json!({"type": "string"})),
             "tool `lookup`: its inputSchema must be an object schema, with \"type\": \"object\"",
         ),
-        (json!([lookup(), lookup()]), "tool `lookup` is lent twice"),
+        (
+            json!([lookup(), lookup()]),
+            "tool `lookup` is lent twice, first as `lookup`; lent names differ ignoring case",
+        ),
+        (
+            json!([lookup(), {"name": "Lookup", "description": "", "inputSchema": {"type": "object"}}]),
+            "tool `Lookup` is lent twice, first as `lookup`; lent names differ ignoring case",
+        ),
         (
             json!({"name": "lookup"}),
             "_meta.yi.tools: invalid type: map, expected a sequence",
@@ -755,12 +788,27 @@ fn sse(delta: &Value, finish: &str) -> String {
     chunk(delta, Value::Null) + &chunk(&json!({}), json!(finish)) + "data: [DONE]\n\n"
 }
 
-/// What the stand-in model says to `body`: `ran` after a tool result, a `lookup` call when the
-/// newest user words ask for one and the tool is offered, else `ok`.
+/// What the stand-in model says to `body`: `ran` after a tool result (after the first of two
+/// when asked to call twice), a `lookup` call when the newest user words ask for one and the tool
+/// is offered, else `ok`.
 fn model_answer(body: &Value) -> String {
     let offered = (body["tools"].as_array().into_iter().flatten())
         .any(|tool| tool["function"]["name"] == "lookup");
-    for message in body["messages"].as_array().into_iter().flatten().rev() {
+    let messages = body["messages"].as_array().into_iter().flatten();
+    let results = messages.clone().filter(|message| message["role"] == "tool");
+    let twice = (messages.clone()).any(|message| message.to_string().contains("call lookup twice"));
+    let call = |n: usize| {
+        let call = json!({"index": 0, "id": format!("call_{n}"), "type": "function",
+            "function": {"name": "lookup", "arguments": "{\"city\":\"Oslo\"}"}});
+        sse(
+            &json!({"role": "assistant", "tool_calls": [call]}),
+            "tool_calls",
+        )
+    };
+    if twice && offered && results.count() == 1 {
+        return call(2);
+    }
+    for message in messages.rev() {
         if message["role"] == "tool" {
             return sse(&json!({"role": "assistant", "content": "ran"}), "stop");
         }
@@ -779,12 +827,7 @@ fn model_answer(body: &Value) -> String {
             continue;
         }
         if said.contains("call lookup") && offered {
-            let call = json!({"index": 0, "id": "call_1", "type": "function",
-                "function": {"name": "lookup", "arguments": "{\"city\":\"Oslo\"}"}});
-            return sse(
-                &json!({"role": "assistant", "tool_calls": [call]}),
-                "tool_calls",
-            );
+            return call(1);
         }
         break;
     }
@@ -966,8 +1009,8 @@ fn through_the_daemon_only_the_lender_is_asked_and_its_leaving_takes_the_tools_b
             true => assert_eq!((text.as_str(), failed), ("from the lender", false)),
             false => assert!(
                 failed
-                    && text.contains(
-                        "got no result: the client that lent it detached before answering"
+                    && text.ends_with(
+                        "got no result: the client that lent it is gone; it may or may not have run"
                     ),
                 "{text}"
             ),
@@ -985,6 +1028,45 @@ fn through_the_daemon_only_the_lender_is_asked_and_its_leaving_takes_the_tools_b
         "{:?}",
         tool_names(last)
     );
+    let _ = watcher.call("stop", "_yi/shutdown", json!({}));
+    Ok(())
+}
+
+/// Dies with a call made after its lender left, later in the same run, reading as one that may
+/// have run, or reaching anyone: it never left the daemon.
+#[test]
+fn a_call_after_the_lender_left_never_reached_it_and_says_so() -> TestResult {
+    let dir = scratch("absent")?;
+    let _bodies = stand_in_model(&dir)?;
+    let home = dir.join("home");
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&dir, &home, &["--model", "loop/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let cwd = dir.join("repo").display().to_string();
+    let mut lender = Peer::connect(&socket)?;
+    let tools = json!({"yi": {"tools": [quick()]}});
+    let session =
+        session_id(&lender.call("new", "session/new", json!({"cwd": cwd, "_meta": tools}))?)?;
+    let mut watcher = Peer::connect(&socket)?;
+    let resumed = watcher.call(
+        "resume",
+        "session/resume",
+        json!({"sessionId": session, "cwd": cwd}),
+    )?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    let prompt = json!([{"type": "text", "text": "call lookup twice for Oslo"}]);
+    watcher.send(
+        &json!({"jsonrpc": "2.0", "id": "p1", "method": "session/prompt",
+        "params": {"sessionId": session, "prompt": prompt}}),
+    )?;
+    let is_call = |frame: &Value| frame["method"] == "_yi/tool_call";
+    lender.allowing(is_call)?;
+    drop(lender);
+    let seen = watcher.allowing(idle)?;
+    assert!(!seen.iter().any(is_call), "the watcher was asked");
+    let no_result = |why: &str| (format!("The call to `lookup` got no result: {why}"), true);
+    let gone = "the client that lent it is gone; it may or may not have run";
+    let absent = "the client that lent it is gone, so the call never reached it and did not run";
+    assert_eq!(tool_results(&seen), [no_result(gone), no_result(absent)]);
     let _ = watcher.call("stop", "_yi/shutdown", json!({}));
     Ok(())
 }
