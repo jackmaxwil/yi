@@ -179,11 +179,12 @@ fn cached(hub: &mut Hub) {
         let row = Row::new(format!("change:{path}")).text("path", path);
         step(&mut hub.model, Msg::Feed(feed, FeedEvent::Upsert(row)));
     }
-    yd_ui::shown::pick(
-        hub,
-        MAIN,
-        ThreadId::new("01a25460-3f4c-7d4c-ad86-f855d1828b03"),
-    );
+    // Incident: a re-recording gave the thread a new id, and a written one then showed none.
+    let made = CACHED.split("\"sessionId\": \"").nth(1);
+    let id = made
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default();
+    yd_ui::shown::pick(hub, MAIN, ThreadId::new(id));
 }
 
 /// The mockup with two threads of two projects pinned, as Yi's list would name them.
