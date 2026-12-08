@@ -956,13 +956,13 @@ impl App {
                 elapsed_ms: 0,
                 calls: 1,
                 details: Value::Null,
+                pictures: Vec::new(),
             },
         };
         cell.elapsed_ms = elapsed;
-        let text = text_of(&result.content);
         self.settle_tool(
             cell,
-            &text,
+            &result.content,
             is_error,
             result.details.clone(),
             result.terminate == Some(true),
@@ -973,11 +973,13 @@ impl App {
     pub(crate) fn settle_tool(
         &mut self,
         mut cell: ToolCell,
-        text: &str,
+        content: &[Content],
         is_error: bool,
         details: Value,
         terminate: bool,
     ) {
+        let text = &text_of(content);
+        cell.pictures = crate::cell::pictures(content);
         let is_error = yi_types::event::shown_failed(is_error, &details);
         self.projection.settled_calls.insert(cell.call_id.clone());
         cell.status = if is_error {

@@ -1,16 +1,17 @@
 //! Streaming answers and the user's messages.
 
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use rune::{Cursor, Cycle, El, col, el, memo, row, text};
+use rune::{Cursor, Cycle, El, GrowthSpec, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::Address;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::reduce::said::{Level, Notice};
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{Message, Transcript, Turn};
+use yd_core::reduce::turns::{Message, ToolState, Transcript, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::theme::look::{BODY, META, colour};
@@ -25,8 +26,8 @@ use yd_ui::win::Win;
 pub const MAX_CHARS: usize = 20_000;
 /// Messages of the open turn drawn; older ones are named in a notice.
 pub const MAX_SHOWN: usize = 200;
-/// Earlier turns drawn as one folded line each.
-pub const MAX_FOLDED: usize = 50;
+/// Points between the conversation's rows.
+pub const GAP: f32 = 8.0;
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
@@ -114,12 +115,12 @@ pub fn model_name(thread: &Thread, id: &str) -> String {
     named.map_or_else(|| short.to_owned(), |c| c.name.clone())
 }
 
-/// What the pane draws of a thread: earlier turns folded, the open turn whole.
+/// What the pane draws of a thread: every turn whole, each earlier one under its line.
 pub struct Frame<'a> {
     pub key: &'a str,
     pub pane: PaneId,
-    /// Earlier turns the reader opened, by number.
-    pub opened: &'a [u32],
+    /// Earlier turns the reader folded, by number.
+    pub folded: &'a [u32],
     /// The folder the thread works in, where its commands ran.
     pub folder: &'a str,
     /// Steps the reader opened.
@@ -159,34 +160,95 @@ impl Frame<'_> {
             None => (&[][..], None),
         };
         let mut out = Vec::new();
-        let hidden = earlier.len().saturating_sub(MAX_FOLDED);
-        if hidden > 0 {
-            out.push(self.notice(&format!(
-                "[…] {} of {} earlier turns folded here; the thread's history shows the rest",
-                MAX_FOLDED,
-                earlier.len()
-            )));
-        }
-        for turn in earlier.iter().skip(hidden) {
-            out.push(self.folded(turn));
-            if self.opened.contains(&turn.number) {
-                let end = turn.first.saturating_add(turn.len);
-                self.range(Some(*turn), turn.first..end, 0, &mut out);
-            }
-        }
+        out.extend(earlier.iter().map(|turn| self.earlier(turn)));
         let first = open.map_or(0, |turn| turn.first);
         let shown = all.get(first..).unwrap_or_default();
         let skip = shown.len().saturating_sub(MAX_SHOWN);
+        let mut rows = Vec::new();
         if skip > 0 {
-            out.push(self.notice(&format!(
+            rows.push(self.notice(&format!(
                 "[…] {MAX_SHOWN} of {} messages of this turn shown (newest); scroll the thread's history for the rest",
                 shown.len()
             )));
         }
-        self.range(open, first..all.len(), skip, &mut out);
-        out.extend(spawned(self, None));
-        self.noted(open.map_or(Millis(0), |turn| turn.started), &mut out);
+        self.range(open, first..all.len(), skip, &mut rows);
+        rows.extend(spawned(self, None));
+        self.noted(open.map_or(Millis(0), |turn| turn.started), &mut rows);
+        // The open turn is a growth stack of its own, so an answer that streams in glides.
+        out.push(self.turn("open", rows).growth(GrowthSpec::default()));
         out
+    }
+
+    /// Incident: drawn open, two thousand earlier turns were built again on every keystroke,
+    /// 129 ms a frame. A turn nothing in can change any more is kept until what it shows does.
+    fn earlier(&self, turn: &Turn) -> El {
+        let part = turn.number.to_string();
+        let build = || {
+            let mut rows = vec![self.folded(turn)];
+            if !self.folded.contains(&turn.number) {
+                let end = turn.first.saturating_add(turn.len);
+                self.range(Some(*turn), turn.first..end, 0, &mut rows);
+            }
+            self.turn(&part, rows)
+        };
+        match self.settled(turn) {
+            Some(version) => memo(format!("{}.turns.{part}", self.key), version, build),
+            None => build(),
+        }
+    }
+
+    /// What an earlier turn shows that can still move, hashed; none while a call or a child
+    /// of it runs or it holds the live page, which follow the clock or the page instead.
+    fn settled(&self, turn: &Turn) -> Option<u64> {
+        let end = turn.first.saturating_add(turn.len);
+        let messages = self.transcript.messages.get(turn.first..end)?;
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|(at, ..)| (turn.first..end).contains(at))
+        {
+            return None;
+        }
+        let mut hasher = std::hash::DefaultHasher::new();
+        let what = (
+            turn.number,
+            turn.first,
+            turn.len,
+            turn.started.0,
+            turn.steps,
+        );
+        what.hash(&mut hasher);
+        let reader = (self.folded.contains(&turn.number), self.plans, self.stamp);
+        (reader, self.moving, self.folder, self.held).hash(&mut hasher);
+        for id in messages.iter().flat_map(Message::calls) {
+            let call = self.transcript.tools.get(id);
+            if call.is_some_and(|call| !matches!(call.state, ToolState::Done | ToolState::Failed)) {
+                return None;
+            }
+            self.steps
+                .iter()
+                .any(|step| step.as_str() == id)
+                .hash(&mut hasher);
+            let children = self.thread.agents.iter();
+            for child in
+                children.filter(|a| a.spawned_by.as_ref().is_some_and(|by| by.as_str() == id))
+            {
+                let ended = child.ended()?;
+                (child.id.as_str(), ended, child.last_seen.0, child.gone).hash(&mut hasher);
+                child.flagged.map(|at| at.0).hash(&mut hasher);
+            }
+        }
+        Some(hasher.finish())
+    }
+
+    /// One turn as one keyed row of the timeline, so the timeline lays out only the turns near
+    /// the window; the timeline's gap is kept between the turn's own rows.
+    fn turn(&self, part: &str, rows: Vec<El>) -> El {
+        col()
+            .key(format!("{}.turns.{part}", self.key))
+            .w_full()
+            .gap(GAP)
+            .children(rows)
     }
 
     /// Incident: each answer read its whole turn again to count changed files, 3,600 reads
@@ -273,8 +335,8 @@ impl Frame<'_> {
             .wrap()
     }
 
-    /// A turn before the open one, as one line: what was asked, its steps and its time. A
-    /// press, or Return on it, opens it in place and closes it again.
+    /// The line over a turn before the open one: what was asked, its steps and its time. A
+    /// press, or Return on it, folds the turn to the line and opens it again.
     fn folded(&self, turn: &Turn) -> El {
         let all = self.transcript.messages.get(turn.first..);
         let range = all.unwrap_or_default().iter().take(turn.len);
@@ -307,7 +369,7 @@ impl Frame<'_> {
             " · {}",
             span(ended.0.saturating_sub(turn.started.0))
         ));
-        let open = self.opened.contains(&turn.number);
+        let open = !self.folded.contains(&turn.number);
         let (pane, number) = (self.pane, turn.number);
         row()
             .key(format!("{}.turn.{}", self.key, turn.number))
@@ -319,11 +381,11 @@ impl Frame<'_> {
             .label(format!("{} {words}", if open { "Close" } else { "Open" }))
             .on_press(move |win: &mut Win| {
                 chat_mut(win, pane, |chat| {
-                    match chat.open.iter().position(|n| *n == number) {
+                    match chat.folded.iter().position(|n| *n == number) {
                         Some(at) => {
-                            chat.open.remove(at);
+                            chat.folded.remove(at);
                         }
-                        None => chat.open.push(number),
+                        None => chat.folded.push(number),
                     }
                 });
             })

@@ -7,13 +7,14 @@ use std::rc::Rc;
 
 use rune::{ElementInfo, Key, Runtime, Tx};
 use yd_core::command::table::Target;
-use yd_core::ids::CommandId;
+use yd_core::ids::{CommandId, Millis};
+use yd_core::msg::{Msg, step};
 use yd_ui::menu::command_box::install;
 use yd_ui::win::{Hub, Win};
 
 use super::super::child::OPEN;
 use super::super::scenes::THREAD;
-use super::super::scenes::agents::{CALL, Kid, Kids, family, one, stopped, unbegun};
+use super::super::scenes::agents::{CALL, Kid, Kids, family, one, outlived, stopped, unbegun};
 use super::super::scenes::mockup;
 use super::{draw, has, inside, key, press, texts};
 
@@ -289,6 +290,30 @@ fn typed_words_stay_with_their_row_when_another_child_starts_asking() -> Check {
     };
     assert!(answer.contains(r#""childId":"sub-001""#), "{answer}");
     assert!(answer.contains(r#""text":"8443""#), "{answer}");
+    Ok(())
+}
+
+/// A finished turn is kept between frames, but not while a child it started still works:
+/// that child's clock moves on under the turn after it.
+#[test]
+fn a_child_still_working_under_an_earlier_turn_keeps_its_clock() -> Check {
+    let mut rt = draw(outlived, READING)?;
+    assert!(
+        has(&rt.elements(), "It is still on b.rs."),
+        "no second turn"
+    );
+    let before = cell(&rt.elements(), "sub-000", "time")?;
+    rt.update(|win: &mut Win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let later = Millis(hub.model.now.0.saturating_add(120_000));
+            step(&mut hub.model, Msg::Tick(later));
+        }
+    });
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+    let after = cell(&rt.elements(), "sub-000", "time")?;
+    assert_ne!(before, after, "the child's clock stood still");
     Ok(())
 }
 

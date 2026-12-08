@@ -173,10 +173,7 @@ pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
     }
     let mime = yi_browser::mime(&path.with_extension(&extension));
     let data = yi_types::encoding::base64(&bytes);
-    Ok(format!(
-        "<img alt=\"\" src=\"data:{mime};base64,{data}\" \
-         style=\"display:block;max-width:100%;max-height:100vh\">"
-    ))
+    Ok(yi_browser::picture_page(mime, &data))
 }
 
 /// A body's identity, so a redraw of the same display keeps its page.

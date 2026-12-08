@@ -112,9 +112,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [lint, guardrails, test]
+        lane: [lint, guardrails, test, desktop]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}
     steps:
       - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -124,6 +124,7 @@ jobs:
       - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: ${{ matrix.lane }}
+          workspaces: ${{ matrix.lane == 'desktop' && 'desktop -> target' || '. -> target' }}
           cache-on-failure: true
       # scripts/intake's selfcheck rewrites a scratch repo with the mirror's own filter, which
       # the gate image does not ship; the pin is scripts/mirror/filter-repo.version.
@@ -131,7 +132,8 @@ jobs:
         run: |
           uv tool install "git-filter-repo==$(cat scripts/mirror/filter-repo.version)"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: just lane ${{ matrix.lane }}
+      # On main the desktop lane would skip as unchanged, so `always` builds it for the key every pull request reads.
+      - run: just lane "${{ matrix.lane == 'desktop' && 'desktop always' || matrix.lane }}"
 
   # The version, the changelog and the decision log are views written from docs/changes (#975).
   # Off until the repository variable RECORD_CHANGES is `on`: the push to main needs a token that

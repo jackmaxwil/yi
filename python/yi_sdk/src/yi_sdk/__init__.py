@@ -227,11 +227,14 @@ class Pipe:
             return False
 
     def lend(self, lent, args, reply):
-        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result."""
+        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result;
+        a KeyboardInterrupt or SystemExit is answered too, then raised on."""
         try:
             self.write(reply(True, lent.invoke(args)))
-        except Exception as error:
+        except BaseException as error:
             self.write(reply(False, error))
+            if not isinstance(error, Exception):
+                raise
 
     def do(self, effect, deadline=None):
         if effect[0] == "send":
@@ -526,6 +529,15 @@ class Session:
     def delete_subagent(self, target):
         """Delete one running or retained child of this session; its last roster row."""
         return self._pipe.run(self._core.delete_subagent(target))
+
+    def merge_worktree(self, target, *, check=None):
+        """Land a finished worktree child's work in this checkout; a `check` command, judged as a
+        `bash` call with it is, runs on its commit first, and red keeps the work on its branch."""
+        return self._pipe.run(self._core.merge_worktree(target, check))
+
+    def discard_worktree(self, target, force=False):
+        """Drop a finished worktree child's tree and branch; `force` drops its changes to carried files."""
+        return self._pipe.run(self._core.discard_worktree(target, force))
 
     def revoke(self, target, *, grace_s=30, reason=""):
         """Take a running child's lease back: it is sent a cancel and has `grace_s` to stop."""

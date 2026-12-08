@@ -100,6 +100,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v8.jsonl")?, 46);
     assert_eq!(host_replies("host-v9.jsonl")?, 59);
     assert_eq!(host_replies("host-v10.jsonl")?, 61);
+    assert_eq!(host_replies("host-v11.jsonl")?, 67);
     Ok(())
 }
 
@@ -117,7 +118,9 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
         HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNote, HostMemorySaved, HostTreeDiff,
         HostTreeDiscard, HostTreeFork, HostTreeHead, HostTreeLog, HostTreeMerge,
     };
-    use yi_types::host_verb::{HostTreeCheck, HostWatchCheck};
+    use yi_types::host_verb::{
+        HostTreeCheck, HostWatchCheck, HostWorktreeDiscard, HostWorktreeMerge,
+    };
     let path = crate::workspace_root()?
         .join("crates/types/tests/fixtures/acp/host")
         .join(file);
@@ -168,6 +171,8 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
             Some("goal.get" | "goal.create" | "goal.update") => through::<yi_types::goal::Goal>,
             Some("plan.op") => through::<HostPlanReply>,
             Some("compact.status") => through::<HostCompactStatus>,
+            Some("rlm.merge_worktree") => through::<HostWorktreeMerge>,
+            Some("rlm.discard_worktree") => through::<HostWorktreeDiscard>,
             other => return Err(format!("no shape for {other:?}").into()),
         };
         let mut expected = result.clone();
