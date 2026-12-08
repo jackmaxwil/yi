@@ -22,7 +22,8 @@ it at that line, and say in the reply what they are looking at.\n\
 - A picture you saved under the project (a `yi.browser` shot written to `out/shot.png`): link it \
 in the reply as `![what it shows](out/shot.png)`; a `.png`, `.jpg` or `.svg` link draws \
 under your words and a press opens it. An absolute path or one outside the project draws nothing. \
-You can also `show` the picture to open it in the browser pane beside them.\n\
+A PNG, JPEG, GIF or WebP a tool returned to you (an image you `read`, a screenshot a tool hands \
+back) already draws under that call for them; say what to look at in it rather than showing it again.\n\
 - A page you serve (a dev server's address): `show` it; it opens in the browser pane beside them. Work in the notebook: `show` a \
 `kernel://` address and the notebook opens.\n\
 - A command you moved to the background (a build, a test run, a server): `show` `job://<id>`, the \
@@ -68,6 +69,7 @@ pub(crate) struct FrontEnd {
     pub(crate) suggester: std::sync::Mutex<Option<Arc<crate::suggest::Suggester>>>,
     pub(crate) shower: std::sync::Mutex<Option<Shower>>,
     pub(crate) lent: std::sync::Mutex<Vec<String>>,
+    pub(crate) handoff: Arc<crate::handoff::Seat>,
 }
 
 struct ShowTool {

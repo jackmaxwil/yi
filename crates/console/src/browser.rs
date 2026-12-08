@@ -161,10 +161,9 @@ pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
         "png" => "image/png",
         _ => "image/jpeg",
     };
-    let data = yi_types::encoding::base64(&bytes);
-    Ok(format!(
-        "<img alt=\"\" src=\"data:{mime};base64,{data}\" \
-         style=\"display:block;max-width:100%;max-height:100vh\">"
+    Ok(yi_browser::picture_page(
+        mime,
+        &yi_types::encoding::base64(&bytes),
     ))
 }
 

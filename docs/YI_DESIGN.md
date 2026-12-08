@@ -1353,6 +1353,7 @@ an unknown method −32601, bad JSON −32700.
 | `_yi/heartbeat`, `_yi/goal`, `_yi/steer`, `_yi/rewind`, `_yi/todo`, `_yi/plan`, `_yi/child_answer`, `_yi/child_replay`, `_yi/child_abort` | worker | Solo verbs over the wire (§4, §11, §13, §15) |
 | `_yi/fork{entryId, position}` | worker | A new session branched `before` an entry (answered with the prompt to ask again in `_meta.yi.prefill`) or `at` it, attached beside the source, which keeps its own branch; any other position is refused by name (`AcpForkParams`) |
 | `_yi/shutdown`, `_yi/seen` | daemon | Stop; clear a session's unseen count |
+| `_yi/worker_replace{cwd?, binary?, acceptKernelLoss?}` | daemon | With both, one root's worker moves to `binary` and its sessions load again; with neither, the whole server hands its listening socket to `yi serve --adopt` started from the file now at its own path, which loads every root's sessions from disk and answers `{pid, version, binary, sessions, failed}` (`AcpServerReplaceResult`); a blocker in any root holds it before any kernel is flushed: the request is refused at once with `AcpUpgradeWaiting` as its error `data`, `initialize` carries the same under `_meta.yi.upgrade`, and it is tried again every 2 s, serving clients while it only asks, until every root is idle; `acceptKernelLoss` lifts only the blocker of a kernel variable its snapshot cannot hold, for that file; a successor with no ready line in 90 s is killed while this server keeps serving |
 | `_yi/pin{sessionId, pinned, cwd?}` | daemon | Pin a session to the top of the console's sidebar or unpin it, answered `{pinnedMs}`; the ledger keeps the pin's time, which orders the pinned list, and `session/list` carries it as `_meta.yi.pinnedMs`; `cwd` makes the ledger row of a session only the worker listed |
 | `_yi/settings`, `_yi/set_default{id, value}` | daemon | Every `config.json` leaf as a row (`yi_types::settings::rows`) with the file's value; save one, `null` unsetting it, refused whole by the row's rule or the strict parse and answered with the rows |
 | `_yi/open{name, text}` | daemon | Save `text` as markdown under `~/.yi/exports` and run the `open` app named `name` on it, its `{path}` argument the file; the console never spawns, and only an app named in config.json runs; saved files are kept 7 days |
@@ -1379,10 +1380,18 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
 - A worker request to a detached session parks, at most 8; past that the worker gets an error.
 - Output fans out to every attached client and the first answer wins; a client at 4096 queued
   frames is dropped.
+- A server started from the installed binary hands over at a client's `initialize` once the file
+  at its path is no longer the one it started from; the record of retired roots is
+  `daemon.handover.json` (`DaemonHandover`), and a file a handover failed onto is not tried again
+  on connect, nor by an `initialize` carrying `_meta.yi.probe` (`yi doctor`'s read-only check). A
+  development build hands over only when asked, and `yi update` asks. Workers start
+  from a hard link to the server's own file beside the socket, so a failed handover restarts them on
+  the build that was working. Where no link can be made (the socket on another filesystem) workers
+  start from the path instead, and the handover is refused by name, remembered as a failed probe is.
 - Owner: [`lib.rs`](../crates/acp/src/lib.rs), [`daemon.rs`](../crates/acp/src/daemon.rs)
-- State: `Input{Client, ClientLine, ClientClosed, WorkerLine, WorkerReply, WorkerClosed, Shutdown}`,
+- State: `Input{Client, ClientLine, ClientClosed, WorkerLine, WorkerReply, WorkerClosed, Upgrade, Shutdown}`,
   `SessionEntry{root, attached, unseen, last_state, last_event_ms, name, provisional}` (daemon.rs)
-- Shapes: [`crates/types/src/acp.rs`](../crates/types/src/acp.rs) (`DaemonLedger`)
+- Shapes: [`crates/types/src/acp.rs`](../crates/types/src/acp.rs) (`DaemonLedger`, `DaemonHandover`)
 - Settled by: D1, D4, D40, D95, D113, D118, D328
 
 ### 17.3 TUI

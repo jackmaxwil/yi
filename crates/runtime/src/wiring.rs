@@ -804,6 +804,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle(), &tools));
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
+    crate::handoff::wire(session, &wiring);
     crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));

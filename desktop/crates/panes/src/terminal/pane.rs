@@ -8,6 +8,7 @@ use yd_core::model::Model;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::jobs::watch::{self, MAX_LINES, Watch, Watched};
+use yd_core::reduce::pointed::handoff::{self, Handoff};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::row::Row;
@@ -58,6 +59,9 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
     if let Some(watched) = watched(pane) {
         return job_tab(pane, &watched);
     }
+    if let Some(handoff) = handoff::of_pane(pane.model(), pane.pane) {
+        return handoff_tab(pane.model(), handoff);
+    }
     let Some(shells) = pane.state::<Shells>() else {
         return Tabs::default();
     };
@@ -97,9 +101,12 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
 
 /// What the bar asks: a tab in front, a shell closed, one more shell.
 fn on_tab(win: &mut Win, pane: PaneId, ask: TabAsk) {
-    let about = |hub: &Hub| hub.model.grid.thing(pane).and_then(watch::about);
-    // A watch has one tab and no shell to show, close or add.
-    if win.hub.try_borrow().is_ok_and(|hub| about(&hub).is_some()) {
+    let about = |hub: &Hub| {
+        let watch = hub.model.grid.thing(pane).and_then(watch::about);
+        watch.is_some() || handoff::of_pane(&hub.model, pane).is_some()
+    };
+    // A watch or a hand-off has one tab and no other shell to show, close or add.
+    if win.hub.try_borrow().is_ok_and(|hub| about(&hub)) {
         return;
     }
     let shell = |tab: TabId| FEED.instance(tab.0);
@@ -131,7 +138,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .on_layout_tx(move |win: &mut Win, _: [f32; 4], _: &mut Tx| made(win, id));
+        .on_layout_tx(move |win: &mut Win, _: [f32; 4], tx: &mut Tx| made(win, tx, id));
     let Some(shells) = pane.state::<Shells>() else {
         return root;
     };
@@ -363,6 +370,22 @@ fn job_tab(pane: &PaneCx<'_>, watched: &Watched) -> Tabs {
     }
 }
 
+/// The one tab of a hand-off: its number and command, and where its shell stands.
+fn handoff_tab(model: &Model, handoff: &Handoff) -> Tabs {
+    let line = handoff.line.strip_suffix("; exit").unwrap_or(&handoff.line);
+    Tabs {
+        tabs: vec![tabs::Tab {
+            id: TabId(handoff.feed.instance),
+            title: format!("hand-off {} · {}", handoff.number, one_line(line)),
+            meta: shell_meta(model, handoff.feed, &handoff.cwd, None),
+            ..tabs::Tab::of(PaneKind::Terminal)
+        }],
+        active: Some(TabId(handoff.feed.instance)),
+        adds: false,
+        tool: None,
+    }
+}
+
 /// What a watch the app kept no reading of says: its pane outlived the run that read it.
 const ENDED: &str = "not read since the app started";
 
@@ -405,10 +428,18 @@ pub(crate) fn job_body(key: &str, tokens: &Tokens, watch: Option<&Watch>) -> El 
         .children(ended.map(quiet))
 }
 
-/// The pane's state is made on its first layout, so the first shell exists to be started.
-fn made(win: &mut Win, pane: PaneId) {
-    if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        hub.panes.get_mut::<Shells>(Some(pane));
+/// The pane's state is made on its first layout, so the first shell exists to be started. A
+/// hand-off's shell takes the keyboard: the person's Enter is what runs it.
+fn made(win: &mut Win, tx: &mut Tx, pane: PaneId) {
+    let handed = match win.hub.try_borrow_mut() {
+        Ok(mut hub) => {
+            hub.panes.get_mut::<Shells>(Some(pane));
+            handoff::of_pane(&hub.model, pane).is_some()
+        }
+        Err(_) => false,
+    };
+    if handed {
+        yd_ui::term::view::focus_shown(win, tx, pane);
     }
 }
 

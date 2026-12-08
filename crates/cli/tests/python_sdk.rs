@@ -8,18 +8,18 @@ use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// Runs one unittest target; the Python harness gives each test its own home and git repository
-/// under target/, and fails a test that leaves a `yi acp` child or a daemon's worker alive.
-fn live(target: &str) -> TestResult {
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// Runs the repo's Python on `args` from `cwd` against the built binary, in a home of its own
+/// with no provider key; `what` names the run when it fails.
+fn python(what: &str, cwd: &str, args: &[&str]) -> TestResult {
     let dir = Scratch::new("yi-python-sdk")?;
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let sdk = format!("{root}/python/yi_sdk");
     #[expect(
         clippy::disallowed_methods,
         reason = "the repo's one interpreter ladder picks a Python >= 3.11"
     )]
     let python = Command::new("bash")
-        .arg(format!("{root}/scripts/py.sh"))
+        .arg(format!("{ROOT}/scripts/py.sh"))
         .output()?;
     let python = String::from_utf8(python.stdout)?;
     #[expect(
@@ -28,9 +28,9 @@ fn live(target: &str) -> TestResult {
     )]
     let mut command = Command::new(python.trim());
     command
-        .args(["-m", "unittest", "-v", target])
-        .current_dir(format!("{sdk}/tests"))
-        .env("PYTHONPATH", format!("{sdk}/src"))
+        .args(args)
+        .current_dir(cwd)
+        .env("PYTHONPATH", format!("{ROOT}/python/yi_sdk/src"))
         .env("YI_BIN", crate::yi_bin::bin())
         .env("HOME", dir.home()?);
     for (_, key) in yi_types::PROVIDER_KEY_VARS {
@@ -39,16 +39,37 @@ fn live(target: &str) -> TestResult {
     let output = command.output()?;
     assert!(
         output.status.success(),
-        "python/yi_sdk {target} failed:\n{}{}",
+        "{what} failed:\n{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(())
 }
 
+/// Runs one unittest target; the Python harness gives each test its own home and git repository
+/// under target/, and fails a test that leaves a `yi acp` child or a daemon's worker alive.
+fn live(target: &str) -> TestResult {
+    python(
+        &format!("python/yi_sdk {target}"),
+        &format!("{ROOT}/python/yi_sdk/tests"),
+        &["-m", "unittest", "-v", target],
+    )
+}
+
 #[test]
 fn the_sdk_hello_world_prints_the_answer_from_the_built_binary() -> TestResult {
     live("live_sdk.Hello")
+}
+
+/// The forge bots' one model call on the stand-in model, through `yi ask` and through the SDK:
+/// single calls and a whole review round must read alike on both.
+#[test]
+fn the_bots_model_call_and_a_review_round_read_alike_through_yi_ask_and_the_sdk() -> TestResult {
+    python(
+        "scripts/pr_review.py --sdk-cases",
+        ROOT,
+        &["scripts/pr_review.py", "--sdk-cases"],
+    )
 }
 
 #[test]

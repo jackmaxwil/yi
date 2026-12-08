@@ -99,13 +99,13 @@ class Tool:
         self.fn, self.name = fn, name or fn.__name__
         if not TOOL_NAME.fullmatch(self.name):
             raise ValueError(f"@yi.tool: {self.name!r} is not 1 to 64 of A-Z a-z 0-9 _ -, which Yi refuses")
-        self.hints, props, required = _hints(fn), {}, []
+        self.hints, props, required, self.absent = _hints(fn), {}, [], []
         for p in inspect.signature(fn).parameters.values():
             if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or p.name not in self.hints:
                 raise TypeError(f"@yi.tool: {self.name}'s parameter {p.name} needs a type hint and a name")
             props[p.name] = json_schema(self.hints[p.name])
-            if p.default is p.empty and _optional(self.hints[p.name]) is None:
-                required.append(p.name)
+            if p.default is p.empty:
+                (required if _optional(self.hints[p.name]) is None else self.absent).append(p.name)
         self.declaration = {"name": self.name, "description": inspect.getdoc(fn) or "",
                             "inputSchema": {"type": "object", "properties": props, "required": required}}
         if timeout is not None:
@@ -115,8 +115,14 @@ class Tool:
         return self.fn(*args, **kwargs)
 
     def invoke(self, args):
-        """The function called with the model's arguments, each built as its hint."""
-        return self.fn(**{k: typed(self.hints[k], v) if k in self.hints else v for k, v in args.items()})
+        """The function called with the model's arguments, each built as its hint; an omitted
+        `X | None` with no default is None, and an undeclared argument refuses the call unrun."""
+        declared = self.declaration["inputSchema"]["properties"]
+        unknown = [k for k in args if k not in declared]
+        if unknown:
+            raise TypeError(f"{self.name} takes no argument {', '.join(unknown)}; it takes "
+                            f"{', '.join(declared) or 'none'}, so the call was refused before it ran")
+        return self.fn(**dict.fromkeys(self.absent) | {k: typed(self.hints[k], v) for k, v in args.items()})
 
 
 def tool(fn=None, *, name=None, timeout=None):
@@ -132,7 +138,7 @@ def tool_reply(rid, ok, value):
             value = json.dumps(value, separators=(",", ":"))
         except (TypeError, ValueError) as error:
             ok, value = False, error
-    text = value if ok else f"{type(value).__name__}: {value}"
+    text = value if ok else f"{type(value).__name__}: {value}".removesuffix(": ")
     result = {"content": [{"type": "text", "text": text}], **({} if ok else {"isError": True})}
     return json.dumps({"jsonrpc": "2.0", "id": rid, "result": result})
 
@@ -934,6 +940,14 @@ class Core:
         payload = {"target": _selector(target, "rlm_child_id")}
         row = yield from self.host("rlm.delete_subagent", payload, "HostSubagent", "subagent")
         return dataclasses.replace(row, status=ROSTER.get(row.status, row.status))
+
+    def merge_worktree(self, target, check):
+        payload = {"target": _selector(target, "rlm_child_id"), **({} if check is None else {"check": check})}
+        return (yield from self.host("rlm.merge_worktree", payload, "HostWorktreeMerge"))
+
+    def discard_worktree(self, target, force):
+        payload = {"target": _selector(target, "rlm_child_id"), "force": bool(force)}
+        return (yield from self.host("rlm.discard_worktree", payload, "HostWorktreeDiscard"))
 
     def revoke(self, target, grace_s, reason):
         payload = {"target": _selector(target, "rlm_child_id"), "grace_ms": int(grace_s * 1000), "reason": reason}

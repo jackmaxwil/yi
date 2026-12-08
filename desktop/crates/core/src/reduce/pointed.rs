@@ -1,6 +1,8 @@
 //! The model's `show`: a file, a page, the notebook or a background job put where the person
 //! can see it, and the answer that says how.
 
+pub mod handoff;
+
 use serde_json::Value;
 use yi_types::acp::{AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrength};
 

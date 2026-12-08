@@ -285,8 +285,8 @@ pub fn session(
         child.store_handle(),
         broker.as_deref(),
     )
-    .with_job_owner(child.job_owner())
-    .with_home(home.to_path_buf());
+    .with_home(home.to_path_buf())
+    .with_job_owner(child.job_owner());
     let resolver = match build.link.host.upgrade() {
         Some(host) => {
             child.set_spills(crate::wiring::board_spills(&host.board()));

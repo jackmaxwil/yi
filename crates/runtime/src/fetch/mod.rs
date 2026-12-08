@@ -452,6 +452,7 @@ pub struct Resolver {
     /// Every session store, which no file a walled reader fetches may lie under.
     session_stores: Vec<PathBuf>,
     session: Option<(String, crate::goal::StoreHandle)>,
+    job_owner: Option<yi_tools::jobs::JobOwner>,
     checkpoint_show: Option<Arc<dyn CheckpointShow>>,
     mcp_read: Option<Arc<dyn McpResourceRead>>,
     kernel_variables: Option<Arc<dyn KernelVariables>>,
@@ -474,6 +475,7 @@ impl Resolver {
             job_owner: None,
             session_stores: crate::tools::session_stores(None),
             session: None,
+            job_owner: None,
             checkpoint_show: None,
             mcp_read: None,
             kernel_variables: None,
@@ -531,6 +533,10 @@ impl Resolver {
 
     pub fn with_spill_dir(mut self, dir: PathBuf) -> Self {
         self.spill_dir = Some(dir);
+        self
+    }
+    pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
+        self.job_owner = Some(owner);
         self
     }
 

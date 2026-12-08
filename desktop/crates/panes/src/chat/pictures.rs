@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rune::{El, Image, ImageCache};
+use rune::{Cursor, El, Image, ImageCache, SurfaceFit, el};
 use rune_kit::ImageFrame;
+use yd_core::reduce::cells::TOOL;
+use yd_core::reduce::turns::ToolCall;
 use yd_ui::win::Win;
 
 /// The kinds the console draws too, so a reply reads the same in both clients.
@@ -44,6 +46,33 @@ pub fn pressable(folder: String) -> impl Fn(El, &ImageFrame<'_>) -> El {
         }
         None => image,
     }
+}
+
+/// The pictures a finished tool returned, under its step, each opening in the web pane on a
+/// press; a kernel cell's draw in its notebook, and a body a page could misread draws nothing.
+pub fn returned(key: &str, call: &ToolCall) -> Vec<El> {
+    if call.name == TOOL {
+        return Vec::new();
+    }
+    let drawn = call.pictures().filter_map(|(at, picture)| {
+        let key = format!("{key}.picture.{at}");
+        let (image, (w, h)) = crate::ipython::pane::cell::load(&key, &picture)?;
+        let page = yi_browser::picture_page(picture.mime, picture.data);
+        let face = el().key(key).aspect_ratio(w as f32 / h.max(1) as f32);
+        let face = face.w_full().max_w((w as f32).min(SIDE_PT));
+        let face = face.pixels_fit(image.pixels(), SurfaceFit::Fit);
+        Some(
+            (face
+                .cursor(Cursor::Pointer)
+                .label("Open the picture in the web pane"))
+            .on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
+                if let Ok(file) = yi_browser::page_file(&page) {
+                    open(win, tx, &file);
+                }
+            }),
+        )
+    });
+    drawn.collect()
 }
 
 fn open(win: &mut Win, tx: &mut rune::Tx, path: &Path) {

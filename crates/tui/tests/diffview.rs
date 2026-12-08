@@ -191,6 +191,7 @@ fn an_edit_cell_renders_its_diff_in_normal_mode() -> TestResult {
         elapsed_ms: 0,
         calls: 1,
         details: json!({ "patch": REPLACEMENT, "added": 1, "removed": 1 }),
+        pictures: Vec::new(),
     };
     let rendered = text(&Cell::Tool(cell).lines(80, &theme, TranscriptMode::Normal, 0));
     assert!(

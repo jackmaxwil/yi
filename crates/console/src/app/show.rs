@@ -5,17 +5,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use yi_types::acp::{AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrength};
+use yi_types::acp::{
+    AcpHandoffParams, AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrength,
+};
 
 use super::diffs::SideKind;
 use super::{App, Outbound};
 use crate::model::{PaneContent, SessionId};
 
-/// The owner's rule for the model's strongest request: "Front only if you are idle there".
-/// This long without a key or the mouse is idle.
+/// The owner's rule for `front`: "Front only if you are idle there"; this long without input.
 const IDLE: Duration = Duration::from_secs(10);
-
-const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
 
 const REFUSED_KIND: &str = "The console shows files, pages (an http or https address, or an \
     html, svg, png or jpg file), the notebook (a kernel:// address) and a background command (a \
@@ -30,8 +29,7 @@ enum Shown {
     Job(u64),
 }
 
-/// A file and line (`yi://file/<path>#L<n>`, `<path>:<n>` or a path, under `cwd` when
-/// relative), a page, or the notebook. None for an address of any other thing.
+/// A file and line (`yi://file/<path>#L<n>`, `<path>:<n>` or a path under `cwd`), a page, the notebook or a job.
 fn target(address: &str, cwd: &str) -> Option<Shown> {
     let lower = address.to_ascii_lowercase();
     if ["http://", "https://"]
@@ -61,8 +59,7 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
     };
     let path = Path::new(cwd).join(path);
     let extension = path.extension().and_then(|ext| ext.to_str());
-    let page = line.is_none()
-        && extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
+    let page = line.is_none() && extension.is_some_and(yi_tui::markdown::is_page_extension);
     Some(match page {
         true => Shown::PageFile(path),
         false => Shown::File(path, line),
@@ -94,6 +91,12 @@ impl App {
     /// request the console does not know is refused, where it used to go unanswered.
     pub(super) fn asked(&mut self, outbound: &Outbound, method: &str, value: &Value) {
         let params = value.get("params").cloned();
+        let handoff = (method == yi_types::acp::HANDOFF_METHOD)
+            .then(|| serde_json::from_value::<AcpHandoffParams>(params.clone()?).ok())
+            .flatten();
+        if let (Some(id), Some(handoff)) = (value.get("id"), handoff) {
+            return self.hand_off(outbound, id, &handoff);
+        }
         let show = (method == yi_types::acp::SHOW_METHOD)
             .then(|| serde_json::from_value::<AcpShowParams>(params?).ok())
             .flatten();

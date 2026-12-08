@@ -86,16 +86,20 @@ impl App {
     }
 
     fn open_terminal_beside(&mut self, from: PaneId) -> Option<PaneId> {
-        let cwd = self.dir_of(from);
-        let spawned = std::env::current_exe()
-            .and_then(|exe| Pty::spawn(&exe, &shell(), &cwd, self.wake.clone()));
-        let pty = match spawned {
-            Ok(pty) => pty,
+        match self.spawn_shell(&self.dir_of(from)) {
+            Ok(pty) => self.place_terminal(from, pty),
             Err(error) => {
                 self.note(&format!("terminal: {error}"));
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    pub(super) fn spawn_shell(&self, cwd: &str) -> std::io::Result<Pty> {
+        std::env::current_exe().and_then(|exe| Pty::spawn(&exe, &shell(), cwd, self.wake.clone()))
+    }
+
+    pub(super) fn place_terminal(&mut self, from: PaneId, pty: Pty) -> Option<PaneId> {
         self.focus_pane(from);
         let home = self.state.focused_pane_id();
         self.split_share(Direction::Horizontal, 0.5);
