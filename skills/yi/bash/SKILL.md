@@ -88,6 +88,7 @@ kernel: open the path in a cell and filter it there.
 | `[this output shows the sandbox refusing the network … though the command exited 0 …]` | exit 0 is not success here; nothing will ask, so tell the user what needs the network |
 | `The user denied this call.` | take another approach; never reissue it |
 | `… targets a protected path …; this is denied in every mode.` | no mode or approval passes it; drop that path |
+| `Unable to create '…/index.lock': File exists.` after a command of yours was killed | `yi lanes unlock` removes the lock once no git holds it, or names the git that does; never `rm` under `.git` |
 | `Denied by the reviewer wall: …` | report the mismatch; the wall is fixed for the run |
 | `[command aborted]` | Esc or the deadline stopped it; do not rerun it unasked |
 

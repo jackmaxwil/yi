@@ -10,7 +10,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi rpc` | speak the Pi JSON-RPC protocol on stdio |
 | `yi acp` | speak ACP v2 on stdio |
 | `yi undo` | restore the files the last turn changed |
-| `yi lanes` | list the lane slots, or reap one |
+| `yi lanes` | list the lane slots, reap one, or unlock this work tree's git index |
 | `yi trust` | trust this repository, or list or revoke |
 | `yi gate` | say whether a command would run, and why |
 | `yi fetch` | resolve one URL through the wall |
