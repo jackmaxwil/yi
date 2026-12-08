@@ -1591,6 +1591,43 @@ def hopeless(refused):
     return "; ".join(rule[1] for rule in cured.values())
 
 
+# Incident: #2688's head was over its deps budget before the fixer paid $0.61 to merge main and meet it. What each gate reads
+# beside the hook, the justfile and the scripts directly in scripts/guardrails/; () is commits, and a gate absent reads the tree.
+READS = {"commit_style": (), "skills_sync": (".ruler/skills/", BASELINES + "skills.json"),
+         "workflows": (".forgejo/workflows/", "scripts/forge_pr.py", "python/yi_sdk/src/yi_sdk/kit/forge.py"),
+         "deps": (":(glob)**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", BASELINES + "deps_budget.json"),
+         "boundaries": (":(glob)**/Cargo.toml",), "manifests": (":(glob)**/Cargo.toml",),
+         "behavior": ("crates/runtime/tests/behavior.rs", "crates/runtime/tests/fixtures/behavior/", BASELINES + "behavior_baseline.json")}
+# Invariant: a findings turn edits the head, so only what it may never touch stays refused: the branch's own subjects, which
+# the fixer never rewrites, and a workflow, behind its wall; a turn can cure every other gate here, a crate dropped for deps.
+WALLED = ("commit_style", "workflows")
+
+
+def doomed(clone, base_ref, kind):
+    """Before any paid turn, the head's own guardrails behind HOPELESS that its commit hook runs, on what the branch touched: a
+    refusal no turn can cure is handed off for free. A conflict fix trusts a gate only while the base left what it reads alone."""
+    hook, began, base = clone / "scripts/hooks/pre-commit", time.time(), f"origin/{base_ref}"
+    if not (hook.is_file() and os.access(hook, os.X_OK)):
+        return
+    fork = sh(clone, "git", "merge-base", base, "HEAD").stdout.strip()
+    runner = clone / "scripts/guardrails/check_guardrails.sh"
+    hooked_ = runner.read_text(errors="replace") if runner.is_file() else ""
+    moved = lambda gate, a, b: sh(clone, "git", "diff", "--quiet", a, b, "--", ":(glob)scripts/guardrails/*", "scripts/hooks/", "justfile",
+                                  *READS[gate], check=(0, 1)).returncode
+    certain = lambda gate: gate in WALLED if kind == "findings" else gate in READS and not moved(gate, fork, base)
+    # Invariant: a gate whose reads the branch left alone answers as at the fork, which the base passed.
+    probes = [(gate, path) for gate in HOPELESS if certain(gate) and (not READS[gate] or moved(gate, fork, "HEAD"))
+              for path in sorted(clone.glob(f"scripts/guardrails/check_{gate}*.py"))[:1] if path.name in hooked_]
+    runs = [subprocess.Popen([sys.executable, str(path.relative_to(clone))], cwd=clone, env=scrubbed(), text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _, path in probes]
+    said = [out for run in runs for out in [run.communicate()[0]] if run.returncode]
+    refused = "\n".join(out.strip() for out in said if hopeless(out))
+    print(f"{time.strftime('%H:%M:%S')} autofix: the free check ran {len(probes)} probe(s) ({', '.join(g for g, _ in probes) or 'none'}) in "
+          f"{time.time() - began:.1f}s: {'refused: ' + refused.splitlines()[0][:SCAN] if refused else 'nothing no model can change'}", file=sys.stderr)
+    if refused:
+        raise Handoff("this branch as found, before any model was asked, fails a check no model can change:\n" + refused)
+
+
 def ratcheted_down(clone, refused):
     """A behavior case that now passes lowers its ceiling, which the gate's own `--update` writes for the `Ratchet:` commit."""
     blocks, _ = refusal_blocks(refused)
@@ -2937,6 +2974,8 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     sha, base_ref, ends = pr["head"]["sha"], pr["base"]["ref"], ends or time.time() + PASS_SECS
     clone, sessions = work / "clone", work / "sessions"
     answer = asker(ask, clone, sessions, meter, rooms)
+    if kind != "gate":
+        doomed(clone, base_ref, kind)
     # The head as found, measured before any edit: the fixer prices only the growth its own fix adds.
     answer.books = measure(clone, sh(clone, "git", "merge-base", f"origin/{base_ref}", "HEAD").stdout.strip())
     declined_highs, arm, edits, whole, flaked, dec = [], "", [], "", set(), {}
@@ -5895,7 +5934,9 @@ def books_cases():
         bare = tmp.parent / f"{tmp.name}-remote.git"
         git = lambda *a: sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
         try:
-            git("checkout", "-q", "main"), git("update-index", "--chmod=+x", "scripts/hooks/pre-commit"), git("commit", "-qm", "hook")
+            # Invariant: these cases price growth; the bare tree fails the copied unfixable gates, which would hand off first.
+            [path.unlink() for gate in HOPELESS for path in (tmp / "scripts/guardrails").glob(f"check_{gate}*.py")]
+            git("checkout", "-q", "main"), git("add", "-A"), git("update-index", "--chmod=+x", "scripts/hooks/pre-commit"), git("commit", "-qm", "hook")
             sh(tmp.parent, "git", "init", "-q", "--bare", str(bare))
             git("remote", "add", "origin", str(bare)), git("push", "-q", "origin", "main")
 
@@ -6319,7 +6360,7 @@ def checks():
         PASSWD = box / "passwd"
         errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
+        errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
         errs += books_selfcheck()
         errs += refusals_selfcheck()
         module = sys.modules[__name__]
