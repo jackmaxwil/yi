@@ -1614,6 +1614,8 @@ def doomed(clone, base_ref, kind):
     hooked_ = runner.read_text(errors="replace") if runner.is_file() else ""
     moved = lambda gate, a, b: sh(clone, "git", "diff", "--quiet", a, b, "--", ":(glob)scripts/guardrails/*", "scripts/hooks/", "justfile",
                                   *READS[gate], check=(0, 1)).returncode
+    # Invariant: the hook's same refusal already ends a conflict fix with no repair turn, so a gate certain here spares only
+    # the merge turn; the merge cannot cure it either, as the base left alone everything the gate reads.
     certain = lambda gate: gate in WALLED if kind == "findings" else gate in READS and not moved(gate, fork, base)
     # Invariant: a gate whose reads the branch left alone answers as at the fork, which the base passed.
     probes = [(gate, path) for gate in HOPELESS if certain(gate) and (not READS[gate] or moved(gate, fork, "HEAD"))
@@ -5914,12 +5916,16 @@ def replay_cases():
     return errs
 
 
+def gate_runner(scripts, arg=""):
+    """Shell for a scratch repository's hook: each named guardrail script run in turn, failing when any does."""
+    return f"fail=0\nfor s in {' '.join(scripts)}; do {sys.executable} scripts/guardrails/$s {arg} || fail=1; done\nexit $fail\n"
+
+
 def books_cases():
     """The census's refusals over bookkeeping, each replayed in a scratch repo whose hook runs the real change-file and size
     gates: the stand-in model fixes the code, and the fixer prices only what that fix itself adds."""
     errs, module = [], sys.modules[__name__]
-    hook = "#!/bin/sh\nfail=0\nfor g in changes crate_size test_size comments growth; do\n" \
-           f"  {sys.executable} scripts/guardrails/check_$g.py || fail=1\ndone\nexit $fail\n"
+    hook = "#!/bin/sh\n" + gate_runner(f"check_{g}.py" for g in ("changes", "crate_size", "test_size", "comments", "growth"))
     fns = lambda prefix, n: "".join(f"pub fn {prefix}{i}() {{}}\n" for i in range(n))
     arch = ("version: 0.1.0\n\n## Feature ledger\n\n| feature | § | status | V | C | note |\n|---|---|---|---|---|---|\n"
             "| one | 1 | core | H | M | first core |\n\n## Decision log\n\n| id | decision | why | reversible via |\n|---|---|---|---|\n| D1 | a | b | c |\n")

@@ -1250,7 +1250,7 @@ def free_handoff_selfcheck(m):
              "print('FAIL workflows' + ''.join(f'\\n  {p}:1: `uses: x` is fetched from off the forge' for p in bad) if bad else 'ok   workflows')\n"
              "sys.exit(bool(bad))\n")
     gates = ("check_deps_budget.py", "check_manifests.py", "check_commit_style.py", "check_workflows.py")
-    runner = lambda names: f"fail=0\nfor s in {' '.join(names)}; do {m.sys.executable} scripts/guardrails/$s hook || fail=1; done\nexit $fail\n"
+    runner = lambda names: m.gate_runner(names, "hook")
 
     def commit(name, files, base=None):
         if base:
