@@ -2997,15 +2997,28 @@ fn stats_rolls_sessions_up_by_day_and_window() -> TestResult {
         reason = "the fixture is restamped to this instant so a `--since` window sees it"
     )]
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?);
+    // Two replies turned into errors, so the host's error count has something to count.
+    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?).replacen(
+        "\"stopReason\":\"toolUse\"",
+        "\"stopReason\":\"error\"",
+        2,
+    );
     with_priced_sessions(&workspace, &fresh)?;
     let recent = rolled(
         &workspace,
         &["stats", "--since", "1d", "--by", "upstream", "--json"],
     )?;
+    let row = &recent["rows"][0];
     assert_eq!(recent["rows"].as_array().map(Vec::len), Some(1), "{recent}");
-    assert_eq!(recent["rows"][0]["key"], "Together", "{recent}");
-    assert_eq!(recent["rows"][0]["requests"], 30, "{recent}");
+    assert_eq!(
+        row["key"], "Together openrouter/z-ai/glm-5.3-flash",
+        "{recent}"
+    );
+    assert_eq!(row["requests"], 30, "{recent}");
+    assert_eq!(row["errors"], 2, "{recent}");
+    // $0.0653525 over 1,162,496 prompt tokens, summed from the fixture by Python.
+    let per_million = row["perMillionPrompt"].as_f64().ok_or("no $/M")?;
+    assert!((per_million - 0.056_217_4).abs() < 1e-6, "{recent}");
     Ok(())
 }
 

@@ -107,6 +107,7 @@ struct Group {
     tokens: Tokens,
     reasoning: i64,
     prompts: Vec<u64>,
+    failed: u64,
 }
 
 impl Group {
@@ -117,6 +118,16 @@ impl Group {
             .saturating_add(request.usage.reasoning.unwrap_or(0));
         self.prompts
             .push(u64::try_from(request.prompt()).unwrap_or(0));
+        self.failed = self.failed.saturating_add(u64::from(request.failed));
+    }
+
+    /// Dollars per million prompt tokens, cache reads and writes included: what a host costs.
+    fn per_million(&self) -> Option<f64> {
+        let prompt = self
+            .prompts
+            .iter()
+            .fold(0u64, |sum, n| sum.saturating_add(*n));
+        (prompt > 0).then(|| self.tokens.cost / prompt as f64 * 1e6)
     }
 
     fn reads_per_write(&self) -> Option<f64> {
@@ -144,14 +155,19 @@ impl Group {
             "reasoningShare": self.reasoning_share(),
             "promptP50": percentile(&self.prompts, 0.5),
             "promptP90": percentile(&self.prompts, 0.9),
+            "errors": self.failed,
+            "perMillionPrompt": self.per_million(),
         })
     }
 
     fn row(&self, key: &str) -> String {
         format!(
-            "{key:<44} {:>6} {:>9} {:>5.0}% {:>6} {:>5.0}% {:>5.0}% {:>7} {:>7}",
+            "{key:<44} {:>6} {:>5} {:>9} {:>7} {:>5.0}% {:>6} {:>5.0}% {:>5.0}% {:>7} {:>7}",
             self.tokens.turns,
+            self.failed,
             yi_types::message::fmt_cost(self.tokens.cost, self.tokens.lower_bound),
+            self.per_million()
+                .map_or_else(|| "-".to_owned(), |cost| format!("{cost:.3}")),
             self.tokens.hit_rate() * 100.0,
             self.reads_per_write()
                 .map_or_else(|| "-".to_owned(), |ratio| format!("{ratio:.1}")),
@@ -178,7 +194,11 @@ fn grouped(scan: &Scan, by: By, zone: &Zone) -> Vec<(String, Group)> {
     for request in &scan.requests {
         let key = match by {
             By::Model | By::Prices | By::Plan => route(request).0,
-            By::Upstream => route(request).1,
+            // A host's caching and failures are per model: Bedrock reads Claude and not Kimi.
+            By::Upstream => {
+                let (route, host) = route(request);
+                format!("{host} {route}")
+            }
             By::Day => day_label(zone, request.at_ms),
             By::Skills => continue,
         };
@@ -616,8 +636,8 @@ pub fn run(query: &Query, dir: &Path, plans: &Path, json_out: bool) -> i32 {
         scanned.files
     );
     println!(
-        "{:<44} {:>6} {:>9} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7}",
-        "key", "reqs", "billed", "hit", "r/w", "write", "reason", "p50", "p90"
+        "{:<44} {:>6} {:>5} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7}",
+        "key", "reqs", "errs", "billed", "$/M", "hit", "r/w", "write", "reason", "p50", "p90"
     );
     for (key, group) in rows.iter().take(ROW_CAP) {
         println!("{}", group.row(key));
