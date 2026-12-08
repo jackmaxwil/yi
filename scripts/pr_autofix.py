@@ -4082,22 +4082,27 @@ def cmd_autofix(args):
     return 0
 
 
-# Each missed or failed row's class, the first whose words its comment holds; the fail rate is read by these.
-CLASSES = (("hook", r"commit hook"), ("lanes", r"lanes? still|`just lane"), ("nothing", r"changed nothing"),
-           ("timeout", r"timed out"), ("worker", r"worker died"), ("other", r""))
+# Each missed, failed or paid slow row's class, the first whose words its comment holds; the fail rate is read by these.
+CLASSES = (("cut off", r"could not judge this head in time"), ("hook", r"commit hook"), ("lanes", r"lanes? still|`just lane"),
+           ("nothing", r"changed nothing"), ("timeout", r"timed out"), ("worker", r"worker died"), ("other", r""))
 REPORT, WEEK = "Fixer verdicts, {} (UTC)", 7 * 86400
 
 
 def report_text(notes, now):
-    """The day's comment: today's verdict counts and the last 7 days' missed and failed over every fixer row, by class."""
+    """The day's comment: today's verdict counts, the last 7 days' failures by class over the rows that paid a model or failed,
+    and what was spent on rows that name no commit they pushed (`to`), whatever their verdict."""
     day = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date().isoformat()
     week = [(row, c.get("body") or "") for c in notes for row in autofix_rows([c]) if row.get("at") and pr_review.when(row["at"]) > now - WEEK]
     today = Counter(row.get("verdict") for row, _ in week if row["at"].startswith(day))
-    lost = Counter(next(name for name, words in CLASSES if re.search(words, body)) for row, body in week if row.get("verdict") in ("missed", "failed"))
-    rate = sum(lost.values()) / len(week) if week else 0.0
+    lost = Counter(next(name for name, words in CLASSES if re.search(words, body)) for row, body in week
+                   if row.get("verdict") in ("missed", "failed") or row.get("verdict") == "slow" and bot_meter.cost(row) > 0)
+    tried = sum(1 for row, _ in week if bot_meter.cost(row) > 0 or row.get("verdict") in ("missed", "failed"))
+    rate = sum(lost.values()) / tried if tried else 0.0
     return "\n".join([REPORT.format(day), "", "Today: " + (", ".join(f"{n} {v}" for v, n in sorted(today.items())) or "no fixer rows"),
-                      f"Last 7 days: {sum(lost.values())} of {len(week)} fixer rows ended missed or failed, a fail rate of {rate:.1%}.",
-                      "By class of reason: " + (", ".join(f"{name} {lost[name]}" for name, _ in CLASSES if lost[name]) or "none"), ""])
+                      f"Last 7 days: {sum(lost.values())} of {tried} attempts ended missed, failed or cut off after paying, a fail rate of {rate:.1%}.",
+                      "By class of reason: " + (", ".join(f"{name} {lost[name]}" for name, _ in CLASSES if lost[name]) or "none"),
+                      f"Of ${bot_meter.spent(row for row, _ in week):.2f} spent in the last 7 days, "
+                      f"${bot_meter.spent(row for row, _ in week if not row.get('to')):.2f} went on attempts that pushed nothing.", ""])
 
 
 def day_report(repo, now=None):
