@@ -109,6 +109,8 @@ pub enum Asked {
     Fork(ThreadId),
     Rewind(ThreadId),
     Slash(ThreadId),
+    /// A next prompt for the thread: `_yi/suggest`.
+    Suggest(ThreadId),
     /// A child agent's conversation, replayed into its thread's stream.
     Child {
         thread: ThreadId,
@@ -184,6 +186,7 @@ impl Asked {
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
             (request::CHILD_REPLAY, Some(thread)) => Self::Child {
                 thread,
                 child: AgentId::new(text("/childId").unwrap_or_default()),
@@ -227,6 +230,7 @@ impl Wire {
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Slash(_)
+            | Asked::Suggest(_)
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }

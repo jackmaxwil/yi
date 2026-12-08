@@ -1,6 +1,7 @@
 ---
 ledger+: desktop app | the composer lists emoji after `:` and two letters and Yi's addresses (`yi://`, `history://`, `kernel://`, `local://`, `family://`) once a scheme name and a colon are typed, Return or a press takes a row, and a closed `:name:` outside code becomes its emoji, as the terminal's composer does (`shell::view::tests::lists::a_colon_and_two_letters_list_emoji_and_return_takes_the_first`, T0)
 ledger+: desktop app | the composer marks misspelled words with the Mac's own checker, the terminal's source, and its right-click menu offers the checker's guesses and Learn Spelling (`shell::view::tests::spelling::a_misspelled_word_in_the_composer_offers_the_macs_guesses_in_its_menu`, T0)
+ledger+: desktop app | once a turn ends and the composer sits empty, Yi's suggester model is asked for a next prompt over `_yi/suggest` and it is greyed in the box: Return sends it, Space takes it to edit, Esc or Backspace drops it, any other key drops it and types (`shell::view::tests::suggest::return_sends_the_offered_prompt_and_space_takes_it_to_edit`, T0)
 ---
 Yi Desktop's composer now offers the terminal's other completion lists beside `@` files and `/`
 commands.
@@ -22,3 +23,15 @@ on a marked word lists the checker's guesses and Learn Spelling.
   before it checks, and Rune's field takes no mask.
 - Autocorrect is not here: the terminal's is off unless `tui.autocorrect` turns it on, and
   Rune offers no correction call to ask the checker for one.
+
+After a turn, Desktop asks Yi for a next prompt, as the terminal does, when the thread has a
+suggester model. It is asked a pause after the turn ends, on the wire's poll, and only while the
+thread is shown and runs nothing. The line is drawn in the empty composer, greyed where the hint
+sits:
+
+- Return sends it, Space puts it in the box to edit, Esc or Backspace drops it, and any other
+  key drops it and does what it does.
+- Typing before it arrives drops the ask, and a box that already holds words when the turn
+  ends wants none.
+- When the server says why it cannot suggest, the chat says so once, as the terminal does.
+

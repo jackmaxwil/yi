@@ -152,6 +152,8 @@ pub enum Update {
     Config {
         options: Vec<AcpConfigOption>,
         window: Option<u64>,
+        /// Present when the server announces a suggester model.
+        suggester: Option<bool>,
     },
     Name(String),
     Workdir {
@@ -321,6 +323,7 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         "_yi/config" => Update::Config {
             options: read(fields.get("configOptions"))?,
             window: fields.get("contextWindow").and_then(Value::as_u64),
+            suggester: fields.get("suggester").and_then(Value::as_bool),
         },
         "_yi/name" => Update::Name(text(fields, "name")?),
         "_yi/workdir" => Update::Workdir {

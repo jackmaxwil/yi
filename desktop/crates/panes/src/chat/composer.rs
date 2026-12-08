@@ -37,6 +37,7 @@ use crate::copy::labels;
 
 mod lists;
 mod slash;
+mod suggest;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
@@ -244,6 +245,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     }
     if event.key != rune::Key::Escape {
         arm(win, pane, None);
+    }
+    if *to == Send::Prompt && suggest::key(win, tx, pane, key, event) {
+        return true;
     }
     if event.key == rune::Key::Enter {
         let draft = edit(win, pane).text.clone();
@@ -528,7 +532,7 @@ impl Composer<'_> {
             .key(format!("{}.composer.input", self.key))
             .w_full()
             .color(colour(tokens.fg))
-            .placeholder(self.hint, colour(tokens.faint))
+            .placeholder(self.ghost(&draft.text), colour(tokens.faint))
             .label(self.hint)
             .caret(colour(tokens.accent), a11y::selection(tokens))
             // The Mac's own checker, as the terminal's composer asks it.
@@ -591,6 +595,7 @@ impl Composer<'_> {
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))
+            .children(suggest::held(self.key, self.thread, &draft.text))
             .child(boxed)
     }
 
@@ -638,6 +643,11 @@ impl Composer<'_> {
         let ours = self.send == Send::Prompt;
         ours.then(|| slash::menu(self.tokens, self.key, self.pane, draft))
             .flatten()
+    }
+
+    /// What the empty box says: the next prompt Yi offers, else the hint.
+    fn ghost(&self, draft: &str) -> &str {
+        suggest::line(self.thread, &self.send, draft).unwrap_or(self.hint)
     }
 
     /// What a Stop left queued: it says so, and Send sends it.

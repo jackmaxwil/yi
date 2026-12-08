@@ -197,6 +197,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::emoji_list,
         },
         Scene {
+            name: "chat/suggestion",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::suggested,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {

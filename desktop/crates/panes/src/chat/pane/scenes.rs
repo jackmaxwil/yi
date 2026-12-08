@@ -827,6 +827,17 @@ pub(crate) fn emoji_list(hub: &mut Hub) {
     drafted(hub, "ship it :th");
 }
 
+/// [`mockup`] with its turn over and the next prompt Yi offers greyed in the empty composer.
+pub(crate) fn suggested(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.suggestion = yd_core::reduce::threads::Suggestion::Showing(
+            "Run the upload tests to check the 429 path".to_owned(),
+        );
+    }
+}
+
 /// [`mockup`] with `words` written in the composer.
 fn drafted(hub: &mut Hub, words: &str) {
     mockup(hub);

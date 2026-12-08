@@ -49,6 +49,7 @@ mod slash;
 mod spelling;
 mod steps;
 mod stop;
+mod suggest;
 mod tabs;
 mod tools;
 
