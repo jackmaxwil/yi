@@ -55,7 +55,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
-    Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker for a fresh binary" },
+    Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },
     Verb { name: "console", route: Run(run_console_command), words: Only(&[]), summary: "open the workspace shell" },
     Verb { name: "tui", route: Run(run_tui), words: Any, summary: "open the solo terminal UI" },
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },

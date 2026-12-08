@@ -146,6 +146,21 @@ fn daemon_ledger_fixture_round_trips_with_unknown_fields() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Written by `yi serve` while handing over two roots, one replaced onto a development build (the
+/// binary's home path scrubbed): the successor reads each root's sessions and binary from it.
+#[test]
+fn daemon_handover_record_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("daemon-handover-v1.json"))?;
+    let record: yi_types::acp::DaemonHandover = serde_json::from_str(&stored)?;
+    let binaries: Vec<Option<&str>> = (record.roots.iter())
+        .map(|root| root.binary.as_deref())
+        .collect();
+    assert_eq!(binaries, [Some("/home/dev/yi/target/debug/yi"), None]);
+    assert!(record.roots.iter().all(|root| root.sessions.len() == 1));
+    assert_eq!(serde_json::to_string(&record)?, stored.trim_end());
+    Ok(())
+}
+
 /// Written by `yi serve` after one `_yi/pin`: only the pinned row carries `pinnedMs`, byte for byte.
 #[test]
 fn daemon_ledger_with_a_pin_round_trips() -> Result<(), Box<dyn std::error::Error>> {

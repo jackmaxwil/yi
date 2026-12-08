@@ -81,6 +81,26 @@ pub struct DaemonLedger {
     pub sessions: BTreeMap<String, DaemonLedgerEntry>,
 }
 
+/// `daemon.handover.json` beside the socket: the roots a server retired for its successor, which
+/// restores them and deletes the file; a server that boots and finds one restores it the same way.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DaemonHandover {
+    pub roots: Vec<DaemonHandoverRoot>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// One retired root: its sessions to load again, and the binary `_yi/worker_replace` last gave it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DaemonHandoverRoot {
+    pub cwd: String,
+    pub sessions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonLedgerEntry {

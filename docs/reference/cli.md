@@ -27,7 +27,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi sessions` | list, show, or remove stored sessions |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
-| `yi worker` | swap a running worker for a fresh binary |
+| `yi worker` | swap a running worker, or the whole server, for a fresh binary |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
