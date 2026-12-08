@@ -5,30 +5,33 @@
 mod tests;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use rune::{Chord, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, text, text_input};
 use rune_kit::{Placement, PopupItem, PopupList, popover};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::COPY_ADDRESS;
-use yd_core::command::keys::Map;
+use yd_core::command::keys::{Map, PREFIX};
 use yd_core::command::table::{
     Command, Commands, Menu, OPEN_COMMANDS, PEEK, Run, SHOW_KEYS, Target,
 };
 use yd_core::command::table::{declared, keycap};
 use yd_core::feed::FILES;
-use yd_core::ids::{CommandId, ThreadId, WindowId};
+use yd_core::ids::{CommandId, SettingKey, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{ALLOW, ALWAYS, DENY, NEW, PIN};
 use yd_core::row::Rows;
+use yd_core::settings::schema::SettingValue;
 
 use crate::grid_view;
 use crate::kit::icons::{SEARCH, glyph};
 use crate::kit::key_hint::key_hint;
 use crate::menu::context;
 use crate::overlay::peek;
-use crate::pane::{Scene, Stage};
+use crate::pane::{PaneDef, Scene, Stage};
 use crate::shown;
 use crate::theme::look::{BODY, META, colour, kit};
 use crate::theme::scale::POPOVER;
@@ -119,11 +122,44 @@ pub fn table(hub: &Hub) -> Commands {
     Commands::new(declared().chain(grid_view::view::commands()).chain(panes))
 }
 
-/// The shortcut map in force: the table's keys with the user's `keys.*` settings over them.
-pub fn keymap(hub: &Hub) -> Map {
-    Map::new(&table(hub), &hub.model.settings, |text| {
+/// The panes whose commands a map lists, and the `keys.*` settings it was built from.
+type Read = (
+    &'static [&'static PaneDef],
+    Vec<(SettingKey, Option<SettingValue>)>,
+);
+
+thread_local! {
+    /// Incident: each caller built the map again, six maps a view run and one a menu poll.
+    static KEYMAP: RefCell<Option<(Read, Rc<Map>)>> = const { RefCell::new(None) };
+}
+
+/// The shortcut map in force: the table's keys with the user's `keys.*` settings over them,
+/// built again only when the panes or one of those settings change.
+pub fn keymap(hub: &Hub) -> Rc<Map> {
+    let rows = hub.model.settings.rows.iter();
+    let keys = rows.filter(|row| row.key.as_str().starts_with(PREFIX));
+    let same = |(defs, kept): &Read| {
+        let mut now = keys.clone();
+        let held = |(key, value): &(SettingKey, Option<SettingValue>)| {
+            now.next()
+                .is_some_and(|row| row.key == *key && row.effective() == value.as_ref())
+        };
+        std::ptr::eq(*defs, hub.defs) && kept.iter().all(held) && now.next().is_none()
+    };
+    let kept = KEYMAP.with_borrow(|kept| {
+        let kept = kept.as_ref().filter(|(read, _)| same(read));
+        kept.map(|(_, map)| Rc::clone(map))
+    });
+    if let Some(map) = kept {
+        return map;
+    }
+    let map = Rc::new(Map::new(&table(hub), &hub.model.settings, |text| {
         text.parse::<Chord>().is_ok()
-    })
+    }));
+    let read = keys.map(|row| (row.key.clone(), row.effective().cloned()));
+    let read: Read = (hub.defs, read.collect());
+    KEYMAP.set(Some((read, Rc::clone(&map))));
+    map
 }
 
 /// What running a command came to.

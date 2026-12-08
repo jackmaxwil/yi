@@ -10,7 +10,7 @@ use crate::settings::schema::{Control, Setting, SettingValue, Store};
 use crate::settings::store::Settings;
 
 /// A setting under this prefix and a command's id is the user's key for it.
-const PREFIX: &str = "keys.";
+pub const PREFIX: &str = "keys.";
 /// Where a command that names no menu is listed.
 const OTHER: &str = "More";
 /// What the user writes to leave a command with no key.
