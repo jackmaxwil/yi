@@ -1,4 +1,5 @@
 ---
+version: 0.1333.0
 issue: Refs #2717
 ledger+: desktop app | the status bar names the server's version from its `initialize` answer beside its latency, and when that is not the Yi version the app was built from it says "yi <server> ≠ Desktop <built>" (or "yi reported no version; Desktop <built>"), shrinking before the `yi serve` item does, and changes nothing; a server restarted onto a new build answers again and the bar follows (`shell::view::tests::the_status_bar_says_the_servers_version_and_how_long_it_took_to_answer`, `shell::view::tests::the_server_item_stays_whole_in_a_narrow_window`, `shell::status_bar::tests::the_server_version_follows_each_initialize_and_a_difference_is_said`, T0)
 cut: none desktop/crates/app/src/shell/status_bar.rs
