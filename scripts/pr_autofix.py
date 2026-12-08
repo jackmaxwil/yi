@@ -2611,17 +2611,19 @@ def worker_python(work, executable=None, prefix=None):
 # What a worker gets past the end its pass gave it, for the bundle and its reply, before it is killed.
 WORKER_GRACE = 60
 # Invariant: the worker runs the PR's code, which can print a mark of its own, so a step's name is only ever fixed words.
-MARK, SHOWN = re.compile(r"^([01]\d|2[0-3]):([0-5]\d):([0-5]\d) autofix: (.*)$", re.M), 24
+# Incident: a review forged one long line that a two-wildcard lane pattern took minutes to refuse, on the host, after the kill.
+MARK, SHOWN = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]) autofix: (.{1,160})$", re.M), 24
 
 
 def steps(died, began, ended):
     """The `steps:` line a worker's timestamped stderr lines make, or "": each step runs from its mark to the next, the
     first from `began` and the last to `ended` (Unix times), on the clock of day; a mark it cannot name is no step."""
     def name(what):
-        if turn := re.fullmatch(r"model turn ([1-9]\d?) starts on (\S+)", what):
+        if turn := re.fullmatch(r"model turn ([1-9][0-9]?) starts on (\S+)", what):
             return next((f"turn {turn[1]} ({tier})" for (model, _), tier in zip(TIERS, TIER_NAMES) if model == turn[2]), None)
-        if lane := re.fullmatch(r"lanes (\S+).* start", what):
-            return f"lanes {lane[1]}" if lane[1] in LANES else None
+        words = what.split(" ")
+        if words[0] == "lanes" and words[-1] == "start" and len(words) > 2:
+            return f"lanes {words[1]}" if words[1] in LANES else None
         if re.match(r"the commit hook (passed|refused)|the free check ran ", what):
             return "other"
         return {"the commit hook starts": "hook", "the base trial starts": "base trial", "the commit starts": "commit"}.get(what)
@@ -4429,18 +4431,7 @@ def waits_selfcheck():
         if timed != [want, "steps: setup 1m00s · turn 1 (low) 4m00s · hook 6m10s · other 0m30s · turn 2 (medium) 8m20s · commit 5m00s",
                      "steps: setup 0m30s · commit 0m10s", ""]:
             errs.append(f"a worker's marks read as {timed}")
-        # A mark the PR's code forged names no step: no markup, mention, token or model id of its own reaches the line, and it stays short.
-        token = "T0K" * 40
-        forged = steps(mark(("10:00:01", f"lanes <!--x-->@someone[link](u){token} start"), ("10:00:02", "model turn 1 starts on evil/model"),
-                            ("10:00:03", f"model turn 7 starts on {TIERS[0][0]}<!--"), ("10:00:04", "lanes test start")) * 500
-                       + "99:99:99 autofix: the commit starts\n24:00:00 autofix: the commit starts\n", day, day + 9)
-        if any(bad in forged for bad in ("<", "@", "[", token, "evil", "T0K")) or len(forged) > 1000 or not forged.endswith(" · …"):
-            errs.append(f"forged marks reached the steps line ({len(forged)} characters): {forged[:200]!r}")
-        every = steps(mark(*((f"10:{i:02d}:00", what) for i, what in enumerate([*(f"lanes {lane} start" for lane in LANES),
-                      *(f"model turn {n} starts on {model}" for n, (model, _) in enumerate(TIERS, 1)), "the commit hook starts", "the commit hook passed",
-                      "the base trial starts", "the commit starts"]))), day, day + 3600)
-        if [words for _, words in CLASSES if words and re.search(words, every)] or every.count(" · ") != len(LANES) + len(TIERS) + 4:
-            errs.append(f"a steps line can move the day report's class of a failure: {every}")
+        errs += __import__("pr_autofix_cases").forged_marks_selfcheck(sys.modules[__name__], day, mark)
         bodies = {}
         for name, told, end in (("bare", "", None), ("pushed", want, None), ("handoff", want, Handoff("FAIL x")),
                                 ("slow", want, Slow("the fixer's worker (fix) was killed; its last lines:\n10:32:38 autofix: the commit starts"))):

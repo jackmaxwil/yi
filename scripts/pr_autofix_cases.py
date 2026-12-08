@@ -1428,3 +1428,25 @@ def batch_books_selfcheck(m, branch, attempt, landed):
             or "raised its ceiling by 2" not in got["summary"] or landed("carry-cap", mine) != "---\nissue: Closes #41\nraise: crate a +5\n---\nDraw the thing.\n":
         errs.append(f"a crossing fix over a carried raise read {type(got).__name__} {str(got)[:400]!r} after {len(asked)} call(s): {landed('carry-cap', mine)!r}")
     return errs
+
+
+def forged_marks_selfcheck(m, day, mark):
+    """The steps line under marks a pull request's own code forged: fixed words only, short, quick to refuse, and no word of it a failure class."""
+    errs = []
+    # A mark the PR's code forged names no step: no markup, mention, token or model id of its own reaches the line, and it stays short.
+    token = "T0K" * 40
+    forged = m.steps(mark(("10:00:01", f"lanes <!--x-->@someone[link](u){token} start"), ("10:00:02", "model turn 1 starts on evil/model"),
+                        ("10:00:03", f"model turn 7 starts on {m.TIERS[0][0]}<!--"), ("10:00:04", "lanes test start")) * 500
+                   + "99:99:99 autofix: the commit starts\n24:00:00 autofix: the commit starts\n", day, day + 9)
+    long = m.steps(mark(("10:00:01", "lanes " + "x" * 200_000), ("10:00:02", "lanes test " + "y" * 200 + " start"),
+                      ("10:00:03", f"model turn 1\u0662 starts on {m.TIERS[0][0]}"), ("10:00:04", "the commit starts")), day, day + 9)
+    if not m.re.fullmatch(r"steps: setup [0-9]+m[0-9]{2}s · commit [0-9]+m[0-9]{2}s", long):
+        errs.append(f"a mark past 160 characters or with a digit no ASCII has named a step: {long[:200]!r}")
+    if any(bad in forged for bad in ("<", "@", "[", token, "evil", "T0K")) or len(forged) > 1000 or not forged.endswith(" · …"):
+        errs.append(f"forged marks reached the steps line ({len(forged)} characters): {forged[:200]!r}")
+    every = m.steps(mark(*((f"10:{i:02d}:00", what) for i, what in enumerate([*(f"lanes {lane} start" for lane in m.LANES),
+                  *(f"model turn {n} starts on {model}" for n, (model, _) in enumerate(m.TIERS, 1)), "the commit hook starts", "the commit hook passed",
+                  "the base trial starts", "the commit starts"]))), day, day + 3600)
+    if [words for _, words in m.CLASSES if words and m.re.search(words, every)] or every.count(" · ") != len(m.LANES) + len(m.TIERS) + 4:
+        errs.append(f"a steps line can move the day report's class of a failure: {every}")
+    return errs
