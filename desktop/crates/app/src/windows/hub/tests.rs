@@ -517,7 +517,7 @@ fn a_tab_torn_out_of_its_strip_gets_a_window_and_keeps_what_it_showed() -> Resul
         titles.collect::<Vec<_>>()
     };
     assert_eq!(titles(torn), ["Orders"], "the tab went with it");
-    assert_eq!(titles(WEB_PANE), ["Web app"]);
+    assert_eq!(titles(WEB_PANE), ["Browser"]);
     Ok(())
 }
 
