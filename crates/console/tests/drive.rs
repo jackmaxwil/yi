@@ -1553,7 +1553,7 @@ fn backgrounded_command() -> Vec<Value> {
 
 #[test]
 fn settings_reply_enables_watch_for_a_later_backgrounded_command() -> TestResult {
-    run(
+    run_frames_with(
         "settings-auto-watch",
         vec![
             Step::Expect("initialize", init_reply),
@@ -1567,7 +1567,10 @@ fn settings_reply_enables_watch_for_a_later_backgrounded_command() -> TestResult
         ],
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
          key alt-,\nwait-frame 5000 Compiling yi-console\nwait-frame 5000 [exited 0]\nquit\n",
+        SidebarMode::Full,
+        240,
     )
+    .map(drop)
 }
 
 fn notebook_request() -> Vec<Value> {
