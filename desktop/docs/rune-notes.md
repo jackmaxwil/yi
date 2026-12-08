@@ -1,6 +1,6 @@
 # Rune for Yi Desktop: how to do each job
 
-Read this instead of exploring Rune. Rune is the owner's fork, `https://github.com/jackmaxwil/rune` (branch `yi-desktop`, base `dev@4a2e4379`, 2026-11-18), pinned by revision in `Cargo.toml` (`docs/deps.md`); a Rune patch is a commit to the fork and a new pin. File references are under the fork's `crates/` (`rune/src/…` is the core crate, `rune-kit/src/…` the components). Every fact here was run in a spike (`spikes/`, kept in the staging repository's history) or in this repo unless it says "read, not run". When you learn something new, put it in your report's notes.
+Read this instead of exploring Rune. Rune is the owner's fork, `https://github.com/jackmaxwil/rune` (branch `yi-desktop`, rebased onto `dev@f879114b5`, 2026-12-08), pinned by revision in `Cargo.toml` (`docs/deps.md`); a Rune patch is a commit to the fork and a new pin. File references are under the fork's `crates/` (`rune/src/…` is the core crate, `rune-kit/src/…` the components). Every fact here was run in a spike (`spikes/`, kept in the staging repository's history) or in this repo unless it says "read, not run". When you learn something new, put it in your report's notes.
 
 ## Build and pin
 
@@ -288,3 +288,14 @@ In-app drag and drop; a code viewer; a PTY and escape-code parser; the feed and 
 - Buttons, links, checkboxes, radios, switches, tabs, menu items and options are one accessibility leaf: a text inside one that repeats its name is no longer its own element. Find and press such a control by its own name.
 - SVG decoding resolves only raster `data:` URLs (no files, no nested SVG); `rune::image::svg_rgba_cover` rasterises an SVG cropped square. `Tx::prepare_text(view, size)` lays a view's text out ahead without mounting it.
 - `rune-taffy` now takes `stacker` (and through it `psm`, whose build script compiles assembly, `ar_archive_writer` and `object`) to continue deep layouts on a grown stack.
+
+## Upstream `dev@f879114b5`, as joined
+
+- Upstream replaced `rune-luau` with a JavaScript engine, `rune-psychoscript`. The fork keeps `rune-luau` as it was at `4a2e4379` so script panes run unchanged; it builds against the new core with no code change but an `unsafe_code` opt-in.
+- A Markdown paragraph no longer breaks a too-long word by default: `Markdown::wrap_anywhere(true)` turns it on, for headings, lists, quotes, tables and fences too. Every Markdown the app shows sets it.
+- `PhysicalInput::Key` carries `text` and `consumed_mods`.
+- A window blends in sRGB (gamma) space by default (`App::srgb_blend`): a painted instance's `fill` is `Color::premul_srgb`, not the linear colour. A test reading `Runtime::instances` compares against that.
+- An `on_wheel` handler that declines one event of its gesture lets the gesture go: the event bubbles to the next handler under the pointer, and the coast after a lift is no longer known as momentum. A handler keeps its gesture by taking every event of it, a motionless lift included (`grid_view::view::swipe`).
+- `rune::tooling::headless_run()` is scoped to a `try_run*` call and is `None` after it returns; `try_run_windows_with_args_report` returns the run.
+- Frame pacing lives in `rune/src/platform/display_link_machine.rs`. Low Power Mode caps at 60 Hz, `Serious` and `Critical` thermal pressure step down further; on the fork `Fair` caps nothing (upstream halved unsteered frames there). A frame scrolled or animated by the app itself is unsteered; only real input steers.
+
