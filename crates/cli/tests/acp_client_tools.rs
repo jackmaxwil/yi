@@ -246,16 +246,22 @@ pub(crate) fn idle(frame: &Value) -> bool {
         && frame["params"]["update"]["state"] == "idle"
 }
 
-/// The tool result the model reads: the `toolResult` message the turn committed.
-pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Error>> {
-    let message = frames
-        .iter()
+/// Every tool result the model reads, in order: the `toolResult` messages the turn committed.
+fn tool_results(frames: &[Value]) -> Vec<(String, bool)> {
+    (frames.iter())
         .map(|frame| &frame["params"]["update"]["event"])
-        .find(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
         .map(|event| &event["message"])
-        .ok_or("no tool result reached the model")?;
-    let text = message["content"][0]["text"].as_str().unwrap_or_default();
-    Ok((text.to_owned(), message["isError"] == true))
+        .map(|message| {
+            let text = message["content"][0]["text"].as_str().unwrap_or_default();
+            (text.to_owned(), message["isError"] == true)
+        })
+        .collect()
+}
+
+pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Error>> {
+    let first = tool_results(frames).into_iter().next();
+    Ok(first.ok_or("no tool result reached the model")?)
 }
 
 /// A session lending `tools` whose model calls `lookup` with `args`, run until the client is
@@ -1057,25 +1063,10 @@ fn a_call_after_the_lender_left_never_reached_it_and_says_so() -> TestResult {
     drop(lender);
     let seen = watcher.allowing(idle)?;
     assert!(!seen.iter().any(is_call), "the watcher was asked");
-    let read: Vec<(Value, Value)> = (seen.iter())
-        .map(|frame| &frame["params"]["update"]["event"])
-        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
-        .map(|event| {
-            (
-                event["message"]["content"][0]["text"].clone(),
-                event["message"]["isError"].clone(),
-            )
-        })
-        .collect();
-    let no_result = |why: &str| {
-        (
-            json!(format!("The call to `lookup` got no result: {why}")),
-            json!(true),
-        )
-    };
+    let no_result = |why: &str| (format!("The call to `lookup` got no result: {why}"), true);
     let gone = "the client that lent it is gone; it may or may not have run";
     let absent = "the client that lent it is gone, so the call never reached it and did not run";
-    assert_eq!(read, [no_result(gone), no_result(absent)]);
+    assert_eq!(tool_results(&seen), [no_result(gone), no_result(absent)]);
     let _ = watcher.call("stop", "_yi/shutdown", json!({}));
     Ok(())
 }
