@@ -231,15 +231,19 @@ fn a_bad_allow_entry_runs_on_the_copy_and_keeps_it() -> TestResult {
     assert_eq!(start(&workspace)?.status.code(), Some(0));
     let typo = GOOD.replace(
         r#"["bash git status"]"#,
-        r#"["bash git status", "bashgit"]"#,
+        r#"["bash git status", "pasted-allow-7f3a"]"#,
     );
     std::fs::write(&config, typo)?;
     let asked = workspace.yi(&["ask", "hello"])?;
     let said = stderr(&asked);
     assert_eq!(asked.status.code(), Some(0), "{said}");
     assert!(
-        said.contains("permissions.allow") && said.contains("last good copy"),
+        said.contains("permissions.allow entry 2") && said.contains("last good copy"),
         "{said}"
+    );
+    assert!(
+        !said.contains("pasted-allow-7f3a"),
+        "the entry's own text reached the notice: {said}"
     );
     assert_eq!(std::fs::read_to_string(&shadow)?, GOOD);
     Ok(())

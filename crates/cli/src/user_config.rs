@@ -116,8 +116,14 @@ pub(crate) fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
     let loaded = yi_types::config::parse(&raw).map_err(|error| at(unquoted(&error.to_string())))?;
     // Invariant: an entry `build_session` would refuse fails the load here, before it is kept.
     let allow = (loaded.0.permissions.as_ref()).and_then(|rules| rules.allow.as_deref());
-    for entry in allow.unwrap_or_default() {
-        crate::args::allow_rule("permissions.allow", entry).map_err(at)?;
+    for (n, entry) in allow.unwrap_or_default().iter().enumerate() {
+        let refused = |_| {
+            at(format!(
+                "permissions.allow entry {} is not a `TOOL PATTERN` rule",
+                n + 1
+            ))
+        };
+        crate::args::allow_rule("permissions.allow", entry).map_err(refused)?;
     }
     Ok((loaded, Some(raw)))
 }
