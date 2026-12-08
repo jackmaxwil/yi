@@ -56,8 +56,10 @@ struct Token {
 }
 
 fn tokens(source: &str) -> Vec<Token> {
-    let Ok(expression) = Regex::new(r"[\p{Alphabetic}\p{Number}_]+|[^\s\p{Alphabetic}\p{Number}_]")
-    else {
+    static EXPRESSION: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
+    let Some(expression) = EXPRESSION.get_or_init(|| {
+        Regex::new(r"[\p{Alphabetic}\p{Number}_]+|[^\s\p{Alphabetic}\p{Number}_]").ok()
+    }) else {
         return Vec::new();
     };
     expression

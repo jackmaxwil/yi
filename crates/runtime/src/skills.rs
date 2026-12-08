@@ -34,7 +34,9 @@ pub fn body(source: &str) -> &str {
 }
 
 pub fn trust_root(cwd: &Path, home: &Path, skill: &Skill) -> PathBuf {
-    if skill.path.starts_with(home) {
+    let in_project = (roots(cwd, home).iter())
+        .any(|root| crate::ext::is_project_root(root, cwd, home) && skill.path.starts_with(root));
+    if !in_project && skill.path.starts_with(home) {
         home.to_path_buf()
     } else {
         crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
@@ -73,21 +75,25 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Skill> {
     let root = crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let (global, project) = scan_split(cwd, home);
     let mut found: BTreeMap<String, Skill> = BTreeMap::new();
-    let mut insert = |skill: Skill| {
+    let mut insert = |skill: Skill, overwrite: bool| {
         if within(&skill, &root) {
-            found.insert(skill.name.clone(), skill);
+            if overwrite {
+                found.insert(skill.name.clone(), skill);
+            } else {
+                found.entry(skill.name.clone()).or_insert(skill);
+            }
         }
     };
     for skill in global {
-        insert(skill);
+        insert(skill, false);
     }
     for root in (yi_tools::plugin::PLUGINS.iter()).filter_map(|plugin| plugin.skill_root(home)) {
         for skill in scan(&root) {
-            insert(skill);
+            insert(skill, false);
         }
     }
     for skill in project {
-        insert(skill);
+        insert(skill, true);
     }
     found.into_values().collect()
 }

@@ -199,21 +199,21 @@ fn route_skills(
     home: &std::path::Path,
     named: &[String],
 ) -> Option<i32> {
-    let query = args
-        .prompt
-        .trim_start_matches("skills")
-        .trim_start()
-        .strip_prefix("--match")
-        .map(str::trim);
+    let rest = args.prompt.trim_start_matches("skills").trim_start();
+    let query = rest.strip_prefix("--match").map(str::trim);
+    let replay = rest.strip_prefix("--replay").map(str::trim);
+    if query.is_none() && replay.is_none() {
+        return None;
+    }
+    let skills: Vec<yi_runtime::skills::Skill> = (project.iter().cloned())
+        .chain(
+            (global.iter())
+                .filter(|skill| yi_runtime::ext::listed(skill, home, named))
+                .cloned(),
+        )
+        .collect();
+    let matcher = yi_runtime::skills::matching::Matcher::new(skills);
     if let Some(query) = query {
-        let skills: Vec<yi_runtime::skills::Skill> = (project.iter().cloned())
-            .chain(
-                (global.iter())
-                    .filter(|skill| yi_runtime::ext::listed(skill, home, named))
-                    .cloned(),
-            )
-            .collect();
-        let matcher = yi_runtime::skills::matching::Matcher::new(skills);
         let proposals = matcher.proposals(query);
         if args.json {
             let rows: Vec<serde_json::Value> = proposals
@@ -243,21 +243,7 @@ fn route_skills(
         return Some(0);
     }
 
-    let replay = args
-        .prompt
-        .trim_start_matches("skills")
-        .trim_start()
-        .strip_prefix("--replay")
-        .map(str::trim);
     if let Some(path) = replay {
-        let skills: Vec<yi_runtime::skills::Skill> = (project.iter().cloned())
-            .chain(
-                (global.iter())
-                    .filter(|skill| yi_runtime::ext::listed(skill, home, named))
-                    .cloned(),
-            )
-            .collect();
-        let matcher = yi_runtime::skills::matching::Matcher::new(skills);
         let raw = match std::fs::read_to_string(path) {
             Ok(raw) => raw,
             Err(error) => {

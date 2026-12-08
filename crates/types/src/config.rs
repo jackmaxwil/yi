@@ -32,6 +32,10 @@ pub struct ModelRoles {
     /// it proposes one line for the empty composer. Unset, nothing is built and nothing is shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggester: Option<String>,
+    /// Not a role: the `provider/id` the pickers list first and rank higher, newest first. The
+    /// TUI writes it as models are picked; editing it reorders `/model`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Vec<String>>,
 }
 
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
@@ -769,11 +773,11 @@ pub enum CompleteEngine {
 pub struct ThemeConfig {
     pub dark: Option<String>,
     pub light: Option<String>,
-    /// `theme.toolColor`: the older switch for both sides of a tool card, read where `callColor` or `resultColor` is unset; on unless false.
+    /// `theme.toolColor`: the older switch for the result, read where `resultColor` is unset; on colours the call too, off leaves it its own colour.
     pub tool_color: Option<bool>,
     /// `theme.callColor`: colour the code a tool call ran; false draws it in one tone.
     pub call_color: Option<bool>,
-    /// `theme.resultColor`: colour a tool call's result; false draws it in one grey tone.
+    /// `theme.resultColor`: colour a tool call's result; off unless true, so a result is one grey tone.
     pub result_color: Option<bool>,
 }
 
@@ -818,6 +822,7 @@ pub struct CatalogConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConsoleConfig {
     pub auto_side: Option<bool>,
+    pub auto_watch: Option<bool>,
     pub title_intro: Option<bool>,
     pub title_weights: Option<std::collections::BTreeMap<String, u32>>,
     pub sidebar: Option<SidebarState>,

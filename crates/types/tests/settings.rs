@@ -9,17 +9,14 @@ use yi_types::config::{
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
 
-/// A pattern with no `..`: a field added to the struct stops this compiling until it is named.
+/// A pattern with no `..` unless the call writes one: a field added to the struct stops this compiling until it is named.
 macro_rules! fields {
-    ($ty:ident { $($field:ident),* $(,)? }) => {{
-        let $ty { $($field: _),* } = $ty::default();
+    ($ty:ident { $($field:ident),* , .. }) => {{
+        let $ty { $($field: _),*, .. } = $ty::default();
         vec![$(stringify!($field)),*]
     }};
-}
-
-macro_rules! fields_open {
     ($ty:ident { $($field:ident),* $(,)? }) => {{
-        let $ty { $($field: _),*, .. } = $ty::default();
+        let $ty { $($field: _),* } = $ty::default();
         vec![$(stringify!($field)),*]
     }};
 }
@@ -85,7 +82,8 @@ fn leaves() -> Vec<String> {
                 selector,
                 web_search,
                 rewriter,
-                suggester
+                suggester,
+                recent
             }),
         ),
         ("web_search", fields!(WebSearchConfig { engine })),
@@ -110,6 +108,7 @@ fn leaves() -> Vec<String> {
             "console",
             fields!(ConsoleConfig {
                 auto_side,
+                auto_watch,
                 title_intro,
                 title_weights,
                 sidebar,
@@ -181,7 +180,7 @@ fn leaves() -> Vec<String> {
         ("skills", fields!(SkillsConfig { global, routing })),
         (
             "classifier",
-            fields_open!(ClassifierConfig {
+            fields!(ClassifierConfig {
                 url,
                 timeout_ms,
                 approve,
@@ -192,6 +191,7 @@ fn leaves() -> Vec<String> {
                 ask_timeout_secs,
                 screen_at,
                 screen_max_chars,
+                ..
             }),
         ),
         (

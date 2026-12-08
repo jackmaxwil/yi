@@ -113,25 +113,23 @@ fn a_refusal_reads_as_a_sentence_without_the_plans_vocabulary() -> TestResult {
     Ok(())
 }
 
-fn fixture(name: &str) -> Result<String, Box<dyn Error>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/plan_row")
-        .join(name);
-    Ok(std::fs::read_to_string(path)?)
-}
+const OPENED: &str = include_str!("fixtures/plan_row/opened-v1.json");
+const REFUSED: &str = include_str!("fixtures/plan_row/done-refused-v1.json");
 
 /// The fixtures are the runtime's own `details.plan`, printed by `plan_rows` in yi-runtime's
 /// integration suite from a real `PlanTool` run.
 #[test]
 fn a_recorded_plan_call_reads_back_to_the_same_bytes() -> TestResult {
-    for name in ["opened-v1.json", "done-refused-v1.json"] {
-        let bytes = fixture(name)?;
-        let call: PlanCall = serde_json::from_str(&bytes)?;
+    for (name, bytes) in [
+        ("opened-v1.json", OPENED),
+        ("done-refused-v1.json", REFUSED),
+    ] {
+        let call: PlanCall = serde_json::from_str(bytes)?;
         assert_eq!(serde_json::to_string(&call)? + "\n", bytes, "{name}");
-        let read = PlanCall::read(&json!({"plan": serde_json::from_str::<Value>(&bytes)?}));
+        let read = PlanCall::read(&json!({"plan": serde_json::from_str::<Value>(bytes)?}));
         assert_eq!(read.as_ref(), Some(&call), "{name}");
     }
-    let refused: PlanCall = serde_json::from_str(&fixture("done-refused-v1.json")?)?;
+    let refused: PlanCall = serde_json::from_str(REFUSED)?;
     let checks = (refused.changes.first())
         .and_then(|change| change.refused.as_ref())
         .map(|refusal| refusal.kind.clone());
@@ -141,7 +139,7 @@ fn a_recorded_plan_call_reads_back_to_the_same_bytes() -> TestResult {
 
 #[test]
 fn keys_a_later_runtime_adds_survive_a_round_trip() -> TestResult {
-    let mut value: Value = serde_json::from_str(&fixture("done-refused-v1.json")?)?;
+    let mut value: Value = serde_json::from_str(REFUSED)?;
     value["later"] = json!({"kept": true});
     value["changes"][0]["later"] = json!("ünknown");
     value["changes"][0]["refused"]["kind"] = json!("rate_limited");
@@ -158,7 +156,7 @@ fn keys_a_later_runtime_adds_survive_a_round_trip() -> TestResult {
 #[test]
 fn a_step_keeps_the_number_it_was_listed_with() -> TestResult {
     let mut places = yi_types::plan_row::Places::default();
-    let mut opened: PlanCall = serde_json::from_str(&fixture("opened-v1.json")?)?;
+    let mut opened: PlanCall = serde_json::from_str(OPENED)?;
     places.settle(&mut opened);
     let numbered: Vec<u32> = opened.steps.iter().map(|step| step.at).collect();
     assert_eq!(numbered, (1..=5).collect::<Vec<u32>>());
@@ -184,9 +182,9 @@ fn a_step_keeps_the_number_it_was_listed_with() -> TestResult {
 #[test]
 fn a_second_plan_numbers_its_steps_from_one() -> TestResult {
     let mut places = yi_types::plan_row::Places::default();
-    let mut first: PlanCall = serde_json::from_str(&fixture("opened-v1.json")?)?;
+    let mut first: PlanCall = serde_json::from_str(OPENED)?;
     places.settle(&mut first);
-    let mut next: Value = serde_json::from_str(&fixture("opened-v1.json")?)?;
+    let mut next: Value = serde_json::from_str(OPENED)?;
     next["plan"] = json!("write-the-notes");
     next["steps"][0]["label"] = json!("outline");
     next["changes"][0]["label"] = json!("outline");
@@ -199,7 +197,7 @@ fn a_second_plan_numbers_its_steps_from_one() -> TestResult {
 
 #[test]
 fn a_call_read_before_any_list_keeps_the_engines_numbers() -> TestResult {
-    let mut call: PlanCall = serde_json::from_str(&fixture("done-refused-v1.json")?)?;
+    let mut call: PlanCall = serde_json::from_str(REFUSED)?;
     let before = call.clone();
     yi_types::plan_row::Places::default().settle(&mut call);
     assert_eq!(call, before);

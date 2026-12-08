@@ -15,24 +15,31 @@ pub fn run(args: &Args) -> i32 {
             let Some((which, name)) = command.split_once(' ') else {
                 return 1;
             };
-            let Some(skill) = (yi_runtime::skills::discover(&cwd, home()).into_iter())
-                .find(|skill| skill.name == name)
-            else {
-                eprintln!("error: no readable skill named `{name}`");
-                return 1;
-            };
-            let source = match std::fs::read_to_string(&skill.path) {
-                Ok(source) => source,
-                Err(error) => {
-                    eprintln!("error: {error}");
+            let found = (yi_runtime::skills::discover(&cwd, home()).into_iter())
+                .find(|skill| skill.name == name);
+            let result = match (which, found) {
+                ("revoke-skill", None) => gate
+                    .revoke_skill(&root, name)
+                    .and_then(|()| gate.revoke_skill(home(), name)),
+                (_, None) => {
+                    eprintln!("error: no readable skill named `{name}`");
                     return 1;
                 }
-            };
-            let root = yi_runtime::skills::trust_root(&cwd, home(), &skill);
-            let result = if which == "skill" {
-                gate.grant_skill(&root, name, &source)
-            } else {
-                gate.revoke_skill(&root, name)
+                (which, Some(skill)) => {
+                    let source = match std::fs::read_to_string(&skill.path) {
+                        Ok(source) => source,
+                        Err(error) => {
+                            eprintln!("error: {error}");
+                            return 1;
+                        }
+                    };
+                    let root = yi_runtime::skills::trust_root(&cwd, home(), &skill);
+                    if which == "skill" {
+                        gate.grant_skill(&root, name, &source)
+                    } else {
+                        gate.revoke_skill(&root, name)
+                    }
+                }
             };
             match result {
                 Ok(()) => {

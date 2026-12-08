@@ -67,6 +67,16 @@ impl TrustGate {
     pub fn grant(&self, root: &Path, sources: &[(String, String)]) -> Result<(), String> {
         self.update(|table| {
             let mut entry = Map::new();
+            let kept = table
+                .get(&root.display().to_string())
+                .and_then(Value::as_object);
+            for (source, hash) in kept
+                .into_iter()
+                .flatten()
+                .filter(|(source, _)| source.starts_with("skill:"))
+            {
+                entry.insert(source.clone(), hash.clone());
+            }
             for (source, content) in sources {
                 entry.insert(source.clone(), Value::String(content_hash(content)));
             }

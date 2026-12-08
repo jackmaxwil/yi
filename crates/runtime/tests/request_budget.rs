@@ -1237,14 +1237,22 @@ fn read_through(tools: &SessionTools, path: &str) -> Result<(bool, String), Box<
     Ok((outcome.is_error, text))
 }
 
+/// Every description the model may read: the session's tools, and `show`, which only a session
+/// whose client can show things carries.
+fn described(tools: &[std::sync::Arc<dyn yi_loop::tool::AgentTool>]) -> Vec<String> {
+    let show = yi_runtime::show_tool(std::sync::Arc::new(|_| None));
+    (tools.iter().map(|tool| tool.definition().description))
+        .chain([show.description().to_owned()])
+        .collect()
+}
+
 /// A description that defers its guide is only honest if the session's own `read` serves the
 /// address it names; the edit guide is the grammar file itself, byte for byte.
 #[test]
 fn every_deferred_guide_is_one_read_away() -> TestResult {
     let (root, tools) = session_tools()?;
     let mut pointed: Vec<String> = Vec::new();
-    for tool in &tools {
-        let description = tool.definition().description;
+    for description in described(&tools) {
         for rest in description.split("yi://tools/").skip(1) {
             let name: String = rest
                 .chars()
@@ -1284,6 +1292,7 @@ fn every_deferred_guide_is_one_read_away() -> TestResult {
             "yi://tools/edit",
             "yi://tools/get_context",
             "yi://tools/plan",
+            "yi://tools/show",
             "yi://tools/todo"
         ]
     );
@@ -1302,8 +1311,8 @@ fn every_deferred_guide_body_is_locked() -> TestResult {
     let (_, tools) = session_tools()?;
     let mut moved: Vec<String> = Vec::new();
     let mut pointed = 0;
-    for tool in &tools {
-        for rest in tool.definition().description.split("yi://tools/").skip(1) {
+    for description in described(&tools) {
+        for rest in description.split("yi://tools/").skip(1) {
             let name: String = rest
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')

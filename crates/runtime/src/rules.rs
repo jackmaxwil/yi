@@ -347,6 +347,7 @@ struct SkillRouter {
     home: PathBuf,
     matcher: Mutex<Option<crate::skills::matching::Matcher>>,
     routing: yi_types::config::SkillRouting,
+    deny_read: Vec<PathBuf>,
 }
 
 impl SkillRouter {
@@ -358,7 +359,12 @@ impl SkillRouter {
             return (messages, loaded);
         };
         let matcher = slot.get_or_insert_with(|| {
-            crate::skills::matching::Matcher::new(crate::skills::discover(&self.cwd, &self.home))
+            let skills = crate::skills::discover(&self.cwd, &self.home);
+            crate::skills::matching::Matcher::new(
+                (skills.into_iter())
+                    .filter(|skill| !yi_tools::walled(&self.deny_read, &skill.path))
+                    .collect(),
+            )
         });
         for proposal in matcher.proposals(text) {
             let skill = &proposal.skill;
@@ -511,17 +517,6 @@ pub(crate) fn reminder(text: String) -> AgentMessage {
     AgentMessage::host_note("reminder", text, yi_session::now_ms())
 }
 
-pub fn skill_engine(
-    rules: Vec<RuleDoc>,
-    cwd: &Path,
-    home: &Path,
-    fetch_log: Arc<FetchLog>,
-) -> Arc<RuleEngine> {
-    let engine = Arc::new(RuleEngine::new_with_skills(rules, cwd, home));
-    engine.set_fetch(fetch_log);
-    engine
-}
-
 impl RuleEngine {
     pub fn new(rules: Vec<RuleDoc>) -> Self {
         Self {
@@ -534,13 +529,18 @@ impl RuleEngine {
         }
     }
 
-    pub fn new_with_skills(rules: Vec<RuleDoc>, cwd: &Path, home: &Path) -> Self {
+    pub fn new_with_skills(
+        rules: Vec<RuleDoc>,
+        cwd: &Path,
+        home: &Path,
+        deny_read: Vec<PathBuf>,
+    ) -> Self {
         let engine = Self::new(rules);
         let routing = crate::settings::user_config(home)
             .and_then(|config| config.skills)
             .and_then(|skills| skills.routing)
             .unwrap_or_default();
-        engine.configure_skills(cwd, home, routing);
+        engine.configure_skills(cwd, home, routing, deny_read);
         engine
     }
 
@@ -549,6 +549,7 @@ impl RuleEngine {
         cwd: &Path,
         home: &Path,
         routing: yi_types::config::SkillRouting,
+        deny_read: Vec<PathBuf>,
     ) {
         let matcher = Mutex::new(None);
         if let Ok(mut slot) = self.router.lock() {
@@ -557,6 +558,7 @@ impl RuleEngine {
                 home: home.to_path_buf(),
                 matcher,
                 routing,
+                deny_read,
             });
         }
     }

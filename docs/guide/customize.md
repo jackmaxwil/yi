@@ -11,11 +11,12 @@ same file. The full list is [Configuration](../reference/config.md).
 
 - **Palettes.** `theme.dark` and `theme.light` each name one of the 104 shipped themes or a file at
   `~/.yi/themes/<name>.json` in oh-my-pi's shape. `/theme` lists them and previews one as the list moves.
-- **Tool cards.** Two switches, both on unless set to `false`. `theme.callColor` colours the
-  code a tool call ran, a shell command or a notebook cell. `theme.resultColor` colours its
-  result: code by language, search hits, file paths and `FAIL`, `error` and `ok` words. Off,
-  that side is one tone with no colour at all. `theme.toolColor` is the older switch for both
-  and is read wherever one of the two is unset.
+- **Tool cards.** Two switches. `theme.callColor` colours the code a tool call ran, a shell
+  command or a notebook cell, and is on unless set to `false`. `theme.resultColor` colours its
+  result: code by language, search hits, file paths and `FAIL`, `error` and `ok` words, and is
+  off unless set to `true`, so a result is one grey tone with no colour at all out of the box.
+  `theme.toolColor` is the older switch: on, it colours both sides; off, the call keeps its own
+  colour and the result is grey.
 
 ## Helpers in the composer
 

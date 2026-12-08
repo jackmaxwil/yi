@@ -44,6 +44,11 @@ pub(crate) struct Args {
     pub(crate) binary: Option<String>,
     /// `worker replace --if-running`: no daemon is a success, not an error.
     pub(crate) if_running: bool,
+    /// `worker replace --accept-kernel-loss`: a kernel variable its snapshot cannot hold no
+    /// longer holds the server upgrade back, and is lost.
+    pub(crate) accept_kernel_loss: bool,
+    /// `serve --adopt`: take over the listening socket passed as stdin.
+    pub(crate) adopt: bool,
     pub(crate) socket: Option<String>,
     pub(crate) headless: bool,
     pub(crate) solo: bool,
@@ -606,31 +611,27 @@ pub(super) fn parse_from(
     let mut command = String::new();
     let mut help = false;
     let mut given = Vec::new();
-    let mut model = None;
-    let mut system = String::new();
-    let mut thinking = None;
-    let mut json = false;
-    let mut no_deltas = false;
-    let mut no_tools = false;
+    let (mut model, mut system, mut thinking) = (None, String::new(), None);
+    let (mut json, mut no_deltas, mut no_tools) = (false, false, false);
     let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
     let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
     let (mut binary, mut if_running, mut isolation, mut socket) = (None, false, None, None);
-    let (mut headless, mut lanes, mut solo) = (false, false, false);
+    let (mut headless, mut lanes, mut solo, mut adopt) = (false, false, false, false);
     let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
-    let (mut record, mut snap, mut size) = (None, None, None);
-    let (mut eval, mut deadline) = (false, None);
-    let (mut continue_leaf, mut session) = (false, None);
-    let mut schema = None;
-    let mut check = Vec::new();
+    let (mut record, mut snap, mut size, mut session) = (None, None, None, None);
+    let (mut eval, mut deadline, mut accept_kernel_loss, mut continue_leaf) =
+        (false, None, false, false);
+    let (mut schema, mut check) = (None, Vec::new());
     let mut stats_flags = stats::Flags::default();
     let mut role = None;
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
         if let Long(name) = argument {
-            if crate::commands::find_flag(name).is_none() {
+            // Invariant: --adopt is internal, passed only by a retiring server to its successor.
+            if name != "adopt" && crate::commands::find_flag(name).is_none() {
                 return Err(argument.unexpected());
             }
             given.push(name.to_owned());
@@ -660,6 +661,8 @@ pub(super) fn parse_from(
             Long("fix") => fix = true,
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
+            Long("accept-kernel-loss") => accept_kernel_loss = true,
+            Long("adopt") => adopt = true,
             Long("socket") => socket = Some(parser.value()?.string()?),
             Long("headless") => headless = true,
             Long("lanes") => lanes = true,
@@ -721,6 +724,8 @@ pub(super) fn parse_from(
         fix,
         binary,
         if_running,
+        accept_kernel_loss,
+        adopt,
         socket,
         headless,
         solo,

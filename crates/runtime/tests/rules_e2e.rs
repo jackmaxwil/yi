@@ -1003,7 +1003,12 @@ fn preview_loads_an_explicit_bundled_skill_body() -> TestResult {
     let source = std::fs::read_to_string(manifest)?;
     write_skill(&home.join(".yi/skills/yi"), "search", &source)?;
     let (engine, _) = engine_with_sink(Vec::new());
-    engine.configure_skills(&cwd, &home, yi_types::config::SkillRouting::Preview);
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Preview,
+        Vec::new(),
+    );
     let notes = skill_notes(&engine.observe_user(&typed("$search")));
     assert_eq!(notes.len(), 1);
     assert!(notes[0].starts_with("Loaded skill: search"));
@@ -1018,7 +1023,12 @@ fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
     write_skill(&home.join(".agents/skills"), "land", source)?;
     yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", source)?;
     let (engine, _) = engine_with_sink(Vec::new());
-    engine.configure_skills(&cwd, &home, yi_types::config::SkillRouting::Auto);
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
     assert_eq!(
         skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
         1
@@ -1027,7 +1037,12 @@ fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
     write_skill(&home.join(".agents/skills"), "land", &unreviewed)?;
     yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", &unreviewed)?;
     let (engine, _) = engine_with_sink(Vec::new());
-    engine.configure_skills(&cwd, &home, yi_types::config::SkillRouting::Auto);
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
     assert!(skill_notes(&engine.observe_user(&typed("commit and pr"))).is_empty());
     Ok(())
 }
@@ -1041,7 +1056,31 @@ fn an_untrusted_skill_does_not_load_even_when_named() -> TestResult {
         "---\nname: guided\ndescription: Guide the work\n---\nDo the work.\n",
     )?;
     let (engine, _) = engine_with_sink(Vec::new());
-    engine.configure_skills(&cwd, &home, yi_types::config::SkillRouting::Preview);
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Preview,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_walled_skill_does_not_load_even_when_trusted_and_named() -> TestResult {
+    let (_root, home, cwd) = scratch("walled-explicit")?;
+    let source = "---\nname: guided\ndescription: Guide the work\n---\nDo the work.\n";
+    write_skill(&home.join(".agents/skills"), "guided", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&home, "guided", source)?;
+    let (engine, _) = engine_with_sink(Vec::new());
+    let preview = yi_types::config::SkillRouting::Preview;
+    engine.configure_skills(&cwd, &home, preview, Vec::new());
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("$guided"))).len(),
+        1
+    );
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(&cwd, &home, preview, vec![home.join(".agents/skills")]);
     assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
     Ok(())
 }

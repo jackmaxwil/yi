@@ -1077,6 +1077,46 @@ fn a_project_override_does_not_inherit_a_home_skill_grant() -> TestResult {
 }
 
 #[test]
+fn a_project_skill_grant_under_home_covers_only_that_repository() -> TestResult {
+    let home = Scratch::new("yi-skills-grant-scope")?;
+    let source = "---\nname: guided\ndescription: Guide a rewrite.\n---\nsame bytes\n";
+    let (one, two) = (home.join("Development/one"), home.join("Development/two"));
+    for repo in [&one, &two] {
+        std::fs::create_dir_all(repo.join(".git"))?;
+        skill_dir(&repo.join(".agents/skills"), "guided", source)?;
+    }
+    let skill = (yi_runtime::skills::discover(&one, &home).into_iter())
+        .find(|skill| skill.name == "guided")
+        .ok_or("no guided skill")?;
+    let root = yi_runtime::skills::trust_root(&one, &home, &skill);
+    assert_eq!(root, one);
+    yi_runtime::TrustGate::new(&home).grant_skill(&root, "guided", source)?;
+    assert!(yi_runtime::skills::authorized_body(&one, &home, &skill).is_ok());
+    let other = (yi_runtime::skills::discover(&two, &home).into_iter())
+        .find(|skill| skill.name == "guided")
+        .ok_or("no guided skill in two")?;
+    let error = yi_runtime::skills::authorized_body(&two, &home, &other)
+        .expect_err("a grant in one repository must not cover another");
+    assert!(error.contains("not trusted"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn trusting_a_repository_keeps_its_skill_grants() -> TestResult {
+    let home = Scratch::new("yi-skills-grant-kept")?;
+    let repo = home.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let gate = yi_runtime::TrustGate::new(&home);
+    gate.grant_skill(&repo, "guided", "body")?;
+    gate.grant(&repo, &[("rules".to_owned(), "text".to_owned())])?;
+    assert_eq!(
+        gate.trust_skill(&repo, "guided", "body"),
+        yi_runtime::Trust::Granted
+    );
+    Ok(())
+}
+
+#[test]
 fn a_bundled_skill_must_match_its_release_digest() -> TestResult {
     let root = Scratch::new("yi-skills-bundled-digest")?;
     let (home, project) = (root.join("home"), root.join("project"));

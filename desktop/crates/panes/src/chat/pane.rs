@@ -43,8 +43,8 @@ pub struct Chat {
     pub pick: usize,
     /// The reader scrolled up, so the conversation does not follow its tail.
     pub away: bool,
-    /// Earlier turns opened in place, by number.
-    pub open: Vec<u32>,
+    /// Earlier turns the reader folded to their one line, by number.
+    pub folded: Vec<u32>,
     /// Steps opened in place to show their whole command and what it printed.
     pub steps: Vec<CallId>,
     /// Finished plan steps opened in place to show the rows under them, by their row's key.
@@ -53,6 +53,9 @@ pub struct Chat {
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
 }
+
+/// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
+const TURN_HEIGHT: f32 = 240.0;
 
 pub const DEF: PaneDef = PaneDef {
     kind: PaneKind::Chat,
@@ -275,7 +278,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let queued: Vec<&str> = thread
         .map(|t| model.wire.queued(&t.id).collect())
         .unwrap_or_default();
-    let opened = chat.map(|chat| chat.open.as_slice()).unwrap_or_default();
+    let folded = chat.map(|chat| chat.folded.as_slice()).unwrap_or_default();
     let transcript = match (bound, thread) {
         (Some(_), _) => agent
             .filter(|agent| !agent.gone)
@@ -294,7 +297,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (Some(thread), Some(transcript)) => Frame {
             key: &key,
             pane: id,
-            opened,
+            folded,
             folder: yd_ui::shown::works_in(pane.hub, thread),
             steps,
             plans,
@@ -336,8 +339,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             reading(col())
                 .key(format!("{key}.timeline"))
                 .py(6.0)
-                .gap(8.0)
+                .gap(crate::chat::messages::GAP)
                 .growth(GrowthSpec::default())
+                .virtualize(TURN_HEIGHT)
                 .children(items),
         );
     let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
