@@ -623,6 +623,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         pane: pane.pane,
         tokens,
         thread: Some(thread),
+        starting: &[],
         draft: drawn(pane),
         queued: model.wire.queued(&thread.id).collect(),
         held: model.wire.holds(&thread.id),

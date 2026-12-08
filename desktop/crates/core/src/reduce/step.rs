@@ -302,7 +302,7 @@ impl Wire {
                     self.manage = rows.iter().cloned().map(Kept::read).collect();
                 }
             }
-            Asked::New { cwd, first } => {
+            Asked::New { cwd, first, set } => {
                 let Some(made) = text(&result, "/sessionId").map(ThreadId::new) else {
                     return;
                 };
@@ -313,6 +313,10 @@ impl Wire {
                 thread.last_activity = thread.last_activity.max(at);
                 if let Some(options) = options(&result) {
                     thread.options = options;
+                }
+                for (option, value) in set {
+                    let params = request::set_option(&made, &option, &value);
+                    self.call(request::SET_OPTION, params, at, out);
                 }
                 if !first.is_empty() {
                     self.call(request::PROMPT, request::prompt(&made, &first), at, out);

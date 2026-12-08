@@ -105,6 +105,11 @@ pub const SCENES: &[Scene] = &[
         stage: Stage::App,
         setup: pointed,
     },
+    Scene {
+        name: "shell/new-chat",
+        stage: Stage::App,
+        setup: new_chat,
+    },
 ];
 
 /// The status bar's git row and the mockup's repositories, as the git feed reports them.
@@ -168,6 +173,12 @@ fn pinned(hub: &mut Hub) {
         }
     }
     yd_ui::shown::pick(hub, MAIN, ThreadId::new(SHOWN));
+}
+
+/// New chat asked for over the mockup's threads: the home view the sidebar's New chat opens.
+fn new_chat(hub: &mut Hub) {
+    mockup(hub);
+    yd_ui::shown::start_in(hub, MAIN);
 }
 
 fn hidden(hub: &mut Hub) {

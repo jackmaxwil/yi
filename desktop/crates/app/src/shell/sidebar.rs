@@ -430,9 +430,8 @@ fn tree(win: &Win, hub: &Hub) -> Vec<Entry> {
     out
 }
 
-/// The tree, `top` points below the window's top: room for the traffic lights over a page
-/// that draws its own title row.
-pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>, top: f32) -> El {
+/// The New chat and New project heads over the tree of threads.
+pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let tokens = &hub.model.tokens;
     let across = cx.layout_size("shell").map_or(f32::MAX, |[w, _]| w);
     let wide = width(&view::shell(hub, win.window), across);
@@ -489,7 +488,6 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>, top: f32) -> El {
     col()
         .key("shell.sidebar")
         .w(wide)
-        .pt(top)
         .h_full()
         .border_sides([0.0, 1.0, 0.0, 0.0], colour(LINE_BAR.of(tokens)))
         .child(heads)
