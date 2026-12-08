@@ -1228,6 +1228,117 @@ def outage_flow_selfcheck(m):
     return errs
 
 
+def free_handoff_selfcheck(m):
+    """#2751: a head its own commit subjects or a workflow refuses is handed off before a paid turn, on a conflict fix only while
+    the base left what the gate reads alone; every other refusal goes to the model. Each stand-in probe marks that it ran."""
+    errs, tmp = [], m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-free-"))
+    bare, ran = tmp.parent / (tmp.name + "-remote.git"), lambda gate: tmp.parent / f"{tmp.name}-ran-{gate}"
+    git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+    errs += [f"the free check's gate {gate} is not in HOPELESS or has no one script under scripts/guardrails/" for gate in m.READS
+             if gate not in m.HOPELESS or len(list((m.ROOT / "scripts/guardrails").glob(f"check_{gate}*.py"))) != 1]
+    mark = lambda gate: f"import pathlib, subprocess, sys\n'hook' in sys.argv or pathlib.Path({str(ran(gate))!r}).touch()\n"
+    deps = (mark("deps") + "n, cap = (int(pathlib.Path(p).read_text()) for p in ('Cargo.lock', 'scripts/guardrails/baselines/deps_budget.json'))\n"
+            "print(f'FAIL deps (25 direct / {n} transitive)\\n  transitive deps {n} > {cap}' if n > cap else 'ok   deps')\nsys.exit(n > cap)\n")
+    style = (mark("commit_style") + "log = subprocess.run(['git', 'log', '--format=%h %s', 'HEAD', '--not', 'origin/main'], capture_output=True, text=True)\n"
+             "rows = log.stdout.splitlines()\nbad = [row for row in rows if row.endswith(' seed')]\n"
+             "print(f'FAIL commit_style ({len(rows)} commits)' + ''.join(f'\\n  {b} — does not start with a capital letter' for b in bad) if bad "
+             "else 'ok   commit_style')\nsys.exit(bool(bad))\n")
+    flows = (mark("workflows") + "off = [str(p) for p in pathlib.Path('.forgejo/workflows').glob('*.yml') if 'offforge' in p.read_text()]\n"
+             "gap = pathlib.Path('skills.txt').exists() and 'gap' in pathlib.Path('skills.txt').read_text()\n"
+             "lines = [f'{p}:1: `uses: x` is fetched from off the forge' for p in off] + ['`just install-skills <dest>` landed no har/SKILL.md'] * gap\n"
+             "print('FAIL workflows' + ''.join(f'\\n  {line}' for line in lines) if lines else 'ok   workflows')\nsys.exit(bool(lines))\n")
+    gates = ("check_deps_budget.py", "check_commit_style.py", "check_workflows.py")
+    runner = lambda names: m.gate_runner(names, "hook")
+
+    def commit(name, files, base=None, subject=None):
+        if base:
+            git("checkout", "-q", "-f", "-B", name, base)
+        for path, text in files.items():
+            (tmp / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / path).write_text(text)
+            (tmp / path).chmod(0o755 if path.startswith("scripts/hooks/") else 0o644)
+        git("add", "-A"); git("commit", "-qm", subject or name); git("push", "-q", "-f", "origin", name)
+    try:
+        git("init", "-q", "-b", "main")
+        m.sh(tmp.parent, "git", "init", "-q", "--bare", str(bare)); git("remote", "add", "origin", str(bare))
+        commit("main", {"f.txt": "a\n", "Cargo.lock": "182\n", "scripts/guardrails/baselines/deps_budget.json": "182\n",
+                        "scripts/guardrails/check_deps_budget.py": deps, "scripts/guardrails/check_commit_style.py": style,
+                        "scripts/guardrails/check_workflows.py": flows, "scripts/guardrails/check_guardrails.sh": runner(gates),
+                        "scripts/hooks/pre-commit": "#!/bin/sh\nexec sh scripts/guardrails/check_guardrails.sh\n"})
+        commit("seeded", {"f.txt": "mine\n"}, "main", "seed")
+        commit("offforge", {".forgejo/workflows/x.yml": "offforge\n"}, "main")
+        for name in ("heavy", "laden"):
+            commit(name, {"Cargo.lock": "184\n", "f.txt": "mine\n"}, "main")
+        commit("unhooked", {"f.txt": "mine\n"}, "main", "seed")
+        git("update-index", "--chmod=-x", "scripts/hooks/pre-commit"); git("commit", "-qm", "seed"); git("push", "-q", "-f", "origin", "unhooked")
+        commit("unlisted", {"f.txt": "mine\n", "scripts/guardrails/check_guardrails.sh": runner(("check_deps_budget.py", "check_workflows.py"))}, "main", "seed")
+        commit("gapped", {".forgejo/workflows/y.yml": "fine\n", "skills.txt": "gap\n", "f.txt": "mine\n"}, "main")
+        commit("fine", {"f.txt": "mine\n"}, "main")
+        commit("main", {"f.txt": "theirs\n"}, "main")
+        commit("relaxed", {"scripts/guardrails/check_commit_style.py": "print('ok   commit_style')\n"}, "main")
+        git("fetch", "-q", "origin")
+
+        def run(ref, kind, base="main"):
+            asked = []
+            for gate in ("deps", "commit_style", "workflows"):
+                ran(gate).unlink(missing_ok=True)
+
+            def model(prompt, schema, cwd, **_):
+                asked.append(prompt)
+                (m.pathlib.Path(cwd) / ("skills.txt" if "FAIL workflows" in prompt else "f.txt")).write_text(f"resolved {kind} {len(asked)}\n")
+                if "drop a crate" in prompt:
+                    (m.pathlib.Path(cwd) / "Cargo.lock").write_text("182\n")
+                return {"summary": "resolved", "declined": []}
+            head = m.sh(tmp, "git", "rev-parse", f"origin/{ref}").stdout.strip()
+            rnd = {"n": 3, "verdict": "blocked", "findings": [{"lens": "correctness", "severity": "high", "claim": "drop a crate", "path": "f.txt", "line": 1}]}
+            try:
+                got = m.fix({"number": 7, "title": "t", "body": "Closes #1.", "head": {"sha": head, "ref": ref}, "base": {"ref": base}},
+                            ask=model, root=tmp, kind=kind, rnd=rnd if kind == "findings" else None)
+            except RuntimeError as err:
+                got = err
+            return got, asked
+        pushed = lambda got, kind: isinstance(got, dict) and got["kind"] == kind
+        said = "this branch as found, before any model was asked, fails a check no model can change:\n"
+        # #2726: subjects the fixer never rewrites, and a workflow behind its wall, are handed off before any turn on either kind.
+        for ref, words in (("seeded", "FAIL commit_style (1 commits)\n  "), ("offforge", "FAIL workflows\n  .forgejo/workflows/x.yml:1: `uses: x`")):
+            for kind in ("findings", "conflict"):
+                got, asked = run(ref, kind)
+                if asked or not (isinstance(got, m.Handoff) and str(got).startswith(said + words)):
+                    errs.append(f"a {kind} fix on {ref} asked {len(asked)} model turn(s) and read {got!r}")
+        # The base relaxed the style gate since the fork, so the merged tree may pass a subject the head's own copy refuses.
+        got, asked = run("seeded", "conflict", "relaxed")
+        if not pushed(got, "conflict") or len(asked) != 1:
+            errs.append(f"a conflict fix whose base changed the style gate read {got!r} after {len(asked)} turn(s)")
+        # A turn can cure a deps refusal, by dropping a crate or in the merge: never probed, so the model is asked on both kinds.
+        got, asked = run("heavy", "conflict")
+        if len(asked) != 1 or not isinstance(got, m.Handoff) or "transitive deps 184 > 182" not in str(got) or ran("deps").exists():
+            errs.append(f"a conflict fix on a head over its deps budget read {got!r} after {len(asked)} turn(s), the deps probe run={ran('deps').exists()}")
+        got, asked = run("laden", "findings")
+        if not pushed(got, "findings") or len(asked) != 1 or ran("deps").exists():
+            errs.append(f"a findings fix that drops a crate over the deps budget read {got!r} after {len(asked)} turn(s), the deps probe run={ran('deps').exists()}")
+        # What the head's hook never runs is never probed: no executable hook, or a gate its guardrails runner does not list.
+        for ref in ("unhooked", "unlisted"):
+            got, asked = run(ref, "conflict")
+            if not pushed(got, "conflict") or len(asked) != 1:
+                errs.append(f"a conflict fix on {ref}, whose hook runs no style gate, read {got!r} after {len(asked)} turn(s)")
+        # A workflows refusal a model can cure, outside the wall, goes to the model and its hook repair, as before.
+        got, asked = run("gapped", "conflict")
+        if not pushed(got, "conflict") or len(asked) != 2 or "FAIL workflows" not in asked[1]:
+            errs.append(f"a head with a skills gap the hook refuses read {got!r} after {len(asked)} turn(s)")
+        # A branch that left the workflows gate's reads alone answers as at its fork, so that probe is not run.
+        for kind in ("conflict", "findings"):
+            got, asked = run("fine", kind)
+            if not pushed(got, kind) or len(asked) != 1 or ran("workflows").exists() or not ran("commit_style").exists():
+                errs.append(f"a {kind} fix on a head no gate refuses read {got!r} after {len(asked)} turn(s), the workflows probe "
+                            f"run={ran('workflows').exists()}, the style probe run={ran('commit_style').exists()}")
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+        m.shutil.rmtree(bare, ignore_errors=True)
+        for gate in ("deps", "commit_style", "workflows"):
+            ran(gate).unlink(missing_ok=True)
+    return errs
+
+
 def batch_books_selfcheck(m, branch, attempt, landed):
     """#2690, #2691: four misses where a complete fix grew a ratchet by a line or two the fixer may price, and a model turn
     was bought to shrink it, or none was left. The host prices it the first time on every path."""
