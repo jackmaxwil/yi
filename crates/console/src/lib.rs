@@ -59,7 +59,7 @@ pub use title::{TitleOptions, UnknownScene};
 use title::{title_playing, title_tick, title_wake, window_title};
 
 pub struct ConsoleOptions {
-    pub socket: PathBuf,
+    pub link: client::Dial,
     pub root: String,
     pub autostart: bool,
     pub auto_side: bool,
@@ -290,7 +290,7 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     yi_tui::highlight::prewarm();
     let (event_tx, events) = client::events();
     let (outbound, threads) = client::spawn_restarting(
-        options.socket.clone(),
+        options.link.clone(),
         event_tx.clone(),
         options.ensure_daemon.clone(),
     );
@@ -642,7 +642,8 @@ fn drive_idle(app: &App) -> bool {
 pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let theme = Theme::new(ColorTier::Ansi16, true).carded(options.theme.as_ref());
     let (event_tx, events) = client::events();
-    let (outbound, threads) = client::spawn(options.socket.clone(), event_tx.clone());
+    let (outbound, threads) =
+        client::spawn_restarting(options.link.clone(), event_tx.clone(), None);
     let mut app = App::new(options.root.clone(), theme);
     app.wake = Some(event_tx);
     if drive

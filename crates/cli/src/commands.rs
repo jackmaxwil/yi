@@ -1,5 +1,5 @@
 use crate::{
-    Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask,
+    Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask, run_attach,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
     run_stats, run_trust, run_tui, run_undo, run_version, run_why, todo, tool_import, watch,
     worker,
@@ -55,6 +55,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
+    Verb { name: "attach", route: Run(run_attach), words: Only(&[]), summary: "carry stdin and stdout to the daemon on this machine, for ssh" },
     Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },
     Verb { name: "console", route: Run(run_console_command), words: Only(&[]), summary: "open the workspace shell" },
     Verb { name: "tui", route: Run(run_tui), words: Any, summary: "open the solo terminal UI" },
@@ -99,6 +100,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "accept-kernel-loss", value: None, summary: "with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back" },
     Flag { name: "fix", value: None, summary: "let doctor or gc change what it reports" },
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
+    Flag { name: "on", value: Some("host"), summary: "console: join the daemon on this ssh host, or local; needs --cwd there" },
     Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },
     Flag { name: "lanes", value: None, summary: "claim a lane in a headless or cassette run" },
     Flag { name: "solo", value: None, summary: "bare yi opens the tui, not the console" },

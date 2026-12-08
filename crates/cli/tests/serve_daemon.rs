@@ -1301,8 +1301,11 @@ fn prompting_a_session_after_the_daemon_was_killed_resumes_and_answers() -> Test
             })
         };
         let (event_tx, events) = yi_console::client::events();
-        let (outbound, _threads) =
-            yi_console::client::spawn_restarting(socket.clone(), event_tx, Some(respawner));
+        let (outbound, _threads) = yi_console::client::spawn_restarting(
+            yi_console::client::Dial::Socket(socket.clone()),
+            event_tx,
+            Some(respawner),
+        );
         let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
         let mut app = yi_console::app::App::new(dir.display().to_string(), theme);
         let pane_id = app.state.focused_pane_id().ok_or("no pane")?;
