@@ -8,7 +8,7 @@ cut: none crates/runtime/src/compaction.rs
 shares: #2724 the compaction reserve adds one config/design paragraph beside this PR's changes
 shares: #2656 the compaction reserve adds config keys beside this PR's settings changes
 growth: +221 the derived reserve, the two breakers and the reserve key; weighed deleting the usage level's wire name and kept it, because the status frame needs one word per level
-raise: tests +136, comments +31, crate context +104, crate runtime +114
+raise: tests +137, comments +31, crate context +104, crate runtime +114
 decision: compaction's reserve is the model's own output ceiling, capped at 20,000, plus the 13,000 the summary request needs, never below `compact.reserve` | a fixed 16,384 reserve let the summary request itself overflow on a model that writes 20,000 tokens, and the request that must fit is the summary | reversible through `compact.reserve`, which is the floor a config raises
 ledger+: context P1–P19; prefix-aligned P7 | the reserve is the model's own output ceiling capped at 20,000 plus 13,000, never below `compact.reserve`; three failed summaries in a row, or three compactions refilled within three runs, pause auto-compaction with one notice until `/compact`; the status carries ok, warn, compact and blocked
 ---
