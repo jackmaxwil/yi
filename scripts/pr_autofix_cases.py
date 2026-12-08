@@ -498,20 +498,21 @@ def gate_selfcheck(m):
             vars(m).update(NEEDS=real_needs, in_worker=real_worker)
             m.LACKS.clear()
         # A fix's turns stop at `ends` and its worker is killed only at `wall`: the commit hook after the last turn needs the time between.
-        ends, wall, deadlines = m.time.time() + 1000, m.time.time() + 4000, []
+        ends, wall, deadlines, told = m.time.time() + 1000, m.time.time() + 4000, [], []
 
-        def stands_in(work, op, args, deadline):
+        def stands_in(work, op, args, deadline, given=None):
             deadlines.append((args["ends"], deadline))
+            given.append("steps: setup 0m01s")
             raise m.Handoff("stood in")
         vars(m).update(in_worker=stands_in)
         try:
-            m.fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, ends=ends, wall=wall)
-        except m.Handoff:
+            m.fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, ends=ends, wall=wall, told=told)
+        except (m.Handoff, AttributeError):
             pass
         finally:
             vars(m).update(in_worker=real_worker)
-        if deadlines != [(ends, wall)]:
-            errs.append(f"a fix whose turns end at {ends:.0f} and whose pass ends at {wall:.0f} gave its worker {deadlines}")
+        if deadlines != [(ends, wall)] or told != ["steps: setup 0m01s"]:
+            errs.append(f"a fix whose turns end at {ends:.0f} and whose pass ends at {wall:.0f} gave its worker {deadlines}, and its caller took the steps {told}")
         # The same evidence at the same tier is bought once: a lane that names a.txt, on a head that already paid for it.
         git("checkout", "-q", "-f", "-b", "again", "origin/main"); (tmp / "a.txt").write_text("bug\n")
         (tmp / "lane.sh").write_text("if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi\n")
@@ -781,6 +782,19 @@ def silent_selfcheck(m):
         alive = bool(pid) and m.subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
         if not isinstance(got, m.Slow) or alive or m.time.monotonic() - started > 20 or "(filter)" not in str(got):
             errs.append(f"a hung worker read {got!r} after {m.time.monotonic() - started:.0f} s, its child alive={alive}")
+        # However the worker ends, by its reply, a raised reply or a kill, the caller takes the steps its two marks make.
+        told = {}
+        for end, tail in (("replied", "echo '{\"value\": 1}'"), ("raised", "echo '{\"raised\": \"Handoff\", \"args\": [\"x\"]}'"), ("killed", "exec sleep 30")):
+            (bins / end).write_text(f"#!/bin/sh\necho '10:00:00 autofix: lanes test start' >&2\necho '10:00:01 autofix: the commit starts' >&2\n{tail}\n")
+            (bins / end).chmod(0o755)
+            stub = (m.mock.patch.object(module, "worker_python", lambda _, end=end: (str(bins / end), {})) if not m.os.geteuid()
+                    else m.mock.patch.object(module, "PYTHON", str(bins / end)))
+            with stub, m.mock.patch.dict(m.os.environ, bare), m.mock.patch.object(module, "WORKER_GRACE", 3), \
+                    m.workspace(tmp / "repo", git("rev-parse", "HEAD").stdout.strip()) as work, m.contextlib.suppress(RuntimeError):
+                told[end] = []
+                m.in_worker(work, "filter", {"expr": "test(=x)"}, m.time.time() + (0 if end == "killed" else 60), told[end])
+        if [len(t) == 1 and t[0].startswith("steps: setup ") and " · lanes test 0m01s · commit " in t[0] for t in told.values()] != [True] * 3:
+            errs.append(f"a worker's steps did not reach its caller on every end: {told}")
         # A Ratchet commit the hook refuses is left out by rule and said: the fix's own commit is pushed, never a model's baseline.
         repo = tmp / "repo"
         (repo / "scripts/hooks").mkdir(parents=True)
