@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use yd_core::command::table::Run;
-use yd_core::command::tools::remote;
+use yd_core::command::tools::{remote, web};
 use yd_core::feed::{
     ASSETS, CHAT_PAGE, CONTAINERS, DAEMONS, NOTEBOOK, REMOTE, REPORT, SourceCmd, VMS, WEB,
 };
@@ -13,6 +13,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_panes::daemons::pane::labels;
 use yd_panes::remote::pane::adapter;
+use yd_panes::web::pane::{State as Browser, page_row};
 use yd_ui::win::{Win, dispatch};
 
 /// The feeds whose sources read on a timer, each with the pane kind that shows it.
@@ -61,6 +62,14 @@ pub fn poll(win: &mut Win) {
         let seen: BTreeSet<FeedId> = polled.chain(pages).map(|(feed, _)| *feed).collect();
         let labels = labels(&hub.model);
         let named = adapter(&hub.model);
+        let url = page_row(hub.model.tables.get(WEB), WEB).and_then(|row| row.words("url"));
+        let url = url.filter(|url| !url.is_empty()).map(str::to_owned);
+        let browsers = grid.panes.iter().filter(|pane| pane.kind == PaneKind::Web);
+        let browsers: Vec<PaneId> = browsers.map(|pane| pane.id).collect();
+        // Invariant: the source finds its screen in a Browser pane's state, made before the ask.
+        for pane in &browsers {
+            hub.panes.get_mut::<Browser>(Some(*pane));
+        }
         let Some(told) = hub.panes.get_mut::<Told>(None) else {
             return;
         };
@@ -91,6 +100,15 @@ pub fn poll(win: &mut Win) {
         let gone = PAGES.iter().map(|(feed, _)| *feed);
         let gone = gone.filter(|feed| told.seen.contains(feed) && !seen.contains(feed));
         asks.extend(gone.map(|feed| (feed, SourceCmd::Close)));
+        // Incident: a Browser reopened after its last pane closed showed the old address over
+        // a blank page; the derived pages ask for theirs again, the typed one is asked here.
+        if let Some(url) = url.filter(|_| seen.contains(&WEB) && !told.seen.contains(&WEB)) {
+            let open = Run {
+                text: Some(url),
+                ..Run::new(web::OPEN)
+            };
+            asks.push((WEB, SourceCmd::Run(open)));
+        }
         told.seen = seen;
         asks
     };

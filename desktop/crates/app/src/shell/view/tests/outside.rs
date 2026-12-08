@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use yd_core::command::tools::{container, plugin, remote, service};
+use yd_core::command::tools::{container, plugin, remote, service, web};
 use yd_core::feed::{
     CONTAINERS, DAEMONS, FILES, FeedEvent, Pointer, REMOTE, REPORT, ScreenInput, SourceCmd,
     TERMINAL, WEB,
@@ -453,6 +453,45 @@ fn closing_the_last_web_or_report_pane_stops_its_browser() -> Check {
         }
     }
     assert_eq!(closes(&asks), [WEB, REPORT]);
+    Ok(())
+}
+
+/// Dies with the old address in the bar over a blank page: the last Browser pane closed and
+/// stopped its browser, and the one reopened from the Panes panel never asked for the page.
+#[test]
+fn a_browser_reopened_after_its_last_pane_closed_opens_its_address_again() -> Check {
+    let (mut runtime, asks) = sourced("shell/everything")?;
+    let url = "http://localhost:5173/upload";
+    let page = Row::new("page:0").text("url", url);
+    runtime.update(move |win, _| dispatch(win, Msg::Feed(WEB, FeedEvent::Upsert(page.clone()))));
+    rest(&mut runtime);
+    while let Ok(pane) = pane_of(&runtime, PaneKind::Web) {
+        runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Close(pane))));
+        rest(&mut runtime);
+    }
+    assert!(
+        asks.borrow().contains(&(WEB, SourceCmd::Close)),
+        "not stopped"
+    );
+    asks.borrow_mut().clear();
+    let show = picker::show(PaneKind::Web).ok_or("no show command")?;
+    run(&mut runtime, Run::new(show));
+    let opened: Vec<_> = asks
+        .borrow()
+        .iter()
+        .filter_map(|(feed, ask)| match ask {
+            SourceCmd::Run(run) if *feed == WEB && run.command == web::OPEN => run.text.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [url], "the reopened Browser asks for its page once");
+    let web = pane_of(&runtime, PaneKind::Web)?;
+    let hub = runtime.state.hub.try_borrow()?;
+    let kept = hub.panes.get::<yd_panes::web::pane::State>(Some(web));
+    assert!(
+        kept.is_some(),
+        "the browser started with no screen to draw to"
+    );
     Ok(())
 }
 
