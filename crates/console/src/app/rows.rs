@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::App;
 use crate::client::Outbound;
 use crate::layout::PaneId;
-use crate::model::{SessionId, SessionRow, SessionStatus};
+use crate::model::{PaneContent, SessionId, SessionRow, SessionStatus};
 
 impl App {
     pub(super) fn finish_resume(
@@ -45,7 +45,16 @@ impl App {
         }
         self.mark_seen(outbound, &session);
         if let Some(prompt) = self.pending_prompts.remove(&session) {
-            self.send_prompt_text(outbound, &session, prompt);
+            for pane in self.state.panes.values_mut() {
+                if let PaneContent::Session {
+                    session: Some(id),
+                    chat: Some(chat),
+                } = &mut pane.content
+                    && *id == session
+                {
+                    chat.app.set_draft_if_empty(&prompt);
+                }
+            }
         }
     }
 
