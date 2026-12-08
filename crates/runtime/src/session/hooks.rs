@@ -268,14 +268,15 @@ impl AgentSession {
             || follow.lock().is_ok_and(|queue| queue.iter().any(held))
     }
 
-    /// Takes back the user steer carrying `text` when no run has read it yet: the person is
-    /// editing it, so the queue must not also deliver it. False once a run has taken it.
+    /// Takes back the user's text-only steer `text` before any run reads it, so the queue does not
+    /// also deliver what the person is editing; a steer with a picture stays, the box cannot hold it.
     pub fn unsteer(&self, text: &str) -> bool {
         let Ok(mut queue) = self.shared.steer.lock() else {
             return false;
         };
         let held = |queued: &Queued| {
             queued.message.attribution() == Attribution::User
+                && !super::prompt::carries_image(&queued.message)
                 && super::prompt::prompt_text(&queued.message) == text
         };
         let Some(at) = queue.iter().position(held) else {

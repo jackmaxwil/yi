@@ -59,7 +59,7 @@ pub enum RequestKind {
     Sidebar,
     Fork(PaneId),
     Open(String),
-    Steer,
+    Steer(Option<(SessionId, String)>),
     Shutdown,
     Rewrite(SessionId, u64),
     Suggest(SessionId, u64),
@@ -523,7 +523,7 @@ impl App {
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
             | RequestKind::Fork(_)
-            | RequestKind::Steer
+            | RequestKind::Steer(..)
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)

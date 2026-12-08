@@ -59,6 +59,8 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    /// A take-back the runtime refused: the box still holds the words of a message that stays queued.
+    Untaken(String),
     Rewriter(yi_types::config::RewriteLength),
     Rewritten {
         ask: u64,
@@ -646,6 +648,12 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Untaken(text) => {
+                if self.composer.text() == text {
+                    self.composer.set_text("");
+                }
+                self.notice("that message could not be taken back, so it stays as sent".to_owned());
+            }
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();

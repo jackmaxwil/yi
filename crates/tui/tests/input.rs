@@ -318,6 +318,24 @@ fn up_edits_a_queued_message_instead_of_recalling_an_older_prompt() -> TestResul
     Ok(())
 }
 
+/// Dies with a refused take-back leaving the words in the box: sending them again would hand the
+/// model a second copy of a message that is still queued.
+#[test]
+fn a_refused_take_back_empties_the_box_and_says_so() -> TestResult {
+    let mut app = app();
+    app.set_draft_if_empty("queued to change");
+    app.apply(Reply::Untaken("queued to change".to_owned()));
+    assert_eq!(app.composer_text(), "");
+    app.set_draft_if_empty("something newer");
+    app.apply(Reply::Untaken("queued to change".to_owned()));
+    assert_eq!(
+        app.composer_text(),
+        "something newer",
+        "a later draft was wiped"
+    );
+    Ok(())
+}
+
 /// Dies with a resumed session recalling nothing: its own turns are what up arrow is for, and
 /// the box stayed empty until something was typed.
 #[test]

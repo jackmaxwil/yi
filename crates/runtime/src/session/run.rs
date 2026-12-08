@@ -1134,6 +1134,24 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a take-back dropping a queued message whose picture the box cannot hold: the
+    /// words come back and the picture is gone.
+    #[tokio::test]
+    async fn unsteer_leaves_a_steer_carrying_a_picture() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let picture = ("AAAA".to_owned(), "image/png".to_owned());
+        let with = AgentMessage::user_input_with_images("look at this", [picture]);
+        parts
+            .shared
+            .steer
+            .lock()
+            .map_err(|_| "queue poisoned")?
+            .push_back(Queued::new(with, false, None));
+        assert!(!session.unsteer("look at this"));
+        Ok(())
+    }
+
     /// Dies with Esc-to-send leaving the message queued: an interrupt that asks for the queue
     /// ends the run and the steer opens the next one, where a plain abort leaves it waiting.
     #[tokio::test]
