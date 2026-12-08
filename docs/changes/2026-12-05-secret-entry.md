@@ -5,7 +5,7 @@ growth: +393 src and test lines in this change; the field cost one glyph branch 
 raise: crate cli +113
 raise: crate console +1
 raise: crate permission +48
-raise: crate runtime +193
+raise: crate runtime +180
 raise: crate tui +61
 raise: tests +154
 raise: comments +7

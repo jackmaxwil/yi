@@ -92,6 +92,12 @@ fn login_logout_round_trip() -> TestResult {
         );
     }
 
+    // A shipped provider with no profile of its own takes the same pasted key.
+    assert!(stdout(&listed).contains("fireworks"), "{}", stdout(&listed));
+    let fireworks = login(&["login", "fireworks"], "fw_test_key\n")?;
+    assert_eq!(fireworks.status.code(), Some(0), "{:?}", fireworks);
+    assert!(home.join(".yi/providers/tokens/fireworks.json").exists());
+
     // A token whose profile was never written still logs out.
     std::fs::write(
         home.join(".yi/providers/tokens/lonely.json"),
@@ -1786,6 +1792,8 @@ fn doctor_passes_an_old_catalog_when_refresh_is_off() -> TestResult {
     Ok(())
 }
 
+include!("../../../scripts/architecture_version.rs");
+
 /// Rows 0023, 0025 and 0026 ran three builds that all said `yi 0.2.0`; the version a build
 /// reports is the `version:` line of docs/ARCHITECTURE.md it was built from.
 #[test]
@@ -1794,11 +1802,7 @@ fn version_prints_the_architecture_version() -> TestResult {
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/ARCHITECTURE.md"
     ))?;
-    let version = map
-        .lines()
-        .find_map(|line| line.strip_prefix("version:"))
-        .and_then(|rest| rest.split_whitespace().next())
-        .ok_or("docs/ARCHITECTURE.md has no version line")?;
+    let version = architecture_version(&map)?;
     let workspace = Workspace::new("version")?;
     let printed = workspace.yi(&["--version"])?;
     assert_eq!(stdout(&printed).trim(), format!("yi {version}"));

@@ -33,6 +33,7 @@ pub mod keymap;
 pub mod logos;
 pub mod manage;
 pub mod markdown;
+pub mod metrics;
 pub mod model;
 pub mod motion;
 pub mod orb;

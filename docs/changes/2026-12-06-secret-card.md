@@ -7,9 +7,9 @@ raise: crate acp +16
 raise: crate cli +10
 raise: crate console +26
 raise: crate runtime +2
-raise: crate tui +408
-raise: crate types +55
-raise: tests +223
+raise: crate tui +372
+raise: crate types +51
+raise: tests +430
 cut: none crates/tui/src/composer.rs
 cut: none crates/tui/src/app.rs
 cut: none crates/console/src/app.rs

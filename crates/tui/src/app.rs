@@ -669,6 +669,7 @@ impl App {
                     // The result carries the source too, but a running cell has
                     // no result yet and its head is built from the same record.
                     details: crate::waitcard::called(&self.history, &tool_name, &args),
+                    pictures: Vec::new(),
                 });
                 self.scheduler.request();
             }
@@ -756,6 +757,7 @@ impl App {
                     elapsed_ms: 0,
                     calls: 1,
                     details: result.details.clone(),
+                    pictures: Vec::new(),
                 });
                 self.commit_cell(&cell);
             }

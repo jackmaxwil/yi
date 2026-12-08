@@ -98,15 +98,7 @@ pub struct App {
     pub(crate) auto_notebooks: HashMap<PaneId, Instant>,
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
-}
-
-fn trace_answered(pending: &Pending) {
-    if yi_types::trace::enabled() {
-        let kind = format!("{:?}", pending.kind);
-        let label = kind.split('(').next().unwrap_or_default();
-        let name = format!("rpc {label}");
-        yi_types::trace::complete(&name, pending.sent_us, serde_json::Map::new());
-    }
+    handoffs: Vec<handoff::Handoff>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -156,6 +148,7 @@ impl App {
             auto_notebooks: HashMap::new(),
             window_title: String::new(),
             wake: None,
+            handoffs: Vec::new(),
         }
     }
 
@@ -195,33 +188,6 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn accent_of(&self, key: &str, seed: &str) -> usize {
-        self.accents
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| yi_tui::colors::accent_index(seed))
-    }
-
-    pub fn assign_accents(&mut self) {
-        let mut keys: Vec<(String, String)> = Vec::new();
-        for index in self.state.visible_rows() {
-            let Some(id) = self.state.order.get(index) else {
-                continue;
-            };
-            let Some(row) = self.state.sessions.get(id) else {
-                continue;
-            };
-            keys.push((id.0.clone(), crate::avatar::hue_seed(row).to_owned()));
-        }
-        let seeds: Vec<&str> = keys.iter().map(|(_, seed)| seed.as_str()).collect();
-        let hues = crate::avatar::assign_accents(&seeds);
-        self.accents = keys
-            .into_iter()
-            .zip(hues)
-            .map(|((key, _), hue)| (key, hue))
-            .collect();
-    }
-
     fn connected(&self) -> bool {
         self.state.link == Link::Connected
     }
@@ -258,6 +224,8 @@ impl App {
         self.tick_notes(now);
         self.check_editors(now);
         self.poll_terminals();
+        self.pump_watches(outbound);
+        self.pump_handoffs(outbound);
         self.pump_chats(outbound);
         self.pump_panes();
         if self
@@ -428,7 +396,7 @@ impl App {
         let Some(pending) = self.pending.remove(&RequestId(id)) else {
             return;
         };
-        trace_answered(&pending);
+        rewrite::trace_answered(&pending);
         if self.absorb_side(&pending.kind, value) {
             return;
         }
@@ -501,7 +469,9 @@ impl App {
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
-            | RequestKind::Suggest(..) => {}
+            | RequestKind::Suggest(..)
+            | RequestKind::Watch(_)
+            | RequestKind::Handoff => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -617,6 +587,7 @@ impl App {
         }
         self.absorb_edit(outbound, &id, &update);
         self.absorb_kernel(&id, &update);
+        self.absorb_job(&id, &update);
         self.fill_notebook(&id, &update);
     }
 
@@ -963,11 +934,12 @@ impl App {
     }
 }
 
-mod browser;
+pub(crate) mod browser;
 mod chat;
 mod diffs;
 mod editor;
 mod files;
+mod handoff;
 pub(crate) mod ids;
 mod menu;
 mod mouse;
@@ -982,6 +954,7 @@ mod show;
 pub(crate) mod snap;
 mod suggest;
 mod terminal;
+mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;

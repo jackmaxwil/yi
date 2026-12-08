@@ -11,6 +11,12 @@ fn the_broker_fills_a_box_secret_and_masks_the_output() -> Result<(), Box<dyn st
     let output = broker.spawn_command("printf '%s' {{secret:db.pass}}", &home)?;
     assert_eq!(output.status, 0);
     assert_eq!(output.stdout, "{{secret:db.pass}}");
+    // The mask turns the filled value back into its placeholder, so a byte count is the proof the
+    // child received the 30-byte value and not the 18-byte placeholder text.
+    broker.put("db.long", "s3cr3t-value-12345-and-more-xx")?;
+    broker.grant("db.long", Custody::Box, None, None)?;
+    let received = broker.spawn_command("printf '%s' {{secret:db.long}} | wc -c", &home)?;
+    assert_eq!(received.stdout.trim(), "30");
     assert!(
         broker
             .spawn_command("printf '%s' {{secret:missing}}", &home)

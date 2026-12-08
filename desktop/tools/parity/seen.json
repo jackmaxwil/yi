@@ -3,7 +3,7 @@
  "assets": "Name and what it is sit in two columns where the mockup runs them together. The header counts its rows (11, 6 covered). The opened row's note still reads \"both filed as findings\": those are the sample row's own words, no view adds them.",
  "changes": "Same. In a pane under 420 points the bar drops its controls and says \"vs main · a1b9f3e\", as frame 1 does.",
  "chat-doc": "No bell and no window buttons in the title row (just chat is chat only). No Edit on the card. The card's buttons are 20 points high where the mockup's are 26. With every block's margin facts shown at once, as the fixture's hover pose needs, two fact groups overlap beside the steps list; one block at a time shows them in use.",
- "chat": "The card is the record's three rows (91 high), newer than the still's. No Edit button. A folded Turn 1 line sits above the prompt. The composer also shows the thread's mode beside the model.",
+ "chat": "The card is the record's three rows (91 high), newer than the still's. No Edit button. Turn 1 sits open above the prompt, under the line that folds it. The composer also shows the thread's mode beside the model.",
  "code": "The footer counts the file's own 23 lines.",
  "containers": "The header names the engine alone: Docker's rows name no host. No memory total. Rows have no small Logs, Shell and Restart icons at their right end; the opened row has the buttons.",
  "context-menu": "The hint beside Find references is Cmd-click. The address is built from the record's id.",

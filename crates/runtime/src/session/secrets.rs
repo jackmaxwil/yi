@@ -8,14 +8,12 @@ impl AgentSession {
         }
     }
 
-    pub(super) fn capture_secrets(&self, text: &str) -> String {
+    pub(super) fn capture_secrets(&self, text: &str) -> Result<String, String> {
         let hits = yi_tools::find_secrets(text);
         if hits.is_empty() {
-            return text.to_owned();
+            return Ok(text.to_owned());
         }
-        let Ok(broker) = self.secret_broker() else {
-            return text.to_owned();
-        };
+        let broker = self.secret_broker().map_err(|err| err.to_string())?;
         let mut replacements = Vec::new();
         for hit in hits {
             let value = text.get(hit.start..hit.end).unwrap_or_default();
@@ -37,24 +35,8 @@ impl AgentSession {
                 name = format!("{base}.{suffix}");
                 suffix = suffix.saturating_add(1);
             }
-            if broker.put(&name, value).is_err() {
-                continue;
-            }
-            let (host, header) = match hit.kind {
-                "github-token" => (
-                    Some("api.github.com".to_owned()),
-                    Some("Authorization: token {}".to_owned()),
-                ),
-                "slack-token" => (
-                    Some("slack.com".to_owned()),
-                    Some("Authorization: Bearer {}".to_owned()),
-                ),
-                "google-key" => (
-                    Some("generativelanguage.googleapis.com".to_owned()),
-                    Some("x-goog-api-key: {}".to_owned()),
-                ),
-                _ => (None, None),
-            };
+            broker.put(&name, value).map_err(|err| err.to_string())?;
+            let (host, header) = crate::secret::host_header(&name);
             let title = format!("Use the pasted secret {name}");
             let description = format!(
                 "saved {name} ({} chars, starts {}). Allow this session to use it? [y/N]",
@@ -78,7 +60,7 @@ impl AgentSession {
         for (start, end, replacement) in replacements.into_iter().rev() {
             masked.replace_range(start..end, &replacement);
         }
-        masked
+        Ok(masked)
     }
 
     pub fn secret_broker(

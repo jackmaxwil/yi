@@ -28,7 +28,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi sessions` | list, show, or remove stored sessions |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
-| `yi worker` | swap a running worker for a fresh binary |
+| `yi worker` | swap a running worker, or the whole server, for a fresh binary |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
@@ -68,6 +68,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--isolation <kind>` | with ask or acp: worktree claims a lane even with lanes off; none is --here; container:<image> is a lane whose commands run in that image |
 | `--binary <path>` | with worker replace: the built yi to serve from now on |
 | `--if-running` | with worker replace: no daemon is a success |
+| `--accept-kernel-loss` | with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
 | `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |

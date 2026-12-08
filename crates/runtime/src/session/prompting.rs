@@ -24,9 +24,13 @@ impl AgentSession {
                 content: UserContent::Text(text),
                 timestamp,
                 attribution: Attribution::User,
-            } => {
-                AgentMessage::user_input(UserContent::Text(self.capture_secrets(&text)), timestamp)
-            }
+            } => AgentMessage::user_input(
+                UserContent::Text(
+                    self.capture_secrets(&text)
+                        .map_err(SessionError::SecretUnsafe)?,
+                ),
+                timestamp,
+            ),
             other => other,
         };
         if self.status() == Status::Idle {

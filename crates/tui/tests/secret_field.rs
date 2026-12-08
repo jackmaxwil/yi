@@ -154,3 +154,27 @@ fn the_value_never_enters_the_composer() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_kept_secret_closes_the_card_and_a_refused_one_keeps_it_open() -> TestResult {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = app();
+    open_secret(&mut app, &tx, "github.token");
+    type_text(&mut app, &tx, VALUE);
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    let _ = commands(&mut rx);
+    app.apply(Reply::SecretOutcome {
+        ok: false,
+        text: "keychain refused".to_owned(),
+    });
+    assert!(
+        app.bottom_open(),
+        "a refusal closed the card over the value"
+    );
+    app.apply(Reply::SecretOutcome {
+        ok: true,
+        text: "saved github.token".to_owned(),
+    });
+    assert!(!app.bottom_open(), "a kept secret left the card open");
+    Ok(())
+}

@@ -78,7 +78,8 @@ fn leaves() -> Vec<String> {
                 selector,
                 web_search,
                 rewriter,
-                suggester
+                suggester,
+                recent
             }),
         ),
         ("web_search", fields!(WebSearchConfig { engine })),
@@ -103,6 +104,7 @@ fn leaves() -> Vec<String> {
             "console",
             fields!(ConsoleConfig {
                 auto_side,
+                auto_watch,
                 title_intro,
                 title_weights,
                 sidebar,

@@ -404,7 +404,7 @@ fn create_staged(temp: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(unix)]
-fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
+pub fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
@@ -413,7 +413,7 @@ fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
+pub fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
     fs::create_dir_all(path)
 }
 

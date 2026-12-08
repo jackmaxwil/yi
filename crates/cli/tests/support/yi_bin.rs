@@ -22,12 +22,17 @@ pub fn secret_broker(
     Ok(yi_runtime::secret::SecretBroker::spawn_with(bin(), home)?)
 }
 
+pub fn yi_command(home: &Path) -> Command {
+    yi_command_at(bin(), home)
+}
+
+/// A copy of the shipped binary at another path, as an install puts it.
 #[expect(
     clippy::disallowed_methods,
     reason = "the harness under test is the shipped binary; every test spawn goes through here"
 )]
-pub fn yi_command(home: &Path) -> Command {
-    let mut command = Command::new(bin());
+pub fn yi_command_at(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
     command.env("HOME", home);
     // Incident: a busy machine refused a test's session by its live load; only admission's own
     // test sets another reading.

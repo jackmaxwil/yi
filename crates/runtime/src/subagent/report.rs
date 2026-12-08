@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use yi_types::message::{AgentMessage, Content};
 use yi_types::subagent::{BriefReport, LookedUp};
+
+use super::ChildRecord;
 
 pub(crate) const REPORT_ROWS: usize = 12;
 pub(crate) const SHARED_MIN: u32 = 3;
@@ -412,6 +414,29 @@ pub(crate) fn render(report: &BriefReport, name: &str) -> String {
         lines.push(format!("Missing, in its words: {quoted}{cut}"));
     }
     lines.join("\n")
+}
+
+pub(super) fn note(reply: &mut Map<String, Value>, line: &str, first: bool) {
+    let existing = reply
+        .get("next")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim_end();
+    let text = match existing {
+        "" => line.to_owned(),
+        existing if first => format!("{line}\n{existing}"),
+        existing => format!("{existing}\n{line}"),
+    };
+    reply.insert("next".to_owned(), text.into());
+}
+
+pub(super) fn child_entry(child_id: &str, record: &ChildRecord) -> Value {
+    json!({
+        "rlm_child_id": child_id,
+        "session_name": record.session_name,
+        "session_dir": record.session_dir.to_string_lossy(),
+        "status": crate::family::read_exit(record.exit).status.as_str(),
+    })
 }
 
 #[cfg(test)]

@@ -52,4 +52,9 @@ impl ToolAdapter {
         self.rules = rules;
         self
     }
+
+    pub(crate) fn with_handoff(mut self, seat: Arc<crate::handoff::Seat>) -> Self {
+        self.handoff = Some(seat);
+        self
+    }
 }

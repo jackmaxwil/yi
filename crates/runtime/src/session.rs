@@ -40,6 +40,7 @@ pub enum SessionError {
     Busy,
     /// No Tokio handle was captured at construction and none is entered now.
     Detached,
+    SecretUnsafe(String),
 }
 
 impl std::fmt::Display for SessionError {
@@ -47,6 +48,10 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::Busy => formatter.write_str("a run is already in progress"),
             Self::Detached => formatter.write_str("no Tokio runtime is attached to this session"),
+            Self::SecretUnsafe(why) => write!(
+                formatter,
+                "the prompt holds a secret that could not be kept, so it was not sent: {why}"
+            ),
         }
     }
 }

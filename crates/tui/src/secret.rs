@@ -12,7 +12,6 @@ pub(crate) enum Phase {
     Typing,
     Peeking,
     Keeping,
-    Invalid(String),
     Failed(String),
 }
 
@@ -54,7 +53,7 @@ impl SecretView {
     fn keep(&mut self) {
         let trimmed = self.value.expose().trim();
         if trimmed.is_empty() {
-            self.phase = Phase::Invalid("a secret needs a value".to_owned());
+            self.phase = Phase::Failed("a secret needs a value".to_owned());
             return;
         }
         let value = SecretValue::new(trimmed);
@@ -88,43 +87,7 @@ impl SecretView {
     }
 
     fn row(content: Line<'static>, width: usize, theme: &Theme) -> Line<'static> {
-        let inner = width.saturating_sub(4);
-        let mut spans = vec![Span::styled("│ ", Style::default().fg(theme.dim))];
-        let used: usize = content
-            .spans
-            .iter()
-            .map(|span| span.content.chars().count())
-            .sum();
-        spans.extend(content.spans);
-        if used < inner {
-            spans.push(Span::raw(" ".repeat(inner.saturating_sub(used))));
-        }
-        spans.push(Span::styled(" │", Style::default().fg(theme.dim)));
-        Line::from(spans)
-    }
-
-    fn border(width: usize, theme: &Theme) -> (Line<'static>, Line<'static>) {
-        let dim = Style::default().fg(theme.dim);
-        let title = "Add a secret";
-        let used = 3usize
-            .saturating_add(title.chars().count())
-            .saturating_add(2);
-        let fill = width.saturating_sub(used);
-        let top = Line::from(vec![
-            Span::styled("╭─ ", dim),
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" {}╮", "─".repeat(fill)), dim),
-        ]);
-        let bottom = Line::from(Span::styled(
-            format!("╰{}╯", "─".repeat(width.saturating_sub(2))),
-            dim,
-        ));
-        (top, bottom)
+        crate::tree::row(content.spans, width.saturating_sub(4), theme, None)
     }
 
     fn destination(&self) -> String {
@@ -154,7 +117,8 @@ impl SecretView {
 
 impl BottomView for SecretView {
     fn lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let (top, bottom) = Self::border(width, theme);
+        let top = crate::tree::top_border(width, "Add a secret", theme);
+        let bottom = crate::tree::bottom_border(width, theme);
         let name_style = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
         let place = match &self.host {
             Some(host) => format!("wire · {host}"),
@@ -220,7 +184,7 @@ impl BottomView for SecretView {
                 width,
                 theme,
             )),
-            Phase::Invalid(reason) | Phase::Failed(reason) => out.push(Self::row(
+            Phase::Failed(reason) => out.push(Self::row(
                 Line::from(Span::styled(
                     format!("✕ {reason} · the value is still here, edit it and press enter"),
                     Style::default().fg(theme.error),

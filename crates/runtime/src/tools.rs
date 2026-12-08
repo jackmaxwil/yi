@@ -29,6 +29,7 @@ pub struct ToolAdapter {
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     hooks: Option<crate::claude_hooks::Attached>,
     secret: Option<Arc<crate::secret::SecretBroker>>,
+    handoff: Option<Arc<crate::handoff::Seat>>,
 }
 
 fn files_matched(name: &str, result: &yi_types::event::ToolResult) -> u32 {
@@ -331,6 +332,7 @@ impl ToolAdapter {
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hooks: None,
             secret: None,
+            handoff: None,
         }
     }
 }
@@ -413,7 +415,11 @@ impl AgentTool for ToolAdapter {
         args: Map<String, Value>,
         _signal: &'a InterruptSignal,
     ) -> yi_loop::ProgramFuture<'a> {
-        self.run(tool_call_id, args, true)
+        let ran = self.run(tool_call_id, args, true);
+        Box::pin(async move {
+            let (outcome, value) = ran.await;
+            (self.mask_outcome(outcome), value)
+        })
     }
 }
 
@@ -477,6 +483,7 @@ impl ToolAdapter {
         let permission = self.permission.clone();
         let rules = self.rules.clone();
         let ext = self.ext.clone();
+        let handoff = self.handoff.clone();
         let call_id = tool_call_id.to_owned();
         Box::pin(async move {
             // Incident: a cell's interrupt never reached a lent call, which held the kernel for
@@ -646,6 +653,23 @@ impl ToolAdapter {
                         yi_types::event::ToolErrorKind::Denied,
                     ));
                 }
+            }
+            if crate::handoff::asked(tool.name(), &args) {
+                let session = template.session_id.clone().unwrap_or_default();
+                let handed = tokio::task::spawn_blocking(move || {
+                    crate::handoff::hand(handoff.as_deref(), &args, &context, session)
+                });
+                let output = handed.await.unwrap_or_else(|error| {
+                    yi_tools::error_output(format!("hand-off failed: {error}"))
+                });
+                let is_error = output.is_error;
+                return (
+                    ToolOutcome {
+                        result: output.result,
+                        is_error,
+                    },
+                    None,
+                );
             }
             let (mut contained, mut outside): (Option<Arc<PermissionBroker>>, _) = (None, None);
             if let Some(broker) = permission {

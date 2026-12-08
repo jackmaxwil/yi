@@ -328,7 +328,7 @@ impl BrokerState {
 
     fn persist(&self) -> Result<(), SecretError> {
         if let Some(parent) = self.path.parent() {
-            create_owner_only_dir(parent)?;
+            yi_session::create_owner_only_dir(parent)?;
         }
         let registry = SecretRegistry {
             version: 1,
@@ -448,7 +448,7 @@ impl BrokerState {
         {
             return Err(SecretError::Refused(format!("{} is not granted", name.0)));
         }
-        if !cfg!(target_os = "macos") {
+        if !self.security_cli.exists() {
             return Err(SecretError::Refused(
                 "persistence uses the OS keychain and is available on macOS only".to_owned(),
             ));
@@ -534,17 +534,6 @@ fn digest(entries: &BTreeMap<SecretName, RegistryEntry>) -> String {
         .collect()
 }
 
-fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)
-}
-
 fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
     let result = (|| -> Result<(u16, String, String), SecretError> {
         stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
@@ -577,41 +566,44 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
             Some((name, path)) => (name.to_owned(), format!("/{path}")),
             None => (route.to_owned(), "/".to_owned()),
         };
-        let state = shared
-            .lock()
-            .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?;
-        let Some(entry) = state.registry.entries.get(&SecretName(name.clone())) else {
-            return Ok((403, "text/plain".to_owned(), "no such route".to_owned()));
-        };
-        if entry.custody != Custody::Wire {
-            return Ok((403, "text/plain".to_owned(), "not a wire grant".to_owned()));
-        }
-        if entry
-            .method
-            .as_ref()
-            .is_some_and(|allowed| allowed != &method)
-        {
-            return Ok((
-                403,
-                "text/plain".to_owned(),
-                "method not granted".to_owned(),
-            ));
-        }
-        if entry
-            .path_prefix
-            .as_ref()
-            .is_some_and(|prefix| !path.starts_with(prefix))
-        {
-            return Ok((403, "text/plain".to_owned(), "path not granted".to_owned()));
-        }
-        if path.split('/').any(|part| part == "..") {
-            return Ok((400, "text/plain".to_owned(), "bad path".to_owned()));
-        }
-        let Some(host) = entry.host.clone() else {
-            return Ok((403, "text/plain".to_owned(), "no host granted".to_owned()));
-        };
-        let Some(value) = state.values.get(&SecretName(name.clone())) else {
-            return Ok((403, "text/plain".to_owned(), "no such secret".to_owned()));
+        let (entry, value, host) = {
+            let state = shared
+                .lock()
+                .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?;
+            let Some(entry) = state.registry.entries.get(&SecretName(name.clone())) else {
+                return Ok((403, "text/plain".to_owned(), "no such route".to_owned()));
+            };
+            if entry.custody != Custody::Wire {
+                return Ok((403, "text/plain".to_owned(), "not a wire grant".to_owned()));
+            }
+            if entry
+                .method
+                .as_ref()
+                .is_some_and(|allowed| allowed != &method)
+            {
+                return Ok((
+                    403,
+                    "text/plain".to_owned(),
+                    "method not granted".to_owned(),
+                ));
+            }
+            if entry
+                .path_prefix
+                .as_ref()
+                .is_some_and(|prefix| !path.starts_with(prefix))
+            {
+                return Ok((403, "text/plain".to_owned(), "path not granted".to_owned()));
+            }
+            if path.split('/').any(|part| part == "..") {
+                return Ok((400, "text/plain".to_owned(), "bad path".to_owned()));
+            }
+            let Some(host) = entry.host.clone() else {
+                return Ok((403, "text/plain".to_owned(), "no host granted".to_owned()));
+            };
+            let Some(value) = state.values.get(&SecretName(name.clone())) else {
+                return Ok((403, "text/plain".to_owned(), "no such secret".to_owned()));
+            };
+            (entry.clone(), value.clone(), host)
         };
         let upstream = if host.starts_with("http://") || host.starts_with("https://") {
             format!("{host}{path}")
@@ -624,6 +616,7 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
         let agent = ureq::AgentBuilder::new()
             .tls_config(Arc::new(config))
             .try_proxy_from_env(true)
+            .timeout(std::time::Duration::from_secs(60))
             .build();
         let mut request = agent.request(&method, &upstream);
         if let Some(header) = entry.header.as_ref() {
@@ -654,6 +647,9 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
             .unwrap_or("application/octet-stream")
             .to_owned();
         let text = response.into_string().map_err(SecretError::Io)?;
+        let state = shared
+            .lock()
+            .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?;
         let _ = state.audit("route", &name, status.into());
         Ok((status, content_type, state.mask_text(&text)))
     })();
@@ -681,7 +677,7 @@ impl BrokerState {
     fn audit(&self, operation: &str, name: &str, status: i32) -> std::io::Result<()> {
         let path = self.home.join(".yi/secrets.audit.jsonl");
         if let Some(parent) = path.parent() {
-            create_owner_only_dir(parent)?;
+            yi_session::create_owner_only_dir(parent)?;
         }
         let mut options = std::fs::OpenOptions::new();
         options.append(true).create(true);
