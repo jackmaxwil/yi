@@ -178,10 +178,10 @@ fn a_long_thread_of_answers() -> Check {
     let mut rt = window(&lines)?;
     // Incident: lines numbered out of order are dropped by the reducer, and this thread once
     // drew nothing while its numbers read as fast.
-    assert_eq!(
-        drawn(&rt, ".answer"),
-        60,
-        "the open turn's answers are drawn"
+    let answers = drawn(&rt, ".answer");
+    assert!(
+        answers >= 60,
+        "the open turn's answers are drawn, and the earlier turns' near it: {answers}"
     );
     scroll("scroll_answers", &mut rt);
     typing("type_answers", &mut rt)?;

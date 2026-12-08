@@ -253,6 +253,21 @@ class Attach(Served):
                 and update(e["frame"])["event"]["type"] == "agent_end"]
         self.assertEqual(ends[-1]["frame"]["params"]["update"]["event"]["reason"], "stop", "leaving cancelled the run")
 
+    def test_a_daemon_sessions_lent_tool_is_called_and_its_reply_is_the_models_result(self):
+        called = []
+
+        @yi.tool
+        def lookup(city: str) -> str:
+            """Weather for a city, from this program's own table."""
+            called.append(city)
+            return f"{city}: 4C"
+        with self.client().session(cwd=self.repo, approve="yolo", tools=[lookup]) as s:
+            turn = s.start('call lookup {"city": "Oslo"}')
+            ends = [(e.name, e.is_error, "".join(c.text or "" for c in e.result.content or ()))
+                    for e in turn if isinstance(e, yi.ToolEnd)]
+            a = turn.result()
+        self.assertEqual((called, ends, a.final), (["Oslo"], [("lookup", False, "Oslo: 4C")], "stop"))
+
     def test_the_async_twin_lists_creates_and_prompts(self):
         async def main():
             daemon = await yi.aio.connect(self.socket)

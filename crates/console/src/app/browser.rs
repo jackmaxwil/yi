@@ -75,6 +75,15 @@ impl App {
                     linked_page(&cwd, &path).map(|path| format!("file://{}", path.display())),
                 );
             }
+            Some(yi_tui::markdown::Block::Picture(mime, data)) => {
+                self.focus_pane(pane);
+                let html = yi_browser::picture_page(&mime, &data);
+                self.open_pane(
+                    yi_browser::page_file(&yi_browser::page_html("text/html", &html))
+                        .map(|file| format!("file://{}", file.display()))
+                        .map_err(|error| format!("[picture not drawn: {error}]")),
+                );
+            }
             None => {}
         }
     }
@@ -96,11 +105,11 @@ impl App {
     }
 
     /// A browser pane beside the focused one at `url`, or showing why there is no page.
-    fn open_pane(&mut self, url: Result<String, String>) {
+    pub(super) fn open_pane(&mut self, url: Result<String, String>) -> bool {
         let home = self.state.focused_pane_id();
         self.split_share(Direction::Horizontal, 0.5);
         if self.state.focused_pane_id() == home {
-            return;
+            return false;
         }
         if let Some(pane) = self.state.focused_pane_mut() {
             let mut page = BrowserPane::new(url.as_ref().ok().cloned());
@@ -110,6 +119,7 @@ impl App {
             pane.content = PaneContent::Browser(Box::new(page));
         }
         self.state.focus_panes();
+        true
     }
 
     /// Only the panes the screen shows: a hidden pane's frames wait in Chrome's unacked queue.
@@ -134,22 +144,36 @@ impl App {
         }
     }
 
-    /// The focused chat's newest html or svg fence on screen, live over the rows it keeps: one
-    /// page a console, reopened only when the fence changes, dropped once it scrolls away.
+    /// The focused chat's newest html or svg fence or linked picture on screen, live over the rows
+    /// it keeps: one page a console, reopened when it changes, dropped once it scrolls away.
     pub(super) fn pump_chat_page(&mut self) {
         let due = (|| {
             let pane = self.state.focused_pane_id()?;
             let PaneContent::Session {
                 chat: Some(chat), ..
-            } = &self.state.panes.get(&pane)?.content
+            } = &mut self.state.panes.get_mut(&pane)?.content
             else {
                 return None;
             };
-            let (chip, mime, body) =
-                (chat.app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
-                    match chat.app.chip_block(cell, ordinal)? {
-                        yi_tui::markdown::Block::Visual(mime, body) => Some((rect, mime, body)),
-                        _ => None,
+            let app = &chat.app;
+            let pages = &mut chat.pages;
+            pages.observe(app.history_stamp());
+            let (chip, drawn) =
+                (app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
+                    if let Some((mime, data)) = app.chip_picture(cell, ordinal) {
+                        let key =
+                            pages.picture((cell, ordinal), || crate::browser::body_key(mime, data));
+                        return Some((rect, Drawn::Picture(mime, data, key)));
+                    }
+                    match app.chip_block(cell, ordinal)? {
+                        yi_tui::markdown::Block::Visual(mime, body) => {
+                            Some((rect, Drawn::Fence(mime, body)))
+                        }
+                        yi_tui::markdown::Block::File(link) => pages
+                            .linked((cell, ordinal), app.cwd(), &link)
+                            .map(|(path, key)| (rect, Drawn::Linked(path, key))),
+                        yi_tui::markdown::Block::Picture(..)
+                        | yi_tui::markdown::Block::Shell(_) => None,
                     }
                 })?;
             let inner = self.hits.as_ref()?.rect_of(pane)?;
@@ -166,19 +190,36 @@ impl App {
                 width: inner.width.saturating_sub(2),
                 height: rows.min(floor.saturating_sub(top)),
             };
-            let fits = area.height >= 3 && yi_browser::fits(&body);
-            fits.then_some((pane, area, mime, body))
+            let fits = match &drawn {
+                Drawn::Fence(_, body) => yi_browser::fits(body),
+                Drawn::Linked(..) | Drawn::Picture(..) => true,
+            };
+            if area.height < 3 || !fits {
+                return None;
+            }
+            let key = match &drawn {
+                Drawn::Fence(mime, body) => crate::browser::body_key(mime, body),
+                Drawn::Linked(_, key) | Drawn::Picture(_, _, key) => *key,
+            };
+            let open =
+                matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
+            let fresh = (!open).then(|| match drawn {
+                Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
+                Drawn::Linked(path, _) => crate::browser::picture_html(&path)
+                    .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
+                Drawn::Picture(mime, data, _) => {
+                    let html = yi_browser::picture_page(mime, data);
+                    crate::browser::NotebookPage::open("text/html", &html, key)
+                }
+            });
+            Some((pane, area, fresh))
         })();
-        let Some((pane, area, mime, body)) = due else {
+        let Some((pane, area, fresh)) = due else {
             self.dirty |= self.state.chat_page.take().is_some();
             return;
         };
-        let key = crate::browser::body_key(mime, &body);
-        let open =
-            matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
-        if !open {
-            self.state.chat_page = (crate::browser::NotebookPage::open(mime, &body, key).ok())
-                .map(|page| (pane, page));
+        if let Some(page) = fresh {
+            self.state.chat_page = page.ok().map(|page| (pane, page));
             self.dirty = true;
         }
         if !self.kitty {
@@ -381,6 +422,57 @@ mod tests {
     }
 }
 
+enum Drawn<'a> {
+    Fence(&'static str, String),
+    Linked(std::path::PathBuf, u64),
+    Picture(&'a str, &'a str, u64),
+}
+
+#[derive(Default)]
+pub(crate) struct LinkedCache {
+    revision: Option<u64>,
+    epoch: Option<u64>,
+    links: std::collections::BTreeMap<(usize, usize), Option<(std::path::PathBuf, u64)>>,
+    pictures: std::collections::BTreeMap<(usize, usize), u64>,
+}
+
+impl LinkedCache {
+    fn observe(&mut self, (revision, epoch): (u64, u64)) {
+        if self.revision != Some(revision) {
+            self.links.clear();
+            self.revision = Some(revision);
+        }
+        if self.epoch != Some(epoch) {
+            self.pictures.clear();
+            self.epoch = Some(epoch);
+        }
+    }
+
+    fn picture(&mut self, chip: (usize, usize), key: impl FnOnce() -> u64) -> u64 {
+        *self.pictures.entry(chip).or_insert_with(key)
+    }
+
+    fn linked(
+        &mut self,
+        chip: (usize, usize),
+        cwd: &str,
+        link: &str,
+    ) -> Option<(std::path::PathBuf, u64)> {
+        self.links
+            .entry(chip)
+            .or_insert_with(|| {
+                let path = linked_page(cwd, link).ok()?;
+                let modified = std::fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok();
+                let key =
+                    crate::browser::body_key("file", &format!("{}{modified:?}", path.display()));
+                Some((path, key))
+            })
+            .clone()
+    }
+}
+
 /// A reply's linked page under the chat's folder, or why it is refused: the link is the model's
 /// words, so an absolute path, a `..` or a symlink out of the folder opens nothing.
 fn linked_page(cwd: &str, link: &str) -> Result<std::path::PathBuf, String> {
@@ -410,6 +502,49 @@ fn newest_page<'p>(written: impl Iterator<Item = (&'p str, u64)>) -> Option<&'p 
 
 #[cfg(test)]
 mod page_tests {
+    #[test]
+    fn pictures_are_hashed_once_until_the_transcript_is_replaced() {
+        let mut cache = super::LinkedCache::default();
+        let calls = std::cell::Cell::new(0);
+        let hash = || {
+            calls.set(calls.get() + 1);
+            42
+        };
+        cache.observe((1, 0));
+        assert_eq!(cache.picture((2, 0), hash), 42);
+        cache.observe((2, 0));
+        assert_eq!(cache.picture((2, 0), hash), 42);
+        assert_eq!(calls.get(), 1);
+        cache.observe((3, 1));
+        assert_eq!(cache.picture((2, 0), hash), 42);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn linked_pages_are_rechecked_when_the_transcript_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-linked-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("picture.png"), b"image")?;
+        let cwd = dir.to_string_lossy();
+        let mut cache = super::LinkedCache::default();
+        cache.observe((1, 0));
+        let first = cache
+            .linked((1, 0), &cwd, "picture.png")
+            .ok_or("page missing")?;
+        std::fs::remove_file(dir.join("picture.png"))?;
+        assert_eq!(cache.linked((1, 0), &cwd, "picture.png"), Some(first));
+        cache.observe((2, 0));
+        assert_eq!(cache.linked((1, 0), &cwd, "picture.png"), None);
+        std::fs::write(dir.join("picture.png"), b"new image")?;
+        assert_eq!(cache.linked((1, 0), &cwd, "picture.png"), None);
+        cache.observe((3, 0));
+        assert!(cache.linked((1, 0), &cwd, "picture.png").is_some());
+        assert!(cache.linked((2, 0), &cwd, "../picture.png").is_none());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     /// Dies with the browser key opening an older report, or a written `.rs` file as a page.
     #[test]
     fn the_newest_written_html_file_is_the_page_the_browser_key_opens() {

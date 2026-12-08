@@ -50,6 +50,7 @@ impl Pen {
             elapsed_ms: elapsed_ms(self.since, now),
             calls: 1,
             details: Value::Null,
+            pictures: Vec::new(),
         }
     }
 }

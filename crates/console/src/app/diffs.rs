@@ -354,7 +354,7 @@ impl App {
         }
     }
 
-    fn open_side(
+    pub(super) fn open_side(
         &mut self,
         home: PaneId,
         session: Option<SessionId>,

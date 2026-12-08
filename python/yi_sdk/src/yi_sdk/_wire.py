@@ -907,6 +907,46 @@ class HostHeartbeat:
     __getitem__ = _key
 
 
+@dataclass(frozen=True)
+class HostWorktreeMerge:
+    branch: object = None
+    candidate: object = None
+    files: object = None
+    merged: object = None
+    check: object = None
+    parent_base: object = None
+    conflict_provenance: object = None
+    integrated: object = None
+    published: object = None
+    kept_yours: object = None
+    next: object = None
+    extra: object = None
+    WIRE = {'branch': ('branch', 'String'), 'candidate': ('candidate', 'String'), 'files': ('files', 'Vec<HostChangedFile>'), 'merged': ('merged', 'bool'), 'check': ('check', 'Option<Value>'), 'parent_base': ('parent_base', 'Option<String>'), 'conflict_provenance': ('conflict_provenance', 'Option<Value>'), 'integrated': ('integrated', 'Option<String>'), 'published': ('published', 'Option<Value>'), 'kept_yours': ('kept_yours', 'Option<Value>'), 'next': ('next', 'Option<String>'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostChangedFile:
+    path: object = None
+    added: object = None
+    removed: object = None
+    extra: object = None
+    WIRE = {'path': ('path', 'String'), 'added': ('added', 'u64'), 'removed': ('removed', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostWorktreeDiscard:
+    branch: object = None
+    candidate: object = None
+    discarded: object = None
+    stopped: object = None
+    merged: object = None
+    extra: object = None
+    WIRE = {'branch': ('branch', 'String'), 'candidate': ('candidate', 'String'), 'discarded': ('discarded', 'bool'), 'stopped': ('stopped', 'Option<String>'), 'merged': ('merged', 'bool'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
 class Entry:
     TAG = 'type'
 
@@ -997,4 +1037,4 @@ class Entry:
     VARIANTS = {'message': Message, 'model_change': ModelChange, 'thinking_level_change': ThinkingLevelChange, 'active_tools_change': ActiveToolsChange, 'compaction': Compaction, 'branch_summary': BranchSummary, 'custom': Custom}
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat, 'Entry': Entry}
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat, 'HostWorktreeMerge': HostWorktreeMerge, 'HostChangedFile': HostChangedFile, 'HostWorktreeDiscard': HostWorktreeDiscard, 'Entry': Entry}
