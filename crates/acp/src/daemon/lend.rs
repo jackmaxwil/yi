@@ -122,7 +122,7 @@ impl Supervisor {
                 self.worker_requests.insert(id.to_owned(), held);
                 self.send_client(lender, line.to_owned());
             }
-            _ => self.fail_call(root, frame, yi_runtime::LENDER_ABSENT),
+            _ => self.fail_call(root, frame, yi_runtime::ClientAnswer::ABSENT),
         }
         true
     }
@@ -145,7 +145,11 @@ impl Supervisor {
                     self.cancel_ask(&held.root, held.frame());
                     continue;
                 }
-                self.fail_call(&held.root, &json!({"id": id}), yi_runtime::LENDER_GONE);
+                self.fail_call(
+                    &held.root,
+                    &json!({"id": id}),
+                    yi_runtime::ClientAnswer::GONE,
+                );
             }
         }
         let gone: Vec<String> = (self.lenders.iter())
