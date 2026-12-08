@@ -3834,8 +3834,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         fields, reason, verdict = {"from": sha[:12], **saw(getattr(err, "seen", None))}, str(err), verdict_of(err, notes)
         if spent_key(err):
-            reason, halt = re.sub(r"https://[^\s\",]+", "(link cut)", reason), True
-            spend_alarm(repo, ids, number, reason)
+            reason, halt = pr_review.cut_links(reason), True
+            pr_review.spend_alarm(repo, ids, number, reason)
         if verdict == "deferred" and len([r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]) + 1 >= DEFERS:
             # Incident: the eighth deferral became a twelve-hour stop charged to the PR, though a deferral is never its fault.
             put = len([r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]) + 1
@@ -3939,20 +3939,6 @@ def alarmed(repo, ids, number, err):
         return "halted"
     forge_pr.set_label(repo, number, ids, "autofix:hold", True)
     return "held"
-
-
-SPENT_TITLE = "The model provider refuses the bots' key"
-
-
-def spend_alarm(repo, ids, number, said):
-    """Open the one alarm for the provider refusing the bots' key for spend; `said` comes with its links cut, as they name the key."""
-    if forge_pr.alarm_of(repo, SPENT_TITLE) is not None:
-        return
-    reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
-    forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
-                   + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix is paid while this issue is open. A person "
-                   f"raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
-                   f"```\n{pr_review.tape.scrub(said)}\n```")
 
 
 def stuck(repo, ids, number):
@@ -4099,8 +4085,8 @@ def cmd_autofix(args):
     if ours and forge_pr.alarm_of(repo, CRED_TITLE):
         print(f"autofix: the alarm {CRED_TITLE!r} is open, so no fix is paid until a forge admin renews the token and closes it")
         ours = []
-    if ours and forge_pr.alarm_of(repo, SPENT_TITLE):
-        print(f"autofix: the alarm {SPENT_TITLE!r} is open, so no fix is paid until a person raises the key's limit or it resets, and closes it")
+    if ours and forge_pr.alarm_of(repo, pr_review.SPENT_TITLE):
+        print(f"autofix: the alarm {pr_review.SPENT_TITLE!r} is open, so no fix is paid until a person raises the key's limit or it resets, and closes it")
         ours = []
     while ours:
         pr = ours[0]
@@ -7030,7 +7016,7 @@ def checks():
         api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
         for have in (None, {"number": 62}):
             labelled[:], opened[:], posted[:] = [], [], []
-            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, have=have, **k: have if title == SPENT_TITLE else None), \
+            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, have=have, **k: have if title == pr_review.SPENT_TITLE else None), \
                     mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))), \
                     mock.patch.object(forge_pr, "fgj_api", api):
                 said = attempt("o/r", {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
@@ -7357,7 +7343,7 @@ def checks():
                 cmd_autofix(type("A", (), {"number": None})())
             if reached:
                 errs.append(f"a pass under an open token alarm reached {reached}")
-            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, **k: {"number": 62} if title == SPENT_TITLE else None):
+            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, **k: {"number": 62} if title == pr_review.SPENT_TITLE else None):
                 cmd_autofix(type("A", (), {"number": None})())
             if reached:
                 errs.append(f"a pass under an open spent-key alarm reached {reached}")
