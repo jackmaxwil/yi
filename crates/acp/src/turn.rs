@@ -8,12 +8,10 @@ use serde_json::Value;
 use yi_runtime::goal::chase::Chase;
 use yi_runtime::run_close::{RunClose, schema_failed};
 use yi_runtime::schema::Schema;
-use yi_runtime::session_store::lock_session;
-use yi_runtime::session_store::{LogMark, SessionStore};
+use yi_runtime::session_store::{EntryOrder, LogMark, SessionStore, SharedSession, lock_session};
 use yi_types::acp::{AcpPromptResult, PromptRequestId, PromptRequestRecord};
 use yi_types::acp_method::{AcpRequestYiMeta, AcpSessionParams};
 use yi_types::acp_update::AcpTurn;
-use yi_types::entry::{CustomRecord, Entry};
 use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Usage};
 use yi_types::plan::doc::TokenBudget;
@@ -192,27 +190,20 @@ fn request_id(params: &Value) -> Result<Option<PromptRequestId>, String> {
     }
 }
 
-/// The first answer to `id`: this worker's, or the log's record of a prompt it inserted.
-fn answered(handle: &crate::SessionHandle, id: &PromptRequestId) -> Option<AcpPromptResult> {
-    if let Some(first) = handle.answered.get(id) {
-        return Some(first.clone());
+/// Each request id's first answer, read once from the log's records when a session opens.
+pub(crate) fn answered_in(store: &SharedSession) -> HashMap<PromptRequestId, AcpPromptResult> {
+    let records =
+        lock_session(store).custom_records::<PromptRequestRecord>(EntryOrder::OldestFirst, None);
+    let mut answered = HashMap::new();
+    for record in records {
+        answered
+            .entry(record.request_id)
+            .or_insert(AcpPromptResult {
+                message_id: record.message_id,
+                queue_place: None,
+            });
     }
-    let store = handle.session.store()?;
-    let message_id = lock_session(&store).find_entry(|entry| match entry {
-        Entry::Custom {
-            custom_type,
-            data: Some(data),
-            ..
-        } if custom_type == PromptRequestRecord::TYPE => {
-            let record = serde_json::from_value::<PromptRequestRecord>(data.clone()).ok()?;
-            (record.request_id == *id).then_some(record.message_id)
-        }
-        _ => None,
-    })?;
-    Some(AcpPromptResult {
-        message_id,
-        queue_place: None,
-    })
+    answered
 }
 
 impl crate::AcpState {
@@ -238,7 +229,7 @@ impl crate::AcpState {
             Ok(found) => found,
             Err(refused) => return Some(Err(refused)),
         };
-        if let Some(first) = request_id.as_ref().and_then(|id| answered(handle, id)) {
+        if let Some(first) = request_id.as_ref().and_then(|id| handle.answered.get(id)) {
             return Some(Ok(serde_json::json!(first)));
         }
         (handle.last_active).store(now_ms(), Ordering::Relaxed);
