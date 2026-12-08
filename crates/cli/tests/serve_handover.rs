@@ -420,6 +420,57 @@ fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
     Ok(())
 }
 
+/// `yi doctor` is a read-only health check: against a stale installed server with every root
+/// idle it reads the server and moves nothing, where a client's `initialize` would hand over.
+#[test]
+fn doctor_against_a_stale_idle_server_moves_nothing() -> TestResult {
+    let dir = Scratch::new("yi-handover-doctor")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    new_session(&mut client, "n", &root)?;
+    let serving = worker_pids(&root)?;
+
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    install(&home, &release)?;
+    let doctor = crate::yi_bin::yi_command(&home)
+        .args([
+            "doctor",
+            "--json",
+            "--socket",
+            &socket.display().to_string(),
+        ])
+        .env("YI_KERNEL_PYTHON", "/nonexistent/python3")
+        .output()?;
+    let rows = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        rows.contains("daemon answers: yi"),
+        "yi doctor did not read the server: {rows}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "yi doctor made the server hand over"
+    );
+    assert_eq!(
+        worker_pids(&root)?,
+        serving,
+        "yi doctor retired the idle root's worker"
+    );
+    Ok(())
+}
+
 /// A file under `dir` named `<prefix>…<suffix>`: the state a debounced write leaves behind.
 fn written(dir: &Path, prefix: &str, suffix: &str) -> bool {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();

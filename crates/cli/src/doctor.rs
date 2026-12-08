@@ -268,7 +268,8 @@ fn kernel_boot(site: &Site) -> Finding {
 fn served(socket: &Path) -> String {
     use serde_json::Value;
     let hello = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"protocolVersion": yi_acp::PROTOCOL_VERSION}});
+        "params": {"protocolVersion": yi_acp::PROTOCOL_VERSION,
+            "_meta": {"yi": {"probe": true}}}});
     let answer = crate::worker::ask(
         socket,
         &hello.to_string(),
