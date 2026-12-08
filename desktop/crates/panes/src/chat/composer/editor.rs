@@ -40,9 +40,11 @@ pub fn args(path: &Path) -> Vec<String> {
 /// Ctrl-G: writes the draft to a file in the app's folder and opens it in a new Terminal tab.
 pub(super) fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent) -> bool {
     let chord = Chord::new(ChordKey::Char('g')).with(ChordMod::Ctrl);
-    if !chord.matches_tx(event, tx) {
-        return false;
-    }
+    chord.matches_tx(event, tx) && open(win, tx, pane, key)
+}
+
+/// Opens the box's draft in the editor tab, for Ctrl-G and `/editor`; false when it cannot.
+pub(super) fn open(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str) -> bool {
     let draft = super::edit(win, pane).text.clone();
     let folder = {
         let Ok(hub) = win.hub.try_borrow() else {

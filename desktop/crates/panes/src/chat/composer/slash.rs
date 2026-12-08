@@ -47,8 +47,8 @@ pub(crate) const COMMANDS: [(&str, &str); 26] = [
     ),
 ];
 
-/// What `/editor` says until Desktop can hand the draft to an external editor.
-const NO_EDITOR: &str = "/editor is not in Yi Desktop yet: edit the draft in the box";
+/// What `/editor` says when no editor tab can be opened (no app folder to write the draft to).
+const NO_EDITOR: &str = "/editor could not open an editor here: edit the draft in the box";
 
 /// What a sent draft is.
 #[derive(Debug, PartialEq, Eq)]
@@ -113,6 +113,9 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
         "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
         "plantree" => crate::chat::pane::tree::open_plan(win, tx, pane, key),
         "editor" => {
+            if super::editor::open(win, tx, pane, key) {
+                return;
+            }
             if let Some(run) = super::thread_run(win, pane, SAY, Some(NO_EDITOR.to_owned())) {
                 dispatch(win, Msg::Command(Route::Wire, run));
             }

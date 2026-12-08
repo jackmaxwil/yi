@@ -308,7 +308,8 @@ fn plantree_on_a_thread_with_no_plan_says_the_servers_words() -> Result<(), Box<
 }
 
 #[test]
-fn editor_says_it_is_not_in_desktop_yet_and_asks_yi_nothing() -> Result<(), Box<dyn Error>> {
+fn editor_with_nowhere_to_write_the_draft_says_so_and_asks_yi_nothing() -> Result<(), Box<dyn Error>>
+{
     let mut rt = draw(tree::rewound, (336.0, 750.0))?;
     let lines = sent(&rt)?;
     typed(&mut rt, "/editor")?;
@@ -318,7 +319,7 @@ fn editor_says_it_is_not_in_desktop_yet_and_asks_yi_nothing() -> Result<(), Box<
         .iter()
         .filter_map(|e| e.text.clone())
         .collect::<Vec<_>>();
-    let note = "/editor is not in Yi Desktop yet: edit the draft in the box";
+    let note = "/editor could not open an editor here: edit the draft in the box";
     assert!(said.iter().any(|words| words.contains(note)), "{said:?}");
     Ok(())
 }

@@ -31,6 +31,11 @@ type Opened = (Runtime<Win>, PaneId, FeedId, PathBuf);
 
 /// The window with its app folder under `target/<name>`, the draft typed and Ctrl-G pressed.
 fn opened(name: &str) -> Result<Opened, Box<dyn Error>> {
+    opened_by(name, "fix the limiter", &[(Key::Text("g".into()), ctrl())])
+}
+
+/// As [`opened`], with `typed` written in the box and then `keys` struck.
+fn opened_by(name: &str, typed: &str, keys: &[(Key, Mods)]) -> Result<Opened, Box<dyn Error>> {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
         .join(name);
@@ -48,12 +53,10 @@ fn opened(name: &str) -> Result<Opened, Box<dyn Error>> {
         *disk = Disk::at(folder.join("settings.json"));
     }
     tap(&mut runtime, BOX)?;
-    strike(
-        &mut runtime,
-        Key::Text("fix the limiter".into()),
-        Mods::default(),
-    );
-    strike(&mut runtime, Key::Text("g".into()), ctrl());
+    strike(&mut runtime, Key::Text(typed.into()), Mods::default());
+    for (key, mods) in keys {
+        strike(&mut runtime, key.clone(), *mods);
+    }
     let hub = runtime.state.hub.try_borrow()?;
     let terminal = hub
         .model
@@ -124,6 +127,18 @@ fn an_editor_that_fails_leaves_the_draft_and_its_tab() -> Check {
     assert!(
         shells.shell(feed).is_some(),
         "the tab stays, saying how it exited"
+    );
+    Ok(())
+}
+
+#[test]
+fn slash_editor_opens_an_editor_tab_as_ctrl_g_does() -> Check {
+    let enter = [(Key::Enter, Mods::default())];
+    let (_runtime, _terminal, _feed, path) = opened_by("editor-slash", "/editor", &enter)?;
+    assert_eq!(
+        std::fs::read_to_string(&path)?,
+        "",
+        "the slash line is no draft"
     );
     Ok(())
 }
