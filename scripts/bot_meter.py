@@ -296,9 +296,11 @@ def selfcheck():
     if round(spent(found), 4) != 0.85 or [r["kind"] for r in found] != ["yi-round", "yi-autofix", "yi-round-void"]:
         errs.append(f"the ledger read {found}: only the bot's own meta lines, at the top, count")
     # #2074's round 2 ($0.0534, 11-07) finished in place on 11-08 for $0.0200: the forge lists it under 11-08's `since=`.
-    first = dict(bot, created_at="2026-11-07T21:27:29Z", body="<!-- yi-round 2 -->\n<!-- yi-round-meta pr=9 sha=abc verdict=partial cost=0.0534 -->\n")
+    first = dict(bot, created_at="2026-11-07T21:27:29Z", body="<!-- yi-round 2 -->\n<!-- yi-round-meta pr=9 sha=abc verdict=partial cost=0.0534 twrite=700 -->\n")
     finishing = Meter()
     finishing.absorb(rows([first])[0])
+    if finishing.fields()["twrite"] != 700 or "cache writes 700)" not in status_line(finishing, 1.0, 1.0, "round 2"):
+        errs.append(f"an attempt finished in place lost the earlier attempt's cache writes: {finishing.fields()}")
     finishing.cost += 0.02
     edited = dict(first, body=f"<!-- yi-round 2 -->\n<!-- yi-round-meta pr=9 sha=abc verdict=clean {meta(finishing.fields())} -->\n")
     day = sys.modules[__name__]
