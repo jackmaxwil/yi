@@ -1,4 +1,6 @@
 ---
+version: 0.1342.0
+decisions: D817
 issue: Refs #2754
 shares: #2727 it changes the fixer's daily cap, worker start and asker; this changes how the fixer settles change files and touches none of those
 shares: #2779 it adds one check before the first paid turn; this changes how the fixer settles change files after a turn
