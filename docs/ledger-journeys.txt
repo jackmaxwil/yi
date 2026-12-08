@@ -870,3 +870,5 @@ fireworks provider | `fireworks::the_generated_catalog_matches_the_bundled_floor
 fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_the_session_cache_key` (T0)
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
+provider login on a host | `remote_login::a_loopback_login_on_a_host_takes_the_callback_here_and_stores_the_token_there` (T2)
+provider login on a host | `remote_login::an_api_key_typed_here_is_stored_on_the_host_and_never_on_a_command_line` (T2)
