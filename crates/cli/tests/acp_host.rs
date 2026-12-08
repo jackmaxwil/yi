@@ -15,9 +15,9 @@ use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// v9 re-recorded with its check sent as a frozen manifest, since a client's `cmd` shorthand is now
-/// refused, then a stringified todo list, an unleased delegate and a second live client plan refused.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v10.jsonl";
+/// v10 with three worktree children each handed back: a red check, a merge and a discard, and
+/// each malformed or unmatched request refused.
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v11.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {
@@ -84,8 +84,8 @@ fn settled(client: &mut AcpClient, name: &str) -> TestResult {
     Ok(())
 }
 
-/// What differs run to run in a reply: child ids, paths under the scratch dir, idle seconds, and
-/// every commit or tree id, which a fresh scratch repository mints anew.
+/// What differs run to run in a reply: child ids and their lanes' branches, paths under the scratch
+/// dir, idle seconds, and every commit or tree id, which a fresh scratch repository mints anew.
 fn normalized(mut value: Value) -> Value {
     fn walk(value: &mut Value) {
         match value {
@@ -108,10 +108,27 @@ fn normalized(mut value: Value) -> Value {
             Value::String(text) => {
                 let hex =
                     |word: &str| word.len() >= 7 && word.bytes().all(|b| b.is_ascii_hexdigit());
-                let words = text
-                    .split(' ')
-                    .map(|word| if hex(word) { "*" } else { word });
-                *text = words.collect::<Vec<_>>().join(" ");
+                // A sha ends a clause too: `HEAD e219fda9, without ...`.
+                let words = text.split(' ').map(|word| {
+                    let id = word.trim_end_matches([',', '.', ';', ':']);
+                    match word.strip_prefix(id) {
+                        Some(tail) if hex(id) => format!("*{tail}"),
+                        _ => word.to_owned(),
+                    }
+                });
+                let mut parts = words
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .split("yi/sub-")
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+                    .into_iter();
+                *text = parts.next().unwrap_or_default();
+                for part in parts {
+                    let rest = part.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+                    text.push_str("yi/sub-*");
+                    text.push_str(rest);
+                }
             }
             _ => {}
         }
@@ -158,6 +175,12 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         let recorded: Value = serde_json::from_str(reply)?;
         assert_eq!(replayed_as(live), replayed_as(recorded), "{request}");
+        if let Some((_, name)) = [("w0", "wt"), ("w1", "wd"), ("w2", "wm")]
+            .into_iter()
+            .find(|(sent, _)| *sent == id)
+        {
+            settled(&mut client, name)?;
+        }
         if id == "h0" {
             settled(&mut client, "kid")?;
             let answer = host(
@@ -176,7 +199,7 @@ fn a_host_session_replays_as_recorded() -> TestResult {
         }
         replayed = replayed.saturating_add(1);
     }
-    assert_eq!(replayed, 122, "every recorded request");
+    assert_eq!(replayed, 132, "every recorded request");
     client.finish()
 }
 
@@ -1206,6 +1229,35 @@ fn note(name: &str) -> Value {
     json!({"markdown": format!("---\nname: {name}\ndescription: hook for {name}\ntype: project\n---\nbody of {name}\n")})
 }
 
+type Renames<'a> = &'a [(&'a str, &'a str)];
+
+/// Sends each case from a cell and, its names mirrored, from the host; the two outcomes must
+/// match once `names` and the cell's own `words` are mapped onto the host's.
+fn mirrored_alike(
+    client: &mut AcpClient,
+    session: &str,
+    cases: &[(&str, Value)],
+    (names, words): (Renames, Renames),
+) -> TestResult {
+    for (n, (verb, payload)) in cases.iter().enumerate() {
+        let from_cell = by_cell(client, n, session, verb, payload)?;
+        let mirrored = renamed(payload, names)?;
+        let from_host = by_host(client, &format!("eq-{n}"), session, verb, &mirrored)?;
+        // A request naming nothing of its own reads both sides' work, so it compares unrenamed.
+        let from_cell = match mirrored == *payload {
+            true => from_cell,
+            false => renamed(&from_cell, names)?,
+        };
+        let from_cell = renamed(&from_cell, words)?;
+        assert_eq!(
+            normalized(from_cell),
+            normalized(from_host),
+            "{verb} {payload}"
+        );
+    }
+    Ok(())
+}
+
 /// Dies with any tree or memory verb answering a client's `_yi/host` other than the same request
 /// from that client's own cell, refusals included, or a client's save not spending the session's
 /// one save budget: each case runs on mirrored names, the cell's first.
@@ -1254,24 +1306,9 @@ fn each_tree_and_memory_verb_answers_host_and_cell_alike() -> TestResult {
         ("memory.forget", json!({"name": "cellnote"})),
         ("memory.forget", json!({"name": "cellnote"})),
     ];
-    for (n, (verb, payload)) in cases.iter().enumerate() {
-        let from_cell = by_cell(&mut client, n, &session, verb, payload)?;
-        let mirrored = renamed(payload, &names)?;
-        let from_host = by_host(&mut client, &format!("eq-{n}"), &session, verb, &mirrored)?;
-        // A request naming nothing of its own reads both sides' work, so it compares unrenamed.
-        let from_cell = match mirrored == *payload {
-            true => from_cell,
-            false => renamed(&from_cell, &names)?,
-        };
-        // A cut names each caller's own call for the rest: the kernel's for a cell, the verb's here.
-        let own_call = [("the rest: t.log(", "the rest: tree.log(tree=\\\"self\\\", ")];
-        let from_cell = renamed(&from_cell, &own_call)?;
-        assert_eq!(
-            normalized(from_cell),
-            normalized(from_host),
-            "{verb} {payload}"
-        );
-    }
+    // A cut names each caller's own call for the rest: the kernel's for a cell, the verb's here.
+    let own_call = [("the rest: t.log(", "the rest: tree.log(tree=\\\"self\\\", ")];
+    mirrored_alike(&mut client, &session, &cases, (&names, &own_call))?;
     result_of(&host(
         &mut client,
         "s1",
@@ -5037,5 +5074,109 @@ fn a_clients_request_settles_no_goal_a_cell_set() -> TestResult {
     let reply = client.request("g", "_yi/goal", done)?;
     let reply = reply.last().ok_or("no reply")?;
     assert_eq!(reply["error"]["message"], theirs, "_yi/goal: {reply}");
+    client.finish()
+}
+
+/// A worktree child that writes `file` and ends, started by a client and settled.
+fn worktree_child(client: &mut AcpClient, session: &str, name: &str) -> TestResult {
+    let kwargs = json!({"name": name, "isolation": "worktree", "role": "root"});
+    let run = json!({"prompt": "write it", "kwargs": kwargs});
+    result_of(&host(
+        client,
+        &format!("run-{name}"),
+        session,
+        "rlm.run",
+        run,
+    )?)?;
+    settled(client, name)
+}
+
+/// Dies with a worktree hand-back answering a client's `_yi/host` other than the same request from
+/// that client's cell: a merge, a red check, a discard and each refusal, on mirrored children.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn each_worktree_verb_answers_host_and_cell_alike() -> TestResult {
+    let dir = scratch_repo("yi-host-handback")?;
+    // Each name holds a letter no hex id does, so renaming one never rewrites a commit id.
+    let names = ["cm", "hm", "cr", "hr", "cx", "hx"];
+    // Every turn alike: a settled child wakes the parent, whose turn takes the script's next.
+    let script = faux_script(&dir, &vec![json!({"text": "done"}); 24])?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    for name in names {
+        worktree_child(&mut client, &session, name)?;
+    }
+    let cases = [
+        ("rlm.merge_worktree", json!({"target": "cm"})),
+        (
+            "rlm.merge_worktree",
+            json!({"target": "cr", "check": "false"}),
+        ),
+        ("rlm.discard_worktree", json!({"target": "cx"})),
+        ("rlm.discard_worktree", json!({"target": "cx"})),
+        ("rlm.merge_worktree", json!({"target": "nobody"})),
+    ];
+    let mirrored = [("cm", "hm"), ("cr", "hr"), ("cx", "hx")];
+    mirrored_alike(&mut client, &session, &cases, (&mirrored, &[]))?;
+    client.finish()
+}
+
+/// Dies with a client's merge landing a child's work without the ask a `bash` call with its check
+/// gets, or after the ask's rejection; an allowed retry then lands it.
+#[test]
+fn a_clients_merge_check_is_asked_about_and_a_rejection_lands_nothing() -> TestResult {
+    let dir = scratch_repo("yi-host-mergeask")?;
+    let write = json!({"path": "note.txt", "content": "tidy\n"});
+    let mut turns = vec![
+        json!({"tool": "write", "args": write}),
+        json!({"text": "done"}),
+    ];
+    turns.extend(vec![json!({"text": "ok"}); 4]);
+    let script = faux_script(&dir, &turns)?;
+    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session = new_faux_session(&mut client, &dir)?;
+    worktree_child(&mut client, &session, "w")?;
+    let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", mode)?;
+    let merge = json!({"target": "w", "check": "test -f note.txt"});
+    let verb = ("rlm.merge_worktree", &merge);
+    let (ask, reply) = answered(
+        &mut client,
+        "no",
+        &session,
+        verb,
+        ("test -f", "reject_once"),
+    )?;
+    let asker = ask
+        .as_ref()
+        .map(|ask| &ask["params"]["subject"]["toolCall"]["toolCallId"]);
+    assert_eq!(
+        asker,
+        Some(&json!("_yi/host:no")),
+        "not asked of this request: {reply}"
+    );
+    let refused = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(refused.contains("Permission denied"), "{reply}");
+    assert!(
+        !dir.join("note.txt").exists(),
+        "a rejected merge landed the work"
+    );
+    let (ask, reply) = answered(
+        &mut client,
+        "yes",
+        &session,
+        verb,
+        ("test -f", "allow_once"),
+    )?;
+    let merged = result_of(&reply)?;
+    assert!(ask.is_some() && merged["merged"] == true, "{reply}");
+    assert_eq!(
+        merged["files"],
+        json!([{"path": "note.txt", "added": 1, "removed": 0}])
+    );
+    assert!(
+        dir.join("note.txt").exists(),
+        "an allowed merge did not land"
+    );
     client.finish()
 }

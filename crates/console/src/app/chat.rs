@@ -106,6 +106,7 @@ impl App {
         app.set_pane();
         Box::new(Chat {
             app,
+            pages: Default::default(),
             port: RemotePort::default(),
             orb: yi_tui::orb::Tick::default(),
             phase: 0,

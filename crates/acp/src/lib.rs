@@ -114,7 +114,7 @@ pub fn negotiate(protocol_version: u64) -> Result<u16, String> {
 pub(crate) mod permission;
 
 pub use crate::permission::bridge_asker;
-pub use crate::show::bridge_shower;
+pub use crate::show::{bridge_passer, bridge_shower};
 struct SessionHandle {
     session: Arc<AgentSession>,
     host: Arc<SubagentHost>,
@@ -253,6 +253,7 @@ impl AcpState {
             lane.reattach();
         }
         self.relend(&session_id, &session);
+        session.set_passer(self.passer(&session_id));
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);
@@ -667,6 +668,24 @@ impl AcpState {
                 let (session, _) = found?;
                 Ok(crate::review::why(&session, &self.cwd, params))
             }
+            yi_types::acp::JOB_OUTPUT_METHOD => {
+                let (session, _) = found?;
+                let asked: yi_types::acp::AcpJobOutputParams = method::parse(params);
+                let output = yi_runtime::fetch::job_output(
+                    asked.job,
+                    asked.since,
+                    Some(session.job_owner()),
+                );
+                let output = output.ok_or((INVALID_PARAMS, format!("no job {}", asked.job)))?;
+                Ok(serde_json::to_value(output).unwrap_or(Value::Null))
+            }
+            yi_types::acp::HANDOFF_DONE_METHOD => {
+                let (_, session_id) = found?;
+                let done: yi_types::acp::AcpHandoffDone = method::parse(params);
+                yi_runtime::handoff::done(&session_id, done)
+                    .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+                Ok(method::empty())
+            }
             "_yi/branch_diff" => {
                 let (session, _) = found?;
                 let root = crate::review::root(&session, &self.cwd);
@@ -872,7 +891,11 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                     let outcome = match method.as_str() {
                         "session/prompt" => state.prompt(id.clone(), &params, false),
                         "_yi/queue" => state.prompt(id.clone(), &params, true),
-                        "_yi/prepare_replace" => Some(Ok(state.prepare_replace().await)),
+                        "_yi/prepare_replace" => {
+                            let asked = |key: &str| params.get(key) == Some(&Value::Bool(true));
+                            let (inventory, loss) = (asked("inventory"), asked("acceptKernelLoss"));
+                            Some(Ok(state.prepare_replace(inventory, loss).await))
+                        }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),

@@ -1,4 +1,6 @@
 ---
+version: 0.1322.0
+decisions: D808
 issue: Closes #2699
 cut: none scripts/guardrails/check_guardrails.sh
 shares: #2363 #2363 signs the Mac release and touches another part of check_guardrails.sh; this adds a guard before the bot selfcheck rounds

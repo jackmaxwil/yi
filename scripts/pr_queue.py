@@ -343,7 +343,11 @@ def report(every, held=None, mode="off"):
         except (Exception, SystemExit) as err:
             print(f"queue: no state for #{pr['number']}: {err}"[:300])
     if on:
-        print(f"queue: state written on {wrote} of {len(every)} open heads")
+        print(state_written(wrote, len(every)))
+
+
+def state_written(wrote, heads):
+    return f"queue: state written on {wrote} of {heads} open heads"
 
 
 def cmd_parked(args):
@@ -2261,11 +2265,12 @@ def heartbeat_order_cases():
     if seen != [("autofix.yml", "on", len(calls))] or not calls:
         bad.append(f"the tick watched the fixer as {seen} after {len(calls)} calls, not last under on")
     seen.clear()
-    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job")}, forge_pr.label_ids
+    tried, keep, ids = [], {name: getattr(pr_autofix, name) for name in ("attempt", "spent_today", "tidy", "settle_base_red", "lock_job", "yi_built")}, forge_pr.label_ids
     try:
         pr_autofix.attempt = lambda repo, pr, ids, asked=False, seen=None, day=0.0, **_: tried.append(pr["number"]) or "clean"
         forge_pr.label_ids, pr_autofix.spent_today, pr_autofix.tidy = (lambda repo, made=None: {}), (lambda repo: 0.0), (lambda repo, pr: False)
-        pr_autofix.settle_base_red, pr_autofix.lock_job = (lambda repo, bases: None), (lambda root=None: None)
+        # Incident: the real build ran in the fixer's check on a PR's half-fixed tree, failed, and this case blamed the fix (#2690).
+        pr_autofix.settle_base_red, pr_autofix.lock_job, pr_autofix.yi_built = (lambda repo, bases: None), (lambda root=None: None), (lambda repo, ids: "yi")
         fresh = {"number": 4, "labels": [], "head": {"repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
         record = lambda watched, mode=None: seen.append((watched, mode, list(tried)))
         for rows, listed in ((None, [fresh]), ("on", [fresh]), (None, {"message": "500 database is locked"})):
@@ -2488,17 +2493,22 @@ def selfcheck():
     return 0
 
 
+def switches():
+    """The job's switches as a tick reads them: MERGE_QUEUE as set, STATE_REPORT on, and QUEUE_ROWS by `rows_mode`."""
+    return os.environ.get("MERGE_QUEUE", "off"), os.environ.get("STATE_REPORT") == "on", rows_mode()
+
+
 def main(argv):
     if "--selfcheck" in argv:
         with forge.watched(), forge.sealed():
             return selfcheck()
-    mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
+    mode, reporting, rows = switches()
     try:
         if mode in ("shadow", "on"):
             return tick(mode, rows)
         print(f"queue: MERGE_QUEUE is {mode}; nothing to do but the state report and the rows")
         # Invariant: an off queue takes no queue action, so the report reads the listing itself.
-        if os.environ.get("STATE_REPORT") == "on" or rows != "off":
+        if reporting or rows != "off":
             report(listing(forge_pr.open_pulls(), "the open pull requests"), mode=rows)
         return 0
     finally:

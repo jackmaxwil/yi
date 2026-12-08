@@ -47,6 +47,9 @@ impl App {
         if let RequestKind::Suggest(session, ask) = kind {
             return self.answer_suggest(session, *ask, Err(gone()));
         }
+        if let RequestKind::Watch(pane) = kind {
+            return self.absorb_watch(*pane, &serde_json::json!({}));
+        }
         self.note(&format!("request timed out: {kind:?}"));
     }
 

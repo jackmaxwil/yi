@@ -129,8 +129,7 @@ fn a_thread_whose_provider_sends_no_usage_says_so_and_not_zero() -> Result<(), B
         .ok_or("no thread")?;
     assert_eq!(super::super::meta(thread), "turn 2 · no usage reported");
     drop(hub);
-    let mut rt = draw(scenes::stopped, (336.0, 750.0))?;
-    press(&mut rt, "chat-0.turn.1")?;
+    let rt = draw(scenes::stopped, (336.0, 750.0))?;
     assert!(
         has(&rt.elements(), "no usage reported"),
         "{}",
