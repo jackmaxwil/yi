@@ -237,9 +237,15 @@ class BaseRed(RuntimeError):
         self.base_ref, self.tests = base_ref, tests
 
 
+def spent_key(err):
+    """Whether `err` is a model call the provider refused for spend. Invariant: only a refused call arrives as
+    forge.Unanswered; a miss carries lane output, where Yi's own source spells the same words."""
+    return isinstance(err, forge.Unanswered) and pr_review.key_refused_for_spend(str(err))
+
+
 def verdict_of(err, notes):
-    """A miss retries one tier up until the top tier has missed too; a disk or provider blip waits."""
-    if pr_review.throttled(str(err)) or TRANSIENT.search(str(err)):
+    """A miss retries one tier up until the top tier has missed too; a disk or provider blip, or a spent key, waits."""
+    if pr_review.throttled(str(err)) or spent_key(err) or TRANSIENT.search(str(err)):
         return "deferred"
     if isinstance(err, (Missed, forge.Unanswered, subprocess.TimeoutExpired)) and misses(notes) + 1 < len(TIERS):
         return "missed"
@@ -3740,7 +3746,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         forge_pr.set_label(repo, number, ids, "autofix:working", False)
         print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
         return "waiting"
-    fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
+    fields, verdict, reason, meter, rerun, halt = {}, "failed", "", bot_meter.Meter(), False, False
     rooms = {"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))}
     tape.launch(launched(pr, kind, rnd, misses(notes), restart_from(notes), lanes, split, rooms, trial, mode, bought(notes, sha), mode != "off" and kind == "gate" and person()))
     try:
@@ -3827,6 +3833,9 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         return "moved"
     except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         fields, reason, verdict = {"from": sha[:12], **saw(getattr(err, "seen", None))}, str(err), verdict_of(err, notes)
+        if spent_key(err):
+            reason, halt = re.sub(r"https://[^\s\",]+", "(link cut)", reason), True
+            spend_alarm(repo, ids, number, reason)
         if verdict == "deferred" and len([r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]) + 1 >= DEFERS:
             # Incident: the eighth deferral became a twelve-hour stop charged to the PR, though a deferral is never its fault.
             put = len([r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]) + 1
@@ -3879,7 +3888,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     if (verdict == "pushed" or fields.get("cap")) and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
         stuck(repo, ids, number)
     print(status)
-    return verdict
+    return "halted" if halt else verdict
 
 
 def launched(pr, kind, rnd, tried, stopped, lanes, split, rooms, trial, mode, paid, asked):
@@ -3930,6 +3939,20 @@ def alarmed(repo, ids, number, err):
         return "halted"
     forge_pr.set_label(repo, number, ids, "autofix:hold", True)
     return "held"
+
+
+SPENT_TITLE = "The model provider refuses the bots' key"
+
+
+def spend_alarm(repo, ids, number, said):
+    """Open the one alarm for the provider refusing the bots' key for spend; `said` comes with its links cut, as they name the key."""
+    if forge_pr.alarm_of(repo, SPENT_TITLE) is not None:
+        return
+    reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
+    forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
+                   + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix is paid while this issue is open. A person "
+                   f"raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
+                   f"```\n{pr_review.tape.scrub(said)}\n```")
 
 
 def stuck(repo, ids, number):
@@ -4075,6 +4098,9 @@ def cmd_autofix(args):
     # Incident: the token alarm said passes stop paying, yet each later pass paid for one fix before its push met the token.
     if ours and forge_pr.alarm_of(repo, CRED_TITLE):
         print(f"autofix: the alarm {CRED_TITLE!r} is open, so no fix is paid until a forge admin renews the token and closes it")
+        ours = []
+    if ours and forge_pr.alarm_of(repo, SPENT_TITLE):
+        print(f"autofix: the alarm {SPENT_TITLE!r} is open, so no fix is paid until a person raises the key's limit or it resets, and closes it")
         ours = []
     while ours:
         pr = ours[0]
@@ -6446,8 +6472,8 @@ def checks():
             errs.append(f"{err!r} after {len(notes)} miss(es) read {verdict_of(err, notes)}, not {want}")
     # Incident: 645 rows deferred 14 PRs for two days on "line 503" in a traceback and 512 in a test list.
     for row in pr_review.recorded_errors():
-        said = verdict_of(RuntimeError(row["text"]), tried())
-        if (said == "deferred") != (row["reads"] in ("provider", "disk")):
+        said = verdict_of(forge.Unanswered(row["text"]), tried())
+        if (said == "deferred") != (row["reads"] in ("provider", "disk", "spent")):
             errs.append(f"a recorded {row['reads']} error ({row['count']}x, {row['source']}) read {said}: {row['text'][-90:]!r}")
     table = [
         (({"autofix:hold", "autofix"}, ["a.rs"], 9e9), "hold"),
@@ -6996,6 +7022,40 @@ def checks():
                                "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
         if said != "deferred" or ("autofix:failed", True) in labelled:
             errs.append(f"a provider 429 read {said} with labels {labelled}, not deferred and unlabelled")
+        # A key the provider refuses for spend defers, halts the pass and opens one alarm that names neither the key nor a link.
+        spent = next(row["text"] for row in pr_review.recorded_errors() if row["reads"] == "spent")
+        def broke(pr, **kw):
+            raise forge.Unanswered(spent)
+        module.fix, opened, posted = broke, [], []
+        api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
+        for have in (None, {"number": 62}):
+            labelled[:], opened[:], posted[:] = [], [], []
+            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, have=have, **k: have if title == SPENT_TITLE else None), \
+                    mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))), \
+                    mock.patch.object(forge_pr, "fgj_api", api):
+                said = attempt("o/r", {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
+                                       "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
+            body = "".join(b for _, b in opened)
+            if said != "halted" or ("autofix:failed", True) in labelled or not any("verdict=deferred" in b for b in posted) \
+                    or len(opened) != (0 if have else 1) or (opened and ("2026-12-14T00:00:00" not in body or "https://" in body or "0" * 64 in body)):
+                errs.append(f"a key refused for spend, alarm {'open' if have else 'shut'}, read {said} with labels {labelled}, "
+                            f"{len(posted)} row(s) and alarms {opened}, not halted, deferred and one clean alarm at most")
+        # A miss whose lane output quotes Yi's own credit wording is the PR's: no alarm, no halt.
+        def lane(pr, **kw):
+            raise Missed('`just lane test` failed:\nerror[E0308]: mismatched types\n   |\n318 |         402 => "out of credits",\n'
+                         '   |                ^^^^^^^^^^^^^^^^ expected `u16`\nnote: REFUSED_402 holds Insufficient credits')
+        module.fix, opened[:], labelled[:] = lane, [], []
+        with mock.patch.object(forge_pr, "alarm_of", lambda *a, **k: None), mock.patch.object(forge_pr, "fgj_api", api), \
+                mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
+            said = attempt("o/r", {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
+                                   "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
+        if said not in ("missed", "failed") or opened:
+            errs.append(f"a miss quoting Yi's credit wording read {said} and opened {[t for t, _ in opened]}, not a plain miss")
+        for text in ("fatal: unable to access 'https://git.example/apex/yi.git/': The requested URL returned error: 403",
+                     "yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)",
+                     "the commit hook refused and printed nothing", "the fix changed nothing"):
+            if pr_review.key_refused_for_spend(text):
+                errs.append(f"a refusal that is no spent key read as one: {text!r}")
         # The label clears itself inside attempt(), where it runs: an aged failure row releases the PR
         # and an 11-hour one does not. Delete that branch and the first case reads stopped.
         module.conflicts = lambda pr, push=False: []
@@ -7297,6 +7357,10 @@ def checks():
                 cmd_autofix(type("A", (), {"number": None})())
             if reached:
                 errs.append(f"a pass under an open token alarm reached {reached}")
+            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, **k: {"number": 62} if title == SPENT_TITLE else None):
+                cmd_autofix(type("A", (), {"number": None})())
+            if reached:
+                errs.append(f"a pass under an open spent-key alarm reached {reached}")
     finally:
         forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids = keep_api, keep_repo, keep_ids
         for name, value in keep.items():
