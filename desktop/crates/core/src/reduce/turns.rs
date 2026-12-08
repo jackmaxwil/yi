@@ -152,6 +152,11 @@ pub(crate) enum Fact {
 }
 
 impl ToolCall {
+    /// What it printed: its text blocks, a line apart.
+    pub fn printed(&self) -> String {
+        join_text(&self.output, "\n")
+    }
+
     /// How long it ran: the server's own measure when the result carries one.
     pub fn duration(&self) -> Option<Millis> {
         let measured = self.details.get("durationMs").and_then(Value::as_u64);

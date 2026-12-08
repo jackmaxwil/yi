@@ -1,7 +1,8 @@
 //! A long, real-shaped conversation as wire lines, for the feel measurements.
 
-use yd_core::ids::Millis;
+use yd_core::ids::{Millis, ThreadId};
 use yd_core::msg::{Msg, step};
+use yd_core::reduce::threads::Thread;
 use yd_core::wire::replay::play;
 use yd_ui::win::Win;
 use yi_desktop::root;
@@ -44,6 +45,20 @@ pub fn feed(win: &Win, text: &str) -> Result<(), String> {
     let mut hub = win.hub.try_borrow_mut().map_err(|e| e.to_string())?;
     play(&mut hub.model, text).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// `count` threads in one project beside the open one, as the owner's sidebar lists them.
+pub fn many_threads(win: &Win, count: u64) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    for n in 0..count {
+        let mut thread = Thread::new(ThreadId::new(format!("feel-{n:04}")));
+        thread.cwd = "/Users/owner/Development/yi".to_owned();
+        thread.title = Some(format!("Make the sidebar keep its place, part {n}"));
+        thread.last_activity = Millis(1_794_679_000_000_u64.saturating_sub(n * 60_000));
+        hub.model.wire.threads.insert(thread.id.clone(), thread);
+    }
 }
 
 /// A window's state with the clock set and nothing connected.
