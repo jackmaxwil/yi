@@ -9,6 +9,7 @@ use crate::diffview;
 use crate::markdown;
 use crate::result_paint::CommandCache;
 use crate::wrap::{capped, clipped, wrap_line};
+use yi_types::message::Content;
 use yi_types::status_mark::StatusMark;
 use yi_types::subagent::{ChildActivity, ChildFlag};
 
@@ -80,6 +81,7 @@ pub struct ToolCell {
     /// The tool's own typed record — an edit's patch, a kernel cell's streams —
     /// merged from the call's arguments and its result.
     pub details: Value,
+    pub pictures: Vec<Content>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +299,11 @@ pub(crate) fn subject_spans(
     vec![Span::styled(subject.to_owned(), style)]
 }
 
+pub(crate) fn pictures(content: &[Content]) -> Vec<Content> {
+    let page = |block: &&Content| matches!(block, Content::Image { data, mime_type } if yi_types::image::is_page_picture(mime_type, data));
+    content.iter().filter(page).cloned().collect()
+}
+
 /// Read-only calls group under one bullet: a run of eight is one act of looking, and eight rows of it crowds out the answer.
 pub fn explore_verb(tool: &str) -> Option<&'static str> {
     (tool == "read")
@@ -471,7 +478,13 @@ impl ToolCell {
         }
         body.extend(self.action_lines(theme));
         let fold = (self.status, crate::section::head_rows(expanded));
-        crate::card::card(Line::from(spans), &chips, body, width, theme, fold)
+        let mut rows = crate::card::card(Line::from(spans), &chips, body, width, theme, fold);
+        for picture in self.pictures.iter().filter(|_| theme.run) {
+            if let Content::Image { data, mime_type } = picture {
+                rows.extend(markdown::picture_rows(mime_type, data, theme));
+            }
+        }
+        rows
     }
 
     /// The counts of the outcome as chips, and the digest that is prose rather than a count,
@@ -822,6 +835,7 @@ mod tests {
             elapsed_ms: 0,
             calls: 1,
             details: serde_json::json!({}),
+            pictures: Vec::new(),
         }
     }
 

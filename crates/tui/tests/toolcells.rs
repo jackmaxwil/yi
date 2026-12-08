@@ -68,6 +68,7 @@ fn a_running_tool_holds_no_rows_for_a_result_that_has_not_come() -> TestResult {
         elapsed_ms: 0,
         calls: 1,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     };
     let running = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0));
     cell.status = ToolStatus::Done;
@@ -182,6 +183,7 @@ fn source(tool: &str, arg: &str) -> ToolCell {
         elapsed_ms: 0,
         calls: 0,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     }
 }
 
@@ -321,6 +323,7 @@ fn edit_cell(path: &str) -> ToolCell {
             "added": 1,
             "removed": 1,
         }),
+        pictures: Vec::new(),
     }
 }
 
@@ -495,6 +498,7 @@ fn a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut() -> TestResult
             elapsed_ms: 0,
             calls: 1,
             details: serde_json::Value::Null,
+            pictures: Vec::new(),
         };
         flat(&cell.lines(80, &theme(), mode, 0))
     };

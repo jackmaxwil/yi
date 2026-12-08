@@ -5,8 +5,8 @@ shares: #2692 one additive session row block in the shared runtime and console f
 shares: #2691 the console offer hit row is additive beside that PR's changes
 shares: #2688 additive rows and one tool wiring line; no shared line changes
 shares: #2660 one additive wire_tools call in wiring.rs; not a rework
-growth: +843 session start, search and offer tools with their two-choice cards; weighed deleting the console hit wrapper, kept it because console pane ids are not TUI pane ids
-raise: tests +185, comments +6, crate console +93, crate runtime +440, crate tui +310
+growth: +844 session start, search and offer tools with their two-choice cards; weighed deleting the console hit wrapper, kept it because console pane ids are not TUI pane ids
+raise: tests +186, comments +6, crate console +93, crate runtime +441, crate tui +310
 ledger+: mail between sessions | `session_new` starts a real full session in the session store, not a child, `session_search` finds full sessions by transcript text or lists recent ones, and `offer` lets the user choose whether a task stays here or goes to a new parent session
 ledger+: TUI | a session tool card draws one `↗ Open session` row per session; an offer card draws `✓ Do <title> here` and `↗ Start <title> in a new parent` rows, all hit-tested like buttons
 ledger+: console right-click menu and pane close mark | a session tool card's action rows are hit-tested as `SessionOpen` controls, and an offer card's rows are hit-tested as `Offer` controls that send the chosen prompt

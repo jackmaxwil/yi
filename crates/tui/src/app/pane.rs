@@ -1,4 +1,5 @@
 use ratatui::layout::Rect;
+use yi_types::message::Content;
 
 use super::App;
 use crate::render::Chip;
@@ -154,8 +155,24 @@ impl App {
         self.scheduler.request();
     }
 
+    pub fn history_stamp(&self) -> (u64, u64) {
+        self.history.stamp()
+    }
+
+    pub fn chip_picture(&self, cell: usize, ordinal: usize) -> Option<(&str, &str)> {
+        match self.history.pictures(cell).get(ordinal)? {
+            Content::Image { data, mime_type } => Some((mime_type, data)),
+            _ => None,
+        }
+    }
+
     /// The block the nth chip of `cell` stands for, parsed from the answer once.
     pub fn chip_block(&self, cell: usize, ordinal: usize) -> Option<crate::markdown::Block> {
+        if !self.history.pictures(cell).is_empty() {
+            return self.chip_picture(cell, ordinal).map(|(mime, data)| {
+                crate::markdown::Block::Picture(mime.to_owned(), data.to_owned())
+            });
+        }
         crate::markdown::chip_blocks(self.history.source(cell)?)
             .into_iter()
             .nth(ordinal)

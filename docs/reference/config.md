@@ -116,6 +116,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `theme.toolColor` | the older single switch: on colours the call and the result; off leaves the call its own colour and the result grey, the defaults above. | console restart |
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
+| `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
 
 ## Local
 

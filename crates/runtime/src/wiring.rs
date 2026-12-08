@@ -349,6 +349,7 @@ fn wire_fetch(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir.to_path_buf())
     .with_log(log)
     .with_kernel_variables(wiring.kernels.clone())
@@ -687,6 +688,7 @@ pub(crate) fn worker_ipython(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir)
     .with_kernel_variables(wiring.kernels.clone())
     .with_family_dir(wiring.family_dir())
@@ -805,6 +807,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
     crate::session_tools::wire_tools(&mut tools, &wiring, session.store_id_hook()());
+    crate::handoff::wire(session, &wiring);
     crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));

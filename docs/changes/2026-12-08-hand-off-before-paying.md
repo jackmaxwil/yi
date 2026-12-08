@@ -1,4 +1,5 @@
 ---
+version: 0.1343.0
 issue: Refs #2751
 shares: #2727 it changes the fixer's daily cap, worker start and asker; this adds one check before the first paid turn and touches none of those
 ---
