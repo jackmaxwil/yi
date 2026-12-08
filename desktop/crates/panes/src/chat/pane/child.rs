@@ -102,7 +102,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 
 /// Shows the chat about `child` in front: the pane the window has, else a new tab beside
 /// the session's own chat, in the place work goes.
-fn open(win: &mut Win, tx: &mut Tx, child: Child) {
+pub(super) fn open(win: &mut Win, tx: &mut Tx, child: Child) {
     let Ok(thing) = child_address(&child.thread, &child.agent) else {
         return;
     };

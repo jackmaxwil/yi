@@ -4,7 +4,8 @@ pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
-mod scenes;
+pub mod moves;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tree;
@@ -57,6 +58,8 @@ pub struct Chat {
     pub tree: Option<tree::Open>,
     /// When Esc was last pressed in the empty composer: a second soon after opens the tree.
     pub esc: Option<std::time::Instant>,
+    /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
+    pub answers: Vec<(CallId, String)>,
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -172,6 +175,16 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::agents::swarm_128,
         },
         Scene {
+            name: "chat/asked",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::asked,
+        },
+        Scene {
+            name: "chat/answered",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::answered,
+        },
+        Scene {
             name: "chat/empty",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::empty,
@@ -215,7 +228,14 @@ pub const DEF: PaneDef = PaneDef {
             },
         },
     ],
-    commands: &[child::COMMAND, environment::COMMAND],
+    commands: &[
+        child::COMMAND,
+        environment::COMMAND,
+        moves::COMMANDS[0],
+        moves::COMMANDS[1],
+        moves::COMMANDS[2],
+        moves::COMMANDS[3],
+    ],
     settings: &[environment::ROW],
     tabs: Some(tab),
     on_tab: None,
@@ -412,6 +432,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     });
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
+    let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
+    let answered = chat.map(|chat| chat.answers.as_slice()).unwrap_or_default();
+    let question = pinned.and_then(|thread| {
+        let asked = crate::chat::question::waiting(thread);
+        crate::chat::question::card(tokens, &key, id, asked, answered)
+    });
     let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
     let opened = chat
         .and_then(|chat| chat.tree.as_ref())
@@ -452,6 +478,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                         .flatten(),
                 )
                 .children(card)
+                .children(question)
+                .children(goal)
                 .children(pinned)
                 .children(tree)
                 .child(foot),

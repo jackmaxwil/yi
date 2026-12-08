@@ -11,6 +11,7 @@ use yd_ui::win::{Hub, Win};
 use super::{DEF, scenes};
 
 mod agents;
+mod ask;
 mod composer;
 mod plan;
 mod tree;
