@@ -1,6 +1,7 @@
 ---
 issue: Closes #2747
 cut: none scripts/pr_autofix.py
+cut: none scripts/pr_autofix_cases.py
 shares: #2749 it adds one taped mark to `signed` in pr_autofix.py; this changes the daily report's counts, in other functions
 shares: #2727 it changes how the fixer's worker calls a model and prices it; this changes the daily report's counts, in other functions
 ---
