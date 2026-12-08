@@ -1,4 +1,5 @@
 ---
+version: 0.1346.0
 issue: Closes #2695
 raise: crate browser +9, crate console +17, crate runtime +2, crate tui +85, crate types +10, tests +142, comments +2
 growth: +96 tool result pictures: the card keeps the pictures its result carried and draws each as a view chip over the rows a pane draws it in (+40 in yi-tui, most of it the field every card literal now names), the console opens one live and on a press (+17), Yi Desktop draws it under the step through the notebook's own decoder (its own workspace, not counted here), one check of what a page may take as written shared by both clients (+10 in yi-types) and the picture page moved into yi-browser where both reach it (+9); weighed for deletion: a second picture path beside the chat page (not added: the live page that draws a fence draws this), a store of the bytes on disk (not added: the card holds what the session already holds), and drawing kernel charts in the chat as well (not added: the notebook already draws them)

@@ -1,4 +1,5 @@
 ---
+version: 0.1344.0
 issue: Refs #2481
 raise: crate console +74, crate runtime +2, crate tui +5, tests +37
 growth: +81 chat picture links: the console's live chat page takes a linked picture beside a fence (+60, with its test), the markdown keeps a picture's rows (+5) and the show guide teaches the link (+2); weighed for deletion: a second picture path beside the chat page (not added: the one page draws either) and a kitty placement per picture (not added: one live page, as fences already have)

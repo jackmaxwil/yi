@@ -1,4 +1,6 @@
 ---
+version: 0.1347.0
+decisions: D819
 issue: Closes #2676
 raise: crate acp +11, crate cli +5, crate console +510, crate runtime +181, crate types +27, tests +449
 growth: +774 watch background commands: the console's watch pane (+299 in `app/watch.rs`, about half of it the module's own tests), the read-only job terminal it draws in (+68 in `pty.rs`), `show`'s `job://` kind (+29), the worker's `_yi/job_output` answer and the `job://` read (+107), the wire shapes (+26) and the `console.autoWatch` setting (+20); weighed for deletion: a second text view for jobs (not added: the pane is the existing terminal pane fed from the job instead of a shell), a push stream from the worker (not added: the client asks from an offset, which needs no new subscription and survives a reconnect), and a separate setting store (not added: the key rides the settings table and applies live)
