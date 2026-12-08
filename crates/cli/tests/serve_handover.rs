@@ -196,6 +196,55 @@ fn a_replaced_install_hands_over_on_connect_and_every_session_resumes() -> TestR
     Ok(())
 }
 
+/// Eleven worktrees run development builds beside the installed server: one started off the
+/// install path keeps serving, and its worker, when a rebuild replaces its file under it.
+#[test]
+fn a_server_off_the_install_path_keeps_serving_when_its_file_is_replaced() -> TestResult {
+    let dir = Scratch::new("yi-handover-dev")?;
+    let home = dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(dir.join("target"))?;
+    let build = dir.join("target/yi");
+    if std::fs::hard_link(shipped(&home), &build).is_err() {
+        std::fs::copy(shipped(&home), &build)?;
+    }
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&build, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    new_session(&mut client, "n", &root)?;
+    let serving = worker_pids(&root)?;
+
+    let rebuilt = dir.join("rebuilt-yi");
+    std::fs::copy(shipped(&home), &rebuilt)?;
+    std::fs::rename(&rebuilt, &build)?;
+    let mut next = DaemonClient::connect(&socket)?;
+    let answer = next.request("i2", "initialize", json!({"protocolVersion": 2}));
+    assert!(
+        answer
+            .as_ref()
+            .is_ok_and(|answer| answer.get("result").is_some()),
+        "a rebuilt development server did not answer initialize itself: {answer:?}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "the server exited on a rebuild"
+    );
+    assert_eq!(
+        worker_pids(&root)?,
+        serving,
+        "a rebuild under the server retired its worker"
+    );
+    Ok(())
+}
+
 /// A new install that passes `--version` and can neither serve nor run a worker: the old server
 /// keeps the socket, its sessions load again on its own build, its ledger is written again, the
 /// request names the failure, and the next connect does not retry it.
@@ -372,6 +421,57 @@ fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
     assert!(
         listed.to_string().contains(session.as_str()),
         "{session} is not listed after the held upgrade ran: {listed}"
+    );
+    Ok(())
+}
+
+/// `yi doctor` is a read-only health check: against a stale installed server with every root
+/// idle it reads the server and moves nothing, where a client's `initialize` would hand over.
+#[test]
+fn doctor_against_a_stale_idle_server_moves_nothing() -> TestResult {
+    let dir = Scratch::new("yi-handover-doctor")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    new_session(&mut client, "n", &root)?;
+    let serving = worker_pids(&root)?;
+
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    install(&home, &release)?;
+    let doctor = crate::yi_bin::yi_command(&home)
+        .args([
+            "doctor",
+            "--json",
+            "--socket",
+            &socket.display().to_string(),
+        ])
+        .env("YI_KERNEL_PYTHON", "/nonexistent/python3")
+        .output()?;
+    let rows = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        rows.contains("daemon answers: yi"),
+        "yi doctor did not read the server: {rows}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "yi doctor made the server hand over"
+    );
+    assert_eq!(
+        worker_pids(&root)?,
+        serving,
+        "yi doctor retired the idle root's worker"
     );
     Ok(())
 }

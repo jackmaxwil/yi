@@ -731,8 +731,8 @@ mod tests {
         assert!(!on_forge("https://git.example.invalid"));
     }
 
-    /// The new binary syncs plugins, then moves a running server unless the install changed
-    /// nothing; a failed sync makes the update exit 1, and a failed update spawns nothing.
+    /// The new binary syncs plugins, then moves a running server unless nothing changed; a failed
+    /// sync exits 1, a refused move does not, and a failed update spawns nothing.
     #[cfg(unix)]
     #[test]
     fn the_installed_binary_is_asked_to_sync_its_plugins() -> Result<(), Box<dyn std::error::Error>>
@@ -743,7 +743,7 @@ mod tests {
         for (exit, code) in [(0, 0), (3, 1)] {
             let binary = tmp.join(format!("yi-{exit}"));
             let script = format!(
-                "#!/bin/sh\necho \"$@\" >> '{}'\nexit {exit}\n",
+                "#!/bin/sh\necho \"$@\" >> '{}'\n[ \"$1\" = plugin ] && exit {exit}\nexit 4\n",
                 argv.display()
             );
             std::fs::write(&binary, script)?;

@@ -222,15 +222,12 @@ fn spawn_ledger_writer(
 ) {
     let (sender, snapshots) = std::sync::mpsc::channel::<DaemonLedger>();
     let writer = std::thread::spawn(move || {
-        let tmp = path.with_extension("json.tmp");
         while let Ok(mut ledger) = snapshots.recv() {
             while let Ok(newer) = snapshots.try_recv() {
                 ledger = newer;
             }
-            if let Ok(text) = serde_json::to_string(&ledger)
-                && std::fs::write(&tmp, text).is_ok()
-            {
-                let _ = std::fs::rename(&tmp, &path);
+            if let Ok(text) = serde_json::to_string(&ledger) {
+                let _written = handover::replace_whole(&path, &text);
             }
         }
     });
@@ -444,8 +441,10 @@ impl Supervisor {
         match method.as_str() {
             "initialize" => {
                 let Some(id) = id else { return };
-                let held = self.swap.pending.is_some();
-                if self.options.upgrade_when_stale && !held && self.swap.image.stale().is_some() {
+                // Invariant: a probe is a read-only health check (`yi doctor`) and moves nothing.
+                let probe = frame.pointer("/params/_meta/yi/probe") == Some(&Value::Bool(true));
+                let stays = probe || self.swap.pending.is_some();
+                if self.options.upgrade_when_stale && !stays && self.swap.image.stale().is_some() {
                     let connect = handover::Trigger::Connect(client, id, frame);
                     let _queued = self.input.send(Input::Upgrade(connect));
                     return;
