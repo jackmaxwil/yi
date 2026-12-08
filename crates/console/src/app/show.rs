@@ -16,8 +16,6 @@ use crate::model::{PaneContent, SessionId};
 /// The owner's rule for `front`: "Front only if you are idle there"; this long without input.
 const IDLE: Duration = Duration::from_secs(10);
 
-const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
-
 const REFUSED_KIND: &str = "The console shows files, pages (an http or https address, or an \
     html, svg, png or jpg file), the notebook (a kernel:// address) and a background command (a \
     job:// address); this address is none.";
@@ -60,9 +58,11 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
         },
     };
     let path = Path::new(cwd).join(path);
-    let extension = path.extension().and_then(|ext| ext.to_str());
     let page = line.is_none()
-        && extension.is_some_and(|ext| PAGE_FILES.contains(&ext.to_ascii_lowercase().as_str()));
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(yi_tui::markdown::page_file_extension);
     Some(match page {
         true => Shown::PageFile(path),
         false => Shown::File(path, line),
@@ -419,6 +419,7 @@ mod tests {
         assert_eq!(at("HTTPS://example.com/"), web("HTTPS://example.com/"));
         assert_eq!(at("http://localhost:5173"), web("http://localhost:5173"));
         assert_eq!(at("out/chart.SVG"), page_file("/repo/out/chart.SVG"));
+        assert_eq!(at("out/index.HTM"), page_file("/repo/out/index.HTM"));
         assert_eq!(at("/abs/shot.jpeg"), page_file("/abs/shot.jpeg"));
         assert_eq!(
             at("yi://file/site/index.html"),

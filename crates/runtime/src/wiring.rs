@@ -347,6 +347,7 @@ fn wire_fetch(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir.to_path_buf())
     .with_log(log)
     .with_kernel_variables(wiring.kernels.clone())
@@ -685,6 +686,7 @@ pub(crate) fn worker_ipython(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir)
     .with_kernel_variables(wiring.kernels.clone())
     .with_family_dir(wiring.family_dir())

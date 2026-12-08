@@ -5129,6 +5129,56 @@ fn save_auto_side(frame: &Value) -> Vec<Value> {
     vec![ok(frame, json!({"rows": rows}))]
 }
 
+#[test]
+fn watch_setting_opens_a_background_command() -> TestResult {
+    let script = format!(
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         key alt-,\nwait-frame 3000 Models\n\
+         {}wait-frame 3000 Open Review beside\n{}\
+         wait-frame 3000 Watch commands\nkey enter\n\
+         wait-frame 5000 Compiling yi-console\nwait-frame 5000 [exited 0]\nquit\n",
+        "key right\n".repeat(7),
+        "key down\n".repeat(19),
+    );
+    run_frames_with(
+        "settings-watch",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("_yi/settings", settings_rows),
+            Step::Expect("_yi/set_default", save_auto_watch_and_background),
+            Step::Expect("_yi/job_output", job_output),
+        ],
+        &script,
+        SidebarMode::Full,
+        200,
+    )?;
+    Ok(())
+}
+
+fn save_auto_watch_and_background(frame: &Value) -> Vec<Value> {
+    if frame["params"] != json!({"id": "console.autoWatch", "value": true}) {
+        return refuse(frame, &format!("unexpected {}", frame["params"]));
+    }
+    let mut rows = yi_types::settings::rows();
+    for row in &mut rows {
+        if row.id == "console.autoWatch" {
+            row.value = json!(true);
+        }
+    }
+    vec![
+        ok(frame, json!({"rows": rows})),
+        update(
+            "s-alpha",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "status": "completed", "rawOutput": {"job": 3, "backgrounded": true}}),
+        ),
+    ]
+}
+
 fn refuse_depth(frame: &Value) -> Vec<Value> {
     vec![json!({"jsonrpc": "2.0", "id": frame["id"],
         "error": {"code": -32602, "message": "rlm.maxDepth takes at most 3"}})]

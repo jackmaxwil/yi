@@ -668,9 +668,10 @@ impl AcpState {
                 Ok(crate::review::why(&session, &self.cwd, params))
             }
             yi_types::acp::JOB_OUTPUT_METHOD => {
-                found?;
+                let (session, _) = found?;
                 let asked: yi_types::acp::AcpJobOutputParams = method::parse(params);
-                let output = yi_runtime::fetch::job_output(asked.job, asked.since);
+                let output =
+                    yi_runtime::fetch::job_output(session.job_owner(), asked.job, asked.since);
                 let output = output.ok_or((INVALID_PARAMS, format!("no job {}", asked.job)))?;
                 Ok(serde_json::to_value(output).unwrap_or(Value::Null))
             }

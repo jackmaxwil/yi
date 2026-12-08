@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -151,7 +151,7 @@ pub struct NotebookPage {
 
 const PICTURE_CAP: u64 = 8 << 20;
 
-pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
+pub fn picture_html(path: &Path) -> std::io::Result<String> {
     let size = std::fs::metadata(path)?.len();
     if size > PICTURE_CAP {
         return Err(std::io::Error::other(format!(
@@ -159,16 +159,10 @@ pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
         )));
     }
     let bytes = std::fs::read(path)?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default();
-    let mime = match extension.to_ascii_lowercase().as_str() {
-        "html" => return String::from_utf8(bytes).map_err(std::io::Error::other),
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        _ => "image/jpeg",
-    };
+    let mime = yi_browser::mime(Path::new(&path.to_string_lossy().to_ascii_lowercase()));
+    if mime == "text/html; charset=utf-8" {
+        return String::from_utf8(bytes).map_err(std::io::Error::other);
+    }
     let data = yi_types::encoding::base64(&bytes);
     Ok(format!(
         "<img alt=\"\" src=\"data:{mime};base64,{data}\" \
@@ -812,6 +806,17 @@ mod tests {
         std::fs::write(&photo, [0xFF, 0xD8, 0xFF])?;
         assert!(picture_html(&photo)?.contains("data:image/jpeg;base64,/9j/"));
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_picture_types_are_not_treated_as_jpeg() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-picture-unknown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let unknown = dir.join("photo.unknown");
+        std::fs::write(&unknown, b"data")?;
+        assert!(picture_html(&unknown)?.contains("data:application/octet-stream;base64,"));
+        std::fs::remove_dir_all(dir)?;
         Ok(())
     }
 

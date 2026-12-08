@@ -295,6 +295,22 @@ fn an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows() {
     assert_eq!(kept, VISUAL_ROWS, "the picture's rows under its chip");
 }
 
+#[test]
+fn htm_page_link_offers_a_view_chip() {
+    let reply = "![page](out/page.HTM?version=1)";
+    assert_eq!(
+        chip_blocks(reply),
+        [Block::File("out/page.HTM?version=1".to_owned())]
+    );
+    let mut theme = theme();
+    theme.run = true;
+    assert!(
+        render_answer(reply, 80, &theme)
+            .iter()
+            .any(|row| run_chip(row).is_some())
+    );
+}
+
 /// Dies with a one-line chart fence keeping one row, so the page drawn over it is a sliver.
 #[test]
 fn a_visual_fence_keeps_its_rows_for_the_page() {

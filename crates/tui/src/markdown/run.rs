@@ -18,12 +18,19 @@ pub enum Block {
     File(String),
 }
 
+pub fn page_file_extension(extension: &str) -> bool {
+    ["html", "htm", "svg", "png", "jpg", "jpeg"]
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
+
 /// A linked file a page engine draws: an image link to one ends its paragraph in a view chip.
 pub(super) fn is_page(dest: &str) -> bool {
     let path = dest.split(['?', '#']).next().unwrap_or_default();
-    let lower = path.to_ascii_lowercase();
-    let drawn = [".html", ".svg", ".png", ".jpg", ".jpeg"];
-    !path.contains("://") && drawn.iter().any(|ext| lower.ends_with(ext))
+    !path.contains("://")
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| page_file_extension(ext))
 }
 
 pub(super) fn view_chip(theme: &Theme) -> [Span<'static>; 2] {
