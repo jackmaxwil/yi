@@ -533,6 +533,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         engine: configured_engine(),
         chrome_pin: chrome_pin(),
         home: std::env::var("HOME").ok(),
+        remote: None,
         theme: config().theme.clone(),
         ensure_daemon: ensure,
     };

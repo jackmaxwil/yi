@@ -495,6 +495,7 @@ impl App {
             }
             return;
         };
+        let title = self.ask_title(&params.title);
         let Some(PaneContent::Session {
             chat: Some(chat), ..
         }) = self
@@ -513,7 +514,7 @@ impl App {
             options: params.options,
         });
         let _ = chat.events.0.send(UiEvent::Ask(AskRequest {
-            title: params.title.clone(),
+            title,
             description: params
                 .description
                 .clone()

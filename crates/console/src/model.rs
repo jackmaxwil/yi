@@ -435,6 +435,15 @@ pub struct Tab {
     pub chip_terminal: Option<PaneId>,
 }
 
+/// The other machine's daemon this console joined: this machine's disk is not the one its
+/// sessions work on.
+#[derive(Debug, Clone)]
+pub struct RemoteHome {
+    pub host: String,
+    pub ssh: String,
+    pub workspace: Option<String>,
+}
+
 pub enum Mode {
     Normal,
     Prefix,
@@ -496,6 +505,7 @@ pub struct ConsoleState {
     pub notebook_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub chat_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub home: Option<String>,
+    pub remote: Option<RemoteHome>,
     /// The Files sidebar on the right edge; it stays up while a file opens in a pane beside it.
     pub files: Option<crate::files::Files>,
     /// A press on a panel source, a drag of it once it moves; the zone under the pointer is lit.
@@ -564,6 +574,7 @@ impl ConsoleState {
             notebook_page: None,
             chat_page: None,
             home: None,
+            remote: None,
             files: None,
             snap: None,
             pointer: "",
