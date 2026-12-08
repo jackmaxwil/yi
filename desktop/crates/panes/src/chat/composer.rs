@@ -36,6 +36,7 @@ use crate::chat::pane::shown;
 use crate::copy::labels;
 
 pub(crate) mod history;
+mod image;
 mod paste;
 mod slash;
 
@@ -534,7 +535,9 @@ impl Composer<'_> {
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .on_edit(move |win: &mut Win| edit(win, pane))
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
-            .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| paste::take(win, pane, pasted))
+            .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| {
+                image::take(win, pasted.image()) || paste::take(win, pane, pasted)
+            })
             .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();

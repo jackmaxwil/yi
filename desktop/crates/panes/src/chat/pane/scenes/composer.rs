@@ -35,3 +35,26 @@ pub(crate) fn paste_folded(hub: &mut Hub) {
     super::mockup(hub);
     typed(hub, "Why does this fail? [Paste #1, +40 lines]");
 }
+
+/// A screenshot pasted into the box: its chip waits in the tray above it, the box empty.
+pub(crate) fn image_pasted(hub: &mut Hub) {
+    use yd_core::address::attach::AttachMsg;
+    use yd_core::address::thing::Thing;
+    use yd_core::address::uri::Address;
+    use yd_core::kind::Kind;
+    super::mockup(hub);
+    let path = "/Users/me/Library/Application Support/Yi Desktop/pasted/image-5f1c.png";
+    let Ok(address) = Address::new(Kind::File, path) else {
+        return;
+    };
+    let label = "Pasted image 1440×900".to_owned();
+    let thing = Thing {
+        label,
+        address,
+        excerpt: None,
+    };
+    let _ = yd_core::msg::step(
+        &mut hub.model,
+        yd_core::msg::Msg::Attach(AttachMsg::Toggle(thing)),
+    );
+}

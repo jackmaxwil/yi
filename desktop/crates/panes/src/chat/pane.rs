@@ -202,6 +202,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::composer::paste_folded,
         },
         Scene {
+            name: "chat/image-pasted",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::image_pasted,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {

@@ -39,6 +39,7 @@ mod opens;
 mod outside;
 mod panes;
 mod paste;
+mod pasted_image;
 mod peek;
 mod pinned;
 mod places;
