@@ -479,6 +479,26 @@ fn a_client_gone_mid_call_does_not_hold_the_worker() -> TestResult {
     Ok(())
 }
 
+/// Dies with a client's `isError` reply reaching the model as a success, or without its words.
+#[test]
+fn a_reply_the_client_marks_an_error_is_an_error_the_model_reads() -> TestResult {
+    let (_dir, mut worker, _session, frames) = calling(
+        "is-error",
+        json!([quick()]),
+        json!({"city": "Atlantis"}),
+        "_yi/tool_call",
+    )?;
+    let failed =
+        json!({"content": [{"type": "text", "text": "no such city: Atlantis"}], "isError": true});
+    worker.answer(frames.last().ok_or("no call")?, failed)?;
+    let frames = worker.until(idle)?;
+    assert_eq!(
+        tool_result(&frames)?,
+        ("no such city: Atlantis".to_owned(), true)
+    );
+    Ok(())
+}
+
 /// Dies with a reply that is not a tool result, or holds a block the model cannot read, passing
 /// as one.
 #[test]
@@ -698,7 +718,14 @@ fn each_limit_passes_at_its_value_and_is_refused_one_past() -> TestResult {
             with("inputSchema", json!({"type": "string"})),
             "tool `lookup`: its inputSchema must be an object schema, with \"type\": \"object\"",
         ),
-        (json!([lookup(), lookup()]), "tool `lookup` is lent twice"),
+        (
+            json!([lookup(), lookup()]),
+            "tool `lookup` is lent twice, first as `lookup`; lent names differ ignoring case",
+        ),
+        (
+            json!([lookup(), {"name": "Lookup", "description": "", "inputSchema": {"type": "object"}}]),
+            "tool `Lookup` is lent twice, first as `lookup`; lent names differ ignoring case",
+        ),
         (
             json!({"name": "lookup"}),
             "_meta.yi.tools: invalid type: map, expected a sequence",
@@ -966,8 +993,8 @@ fn through_the_daemon_only_the_lender_is_asked_and_its_leaving_takes_the_tools_b
             true => assert_eq!((text.as_str(), failed), ("from the lender", false)),
             false => assert!(
                 failed
-                    && text.contains(
-                        "got no result: the client that lent it detached before answering"
+                    && text.ends_with(
+                        "got no result: the client that lent it is gone; it may or may not have run"
                     ),
                 "{text}"
             ),

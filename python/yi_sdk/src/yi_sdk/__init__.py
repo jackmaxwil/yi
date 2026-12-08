@@ -227,11 +227,14 @@ class Pipe:
             return False
 
     def lend(self, lent, args, reply):
-        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result."""
+        """A lent tool's call on its own thread: the reader goes on, and a raise is a failed result;
+        a KeyboardInterrupt or SystemExit is answered too, then raised on."""
         try:
             self.write(reply(True, lent.invoke(args)))
-        except Exception as error:
+        except BaseException as error:
             self.write(reply(False, error))
+            if not isinstance(error, Exception):
+                raise
 
     def do(self, effect, deadline=None):
         if effect[0] == "send":

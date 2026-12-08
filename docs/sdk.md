@@ -694,10 +694,28 @@ the session opens, as `Failed` carrying Yi's message. `timeout=` is the seconds 
 answer (`timeoutMs`; 60 s when absent) before failing the call. Pass tools as `tools=[...]` to
 `ask`, `run`, `session` or `connect(...).session`.
 
-Yi checks a call's arguments against the schema before the program hears of it, so arguments that
-do not fit never reach the function, and the call is asked like any command of unknown effect:
-`approve=` sees a `ToolCall` with `tool` the lent name and `args` the arguments, and without a
-function the default `auto` mode refuses it.
+Yi refuses the session at open, as `Failed` naming the limit, past any of these: 32 tools, a
+description (the docstring) of 4096 bytes, an input schema of 16384 bytes as compact JSON, and a
+wait of 1 ms to 600 s (`CLIENT_TOOL_WAIT_MAX_MS`, 600000). `timeout=` is rounded to whole
+milliseconds, so one under a millisecond is a wait of 0 and refused like one past 600 s. A
+parameter typed `X | None` with no default is left out of `required`: when the model omits it, the
+function gets `None`; a parameter with a default gets its default.
+
+Arguments that do not fit never reach the function. Yi checks a call's arguments against the
+schema before the program hears of it, and the SDK refuses an argument the function does not
+declare before calling it: the model reads `TypeError: lookup takes no argument country; it takes
+city, units, so the call was refused before it ran`. The call is then asked like any command of
+unknown effect, whatever the session's rules: `approve=` sees a `ToolCall` with `tool` the lent
+name and `args` the arguments, Yi's classifier never answers it, `approve="yolo"` runs it unasked,
+and with no function `auto` and `ask` refuse it. A session started with `deny_read`, `deny_write`
+or `deny_url` refuses every lent call, since Yi cannot see what the function reaches. On a daemon
+session with no `approve=`, an ask from this program's own turn is refused, and an ask from a turn
+it did not start (a person's, another program's) is left unanswered for that client. Only the
+model calls a lent tool: a kernel cell that calls one is refused. A lent tool has that one
+permission class and `@yi.tool` takes no `kind=`: the tool runs inside the program, and the
+program's own `approve=` already decides each call. The SDK has no helper that installs a function
+as a permanent tool for every session; such a tool is an executable under `~/.yi/tools`, as
+[YI_DESIGN.md §7.1](YI_DESIGN.md#71-table-and-trait) describes.
 
 A lent function runs in this program's own process, with this program's rights, on arguments the
 model chose. Yi's schema check and the person's approval stand between them, but the schema checks
@@ -710,12 +728,18 @@ never stops the reader, and two calls in flight are answered each by its own; Yi
 session's lent calls one at a time today. A `str` return is the result as is, anything else
 compact JSON; an `Exception`, or a value JSON cannot hold, is a failed result reading
 `TypeName: message` (the exception's own message, so keep secrets and paths out of it), never a
-traceback, and the session goes on. A call past its `timeout` is a failed result naming the wait;
-the function is not stopped, and its late return is dropped by Yi and by a closed session alike,
+traceback, and the session goes on. A `KeyboardInterrupt` or `SystemExit` in the function, or an
+`async` one's cancellation, is answered the same way first and then raised on. The model reads at
+most 65536 bytes of a reply; a longer one is cut at a character with a `[… kept K of N bytes of the
+client's reply: CLIENT_TOOL_REPLY_MAX is 65536 …]` row. A call past its `timeout` is a failed
+result naming the wait; the function is not stopped, and its late return is dropped by Yi and by a closed session alike,
 without an error. Closing a session, or the end of `asyncio.run`, does not wait for a function
 still running. Through `yi serve` one client lends a
 session its tools at a time: while the lender is attached, another program's `tools=` on that
-session is refused, and the lender's leaving takes them back. Children do not see lent tools.
+session is refused, and the lender's leaving takes them back: a call in flight fails saying it
+may or may not have run, and a call made after the lender left fails saying it never reached it.
+A private session ends with its program, so a call in flight then is never answered; when the
+session is reopened, the model reads `No result provided` for it. Children do not see lent tools.
 
 ### Test your own program (`examples/faux_test.py`)
 

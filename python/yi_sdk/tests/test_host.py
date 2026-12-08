@@ -1,6 +1,6 @@
 """Child verbs' replies and refusals as the binary recorded them (crates/types/tests/fixtures/acp/host),
 and `@yi.tool`'s checks at decoration time, with no binary."""
-import dataclasses, json, pathlib, socket, threading, types, unittest
+import asyncio, dataclasses, json, pathlib, socket, threading, types, unittest
 
 import yi_sdk
 import yi_sdk.aio
@@ -320,6 +320,13 @@ class Tools(unittest.TestCase):
                 yi_sdk.tool(fn, name=name)
         self.assertEqual(yi_sdk.tool(fine, name="x" * 64).name, "x" * 64)
 
+    def test_a_permission_kind_is_no_word_of_a_lent_tool(self):
+        def fine(city: str): ...
+        for made in (lambda: yi_sdk.tool(kind="read"), lambda: yi_sdk.tool(fine, kind="read")):
+            with self.assertRaises(TypeError) as raised:
+                made()
+            self.assertIn("unexpected keyword argument 'kind'", str(raised.exception))
+
     def test_a_reply_is_text_compact_json_or_the_exceptions_type_and_message(self):
         result = lambda ok, value: json.loads(_core.tool_reply("t1", ok, value))["result"]
         self.assertEqual(result(True, "Oslo: 4C"), {"content": [{"type": "text", "text": "Oslo: 4C"}]})
@@ -350,6 +357,76 @@ class Tools(unittest.TestCase):
             got = {r["id"]: r["result"]["content"][0]["text"] for r in (json.loads(replies.readline()) for _ in "ab")}
         pipe.close()
         self.assertEqual(got, {"t1": "met", "t2": "second 2"})
+
+    def lent_reply(self, fn, args):
+        """The `_yi/tool_call` reply the blocking pipe sends for one call of `fn` with `args`."""
+        ours, yis = socket.socketpair()
+        pipe = yi_sdk.Pipe(ours.makefile("r"), ours.makefile("w"), sock=ours)
+        for effect in _core.Core({"tools": [fn]}).lend("t1", {"name": fn.name, "arguments": args}):
+            pipe.do(effect)
+        with yis, yis.makefile("r") as replies:
+            yis.settimeout(10)
+            got = json.loads(replies.readline())["result"]
+        pipe.close()
+        return got
+
+    def test_an_omitted_optional_is_none_and_a_defaulted_one_keeps_its_default(self):
+        @yi_sdk.tool
+        def lookup(city: str, units: str | None, days: int | None = 3) -> str:
+            return f"{city} {units} {days}"
+        self.assertEqual(lookup.declaration["inputSchema"]["required"], ["city"])
+        self.assertEqual(self.lent_reply(lookup, {"city": "Oslo"}), {"content": [{"type": "text", "text": "Oslo None 3"}]})
+
+    def test_an_undeclared_argument_is_refused_naming_it_and_the_declared_ones_unrun(self):
+        ran = []
+
+        @yi_sdk.tool
+        def lookup(city: str, units: str | None = None) -> str:
+            ran.append(city)
+            return city
+        got = self.lent_reply(lookup, {"city": "Oslo", "country": "NO"})
+        self.assertEqual(got, {"isError": True, "content": [{"type": "text", "text": (
+            "TypeError: lookup takes no argument country; it takes city, units, so the call was refused before it ran")}]})
+        self.assertEqual(ran, [])
+
+    def test_a_keyboard_interrupt_in_a_blocking_tool_is_answered_then_raised_on(self):
+        @yi_sdk.tool
+        def lookup(city: str) -> str:
+            raise KeyboardInterrupt("stop")
+        raised, hook = [], threading.excepthook
+        threading.excepthook = lambda args: raised.append(args.exc_type)
+        try:
+            got = self.lent_reply(lookup, {"city": "Oslo"})
+        finally:
+            threading.excepthook = hook
+        self.assertEqual(got, {"isError": True, "content": [{"type": "text", "text": "KeyboardInterrupt: stop"}]})
+        self.assertEqual(raised, [KeyboardInterrupt])
+
+    def test_a_cancelled_async_tool_is_answered_and_stays_cancelled(self):
+        started = asyncio.Event()
+
+        @yi_sdk.tool
+        async def lookup(city: str) -> str:
+            started.set()
+            await asyncio.Event().wait()
+
+        async def run():
+            ours, yis = socket.socketpair()
+            pipe = yi_sdk.aio.Pipe(*await asyncio.open_connection(sock=ours))
+            for effect in _core.Core({"tools": [lookup]}).lend("t1", {"name": "lookup", "arguments": {"city": "Oslo"}}):
+                await pipe.do(effect)
+            await asyncio.wait_for(started.wait(), 10)
+            (task,) = pipe.lent
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            with yis, yis.makefile("r") as replies:
+                yis.settimeout(10)
+                got = json.loads(replies.readline())["result"]
+            pipe.w.close()
+            return task.cancelled(), got
+        cancelled, got = asyncio.run(run())
+        self.assertTrue(cancelled)
+        self.assertEqual(got, {"isError": True, "content": [{"type": "text", "text": "CancelledError"}]})
 
 
 if __name__ == "__main__":
