@@ -1,4 +1,5 @@
 ---
+version: 0.1334.0
 issue: Closes #2742
 cut: none crates/acp/src/daemon/lend.rs
 cut: none docs/sdk.md
