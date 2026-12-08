@@ -1,6 +1,6 @@
 //! Tool rows and the receipt an answered ask leaves under its step.
 
-use rune::{Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, rich, row, text};
+use rune::{Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, memo, rich, row, text};
 use yd_core::address::in_folder;
 use yd_core::address::uri::Address;
 use yd_core::grid::step::GridMsg;
@@ -8,6 +8,7 @@ use yd_core::ids::Millis;
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::jobs::JobCall;
 use yd_core::reduce::pointed;
 use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::tokens::Tokens;
@@ -382,12 +383,41 @@ pub(crate) fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
 /// One step: icon, verb, target and result, opened in place by a press or Return; an answered
 /// ask leaves its receipt under it, and a lost one says so.
 pub fn step(frame: &Frame, call: &ToolCall) -> El {
-    let tokens = frame.tokens;
     let key = format!("{}.step.{}", frame.key, call.id.as_str());
+    let job = frame.transcript.job_call(call);
+    let settled = matches!(
+        call.state,
+        ToolState::Done | ToolState::Failed | ToolState::Lost
+    );
+    if job.is_some() || !settled {
+        return built(frame, call, key, job);
+    }
+    // Incident: every tool row of the open turn was built again on each keystroke. Kept under
+    // a key outside `.step.`, which pick mode reads as a step's own row.
+    let kept = format!("{}.called.{}", frame.key, call.id.as_str());
+    let reader = (
+        frame.steps.contains(&call.id),
+        frame.folder,
+        frame.pane,
+        frame.stamp,
+    );
+    let version = (call.version(), reader);
+    memo(kept, version, || built(frame, call, key, None))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls whose rows were built, in order, for the test that a settled row is kept.
+    pub(crate) static BUILT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> El {
+    #[cfg(test)]
+    BUILT.with_borrow_mut(|built| built.push(call.id.as_str().to_owned()));
+    let tokens = frame.tokens;
     if let Some(watch) = yd_core::reduce::jobs::Watched::read(&call.details) {
         return waits::watched(tokens, &key, &watch);
     }
-    let job = frame.transcript.job_call(call);
     let ran = waits::elapsed(call, frame.now);
     let (icon, verb) = match &job {
         Some(job) => (&waits::CLOCK, waits::verb(job.standing).to_owned()),
