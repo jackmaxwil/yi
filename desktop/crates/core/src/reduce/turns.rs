@@ -199,7 +199,8 @@ impl Message {
         }
     }
 
-    pub(crate) fn calls(&self) -> impl Iterator<Item = &str> {
+    /// The ids of the tool calls it makes, read in place.
+    pub fn calls(&self) -> impl Iterator<Item = &str> {
         let blocks = match &self.body {
             Body::Message(message) => match message.as_ref() {
                 AgentMessage::Assistant { content, .. } => content.as_slice(),

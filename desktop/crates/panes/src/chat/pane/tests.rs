@@ -320,8 +320,8 @@ fn a_tap_focuses_the_composer_and_what_is_typed_shows_and_sends() -> Result<(), 
     Ok(())
 }
 
-/// Two thousand turns: the pane opens at the newest answer with the fold said above, and a
-/// reader who scrolls up is offered the way back.
+/// Two thousand turns: the pane opens at the newest answer, a reader who scrolls up is offered
+/// the way back, and the first turn is drawn open where the scroll reaches it.
 #[test]
 fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<dyn Error>> {
     let built = std::time::Instant::now();
@@ -330,8 +330,8 @@ fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<
     println!("2,000 turns: built and first drawn in {opened:.1} ms");
     let tree = rt.elements();
     assert!(
-        has(&tree, "[…] 50 of 1999 earlier turns folded here"),
-        "the fold is not said"
+        !has(&tree, "Question 0"),
+        "the first turn is laid out with the window far from it"
     );
     let view = tree
         .iter()
@@ -354,6 +354,16 @@ fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<
     assert!(
         has(&rt.elements(), "Jump to latest"),
         "scrolled up, no way back"
+    );
+    rt.update(|_, tx| tx.scroll_into_view("chat-0.turns.1".to_owned()));
+    for _ in 0..8 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    assert!(
+        has(&tree, "Question 0") && has(&tree, "Answer 0"),
+        "the first turn is not drawn open: {}",
+        texts(&tree)
     );
     Ok(())
 }
@@ -503,22 +513,28 @@ fn press(rt: &mut Runtime<Win>, key: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// An earlier turn is drawn whole under its line, and a press on the line folds it to it.
 #[test]
-fn a_finished_turn_folds_to_what_it_asked_and_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+fn a_finished_turn_shows_under_what_it_asked_and_folds_on_a_press() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(scenes::dogfood, (336.0, 750.0))?;
-    let folded = inside(&rt.elements(), "chat-0.turn.1")?;
+    let line = inside(&rt.elements(), "chat-0.turn.1")?;
     assert!(
-        folded.contains("What does this project do?") && folded.contains("26.0 s"),
-        "the fold says {folded:?}"
+        line.contains("What does this project do?") && line.contains("26.0 s"),
+        "the line says {line:?}"
     );
     assert!(
+        has(&rt.elements(), "Tally sums CSV text."),
+        "an earlier turn shows its answer"
+    );
+    press(&mut rt, "chat-0.turn.1")?;
+    assert!(
         !has(&rt.elements(), "Tally sums CSV text."),
-        "folded, it hides the answer"
+        "a press folds the turn to its line"
     );
     press(&mut rt, "chat-0.turn.1")?;
     assert!(
         has(&rt.elements(), "Tally sums CSV text."),
-        "a press opens the turn"
+        "a second press opens it again"
     );
     Ok(())
 }

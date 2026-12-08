@@ -136,8 +136,8 @@ fn spawning(model: &mut Model) -> u64 {
 }
 
 /// A written family under one step of a new thread, `took` after the step began. With no
-/// `by` the trail names no step for them.
-pub(crate) fn family(hub: &mut Hub, kids: &[(&str, Kid)], by: Option<&str>, took: u64) {
+/// `by` the trail names no step for them. The thread's next event number.
+pub(crate) fn family(hub: &mut Hub, kids: &[(&str, Kid)], by: Option<&str>, took: u64) -> u64 {
     let seq = spawning(&mut hub.model);
     let mut written = Kids {
         model: &mut hub.model,
@@ -155,10 +155,39 @@ pub(crate) fn family(hub: &mut Hub, kids: &[(&str, Kid)], by: Option<&str>, took
         );
         written.add(name, *kid);
     }
+    let seq = written.seq;
     step(
         &mut hub.model,
         Msg::Tick(Millis(ASKED.saturating_add(took))),
     );
+    seq
+}
+
+/// One child still reading under a step whose turn has ended, and a second turn after it.
+#[cfg(test)]
+pub(crate) fn outlived(hub: &mut Hub) {
+    let seq = family(hub, &[("b", Kid::Working("b.rs"))], Some(CALL), 20_000);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq,
+    };
+    let ended = assistant(r#"{"type":"text","text":"b is reading."}"#, 1, "0");
+    let asked = user(&quote("What is b reading?"));
+    let said = assistant(r#"{"type":"text","text":"It is still on b.rs."}"#, 1, "0");
+    s.at(ASKED.saturating_add(30_000))
+        .event(&format!(
+            r#"{{"type":"tool_execution_end","toolCallId":"{CALL}","toolName":"ipython","result":{{"content":[{{"type":"text","text":"started b"}}],"details":{{}}}},"isError":false}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_start","message":{ended}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{ended}}}"#))
+        .event(r#"{"type":"agent_end","messages":[]}"#)
+        .at(ASKED.saturating_add(40_000))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{asked}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#))
+        .event(&format!(r#"{{"type":"message_start","message":{said}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{said}}}"#))
+        .event(r#"{"type":"agent_end","messages":[]}"#);
 }
 
 /// The real recording of one child a moment before it asks: it runs its first call.
