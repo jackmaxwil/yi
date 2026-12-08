@@ -200,6 +200,12 @@ pub fn repo<'a>(model: &'a Model, project: &str) -> Option<&'a Row> {
     named.or_else(|| git_rows(model).find(|row| row.id.as_str() == "repo"))
 }
 
+/// Paths the git feed's own repository has changed: its `change:` rows, which name no project.
+pub fn changed(model: &Model) -> usize {
+    let changes = git_rows(model).filter(|row| row.id.as_str().starts_with("change:"));
+    changes.count()
+}
+
 /// The branch `project`'s repository is based on, when the git feed names the project.
 pub fn base<'a>(model: &'a Model, project: &str) -> Option<&'a str> {
     let named = git_rows(model).find(|row| row.words("project") == Some(project));

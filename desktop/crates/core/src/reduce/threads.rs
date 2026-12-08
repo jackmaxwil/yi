@@ -196,6 +196,19 @@ impl Thread {
         ledger.map_or(0.0, |ledger| ledger.cost_total) + self.transcript.since.cost
     }
 
+    /// The share of what the requests held that was read from cache, in whole percent, once a
+    /// read happened; 0% where one was expected needs a cache price the server does not send.
+    pub fn cached(&self) -> Option<u64> {
+        let since = &self.transcript.since;
+        let ledger = self.usage.ledger.as_ref();
+        let wide = |n: i64| u64::try_from(n).unwrap_or(0);
+        let (cached, uncached) =
+            ledger.map_or((0, 0), |l| (wide(l.cached_tokens), wide(l.uncached_tokens)));
+        let read = cached.saturating_add(uncached).saturating_add(since.read.0);
+        let cached = cached.saturating_add(since.cached.0);
+        (cached > 0).then(|| cached.saturating_mul(100).checked_div(read))?
+    }
+
     /// Answers came and none reported usage: a provider that sends none gives zeros, and
     /// zero tokens at no cost is not what was spent.
     pub fn unreported(&self) -> bool {

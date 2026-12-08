@@ -693,6 +693,16 @@ fn every_built_pane_of_everything_draws_its_own_mockup_state() -> Check {
 }
 
 #[test]
+fn the_status_bar_counts_changed_paths_beside_the_branch_and_the_cache_share() -> Check {
+    let shown = runtime("shell/cached")?.elements();
+    let bar = row_text(&shown, "shell.status-bar")?;
+    assert!(bar.contains("rate-limit-uploads +2 ↑2 ↓0"), "{bar:?}");
+    // The five recorded requests held 24,400 tokens, 18,400 of them read from cache.
+    assert!(bar.contains("75% cached"), "{bar:?}");
+    Ok(())
+}
+
+#[test]
 fn the_status_bar_says_the_servers_version_and_how_long_it_took_to_answer() -> Check {
     let shown = runtime("shell/mockup")?.elements();
     let bar = row_text(&shown, "shell.status-bar")?;

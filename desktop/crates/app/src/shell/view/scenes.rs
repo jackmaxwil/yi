@@ -27,6 +27,8 @@ const ALLOWED: &str = include_str!("../../../../../fixtures/wire/approval-allow.
 const EMPTY: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl");
 /// A real server's turn whose child asked its parent, was answered and finished.
 const ASKS: &str = include_str!("../../../../../fixtures/wire/child-ask.jsonl");
+/// A real server's turn whose replies read from cache, ending on a question, then its answer.
+const CACHED: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -49,6 +51,11 @@ pub const SCENES: &[Scene] = &[
         name: "shell/mockup",
         stage: Stage::App,
         setup: mockup,
+    },
+    Scene {
+        name: "shell/cached",
+        stage: Stage::App,
+        setup: cached,
     },
     Scene {
         name: "shell/pinned",
@@ -160,6 +167,22 @@ fn git(hub: &mut Hub) {
     step(
         &mut hub.model,
         Msg::Feed(feed, FeedEvent::Status(FeedStatus::Live)),
+    );
+}
+
+/// [`CACHED`] shown, with its repository reporting two changed paths.
+fn cached(hub: &mut Hub) {
+    played(hub, CACHED);
+    git(hub);
+    let feed = yd_sources::git::FEED;
+    for path in ["src/reader.rs", "notes.md"] {
+        let row = Row::new(format!("change:{path}")).text("path", path);
+        step(&mut hub.model, Msg::Feed(feed, FeedEvent::Upsert(row)));
+    }
+    yd_ui::shown::pick(
+        hub,
+        MAIN,
+        ThreadId::new("01a25460-3f4c-7d4c-ad86-f855d1828b03"),
     );
 }
 
