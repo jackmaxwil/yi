@@ -293,8 +293,10 @@ impl Wire {
                 None => return,
             },
             (PIN, _) => {
-                let pinned = self.threads.get(thread).and_then(|thread| thread.pinned);
-                (request::PIN, request::pin(thread, pinned.is_none()))
+                let known = self.threads.get(thread);
+                let pinned = known.and_then(|thread| thread.pinned);
+                let cwd = known.map_or("", |thread| thread.cwd.as_str());
+                (request::PIN, request::pin(thread, pinned.is_none(), cwd))
             }
             // A command this table lacks, or one that needs words and has none.
             _ => return,

@@ -137,8 +137,13 @@ pub fn set_option(thread: &ThreadId, option: &str, value: &str) -> Value {
     json!({"sessionId": thread, "configId": option, "type": "id", "value": value})
 }
 
-pub fn pin(thread: &ThreadId, pinned: bool) -> Value {
-    json!({"sessionId": thread, "pinned": pinned})
+/// A pin names the thread's folder, as the console's does, so the server need not find it.
+pub fn pin(thread: &ThreadId, pinned: bool, cwd: &str) -> Value {
+    let mut params = json!({"sessionId": thread, "pinned": pinned});
+    if !cwd.is_empty() {
+        params["cwd"] = Value::from(cwd);
+    }
+    params
 }
 
 /// A new thread branched from `entry`: keeping it when `at`, else leaving it out.
