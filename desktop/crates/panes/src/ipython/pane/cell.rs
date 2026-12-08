@@ -376,7 +376,7 @@ thread_local! {
 
 /// The picture decoded, found again while its key names the same body; its length and last
 /// characters tell two bodies apart, since a faux model's call ids repeat across threads.
-fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32))> {
+pub(crate) fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32))> {
     let tail: String = picture.data.chars().rev().take(64).collect();
     let body = (picture.data.len(), tail);
     SHOWN.with(|kept| {

@@ -1,4 +1,5 @@
-//! Terminal pane: shell tabs, and a read-only tab of the agent's commands.
+//! Terminal pane: shell tabs, a read-only tab of the agent's commands, and a background job's
+//! output when the pane watches one.
 
 use rune::{Cx, El, ScrollSpec, Tx, col, row, text};
 use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd, Table};
@@ -6,6 +7,8 @@ use yd_core::ids::{FeedId, PaneId, RowId, TabId, WindowId};
 use yd_core::model::Model;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::jobs::watch::{self, MAX_LINES, Watch, Watched};
+use yd_core::reduce::pointed::handoff::{self, Handoff};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::row::Row;
@@ -42,7 +45,7 @@ pub const DEF: PaneDef = PaneDef {
         },
     ],
     commands: &[],
-    settings: &[],
+    settings: &[watch::ROW],
     tabs: Some(tabs),
     on_tab: Some(on_tab),
     finder: None,
@@ -53,6 +56,12 @@ const AGENT: TabId = TabId(0);
 
 /// The pane's tabs for its bar: one a shell, then the agent's commands, and a `+`.
 fn tabs(pane: &PaneCx<'_>) -> Tabs {
+    if let Some(watched) = watched(pane) {
+        return job_tab(pane, &watched);
+    }
+    if let Some(handoff) = handoff::of_pane(pane.model(), pane.pane) {
+        return handoff_tab(pane.model(), handoff);
+    }
     let Some(shells) = pane.state::<Shells>() else {
         return Tabs::default();
     };
@@ -92,6 +101,14 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
 
 /// What the bar asks: a tab in front, a shell closed, one more shell.
 fn on_tab(win: &mut Win, pane: PaneId, ask: TabAsk) {
+    let about = |hub: &Hub| {
+        let watch = hub.model.grid.thing(pane).and_then(watch::about);
+        watch.is_some() || handoff::of_pane(&hub.model, pane).is_some()
+    };
+    // A watch or a hand-off has one tab and no other shell to show, close or add.
+    if win.hub.try_borrow().is_ok_and(|hub| about(&hub)) {
+        return;
+    }
     let shell = |tab: TabId| FEED.instance(tab.0);
     match ask {
         TabAsk::Show(AGENT) => show(win, pane, Tab::Agent),
@@ -107,12 +124,21 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Terminal);
     let tokens = pane.tokens();
     let id = pane.pane;
+    if let Some(watched) = watched(pane) {
+        let watch = pane.model().wire.watches.get(&watched);
+        return col()
+            .key(key.clone())
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(job_body(&key, tokens, watch));
+    }
     let root = col()
         .key(key.clone())
         .w_full()
         .h_full()
         .min_h(0.0)
-        .on_layout_tx(move |win: &mut Win, _: [f32; 4], _: &mut Tx| made(win, id));
+        .on_layout_tx(move |win: &mut Win, _: [f32; 4], tx: &mut Tx| made(win, tx, id));
     let Some(shells) = pane.state::<Shells>() else {
         return root;
     };
@@ -234,7 +260,11 @@ fn command(call: &ToolCall) -> &str {
 
 /// A tab is one line: the command's first, cut at 60 characters, with `…` where it was cut.
 fn first_line(call: &ToolCall) -> String {
-    let said = command(call).trim();
+    one_line(command(call))
+}
+
+fn one_line(said: &str) -> String {
+    let said = said.trim();
     let first = said.lines().next().unwrap_or_default();
     let mut kept: String = first.chars().take(60).collect();
     if kept.len() < said.len() {
@@ -312,10 +342,104 @@ fn agent_body(key: &str, tokens: &Tokens, calls: &[&ToolCall]) -> El {
         .children(lines)
 }
 
-/// The pane's state is made on its first layout, so the first shell exists to be started.
-fn made(win: &mut Win, pane: PaneId) {
-    if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        hub.panes.get_mut::<Shells>(Some(pane));
+/// The session and job the pane watches, when it watches one.
+fn watched(pane: &PaneCx<'_>) -> Option<Watched> {
+    pane.model().grid.thing(pane.pane).and_then(watch::about)
+}
+
+/// The one tab of a watch: the job and its command, and how it stands.
+fn job_tab(pane: &PaneCx<'_>, watched: &Watched) -> Tabs {
+    let watch = pane.model().wire.watches.get(watched);
+    let job = watched.1;
+    let command = watch.map(|watch| one_line(&watch.command));
+    let title = match command.filter(|command| !command.is_empty()) {
+        Some(command) => format!("job {job} · {command}"),
+        None => format!("job {job}"),
+    };
+    let meta = watch.map_or(ENDED, |watch| watch.ended.as_deref().unwrap_or("running"));
+    Tabs {
+        tabs: vec![tabs::Tab {
+            id: AGENT,
+            title,
+            meta: meta.to_owned(),
+            ..tabs::Tab::of(PaneKind::Terminal)
+        }],
+        active: Some(AGENT),
+        adds: false,
+        tool: None,
+    }
+}
+
+/// The one tab of a hand-off: its number and command, and where its shell stands.
+fn handoff_tab(model: &Model, handoff: &Handoff) -> Tabs {
+    let line = handoff.line.strip_suffix("; exit").unwrap_or(&handoff.line);
+    Tabs {
+        tabs: vec![tabs::Tab {
+            id: TabId(handoff.feed.instance),
+            title: format!("hand-off {} · {}", handoff.number, one_line(line)),
+            meta: shell_meta(model, handoff.feed, &handoff.cwd, None),
+            ..tabs::Tab::of(PaneKind::Terminal)
+        }],
+        active: Some(TabId(handoff.feed.instance)),
+        adds: false,
+        tool: None,
+    }
+}
+
+/// What a watch the app kept no reading of says: its pane outlived the run that read it.
+const ENDED: &str = "not read since the app started";
+
+/// A job's output as it was read, a line a row, under what was let go before it and over how
+/// it ended. It takes no keys.
+pub(crate) fn job_body(key: &str, tokens: &Tokens, watch: Option<&Watch>) -> El {
+    let quiet = |said: String| {
+        text(said)
+            .font(CODE_LINE)
+            .color(colour(tokens.faint))
+            .wrap()
+    };
+    let lines = watch.map(|watch| watch.text.lines()).into_iter().flatten();
+    let shown = lines.map(|line| {
+        let line = text(line.to_owned()).font(CODE_LINE);
+        line.color(colour(tokens.fg)).wrap()
+    });
+    let cut = watch.filter(|watch| watch.cut > 0 || watch.dropped > 0).map(|watch| {
+        quiet(format!(
+            "[…] {} earlier lines let go at the watch's cap of {MAX_LINES}, and {} bytes Yi let go \
+             before they were read",
+            watch.cut, watch.dropped
+        ))
+    });
+    let ended = match watch {
+        Some(watch) => watch.ended.clone(),
+        None => Some(ENDED.to_owned()),
+    };
+    col()
+        .key(format!("{key}.job"))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .fill(colour(TERMINAL_BACKGROUND.of(tokens)))
+        .px(8.0)
+        .py(4.0)
+        .children(cut)
+        .children(shown)
+        .children(ended.map(quiet))
+}
+
+/// The pane's state is made on its first layout, so the first shell exists to be started. A
+/// hand-off's shell takes the keyboard: the person's Enter is what runs it.
+fn made(win: &mut Win, tx: &mut Tx, pane: PaneId) {
+    let handed = match win.hub.try_borrow_mut() {
+        Ok(mut hub) => {
+            hub.panes.get_mut::<Shells>(Some(pane));
+            handoff::of_pane(&hub.model, pane).is_some()
+        }
+        Err(_) => false,
+    };
+    if handed {
+        yd_ui::term::view::focus_shown(win, tx, pane);
     }
 }
 
