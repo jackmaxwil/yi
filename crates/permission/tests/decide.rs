@@ -555,10 +555,13 @@ fn a_key_with_a_name_outside_the_stores_makes_every_command_ask() -> TestResult 
         &context,
     );
     match decided {
-        Decision::Deny { reason } => {
-            assert!(reason.contains("credential store"), "{reason}")
+        Decision::Ask { description, .. } => {
+            assert!(
+                description.contains("may read a credential store"),
+                "{description}"
+            )
         }
-        other => return Err(format!("expected a deny, got {other:?}").into()),
+        other => return Err(format!("expected an ask, got {other:?}").into()),
     }
 
     // With both names back inside the store nothing asks.
