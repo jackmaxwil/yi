@@ -75,67 +75,77 @@ impl TaskStore {
     /// Invariant: the board is the attached file's latest record, and every row a process that
     /// has ended left open reads lost; a live row of this run is never lost.
     pub fn rehydrate(&self) {
+        let mut state = self.lock();
         let record = (self.store)().and_then(|session| latest_record(&session));
         let (board, touched) = record.map_or_else(
             || (TaskBoard::default(), 0),
             |record| (record.board, record.touched),
         );
-        let (board, changed) = board::opened(board, &self.run, yi_session::now_ms());
-        *self.lock() = State { board, touched };
+        let (opened, changed) = board::opened(board.clone(), &self.run, yi_session::now_ms());
+        *state = State { board, touched };
         if changed {
-            self.publish("lost", None);
+            let next = State {
+                board: opened,
+                touched,
+            };
+            if let Err(error) = self.publish(&mut state, next, "lost", None) {
+                eprintln!("task board lost: {error}");
+            }
         }
     }
 
-    pub fn register(&self, kind: TaskKind, subject: &str, reference: TaskRef) -> TaskId {
-        let (id, at) = {
-            let mut state = self.lock();
-            let at = yi_session::now_ms();
-            let id = board::register(
-                &mut state.board,
-                &self.run,
-                kind,
-                subject,
-                reference,
-                None,
-                at,
-            );
-            state.touched = state.touched.saturating_add(1);
-            (id, at)
-        };
-        self.publish("register", Some(id.clone()));
-        let _ = at;
-        id
+    pub fn register(
+        &self,
+        kind: TaskKind,
+        subject: &str,
+        reference: TaskRef,
+    ) -> Result<TaskId, yi_session::SessionError> {
+        let mut state = self.lock();
+        let mut next = state.clone();
+        let id = board::register(
+            &mut next.board,
+            &self.run,
+            kind,
+            subject,
+            reference,
+            None,
+            yi_session::now_ms(),
+        );
+        next.touched = next.touched.saturating_add(1);
+        self.publish(&mut state, next, "register", Some(id.clone()))?;
+        Ok(id)
     }
 
     pub fn settle(&self, id: &TaskId, outcome: TaskOutcome) -> bool {
-        let changed = {
-            let mut state = self.lock();
-            let changed = board::settle(&mut state.board, id, outcome, yi_session::now_ms());
-            if changed {
-                state.touched = state.touched.saturating_add(1);
-            }
-            changed
-        };
-        if changed {
-            self.publish("settle", Some(id.clone()));
+        let mut state = self.lock();
+        let mut next = state.clone();
+        if !board::settle(&mut next.board, id, outcome, yi_session::now_ms()) {
+            return false;
         }
-        changed
+        next.touched = next.touched.saturating_add(1);
+        match self.publish(&mut state, next, "settle", Some(id.clone())) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("task board settle: {error}");
+                false
+            }
+        }
     }
 
     pub fn drop_row(&self, id: &TaskId, reason: &str) -> bool {
-        let changed = {
-            let mut state = self.lock();
-            let changed = board::drop_row(&mut state.board, id, reason, yi_session::now_ms());
-            if changed {
-                state.touched = state.touched.saturating_add(1);
-            }
-            changed
-        };
-        if changed {
-            self.publish("drop", Some(id.clone()));
+        let mut state = self.lock();
+        let mut next = state.clone();
+        if !board::drop_row(&mut next.board, id, reason, yi_session::now_ms()) {
+            return false;
         }
-        changed
+        next.touched = next.touched.saturating_add(1);
+        match self.publish(&mut state, next, "drop", Some(id.clone())) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("task board drop: {error}");
+                false
+            }
+        }
     }
 
     /// A finished job settles the row its call registered, with the ending the report carries: the
@@ -181,26 +191,27 @@ impl TaskStore {
             .map(|row| row.id.clone())
     }
 
-    /// The board as the entry every write appends, `id` naming the row the op was about.
-    pub fn publish(&self, op: &str, id: Option<TaskId>) {
-        let Some(session) = (self.store)() else {
-            return;
-        };
-        let (board, touched) = {
-            let state = self.lock();
-            (state.board.clone(), state.touched)
-        };
-        let record = TaskBoardRecord {
-            op: op.to_owned(),
-            actor: "main".to_owned(),
-            at: yi_session::now_ms(),
-            touched,
-            id,
-            board,
-            extra: Map::new(),
-        };
-        let _a_ledger_write_never_fails_an_op =
-            yi_session::lock_session(&session).append_custom_record(&record);
+    fn publish(
+        &self,
+        state: &mut State,
+        next: State,
+        op: &str,
+        id: Option<TaskId>,
+    ) -> Result<(), yi_session::SessionError> {
+        if let Some(session) = (self.store)() {
+            let record = TaskBoardRecord {
+                op: op.to_owned(),
+                actor: "main".to_owned(),
+                at: yi_session::now_ms(),
+                touched: next.touched,
+                id,
+                board: next.board.clone(),
+                extra: Map::new(),
+            };
+            yi_session::lock_session(&session).append_custom_record(&record)?;
+        }
+        *state = next;
+        Ok(())
     }
 }
 

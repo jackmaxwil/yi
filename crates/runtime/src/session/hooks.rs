@@ -668,7 +668,9 @@ impl AgentSession {
         self.shared
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        yi_tools::jobs::registry().retire(self.shared.job_owner);
+        for report in yi_tools::jobs::registry().retire(self.shared.job_owner) {
+            let _settled_once = self.tasks().settle_job(&report);
+        }
         if let Some(lane) = self.lane() {
             let _kept = lane.release();
         }

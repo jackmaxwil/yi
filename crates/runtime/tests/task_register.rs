@@ -111,6 +111,124 @@ async fn a_backgrounded_bash_call_registers_a_shell_row_and_its_completion_settl
     Ok(())
 }
 
+#[tokio::test]
+async fn a_poll_of_a_finished_job_settles_its_row() -> TestResult {
+    let (root, store) = session("poll")?;
+    let session = attached(&store)?;
+    let tasks = session.tasks();
+    let context = context(&session, &root);
+    let Run::Backgrounded(id) = yi_tools::run_or_background(
+        "exit 0",
+        &context,
+        Some(Duration::ZERO),
+        Duration::from_secs(60),
+        None,
+        None,
+    )?
+    else {
+        return Err("the command did not become a job".into());
+    };
+    let row = tasks.open_shell(id.0).ok_or("the row")?;
+    let report = settled(id).await?;
+    assert_eq!(report.exit_code, Some(0));
+    let input = serde_json::json!({"job": id.0});
+    let output = yi_tools::Tool::execute(
+        &yi_tools::BashTool::default(),
+        input.as_object().cloned().ok_or("poll input")?,
+        &context,
+    );
+    assert!(!output.is_error, "{output:?}");
+    assert_eq!(
+        tasks.get(&row).ok_or("the row")?.state,
+        TaskState::Settled(TaskOutcome::Exited(0))
+    );
+    session.retire();
+    assert_eq!(
+        task::latest_record(&store)
+            .ok_or("a record")?
+            .board
+            .get(&row)
+            .ok_or("the row")?
+            .state,
+        TaskState::Settled(TaskOutcome::Exited(0))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kernel_job_settles_when_polled_or_released() -> TestResult {
+    use yi_kernel::client::HostHandlers;
+
+    let (root, store) = session("kernel-poll")?;
+    let session = attached(&store)?;
+    let tasks = session.tasks();
+    let mut registry = yi_runtime::HostRegistry::default();
+    registry.register_exec((root.to_path_buf(), None), || Ok(None), session.task_sink());
+    for (method, command, code) in [("exec.poll", "exit 3", 3), ("exec.release", "exit 0", 0)] {
+        let input = serde_json::json!({"command": command});
+        let reply = registry
+            .dispatch(
+                "exec.spawn",
+                input.as_object().cloned().ok_or("spawn input")?,
+            )
+            .ok_or("spawn handler")?
+            .await?;
+        let id = yi_tools::JobId(
+            reply
+                .get("job_id")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or("job id")?,
+        );
+        let row = tasks.open_shell(id.0).ok_or("the row")?;
+        settled(id).await?;
+        let input = serde_json::json!({"job_id": id.0});
+        registry
+            .dispatch(method, input.as_object().cloned().ok_or("poll input")?)
+            .ok_or("poll handler")?
+            .await?;
+        assert_eq!(
+            tasks.get(&row).ok_or("the row")?.state,
+            TaskState::Settled(TaskOutcome::Exited(code))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_job_keeps_its_exit_code_when_the_session_retires() -> TestResult {
+    let (root, store) = session("finished-at-retire")?;
+    let session = attached(&store)?;
+    let tasks = session.tasks();
+    let run = yi_tools::run_or_background(
+        "exit 3",
+        &context(&session, &root),
+        Some(Duration::ZERO),
+        Duration::from_secs(60),
+        None,
+        None,
+    )?;
+    let Run::Backgrounded(id) = run else {
+        return Err("the command did not become a job".into());
+    };
+    let row = tasks.open_shell(id.0).ok_or("the row")?;
+    settled(id).await?;
+    session.retire();
+    assert_eq!(
+        tasks.get(&row).ok_or("the row")?.state,
+        TaskState::Settled(TaskOutcome::Exited(3))
+    );
+    assert_eq!(
+        task::latest_record(&store)
+            .ok_or("a record")?
+            .board
+            .get(&row)
+            .ok_or("the row")?
+            .state,
+        TaskState::Settled(TaskOutcome::Exited(3))
+    );
+    Ok(())
+}
+
 /// Dies with a session ending and leaving its running shells reading as running: nothing will
 /// ever report their completion, and a resume would show a dead job as live.
 #[tokio::test]

@@ -12,11 +12,21 @@ struct Registrar(Arc<TaskStore>);
 
 impl TaskRegistrar for Registrar {
     fn register(&self, kind: TaskKind, subject: &str, reference: TaskRef) -> Option<TaskId> {
-        Some(self.0.register(kind, subject, reference))
+        match self.0.register(kind, subject, reference) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                eprintln!("task board register: {error}");
+                None
+            }
+        }
     }
 
     fn settle(&self, id: TaskId, outcome: TaskOutcome) {
         let _a_row_that_already_settled_is_left_as_it_stands = self.0.settle(&id, outcome);
+    }
+
+    fn settle_job(&self, report: &yi_tools::JobReport) {
+        let _settled_once = self.0.settle_job(report);
     }
 }
 

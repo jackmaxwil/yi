@@ -373,15 +373,25 @@ impl Jobs {
         );
     }
 
-    pub fn retire(&self, owner: JobOwner) {
-        self.lock().retain(|_, job| {
+    pub fn retire(&self, owner: JobOwner) -> Vec<JobReport> {
+        let mut finished = Vec::new();
+        self.lock().retain(|id, job| {
             if !owned_by(job, Some(owner)) {
                 return true;
             }
-            job.kill.store(true, Ordering::SeqCst);
-            job.retired = state(job) == JobState::Running;
-            job.retired
+            match state(job) {
+                JobState::Running => {
+                    job.kill.store(true, Ordering::SeqCst);
+                    job.retired = true;
+                    true
+                }
+                JobState::Settled(_) => {
+                    finished.push(render(*id, job));
+                    false
+                }
+            }
         });
+        finished
     }
 
     /// Drops a [`spawn_job`] job from the registry once its handle is done with
@@ -836,19 +846,15 @@ pub fn run_or_background(
         Err(RecvTimeoutError::Timeout) if background.is_some() => {
             // Bound first: a job that settled in this instant is announced with its times.
             registry().bind(id, begun, timeout);
-            registry().set_reported(id, false);
             let left = timeout.saturating_sub(begun.elapsed());
             std::thread::spawn(move || {
                 registry().wait_settled(Some(id), left);
                 let _settled_or_evicted_meanwhile_is_fine = registry().kill(id);
             });
             if let Some(sink) = &context.task_sink {
-                let _row = sink.register(
-                    yi_types::task::TaskKind::Shell,
-                    shell_command,
-                    yi_types::task::TaskRef::Shell { job: id.0 },
-                );
+                let _row = sink.register_shell(shell_command, id);
             }
+            registry().set_reported(id, false);
             Ok(Run::Backgrounded(id))
         }
         Err(RecvTimeoutError::Timeout) => {
@@ -1085,7 +1091,7 @@ mod tests {
         };
         let at = (Path::new("/yi-jobs-test/retired"), None);
         let id = jobs.insert("sleep 300", at, reaper, Arc::default(), Arc::clone(&kill));
-        jobs.retire(owner);
+        assert!(jobs.retire(owner).is_empty());
         assert!(
             kill.load(Ordering::SeqCst),
             "retire left the job unsignalled"

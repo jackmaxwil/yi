@@ -8,6 +8,17 @@ use crate::hits::{
     SessionAction,
 };
 
+pub(crate) fn offer_label(action: &OfferAction, index: usize) -> String {
+    let number = index / 2 + 1;
+    match action.target {
+        OfferTarget::Here => format!("{OFFER_HERE_PREFIX} {} here [{number}]", action.title),
+        OfferTarget::NewParent => format!(
+            "{OFFER_NEW_PREFIX} {} in a new parent [{number}]",
+            action.title
+        ),
+    }
+}
+
 impl ToolCell {
     pub fn session_actions(&self) -> Vec<SessionAction> {
         let Some(rows) = self.details.get("sessions").and_then(Value::as_array) else {
@@ -72,27 +83,43 @@ impl ToolCell {
         actions
     }
 
-    pub(crate) fn offer_action_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
-        self.offer_actions()
-            .into_iter()
-            .map(|action| {
-                let text = match action.target {
-                    OfferTarget::Here => format!("{OFFER_HERE_PREFIX} {} here", action.title),
-                    OfferTarget::NewParent => {
-                        format!("{OFFER_NEW_PREFIX} {} in a new parent", action.title)
+    pub(crate) fn offer_action_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+        let mut rows = Vec::new();
+        for (index, action) in self.offer_actions().into_iter().enumerate() {
+            if action.target == OfferTarget::Here {
+                rows.push(Line::styled(
+                    "Model proposal (control characters escaped):",
+                    theme.muted_style(),
+                ));
+                let visible: String = action.prompt.chars().flat_map(|ch| {
+                    if ch != '\n' && (ch.is_control() || matches!(ch, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+                        ch.escape_default().collect::<String>().chars().collect::<Vec<_>>()
+                    } else {
+                        vec![ch]
                     }
-                };
-                Line::from(vec![Span::styled(text, theme.accent_style())])
-            })
-            .collect()
+                }).collect();
+                for line in visible.split('\n') {
+                    rows.extend(crate::wrap::hard_wrap(
+                        &Line::raw(line.to_owned()),
+                        width,
+                        &Span::raw(""),
+                    ));
+                }
+            }
+            rows.push(Line::styled(
+                offer_label(&action, index),
+                theme.accent_style(),
+            ));
+        }
+        rows
     }
 }
 
 impl ToolCell {
-    pub(crate) fn action_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
+    pub(crate) fn action_lines(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         self.session_action_lines(theme)
             .into_iter()
-            .chain(self.offer_action_lines(theme))
+            .chain(self.offer_action_lines(width, theme))
             .collect()
     }
 }

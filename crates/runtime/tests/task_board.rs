@@ -42,7 +42,7 @@ fn shell(job: u64) -> TaskRef {
 fn the_newest_task_entry_is_the_board_a_resume_reads() -> TestResult {
     let (_root, session) = session("newest")?;
     let store = store_for(&session);
-    let id = store.register(TaskKind::Shell, "cargo build", shell(7));
+    let id = store.register(TaskKind::Shell, "cargo build", shell(7))?;
     let record = latest_record(&session).ok_or("a record")?;
     assert_eq!(record.op, "register");
     assert_eq!(record.id.as_ref(), Some(&id));
@@ -111,10 +111,10 @@ fn a_board_past_its_cap_evicts_settled_rows_oldest_first_and_names_the_cap() -> 
                 shell(u64::try_from(job).unwrap_or_default()),
             )
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let first = ids.first().ok_or("an id")?.clone();
     assert!(store.settle(&first, TaskOutcome::Exited(0)));
-    let last = store.register(TaskKind::Shell, "sleep", shell(999));
+    let last = store.register(TaskKind::Shell, "sleep", shell(999))?;
     let board = store.list();
     assert_eq!(board.tasks.len(), MAX_TASKS);
     assert_eq!(board.evicted(), 1);
@@ -142,7 +142,7 @@ fn a_board_past_its_cap_evicts_settled_rows_oldest_first_and_names_the_cap() -> 
 fn a_settled_row_keeps_its_outcome_across_a_reload() -> TestResult {
     let (_root, session) = session("reload")?;
     let store = store_for(&session);
-    let id = store.register(TaskKind::Child, "sweeper", shell(3));
+    let id = store.register(TaskKind::Child, "sweeper", shell(3))?;
     assert!(store.settle(&id, TaskOutcome::Exited(3)));
     let resumed = store_for(&session);
     let row = resumed.get(&id).ok_or("the row")?;

@@ -469,7 +469,7 @@ impl ToolCell {
                 )));
             }
         }
-        body.extend(self.action_lines(theme));
+        body.extend(self.action_lines(inner, theme));
         let fold = (self.status, crate::section::head_rows(expanded));
         crate::card::card(Line::from(spans), &chips, body, width, theme, fold)
     }
