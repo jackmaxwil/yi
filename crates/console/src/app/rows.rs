@@ -45,6 +45,7 @@ impl App {
         }
         self.mark_seen(outbound, &session);
         if let Some(prompt) = self.pending_prompts.remove(&session) {
+            let mut placed = false;
             for pane in self.state.panes.values_mut() {
                 if let PaneContent::Session {
                     session: Some(id),
@@ -52,8 +53,11 @@ impl App {
                 } = &mut pane.content
                     && *id == session
                 {
-                    chat.app.set_draft_if_empty(&prompt);
+                    placed |= chat.app.set_draft_if_empty(&prompt);
                 }
+            }
+            if !placed {
+                self.pending_prompts.insert(session, prompt);
             }
         }
     }

@@ -815,11 +815,13 @@ impl App {
         self.scheduler.request();
     }
 
-    pub fn set_draft_if_empty(&mut self, text: &str) {
-        if self.composer.is_empty() {
+    pub fn set_draft_if_empty(&mut self, text: &str) -> bool {
+        let empty = self.composer.is_empty();
+        if empty {
             self.composer.set_text(text);
             self.scheduler.request();
         }
+        empty
     }
 
     pub fn set_pane(&mut self) {
