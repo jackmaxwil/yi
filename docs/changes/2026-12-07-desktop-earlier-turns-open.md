@@ -1,5 +1,9 @@
 ---
 issue: Refs #2369
+shares: #2697 adds three lines to messages.rs and tests to pane/tests.rs; both merge with this branch without conflict
+shares: #2692 adds three lines to messages.rs; merges with this branch without conflict
+shares: #2691 adds three lines to messages.rs; merges with this branch without conflict
+shares: #2690 changes the reply drawing in messages.rs, not the turn layout; merges with this branch without conflict
 cut: desktop/crates/panes/src/chat/messages.rs | pub const MAX_FOLDED: usize = 50; | every earlier turn is drawn open and only those near the window are laid out, so the chat needs no cap on earlier turns
 cut: desktop/crates/panes/src/chat/messages.rs | "[…] {} of {} earlier turns folded here; the thread's history shows the rest", | with no cap there is no cut for the notice to name
 cut: desktop/crates/panes/src/chat/pane/tests.rs | has(&tree, "[…] 50 of 1999 earlier turns folded here"), | the notice it pinned is gone with the cap; the test now scrolls to the first turn instead
