@@ -228,7 +228,7 @@ fn spawn_ledger_writer(
                 ledger = newer;
             }
             if let Ok(text) = serde_json::to_string(&ledger) {
-                let _written = handover::replace_whole(&path, &text);
+                let _written = yi_runtime::replace_file(&path, text.as_bytes());
             }
         }
     });

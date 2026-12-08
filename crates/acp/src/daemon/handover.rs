@@ -189,17 +189,11 @@ pub(crate) fn take_record(socket: &Path) -> Option<DaemonHandover> {
     serde_json::from_str(&text?).ok()
 }
 
-/// Writes beside `path` and renames over it, so a reader sees one version or none.
-pub(crate) fn replace_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
-}
-
 fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
     let path = record_path(socket);
     let text = serde_json::to_string(record).map_err(|error| error.to_string())?;
-    replace_whole(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
+    yi_runtime::replace_file(&path, text.as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Requests wait, answers pass: nothing a client starts may reach a worker being retired.
