@@ -115,6 +115,13 @@ pub enum Asked {
     Slash(ThreadId),
     /// The thread's plan ledger, for `/plantree`.
     Plan(ThreadId),
+    /// A next prompt for the thread: `_yi/suggest`.
+    Suggest(ThreadId),
+    /// A draft rewritten before it is sent: `_yi/rewrite`.
+    Rewrite {
+        thread: ThreadId,
+        draft: String,
+    },
     /// A child agent's conversation, replayed into its thread's stream.
     Child {
         thread: ThreadId,
@@ -191,6 +198,8 @@ impl Asked {
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
             (request::PLAN, Some(thread)) => Self::Plan(thread),
+            (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
+            (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
             (request::CHILD_REPLAY, Some(thread)) => Self::Child {
                 thread,
                 child: AgentId::new(text("/childId").unwrap_or_default()),
@@ -246,6 +255,8 @@ impl Wire {
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Slash(_)
+            | Asked::Suggest(_)
+            | Asked::Rewrite { .. }
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }

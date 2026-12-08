@@ -26,6 +26,10 @@ use yi_types::acp_method::AcpPlanResult;
 pub use yi_types::plan::doc::{Check, Plan, PlanTier};
 pub use yi_types::status_mark::StatusMark;
 
+pub use crate::reduce::step::rewrite::Rewritten;
+pub use crate::reduce::step::suggest::Suggestion;
+pub use yi_types::config::RewriteLength;
+
 /// What the server says a thread is doing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Run {
@@ -123,6 +127,12 @@ pub struct Thread {
     /// The last update of each kind newer than this app, as written.
     pub extras: BTreeMap<String, Value>,
     pub sync: Sync,
+    /// The length its composer's rewrite control starts at; none without a rewriter model.
+    pub rewriter: Option<RewriteLength>,
+    /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
+    pub suggester: bool,
+    pub suggestion: Suggestion,
+    pub rewritten: Option<Rewritten>,
 }
 
 /// The plan ledger as `_yi/plan` answered: the plan and the subplans its todos own.
@@ -192,6 +202,10 @@ impl Thread {
             notes: Vec::new(),
             extras: BTreeMap::new(),
             sync: Sync::default(),
+            rewriter: None,
+            suggester: false,
+            suggestion: Suggestion::default(),
+            rewritten: None,
         }
     }
 

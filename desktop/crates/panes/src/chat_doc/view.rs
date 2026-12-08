@@ -680,6 +680,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         files: model.tables.get(yd_core::feed::FILES),
         hint: "Reply, or ask for a change to any section",
         stopping: crate::chat::composer::stopping(pane, thread),
+        rewrite: pane.state(),
         form: Form::Reading { gap: 10.0 },
         send: Send::Prompt,
     };

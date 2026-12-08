@@ -35,7 +35,10 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+mod lists;
+mod rewrite;
 mod slash;
+mod suggest;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
@@ -244,12 +247,18 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if event.key != rune::Key::Escape {
         arm(win, pane, None);
     }
+    if *to == Send::Prompt && suggest::key(win, tx, pane, key, event) {
+        return true;
+    }
     if event.key == rune::Key::Enter {
         let draft = edit(win, pane).text.clone();
         let verb = slash::matching(&draft).and_then(|found| found.first().map(|(name, _)| *name));
         if let (Send::Prompt, Some(verb), false) = (to, verb, event.mods.shift) {
             clear(win, pane);
             slash::run(win, tx, pane, key, verb);
+            return true;
+        }
+        if !event.mods.shift && lists::enter(win, pane) {
             return true;
         }
         let hub = win.hub.try_borrow().ok();
@@ -260,6 +269,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             pick(win, pane, &path);
             return true;
         }
+    }
+    if *to == Send::Prompt && rewrite::key(win, pane, event) {
+        return true;
     }
     let empty = edit(win, pane).text.is_empty();
     if !page && crate::chat::pane::moves::key(win, tx, pane, event, empty) {
@@ -345,22 +357,27 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
         .rsplit_once('@')
         .map_or("", |(kept, _)| kept)
         .to_owned();
-    // The hub's copy first: a field that lost the keyboard is seeded again from it.
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
-    {
-        draft.0.replace_text(kept.clone());
-    }
-    let draft = edit(win, pane);
-    let end = kept.len();
-    draft.replace_text(kept);
-    draft.set_caret(end);
+    put(win, pane, kept);
     let thing = Thing {
         label: path.to_owned(),
         address,
         excerpt: None,
     };
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+}
+
+/// Sets the draft to `text`, the caret at its end.
+fn put(win: &mut Win, pane: PaneId, text: String) {
+    // The hub's copy first: a field that lost the keyboard is seeded again from it.
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
+    {
+        draft.0.replace_text(text.clone());
+    }
+    let draft = edit(win, pane);
+    let end = text.len();
+    draft.replace_text(text);
+    draft.set_caret(end);
 }
 
 /// The current choice's name of the option `id`.
@@ -510,6 +527,8 @@ pub struct Composer<'a> {
     pub hint: &'static str,
     /// One Esc was pressed in the running turn: [`stopping`].
     pub stopping: bool,
+    /// The pane's rewrite control, where its box rewrites.
+    pub rewrite: Option<&'a rewrite::Control>,
     pub form: Form,
     pub send: Send,
 }
@@ -530,11 +549,16 @@ impl Composer<'_> {
             .key(format!("{}.composer.input", self.key))
             .w_full()
             .color(colour(tokens.fg))
-            .placeholder(self.hint, colour(tokens.faint))
+            .placeholder(self.ghost(&draft.text), colour(tokens.faint))
             .label(self.hint)
             .caret(colour(tokens.accent), a11y::selection(tokens))
+            // The Mac's own checker, as the terminal's composer asks it.
+            .spellcheck(true)
             .on_edit(move |win: &mut Win| edit(win, pane))
-            .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
+            .on_input_change(move |win: &mut Win, _tx: &mut Tx| {
+                lists::swap(win, pane);
+                sync(win, pane)
+            })
             .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();
@@ -587,7 +611,11 @@ impl Composer<'_> {
             .children(stopping)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
+            .children(lists::menu(tokens, self.key, pane, &draft.text))
+            .children(suggest::held(self.key, self.thread, &draft.text))
+            .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
             .child(boxed)
+            .children(self.rewrite_marker(&draft.text))
     }
 
     /// The files an `@` word finds, each a press that attaches it; Return takes the first.
@@ -633,6 +661,18 @@ impl Composer<'_> {
     fn commands(&self, draft: &str) -> Option<El> {
         let ours = self.send == Send::Prompt;
         ours.then(|| slash::menu(self.tokens, self.key, self.pane, draft))
+            .flatten()
+    }
+
+    /// What the empty box says: the next prompt Yi offers, else the hint.
+    fn ghost(&self, draft: &str) -> &str {
+        suggest::line(self.thread, &self.send, draft).unwrap_or(self.hint)
+    }
+
+    fn rewrite_marker(&self, draft: &str) -> Option<El> {
+        let ours = self.send == Send::Prompt;
+        let (key, kept) = (self.key, self.rewrite);
+        ours.then(|| rewrite::marker(self.tokens, key, self.pane, kept, self.thread, draft))
             .flatten()
     }
 

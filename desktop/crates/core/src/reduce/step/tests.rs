@@ -14,6 +14,9 @@ mod parts;
 mod pointed;
 #[cfg(test)]
 mod resume;
+mod rewrite;
+#[cfg(test)]
+mod suggest;
 #[cfg(test)]
 mod tree;
 #[cfg(test)]

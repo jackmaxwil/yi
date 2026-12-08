@@ -10,6 +10,8 @@ use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
 use crate::reduce::state::{Asked, Later, Link, Wire};
+use crate::reduce::step::rewrite;
+use crate::reduce::step::suggest::Suggestion;
 use crate::reduce::threads::Thread;
 use crate::wire::replay::Sync;
 use crate::wire::request::{self, Request, RequestId};
@@ -35,6 +37,10 @@ pub const STEER: CommandId = CommandId("thread.steer");
 pub const SLASH: CommandId = CommandId("thread.slash");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
+/// Takes the next prompt Yi offered away: shown, taken or typed over.
+pub const SUGGEST_DROP: CommandId = CommandId("thread.suggest-drop");
+/// The text is [`rewrite::rewrite_text`]: a length word, a space, then the draft to rewrite.
+pub const REWRITE: CommandId = CommandId("thread.rewrite");
 /// Pins a thread, or takes its pin off.
 pub const PIN: CommandId = CommandId("thread.pin");
 pub const SEEN: CommandId = CommandId("thread.seen");
@@ -276,6 +282,7 @@ impl Wire {
             (OPEN, _) => return self.open(thread, at, out),
             (CLOSE, _) => return self.close(thread, out),
             (PROMPT, Some(text)) => {
+                self.thread(thread).suggestion = Suggestion::Quiet;
                 let blocks = blocks(text, attached);
                 if self.busy(thread) {
                     let (thread, text) = (thread.clone(), text.to_owned());
@@ -308,6 +315,17 @@ impl Wire {
                 }
                 return;
             }
+            (SUGGEST_DROP, _) => {
+                self.thread(thread).suggestion = Suggestion::Quiet;
+                return;
+            }
+            (REWRITE, Some(text)) => match rewrite::rewrite_params(thread, text) {
+                Some(params) => {
+                    self.thread(thread).rewritten = None;
+                    (request::REWRITE, params)
+                }
+                None => return,
+            },
             (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SET_OPTION, Some(text)) => match text.split_once('=') {

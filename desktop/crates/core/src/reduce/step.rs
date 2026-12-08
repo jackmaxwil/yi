@@ -1,6 +1,8 @@
 //! One server event into the model, and one wire-routed command into a request.
 
 pub mod commands;
+pub mod rewrite;
+pub mod suggest;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -194,8 +196,9 @@ impl Wire {
             thread.unseen_here = thread.unseen_here.saturating_add(1);
         }
         let over = matches!(run, Run::Idle { .. });
-        thread.state = run;
+        let was = std::mem::replace(&mut thread.state, run);
         if over {
+            self.arm(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
             self.asks.retain(|ask| &ask.thread != id);
         }
@@ -249,6 +252,7 @@ impl Wire {
         if !matches!(self.link, Link::Up { .. }) {
             return;
         }
+        self.suggest_due(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -318,6 +322,9 @@ impl Wire {
                     self.defaults = start.collect();
                     self.thread(&made).options = options;
                 }
+                let thread = self.thread(&made);
+                suggest::meta(thread, &result);
+                rewrite::meta(thread, &result);
                 for (option, value) in set {
                     let params = request::set_option(&made, &option, &value);
                     self.call(request::SET_OPTION, params, at, out);
@@ -347,6 +354,8 @@ impl Wire {
                 if let Some(options) = options(&result) {
                     thread.options = options;
                 }
+                suggest::meta(thread, &result);
+                rewrite::meta(thread, &result);
                 // The replay comes before this answer; one that sent no frame is whole.
                 if thread.sync == Sync::Resuming {
                     thread.sync = Sync::Live(None);
@@ -377,6 +386,8 @@ impl Wire {
                 });
             }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
+            Asked::Suggest(thread) => self.suggested(&thread, &result, at),
+            Asked::Rewrite { thread, draft } => self.rewrote(&thread, draft, Ok(&result)),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Other { .. } => {}
         }
     }
@@ -432,6 +443,14 @@ impl Wire {
             (Asked::Plan(read), other) => {
                 self.thread(read).ledger = Some(Ledger::Refused(other.to_string()));
             }
+            (Asked::Suggest(thread), _) => self.unsuggested(thread, &why, at),
+            (Asked::Rewrite { thread, draft }, _) => {
+                let why = match &why {
+                    Refusal::Server { message, .. } => message.clone(),
+                    other => other.to_string(),
+                };
+                self.rewrote(thread, draft.clone(), Err(why));
+            }
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (
@@ -470,9 +489,16 @@ impl Thread {
                 self.usage.used = Tokens(used);
                 self.usage.window = Tokens(size);
             }
-            Update::Config { options, window } => {
+            Update::Config {
+                options,
+                window,
+                rewriter,
+                suggester,
+            } => {
                 self.options = options;
                 self.usage.window = window.map_or(self.usage.window, Tokens);
+                self.rewriter = rewriter;
+                self.suggester = suggester.unwrap_or(self.suggester);
             }
             Update::Name(name) => self.title = Some(name),
             Update::Workdir { cwd, lane } => self.workdir = Some(Workdir { cwd, lane }),

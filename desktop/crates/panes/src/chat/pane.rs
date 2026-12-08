@@ -220,6 +220,21 @@ pub const DEF: PaneDef = PaneDef {
             setup: tree::plan_scene,
         },
         Scene {
+            name: "chat/emoji-list",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::emoji_list,
+        },
+        Scene {
+            name: "chat/suggestion",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::suggested,
+        },
+        Scene {
+            name: "chat/rewrite",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::rewrite,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {
@@ -509,6 +524,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
             "Ask about what you attached"
         },
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
+        rewrite: pane.state(),
         form: Form::Pane,
         send: Send::Prompt,
     }
