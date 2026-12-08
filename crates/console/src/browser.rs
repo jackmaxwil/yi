@@ -149,7 +149,15 @@ pub struct NotebookPage {
     pane: BrowserPane,
 }
 
+const PICTURE_CAP: u64 = 8 << 20;
+
 pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
+    let size = std::fs::metadata(path)?.len();
+    if size > PICTURE_CAP {
+        return Err(std::io::Error::other(format!(
+            "[picture not shown: {size} bytes is over the {PICTURE_CAP} byte cap]"
+        )));
+    }
     let bytes = std::fs::read(path)?;
     let extension = path
         .extension()
