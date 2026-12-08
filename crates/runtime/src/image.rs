@@ -54,6 +54,47 @@ pub fn boot() -> &'static Image {
     })
 }
 
+/// Past this a file asked for `--version` is killed and counted as one that does not start.
+pub const VERSION_WITHIN: Duration = Duration::from_secs(10);
+
+/// Runs `<path> --version`: its first line, or why the file does not start.
+pub fn version(path: &Path) -> Result<String, String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a replaced file of this program is probed before anything runs it"
+    )]
+    let mut child = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + VERSION_WITHIN;
+    while child
+        .try_wait()
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        if Instant::now() > deadline {
+            let _killed = child.kill();
+            let _reaped = child.wait();
+            let within = VERSION_WITHIN.as_secs();
+            return Err(format!("no answer to --version within {within} s"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        let said = String::from_utf8_lossy(&output.stdout);
+        return Ok(said.lines().next().unwrap_or_default().trim().to_owned());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(format!("--version {}: {}", output.status, said.trim()))
+}
+
 /// What `/update` and `/reload` take, said wherever a line asks for something else.
 pub const USAGE: &str = "usage: /update [status], /reload [project|all] [--accept-kernel-loss]";
 /// Each relayed line in characters, and the lines one run relays; past either a `[…]` row.

@@ -21,7 +21,6 @@ use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 /// Boot, the restore and the ready line; past this the successor is killed and the old server
 /// resumes.
 const READY: Duration = Duration::from_secs(RESTORE_TIMEOUT.as_secs() + 30);
-const PROBE: Duration = Duration::from_secs(10);
 /// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
 /// idle before its worker stops counting it as running, and some blockers end with no report.
 const RETRY: Duration = Duration::from_secs(2);
@@ -566,33 +565,17 @@ pub(crate) async fn restore(
     (loaded, failed)
 }
 
-/// Runs `<image> --version`: a file that cannot start, or cannot read the user's config, is
-/// refused before anything is retired.
+/// A file that cannot start, or cannot read the user's config, is refused before anything is
+/// retired.
 async fn probe(image: &Path) -> Result<(), String> {
-    let mut command = tokio::process::Command::new(image);
-    command
-        .arg("--version")
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(PROBE, command.output()).await;
-    let cannot = |why: String| format!("{} cannot start: {why}", image.display());
-    let output = output
-        .map_err(|_| {
-            cannot(format!(
-                "no answer to --version within {} s",
-                PROBE.as_secs()
-            ))
-        })?
-        .map_err(|error| cannot(error.to_string()))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    Err(cannot(format!(
-        "--version {}: {}",
-        output.status,
-        said.trim()
-    )))
+    let path = image.to_path_buf();
+    let answered = tokio::task::spawn_blocking(move || yi_runtime::image::version(&path)).await;
+    let why = match answered {
+        Ok(Ok(_)) => return Ok(()),
+        Ok(Err(why)) => why,
+        Err(error) => error.to_string(),
+    };
+    Err(format!("{} cannot start: {why}", image.display()))
 }
 
 /// Starts the successor on the listening socket and reads its one ready line.

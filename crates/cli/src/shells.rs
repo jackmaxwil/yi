@@ -136,39 +136,12 @@ fn restart_check(due: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> yi_cons
         let boot = yi_runtime::image::boot();
         boot.stale().filter(|_| installed)?;
         let path = boot.path.display();
-        let answered = answers_version(&boot.path).map_err(|why| {
+        let answered = yi_runtime::image::version(&boot.path).map(drop).map_err(|why| {
             format!("{path} was replaced, but the new file does not start ({why}); this console keeps running")
         });
         due.store(answered.is_ok(), std::sync::atomic::Ordering::SeqCst);
         Some(answered)
     })
-}
-
-/// `<path> --version`, given ten seconds.
-#[cfg(feature = "tui")]
-fn answers_version(path: &std::path::Path) -> Result<(), String> {
-    use std::process::Stdio;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the console's own replaced file is probed before the console runs it"
-    )]
-    let mut child = std::process::Command::new(path)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    for _ in 0..100 {
-        match child.try_wait().map_err(|error| error.to_string())? {
-            Some(status) if status.success() => return Ok(()),
-            Some(status) => return Err(format!("--version {status}")),
-            None => std::thread::sleep(std::time::Duration::from_millis(100)),
-        }
-    }
-    let _killed = child.kill();
-    let _reaped = child.wait();
-    Err("no answer to --version within 10 s".to_owned())
 }
 
 #[cfg(feature = "tui")]
