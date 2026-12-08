@@ -4,6 +4,7 @@ pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
+pub mod moves;
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
@@ -212,7 +213,14 @@ pub const DEF: PaneDef = PaneDef {
             },
         },
     ],
-    commands: &[child::COMMAND, environment::COMMAND],
+    commands: &[
+        child::COMMAND,
+        environment::COMMAND,
+        moves::COMMANDS[0],
+        moves::COMMANDS[1],
+        moves::COMMANDS[2],
+        moves::COMMANDS[3],
+    ],
     settings: &[environment::ROW],
     tabs: Some(tab),
     on_tab: None,

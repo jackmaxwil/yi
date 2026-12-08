@@ -261,8 +261,12 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             return true;
         }
     }
+    let empty = edit(win, pane).text.is_empty();
+    if !page && crate::chat::pane::moves::key(win, tx, pane, event, empty) {
+        return true;
+    }
     // New chat shows no ask's card, so its keys answer none.
-    if !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event) {
+    if !page && empty && approval::key(win, pane, event) {
         return true;
     }
     event.key == rune::Key::Escape && *to == Send::Prompt && escape(win, pane)
