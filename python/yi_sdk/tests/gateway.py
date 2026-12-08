@@ -1,5 +1,5 @@
 """A loopback chat-completions endpoint standing in for a model behind a daemon, whose workers take
-no `--faux` cassette. A prompt `run <command>` gets one `bash` call, `say <text>` gets the text
+no `--faux` cassette. A prompt `run <command>` gets one `bash` call, `call <tool> <json>` one call of that tool, `say <text>` gets the text
 (a schema's instruction after it dropped), a tool result gets "ran", anything else "gateway: <prompt>"; the Rust custom-provider tests do the same."""
 import http.server, json, re, threading
 
@@ -22,9 +22,10 @@ def answer(body):
         text = said(message) if message.get("role") == "user" else ""
         if text.startswith("say "):
             return chunks({"role": "assistant", "content": text[4:].split("\n\n")[0]}) + chunks({}, "stop")
-        if text.startswith("run ") and body.get("tools"):
-            call = {"index": 0, "id": "call_1", "type": "function",
-                    "function": {"name": "bash", "arguments": json.dumps({"command": text[4:]})}}
+        called = ("bash", json.dumps({"command": text[4:]})) if text.startswith("run ") else \
+            tuple(text[5:].split(" ", 1)) if text.startswith("call ") else None
+        if called and body.get("tools"):
+            call = {"index": 0, "id": "call_1", "type": "function", "function": dict(zip(("name", "arguments"), called))}
             return chunks({"role": "assistant", "tool_calls": [call]}) + chunks({}, "tool_calls")
         if text:
             return chunks({"role": "assistant", "content": f"gateway: {text}"}) + chunks({}, "stop")
