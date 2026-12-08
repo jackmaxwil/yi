@@ -112,11 +112,16 @@ pub(super) fn ctrl(event: &KeyEvent, tx: &Tx, letter: char) -> bool {
 
 /// Up, Down and Ctrl-R in the thread's composer; true when the key was the history's.
 pub(super) fn key(win: &mut Win, tx: &Tx, pane: PaneId, event: &KeyEvent) -> bool {
-    let typed = super::edit(win, pane).text.clone();
-    let open = |recall: &mut Recall, _: &[String]| recall.search.is_some();
-    if with(win, pane, open) == Some(true) {
+    let hub = win.hub.try_borrow().ok();
+    let open = hub
+        .as_ref()
+        .and_then(|hub| hub.panes.get::<Recall>(Some(pane)));
+    let open = open.is_some_and(|recall| recall.search.is_some());
+    drop(hub);
+    if open {
         return searching(win, tx, pane, event);
     }
+    let typed = super::edit(win, pane).text.clone();
     if ctrl(event, tx, 'r') {
         let begin = |recall: &mut Recall, _: &[String]| {
             recall.search = Some(Search {
