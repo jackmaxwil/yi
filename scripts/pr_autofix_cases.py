@@ -220,12 +220,21 @@ def loop_selfcheck(m):
 def report_selfcheck(m):
     """The day's fail rate from rows render() writes, by class, and the flake issue's count, both from stand-ins."""
     errs, now = [], m.datetime.datetime(2026, 12, 3, 12, tzinfo=m.datetime.timezone.utc).timestamp()
-    rows = [("pushed", 0, ""), ("pushed", 60, ""), ("missed", 120, "the commit hook still refuses after 9 turn(s)"),
-            ("failed", 3 * 86400, "`just lane test` failed:\n  FAIL t::bug"), ("missed", 9 * 86400, "the commit hook refused")]
+    rows = [("pushed", 0, "", 0.5), ("pushed", 60, "", 0.2525), ("missed", 120, "the commit hook still refuses after 9 turn(s)", 0.3311),
+            ("slow", 150, "`just lane test` outran its limit", 1.2049), ("slow", 160, "`just lane test` outran its limit", 0),
+            ("declined", 170, "each finding is wrong", 0.15), ("failed", 3 * 86400, "`just lane test` failed:\n  FAIL t::bug", 0),
+            ("capped", 4 * 86400, "the PR cap", 0.4), ("rerun", 5 * 86400, "the runner may have failed them", 0),
+            ("missed", 9 * 86400, "the commit hook refused", 5)]
+
+    def priced(cost):
+        meter = m.bot_meter.Meter()
+        meter.cost = cost
+        return meter
     notes = [{"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(now - ago), "body": m.render(1, {"kind": "gate", "from": "a", "to": "b", "files": 1,
-              "model": "none", "tier": "none", "summary": "s", "retry": "r"}, verdict, why)} for verdict, ago, why in rows]
+              "model": "none", "tier": "none", "round": 1, "summary": "s", "retry": "r"}, verdict, why, "", priced(cost))} for verdict, ago, why, cost in rows]
     text = m.report_text(notes, now)
-    for want in ("Today: 1 missed, 2 pushed", "2 of 4 fixer rows ended missed or failed, a fail rate of 50.0%", "By class of reason: hook 1, lanes 1"):
+    for want in ("Today: 1 declined, 1 missed, 2 pushed, 2 slow", "3 of 7 attempts ended missed, failed or cut off after paying, a fail rate of 42.9%",
+                 "By class of reason: cut off 1, hook 1, lanes 1", "Of $2.84 spent in the last 7 days, $1.54 went on attempts that pushed nothing."):
         if want not in text:
             errs.append(f"the day's report lacks {want!r}: {text!r}")
     issue = {}
