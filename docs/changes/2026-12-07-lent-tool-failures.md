@@ -4,7 +4,9 @@ cut: none crates/acp/src/daemon/lend.rs
 cut: none docs/sdk.md
 cut: none python/yi_sdk/src/yi_sdk/_core.py
 cut: none python/yi_sdk/src/yi_sdk/aio.py
-raise: crate runtime +11, tests +27
+cut: none crates/cli/tests/acp_client_tools.rs
+cut: none python/yi_sdk/tests/test_host.py
+raise: crate runtime +8, tests +91
 shares: #2705 it adds three names to client_tool.rs's list of Yi's own tool names; this changes the duplicate-name check and the gone-client sentence, in other hunks
 shares: #2726 it adds three names to client_tool.rs's list of Yi's own tool names; this changes the duplicate-name check and the gone-client sentence, in other hunks
 shares: #2728 it adds three names to client_tool.rs's list of Yi's own tool names; this changes the duplicate-name check and the gone-client sentence, in other hunks

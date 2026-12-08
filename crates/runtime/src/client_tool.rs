@@ -215,10 +215,7 @@ impl ClientTool {
                 "The call to `{name}` got no result: {}",
                 capped(name, why)
             )),
-            ClientAnswer::Gone => error_output(format!(
-                "The call to `{name}` got no result: {}",
-                ClientAnswer::GONE
-            )),
+            ClientAnswer::Gone => self.said(ClientAnswer::Refused(ClientAnswer::GONE.to_owned())),
             ClientAnswer::Silent => error_output(format!(
                 "The client did not answer `{name}` within {ms} ms (its timeoutMs; CLIENT_TOOL_WAIT_MAX_MS is {CLIENT_TOOL_WAIT_MAX_MS}), so the call was abandoned. It may or may not have run."
             )),

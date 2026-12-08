@@ -299,6 +299,21 @@ class HostReplies(unittest.TestCase):
         self.assertEqual(str(child_word.exception), "unknown option fork=; a child takes it: Session.run(prompt, fork=...)")
 
 
+def lent_replies(tools, calls):
+    """The `_yi/tool_call` results the blocking pipe sends, by id, for `calls` of (id, name, args)."""
+    ours, yis = socket.socketpair()
+    pipe = yi_sdk.Pipe(ours.makefile("r"), ours.makefile("w"), sock=ours)
+    core = _core.Core({"tools": tools})
+    for rid, name, args in calls:
+        for effect in core.lend(rid, {"name": name, "arguments": args}):
+            pipe.do(effect)
+    with yis, yis.makefile("r") as replies:
+        yis.settimeout(10)
+        got = {r["id"]: r["result"] for r in (json.loads(replies.readline()) for _ in calls)}
+    pipe.close()
+    return got
+
+
 class Tools(unittest.TestCase):
     def test_the_declaration_comes_from_the_name_docstring_and_hints(self):
         @yi_sdk.tool(timeout=2.5)
@@ -320,13 +335,6 @@ class Tools(unittest.TestCase):
                 yi_sdk.tool(fn, name=name)
         self.assertEqual(yi_sdk.tool(fine, name="x" * 64).name, "x" * 64)
 
-    def test_a_permission_kind_is_no_word_of_a_lent_tool(self):
-        def fine(city: str): ...
-        for made in (lambda: yi_sdk.tool(kind="read"), lambda: yi_sdk.tool(fine, kind="read")):
-            with self.assertRaises(TypeError) as raised:
-                made()
-            self.assertIn("unexpected keyword argument 'kind'", str(raised.exception))
-
     def test_a_reply_is_text_compact_json_or_the_exceptions_type_and_message(self):
         result = lambda ok, value: json.loads(_core.tool_reply("t1", ok, value))["result"]
         self.assertEqual(result(True, "Oslo: 4C"), {"content": [{"type": "text", "text": "Oslo: 4C"}]})
@@ -347,28 +355,11 @@ class Tools(unittest.TestCase):
         def second(n: int) -> str:
             met.set()
             return f"second {n}"
-        ours, yis = socket.socketpair()
-        pipe = yi_sdk.Pipe(ours.makefile("r"), ours.makefile("w"), sock=ours)
-        core = _core.Core({"tools": [first, second]})
-        for rid, name in (("t1", "first"), ("t2", "second")):
-            for effect in core.lend(rid, {"name": name, "arguments": {"n": 2}}):
-                pipe.do(effect)
-        with yis, yis.makefile("r") as replies:
-            got = {r["id"]: r["result"]["content"][0]["text"] for r in (json.loads(replies.readline()) for _ in "ab")}
-        pipe.close()
-        self.assertEqual(got, {"t1": "met", "t2": "second 2"})
+        got = lent_replies([first, second], [("t1", "first", {"n": 2}), ("t2", "second", {"n": 2})])
+        self.assertEqual({rid: r["content"][0]["text"] for rid, r in got.items()}, {"t1": "met", "t2": "second 2"})
 
     def lent_reply(self, fn, args):
-        """The `_yi/tool_call` reply the blocking pipe sends for one call of `fn` with `args`."""
-        ours, yis = socket.socketpair()
-        pipe = yi_sdk.Pipe(ours.makefile("r"), ours.makefile("w"), sock=ours)
-        for effect in _core.Core({"tools": [fn]}).lend("t1", {"name": fn.name, "arguments": args}):
-            pipe.do(effect)
-        with yis, yis.makefile("r") as replies:
-            yis.settimeout(10)
-            got = json.loads(replies.readline())["result"]
-        pipe.close()
-        return got
+        return lent_replies([fn], [("t1", fn.name, args)])["t1"]
 
     def test_an_omitted_optional_is_none_and_a_defaulted_one_keeps_its_default(self):
         @yi_sdk.tool

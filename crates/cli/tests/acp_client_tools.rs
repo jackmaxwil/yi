@@ -782,12 +782,27 @@ fn sse(delta: &Value, finish: &str) -> String {
     chunk(delta, Value::Null) + &chunk(&json!({}), json!(finish)) + "data: [DONE]\n\n"
 }
 
-/// What the stand-in model says to `body`: `ran` after a tool result, a `lookup` call when the
-/// newest user words ask for one and the tool is offered, else `ok`.
+/// What the stand-in model says to `body`: `ran` after a tool result (after the first of two
+/// when asked to call twice), a `lookup` call when the newest user words ask for one and the tool
+/// is offered, else `ok`.
 fn model_answer(body: &Value) -> String {
     let offered = (body["tools"].as_array().into_iter().flatten())
         .any(|tool| tool["function"]["name"] == "lookup");
-    for message in body["messages"].as_array().into_iter().flatten().rev() {
+    let messages = body["messages"].as_array().into_iter().flatten();
+    let results = messages.clone().filter(|message| message["role"] == "tool");
+    let twice = (messages.clone()).any(|message| message.to_string().contains("call lookup twice"));
+    let call = |n: usize| {
+        let call = json!({"index": 0, "id": format!("call_{n}"), "type": "function",
+            "function": {"name": "lookup", "arguments": "{\"city\":\"Oslo\"}"}});
+        sse(
+            &json!({"role": "assistant", "tool_calls": [call]}),
+            "tool_calls",
+        )
+    };
+    if twice && offered && results.count() == 1 {
+        return call(2);
+    }
+    for message in messages.rev() {
         if message["role"] == "tool" {
             return sse(&json!({"role": "assistant", "content": "ran"}), "stop");
         }
@@ -806,12 +821,7 @@ fn model_answer(body: &Value) -> String {
             continue;
         }
         if said.contains("call lookup") && offered {
-            let call = json!({"index": 0, "id": "call_1", "type": "function",
-                "function": {"name": "lookup", "arguments": "{\"city\":\"Oslo\"}"}});
-            return sse(
-                &json!({"role": "assistant", "tool_calls": [call]}),
-                "tool_calls",
-            );
+            return call(1);
         }
         break;
     }
@@ -1012,6 +1022,60 @@ fn through_the_daemon_only_the_lender_is_asked_and_its_leaving_takes_the_tools_b
         "{:?}",
         tool_names(last)
     );
+    let _ = watcher.call("stop", "_yi/shutdown", json!({}));
+    Ok(())
+}
+
+/// Dies with a call made after its lender left, later in the same run, reading as one that may
+/// have run, or reaching anyone: it never left the daemon.
+#[test]
+fn a_call_after_the_lender_left_never_reached_it_and_says_so() -> TestResult {
+    let dir = scratch("absent")?;
+    let _bodies = stand_in_model(&dir)?;
+    let home = dir.join("home");
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&dir, &home, &["--model", "loop/m1"])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let cwd = dir.join("repo").display().to_string();
+    let mut lender = Peer::connect(&socket)?;
+    let tools = json!({"yi": {"tools": [quick()]}});
+    let session =
+        session_id(&lender.call("new", "session/new", json!({"cwd": cwd, "_meta": tools}))?)?;
+    let mut watcher = Peer::connect(&socket)?;
+    let resumed = watcher.call(
+        "resume",
+        "session/resume",
+        json!({"sessionId": session, "cwd": cwd}),
+    )?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    let prompt = json!([{"type": "text", "text": "call lookup twice for Oslo"}]);
+    watcher.send(
+        &json!({"jsonrpc": "2.0", "id": "p1", "method": "session/prompt",
+        "params": {"sessionId": session, "prompt": prompt}}),
+    )?;
+    let is_call = |frame: &Value| frame["method"] == "_yi/tool_call";
+    lender.allowing(is_call)?;
+    drop(lender);
+    let seen = watcher.allowing(idle)?;
+    assert!(!seen.iter().any(is_call), "the watcher was asked");
+    let read: Vec<(Value, Value)> = (seen.iter())
+        .map(|frame| &frame["params"]["update"]["event"])
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
+        .map(|event| {
+            (
+                event["message"]["content"][0]["text"].clone(),
+                event["message"]["isError"].clone(),
+            )
+        })
+        .collect();
+    let no_result = |why: &str| {
+        (
+            json!(format!("The call to `lookup` got no result: {why}")),
+            json!(true),
+        )
+    };
+    let gone = "the client that lent it is gone; it may or may not have run";
+    let absent = "the client that lent it is gone, so the call never reached it and did not run";
+    assert_eq!(read, [no_result(gone), no_result(absent)]);
     let _ = watcher.call("stop", "_yi/shutdown", json!({}));
     Ok(())
 }
