@@ -167,6 +167,16 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::agents::swarm_128,
         },
         Scene {
+            name: "chat/asked",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::asked,
+        },
+        Scene {
+            name: "chat/answered",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::answered,
+        },
+        Scene {
             name: "chat/empty",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::empty,
@@ -397,6 +407,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     });
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
+    let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
     let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
@@ -431,6 +442,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                         .flatten(),
                 )
                 .children(card)
+                .children(goal)
                 .children(pinned)
                 .child(foot),
         );

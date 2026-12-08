@@ -31,8 +31,24 @@ const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl")
 pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");
 /// A real server's turn whose list holds two groups of its own before the plan's.
 const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
+/// A real server's goal, then a turn of three reads that ends on `ask_user`, then the answer.
+pub(crate) const ASK: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// A real server with no thread: it is up and lists none.
 const NONE: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl");
+
+/// [`ASK`] up to the answer: the turn ended on its two questions.
+pub(crate) fn asked(hub: &mut Hub) {
+    let prompts = ASK.split_inclusive('\n').enumerate();
+    let mut prompts = prompts.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let answer = prompts.nth(1).map_or(0, |(at, _)| at);
+    let part: String = ASK.split_inclusive('\n').take(answer).collect();
+    let _ = play(&mut hub.model, &part);
+}
+
+/// The whole of [`ASK`]: the question answered and the answer's turn done.
+pub(crate) fn answered(hub: &mut Hub) {
+    let _ = play(&mut hub.model, ASK);
+}
 
 /// Yi is up and has no thread, so the pane has none to show.
 pub fn empty(hub: &mut Hub) {
