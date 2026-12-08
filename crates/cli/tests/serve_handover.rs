@@ -19,9 +19,16 @@ fn shipped(home: &Path) -> PathBuf {
     PathBuf::from(crate::yi_bin::yi_command(home).get_program())
 }
 
+/// A link where the filesystem allows it, since the debug binary is over 100 MB.
+fn link_or_copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
 /// Installs `from` at `~/.local/bin/yi` by rename, as `yi update` does: a new file at the same
-/// path, which is what makes a server started from the old one stale. A link where the
-/// filesystem allows it, since the debug binary is over 100 MB.
+/// path, which is what makes a server started from the old one stale.
 fn install(home: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
     put(&home.join(".local/bin"), from)
 }
@@ -31,9 +38,7 @@ fn install(home: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
 fn put(bin: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
     std::fs::create_dir_all(bin)?;
     let staged = bin.join(".yi-new");
-    if std::fs::hard_link(from, &staged).is_err() {
-        std::fs::copy(from, &staged)?;
-    }
+    link_or_copy(from, &staged)?;
     let installed = bin.join("yi");
     std::fs::rename(&staged, &installed)?;
     Ok(installed)
@@ -206,9 +211,7 @@ fn a_server_off_the_install_path_keeps_serving_when_its_file_is_replaced() -> Te
     std::fs::create_dir_all(&root)?;
     std::fs::create_dir_all(dir.join("target"))?;
     let build = dir.join("target/yi");
-    if std::fs::hard_link(shipped(&home), &build).is_err() {
-        std::fs::copy(shipped(&home), &build)?;
-    }
+    link_or_copy(&shipped(&home), &build)?;
     let (daemon, socket) = spawn_daemon_from(
         yi_command_at(&build, &home),
         &dir,
