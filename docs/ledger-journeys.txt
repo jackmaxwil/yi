@@ -865,3 +865,5 @@ fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_sigterm_mid_turn_settles_the_daemon_and_exits_0` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
+daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`

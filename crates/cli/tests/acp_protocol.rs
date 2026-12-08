@@ -1966,14 +1966,24 @@ fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
 /// as a closed input ends it, the open ask refused, the file whole, exit 0.
 #[test]
 fn a_sigterm_settles_a_worker_with_an_ask_open() -> TestResult {
-    let (dir, mut client) = an_open_ask("sigterm-ask")?;
+    settled_by("TERM")
+}
+
+/// Dies with Ctrl-C left at its default kill on a worker run in the foreground.
+#[test]
+fn a_sigint_settles_a_worker_with_an_ask_open() -> TestResult {
+    settled_by("INT")
+}
+
+fn settled_by(name: &str) -> TestResult {
+    let (dir, mut client) = an_open_ask(&format!("sig{name}-ask"))?;
     let child = &mut client.child.0;
-    crate::serve_signals::signal(&child.id().to_string(), "TERM")?;
+    crate::serve_signals::signal(&child.id().to_string(), name)?;
     let code = crate::serve_signals::exit_within(child, Duration::from_secs(20))?;
     assert_eq!(
         code,
         Some(0),
-        "SIGTERM ends a worker as a closed input does"
+        "SIG{name} ends a worker as a closed input does"
     );
     assert!(!dir.join("note.txt").exists(), "an open ask is refused");
     let stored = crate::session_files::first_session_file(&dir.join("sessions"))?;

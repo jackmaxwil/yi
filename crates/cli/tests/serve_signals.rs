@@ -1,5 +1,5 @@
-//! A daemon stopped the way a service manager stops one: SIGTERM settles its workers and exits 0,
-//! and a second SIGTERM exits at once.
+//! A daemon stopped the way a service manager or Ctrl-C stops one: SIGTERM or SIGINT settles its
+//! workers and exits 0, and a second signal exits at once.
 use std::error::Error;
 use std::net::TcpListener;
 use std::process::{Child, Command};
@@ -147,7 +147,19 @@ fn a_sigterm_mid_turn_settles_the_daemon_and_exits_0() -> TestResult {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_second_sigterm_stops_a_settling_daemon_at_once() -> TestResult {
-    let dir = Scratch::new("yi-serve-sigterm-twice")?;
+    stopped_twice("TERM", 128 + 15)
+}
+
+/// Dies with Ctrl-C left at its default kill: the first SIGINT must settle like SIGTERM, the
+/// second must end the wait.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_second_sigint_stops_a_settling_daemon_at_once() -> TestResult {
+    stopped_twice("INT", 128 + 2)
+}
+
+fn stopped_twice(name: &str, forced: i32) -> TestResult {
+    let dir = Scratch::new(&format!("yi-serve-{name}-twice"))?;
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
     let (daemon, socket) = spawn_daemon(&dir)?;
@@ -160,16 +172,16 @@ fn a_second_sigterm_stops_a_settling_daemon_at_once() -> TestResult {
     signal(&worker, "STOP")?;
     let outcome = (|| -> TestResult {
         let pid = daemon.0.id().to_string();
-        signal(&pid, "TERM")?;
+        signal(&pid, name)?;
         std::thread::sleep(Duration::from_millis(500));
         if daemon.0.try_wait()?.is_some() {
-            return Err("the first SIGTERM must wait for the worker to settle".into());
+            return Err(format!("the first SIG{name} must wait for the worker to settle").into());
         }
-        signal(&pid, "TERM")?;
+        signal(&pid, name)?;
         let code = exit_within(&mut daemon.0, Duration::from_secs(2))?;
         assert_eq!(
             code,
-            Some(128 + 15),
+            Some(forced),
             "a forced stop says which signal forced it"
         );
         assert!(!alive(&worker), "the stopped worker is killed, not left");
