@@ -575,11 +575,14 @@ impl Frame<'_> {
         } else {
             0.0
         };
+        let folder = self.folder.to_owned();
         let body = Markdown::new(shown)
             .streaming(streaming)
             .reveal(fade)
             .selectable(true)
             .wrap_anywhere(true)
+            .images(move |src| crate::chat::pictures::picture(&folder, src))
+            .image_frame(crate::chat::pictures::pressable(self.folder.to_owned()))
             .render(&style);
         let mut answer = col()
             .key(format!("{key}.answer"))

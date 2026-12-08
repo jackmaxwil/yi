@@ -8,7 +8,7 @@ use std::io::{self, BufRead, Read};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use yi_types::acp::{AcpPermissionParams, AcpShowParams};
+use yi_types::acp::{AcpHandoffParams, AcpPermissionParams, AcpShowParams, HANDOFF_METHOD};
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::goal::Goal;
@@ -118,6 +118,11 @@ pub enum Frame {
     Show {
         id: Value,
         params: Box<AcpShowParams>,
+    },
+    /// The model hands a command to the person, to run in a shell of theirs on their Enter.
+    Handoff {
+        id: Value,
+        params: Box<AcpHandoffParams>,
     },
     /// The server calls a method this app does not have, or one it could not read.
     Request { id: Value, method: String },
@@ -233,13 +238,20 @@ impl Frame {
                 let show = (method == crate::wire::request::SHOW)
                     .then(|| read::<AcpShowParams>(frame.get("params")))
                     .flatten();
+                let handoff = (method == HANDOFF_METHOD)
+                    .then(|| read::<AcpHandoffParams>(frame.get("params")))
+                    .flatten();
                 let (method, id) = (method.to_owned(), frame.remove("id").unwrap_or_default());
-                match show {
-                    Some(params) => Self::Show {
+                match (show, handoff) {
+                    (Some(params), _) => Self::Show {
                         id,
                         params: Box::new(params),
                     },
-                    None => Self::Request { id, method },
+                    (None, Some(params)) => Self::Handoff {
+                        id,
+                        params: Box::new(params),
+                    },
+                    (None, None) => Self::Request { id, method },
                 }
             }
             (None, true) => Self::Reply {

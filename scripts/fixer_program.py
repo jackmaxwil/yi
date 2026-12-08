@@ -14,7 +14,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
-import bot_meter, forge, forge_pr, gitrun, pr_autofix as a, pr_queue, pr_review as r, queue_shadow as qs, shadow, tape
+import bot_meter, forge, forge_pr, gitrun, pr_autofix as a, pr_queue, pr_review as r, queue_program as qp, queue_shadow as qs, shadow, tape
 
 # What a pass decides of one pull request: `attempt`'s return word, by the act it is. A fix's own verdict (pushed,
 # failed, missed, declined, a hand-off from the worker, a rerun after a flake) is its worker's answer, not a decision.
@@ -307,7 +307,7 @@ def bench(specs=None, records=(), alarms=()):
     with tempfile.TemporaryDirectory(prefix="yi-fixer-program-") as tmp:
         tmp = pathlib.Path(tmp)
         origin, root = tmp / "origin.git", tmp / "w"
-        dated = lambda at: {**os.environ, "GIT_AUTHOR_DATE": f"@{int(at)} +0000", "GIT_COMMITTER_DATE": f"@{int(at)} +0000"}
+        dated = lambda at: {**os.environ, **qp.dates(int(at))}
         sh = lambda *args, at=FIXED_NOW - 48 * HOUR: subprocess.run(("git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args),
                                                                     capture_output=True, text=True, check=True, env=dated(at)).stdout.strip()
         subprocess.run(("git", "init", "-q", "--bare", "-b", "main", str(origin)), check=True)

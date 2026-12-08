@@ -515,9 +515,11 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     });
     let lost = (call.state == ToolState::Lost).then(|| lost(&key, tokens));
     let opened = shown.then(|| opened(frame, &key, call));
+    let pictures = crate::chat::pictures::returned(&key, call);
     col()
         .w_full()
         .child(step)
+        .children(pictures)
         .children(measure)
         .children(receipt)
         .children(lost)

@@ -11,6 +11,8 @@ use crate::colors::Theme;
 #[derive(Default)]
 pub struct History {
     cells: VecDeque<Cell>,
+    revision: u64,
+    epoch: u64,
     /// Cells before this index are closed: a new message never merges into the last one's.
     sealed: usize,
     /// Cells a press opened: each draws as the verbose mode draws it, whatever the mode is.
@@ -151,6 +153,8 @@ fn join(
 
 impl History {
     pub fn clear(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.epoch = self.epoch.saturating_add(1);
         self.cells.clear();
         self.opened.clear();
         self.sealed = 0;
@@ -274,6 +278,7 @@ impl History {
             }
         }
         if blanked {
+            self.revision = self.revision.saturating_add(1);
             *self
                 .rendered
                 .get_mut()
@@ -325,6 +330,7 @@ impl History {
     /// Consecutive slices merge back into their message: alone, each took a fresh bullet gutter.
     /// A thought's `rows` extend its cached rows; an answer's grow past its settled prefix.
     pub fn retain_slice(&mut self, cell: Cell, rows: Option<(usize, &[Line<'static>])>) {
+        self.revision = self.revision.saturating_add(1);
         let open = self.cells.len() > self.sealed;
         if let Cell::Assistant { markdown } = &cell
             && open
@@ -418,6 +424,10 @@ impl History {
         self.cells.len()
     }
 
+    pub fn stamp(&self) -> (u64, u64) {
+        (self.revision, self.epoch)
+    }
+
     pub fn tail(
         &self,
         width: usize,
@@ -449,6 +459,13 @@ impl History {
             Cell::Assistant { markdown } => Some((Said::Assistant, markdown)),
             Cell::Thought { markdown, .. } => Some((Said::Thought, markdown)),
             _ => None,
+        }
+    }
+
+    pub fn pictures(&self, index: usize) -> &[yi_types::message::Content] {
+        match self.cells.get(index) {
+            Some(Cell::Tool(tool)) => &tool.pictures,
+            _ => &[],
         }
     }
 

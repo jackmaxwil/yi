@@ -26,7 +26,7 @@ const ANSWER: &str = include_str!("../../../../../fixtures/mockup/data/A1.json")
 const WRITING: &str = include_str!("../../../../../fixtures/mockup/data/A2.json");
 const TURN: &str = include_str!("../../../../../fixtures/wire/turn.jsonl");
 const ALLOW: &str = include_str!("../../../../../fixtures/wire/approval-allow.jsonl");
-const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
+pub(crate) const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
 const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
 /// A real server's two turns over one plan: made, asked, refused three times, finished, dropped.
 pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");

@@ -7,6 +7,8 @@ mod approvals;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
+mod handoff;
+#[cfg(test)]
 mod lists;
 #[cfg(test)]
 mod parts;
@@ -23,6 +25,8 @@ mod tree;
 mod turn;
 #[cfg(test)]
 mod unknown;
+#[cfg(test)]
+mod watch;
 
 use std::error::Error;
 use std::path::Path;
