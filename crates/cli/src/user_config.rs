@@ -112,25 +112,41 @@ pub(crate) fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    let loaded = yi_types::config::parse(&raw)
-        .map_err(|error| format!("{}: {}", path.display(), unquoted(&error.to_string())))?;
+    let at = |why: String| format!("{}: {why}", path.display());
+    let loaded = yi_types::config::parse(&raw).map_err(|error| at(unquoted(&error.to_string())))?;
+    // Invariant: an entry `build_session` would refuse fails the load here, before it is kept.
+    let allow = (loaded.0.permissions.as_ref()).and_then(|rules| rules.allow.as_deref());
+    for entry in allow.unwrap_or_default() {
+        crate::args::allow_rule("permissions.allow", entry).map_err(at)?;
+    }
     Ok((loaded, Some(raw)))
 }
 
 /// Invariant: no value from the file reaches the notice, which every client of the server gets;
-/// a quoted value (an API key pasted where a map belongs) becomes `"…"`, backticked keys stay.
+/// a quoted value becomes `…`, and a backticked one too unless it names a field.
 fn unquoted(error: &str) -> String {
-    let (mut out, mut inside, mut escaped) = (String::with_capacity(error.len()), false, false);
+    const NAMED: [&str; 3] = ["unknown field ", "missing field ", "duplicate field "];
+    let (mut out, mut open, mut escaped, mut keep) = (String::new(), None, false, false);
     for c in error.chars() {
-        match (inside, escaped, c) {
-            (true, true, _) => escaped = false,
-            (true, false, '\\') => escaped = true,
-            (_, _, '"') => {
-                inside = !inside;
-                out.push_str(if inside { "\"…" } else { "\"" });
+        match open {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(quote) if c == quote => {
+                open = None;
+                out.push(c);
             }
-            (true, false, _) => {}
-            (false, _, _) => out.push(c),
+            Some(_) if keep => out.push(c),
+            Some(_) => {}
+            None if c == '"' || c == '`' => {
+                let named = NAMED.iter().any(|name| out.ends_with(name));
+                keep = c == '`' && (named || out.contains("expected"));
+                out.push(c);
+                if !keep {
+                    out.push('…');
+                }
+                open = Some(c);
+            }
+            None => out.push(c),
         }
     }
     out

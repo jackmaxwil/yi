@@ -168,41 +168,80 @@ fn every_session_opens_with_the_notice_until_the_file_loads() -> TestResult {
     client.finish()
 }
 
-/// A value pasted where a map belongs, an API key say, is quoted by the parse error; the notice
-/// goes to every client of the server, so neither it nor stderr may carry the value.
+/// A value pasted where it does not belong, an API key say, is echoed by the parse error: quoted
+/// for a map, backticked for an enum or a number. The notice goes to every client of the server,
+/// so neither it nor stderr may carry the value; the line still says where.
 #[test]
 fn a_misplaced_value_never_reaches_the_notice_or_stderr() -> TestResult {
-    let workspace = Workspace::new("config-shadow-secret")?;
+    let cases = [
+        (
+            r#"{ "enabled": false }"#,
+            r#""pasted-value-7f3a""#,
+            "pasted-value-7f3a",
+        ),
+        (
+            r#""medium""#,
+            r#""pasted-variant-7f3a""#,
+            "pasted-variant-7f3a",
+        ),
+        (
+            r#"{ "prewarm": false }"#,
+            r#"{ "prewarm": 987654321 }"#,
+            "987654321",
+        ),
+    ];
+    for (good, misplaced, secret) in cases {
+        let workspace = Workspace::new("config-shadow-secret")?;
+        let [config, shadow] = paths(&workspace);
+        std::fs::write(&shadow, GOOD)?;
+        std::fs::write(&config, GOOD.replace(good, misplaced))?;
+        let said = stderr(&start(&workspace)?);
+        assert!(
+            said.contains("last good copy") && !said.contains(secret),
+            "{said}"
+        );
+        let frames = workspace.acp(
+            &["--model", "faux/faux-1"],
+            &[
+                json!({"jsonrpc": "2.0", "id": "1", "method": "initialize",
+                    "params": {"protocolVersion": 2}}),
+                json!({"jsonrpc": "2.0", "id": "2", "method": "session/new",
+                    "params": {"cwd": workspace.project(), "mcpServers": []}}),
+            ],
+        )?;
+        let notice = (frames.iter())
+            .find(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/notice")
+            .and_then(|frame| frame["params"]["update"]["text"].as_str())
+            .ok_or_else(|| format!("no _yi/notice in {frames:?}"))?;
+        assert!(
+            notice.contains(" line ") && !notice.contains(secret),
+            "{notice}"
+        );
+    }
+    Ok(())
+}
+
+/// An allow entry that is not `TOOL PATTERN` parses, yet every session refuses it: it fails the
+/// load like a parse error, so Yi runs on the copy and the copy keeps the good bytes.
+#[test]
+fn a_bad_allow_entry_runs_on_the_copy_and_keeps_it() -> TestResult {
+    let workspace = Workspace::new("config-shadow-allow")?;
     let [config, shadow] = paths(&workspace);
-    std::fs::write(&shadow, GOOD)?;
-    let secret = "pasted-value-7f3a";
-    std::fs::write(
-        &config,
-        GOOD.replace(r#"{ "enabled": false }"#, &format!("\"{secret}\"")),
-    )?;
-    let ran = start(&workspace)?;
-    let said = stderr(&ran);
+    std::fs::write(&config, GOOD)?;
+    assert_eq!(start(&workspace)?.status.code(), Some(0));
+    let typo = GOOD.replace(
+        r#"["bash git status"]"#,
+        r#"["bash git status", "bashgit"]"#,
+    );
+    std::fs::write(&config, typo)?;
+    let asked = workspace.yi(&["ask", "hello"])?;
+    let said = stderr(&asked);
+    assert_eq!(asked.status.code(), Some(0), "{said}");
     assert!(
-        said.contains("last good copy") && !said.contains(secret),
+        said.contains("permissions.allow") && said.contains("last good copy"),
         "{said}"
     );
-    let frames = workspace.acp(
-        &["--model", "faux/faux-1"],
-        &[
-            json!({"jsonrpc": "2.0", "id": "1", "method": "initialize",
-                "params": {"protocolVersion": 2}}),
-            json!({"jsonrpc": "2.0", "id": "2", "method": "session/new",
-                "params": {"cwd": workspace.project(), "mcpServers": []}}),
-        ],
-    )?;
-    let notice = (frames.iter())
-        .find(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/notice")
-        .and_then(|frame| frame["params"]["update"]["text"].as_str())
-        .ok_or_else(|| format!("no _yi/notice in {frames:?}"))?;
-    assert!(
-        notice.contains("line 8") && !notice.contains(secret),
-        "{notice}"
-    );
+    assert_eq!(std::fs::read_to_string(&shadow)?, GOOD);
     Ok(())
 }
 

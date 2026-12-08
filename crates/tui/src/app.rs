@@ -228,7 +228,7 @@ mod working;
 pub use crate::frame::next_spinner_wake;
 pub(crate) use asks::custom_cell;
 pub(crate) use bridge::spawn_runtime_bridge;
-pub use bridge::{forward, set_start_notice, submit};
+pub use bridge::{forward, submit};
 pub use options::TuiOptions;
 
 impl App {
@@ -800,8 +800,15 @@ pub fn run_tui(
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
     crate::highlight::prewarm();
-    let (ui_rx, cmd_tx, runtime_thread) =
-        spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_millis(300));
+    let notice = options.start_notice.clone();
+    let (ui_rx, cmd_tx, runtime_thread) = spawn_runtime_bridge(
+        runtime,
+        &session,
+        &host,
+        ask_rx,
+        Duration::from_millis(300),
+        notice,
+    );
     let mut port = Arc::clone(&session);
 
     let mut writer = match term::terminal_writer() {
