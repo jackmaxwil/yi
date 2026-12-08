@@ -99,15 +99,10 @@ impl App {
 
     /// The block the nth chip of `cell` stands for, parsed from the answer once.
     pub fn chip_block(&self, cell: usize, ordinal: usize) -> Option<crate::markdown::Block> {
-        let pictures = self.history.pictures(cell);
-        if !pictures.is_empty() {
-            return match pictures.get(ordinal)? {
-                Content::Image { data, mime_type } => Some(crate::markdown::Block::Picture(
-                    mime_type.clone(),
-                    data.clone(),
-                )),
-                _ => None,
-            };
+        if !self.history.pictures(cell).is_empty() {
+            return self.chip_picture(cell, ordinal).map(|(mime, data)| {
+                crate::markdown::Block::Picture(mime.to_owned(), data.to_owned())
+            });
         }
         crate::markdown::chip_blocks(self.history.source(cell)?)
             .into_iter()

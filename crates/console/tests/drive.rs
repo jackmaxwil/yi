@@ -1533,16 +1533,6 @@ fn job_output(frame: &Value) -> Vec<Value> {
     vec![ok(frame, output)]
 }
 
-fn settings_watch_enabled(frame: &Value) -> Vec<Value> {
-    let mut rows = yi_types::settings::rows();
-    for row in &mut rows {
-        if row.id == "console.autoWatch" {
-            row.value = json!(true);
-        }
-    }
-    vec![ok(frame, json!({"rows": rows}))]
-}
-
 fn backgrounded_command() -> Vec<Value> {
     vec![update(
         "s-alpha",
@@ -1561,7 +1551,9 @@ fn settings_reply_enables_watch_for_a_later_backgrounded_command() -> TestResult
             Step::Expect("session/list", empty_list),
             Step::Expect("session/resume", resume_showing),
             Step::Expect("_yi/seen", seen_ok),
-            Step::Expect("_yi/settings", settings_watch_enabled),
+            Step::Expect("_yi/settings", |frame| {
+                settings_rows_with(frame, &[("console.autoWatch", json!(true))])
+            }),
             Step::Push(backgrounded_command),
             Step::Expect("_yi/job_output", job_output),
         ],
@@ -5149,7 +5141,16 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
 }
 
 fn settings_rows(frame: &Value) -> Vec<Value> {
-    let rows = yi_types::settings::rows();
+    settings_rows_with(frame, &[])
+}
+
+fn settings_rows_with(frame: &Value, overrides: &[(&str, Value)]) -> Vec<Value> {
+    let mut rows = yi_types::settings::rows();
+    for (id, value) in overrides {
+        for row in rows.iter_mut().filter(|row| row.id == *id) {
+            row.value = value.clone();
+        }
+    }
     vec![ok(frame, json!({"rows": rows}))]
 }
 
