@@ -330,37 +330,9 @@ impl Frame<'_> {
             .wrap()
     }
 
-    /// A thought as one line, which a press opens to the whole thought in place and folds again.
     fn thought(&self, key: &str, id: CallId, words: &str) -> Vec<El> {
         let open = self.steps.contains(&id);
-        let (pane, faint, held) = (self.pane, colour(self.tokens.faint), key.to_owned());
-        let head = match open {
-            true => "Thought".to_owned(),
-            false => format!("Thought · {}", line(words, 160)),
-        };
-        let said = text(head).font(BODY).color(faint).truncate();
-        let face = row()
-            .key(key)
-            .w_full()
-            .gap(5.0)
-            .center_y()
-            .cursor(Cursor::Pointer)
-            .label(if open {
-                "Close the thought"
-            } else {
-                "Open the thought"
-            })
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                tx.keep_on_screen(held.clone());
-                toggle(win, pane, &id);
-            })
-            .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
-            .child(said.grow(1.0).min_w(0.0));
-        let whole = open.then(|| {
-            let whole = text(words).key(format!("{key}.whole")).font(BODY);
-            whole.color(faint).wrap()
-        });
-        std::iter::once(face).chain(whole).collect()
+        thought(self.tokens, self.pane, (key, id), words, open, BODY)
     }
 
     /// The line over a turn before the open one: what was asked, its steps and its time. A
@@ -777,6 +749,46 @@ struct Place {
     at: usize,
     turn: Option<Turn>,
     files: usize,
+}
+
+/// A thought as one line, which a press opens to the whole thought in place and folds again;
+/// the chat pane and the document both draw it, each in its own `font`.
+pub(crate) fn thought(
+    tokens: &Tokens,
+    pane: PaneId,
+    (key, id): (&str, CallId),
+    words: &str,
+    open: bool,
+    font: rune::TextStyle,
+) -> Vec<El> {
+    let (faint, held) = (colour(tokens.faint), key.to_owned());
+    let head = match open {
+        true => "Thought".to_owned(),
+        false => format!("Thought · {}", line(words, 160)),
+    };
+    let said = text(head).font(font).color(faint).truncate();
+    let face = row()
+        .key(key)
+        .w_full()
+        .gap(5.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .label(if open {
+            "Close the thought"
+        } else {
+            "Open the thought"
+        })
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            tx.keep_on_screen(held.clone());
+            toggle(win, pane, &id);
+        })
+        .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
+        .child(said.grow(1.0).min_w(0.0));
+    let whole = open.then(|| {
+        let whole = text(words).key(format!("{key}.whole")).font(font);
+        whole.color(faint).wrap()
+    });
+    std::iter::once(face).chain(whole).collect()
 }
 
 /// Puts the tool rows gathered so far into `out` as one block with no gap between them.

@@ -11,7 +11,7 @@ use yd_core::ids::{Millis, PaneId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{Message, Turn};
+use yd_core::reduce::turns::{CallId, Message, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::kit::icons::glyph;
@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{Block as Part, clean, clock, line, model_name};
+use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
@@ -76,6 +76,11 @@ pub const SCENES: &[Scene] = &[
         name: "chat-doc/hover",
         stage: Stage::View(page),
         setup: scene::hover,
+    },
+    Scene {
+        name: "chat-doc/thought",
+        stage: Stage::View(page),
+        setup: crate::chat::pane::scenes::answered,
     },
     Scene {
         name: "chat-doc/empty",
@@ -292,6 +297,8 @@ fn heading(tokens: &Tokens, words: &str) -> El {
 /// What the document draws from; one per view run.
 struct Page<'a> {
     hover: Hover<'a>,
+    /// The chat pane's state, which keeps the thoughts the reader opened.
+    chat: Option<&'a Chat>,
     model: &'a Model,
     thread: &'a Thread,
     moving: bool,
@@ -394,6 +401,7 @@ impl Page<'_> {
             .map(|(at, _)| at)
             .last();
         for (at, message) in messages(self.thread, turn) {
+            out.extend(self.thoughts(at, message));
             let Some((user, said)) = words(message) else {
                 continue;
             };
@@ -441,6 +449,35 @@ impl Page<'_> {
                 move |win, inside| over(win, pane, inside),
             )
         })
+    }
+
+    /// The message's thoughts, each folded to its line until pressed, as the chat pane has them.
+    fn thoughts(&self, at: usize, message: &Message) -> Vec<El> {
+        let Some(said) = message.said().filter(|said| !said.user) else {
+            return Vec::new();
+        };
+        let opened = self
+            .chat
+            .map(|chat| chat.steps.as_slice())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (n, block) in said.blocks.iter().enumerate() {
+            if let Part::Thinking(words) = block {
+                let id = CallId::new(format!("thought.{at}.{n}"));
+                let key = format!("{}.message.{at}.thought.{n}", self.hover.key);
+                let open = opened.contains(&id);
+                let rows = thought(
+                    self.tokens(),
+                    self.hover.pane,
+                    (&key, id),
+                    words,
+                    open,
+                    READ_SMALL,
+                );
+                out.extend(rows);
+            }
+        }
+        out
     }
 
     fn ask(&self, message: &Message, said: &str) -> El {
@@ -584,6 +621,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             tokens,
             doc: pane.state::<Doc>(),
         },
+        chat: pane.state::<Chat>(),
         model,
         thread,
         moving: !cx.is_reduced_motion(),

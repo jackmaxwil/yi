@@ -267,6 +267,39 @@ fn a_long_word_in_a_prompt_breaks_inside_the_column() -> Check {
     Ok(())
 }
 
+/// Incident: the document dropped thoughts entirely, where the chat pane folds each to a line.
+#[test]
+fn a_thought_reads_as_one_line_that_a_press_opens_in_place() -> Check {
+    let mut rt = draw(crate::chat::pane::scenes::answered)?;
+    let tree = rt.elements();
+    let face = tree.iter().find(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".thought.") && !key.ends_with(".whole")
+    });
+    let face = face.ok_or("no thought in the document")?;
+    let key = face.key.clone().ok_or("no key")?;
+    assert!(has(
+        &tree,
+        "Thought · The user kept the cache, so I bound its staleness instead."
+    ));
+    let [x, y, w, h] = face.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    let whole = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&format!("{key}.whole")));
+    let said = whole.and_then(|e| e.text.as_deref());
+    assert_eq!(
+        said,
+        Some("The user kept the cache, so I bound its staleness instead.")
+    );
+    Ok(())
+}
+
 #[test]
 fn the_document_shows_the_question_a_turn_ended_on() -> Check {
     let rt = draw(crate::chat::pane::scenes::asked)?;
