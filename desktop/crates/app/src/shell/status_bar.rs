@@ -277,6 +277,8 @@ mod tests {
 
     use super::*;
 
+    include!("../../../../../scripts/architecture_version.rs");
+
     /// The notice names the version the app was built from; a build script that read another
     /// line would make every server look different, or none.
     #[test]
@@ -284,14 +286,7 @@ mod tests {
     {
         let map = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/ARCHITECTURE.md");
         let text = std::fs::read_to_string(map)?;
-        let line = text
-            .lines()
-            .find_map(|line| line.strip_prefix("version:"))
-            .ok_or("no version line")?;
-        assert_eq!(
-            line.split_whitespace().next(),
-            Some(env!("ARCHITECTURE_VERSION"))
-        );
+        assert_eq!(architecture_version(&text)?, env!("ARCHITECTURE_VERSION"));
         Ok(())
     }
 
