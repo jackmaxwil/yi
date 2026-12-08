@@ -10,7 +10,6 @@ use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
 use crate::method::params_of;
-use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
 mod client;
@@ -442,7 +441,10 @@ impl Supervisor {
         match method.as_str() {
             "initialize" => {
                 let Some(id) = id else { return };
-                if self.options.upgrade_when_stale && self.swap.image.stale().is_some() {
+                // Invariant: a probe is a read-only health check (`yi doctor`) and moves nothing.
+                let probe = frame.pointer("/params/_meta/yi/probe") == Some(&Value::Bool(true));
+                let stays = probe || self.swap.pending.is_some();
+                if self.options.upgrade_when_stale && !stays && self.swap.image.stale().is_some() {
                     let connect = handover::Trigger::Connect(client, id, frame);
                     let _queued = self.input.send(Input::Upgrade(connect));
                     return;
@@ -536,26 +538,6 @@ impl Supervisor {
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
             _ => self.route_session_frame(client, id, &method, frame).await,
         }
-    }
-
-    pub(crate) fn initialize(&mut self, client: ClientId, id: Value, frame: &Value) {
-        let requested = frame
-            .pointer("/params/protocolVersion")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let line = match negotiate(requested) {
-            Ok(agreed) => result_frame(
-                id,
-                json!({
-                    "protocolVersion": agreed,
-                    "info": {"name": "yi", "version": self.options.agent_version},
-                    "capabilities": {"session": {"delete": {}}},
-                    "authMethods": [],
-                }),
-            ),
-            Err(message) => error_frame(id, -32602, &message),
-        };
-        self.send_client(client, line);
     }
 
     /// One event of the main loop; a handover pumps the same events through here.

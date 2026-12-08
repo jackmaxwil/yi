@@ -10,6 +10,7 @@ use crate::daemon::spawn_daemon_from;
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
 use crate::serve_daemon::{DaemonClient, new_session, wait_until, worker_pids};
+use crate::yi_bin::yi_command_at;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -120,7 +121,12 @@ fn a_replaced_install_hands_over_on_connect_and_every_session_resumes() -> TestR
     for root in &roots {
         std::fs::create_dir_all(root)?;
     }
-    let (daemon, socket) = spawn_daemon_from(&installed, &dir, &home, &["--model", "faux/faux-1"])?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
 
@@ -201,7 +207,12 @@ fn a_server_off_the_install_path_keeps_serving_when_its_file_is_replaced() -> Te
     std::fs::create_dir_all(dir.join("target"))?;
     let build = dir.join("target/yi");
     link_or_copy(&shipped(&home), &build)?;
-    let (daemon, socket) = spawn_daemon_from(&build, &dir, &home, &["--model", "faux/faux-1"])?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&build, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
@@ -242,7 +253,12 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let installed = install(&home, &shipped(&home))?;
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
-    let (daemon, socket) = spawn_daemon_from(&installed, &dir, &home, &["--model", "faux/faux-1"])?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
@@ -304,10 +320,10 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     Ok(())
 }
 
-/// A turn in flight in one root refuses the upgrade by name before the idle root's kernel is
-/// flushed or its worker retired, and the turn is still the same server's to cancel.
+/// A turn in flight in one root holds the upgrade, named, before the idle root's kernel is
+/// flushed; new sessions are still served, and the server moves the moment the turn ends.
 #[test]
-fn a_running_turn_refuses_the_upgrade_by_name() -> TestResult {
+fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
     let dir = Scratch::new("yi-handover-busy")?;
     let home = dir.home()?;
     let installed = install(&home, &shipped(&home))?;
@@ -326,7 +342,12 @@ fn a_running_turn_refuses_the_upgrade_by_name() -> TestResult {
         "models": [{"id": "m1", "contextWindow": 200_000, "maxTokens": 8000}]});
     let config = json!({"kernel": {"prewarm": false}, "providers": {"silent": provider}});
     std::fs::write(home.join(".yi/config.json"), config.to_string())?;
-    let (daemon, socket) = spawn_daemon_from(&installed, &dir, &home, &["--model", "silent/m1"])?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "silent/m1"],
+    )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
@@ -339,11 +360,13 @@ fn a_running_turn_refuses_the_upgrade_by_name() -> TestResult {
     client.read_until(|frame| frame["params"]["update"]["state"] == "running")?;
 
     install_script(&home, &dir, "*")?;
-    let refused = client.request("w", "_yi/worker_replace", json!({}))?;
-    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    let held = client.request("w", "_yi/worker_replace", json!({}))?;
+    let running = format!("session {session} is running a turn");
     assert!(
-        why.contains(&format!("session {session} is running a turn")),
-        "the running turn is not named in the refusal: {refused}"
+        held["error"]["data"]["waiting"]
+            .to_string()
+            .contains(&running),
+        "the running turn is not named as what the upgrade waits on: {held}"
     );
     assert!(
         old.0.try_wait()?.is_none(),
@@ -352,11 +375,180 @@ fn a_running_turn_refuses_the_upgrade_by_name() -> TestResult {
     assert_eq!(
         worker_pids(&idle_root)?,
         untouched,
-        "the idle root's worker was retired although another root refused"
+        "the idle root's worker was retired although another root was busy"
+    );
+    new_session(&mut client, "m2", &idle_root)?;
+    let mut later = DaemonClient::connect(&socket)?;
+    let hello = later.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    assert!(
+        hello["result"]["_meta"]["yi"]["upgrade"]["waiting"]
+            .to_string()
+            .contains(&running),
+        "a client connecting while the upgrade waits is not told what it waits on: {hello}"
+    );
+    let doctor = crate::yi_bin::yi_command(&home)
+        .args([
+            "doctor",
+            "--json",
+            "--socket",
+            &socket.display().to_string(),
+        ])
+        .env("YI_KERNEL_PYTHON", "/nonexistent/python3")
+        .output()?;
+    let rows = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        rows.contains(&running),
+        "yi doctor does not name what the server upgrade waits on: {rows}"
     );
 
     client.send("c", "session/cancel", json!({"sessionId": session}))?;
-    client.read_until(idle)?;
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    let mut fresh = reconnect(&socket)?;
+    for root in [&root, &idle_root] {
+        let restored = worker_pids(root)?;
+        assert_eq!(
+            restored.len(),
+            1,
+            "{} was not restored: {restored:?}",
+            root.display()
+        );
+    }
+    let listed = fresh.request("l", "session/list", json!({}))?;
+    assert!(
+        listed.to_string().contains(session.as_str()),
+        "{session} is not listed after the held upgrade ran: {listed}"
+    );
+    Ok(())
+}
+
+/// `yi doctor` is a read-only health check: against a stale installed server with every root
+/// idle it reads the server and moves nothing, where a client's `initialize` would hand over.
+#[test]
+fn doctor_against_a_stale_idle_server_moves_nothing() -> TestResult {
+    let dir = Scratch::new("yi-handover-doctor")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    new_session(&mut client, "n", &root)?;
+    let serving = worker_pids(&root)?;
+
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    install(&home, &release)?;
+    let doctor = crate::yi_bin::yi_command(&home)
+        .args([
+            "doctor",
+            "--json",
+            "--socket",
+            &socket.display().to_string(),
+        ])
+        .env("YI_KERNEL_PYTHON", "/nonexistent/python3")
+        .output()?;
+    let rows = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        rows.contains("daemon answers: yi"),
+        "yi doctor did not read the server: {rows}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "yi doctor made the server hand over"
+    );
+    assert_eq!(
+        worker_pids(&root)?,
+        serving,
+        "yi doctor retired the idle root's worker"
+    );
+    Ok(())
+}
+
+/// A file under `dir` named `<prefix>…<suffix>`: the state a debounced write leaves behind.
+fn written(dir: &Path, prefix: &str, suffix: &str) -> bool {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.into_iter().any(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        (name.starts_with(prefix) && name.ends_with(suffix))
+            || (entry.path().is_dir() && written(&entry.path(), prefix, suffix))
+    })
+}
+
+/// A generator in a session's kernel cannot be saved, so it holds the upgrade by name for as long
+/// as it lives; `--accept-kernel-loss` lifts that one blocker and the server moves.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_kernel_variable_that_cannot_be_saved_holds_the_upgrade_until_its_loss_is_accepted()
+-> TestResult {
+    let dir = Scratch::new("yi-handover-lossy")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let mut command = yi_command_at(&installed, &home);
+    let venv = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
+    command.env("YI_KERNEL_VENV", venv);
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    let cell = json!({"sessionId": session, "code": "g = (i for i in range(3))", "token": "t"});
+    let sent = client.request("k", "_yi/kernel_execute", cell)?;
+    let call = sent["result"]["callId"]
+        .as_str()
+        .ok_or("no callId")?
+        .to_owned();
+    client.read_until(|frame| {
+        let update = &frame["params"]["update"];
+        update["toolCallId"] == call.as_str() && update["status"] == "completed"
+    })?;
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(written(&dir, &session, ".dill"))
+    })?;
+
+    let release = dir.join("release-yi");
+    std::fs::copy(shipped(&home), &release)?;
+    install(&home, &release)?;
+    let socket_arg = socket.display().to_string();
+    let replace = |extra: &[&str]| {
+        let mut command = crate::yi_bin::yi_command(&home);
+        command
+            .args(["worker", "replace", "--socket", &socket_arg])
+            .args(extra);
+        command.output()
+    };
+    let held = replace(&[])?;
+    let said = String::from_utf8_lossy(&held.stdout);
+    let lost = format!("session {session} has a kernel variable its snapshot cannot hold");
+    assert!(
+        said.contains(&lost),
+        "the generator does not hold the upgrade by name: {said}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "the server moved and lost the generator"
+    );
+    let moved = replace(&["--accept-kernel-loss"])?;
+    let said = String::from_utf8_lossy(&moved.stdout);
+    assert!(
+        said.contains("now serves yi"),
+        "accepting the loss did not move the server: {said}"
+    );
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
     Ok(())
 }
 
@@ -367,7 +559,12 @@ fn a_console_pane_reattaches_after_a_handover() -> TestResult {
     let dir = Scratch::new("yi-handover-console")?;
     let home = dir.home()?;
     let installed = install(&home, &shipped(&home))?;
-    let (daemon, socket) = spawn_daemon_from(&installed, &dir, &home, &["--model", "faux/faux-1"])?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
