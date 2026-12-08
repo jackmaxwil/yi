@@ -9,7 +9,7 @@ Yi Desktop is a native Mac app: a client of Yi's server (`yi serve`), written in
 | `yd-core` (`crates/core`) | Everything with no pixels: the model and its one `step`, feeds and tables, the grid maths, addresses, commands, tokens, settings, findings, trace, the wire client and reducer. Tested without a window. | `yi-types`, `serde`, `serde_json`, `thiserror` |
 | `yd-sources` (`crates/sources`) | Things outside the app, each a feed on a worker thread. The only crate that starts a process. | `yd-core`, `yi-browser`, `yi-types` (the browser's input types), `vt100`, `rustix`, `base64` |
 | `yd-ui` (`crates/ui`) | The window state (`Win`, `Hub`), the pane contract, and the engines on Rune: theme, kit, chrome, grid view, list, code, terminal, screen, menu, overlay, states. | `rune`, `rune-kit`, `vt100`, `png`, `yd-core` |
-| `yd-panes` (`crates/panes`) | One module per pane, and the pane table. Most panes are data over an engine. | `yd-ui`, `yd-core`, `rune`, `rune-kit`, `rune-luau` |
+| `yd-panes` (`crates/panes`) | One module per pane, and the pane table. Most panes are data over an engine. | `yd-ui`, `yd-core`, `rune`, `rune-kit`, `rune-psychoscript` |
 | `yd-mac` (`crates/mac`) | Menu-bar status items. The only place `unsafe` may appear. Off the Mac it is a stub that makes no item, so the workspace builds on Linux. | `objc2` family, on the Mac alone |
 | `yi-desktop` (`crates/app`) | The program: the root view, the scene table, the shell, windows, notifications, the menu bar. A library plus a three-line `main.rs`. | all of the above, `rune-notify` |
 
@@ -30,7 +30,7 @@ Nothing depends upward. `yd-panes` never names `yd-sources`: a pane and its sour
 | Code surface | Lines as virtual rows with gutter, marks, squiggles, hints, token hits and a slot between lines. | `ui/src/code/` |
 | Terminal surface | A screen parsed by `vt100` on the source's thread, drawn with `rune::grid`. | `ui/src/term/`, `sources/src/pty.rs` |
 | Screen surface | Pictures in through `Pixels`, input out, things drawn over it. | `ui/src/screen/`, `sources/src/browser.rs` |
-| Script pane | A Luau script drawing with host pieces through `rune-luau`, reloaded live. | `panes/src/script_pane/` |
+| Script pane | A JavaScript script returning host pieces, run in `rune-psychoscript`, reloaded live. | `panes/src/script_pane/` |
 
 ## Data flow and threads
 
@@ -222,7 +222,7 @@ A detail's facts share one label column, 56 points wide unless the detail sets `
 |---|---|---|
 | The socket to `yi serve` | Frames are bytes from another program: any length, any shape, newer than this app. | A bounded read per frame (32 MiB), a line over it or not JSON is skipped and counted in `Wire.dropped`, typed decode with raw maps for unknown shapes, sequence checks in the reducer. WC. |
 | A source's child process (`docker`, `launchctl`, `git`, a language server, a debug adapter, a shell) | Its output is hostile text. | Started by absolute path with an argument list, never a shell string; bounded lines; a timeout on every wait; killed with its group. Each source's owner. |
-| Web content in the browser pane and scripts in a script pane | They run code the user did not write. | Chrome is a separate process; a frame is refused by its header, before anything is allocated, past 8,192 a side or 8,192 by 4,320 pixels in all (`screen::surface::MAX_PIXELS`); Luau runs in `rune-luau`'s sandbox with its watchdog and heap cap; a plugin's web answers are 64 rows in all. WB, PL. |
+| Web content in the browser pane and scripts in a script pane | They run code the user did not write. | Chrome is a separate process; a frame is refused by its header, before anything is allocated, past 8,192 a side or 8,192 by 4,320 pixels in all (`screen::surface::MAX_PIXELS`); the plugin's JavaScript runs in `rune-psychoscript`'s sandbox (no file, process or socket API, the clock taken away) with its 250 ms time limit and heap cap; a plugin's web answers are 64 rows in all. WB, PL. |
 | What a page says of its own elements in design mode | The page runs the script that answers, so every name, colour, number and word is the page's to choose. | Typed decode, a wrong shape refuses the whole answer; a name is cut to 128 characters, a source location and a page to 512, words to 512, each between characters; a length is held within a million pixels of zero and a colour is `#rrggbb` or a dash; a typed value reaches the script only as JSON data, after `Property::checked`; 64 questions wait at most and 64 elements are tracked (`sources/src/cdp.rs`). DM. |
 | Theme, settings, triage and fixture files | The user can edit them. | Parsed into typed values; a value that does not fit is refused by name and the old one kept. Nothing indexes or slices by a number from a file. A theme file is at most 256 KiB, a triage file 4 MiB; one that does not read is kept aside or left alone, never written over. |
 | An address pasted or sent by an agent | Attacker-chosen text. | At most 2,048 bytes; `%XX` escapes must decode to UTF-8; direction marks are escaped when printed. |

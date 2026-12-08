@@ -35,12 +35,12 @@ use crate::start::{self, Files};
 const FRAME: &[u8] = include_bytes!("../../../../../ui/src/screen/surface/quad.png");
 /// A plugin that counts its runs in its store and shows the count.
 const COUNTER: &str = r#"
-local pane = require("@yi/pane")
-return { view = function(ctx)
-    local n = (ctx.store.get("runs") or 0) + 1
-    ctx.store.set("runs", n)
-    return { pane.stat("Runs", n) }
-end }
+const pane = require("@yi/pane");
+module.exports = { view(ctx) {
+    const n = (ctx.store.get("runs") || 0) + 1;
+    ctx.store.set("runs", n);
+    return [pane.stat("Runs", n)];
+} };
 "#;
 /// `launchctl list`, as recorded on a Mac that runs Yi's server.
 const SERVICES: &str = "PID\tStatus\tLabel\n4412\t0\tcom.yi.serve\n-\t0\tcom.apple.Finder\n";
@@ -569,7 +569,7 @@ fn plugged(name: &str) -> Result<(Runtime<Win>, Asked, PathBuf), Box<dyn Error>>
     let plugin = dir.join("panes/counter");
     std::fs::create_dir_all(&plugin)?;
     std::fs::write(plugin.join("plugin.json"), r#"{"name": "counter"}"#)?;
-    std::fs::write(plugin.join("pane.luau"), COUNTER)?;
+    std::fs::write(plugin.join("pane.js"), COUNTER)?;
     let mut runtime = unframed("shell/everything")?;
     start::files(
         &mut *runtime.state.hub.try_borrow_mut()?,
@@ -588,7 +588,7 @@ fn a_plugin_folder_loads_draws_its_stat_and_a_changed_file_redraws_with_its_stat
     let words = inside(&runtime, &key)?;
     assert!(words.iter().any(|said| said == "Runs"), "{words:?}");
     assert!(words.contains(&"live · version 1".to_owned()), "{words:?}");
-    let source = dir.join("panes/counter/pane.luau");
+    let source = dir.join("panes/counter/pane.js");
     let before = std::fs::metadata(&source)?.modified()?;
     std::fs::write(&source, COUNTER.replace("\"Runs\"", "\"Runs so far\""))?;
     let file = std::fs::File::options().write(true).open(&source)?;
@@ -620,7 +620,7 @@ fn open_source_on_a_plugins_number_reads_its_file_from_the_panes_folder() -> Che
         ours.map(|(_, ask)| ask.clone()).collect()
     };
     let panes = canon(&dir.join("panes"));
-    let source = canon(&dir.join("panes/counter/pane.luau"));
+    let source = canon(&dir.join("panes/counter/pane.js"));
     let named = files.iter().any(|ask| match ask {
         SourceCmd::Readable(folder) => canon(folder) == panes,
         _ => false,

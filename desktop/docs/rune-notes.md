@@ -149,7 +149,7 @@ Read this instead of exploring Rune. Rune is the owner's fork, `https://github.c
 ## Theme values
 
 - `Theme::from_json` is a flat map whose `color` and `num` panic on a missing value (`rune/src/theme.rs:167-189`): use `try_color`. This app's values are `yd_core::tokens::Tokens`; Rune's theme is only what kit components need.
-- No file watcher in Rune (rune-luau has one for scripts). `rune::prefs::Prefs` is a ready JSON settings store (`rune/src/prefs.rs:63-100`). Bound every cache.
+- No file watcher in Rune (rune-psychoscript has one for scripts, behind its `watch` feature). `rune::prefs::Prefs` is a ready JSON settings store (`rune/src/prefs.rs:63-100`). Bound every cache.
 
 ## Surfaces
 
@@ -166,7 +166,7 @@ Read this instead of exploring Rune. Rune is the owner's fork, `https://github.c
 
 ## Scripts
 
-- `rune_luau::Script::with_options(name, Sources, ScriptOptions)`, `script.view(cx)`, `reload(sources)` keeps state, `watch(dir)`; sandbox, 250 ms watchdog, 64 MB heap; `HostNode` for app-made pieces, `Host::async_function`. Built-ins: row, col, box, text, spacer, virtualList; press and hover only. The crate is new and has no tests of its own.
+- `rune_psychoscript::Script::with_options(name, Sources, ScriptOptions)`, `script.query(name, args)` calls an export and returns plain `Data`, `reload(sources)` keeps state; sandbox, 250 ms time limit, 64 MB heap; `ScriptOptions::with_ui(false)` leaves `@rune/ui` out for a script that only returns data, as plugin panes do; `Host::register_module`, `HostCtx::new_local_fn` for host functions. A raw `HostCtx::eval_module` wants the CommonJS factory, `(function (require, module, exports) { … })`. A runtime error's message carries the stack, one frame a line, as `at view (pane.js:6:68)`.
 
 ## Headless scenes, trees and tests
 
@@ -291,7 +291,7 @@ In-app drag and drop; a code viewer; a PTY and escape-code parser; the feed and 
 
 ## Upstream `dev@f879114b5`, as joined
 
-- Upstream replaced `rune-luau` with a JavaScript engine, `rune-psychoscript`. The fork keeps `rune-luau` as it was at `4a2e4379` so script panes run unchanged; it builds against the new core with no code change but an `unsafe_code` opt-in.
+- Upstream replaced `rune-luau` with a JavaScript engine, `rune-psychoscript` (`7e6567fd`). The owner chose it for plugin panes (2026-12-08), so the fork carries no Luau crate: `pane.luau` became `pane.js`.
 - A Markdown paragraph no longer breaks a too-long word by default: `Markdown::wrap_anywhere(true)` turns it on, for headings, lists, quotes, tables and fences too. Every Markdown the app shows sets it.
 - `PhysicalInput::Key` carries `text` and `consumed_mods`.
 - A window blends in sRGB (gamma) space by default (`App::srgb_blend`): a painted instance's `fill` is `Color::premul_srgb`, not the linear colour. A test reading `Runtime::instances` compares against that.

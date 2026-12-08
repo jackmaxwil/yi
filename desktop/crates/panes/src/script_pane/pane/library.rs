@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use rune_luau::{Data, Script, ScriptOptions};
+use rune_psychoscript::{Data, Script, ScriptOptions};
 use std::borrow::Cow;
 use yd_core::feed::Table;
 use yd_core::ids::SettingKey;
@@ -133,7 +133,9 @@ impl Plugin {
         if let Ok(mut b) = bridge.try_borrow_mut() {
             b.store = host::store_of(store);
         }
-        let options = ScriptOptions::new().setup(host::setup(bridge.clone()));
+        let options = ScriptOptions::new()
+            .with_ui(false)
+            .setup(host::setup(bridge.clone()));
         let start = std::time::Instant::now();
         let script = Script::with_options(name, host::sources(source), options);
         let took = start.elapsed();
@@ -237,7 +239,7 @@ impl Plugin {
 
     /// A button's press, then the view again.
     pub fn press(&mut self, id: &str, inputs: &Inputs<'_>, now: f64) -> Vec<String> {
-        if let Err(e) = self.script.call("press", [Data::String(id.to_owned())]) {
+        if let Err(e) = self.script.query("press", [Data::String(id.to_owned())]) {
             self.error = Some(said(&e));
             return Vec::new();
         }
@@ -267,10 +269,10 @@ impl Plugin {
             .map(|c| c.to_uppercase().to_string());
         let adds = vec![["adds pane · ", self.title()].concat()];
         let description = match &self.manifest {
-            Ok(_) => "A pane drawn by its pane.luau, in the app.".to_owned(),
+            Ok(_) => "A pane drawn by its pane.js, in the app.".to_owned(),
             Err(why) => why.clone(),
         };
-        let path = self.dir.as_ref().map(|dir| dir.join("pane.luau"));
+        let path = self.dir.as_ref().map(|dir| dir.join("pane.js"));
         Row::new(self.name.as_str())
             .text("letter", letter.unwrap_or_default())
             .text("name", self.name.as_str())
@@ -288,9 +290,18 @@ impl Plugin {
     }
 }
 
-/// An error as the pane shows it: its first line, which names the file and line.
-fn said(error: &rune_luau::ScriptError) -> String {
-    error.summary().replace("[string \"", "").replace("\"]", "")
+/// An error as the pane shows it: its first line, led by the line of `pane.js` it came from,
+/// which the engine names in the first stack frame, as `at view (pane.js:6:68)`.
+fn said(error: &rune_psychoscript::ScriptError) -> String {
+    let what = error.summary();
+    let line = error.message.lines().find_map(|frame| {
+        let (_, at) = frame.split_once("pane.js:")?;
+        at.split(':').next()
+    });
+    match line {
+        Some(line) => format!("pane.js:{line}: {what}"),
+        None => what.to_owned(),
+    }
 }
 
 /// What a run reads from the app: the grants, the fetch source's answers and the feeds.
@@ -489,7 +500,7 @@ impl Library {
             return false;
         };
         let (manifest, source) = match &plugin.dir {
-            Some(dir) => (read(&dir.join("plugin.json")), read(&dir.join("pane.luau"))),
+            Some(dir) => (read(&dir.join("plugin.json")), read(&dir.join("pane.js"))),
             None => (
                 plugin
                     .manifest
@@ -611,13 +622,13 @@ impl Library {
             .retain(|p| p.dir.is_none() || found.iter().any(|(name, _)| *name == p.name));
         for (name, dir) in found {
             let stamp = (
-                modified(&dir.join("pane.luau")),
+                modified(&dir.join("pane.js")),
                 modified(&dir.join("plugin.json")),
             );
             if self.find(&name).is_some_and(|plugin| plugin.seen == stamp) {
                 continue;
             }
-            let (manifest, source) = (read(&dir.join("plugin.json")), read(&dir.join("pane.luau")));
+            let (manifest, source) = (read(&dir.join("plugin.json")), read(&dir.join("pane.js")));
             match self.find_mut(&name) {
                 Some(plugin) => {
                     plugin.seen = stamp;

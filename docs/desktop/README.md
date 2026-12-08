@@ -28,7 +28,7 @@ signed yet. What follows is the record as of 2026-11-16, before the import.
 | Watching the work | Agents, Trace, Logs, Findings (a view over what Yi records, with local triage) |
 | This Mac | Containers (Docker), Daemons (launchd), VMs, Assets and a remote screen behind one machines adapter; all read-only in tests |
 | The window | Five saved layouts and ⌥⌘1 to ⌥⌘5, panes pulled out to windows and docked back, a command box (⌘K) built from one command table, the keyboard help (⌘/), themes as JSON files with live reload, settings (the app's and Yi's through the server), a bell, a dock badge and a menu-bar item when a thread you are not looking at needs you |
-| Plugins | Panes written as Luau scripts, reloaded live |
+| Plugins | Panes written as JavaScript scripts, reloaded live |
 
 ## How it is built
 
