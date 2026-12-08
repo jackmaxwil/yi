@@ -226,8 +226,7 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   would pass `compaction.at` tokens when that comes first (a root session's ceiling, raised with a
   warning to `keep_recent` plus twice the reserve, which a compaction can get under). The reserve
   is `compaction.reserve`, 16,384 unset, and never below the model's own output ceiling capped at
-  20,000 plus the 13,000 the summary request needs; `compaction.keepRecent` (20,000 unset) is the
-  tail a cut keeps, and `compaction.enabled` turns auto-compaction off. Three failed summaries in
+  20,000 plus the 13,000 the summary request needs. Three failed summaries in
   a row, or three compactions refilled within three runs, pause auto-compaction with one notice
   until `/compact`. The status a surface reads carries that level: ok, warn, compact, blocked. A
   usage the latest compaction kept in its tail is stale, and with none the messages count alone

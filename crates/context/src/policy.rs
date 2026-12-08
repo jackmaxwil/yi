@@ -53,9 +53,7 @@ impl Settings {
     pub fn from_config(config: &CompactionConfig) -> Self {
         let base = Self::default();
         Self {
-            enabled: config.enabled.unwrap_or(base.enabled),
             reserve_tokens: Tokens(config.reserve.unwrap_or(base.reserve_tokens.0)),
-            keep_recent_tokens: Tokens(config.keep_recent.unwrap_or(base.keep_recent_tokens.0)),
             ..base
         }
     }

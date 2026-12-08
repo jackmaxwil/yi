@@ -151,6 +151,7 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
     ("browser.close", r#"{"page": 1}"#),
     ("mcp.connect", r#"{"server": "docs", "session": "s"}"#),
     ("history.search", r#"{"query": "secret"}"#),
+    ("session_search", r#"{"query": "secret"}"#),
     ("memory.read", r#"{"name": "notes"}"#),
     ("memory.search", r#"{"query": "secret"}"#),
     ("web_search", "tool"),
