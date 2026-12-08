@@ -93,7 +93,7 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
             Some(home) => crate::manage::verb(std::path::Path::new(&home), command, args),
             None => format!("/{command}: HOME is not set"),
         },
-        "host" => crate::place::host_verb(args),
+        "host" => crate::place::host_verb(session, args),
         "local" => match yi_tools::plugin::home() {
             Some(home) => format!("/local\n{}", crate::local::verb(&home, args)),
             None => "/local: HOME is not set".to_owned(),

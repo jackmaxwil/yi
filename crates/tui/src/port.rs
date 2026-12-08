@@ -220,8 +220,9 @@ pub(crate) fn slash_off_thread(
         if command == "host"
             && let Some(home) = std::env::var_os("HOME")
         {
-            let note = yi_runtime::place::switch(args);
-            let state = Box::new(yi_runtime::place::snapshot(std::path::Path::new(&home)));
+            let note = yi_runtime::place::switch(&session, args);
+            let state = yi_runtime::place::snapshot(std::path::Path::new(&home), &session);
+            let state = Box::new(state);
             let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Hosts { note, state }));
             return;
         }
