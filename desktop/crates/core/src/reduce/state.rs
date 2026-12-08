@@ -53,6 +53,8 @@ pub struct Wire {
     pub starting: Vec<(String, String)>,
     /// The option values the server's last `session/new` answered with, before any pick.
     pub defaults: Vec<(String, String)>,
+    /// New chat's checkout, `(project, path)`: [`crate::reduce::step::commands::CHECKOUT`].
+    pub checkout: Option<(String, String)>,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,

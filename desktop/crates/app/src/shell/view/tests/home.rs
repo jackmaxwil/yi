@@ -1,7 +1,7 @@
 //! The home view, New chat over threads that exist: its top bar and the chips that pick
 //! what the next thread starts with, pressed as a person presses them.
 
-use yd_panes::new_chat::view::PROJECT;
+use yd_panes::new_chat::view::{BRANCH, PROJECT};
 use yd_ui::grid_view::picker::BUTTON;
 
 use super::*;
@@ -202,5 +202,42 @@ fn new_chats_chips_say_what_the_new_thread_starts_on_not_the_shown_threads() -> 
         "Default model",
         "a default saved since is not known until a thread is made on it"
     );
+    Ok(())
+}
+
+/// The last frame the window sent that names `method`.
+fn last(lines: &RefCell<Vec<String>>, method: &str) -> Option<String> {
+    let lines = lines.borrow();
+    lines.iter().rev().find(|l| l.contains(method)).cloned()
+}
+
+/// Dies with the branch chip a plain label, or a pick that leaves the thread in a checkout of
+/// its own: the thread works in the picked checkout, on its branch, and claims no other.
+#[test]
+fn new_chats_branch_chip_starts_the_thread_in_the_checkout_picked() -> Check {
+    let mut runtime = runtime("shell/new-chat")?;
+    let theirs = "/Users/ana/src/atlas-api-fix";
+    let row = yd_core::row::Row::new("checkout:fix-upload").text("path", theirs);
+    runtime.update(move |win, _| {
+        let up = yd_core::feed::FeedEvent::Upsert(row.clone());
+        yd_ui::win::dispatch(win, yd_core::msg::Msg::Feed(yd_core::feed::CHANGES, up));
+    });
+    rest(&mut runtime);
+    assert_eq!(row_text(&runtime.elements(), BRANCH)?, "on branch main");
+    let lines = sent(&runtime)?;
+    tap(&mut runtime, BRANCH)?;
+    runtime.resolve_popup(Some(theirs))?;
+    rest(&mut runtime);
+    assert_eq!(
+        row_text(&runtime.elements(), BRANCH)?,
+        "on branch fix-upload"
+    );
+    tap(&mut runtime, "new-chat.composer.input")?;
+    strike(&mut runtime, Key::Text("go".into()), Mods::default());
+    strike(&mut runtime, Key::Enter, Mods::default());
+    let asked = last(&lines, "session/new").ok_or("no session/new")?;
+    let cwd = format!(r#""cwd":"{theirs}""#);
+    assert!(asked.contains(&cwd), "{asked}");
+    assert!(asked.contains(r#""launch":{"here":true}"#), "{asked}");
     Ok(())
 }

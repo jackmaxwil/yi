@@ -16,6 +16,9 @@ use crate::wire::request::{self, Request, RequestId};
 
 /// A new thread in the folder a `place` address names; the text, if any, is its first prompt.
 pub const NEW: CommandId = CommandId("thread.new");
+/// Aimed at a project's `place`: the next new thread there works in the checkout the text
+/// names, on its branch and with no checkout of its own; no text drops the pick.
+pub const CHECKOUT: CommandId = CommandId("thread.checkout");
 /// A view starts showing a thread: it is resumed once, however many views show it.
 pub const OPEN: CommandId = CommandId("thread.open");
 /// A view stops showing a thread; when the last one does, its asks are answered `cancelled`.
@@ -160,10 +163,21 @@ impl Wire {
         match run.command {
             NEW => {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
-                    let id = self.call(request::NEW, request::new_thread(cwd), at, out);
+                    let picked = self.checkout.take().filter(|(project, _)| project == cwd);
+                    let params = match picked {
+                        Some((_, checkout)) => request::new_here(&checkout),
+                        None => request::new_thread(cwd),
+                    };
+                    let id = self.call(request::NEW, params, at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
                     let set = std::mem::take(&mut self.starting);
                     self.first_prompt(&id, first, set);
+                }
+            }
+            CHECKOUT => {
+                if let Some(project) = aimed(&run.target, Kind::Place) {
+                    let picked = text.map(|path| (project.to_owned(), path.to_owned()));
+                    self.checkout = picked;
                 }
             }
             RECONNECT => {

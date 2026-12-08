@@ -178,6 +178,17 @@ fn pinned(hub: &mut Hub) {
 /// New chat asked for over the mockup's threads: the home view the sidebar's New chat opens.
 fn new_chat(hub: &mut Hub) {
     mockup(hub);
+    let checkouts = [
+        ("rate-limit-uploads", "~/atlas-api"),
+        ("fix-retry-header", "~/atlas-api-retry"),
+    ];
+    for (branch, path) in checkouts {
+        let row = Row::new(["checkout:", branch].concat()).text("path", path);
+        step(
+            &mut hub.model,
+            Msg::Feed(yd_sources::git::FEED, FeedEvent::Upsert(row)),
+        );
+    }
     yd_ui::shown::start_in(hub, MAIN);
 }
 
