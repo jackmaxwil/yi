@@ -18,9 +18,8 @@ use yd_ui::win::{Win, dispatch};
 
 use crate::settings::pane::file::Disk;
 
-/// Writes `bytes` to a new `<dir>/<salt>.<ext>` under `folder`, readable by this user alone.
-/// Incident: a fixed name in a shared folder was written through a planted link (the
-/// terminal's draft file); the name carries a random salt and the file is made new.
+/// Incident: the terminal's fixed draft name was written through a planted link; a new
+/// `<dir>/<salt>.<ext>` under `folder`, readable by this user alone, cannot be.
 pub(super) fn keep(folder: &Path, dir: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dir = folder.join(dir);
     std::fs::create_dir_all(&dir)?;

@@ -1,6 +1,5 @@
-//! Ctrl-G opens the draft in the user's `$VISUAL` or `$EDITOR`, as the terminal's composer does:
-//! the editor runs in a Terminal pane tab through the login shell, and when it exits the file
-//! it saved comes back into the box.
+//! Ctrl-G opens the draft in `$VISUAL` or `$EDITOR` in a Terminal tab, as the terminal's
+//! composer does; when the editor exits, the saved file comes back into the box.
 
 use std::path::{Path, PathBuf};
 

@@ -1,6 +1,5 @@
-//! The model and effort keys, as the terminal binds them: Ctrl-P and Ctrl-Shift-P step through
-//! the models this app's threads answered with, Shift-Tab and Option-Tab raise and lower the
-//! effort, and Option-M opens the model picker.
+//! The terminal's model and effort keys: Ctrl-P / Ctrl-Shift-P step the model, Shift-Tab and
+//! Option-Tab raise and lower the effort, Option-M opens the model picker.
 
 use rune::{Chord, ChordKey, ChordMod, KeyEvent, Tx};
 use yd_core::command::table::{Route, Run};
@@ -41,9 +40,8 @@ fn asked(event: &KeyEvent, tx: &Tx) -> Option<Ask> {
         .map(|(_, ask)| ask)
 }
 
-/// What an ask does to the thread's options: none without the option, else the
-/// `<option>=<value>` to set, none at either end of the effort or with no second model to
-/// step to. A model steps round the models some thread answered with.
+/// None without the option, else the `<option>=<value>` to set: none at the effort's ends or
+/// with no second model; a model steps round the models some thread answered with.
 fn next(
     hub: &Hub,
     window: WindowId,
