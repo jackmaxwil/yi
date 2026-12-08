@@ -824,14 +824,33 @@ def throttled(text):
     return bool(THROTTLED.search(text)) and not OWN_FAILURE.search(text)
 
 
-# Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. An account
-# out of credits is the same refusal by 402; every later call meets either, so neither is a pull request's fault.
-SPENT = re.compile(r'key_limit|Per-API key limit|Insufficient credits|out of credits|\b(?:HTTP|code|status)"?[ :]+"?402\b', re.I)
+# Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. Both markers
+# of that recorded refusal are required, as `yi ask` echoes a prose answer's words to stderr too.
+SPENT = (re.compile(r'"code":\s*403\b'), re.compile(r'"scope":\s*"key_limit"'))
 
 
 def key_refused_for_spend(text):
-    """Whether `text` says the provider refuses the bots' key for spend: its limit reached or its credits gone."""
-    return bool(SPENT.search(text)) and not OWN_FAILURE.search(text)
+    """Whether `text` carries the provider's structured refusal of the bots' key for spend."""
+    return all(marker.search(text) for marker in SPENT) and not OWN_FAILURE.search(text)
+
+
+SPENT_TITLE = "The model provider refuses the bots' key"
+
+
+def cut_links(text):
+    """`text` with its links cut, as a provider's refusal names the key in them."""
+    return re.sub(r"https://[^\s\",]+", "(link cut)", text)
+
+
+def spend_alarm(repo, ids, number, said):
+    """Open the one alarm for the provider refusing the bots' key for spend; `said` comes with its links cut, as they name the key."""
+    if forge_pr.alarm_of(repo, SPENT_TITLE) is not None:
+        return
+    reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
+    forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
+                   + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
+                   f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
+                   f"```\n{tape.scrub(said)}\n```")
 
 
 def recorded_errors():
@@ -995,6 +1014,10 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         out = run(extra, text)
         if attempts is not None:
             attempts.append((out.returncode, out.stderr))
+        # Incident: on 2026-12-08 each lens sent six calls the provider refused for spend; a repair or retry meets it again.
+        if out.returncode and key_refused_for_spend(out.stderr or ""):
+            (meter or METER).add_sessions(sessions)
+            raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
         return out
 
     for tries in range(THROTTLE_RETRIES + 1):
@@ -1319,6 +1342,9 @@ def cmd_review(args):
             if standing and standing == twins(twin["findings"]):
                 print(f"#{number}: no round — round {twin['n']}'s twin still stands; close one or /override")
                 return STANDS
+        if forge_pr.alarm_of(repo, SPENT_TITLE):
+            print(f"#{number}: no round — the alarm {SPENT_TITLE!r} is open, so no model is paid until a person closes it")
+            return 1
         global METER
         METER = bot_meter.Meter()
         notes = comments(repo, number, forge_pr.FORGE_SECS)
@@ -1327,12 +1353,18 @@ def cmd_review(args):
         try:
             read = read_pr(repo, number, allowed)
         except forge.Unanswered as err:
-            print(f"#{number}: no round — a lens or refuter did not answer ({err})")
+            spent = key_refused_for_spend(str(err))
+            said, why = (cut_links(str(err)), "the model provider refuses the bots' key for spend, so an alarm issue is open") if spent \
+                else (err, "a lens or refuter did not answer")
+            print(f"#{number}: no round — {why} ({said})")
+            if spent and not args.dry_run:
+                spend_alarm(repo, None, number, said)
             # Incident: voided rounds spent money and posted nothing, so no total counted them.
-            if not args.dry_run:
-                void = void_body(number, pr["head"]["sha"], err, pr_base + METER.cost, day_base + METER.cost)
+            if not args.dry_run and (METER.cost or not spent):
+                void = void_body(number, pr["head"]["sha"], said, pr_base + METER.cost, day_base + METER.cost, why)
                 if not (written(lambda: forge_pr.comment(number, void, forge_pr.FORGE_SECS)) or {}).get("id"):
                     print(f"#{number}: the forge refused the void; its spend is only in this log:\n{void.splitlines()[1]}")
+            # Invariant: the red check is what marks a head nobody read; the sweep re-reads no ready PR.
             return 1
         n, sha, base, findings, dropped = read["n"], read["sha"], read["base"], read["intake"] + read["kept"], read["dropped"]
         pr_total, day_total = pr_base + METER.cost, day_base + METER.cost
@@ -1437,12 +1469,12 @@ def review_cap(notes):
     return why
 
 
-def void_body(number, sha, err, pr_total, day_total):
+def void_body(number, sha, err, pr_total, day_total, why="a lens or refuter did not answer"):
     """A round that a model left unanswered: no verdict, but its spend is on the record."""
     return "\n".join([
         ledger.head("yi-round-void"),
         ledger.line("yi-round-void", f"pr={number}", f"sha={sha}", bot_meter.meta(METER.fields())),
-        f"**Review round voided** on `{sha[:8]}`: a lens or refuter did not answer, so no verdict was posted. "
+        f"**Review round voided** on `{sha[:8]}`: {why}, so no verdict was posted. "
         "The next push or `just pr review --again` reads it again.", "", "```", str(err)[-600:], "```", "",
         bot_meter.status_line(METER, pr_total, day_total, "voided round"),
     ]) + "\n"
@@ -1660,7 +1692,8 @@ VOID_1888 = ("<!-- yi-round-void -->\n<!-- yi-round-void-meta pr=1888 sha=" + SH
 RECORDED = ROOT / "scripts/fixtures/review-rounds"
 
 
-def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0):
+def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0,
+               alarm_of=lambda repo, title, *a, **k: None):
     """cmd_review on PR `number` at `head` over these comments, every forge and model call stubbed: (exit, the forge writes,
     the lenses asked, what it printed). `message` is the head commit's, `reread` what a comment reads as when fetched
     alone, `hang` how many writes time out first; with no `lens` the model call is the real `ask`."""
@@ -1690,18 +1723,20 @@ def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, n
     stubs = {"comments": lambda repo, n, timeout=None: list(notes), "authors": lambda: {BOT, "jack"}, "holds_for": lambda n, base: on_head,
              "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), **({"ask": ask_} if lens else {}),
              "held": lambda n: contextlib.nullcontext(True), "POST_PAUSE": 0}
-    saved, saved_forge = {k: globals()[k] for k in stubs}, (forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git)
+    saved, saved_forge = {k: globals()[k] for k in stubs}, (forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git,
+                                                             forge_pr.alarm_of)
     said = io.StringIO()
     try:
         globals().update(stubs)
         forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull = forge, (lambda: "o/r"), (lambda arg: number), (lambda n, timeout=None: pr)
+        forge_pr.alarm_of = alarm_of
         forge_pr.git = lambda *a, **k: "+++ b/a.py\n@@ -0,0 +1 @@\n+x = 1\n" if a[0] == "diff" else "m" * 40 if a[0] == "merge-base" else message if a[0] == "log" else ""
         with contextlib.redirect_stdout(said):
             code = cmd_review(argparse.Namespace(number=number, dry_run=False, again=again))
         return code, writes, lenses, said.getvalue()
     finally:
         globals().update(saved)
-        forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git = saved_forge
+        forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git, forge_pr.alarm_of = saved_forge
         shutil.rmtree(tree)
 
 
@@ -1831,6 +1866,65 @@ def written_cases(notes, head):
     code, writes, lenses, out = run_review([], "b" * 40, lens=lose)
     if "#7 round 1: partial" not in out or code:
         bad.append(f"partial: a first round that lost the reuse lens printed {out.strip().splitlines()[-2:]} and exit {code}")
+    return bad
+
+
+def spent_cases():
+    """A key the provider refuses for spend: one call per lens, one alarm, no void unless the round paid, a red job."""
+    bad, spent = [], next(row["text"] for row in recorded_errors() if row["reads"] == "spent")
+    prose = ('error: answer contains no JSON value: The new SPENT reads key_limit, Per-API key limit, out of credits and '
+             '"code":402 as a spent key, which is too loose')
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-spent-"))
+    try:
+        (tmp / "yi").write_text(f'#!/bin/sh\ncat >/dev/null\necho "$*" >> {tmp}/calls\n'
+                                'case "$*" in *--continue*) echo \'{"findings": []}\'; exit 0;; esac\n'
+                                f"cat {tmp}/said >&2\nexit 3\n")
+        (tmp / "yi").chmod(0o755)
+        for name, text, want in (("recorded", spent.split(": ", 1)[1], 1), ("prose", prose, 2)):
+            (tmp / "said").write_text(text)
+            (tmp / "calls").write_text("")
+            meter, metered = bot_meter.Meter(), []
+            meter.add_sessions = metered.append
+            with mock.patch.dict(os.environ, {"YI_BIN": str(tmp / "yi")}), mock.patch.dict(globals(), THROTTLE_DELAY=0):
+                try:
+                    said = ask("lens", LENS_SCHEMA, tmp, sessions=tmp / "s", meter=meter)
+                except forge.Unanswered as err:
+                    said = str(err)
+            calls = (tmp / "calls").read_text().splitlines()
+            if len(calls) != want or ["--continue" in c for c in calls] != [False, True][:want] or len(metered) != 1 \
+                    or (name == "recorded") != ("resets 2026-12-14T00:00:00.000Z" in str(said)):
+                bad.append(f"spent: a {name} refusal was sent {len(calls)} time(s), metered {len(metered)} time(s) and read {said!r:.200}")
+    finally:
+        shutil.rmtree(tmp)
+
+    def refused(paid):
+        def lens(prompt):
+            METER.cost += paid
+            raise forge.Unanswered(spent)
+        return lens
+
+    def silent(prompt):
+        raise forge.Unanswered("yi ask exited 3: error: answer contains no JSON value")
+
+    for name, have, lens, want, voids in (("shut", None, refused(0.0), 1, 0), ("open before", None, refused(0.0), 1, 0),
+                                          ("open", {"number": 62}, None, 1, 0), ("paid", None, refused(0.1), 1, 1), ("silent", None, silent, 1, 1)):
+        opened, asked = [], []
+        def alarm_of(repo, title, *a, **k):
+            return (have or ({"number": 62} if name == "open before" and asked else None)) if title == SPENT_TITLE else None
+        with mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
+            code, writes, lenses, out = run_review([], "c" * 40, lens=lambda p: asked.append(p) or (lens or silent)(p), alarm_of=alarm_of)
+        posts, body = [w[2] for w in writes if w[0] == "POST"], "".join(b for _, b in opened)
+        alarms = 1 if name in ("shut", "paid") else 0
+        if code != want or len(posts) != voids or (name == "open") != (not lenses) or len(opened) != alarms \
+                or (opened and (opened[0][0] != SPENT_TITLE or "2026-12-14T00:00:00" not in body or "https://" in body or "0" * 64 in body)):
+            bad.append(f"spent: {name} exit {code}, {len(posts)} post(s), {len(lenses)} lens(es), alarms {opened!r:.300}")
+        elif voids and not posts[0].startswith("<!-- yi-round-void -->"):
+            bad.append(f"spent: {name} posted {posts[0]!r:.200}, not a void")
+        elif name == "paid" and (abs(bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": posts[0]}])) - 0.1 * len(lenses)) > 1e-6
+                                 or "https://" in posts[0] or "a lens or refuter did not answer" in posts[0]):
+            bad.append(f"spent: a refused round that paid recorded {posts[0]!r:.400}")
+        elif name == "silent" and "a lens or refuter did not answer" not in posts[0]:
+            bad.append(f"spent: an ordinary silent round posted {posts[0]!r:.300}")
     return bad
 
 
@@ -2279,7 +2373,7 @@ def selfcheck():
     # round is running"; the cases' locks live in this run's own directory.
     locks = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-locks-"))
     globals()["held"].__init__ = lambda self, number: setattr(self, "path", locks / f"yi-round-{number}.lock")
-    bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
+    bad = honest_cases() + spent_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
     real = verdict
@@ -2505,11 +2599,11 @@ def selfcheck():
         stubs = {"comments": lambda repo, n, timeout=None: notes, "authors": lambda: {BOT}, "holds_for": lambda n, base: on_head,
                  "review_model": lambda: flags.get("model", "openrouter/z-ai/glm-5.3-flash"), "read_pr": began_round}
         saved = {k: globals()[k] for k in stubs}
-        saved_forge = (forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals)
+        saved_forge = (forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals, forge_pr.alarm_of)
         began.clear()
         try:
             globals().update(stubs)
-            forge_pr.repo, forge_pr.pull_number = (lambda: "o/r"), (lambda arg: 9)
+            forge_pr.repo, forge_pr.pull_number, forge_pr.alarm_of = (lambda: "o/r"), (lambda arg: 9), (lambda repo, title, *a, **k: None)
             bot_meter.totals = lambda repo, notes, meter, timeout=None: (0.0, 0.0)
             forge_pr.pull = lambda n, timeout=None: {"head": {"sha": "abcdef1ff"}, "base": {"ref": "main"}}
             said = io.StringIO()
@@ -2518,7 +2612,7 @@ def selfcheck():
             return said.getvalue(), bool(began)
         finally:
             globals().update(saved)
-            forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals = saved_forge
+            forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals, forge_pr.alarm_of = saved_forge
 
     posted = lambda cid, *shown, who=BOT, **kw: {"user": {"login": who}, "id": cid, "body": render(cid, 9, "abcdef1ff", "base000", *shown, **kw)}
     blocked_note = [posted(1, [finding], 0, None, "blocking")]
