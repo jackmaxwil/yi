@@ -68,7 +68,6 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--binary <path>` | with worker replace: the built yi to serve from now on |
 | `--if-running` | with worker replace: no daemon is a success |
 | `--accept-kernel-loss` | with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back |
-| `--adopt` | with serve: take over the socket a replaced server passes on |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |

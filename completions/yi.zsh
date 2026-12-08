@@ -65,7 +65,6 @@ _yi() {
         '--binary[with worker replace: the built yi to serve from now on]:path:_files'
         '--if-running[with worker replace: no daemon is a success]'
         '--accept-kernel-loss[with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back]'
-        '--adopt[with serve: take over the socket a replaced server passes on]'
         '--socket[daemon socket path]:path:_files'
         '--headless[drive the tui or console without a terminal]'
         '--lanes[claim a lane in a headless or cassette run]'

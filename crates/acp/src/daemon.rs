@@ -222,15 +222,12 @@ fn spawn_ledger_writer(
 ) {
     let (sender, snapshots) = std::sync::mpsc::channel::<DaemonLedger>();
     let writer = std::thread::spawn(move || {
-        let tmp = path.with_extension("json.tmp");
         while let Ok(mut ledger) = snapshots.recv() {
             while let Ok(newer) = snapshots.try_recv() {
                 ledger = newer;
             }
-            if let Ok(text) = serde_json::to_string(&ledger)
-                && std::fs::write(&tmp, text).is_ok()
-            {
-                let _ = std::fs::rename(&tmp, &path);
+            if let Ok(text) = serde_json::to_string(&ledger) {
+                let _written = handover::replace_whole(&path, &text);
             }
         }
     });

@@ -221,13 +221,17 @@ pub(crate) fn take_record(socket: &Path) -> Option<DaemonHandover> {
     serde_json::from_str(&text?).ok()
 }
 
+/// Writes beside `path` and renames over it, so a reader sees one version or none.
+pub(crate) fn replace_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
 fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
     let path = record_path(socket);
-    let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string(record).map_err(|error| error.to_string())?;
-    std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|error| format!("{}: {error}", path.display()))
+    replace_whole(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 impl Supervisor {
@@ -559,6 +563,13 @@ async fn attempt(
         let why = format!("a worker replacement is in progress for {busy}");
         return Err((why.clone(), Then::Wait(vec![why])));
     }
+    if sup.swap.image.pinned.is_none() {
+        let path = sup.swap.image.path.display();
+        let why = format!(
+            "no hard link to {path} could be made beside the socket, so a successor that failed would leave its projects to restart on the new build"
+        );
+        return Err((why, Then::Remember));
+    }
     let stamp = sup.swap.image.stale();
     if sup.swap.probed != stamp {
         probe(&sup.swap.image.path)
@@ -581,11 +592,8 @@ async fn attempt(
         )
         .await,
     );
-    if *stop {
-        return Err(("the server was stopped".to_owned(), Then::Retry));
-    }
-    if !named.is_empty() {
-        return Err((named.join("; "), Then::Wait(named)));
+    if !named.is_empty() || *stop {
+        return Err(refused(named, *stop));
     }
     served.pause();
     sup.swap.retiring = true;
@@ -603,6 +611,11 @@ async fn attempt(
     )
     .await;
     let named = blockers(&answers);
+    if !named.is_empty() || *stop {
+        let refusal = refused(named, *stop);
+        reaccept(sup, served, stop)?;
+        return Err(refusal);
+    }
     let record = DaemonHandover {
         roots: (answers.iter())
             .filter(|(_, frame)| frame.pointer("/result/prepared") == Some(&json!(true)))
@@ -618,8 +631,8 @@ async fn attempt(
     let prepared: Vec<String> = record.roots.iter().map(|root| root.cwd.clone()).collect();
     retire(sup, rx, &prepared, stop).await;
     let outcome = if *stop {
-        Err(("the server was stopped".to_owned(), Then::Retry))
-    } else if named.is_empty() {
+        Err(refused(Vec::new(), true))
+    } else {
         hold_ledger(sup, served);
         let written = write_record(&sup.options.socket, &record);
         match written {
@@ -627,8 +640,6 @@ async fn attempt(
             Err(why) => Err(why),
         }
         .map_err(|why| (why, Then::Remember))
-    } else {
-        Err((named.join("; "), Then::Wait(named)))
     };
     if outcome.is_err() {
         let _gone = std::fs::remove_file(record_path(&sup.options.socket));
@@ -642,14 +653,7 @@ async fn attempt(
             let binary = binary.unwrap_or_else(|| sup.swap.image.path.clone());
             let _sessions = sup.notify_replaced(root, generation, &binary);
         }
-        sup.swap.retiring = false;
-        if let Err(error) = served.accept(sup.input.clone()) {
-            // Invariant: a server that cannot accept stops and unlinks its socket, so the next
-            // client starts a new one instead of waiting in a backlog nobody reads.
-            *stop = true;
-            let why = format!("the socket could not be accepted on again: {error}");
-            return Err((why, Then::Remember));
-        }
+        reaccept(sup, served, stop)?;
         if !failed.is_empty() {
             let why = outcome.err().map(|(why, _)| why).unwrap_or_default();
             let why = format!("{why}; restored with failures: {}", failed.join("; "));
@@ -657,6 +661,29 @@ async fn attempt(
         }
     }
     outcome
+}
+
+fn refused(named: Vec<String>, stop: bool) -> (String, Then) {
+    if stop {
+        ("the server was stopped".to_owned(), Then::Retry)
+    } else {
+        (named.join("; "), Then::Wait(named))
+    }
+}
+
+fn reaccept(
+    sup: &mut Supervisor,
+    served: &mut Served,
+    stop: &mut bool,
+) -> Result<(), (String, Then)> {
+    sup.swap.retiring = false;
+    served.accept(sup.input.clone()).map_err(|error| {
+        // Invariant: a server that cannot accept stops and unlinks its socket, so the next
+        // client starts a new one instead of waiting in a backlog nobody reads.
+        *stop = true;
+        let why = format!("the socket could not be accepted on again: {error}");
+        (why, Then::Remember)
+    })
 }
 
 /// Handles one upgrade request; true when a successor serves and this server must exit.
@@ -793,13 +820,40 @@ fn say_ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) {
 /// keeps its workers' last words.
 fn note(socket: &Path, line: &str) {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(socket.with_extension("worker.log"));
-    if let Ok(mut log) = log {
+    if let Ok(mut log) = crate::swap::open_log(socket) {
         let _noted = writeln!(log, "yi serve: {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a server whose own file could not be linked beside its socket handing over
+    /// anyway, so a successor that failed would restart its projects on the new build.
+    #[tokio::test]
+    async fn a_server_with_no_link_to_its_own_file_refuses_the_upgrade_by_name()
+    -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("yi-unpinned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let socket = dir.join("s.sock");
+        let _stale = std::fs::remove_file(&socket);
+        let listener =
+            std::os::unix::net::UnixListener::bind(&socket).map_err(|error| error.to_string())?;
+        let mut served = Served::new(listener.into(), std::thread::spawn(|| ()));
+        let mut sup = crate::daemon::tests::supervisor_with_rows();
+        sup.options.socket = socket;
+        let (sink, mut replies) = mpsc::channel(4);
+        sup.clients.insert(7, sink);
+        let (_input, mut rx) = mpsc::unbounded_channel();
+        let asked = Trigger::Asked(7, json!(1), false);
+        assert!(!upgrade(&mut sup, &mut rx, &mut served, asked).await);
+        let reply = replies.try_recv().map_err(|error| error.to_string())?;
+        assert!(
+            reply.contains("server upgrade refused: no hard link to"),
+            "{reply}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

@@ -107,15 +107,17 @@ fn executable(path: &str) -> Result<PathBuf, String> {
 }
 
 /// Worker stderr lands here, owner-only beside the socket; /dev/null kept a worker's dying words.
-pub(crate) fn worker_log(socket: &std::path::Path) -> Stdio {
+pub(crate) fn open_log(socket: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let path = socket.with_extension("worker.log");
-    let log = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(path);
-    log.map_or_else(|_| Stdio::null(), Stdio::from)
+        .open(socket.with_extension("worker.log"))
+}
+
+pub(crate) fn worker_log(socket: &std::path::Path) -> Stdio {
+    open_log(socket).map_or_else(|_| Stdio::null(), Stdio::from)
 }
 impl Supervisor {
     /// Invariant: the binary a root was last replaced with outranks the server's own image path,
