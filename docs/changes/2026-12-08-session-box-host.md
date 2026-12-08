@@ -1,6 +1,11 @@
 ---
 issue: Closes #2775
 raise: crate runtime +82, crate tui +1, tests +45, comments +2
+shares: #2793 the file is changed by #2748, which this branch stacks on, and not by this branch's own commit; whichever lands second merges main
+shares: #2791 the file is changed by #2748, which this branch stacks on, and not by this branch's own commit; whichever lands second merges main
+shares: #2782 the file is changed by #2748, which this branch stacks on, and not by this branch's own commit; whichever lands second merges main
+shares: #2781 the file is changed by #2748, which this branch stacks on, and not by this branch's own commit; whichever lands second merges main
+shares: #2778 the file is changed by #2748, which this branch stacks on, and not by this branch's own commit; whichever lands second merges main
 ledger+: hosts | `/host <name>` picks the default for its own session only, kept in that session's file so a reopen starts boxes where it last chose (`place::hosts::tests::two_sessions_of_one_worker_each_keep_their_own_default_host`, T0)
 ---
 
