@@ -16,6 +16,9 @@ shares: #2740 both edit crates/acp/src/lib.rs: this branch changes the prepare d
 shares: #2736 both edit crates/acp/src/lib.rs, crates/cli/src/shells.rs, the cli integration test list and docs/YI_DESIGN.md: this branch adds the handover's serve options, a test module and a §17.2 row, #2736 adds the last-good config; whichever lands second merges main
 shares: #2729 both edit docs/YI_DESIGN.md: this branch adds a §17.2 row, #2729 finishes the compaction trigger; whichever lands second merges main
 shares: #2726 both edit crates/types/tests/wire_roundtrip.rs: this branch adds the handover record's fixture test, #2726 adds rewind turns; whichever lands second merges main
+shares: #2730 both edit crates/runtime/src/lib.rs: this branch re-exports the session store's synced file replace, #2730 adds deferred tool schemas; whichever lands second merges main
+shares: #2728 both edit crates/runtime/src/lib.rs: this branch re-exports the session store's synced file replace, #2728 adds the durable task board; whichever lands second merges main
+shares: #2705 both edit crates/runtime/src/lib.rs: this branch re-exports the session store's synced file replace, #2705 adds the session start, search and offer tools; whichever lands second merges main
 cut: none crates/cli/src/args.rs
 cut: none crates/acp/src/daemon.rs
 cut: none crates/acp/src/swap.rs
