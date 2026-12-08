@@ -295,7 +295,7 @@ def deciding(snap, off=""):
                 except (Exception, SystemExit) as err:
                     yield Act("say", what=f"queue: no state for #{pr['number']}: {err}"[:300])
             if snap.report:
-                yield Act("tally", what=len(every))
+                yield Act("say", what=len(every))
     except (Exception, SystemExit) as err:
         yield Act("stop", what=str(err))
 
@@ -328,7 +328,7 @@ def acts_of(snap, off=""):
 def reconcile(snap, off=""):
     """The tick's acts from the snapshot alone, in the order the live tick does them, without the lines it prints;
     `off` switches one table row off."""
-    return [act for act in acts_of(snap, off) if act.kind not in ("say", "tally")]
+    return [act for act in acts_of(snap, off) if act.kind != "say"]
 
 
 DO = {
@@ -340,10 +340,8 @@ DO = {
     "promote": lambda act: q.do(act.pr, "promote", act.what),
     "repoint": lambda act: q.do(act.pr, "repoint", act.what),
     "beat": lambda act: q.beat_do(*act.what),
-    "say": lambda act: print(act.what),
-    "tally": None,
 }
-KINDS = tuple(DO)
+KINDS = (*DO, "say")
 TICK = ("dequeue", "stop", "tick")
 
 
@@ -351,23 +349,23 @@ def perform(acts, unread=None):
     """Do the acts as the live tick would: a tick act that fails stops all but the heartbeat, a PR's failure that PR alone.
     An act that needed a read the snapshot lacks fails the same way and is named in `unread`. A line that cannot be
     printed fails as its PR's act, or as a tick act when it has none. `acts` may be decided as they are done (`acts_of`);
-    a `tally` prints how many `yi/state` rows were written of its count of open heads, as `report` does."""
+    a `say` of a count of open heads is the line saying how many `yi/state` rows were written, as `report` ends."""
     failed, skipped, wrote, unread, acts = None, set(), 0, [] if unread is None else unread, iter(acts)
     for act in acts:
         number = act.pr and act.pr["number"]
-        if act.kind not in ("beat", "say", "tally") and (failed is not None or number in skipped and act.kind not in TICK):
+        if act.kind not in ("beat", "say") and (failed is not None or number in skipped and act.kind not in TICK):
             continue
         try:
             try:
-                if act.kind == "tally":
-                    print(f"queue: state written on {wrote} of {act.what} open heads")
+                if act.kind == "say":
+                    print(q.state_written(wrote, act.what) if isinstance(act.what, int) else act.what)
                 else:
                     DO[act.kind](act)
                 wrote += act.kind == "status" and act.what[1] == q.STATE
             except (Exception, SystemExit, Unread) as err:
                 if isinstance(err, Unread):
                     unread.append((act.kind, number, str(err)))
-                if act.kind in TICK or act.kind in ("say", "tally") and act.pr is None:
+                if act.kind in TICK or act.kind == "say" and act.pr is None:
                     raise
                 print(f"heartbeat: {act.what[0]} unread, so nothing is said of it: {err}"[:300] if act.kind == "beat"
                       else f"queue: no state for #{number}: {err}"[:300])
@@ -1173,9 +1171,9 @@ MUTANTS = (
      'except SystemExit as err:\n        yield Act("stop"', "a fetch of main that times out"),
     ("the heartbeat runs only under QUEUE_ROWS on", "beat_acts", 'if snap.rows != "on":', "if False:", "a green batch of four"),
     ("a failed tick act stops all but the heartbeat", "perform", "(failed is not None or number in skipped", "(number in skipped", "list"),
-    ("a line that cannot be printed stops the tick", "perform", 'if act.kind in TICK or act.kind in ("say", "tally") and act.pr is None:',
+    ("a line that cannot be printed stops the tick", "perform", 'if act.kind in TICK or act.kind == "say" and act.pr is None:',
      "if act.kind in TICK:", "a closed stdout before the dispatch"),
-    ("the heartbeat runs after a failed tick act", "perform", 'if act.kind not in ("beat", "say", "tally") and (', "if (", "a fetch of main that times out"),
+    ("the heartbeat runs after a failed tick act", "perform", 'if act.kind not in ("beat", "say") and (', "if (", "a fetch of main that times out"),
     ("a stopped tick exits nonzero", "run", "perform(acts_of(snap, off))", "with contextlib.suppress(Exception, SystemExit): perform(acts_of(snap, off))",
      "a fetch of main that times out"),
 )

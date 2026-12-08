@@ -343,7 +343,11 @@ def report(every, held=None, mode="off"):
         except (Exception, SystemExit) as err:
             print(f"queue: no state for #{pr['number']}: {err}"[:300])
     if on:
-        print(f"queue: state written on {wrote} of {len(every)} open heads")
+        print(state_written(wrote, len(every)))
+
+
+def state_written(wrote, heads):
+    return f"queue: state written on {wrote} of {heads} open heads"
 
 
 def cmd_parked(args):
