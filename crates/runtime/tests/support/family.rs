@@ -199,6 +199,7 @@ fn family_build(
     let (events, _keep) = tokio::sync::broadcast::channel(256);
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth,
         max_depth,

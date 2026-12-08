@@ -9,6 +9,7 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+mod editor_model;
 mod editor_view;
 pub mod files;
 mod header;
@@ -22,6 +23,7 @@ pub mod notify;
 pub mod palette;
 pub mod panes;
 pub mod placed;
+mod primes;
 pub mod pty;
 pub mod render;
 pub mod select;
@@ -61,6 +63,7 @@ pub struct ConsoleOptions {
     pub root: String,
     pub autostart: bool,
     pub auto_side: bool,
+    pub auto_watch: bool,
     pub title: Option<TitleOptions>,
     pub open_apps: Vec<String>,
     pub sidebar: crate::model::SidebarMode,
@@ -785,6 +788,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
 fn configure(app: &mut App, options: &ConsoleOptions) {
     app.autostart = options.autostart;
     app.state.auto_side = options.auto_side;
+    app.state.auto_watch = options.auto_watch;
     app.state.title_start = app.clock.now();
     app.state.title = options
         .title

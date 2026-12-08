@@ -48,6 +48,7 @@ fn family(parent: &Arc<AgentSession>, kind: Child) -> std::io::Result<Family> {
     let kept = store.clone();
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
