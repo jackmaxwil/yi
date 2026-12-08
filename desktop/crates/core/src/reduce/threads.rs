@@ -22,6 +22,9 @@ use crate::wire::frame::{Kept, Replay};
 use crate::wire::replay::Sync;
 use crate::wire::request::RequestId;
 use crate::wire::shapes::{AcpConfigOption, AcpStopReason};
+use yi_types::acp_method::AcpPlanResult;
+pub use yi_types::plan::doc::{Check, Plan, PlanTier};
+pub use yi_types::status_mark::StatusMark;
 
 /// What the server says a thread is doing.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,12 +115,23 @@ pub struct Thread {
     pub transcript: Transcript,
     /// Every stored entry, branches a rewind left included: what `/tree` lists.
     pub entries: tree::Entries,
+    /// The plan ledger `/plantree` asked for, as it last read.
+    pub ledger: Option<Ledger>,
     pub work: Work,
     pub agents: Vec<Agent>,
     pub notes: Vec<Note>,
     /// The last update of each kind newer than this app, as written.
     pub extras: BTreeMap<String, Value>,
     pub sync: Sync,
+}
+
+/// The plan ledger as `_yi/plan` answered: the plan and the subplans its todos own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ledger {
+    Asked,
+    Read(Box<AcpPlanResult>),
+    /// The server's words for why there is none, such as no plan being open.
+    Refused(String),
 }
 
 /// Why a thread wants the user.
@@ -172,6 +186,7 @@ impl Thread {
             usage: Usage::default(),
             transcript: Transcript::default(),
             entries: tree::Entries::default(),
+            ledger: None,
             work: Work::default(),
             agents: Vec::new(),
             notes: Vec::new(),

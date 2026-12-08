@@ -39,6 +39,10 @@ pub const SEEN: CommandId = CommandId("thread.seen");
 pub const FORK: CommandId = CommandId("thread.fork");
 /// Back to before a message; the text `files` puts the files back too.
 pub const REWIND: CommandId = CommandId("thread.rewind");
+/// Asks for the thread's plan ledger, which `/plantree` draws.
+pub const PLAN_READ: CommandId = CommandId("thread.plan-read");
+/// The text is a note this app puts in the thread itself, as it shows a slash line's answer.
+pub const SAY: CommandId = CommandId("thread.say");
 pub const ALLOW: CommandId = CommandId("approval.allow");
 pub const ALWAYS: CommandId = CommandId("approval.always");
 pub const DENY: CommandId = CommandId("approval.deny");
@@ -281,6 +285,13 @@ impl Wire {
                 return self.release(at, out);
             }
             (SEEN, _) => (request::SEEN, request::of_thread(thread)),
+            (PLAN_READ, _) => (request::PLAN, request::of_thread(thread)),
+            (SAY, Some(text)) => {
+                if let Some(told) = self.threads.get_mut(thread) {
+                    told.answer(at, text.to_owned());
+                }
+                return;
+            }
             (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SET_OPTION, Some(text)) => match text.split_once('=') {

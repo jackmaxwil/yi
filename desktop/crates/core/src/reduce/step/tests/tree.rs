@@ -86,3 +86,24 @@ fn a_parent_cycle_ends_the_leaf_walk_and_an_unheld_parent_makes_a_root() -> Chec
     );
     Ok(())
 }
+
+#[test]
+fn a_plan_read_holds_the_ledger_and_a_thread_with_none_holds_the_servers_refusal() -> Check {
+    use crate::reduce::threads::Ledger;
+    let (model, _) = played(&recording("plan-tree.jsonl")?)?;
+    let planned = thread(&model, "01a25458-632f-79a4-8a33-23aefd6b85ad")?;
+    let Some(Ledger::Read(read)) = &planned.ledger else {
+        return Err(format!("no plan read: {:?}", planned.ledger).into());
+    };
+    assert_eq!(read.plan.id.to_string(), "stop-notebook-and-reader-lag");
+    assert_eq!(read.plan.todos.len(), 5);
+    assert!(read.subplans.is_empty());
+    let bare = thread(&model, "01a25458-9ff8-7844-bf1c-64ef0b52f5ec")?;
+    assert_eq!(
+        bare.ledger,
+        Some(Ledger::Refused(
+            "no plan is open under $PROJECT/.yi/plans".to_owned()
+        ))
+    );
+    Ok(())
+}

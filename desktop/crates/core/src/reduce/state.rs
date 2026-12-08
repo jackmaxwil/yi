@@ -8,7 +8,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
-use crate::reduce::threads::{Run, Thread};
+use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
 use crate::wire::replay::Sync;
@@ -109,6 +109,8 @@ pub enum Asked {
     Fork(ThreadId),
     Rewind(ThreadId),
     Slash(ThreadId),
+    /// The thread's plan ledger, for `/plantree`.
+    Plan(ThreadId),
     /// A child agent's conversation, replayed into its thread's stream.
     Child {
         thread: ThreadId,
@@ -184,6 +186,7 @@ impl Asked {
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::PLAN, Some(thread)) => Self::Plan(thread),
             (request::CHILD_REPLAY, Some(thread)) => Self::Child {
                 thread,
                 child: AgentId::new(text("/childId").unwrap_or_default()),
@@ -214,6 +217,11 @@ impl Wire {
             Asked::Seen(thread) => {
                 if let Some(thread) = self.threads.get_mut(thread) {
                     (thread.unseen_listed, thread.unseen_here) = (0, 0);
+                }
+            }
+            Asked::Plan(thread) => {
+                if let Some(thread) = self.threads.get_mut(thread) {
+                    thread.ledger = Some(Ledger::Asked);
                 }
             }
             Asked::Threads(_)

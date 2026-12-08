@@ -202,6 +202,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: tree::scene,
         },
         Scene {
+            name: "chat/plantree",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: tree::plan_scene,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {
