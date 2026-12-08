@@ -22,7 +22,7 @@ use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line, plain};
-use crate::chat::pane::chat_mut;
+use crate::chat::pane::toggle;
 use crate::chat::waits;
 
 static EYE: Icon = line_icon!(
@@ -413,14 +413,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());
-            chat_mut(win, pane, |chat| {
-                match chat.steps.iter().position(|step| *step == id) {
-                    Some(at) => {
-                        chat.steps.remove(at);
-                    }
-                    None => chat.steps.push(id.clone()),
-                }
-            });
+            toggle(win, pane, &id);
         })
         .child(glyph(icon, 13.0, ink.unwrap_or(tokens.dim)))
         .child(

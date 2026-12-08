@@ -741,6 +741,44 @@ pub(crate) fn idle() -> String {
     update(r#""sessionUpdate":"state_update","state":"idle","stopReason":"cancelled""#)
 }
 
+/// A scrubbed real session whose assistant entry opens with a 2,954-character thought.
+const THOUGHT: &str =
+    include_str!("../../../../../../crates/tui/tests/fixtures/sessions/01a0d6e4.jsonl");
+
+/// That session's long-thought answer, stepped in as Yi streams a message.
+pub(crate) fn thought(hub: &mut Hub) {
+    let entry = THOUGHT
+        .lines()
+        .find(|line| line.contains("The unwraps: 53 in runtime/src"));
+    let message = entry
+        .and_then(|line| line.split_once(r#""message":"#))
+        .and_then(|(_, rest)| rest.rsplit_once(r#","parentId""#))
+        .map_or("{}", |(message, _)| message);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{message}}}"#))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+}
+
+/// [`thought`] with the thought opened in place.
+pub(crate) fn thought_open(hub: &mut Hub) {
+    thought(hub);
+    if let Some(chat) = hub.panes.get_mut::<Chat>(Some(SCENE_PANE)) {
+        chat.steps = vec![CallId::new("thought.0.0")];
+    }
+}
+
 /// [`mockup`] with `/p` written in the composer: the `/` menu lists the verbs it starts.
 pub(crate) fn slash_menu(hub: &mut Hub) {
     mockup(hub);
