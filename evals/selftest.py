@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "graph"))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
+import blocker_census  # noqa: E402
 import orient_census  # noqa: E402
 import prefix_capture  # noqa: E402
 import rule_fires  # noqa: E402
@@ -917,6 +918,11 @@ def check_weekly():
         assert "| w1 | economy | better | costUsd |" in text, text
 
 
+def check_blocker_census():
+    """Blocker census: refusal kinds, blocks by cause, the window, no leak."""
+    blocker_census.selftest()
+
+
 def check_orient_census():
     """P4/P13 census: row counts, escalation labels, the layer parse, no leak."""
     orient_census.selftest()
@@ -1358,6 +1364,7 @@ CHECKS = (
     check_watch_prune,
     check_pin_probe,
     check_cost_cap,
+    check_blocker_census,
     check_orient_census,
     check_prefix_capture,
     check_rule_fires,
