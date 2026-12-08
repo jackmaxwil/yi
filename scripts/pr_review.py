@@ -824,6 +824,16 @@ def throttled(text):
     return bool(THROTTLED.search(text)) and not OWN_FAILURE.search(text)
 
 
+# Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. An account
+# out of credits is the same refusal by 402; every later call meets either, so neither is a pull request's fault.
+SPENT = re.compile(r'key_limit|Per-API key limit|Insufficient credits|out of credits|\b(?:HTTP|code|status)"?[ :]+"?402\b', re.I)
+
+
+def key_refused_for_spend(text):
+    """Whether `text` says the provider refuses the bots' key for spend: its limit reached or its credits gone."""
+    return bool(SPENT.search(text)) and not OWN_FAILURE.search(text)
+
+
 def recorded_errors():
     """The sorters' recorded error texts, each with what it reads as, which every bot's selfcheck replays."""
     return json.loads((ROOT / "scripts/fixtures/failure-sorter/errors.json").read_text())
