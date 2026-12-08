@@ -16,6 +16,9 @@ use crate::wire::request::{self, Request, RequestId};
 
 /// A new thread in the folder a `place` address names; the text, if any, is its first prompt.
 pub const NEW: CommandId = CommandId("thread.new");
+/// Aimed at a project's `place`: the next new thread there works in the checkout the text
+/// names, on its branch and with no checkout of its own; no text drops the pick.
+pub const CHECKOUT: CommandId = CommandId("thread.checkout");
 /// A view starts showing a thread: it is resumed once, however many views show it.
 pub const OPEN: CommandId = CommandId("thread.open");
 /// A view stops showing a thread; when the last one does, its asks are answered `cancelled`.
@@ -160,10 +163,21 @@ impl Wire {
         match run.command {
             NEW => {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
-                    let id = self.call(request::NEW, request::new_thread(cwd), at, out);
+                    let picked = self.checkout.take().filter(|(project, _)| project == cwd);
+                    let params = match picked {
+                        Some((_, checkout)) => request::new_here(&checkout),
+                        None => request::new_thread(cwd),
+                    };
+                    let id = self.call(request::NEW, params, at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
                     let set = std::mem::take(&mut self.starting);
                     self.first_prompt(&id, first, set);
+                }
+            }
+            CHECKOUT => {
+                if let Some(project) = aimed(&run.target, Kind::Place) {
+                    let picked = text.map(|path| (project.to_owned(), path.to_owned()));
+                    self.checkout = picked;
                 }
             }
             RECONNECT => {
@@ -182,6 +196,8 @@ impl Wire {
                 }
             }
             SETTINGS_WRITE => {
+                // Invariant: a saved default may change what a new thread starts on; unknown again.
+                self.defaults.clear();
                 if let (Some(setting), Some(text)) = (aimed(&run.target, Kind::Setting), text) {
                     // A value that is not JSON is the text itself: `high`, not `"high"`.
                     let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));
@@ -291,8 +307,10 @@ impl Wire {
                 None => return,
             },
             (PIN, _) => {
-                let pinned = self.threads.get(thread).and_then(|thread| thread.pinned);
-                (request::PIN, request::pin(thread, pinned.is_none()))
+                let known = self.threads.get(thread);
+                let pinned = known.and_then(|thread| thread.pinned);
+                let cwd = known.map_or("", |thread| thread.cwd.as_str());
+                (request::PIN, request::pin(thread, pinned.is_none(), cwd))
             }
             // A command this table lacks, or one that needs words and has none.
             _ => return,

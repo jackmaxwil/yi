@@ -358,22 +358,25 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
 
 /// The current choice's name of the option `id`.
 pub(crate) fn current(thread: &Thread, id: &str) -> Option<String> {
-    picked(thread, id, &[])
+    picked(thread, id, None)
 }
 
-/// The value of option `id` a new thread starts on: the one `starting` holds, else the thread's.
-fn value<'a>(thread: &'a Thread, id: &str, starting: &'a [(String, String)]) -> Option<&'a str> {
-    let kept = starting.iter().find(|(option, _)| option == id);
-    let own = || {
-        thread
-            .option(id)
-            .map(|option| option.current_value.as_str())
-    };
-    kept.map(|(_, value)| value.as_str()).or_else(own)
+/// The value of option `id`: the thread's own, or for a new thread the one `starting` holds.
+fn value<'a>(
+    thread: &'a Thread,
+    id: &str,
+    starting: Option<&'a [(String, String)]>,
+) -> Option<&'a str> {
+    match starting {
+        Some(starting) => {
+            (starting.iter().find(|(option, _)| option == id)).map(|(_, value)| value.as_str())
+        }
+        None => (thread.option(id)).map(|option| option.current_value.as_str()),
+    }
 }
 
 /// The name of the choice of option `id` that [`value`] gives.
-fn picked(thread: &Thread, id: &str, starting: &[(String, String)]) -> Option<String> {
+fn picked(thread: &Thread, id: &str, starting: Option<&[(String, String)]>) -> Option<String> {
     let option = thread.option(id)?;
     let value = value(thread, id, starting)?;
     let choice = option.options.iter().find(|c| c.value == value);
@@ -386,7 +389,7 @@ pub(crate) fn groups(
     hub: &Hub,
     thread: &Thread,
     ids: &[&str],
-    starting: &[(String, String)],
+    starting: Option<&[(String, String)]>,
 ) -> Vec<Vec<(String, String, bool)>> {
     let said = hub
         .model
@@ -439,15 +442,16 @@ fn picker(
     let (thread, starting) = match fresh {
         true => (
             yd_ui::shown::thread(&hub, win.window),
-            hub.model.wire.starting.as_slice(),
+            Some(hub.model.wire.fresh()),
         ),
-        false => (shown(&hub, pane), &[][..]),
+        false => (shown(&hub, pane), None),
     };
     let Some(thread) = thread else {
         return;
     };
     let mut menu = PopupMenu::new();
-    for (n, group) in groups(&hub, thread, ids, starting).into_iter().enumerate() {
+    let groups = groups(&hub, thread, ids, starting.as_deref());
+    for (n, group) in groups.into_iter().enumerate() {
         if n > 0 {
             menu = menu.separator();
         }
@@ -486,7 +490,7 @@ pub struct Composer<'a> {
     pub tokens: &'a Tokens,
     /// The thread whose mode and model the chips show, and whose turn send stops.
     pub thread: Option<&'a Thread>,
-    /// The options picked for the thread New chat makes, shown over [`Composer::thread`]'s.
+    /// What the thread New chat makes starts on, shown in place of [`Composer::thread`]'s.
     pub starting: &'a [(String, String)],
     /// The field to draw: [`drawn`].
     pub draft: Option<&'a TextEdit>,
@@ -652,15 +656,21 @@ impl Composer<'_> {
 
     /// The model with its effort, and the mode, as the thread's options name them.
     fn options(&self) -> (Option<String>, Option<String>) {
-        let named = |t: &Thread, id: &str| picked(t, id, self.starting);
-        let model = self.thread.and_then(|t| {
-            let model = named(t, "model")?;
-            Some(match named(t, "thought_level") {
-                Some(effort) => format!("{model} · {effort}"),
-                None => model,
-            })
+        let fresh = matches!(self.send, Send::New(_));
+        let starting = fresh.then_some(self.starting);
+        // Invariant: New chat never names the shown thread's setting; an unknown default says so.
+        let unknown = |words: &str| (fresh && self.thread.is_some()).then(|| words.to_owned());
+        let named = |id: &str, unsaid: &str| {
+            (self.thread.and_then(|t| picked(t, id, starting))).or_else(|| unknown(unsaid))
+        };
+        let effort = self
+            .thread
+            .and_then(|t| picked(t, "thought_level", starting));
+        let model = named("model", "Default model").map(|model| match effort {
+            Some(effort) => format!("{model} · {effort}"),
+            None => model,
         });
-        (model, self.thread.and_then(|t| named(t, "mode")))
+        (model, named("mode", "Default mode"))
     }
 
     /// The model and mode chips: each a press that opens the picker of its options.

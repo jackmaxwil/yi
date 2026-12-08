@@ -8,10 +8,14 @@ use rune::{
     Cursor, Cx, El, FileDialogOptions, PopupItem, PopupMenu, TextCase, TextStyle, Tx, col, row,
     text,
 };
+use yd_core::address::uri::Address;
+use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::CHANGES;
 use yd_core::ids::{FeedId, Millis, RowId, SettingKey, ThreadId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::{Msg, step};
+use yd_core::reduce::step::commands::CHECKOUT;
 use yd_core::reduce::threads::{Status, Thread, Want};
 use yd_core::row::{Row, Rows};
 use yd_core::settings::schema::SettingValue;
@@ -22,7 +26,7 @@ use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour};
 use yd_ui::theme::scale::{LINE_SOFT, SOFT};
-use yd_ui::win::{Hub, Win};
+use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::chat::composer::{Composer, Form, Send, drawn};
 use crate::chat::messages::line;
@@ -41,6 +45,10 @@ pub const PROJECT: &str = "new-chat.project";
 pub const CHOOSE: &str = "choose";
 /// Recent folders the project menu lists.
 pub const MAX_RECENT: usize = 8;
+/// The branch chip: a press lists the repository's checkouts a new thread can work in.
+pub const BRANCH: &str = "new-chat.branch";
+/// The branch menu's row for a checkout of the thread's own, cut from the repository's base.
+pub const OWN: &str = "own";
 
 /// The folder the app was started in, when that is not `/`: a launch from a terminal in a
 /// project. Kept in the hub under no pane; the app sets it as it starts.
@@ -373,6 +381,59 @@ fn branch(model: &Model) -> Option<String> {
     Some(line(name, 60))
 }
 
+/// The repository's checkouts a new thread can work in, `(branch, path)`, as git lists them.
+fn checkouts(model: &Model) -> Vec<(String, String)> {
+    let Some(table) = model.tables.get(CHANGES) else {
+        return Vec::new();
+    };
+    let rows = (0..table.len()).filter_map(|i| table.get(i));
+    let named = rows.filter_map(|row| {
+        let branch = row.id.as_str().strip_prefix("checkout:")?;
+        Some((branch.to_owned(), row.words("path")?.to_owned()))
+    });
+    named.collect()
+}
+
+/// The checkout New chat picked in `folder`, when it is one git still lists.
+fn picked(model: &Model, folder: &str) -> Option<(String, String)> {
+    let (_, path) = model
+        .wire
+        .checkout
+        .as_ref()
+        .filter(|(at, _)| at == folder)?;
+    checkouts(model).into_iter().find(|(_, at)| at == path)
+}
+
+/// The branch menu: a checkout of the thread's own from the base, then each checkout.
+fn branches(win: &mut Win, tx: &mut Tx) {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return;
+    };
+    let folder = folder(&hub, win.window).unwrap_or_default();
+    let base = branch(&hub.model).unwrap_or_default();
+    let (all, chosen) = (checkouts(&hub.model), picked(&hub.model, &folder));
+    drop(hub);
+    let own = PopupItem::new(OWN, format!("{base}, in a checkout of its own"));
+    let mut menu = PopupMenu::new()
+        .item(own.checked(chosen.is_none()))
+        .separator();
+    for (branch, path) in &all {
+        let item = PopupItem::new(path.clone(), format!("{branch}, in {}", name(path)));
+        menu = menu.item(item.checked(chosen.as_ref().is_some_and(|(_, at)| at == path)));
+    }
+    tx.popup_menu(menu, BRANCH, move |win: &mut Win, choice, _tx: &mut Tx| {
+        let Some(choice) = choice else { return };
+        let Ok(place) = Address::new(Kind::Place, &folder) else {
+            return;
+        };
+        let run = Run {
+            text: (choice != OWN).then(|| choice.to_owned()),
+            ..Run::new(CHECKOUT).on(Target::Thing(place))
+        };
+        dispatch(win, Msg::Command(Route::Wire, run));
+    });
+}
+
 /// The page under its title, as its scene draws it alone.
 pub fn page(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let folder = folder(hub, win.window).unwrap_or_default();
@@ -396,12 +457,13 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let folder = folder(hub, win.window).unwrap_or_default();
     let project = name(&folder).to_owned();
     let shown = yd_ui::shown::thread(hub, win.window);
+    let fresh = model.wire.fresh();
     let composer = Composer {
         key: KEY,
         pane: SCENE_PANE,
         tokens,
         thread: shown,
-        starting: &model.wire.starting,
+        starting: &fresh,
         draft: drawn(&pane),
         queued: Vec::new(),
         held: false,
@@ -423,7 +485,16 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
                 .help(folder.clone())
                 .on_press_tx(projects)
         }))
-        .children(branch(model).map(|b| chip(tokens, &format!("on branch {b}"), false)))
+        .children(branch(model).map(|base| {
+            let on = picked(model, &folder).map_or(base, |(branch, _)| line(&branch, 60));
+            let menu = !checkouts(model).is_empty();
+            let chip = chip(tokens, &format!("on branch {on}"), menu).key(BRANCH);
+            if menu {
+                chip.on_press_tx(branches)
+            } else {
+                chip
+            }
+        }))
         .children((findings > 0).then(|| {
             let noun = if findings == 1 { "finding" } else { "findings" };
             chip(tokens, &format!("{findings} {noun} open"), false)
@@ -557,6 +628,14 @@ mod scene {
         for repo in rows(REPO) {
             step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Upsert(repo)));
         }
+        let defaults = [
+            ("mode", "supervised"),
+            ("model", "anthropic/claude-opus-5-5"),
+            ("thought_level", "high"),
+        ];
+        hub.model.wire.defaults = (defaults.iter())
+            .map(|(id, value)| ((*id).to_owned(), (*value).to_owned()))
+            .collect();
     }
 }
 

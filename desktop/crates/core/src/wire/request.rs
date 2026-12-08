@@ -92,6 +92,13 @@ pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})
 }
 
+/// A new thread that works in `cwd` itself, on its branch, claiming no lane of its own.
+pub fn new_here(cwd: &str) -> Value {
+    let mut params = new_thread(cwd);
+    params["_meta"]["yi"]["launch"] = json!({"here": true});
+    params
+}
+
 /// The whole stored branch again, as `_yi/replay` frames only: the standard replay would
 /// send every message a second time.
 pub fn resume(thread: &ThreadId, cwd: &str) -> Value {
@@ -137,8 +144,13 @@ pub fn set_option(thread: &ThreadId, option: &str, value: &str) -> Value {
     json!({"sessionId": thread, "configId": option, "type": "id", "value": value})
 }
 
-pub fn pin(thread: &ThreadId, pinned: bool) -> Value {
-    json!({"sessionId": thread, "pinned": pinned})
+/// A pin names the thread's folder, as the console's does, so the server need not find it.
+pub fn pin(thread: &ThreadId, pinned: bool, cwd: &str) -> Value {
+    let mut params = json!({"sessionId": thread, "pinned": pinned});
+    if !cwd.is_empty() {
+        params["cwd"] = Value::from(cwd);
+    }
+    params
 }
 
 /// A new thread branched from `entry`: keeping it when `at`, else leaving it out.
