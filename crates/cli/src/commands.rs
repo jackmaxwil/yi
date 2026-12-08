@@ -96,6 +96,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "isolation", value: Some("kind"), summary: "with ask or acp: worktree claims a lane even with lanes off; none is --here; container:<image> is a lane whose commands run in that image" },
     Flag { name: "binary", value: Some("path"), summary: "with worker replace: the built yi to serve from now on" },
     Flag { name: "if-running", value: None, summary: "with worker replace: no daemon is a success" },
+    Flag { name: "accept-kernel-loss", value: None, summary: "with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back" },
     Flag { name: "fix", value: None, summary: "let doctor or gc change what it reports" },
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
     Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },

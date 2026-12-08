@@ -20,19 +20,18 @@ pub fn spawn_daemon_with(
     home: &Path,
     flags: &[&str],
 ) -> Result<(Child, PathBuf), Box<dyn Error>> {
-    let shipped = crate::yi_bin::yi_command(home);
-    spawn_daemon_from(Path::new(shipped.get_program()), dir, home, flags)
+    spawn_daemon_from(crate::yi_bin::yi_command(home), dir, home, flags)
 }
 
-/// A server started from `program`, a copy of the binary at the path an install puts it.
+/// A server started by `command`, which may name a copy of the binary where an install puts it.
 pub fn spawn_daemon_from(
-    program: &Path,
+    mut command: std::process::Command,
     dir: &Path,
     home: &Path,
     flags: &[&str],
 ) -> Result<(Child, PathBuf), Box<dyn Error>> {
     let socket = dir.join("yi.sock");
-    let child = crate::yi_bin::yi_command_at(program, home)
+    let child = command
         .args([
             "serve",
             "--socket",

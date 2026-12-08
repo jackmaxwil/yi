@@ -1,4 +1,5 @@
 ---
+version: 0.1339.0
 issue: Refs #2369
 shares: #2697 adds three lines to messages.rs and tests to pane/tests.rs; both merge with this branch without conflict
 shares: #2692 adds three lines to messages.rs; merges with this branch without conflict
