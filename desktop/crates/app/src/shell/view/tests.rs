@@ -56,13 +56,17 @@ fn runtime(name: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
 
 /// The root as the app runs it: its view, its poll and its key hook.
 fn unframed(name: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
+    unframed_at(name, (1200.0, 750.0))
+}
+
+fn unframed_at(name: &str, size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut win = root::init();
     let index = scenes::all()
         .iter()
         .position(|scene| scene.name == name)
         .ok_or_else(|| format!("no scene {name:?}"))?;
     show_scene(&mut win, index);
-    let mut runtime = Runtime::new(win, root::view, (1200.0, 750.0), Env::new(true, 1.0));
+    let mut runtime = Runtime::new(win, root::view, size, Env::new(true, 1.0));
     runtime.poll = Some(root::poll);
     runtime.on_key = Some(root::on_key);
     Ok(runtime)
@@ -685,10 +689,44 @@ fn every_built_pane_of_everything_draws_its_own_mockup_state() -> Check {
 }
 
 #[test]
-fn the_status_bar_says_how_long_the_server_took_to_answer() -> Check {
+fn the_status_bar_says_the_servers_version_and_how_long_it_took_to_answer() -> Check {
     let shown = runtime("shell/mockup")?.elements();
     let bar = row_text(&shown, "shell.status-bar")?;
-    assert!(bar.ends_with("yi serve 12 ms"), "{bar:?}");
+    assert!(bar.ends_with("yi serve 0.1041.0 · 12 ms"), "{bar:?}");
+    let said = format!("yi 0.1041.0 ≠ Desktop {}", env!("ARCHITECTURE_VERSION"));
+    assert!(bar.contains(&said), "{bar:?}");
+    Ok(())
+}
+
+/// Dogfood: a notice wider than the room pushed the `yi serve` item off the bar; the notice
+/// gives way instead (the mockup's left side alone needs 715 points, so 900 is the test width).
+#[test]
+fn the_server_item_stays_whole_in_a_narrow_window() -> Check {
+    let mut runtime = unframed_at("shell/mockup", (900.0, 750.0))?;
+    runtime.frame(1.0 / 60.0);
+    let shown = runtime.elements();
+    let bar = by_key(&shown, "shell.status-bar").ok_or("no status bar")?;
+    let item = by_key(&shown, "shell.status.server").ok_or("no server item")?;
+    let words = row_text(&shown, "shell.status.server")?;
+    assert_eq!(words, "yi serve 0.1041.0 · 12 ms", "{words:?}");
+    assert!(
+        item.rect[0] >= bar.rect[0],
+        "{:?} in {:?}",
+        item.rect,
+        bar.rect
+    );
+    assert!(
+        item.rect[0] + item.rect[2] <= bar.rect[0] + bar.rect[2] + 0.5,
+        "{:?} in {:?}",
+        item.rect,
+        bar.rect
+    );
+    let notice = by_key(&shown, "shell.status.differ").ok_or("no notice")?;
+    assert!(
+        notice.rect[2] < 135.0,
+        "the notice gives way: {:?}",
+        notice.rect
+    );
     Ok(())
 }
 
