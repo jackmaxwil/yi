@@ -36,6 +36,7 @@ use crate::chat::pane::shown;
 use crate::copy::labels;
 
 mod lists;
+mod rewrite;
 mod slash;
 mod suggest;
 
@@ -268,6 +269,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             pick(win, pane, &path);
             return true;
         }
+    }
+    if *to == Send::Prompt && rewrite::key(win, pane, event) {
+        return true;
     }
     // New chat shows no ask's card, so its keys answer none.
     if !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event) {
@@ -512,6 +516,8 @@ pub struct Composer<'a> {
     pub hint: &'static str,
     /// One Esc was pressed in the running turn: [`stopping`].
     pub stopping: bool,
+    /// The pane's rewrite control, where its box rewrites.
+    pub rewrite: Option<&'a rewrite::Control>,
     pub form: Form,
     pub send: Send,
 }
@@ -596,7 +602,9 @@ impl Composer<'_> {
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))
             .children(suggest::held(self.key, self.thread, &draft.text))
+            .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
             .child(boxed)
+            .children(self.rewrite_marker(&draft.text))
     }
 
     /// The files an `@` word finds, each a press that attaches it; Return takes the first.
@@ -648,6 +656,13 @@ impl Composer<'_> {
     /// What the empty box says: the next prompt Yi offers, else the hint.
     fn ghost(&self, draft: &str) -> &str {
         suggest::line(self.thread, &self.send, draft).unwrap_or(self.hint)
+    }
+
+    fn rewrite_marker(&self, draft: &str) -> Option<El> {
+        let ours = self.send == Send::Prompt;
+        let (key, kept) = (self.key, self.rewrite);
+        ours.then(|| rewrite::marker(self.tokens, key, self.pane, kept, self.thread, draft))
+            .flatten()
     }
 
     /// What a Stop left queued: it says so, and Send sends it.

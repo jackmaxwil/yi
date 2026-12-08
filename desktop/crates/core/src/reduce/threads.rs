@@ -21,7 +21,9 @@ use crate::wire::replay::Sync;
 use crate::wire::request::RequestId;
 use crate::wire::shapes::{AcpConfigOption, AcpStopReason};
 
+pub use crate::reduce::step::rewrite::Rewritten;
 pub use crate::reduce::step::suggest::Suggestion;
+pub use yi_types::config::RewriteLength;
 
 /// What the server says a thread is doing.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,9 +118,12 @@ pub struct Thread {
     /// The last update of each kind newer than this app, as written.
     pub extras: BTreeMap<String, Value>,
     pub sync: Sync,
+    /// The length its composer's rewrite control starts at; none without a rewriter model.
+    pub rewriter: Option<RewriteLength>,
     /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
     pub suggester: bool,
     pub suggestion: Suggestion,
+    pub rewritten: Option<Rewritten>,
 }
 
 /// Why a thread wants the user.
@@ -177,8 +182,10 @@ impl Thread {
             notes: Vec::new(),
             extras: BTreeMap::new(),
             sync: Sync::default(),
+            rewriter: None,
             suggester: false,
             suggestion: Suggestion::default(),
+            rewritten: None,
         }
     }
 

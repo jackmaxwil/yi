@@ -2,6 +2,7 @@
 ledger+: desktop app | the composer lists emoji after `:` and two letters and Yi's addresses (`yi://`, `history://`, `kernel://`, `local://`, `family://`) once a scheme name and a colon are typed, Return or a press takes a row, and a closed `:name:` outside code becomes its emoji, as the terminal's composer does (`shell::view::tests::lists::a_colon_and_two_letters_list_emoji_and_return_takes_the_first`, T0)
 ledger+: desktop app | the composer marks misspelled words with the Mac's own checker, the terminal's source, and its right-click menu offers the checker's guesses and Learn Spelling (`shell::view::tests::spelling::a_misspelled_word_in_the_composer_offers_the_macs_guesses_in_its_menu`, T0)
 ledger+: desktop app | once a turn ends and the composer sits empty, Yi's suggester model is asked for a next prompt over `_yi/suggest` and it is greyed in the box: Return sends it, Space takes it to edit, Esc or Backspace drops it, any other key drops it and types (`shell::view::tests::suggest::return_sends_the_offered_prompt_and_space_takes_it_to_edit`, T0)
+ledger+: desktop app | on a thread with a rewriter model the composer carries the terminal's rewrite control: ⌘I or a press picks off, short, medium or long, Return has Yi rewrite the draft over `_yi/rewrite`, Return again sends the rewrite and Esc puts the typed words back (`shell::view::tests::rewrite::return_rewrites_the_draft_return_again_sends_it_and_esc_puts_the_words_back`, T0)
 ---
 Yi Desktop's composer now offers the terminal's other completion lists beside `@` files and `/`
 commands.
@@ -35,3 +36,12 @@ sits:
   ends wants none.
 - When the server says why it cannot suggest, the chat says so once, as the terminal does.
 
+On a thread with a rewriter model, the composer shows the terminal's rewrite control under the
+box: off, short, medium or long, starting at the length the server names.
+
+- ⌘I steps through the lengths, and a press picks one. The terminal's key is Alt-I, but Option-I
+  types a dead key in a Mac text field, so it never reaches the composer.
+- With a length on, Return has Yi rewrite the draft first (`_yi/rewrite`) and the box waits on
+  it. The rewrite takes the box's place: Return sends it, Esc puts the typed words back, and
+  Return then sends them as typed. A refusal says why and sends the draft as typed.
+- A slash line, an empty box or a draft with attachments is sent at once, as in the terminal.

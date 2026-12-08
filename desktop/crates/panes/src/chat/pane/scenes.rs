@@ -838,6 +838,15 @@ pub(crate) fn suggested(hub: &mut Hub) {
     }
 }
 
+/// [`mockup`] on a thread with a rewriter model, a draft written: the control under the box.
+pub(crate) fn rewrite(hub: &mut Hub) {
+    drafted(hub, "add a retry to the upload test");
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+}
+
 /// [`mockup`] with `words` written in the composer.
 fn drafted(hub: &mut Hub, words: &str) {
     mockup(hub);

@@ -44,6 +44,7 @@ mod places;
 mod pointed;
 mod project;
 mod replay;
+mod rewrite;
 mod sidebar;
 mod slash;
 mod spelling;

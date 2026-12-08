@@ -88,6 +88,7 @@ pub const CHILD_REPLAY: &str = "_yi/child_replay";
 pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
 pub const SUGGEST: &str = "_yi/suggest";
+pub const REWRITE: &str = "_yi/rewrite";
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})

@@ -408,6 +408,7 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         files: None,
         hint: "Describe it, paste an error, or drop a file or screenshot",
         stopping: false,
+        rewrite: None,
         form: Form::Reading { gap: 22.0 },
         send: Send::New(folder.clone()),
     };
