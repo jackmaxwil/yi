@@ -911,8 +911,8 @@ print(s.id)
 ```
 
 The run finishes in the daemon after the script exits, and a later program can watch the session
-by that id. What use case 14 asks beyond this, `heartbeat` and `subscribe` waking a session with no
-script running, are session verbs of stage C and are not built.
+by that id, or wake it with `s.heartbeat("--every 10m check on the build")` even though no script is
+running. `subscribe` waking a session the same way is still a session verb of stage C and is not built.
 
 ### Watch and nudge a session a person is in (`examples/daemon_attach.py`, use case 19)
 

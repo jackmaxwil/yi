@@ -617,6 +617,12 @@ class Session:
                    "retention": retention}
         return self._pipe.run(self._core.subscribe(address, create, options))
 
+    def heartbeat(self, command):
+        """`/heartbeat`'s grammar directly: `s.heartbeat("--every 10m check on the build")`,
+        `"status"`, `"pause"`, `"resume"`, `"clear"` or `"halt"`; wakes the session on its own,
+        with no script attached, as `/heartbeat` does over `_yi/slash`."""
+        return self._pipe.run(self._core.heartbeat(command))
+
     def pause(self, job):
         """Pause a subscription by id; it stops ticking until `resume`."""
         return self._pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))

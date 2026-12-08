@@ -398,6 +398,9 @@ class Session:
                    "retention": retention}
         return await self.pipe.run(self._core.subscribe(address, create, options))
 
+    async def heartbeat(self, command):
+        return await self.pipe.run(self._core.heartbeat(command))
+
     async def pause(self, job):
         return await self.pipe.run(self._core.job("rlm_heartbeat.update", job, "Job", "job", status="pause"))
 

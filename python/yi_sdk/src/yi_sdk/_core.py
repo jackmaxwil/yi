@@ -1039,6 +1039,14 @@ class Core:
             payload["retention"] = {key: value for key, value in kept.items() if value is not None}
         return (yield from self.host("rlm_heartbeat.create", payload, "HostHeartbeat"))
 
+    def heartbeat(self, command):
+        """`/heartbeat`'s grammar over `_yi/heartbeat`: a schedule and instruction to set one,
+        or `status`, `pause`, `resume`, `clear` or `halt`; the reply is the confirmation text."""
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("command must be a non-empty string")
+        reply = yield from self.call("_yi/heartbeat", {"sessionId": self.sid, "command": command})
+        return reply.get("text") or ""
+
     def tree_check(self, name, cmd, wait_s):
         """`Tree.check`: with no `cmd`, the project's configured gate is the command asked about."""
         payload = {key: value for key, value in {"tree": name, "cmd": cmd, "wait_s": wait_s}.items() if value is not None}

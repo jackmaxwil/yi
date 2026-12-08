@@ -164,6 +164,22 @@ class HostReplies(unittest.TestCase):
         self.assertIn("an installed adapter runs on the host outside the sandbox", str(adapter.exception))
         self.assertIn("names a token_budget of 1 to GOAL_TOKENS_MAX", str(unbudgeted.exception))
 
+    def test_heartbeat_sends_the_command_and_returns_the_confirmation_text(self):
+        text, sent = answered(self.core, self.core.heartbeat("--every 10m check on the build"),
+                               {"result": {"text": "a heartbeat every 10m"}})
+        self.assertEqual(sent[0]["params"], {"sessionId": "s1", "command": "--every 10m check on the build"})
+        self.assertEqual(text, "a heartbeat every 10m")
+
+    def test_heartbeat_rejects_an_empty_command_before_any_request(self):
+        with self.assertRaises(ValueError):
+            next(self.core.heartbeat(""))
+
+    def test_heartbeat_error_reply_raises_failed_with_the_hosts_message(self):
+        with self.assertRaises(yi_sdk.Failed) as raised:
+            answered(self.core, self.core.heartbeat("nonsense"),
+                     {"error": {"code": -32602, "message": "unknown heartbeat command"}})
+        self.assertEqual(str(raised.exception), "_yi/heartbeat: unknown heartbeat command")
+
     def test_each_recorded_plan_reply_reads_as_the_kernels_plan_does(self):
         frames = by_id("host-v10.jsonl")
         run = lambda rid: lambda gen: answered(self.core, gen, frames[rid])[0]
