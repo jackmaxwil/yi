@@ -1,4 +1,5 @@
 ---
+version: 0.1350.0
 issue: Refs #2754
 shares: #2727 it changes how the review bot presents requests to subscription providers; this changes what the bot does when its key is refused for spend and touches none of that
 cut: none scripts/pr_autofix.py
