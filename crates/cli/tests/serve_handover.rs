@@ -209,9 +209,7 @@ fn a_server_off_the_install_path_keeps_serving_when_its_file_is_replaced() -> Te
     let home = dir.home()?;
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
-    std::fs::create_dir_all(dir.join("target"))?;
-    let build = dir.join("target/yi");
-    link_or_copy(&shipped(&home), &build)?;
+    let build = put(&dir.join("target"), &shipped(&home))?;
     let (daemon, socket) = spawn_daemon_from(
         yi_command_at(&build, &home),
         &dir,
