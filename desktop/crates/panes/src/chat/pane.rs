@@ -235,6 +235,21 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::rewrite,
         },
         Scene {
+            name: "chat/history-search",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::history_search,
+        },
+        Scene {
+            name: "chat/paste-folded",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::paste_folded,
+        },
+        Scene {
+            name: "chat/image-pasted",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::image_pasted,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {
@@ -525,6 +540,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         },
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         rewrite: pane.state(),
+        search: crate::chat::composer::history::line(pane),
         form: Form::Pane,
         send: Send::Prompt,
     }

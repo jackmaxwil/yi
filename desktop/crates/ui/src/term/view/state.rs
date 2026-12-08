@@ -54,6 +54,8 @@ pub struct Shell {
     pub program: String,
     /// The working folder as shown; empty means the thread's own.
     pub cwd: String,
+    /// What the login shell is started with; none for an interactive shell.
+    pub args: Vec<String>,
     pub surface: Surface,
 }
 
@@ -65,6 +67,7 @@ impl Shell {
             feed: FEED.instance(NEXT.fetch_add(1, Ordering::Relaxed)),
             program,
             cwd,
+            args: Vec::new(),
             surface: Surface::new(24, 80),
         }
     }
@@ -123,6 +126,16 @@ impl Shells {
         let feed = shell.feed;
         self.tabs.push(shell);
         self.active = Tab::Shell(feed);
+        feed
+    }
+
+    /// Opens a tab named `name` whose login shell runs `args`, in the shown shell's folder.
+    pub fn run(&mut self, name: &str, args: Vec<String>) -> FeedId {
+        let feed = self.open();
+        if let Some(shell) = self.shell_mut(feed) {
+            name.clone_into(&mut shell.program);
+            shell.args = args;
+        }
         feed
     }
 

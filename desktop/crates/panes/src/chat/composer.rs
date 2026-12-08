@@ -35,7 +35,12 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+pub mod editor;
+pub(crate) mod history;
+mod image;
 mod lists;
+mod options;
+mod paste;
 mod rewrite;
 mod slash;
 mod suggest;
@@ -153,6 +158,8 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
 }
 
 fn clear(win: &mut Win, pane: PaneId) {
+    history::forget(win, pane);
+    paste::forget(win, pane);
     edit(win, pane).clear();
     sync(win, pane);
 }
@@ -181,6 +188,7 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
+    let words = paste::expand(win, pane, &words);
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
         return;
     };
@@ -248,6 +256,15 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         arm(win, pane, None);
     }
     if *to == Send::Prompt && suggest::key(win, tx, pane, key, event) {
+        return true;
+    }
+    if *to == Send::Prompt && history::key(win, tx, pane, event) {
+        return true;
+    }
+    if options::key(win, tx, pane, key, event, to) {
+        return true;
+    }
+    if !page && editor::key(win, tx, pane, key, event) {
         return true;
     }
     if event.key == rune::Key::Enter {
@@ -529,6 +546,8 @@ pub struct Composer<'a> {
     pub stopping: bool,
     /// The pane's rewrite control, where its box rewrites.
     pub rewrite: Option<&'a rewrite::Control>,
+    /// The reverse-i-search line while one is open: [`history::line`].
+    pub search: Option<String>,
     pub form: Form,
     pub send: Send,
 }
@@ -559,6 +578,9 @@ impl Composer<'_> {
                 lists::swap(win, pane);
                 sync(win, pane)
             })
+            .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| {
+                image::take(win, pasted.image()) || paste::take(win, pane, pasted)
+            })
             .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();
@@ -581,6 +603,7 @@ impl Composer<'_> {
             said.key(format!("{}.composer.stopping", self.key))
                 .color(colour(tokens.faint))
         });
+        let search = (self.search.as_deref()).map(|s| history::row(tokens, self.key, s));
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -609,6 +632,7 @@ impl Composer<'_> {
             .children(queued)
             .children(held)
             .children(stopping)
+            .children(search)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))
