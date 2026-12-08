@@ -42,6 +42,7 @@ mod pointed;
 mod project;
 mod replay;
 mod sidebar;
+mod slash;
 mod steps;
 mod tabs;
 mod tools;

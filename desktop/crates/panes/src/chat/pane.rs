@@ -169,6 +169,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::empty,
         },
         Scene {
+            name: "chat/slash-menu",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::slash_menu,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {

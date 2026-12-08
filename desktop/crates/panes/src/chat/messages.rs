@@ -256,7 +256,7 @@ impl Frame<'_> {
         let notes = self.thread.notes.iter().enumerate();
         for (n, note) in notes.filter(|(_, note)| note.at >= since) {
             let notice = Notice::read(None, &note.text);
-            if let Some(notice) = notice.filter(|notice| notice.level.yours()) {
+            if let Some(notice) = notice.filter(|notice| note.asked || notice.level.yours()) {
                 out.push(notices::one(
                     self,
                     &format!("{}.note.{n}", self.key),

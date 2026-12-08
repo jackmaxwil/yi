@@ -740,3 +740,14 @@ pub(crate) fn waits(hub: &mut Hub) {
 pub(crate) fn idle() -> String {
     update(r#""sessionUpdate":"state_update","state":"idle","stopReason":"cancelled""#)
 }
+
+/// [`mockup`] with `/p` written in the composer: the `/` menu lists the verbs it starts.
+pub(crate) fn slash_menu(hub: &mut Hub) {
+    mockup(hub);
+    if let Some(draft) = hub
+        .panes
+        .get_mut::<crate::chat::composer::Draft>(Some(SCENE_PANE))
+    {
+        draft.0.replace_text("/p".to_owned());
+    }
+}
