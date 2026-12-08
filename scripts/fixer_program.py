@@ -77,7 +77,7 @@ class Desk(tape.Replay):
 
     def __init__(self, path):
         super().__init__(path)
-        self.order, self.served, self.acts, self.muted = {}, {}, [], False
+        self.order, self.served, self.acts, self.muted, self.last, self.on, self.lacking = {}, {}, [], False, None, "pass", {}
         for row in self.rows:
             self.order.setdefault(tape.key(row["seam"], row["command"], row.get("input")), []).append(row)
         self.clock = self.start
@@ -89,7 +89,7 @@ class Desk(tape.Replay):
         row = held[min(n, len(held) - 1)] if held else None
         if row:
             self.clock = max(self.clock, row["at"])
-            self.first[at] = row
+            self.first[at], self.last = row, row
         return row
 
     def answer(self, seam, command, given, options):
@@ -99,12 +99,17 @@ class Desk(tape.Replay):
             self.acts.append(found)
         if found and row is None:
             return subprocess.CompletedProcess(command, 0, json.dumps({"id": 1, "number": 1}) if seam == "fgj" else "", "")
-        return super().answer(seam, command, given, options)
+        try:
+            return super().answer(seam, command, given, options)
+        except tape.Untaped:
+            self.lacking.setdefault(self.on, " ".join(map(str, command)))
+            raise
 
     def fact(self, seam, *key):
         row = self.nth(seam, [seam, *map(str, key)], None)
         if row is None:
             self.missed.append(f"{seam} {' '.join(map(str, key))}")
+            self.lacking.setdefault(self.on, self.missed[-1])
             raise tape.Untaped(f"the tape holds no {seam} for {' '.join(map(str, key))}")
         return row
 
@@ -147,7 +152,7 @@ def clocked(now):
 def over(desk):
     """The program's world: every forge and git call answered by the desk, the clock the live pass's, and each launch
     seam the desk's stand-in, inside `no_launch` so a seam left out still refuses."""
-    real_attempt, real_push, filtering = a.attempt, a.push_head, [""]
+    real_attempt, real_push, real_alarm_of, real_signed, filtering, seals = a.attempt, a.push_head, forge_pr.alarm_of, a.signed, [""], {}
 
     def fix(*args, **options):
         raise Launched()
@@ -160,13 +165,29 @@ def over(desk):
         return paths
 
     def attempt(repo, pr, *args, **options):
+        desk.on = f"#{pr['number']}"
         try:
             return real_attempt(repo, pr, *args, **options)
-        except Launched:
+        except (Launched, tape.Untaped):
+            # A read the tape lacks leaves this PR's own rows unread; the live word keeps the pass's later PRs comparable.
             desk.muted = False
             said = desk.fact("said", pr["number"])
             desk.caught_up(said)
             return said["said"]
+        finally:
+            desk.on = "pass"
+
+    def alarm_of(name, title, *args, **options):
+        found = real_alarm_of(name, title, *args, **options)
+        if title == a.LOST_TITLE and found:
+            # Invariant: the shadow holds no token, so the live seal verdict is read back as the PRs whose comments it read next.
+            read = set()
+            for row in desk.rows[next(i for i, row in enumerate(desk.rows) if row is desk.last) + 1:]:
+                if not (hit := row["seam"] == "fgj" and re.search(r"/issues/(\d+)/comments\?x=1", " ".join(row["command"]))):
+                    break
+                read.add(int(hit.group(1)))
+            seals.update({(int(n), body): seal if int(n) in read else "" for n, seal, body in a.LOST_ROW.findall(found.get("body") or "")})
+        return found
 
     def ran(work, op, args, ends=None):
         # A filter the live pass could not run taped no answer, and its pass read that as a failure it moved past.
@@ -187,7 +208,8 @@ def over(desk):
         desk.launch(fields)
     stand = {(forge, "fgj"): desk.fgj, (gitrun, "run"): desk.run, (a, "fix"): fix, (a, "conflicts"): conflicts, (r, "yi_bin"): built, (a, "attempt"): attempt,
              (a, "workspace"): lambda root, sha: contextlib.nullcontext(pathlib.Path("/nonexistent")), (a, "lock_job"): lambda root=None: None,
-             (a, "in_worker"): ran, (tape, "launch"): launch,
+             (a, "in_worker"): ran, (tape, "launch"): launch, (forge_pr, "alarm_of"): alarm_of,
+             (a, "signed"): lambda n, body: seals.get((n, body), real_signed(n, body)),
              (tape, "mark"): lambda *args, **fields: None, (time, "time"): lambda: desk.clock, (time, "monotonic"): lambda: desk.clock,
              (time, "sleep"): lambda secs: setattr(desk, "clock", desk.clock + secs),
              (a, "datetime"): clocked(lambda: desk.clock), (bot_meter, "datetime"): clocked(lambda: desk.clock)}
@@ -227,15 +249,17 @@ def who(at):
 
 def compare(path):
     """One pass on the tape against the program over the same answers: (verdict, rows), each row (PR, head, live act,
-    program act, verdict). A call the tape lacks reads `unread`; nothing is fetched and nothing is launched."""
+    program act, verdict). A call the tape lacks makes the rows of the PR it was read for `unread`, every row when it was the
+    pass's own; nothing is fetched and nothing is launched."""
     desk = Desk(path)
     told = [line for line in program(desk).splitlines() if line.strip()]
     rows = []
     for at, ours, theirs in shadow.differences(live_writes(desk.rows), desk.acts):
-        shown, verdict = shadow.cells(at, ours, theirs, "unread" if desk.missed else "differed", rows, act, (told or [""])[-1])
+        unread = who(at) in desk.lacking or "pass" in desk.lacking
+        shown, verdict = shadow.cells(at, ours, theirs, "unread" if unread else "differed", rows, act, (told or [""])[-1])
         rows.append([who(at), "", *shown, verdict])
-    if desk.missed:
-        rows.append(["pass", "", "—", shadow.clip(f"unread: the tape holds no answer to {desk.missed[0]}"), "unread"])
+    rows += [[name, "", "—", shadow.clip(f"unread: the tape holds no answer to {what}"), "unread"]
+             for name, what in desk.lacking.items() if name not in {row[0] for row in rows}]
     return shadow.verdict_of(rows), list(dict.fromkeys(tuple(row) for row in rows + would_stop(path, desk.acts)))
 
 
@@ -287,7 +311,7 @@ SPECS = {1: ((), True, 3, {}), 2: ((), True, 0.5, {}), 3: (("autofix:hold",), Tr
 
 
 @contextlib.contextmanager
-def bench(specs=None, records=()):
+def bench(specs=None, records=(), alarms=()):
     """A real origin and checkout behind a stand-in forge at `fgj`'s process boundary, one PR per spec, each head's
     commit dated its quiet hours before the fixed clock. A conflicted PR edits the line main moved. Yields (tmp, sent)."""
     specs = SPECS if specs is None else specs
@@ -343,6 +367,8 @@ def bench(specs=None, records=()):
             if rest.startswith("actions/tasks?"):
                 return {"workflow_runs": [dict(row, head_sha=next(iter(red)) if row["head_sha"] == "HEAD" else row["head_sha"]) for row in records]
                         if "page=1" in path else []}
+            if "labels=area:forge-ci" in rest:
+                return first(list(alarms))
             if rest.startswith(("issues?", "issues/comments?")) or re.fullmatch(r"issues/\d+/timeline\?.*", rest):
                 return first([])
             if rest.endswith("actions/variables/MERGE_QUEUE"):
@@ -475,6 +501,18 @@ def bench_cases():
         verdict, rows = shadow_of(path)
         if verdict != "matched" or any(is_fix(json.loads(line).get("launch", {})) for line in path.read_text().splitlines()):
             bad.append(f"a pass whose yi did not build read {verdict} under the program, or launched a fix: {rows}"[:900])
+    # A lost row the live pass sealed is posted and a forged one kept; the program, holding no token, reads both alike.
+    token = {"FGJ_TOKEN": "the bench's push token"}
+    with mock.patch.dict(os.environ, token):
+        lost = "Lost rows.\n" + "".join(f"\n### #{n} {seal}\n{body}\n### end\n" for n, body, seal in
+                                        ((4, "a sealed row", a.signed(4, "a sealed row")), (3, "a forged row", "0" * 16)))
+    with bench({3: SPECS[3], 4: SPECS[4]}, alarms=[{"number": 77, "title": a.LOST_TITLE, "user": {"login": r.BOT}, "body": lost}]) as (tmp, sent):
+        with mock.patch.dict(os.environ, token):
+            path, said = live_pass(tmp, "lost.jsonl")
+        verdict, rows = shadow_of(path)
+        posted = [rest for method, rest, _ in sent if method == "POST" and rest.endswith("/comments")]
+        if verdict != "matched" or "issues/4/comments" not in posted or "issues/3/comments" in posted:
+            bad.append(f"lost rows the live pass posted to {posted} read {verdict} under the program: {rows}"[:900])
     return bad
 
 
@@ -492,6 +530,12 @@ def planted_cases(tmp, lines):
         verdict, rows = shadow_of(planted)
         if verdict != "differed" or not any(row[2] == "absent" and row[4].startswith("differed") for row in rows):
             bad.append(f"{name} dropped from the tape read {verdict}: {rows}"[:600])
+    # #1's conflict read and #6's fix launch both dropped: #1's rows read unread and #6's still differ.
+    planted.write_text("".join(line + "\n" for line in lines if json.loads(line)["command"][:2] != ["conflicts", "1"]
+                               and json.loads(line).get("launch", {}).get("pr") != "6"))
+    verdict, rows = shadow_of(planted)
+    if {row[0] for row in rows if row[4].startswith("differed")} != {"#6"} or not any(row[0] == "#1" and row[4] == "unread" for row in rows):
+        bad.append(f"a read missing for #1 beside a launch dropped for #6 read {verdict}: {rows}"[:900])
     return bad
 
 
