@@ -8,7 +8,7 @@ use yd_core::command::tools::remote;
 use yd_core::feed::{
     ASSETS, CHAT_PAGE, CONTAINERS, DAEMONS, NOTEBOOK, REMOTE, REPORT, SourceCmd, VMS, WEB,
 };
-use yd_core::ids::FeedId;
+use yd_core::ids::{FeedId, PaneId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_panes::daemons::pane::labels;
@@ -24,7 +24,7 @@ const POLLED: &[(FeedId, PaneKind)] = &[
 ];
 /// The feeds the `machines` source fills, told which adapter answers whenever one is shown.
 const MACHINES: &[FeedId] = &[VMS, ASSETS, REMOTE];
-/// The pages, each with the pane kind that shows it: Chrome runs only while one is open.
+/// The pages, each with the pane kind that shows it: Chrome runs while a window holds one.
 const PAGES: &[(FeedId, PaneKind)] = &[
     (WEB, PaneKind::Web),
     (REPORT, PaneKind::Report),
@@ -49,12 +49,16 @@ pub fn poll(win: &mut Win) {
             return;
         };
         let grid = &hub.model.grid;
-        let open = |kind: PaneKind| {
+        let open = |kind: PaneKind, held: bool| {
             let mut panes = grid.panes.iter().filter(|pane| pane.kind == kind);
-            panes.any(|pane| grid.window_of(pane.id).is_some())
+            let home = |pane: PaneId| grid.home_of(pane).filter(|_| held);
+            panes.any(|pane| grid.window_of(pane.id).or(home(pane.id)).is_some())
         };
-        let shown = POLLED.iter().chain(PAGES).filter(|(_, kind)| open(*kind));
-        let seen: BTreeSet<FeedId> = shown.map(|(feed, _)| *feed).collect();
+        // Incident: a page's browser was stopped when its pane went behind a tab or the person
+        // looked at another session, and the pane came back to a dead picture.
+        let polled = POLLED.iter().filter(|(_, kind)| open(*kind, false));
+        let pages = PAGES.iter().filter(|(_, kind)| open(*kind, true));
+        let seen: BTreeSet<FeedId> = polled.chain(pages).map(|(feed, _)| *feed).collect();
         let labels = labels(&hub.model);
         let named = adapter(&hub.model);
         let Some(told) = hub.panes.get_mut::<Told>(None) else {

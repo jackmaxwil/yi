@@ -12,10 +12,10 @@ use yd_core::feed::{
     TERMINAL, WEB,
 };
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{FeedId, PaneId, RowId, SettingKey};
+use yd_core::ids::{FeedId, PaneId, RowId, SettingKey, ThreadId};
 use yd_core::inbox::inbox;
 use yd_core::msg::Msg;
-use yd_core::pane::PaneKind;
+use yd_core::pane::{PaneKind, Place};
 use yd_core::row::{Row, Value};
 use yd_core::settings::schema::SettingValue;
 use yd_core::settings::store::SettingsMsg;
@@ -453,6 +453,73 @@ fn closing_the_last_web_or_report_pane_stops_its_browser() -> Check {
         }
     }
     assert_eq!(closes(&asks), [WEB, REPORT]);
+    Ok(())
+}
+
+/// A way out of sight and back: another tab in front, or another session shown.
+#[derive(Clone)]
+enum Turn {
+    Front(PaneId),
+    Session(ThreadId),
+}
+
+/// Dies with the page gone, a stopped browser behind a stale picture, when the Browser pane
+/// waits behind another tab or the person looks at another session and comes back.
+#[test]
+fn a_browser_page_lives_on_while_its_pane_is_out_of_sight() -> Check {
+    let (mut runtime, asks) = sourced("shell/everything")?;
+    let seated = pane_of(&runtime, PaneKind::Web)?;
+    runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Close(seated))));
+    let show = picker::show(PaneKind::Web).ok_or("no show command")?;
+    run(&mut runtime, Run::new(show));
+    let web = pane_of(&runtime, PaneKind::Web)?;
+    asks.borrow_mut().clear();
+    let page = Row::new("page:0").text("url", "http://localhost:5173/");
+    runtime.update(move |win, _| dispatch(win, Msg::Feed(WEB, FeedEvent::Upsert(page.clone()))));
+    let screen = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let state = hub.panes.get::<yd_panes::web::pane::State>(Some(web));
+        state.ok_or("the pane keeps no screen")?.screen.clone()
+    };
+    screen.push_png(FRAME)?;
+    rest(&mut runtime);
+    let terminal = pane_of(&runtime, PaneKind::Terminal)?;
+    let place = Place::Shelf;
+    runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Place { pane: web, place })));
+    let (home, other) = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let shown = yd_ui::shown::thread(&hub, root::MAIN).map(|t| t.id.clone());
+        let others = hub.model.wire.listed().into_iter().map(|t| t.id.clone());
+        let other = others.into_iter().find(|id| Some(id) != shown.as_ref());
+        (
+            shown.ok_or("no session shown")?,
+            other.ok_or("one session")?,
+        )
+    };
+    let drawn = |runtime: &Runtime<Win>| -> Result<bool, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        Ok(hub.model.grid.window_of(web).is_some())
+    };
+    let turns = [
+        (Turn::Front(terminal), Turn::Front(web)),
+        (Turn::Session(other), Turn::Session(home)),
+    ];
+    for (hide, back) in turns {
+        for (turn, seen) in [(hide, false), (back, true)] {
+            runtime.update(move |win, _| match turn.clone() {
+                Turn::Front(pane) => dispatch(win, Msg::Grid(GridMsg::Front(pane))),
+                Turn::Session(id) => yd_ui::shown::show(win, id),
+            });
+            rest(&mut runtime);
+            assert_eq!(drawn(&runtime)?, seen, "the Browser pane drawn");
+        }
+    }
+    let closed = asks.borrow().contains(&(WEB, SourceCmd::Close));
+    assert!(
+        !closed,
+        "the page's browser stopped while its pane was kept"
+    );
+    assert_eq!(screen.size(), Some((40, 30)), "the page's picture is kept");
     Ok(())
 }
 
