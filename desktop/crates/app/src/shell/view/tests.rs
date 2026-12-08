@@ -46,6 +46,7 @@ mod project;
 mod replay;
 mod sidebar;
 mod slash;
+mod spelling;
 mod steps;
 mod stop;
 mod tabs;

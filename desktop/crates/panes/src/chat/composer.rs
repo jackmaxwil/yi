@@ -531,6 +531,8 @@ impl Composer<'_> {
             .placeholder(self.hint, colour(tokens.faint))
             .label(self.hint)
             .caret(colour(tokens.accent), a11y::selection(tokens))
+            // The Mac's own checker, as the terminal's composer asks it.
+            .spellcheck(true)
             .on_edit(move |win: &mut Win| edit(win, pane))
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| {
                 lists::swap(win, pane);
