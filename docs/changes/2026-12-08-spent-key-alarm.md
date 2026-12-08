@@ -1,4 +1,5 @@
 ---
+version: 0.1349.0
 issue: Refs #2754
 shares: #2727 it changes the fixer's daily cap, worker start and asker; this adds one alarm for a spent provider key and touches none of those
 cut: none scripts/pr_autofix.py
