@@ -4,7 +4,7 @@ use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::Millis;
+use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -49,6 +49,11 @@ pub const SCENES: &[Scene] = &[
         name: "shell/mockup",
         stage: Stage::App,
         setup: mockup,
+    },
+    Scene {
+        name: "shell/pinned",
+        stage: Stage::App,
+        setup: pinned,
     },
     Scene {
         name: "shell/hidden",
@@ -151,6 +156,18 @@ fn git(hub: &mut Hub) {
         &mut hub.model,
         Msg::Feed(feed, FeedEvent::Status(FeedStatus::Live)),
     );
+}
+
+/// The mockup with two threads of two projects pinned, as Yi's list would name them.
+fn pinned(hub: &mut Hub) {
+    mockup(hub);
+    let pins = [("rotate-the-deploy-keys", 1), ("tidy-ci-cache-keys", 2)];
+    for (id, order) in pins {
+        if let Some(thread) = hub.model.wire.threads.get_mut(&ThreadId::new(id)) {
+            thread.pinned = Some(Millis(NOW.0.saturating_add(order)));
+        }
+    }
+    yd_ui::shown::pick(hub, MAIN, ThreadId::new(SHOWN));
 }
 
 fn hidden(hub: &mut Hub) {

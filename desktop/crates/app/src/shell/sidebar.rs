@@ -353,11 +353,32 @@ fn head(hub: &Hub, part: &str, icon: &'static Icon, said: &str, command: Command
         .child(text(said).font(BODY).color(colour(tokens.dim)))
 }
 
+/// The Pinned group over the projects: Yi's pins in the order they were made, gone with the
+/// last. A thread Yi no longer lists leaves the wire, and the group with it.
+fn pinned(win: &Win, hub: &Hub) -> Vec<El> {
+    let tokens = &hub.model.tokens;
+    let wire = &hub.model.wire;
+    let listed = wire.listed();
+    let pins: Vec<&Thread> = listed.into_iter().filter(|t| t.pinned.is_some()).collect();
+    if pins.is_empty() {
+        return Vec::new();
+    }
+    let picked = current(hub, win.window).map(|thread| &thread.id);
+    let head = label(tokens, "Pinned", pins.len(), None).key("shell.pinned.sidebar-label");
+    let rows = pins.into_iter().map(|thread| {
+        let item = Item::of(wire, hub.model.now, picked == Some(&thread.id), (thread, Place::Root));
+        tree_row(tokens, &item).key(["shell.pinned.", thread.id.as_str(), ".sidebar-row"].concat())
+    });
+    std::iter::once(head).chain(rows).collect()
+}
+
 fn tree(win: &Win, hub: &Hub) -> Vec<Entry> {
     let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| thread.id.clone());
     let now = hub.model.now;
-    let roots = roots(wire);
+    let mut roots = roots(wire);
+    // The Pinned group holds the pins, so a project stays newest first, its pins in place.
+    roots.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
     let mut forks = children(wire);
     let mut projects: Vec<&str> = Vec::new();
     let chosen = yd_ui::shown::chosen(hub, win.window).map(project);
@@ -453,6 +474,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>, top: f32) -> El {
         .w_full()
         .px(2.0)
         .py(1.0)
+        .children(pinned(win, hub))
         .child(rows)
         .child(new_row(tokens, place));
     let scroll = col()

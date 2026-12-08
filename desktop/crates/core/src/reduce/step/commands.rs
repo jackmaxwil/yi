@@ -86,7 +86,7 @@ pub const COMMANDS: &[Command] = &[
     row(NEW, "New Chat", Some("cmd+n"), &[Kind::Place]),
     row(OPEN, "Open Thread", None, &[Kind::Thread]),
     row(CANCEL, "Stop", None, &[Kind::Thread]),
-    row(PIN, "Pin Thread", None, &[Kind::Thread]),
+    row(PIN, "Pin Thread", Some("cmd+shift+p"), &[Kind::Thread]),
     row(SEEN, "Mark as Seen", None, &[Kind::Thread]),
     row(FORK, "Fork from Here", None, &[Kind::Message]),
     row(REWIND, "Rewind to Here", None, &[Kind::Message]),
