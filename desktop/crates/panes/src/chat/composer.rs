@@ -36,6 +36,7 @@ use crate::chat::pane::shown;
 use crate::copy::labels;
 
 pub(crate) mod history;
+mod paste;
 mod slash;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
@@ -152,6 +153,7 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
 
 fn clear(win: &mut Win, pane: PaneId) {
     history::forget(win, pane);
+    paste::forget(win, pane);
     edit(win, pane).clear();
     sync(win, pane);
 }
@@ -180,6 +182,7 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
+    let words = paste::expand(win, pane, &words);
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
         return;
     };
@@ -531,6 +534,7 @@ impl Composer<'_> {
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .on_edit(move |win: &mut Win| edit(win, pane))
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
+            .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| paste::take(win, pane, pasted))
             .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();

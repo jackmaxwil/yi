@@ -197,6 +197,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::composer::history_search,
         },
         Scene {
+            name: "chat/paste-folded",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::paste_folded,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {

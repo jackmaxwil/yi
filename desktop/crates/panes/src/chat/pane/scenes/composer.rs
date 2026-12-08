@@ -29,3 +29,9 @@ pub(crate) fn history_search(hub: &mut Hub) {
     let shown = recall.and_then(|recall| opened(recall, &said, "endpoint"));
     typed(hub, &shown.unwrap_or_default());
 }
+
+/// A forty-line paste after a word: the box shows its marker, not the paste.
+pub(crate) fn paste_folded(hub: &mut Hub) {
+    super::mockup(hub);
+    typed(hub, "Why does this fail? [Paste #1, +40 lines]");
+}

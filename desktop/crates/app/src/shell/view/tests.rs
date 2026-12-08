@@ -38,6 +38,7 @@ mod narrow;
 mod opens;
 mod outside;
 mod panes;
+mod paste;
 mod peek;
 mod pinned;
 mod places;
