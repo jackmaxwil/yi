@@ -224,17 +224,18 @@ def report_selfcheck(m):
             ("slow", 150, "`just lane test` outran its limit", 1.2049), ("slow", 160, "`just lane test` outran its limit", 0),
             ("declined", 170, "each finding is wrong", 0.15), ("failed", 3 * 86400, "`just lane test` failed:\n  FAIL t::bug", 0),
             ("capped", 4 * 86400, "the PR cap", 0.4), ("rerun", 5 * 86400, "the runner may have failed them", 0),
+            ("declined", 6 * 86400, "each finding is wrong", 0.07),
             ("missed", 9 * 86400, "the commit hook refused", 5)]
 
     def priced(cost):
         meter = m.bot_meter.Meter()
         meter.cost = cost
         return meter
-    notes = [{"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(now - ago), "body": m.render(1, {"kind": "gate", "from": "a", "to": "b", "files": 1,
-              "model": "none", "tier": "none", "round": 1, "summary": "s", "retry": "r"}, verdict, why, "", priced(cost))} for verdict, ago, why, cost in rows]
+    notes = [{"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(now - ago), "body": m.render(1, {"kind": "gate", "from": "a", "files": 1, "model": "none", "tier": "none", "round": 1, "summary": "s", "retry": "r",
+              **({"to": "b"} if verdict in ("pushed", "capped") or cost == 0.07 else {})}, verdict, why, "", priced(cost))} for verdict, ago, why, cost in rows]
     text = m.report_text(notes, now)
-    for want in ("Today: 1 declined, 1 missed, 2 pushed, 2 slow", "3 of 7 attempts ended missed, failed or cut off after paying, a fail rate of 42.9%",
-                 "By class of reason: cut off 1, hook 1, lanes 1", "Of $2.84 spent in the last 7 days, $1.54 went on attempts that pushed nothing."):
+    for want in ("Today: 1 declined, 1 missed, 2 pushed, 2 slow", "3 of 8 attempts ended missed, failed or cut off after paying, a fail rate of 37.5%",
+                 "By class of reason: cut off 1, hook 1, lanes 1", "Of $2.91 spent in the last 7 days, $1.69 went on attempts that pushed nothing."):
         if want not in text:
             errs.append(f"the day's report lacks {want!r}: {text!r}")
     issue = {}

@@ -4087,7 +4087,7 @@ REPORT, WEEK = "Fixer verdicts, {} (UTC)", 7 * 86400
 
 def report_text(notes, now):
     """The day's comment: today's verdict counts, the last 7 days' failures by class over the rows that paid a model or failed,
-    and what was spent on rows that pushed nothing; a capped row that pushed what it finished is a push, as `misses` reads it."""
+    and what was spent on rows that name no commit they pushed (`to`), whatever their verdict."""
     day = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date().isoformat()
     week = [(row, c.get("body") or "") for c in notes for row in autofix_rows([c]) if row.get("at") and pr_review.when(row["at"]) > now - WEEK]
     today = Counter(row.get("verdict") for row, _ in week if row["at"].startswith(day))
@@ -4095,12 +4095,11 @@ def report_text(notes, now):
                    if row.get("verdict") in ("missed", "failed") or row.get("verdict") == "slow" and bot_meter.cost(row) > 0)
     tried = sum(1 for row, _ in week if bot_meter.cost(row) > 0 or row.get("verdict") in ("missed", "failed"))
     rate = sum(lost.values()) / tried if tried else 0.0
-    kept = lambda row: row.get("verdict") in ("pushed", "declined") or row.get("verdict") == "capped" and row.get("to")
     return "\n".join([REPORT.format(day), "", "Today: " + (", ".join(f"{n} {v}" for v, n in sorted(today.items())) or "no fixer rows"),
                       f"Last 7 days: {sum(lost.values())} of {tried} attempts ended missed, failed or cut off after paying, a fail rate of {rate:.1%}.",
                       "By class of reason: " + (", ".join(f"{name} {lost[name]}" for name, _ in CLASSES if lost[name]) or "none"),
                       f"Of ${bot_meter.spent(row for row, _ in week):.2f} spent in the last 7 days, "
-                      f"${bot_meter.spent(row for row, _ in week if not kept(row)):.2f} went on attempts that pushed nothing.", ""])
+                      f"${bot_meter.spent(row for row, _ in week if not row.get('to')):.2f} went on attempts that pushed nothing.", ""])
 
 
 def day_report(repo, now=None):
