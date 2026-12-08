@@ -1591,21 +1591,14 @@ def hopeless(refused):
     return "; ".join(rule[1] for rule in cured.values())
 
 
-# Incident: #2688's head was over its deps budget before the fixer paid $0.61 to merge main and meet it. What each gate reads
-# beside the hook, the justfile and the scripts directly in scripts/guardrails/; () is commits, and a gate absent reads the tree.
-READS = {"commit_style": (), "skills_sync": (".ruler/skills/", BASELINES + "skills.json"),
-         "workflows": (".forgejo/workflows/", "scripts/forge_pr.py", "python/yi_sdk/src/yi_sdk/kit/forge.py"),
-         "deps": (":(glob)**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", BASELINES + "deps_budget.json"),
-         "boundaries": (":(glob)**/Cargo.toml",), "manifests": (":(glob)**/Cargo.toml",),
-         "behavior": ("crates/runtime/tests/behavior.rs", "crates/runtime/tests/fixtures/behavior/", BASELINES + "behavior_baseline.json")}
-# Invariant: a findings turn edits the head, so only what it may never touch stays refused: the branch's own subjects, which
-# the fixer never rewrites, and a workflow, behind its wall; a turn can cure every other gate here, a crate dropped for deps.
-WALLED = ("commit_style", "workflows")
+# Incident: #2726's branch subjects failed the style gate, which no fixer commit rewrites, and it paid $1.14 to merge the base first.
+# What each gate the free check runs reads beside the hook, the justfile and the scripts directly in scripts/guardrails/; () is commits.
+READS = {"commit_style": (), "workflows": (".forgejo/workflows/", "scripts/forge_pr.py", "python/yi_sdk/src/yi_sdk/kit/forge.py")}
 
 
 def doomed(clone, base_ref, kind):
-    """Before any paid turn, the head's own guardrails behind HOPELESS that its commit hook runs, on what the branch touched: a
-    refusal no turn can cure is handed off for free. A conflict fix trusts a gate only while the base left what it reads alone."""
+    """Before any paid turn, the head's own READS gates that its commit hook runs, on what the branch touched: a refusal no turn
+    can cure is handed off for free. A conflict fix trusts a gate only while the base left what it reads alone."""
     hook, began, base = clone / "scripts/hooks/pre-commit", time.time(), f"origin/{base_ref}"
     if not (hook.is_file() and os.access(hook, os.X_OK)):
         return
@@ -1614,11 +1607,10 @@ def doomed(clone, base_ref, kind):
     hooked_ = runner.read_text(errors="replace") if runner.is_file() else ""
     moved = lambda gate, a, b: sh(clone, "git", "diff", "--quiet", a, b, "--", ":(glob)scripts/guardrails/*", "scripts/hooks/", "justfile",
                                   *READS[gate], check=(0, 1)).returncode
-    # Invariant: the hook's same refusal already ends a conflict fix with no repair turn, so a gate certain here spares only
-    # the merge turn; the merge cannot cure it either, as the base left alone everything the gate reads.
-    certain = lambda gate: gate in WALLED if kind == "findings" else gate in READS and not moved(gate, fork, base)
-    # Invariant: a gate whose reads the branch left alone answers as at the fork, which the base passed.
-    probes = [(gate, path) for gate in HOPELESS if certain(gate) and (not READS[gate] or moved(gate, fork, "HEAD"))
+    # Invariant: only gates behind the fixer's wall or in history are checked first: a turn can cure every other one, a crate
+    # dropped for deps, on a findings fix or a merge. A gate whose reads the branch left alone answers as the fork did.
+    certain = lambda gate: kind == "findings" or not moved(gate, fork, base)
+    probes = [(gate, path) for gate in READS if certain(gate) and (not READS[gate] or moved(gate, fork, "HEAD"))
               for path in sorted(clone.glob(f"scripts/guardrails/check_{gate}*.py"))[:1] if path.name in hooked_]
     runs = [subprocess.Popen([sys.executable, str(path.relative_to(clone))], cwd=clone, env=scrubbed(), text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _, path in probes]
