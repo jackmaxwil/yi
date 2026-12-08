@@ -452,12 +452,7 @@ impl Wire {
     /// pinned, then the most recently active.
     pub fn listed(&self) -> Vec<&Thread> {
         let mut threads: Vec<&Thread> = self.threads.values().collect();
-        threads.sort_by(|a, b| match (a.pinned, b.pinned) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => b.last_activity.cmp(&a.last_activity),
-        });
+        threads.sort_by(|a, b| listed_order(a, b));
         threads
     }
 
@@ -529,5 +524,16 @@ impl Wire {
             let held = thread.views > 0 || matches!(thread.sync, Sync::Live(_) | Sync::Resuming);
             named.contains(id) || held || asked.contains(id) || !spoken(&thread.cwd)
         });
+    }
+}
+
+/// Where `a` stands against `b` in [`Wire::listed`]: pins first, in the order they were
+/// pinned, then the most recently active.
+pub fn listed_order(a: &Thread, b: &Thread) -> Ordering {
+    match (a.pinned, b.pinned) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => b.last_activity.cmp(&a.last_activity),
     }
 }

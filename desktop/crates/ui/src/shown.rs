@@ -15,7 +15,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::state::{Link, Wire};
 use yd_core::reduce::step::commands::{CLOSE, OPEN};
-use yd_core::reduce::threads::Thread;
+use yd_core::reduce::threads::{Thread, listed_order};
 use yd_core::row::{Rows, Value};
 use yd_core::wire::request::RequestId;
 
@@ -172,11 +172,20 @@ fn made(win: &mut Win) {
 
 /// The listed threads that hang under no other listed thread, in list order.
 pub fn roots(wire: &Wire) -> Vec<&Thread> {
-    let top = |thread: &&Thread| {
-        let parent = thread.forked_from.as_ref();
-        parent.is_none_or(|id| !wire.threads.contains_key(id))
-    };
-    wire.listed().into_iter().filter(top).collect()
+    wire.listed().into_iter().filter(|t| top(wire, t)).collect()
+}
+
+/// Whether `thread` hangs under no other listed thread.
+fn top(wire: &Wire, thread: &Thread) -> bool {
+    let parent = thread.forked_from.as_ref();
+    parent.is_none_or(|id| !wire.threads.contains_key(id))
+}
+
+/// The first of [`roots`], found without sorting every thread: `min_by` keeps the first of
+/// equals, as the stable sort does.
+fn first_root(wire: &Wire) -> Option<&Thread> {
+    let tops = wire.threads.values().filter(|t| top(wire, t));
+    tops.min_by(|a, b| listed_order(a, b))
 }
 
 /// The thread `window` shows: the one picked there, else the first the list shows.
@@ -186,7 +195,7 @@ pub fn thread(hub: &Hub, window: WindowId) -> Option<&Thread> {
     let picked = shown.and_then(|shown| shown.picked.get(&window));
     picked
         .and_then(|id| wire.threads.get(id))
-        .or_else(|| roots(wire).into_iter().next())
+        .or_else(|| first_root(wire))
 }
 
 /// The thread `pane` shows: its window's, or the first window's for a pane drawn alone.
@@ -291,7 +300,7 @@ fn learn(hub: &mut Hub, window: WindowId) {
     let Hub { model, panes, .. } = hub;
     let picked = panes.get::<Shown>(None).and_then(|s| s.picked.get(&window));
     let thread = picked.and_then(|id| model.wire.threads.get(id));
-    let Some(thread) = thread.or_else(|| roots(&model.wire).into_iter().next()) else {
+    let Some(thread) = thread.or_else(|| first_root(&model.wire)) else {
         return;
     };
     let row = RowId::new(["worktree:", &thread.branch()].concat());
@@ -468,6 +477,7 @@ mod tests {
     use std::rc::Rc;
 
     use yd_core::feed::FeedEvent;
+    use yd_core::ids::Millis;
     use yd_core::msg::{Effect, step};
     use yd_core::reduce::step::commands::NEW;
     use yd_core::row::Row;
@@ -494,6 +504,45 @@ mod tests {
             !fresh(&hub, WINDOW),
             "up, and no list yet: no thread is not yet known"
         );
+        Ok(())
+    }
+
+    /// Dies when the thread a window falls back to is not the one the list shows first.
+    #[test]
+    fn the_fallback_thread_is_the_first_the_list_shows() -> Result<(), Box<dyn Error>> {
+        let mut wire = Wire::default();
+        // Two pins with one stamp, a fork whose parent is listed, and unpinned ties.
+        let rows = [
+            ("a", None, 50, None),
+            ("b", Some(7), 10, None),
+            ("c", Some(7), 90, None),
+            ("d", Some(3), 5, Some("a")),
+            ("e", None, 50, None),
+            ("f", None, 99, Some("gone")),
+        ];
+        let check = |wire: &Wire| {
+            let first = roots(wire).first().map(|t| t.id.clone());
+            assert_eq!(first_root(wire).map(|t| t.id.clone()), first);
+        };
+        for (id, pinned, active, fork) in rows {
+            let mut thread = Thread::new(ThreadId::new(id));
+            thread.pinned = pinned.map(Millis);
+            thread.last_activity = Millis(active);
+            thread.forked_from = fork.map(ThreadId::new);
+            wire.threads.insert(thread.id.clone(), thread);
+            check(&wire);
+        }
+        assert_eq!(first_root(&wire).map(|t| t.id.as_str()), Some("b"));
+        for thread in wire.threads.values_mut() {
+            thread.pinned = None;
+        }
+        check(&wire);
+        assert_eq!(first_root(&wire).map(|t| t.id.as_str()), Some("f"));
+        for gone in ["f", "c"] {
+            wire.threads.remove(&ThreadId::new(gone));
+        }
+        check(&wire);
+        assert_eq!(first_root(&wire).map(|t| t.id.as_str()), Some("a"));
         Ok(())
     }
 
