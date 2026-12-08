@@ -1,16 +1,17 @@
 //! Streaming answers and the user's messages.
 
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use rune::{Cursor, Cycle, El, col, el, memo, row, text};
+use rune::{Cursor, Cycle, El, GrowthSpec, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::Address;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::reduce::said::{Level, Notice};
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{Message, Transcript, Turn};
+use yd_core::reduce::turns::{Message, ToolState, Transcript, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::theme::look::{BODY, META, colour};
@@ -18,15 +19,15 @@ use yd_ui::theme::scale::RADIUS_CARET;
 
 use crate::chat::pane::chat_mut;
 use crate::chat::pane::child::spawned;
-use crate::chat::{notices, tools, waits};
+use crate::chat::{notices, plan, tools, waits};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
 pub const MAX_CHARS: usize = 20_000;
 /// Messages of the open turn drawn; older ones are named in a notice.
 pub const MAX_SHOWN: usize = 200;
-/// Earlier turns drawn as one folded line each.
-pub const MAX_FOLDED: usize = 50;
+/// Points between the conversation's rows.
+pub const GAP: f32 = 8.0;
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
@@ -114,16 +115,18 @@ pub fn model_name(thread: &Thread, id: &str) -> String {
     named.map_or_else(|| short.to_owned(), |c| c.name.clone())
 }
 
-/// What the pane draws of a thread: earlier turns folded, the open turn whole.
+/// What the pane draws of a thread: every turn whole, each earlier one under its line.
 pub struct Frame<'a> {
     pub key: &'a str,
     pub pane: PaneId,
-    /// Earlier turns the reader opened, by number.
-    pub opened: &'a [u32],
+    /// Earlier turns the reader folded, by number.
+    pub folded: &'a [u32],
     /// The folder the thread works in, where its commands ran.
     pub folder: &'a str,
     /// Steps the reader opened.
     pub steps: &'a [yd_core::reduce::turns::CallId],
+    /// Finished plan steps the reader opened, by their row's key.
+    pub plans: &'a [String],
     /// Prompts the thread has not taken yet.
     pub queued: &'a [&'a str],
     pub tokens: &'a Tokens,
@@ -142,6 +145,10 @@ pub struct Frame<'a> {
     pub page: Option<&'a yd_ui::screen::surface::Screen>,
     /// The newest html or svg fence: its message, kind and body.
     pub live: Option<(usize, &'static str, String)>,
+    /// The field an asking child's row answers from.
+    pub asked: crate::chat::pane::agents::Asked<'a>,
+    /// Every plan call of the transcript, read once a frame however many turns hold one.
+    pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
 }
 
 impl Frame<'_> {
@@ -153,33 +160,95 @@ impl Frame<'_> {
             None => (&[][..], None),
         };
         let mut out = Vec::new();
-        let hidden = earlier.len().saturating_sub(MAX_FOLDED);
-        if hidden > 0 {
-            out.push(self.notice(&format!(
-                "[…] {} of {} earlier turns folded here; the thread's history shows the rest",
-                MAX_FOLDED,
-                earlier.len()
-            )));
-        }
-        for turn in earlier.iter().skip(hidden) {
-            out.push(self.folded(turn));
-            if self.opened.contains(&turn.number) {
-                let end = turn.first.saturating_add(turn.len);
-                self.range(Some(*turn), turn.first..end, 0, &mut out);
-            }
-        }
+        out.extend(earlier.iter().map(|turn| self.earlier(turn)));
         let first = open.map_or(0, |turn| turn.first);
         let shown = all.get(first..).unwrap_or_default();
         let skip = shown.len().saturating_sub(MAX_SHOWN);
+        let mut rows = Vec::new();
         if skip > 0 {
-            out.push(self.notice(&format!(
+            rows.push(self.notice(&format!(
                 "[…] {MAX_SHOWN} of {} messages of this turn shown (newest); scroll the thread's history for the rest",
                 shown.len()
             )));
         }
-        self.range(open, first..all.len(), skip, &mut out);
-        self.noted(open.map_or(Millis(0), |turn| turn.started), &mut out);
+        self.range(open, first..all.len(), skip, &mut rows);
+        rows.extend(spawned(self, None));
+        self.noted(open.map_or(Millis(0), |turn| turn.started), &mut rows);
+        // The open turn is a growth stack of its own, so an answer that streams in glides.
+        out.push(self.turn("open", rows).growth(GrowthSpec::default()));
         out
+    }
+
+    /// Incident: drawn open, two thousand earlier turns were built again on every keystroke,
+    /// 129 ms a frame. A turn nothing in can change any more is kept until what it shows does.
+    fn earlier(&self, turn: &Turn) -> El {
+        let part = turn.number.to_string();
+        let build = || {
+            let mut rows = vec![self.folded(turn)];
+            if !self.folded.contains(&turn.number) {
+                let end = turn.first.saturating_add(turn.len);
+                self.range(Some(*turn), turn.first..end, 0, &mut rows);
+            }
+            self.turn(&part, rows)
+        };
+        match self.settled(turn) {
+            Some(version) => memo(format!("{}.turns.{part}", self.key), version, build),
+            None => build(),
+        }
+    }
+
+    /// What an earlier turn shows that can still move, hashed; none while a call or a child
+    /// of it runs or it holds the live page, which follow the clock or the page instead.
+    fn settled(&self, turn: &Turn) -> Option<u64> {
+        let end = turn.first.saturating_add(turn.len);
+        let messages = self.transcript.messages.get(turn.first..end)?;
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|(at, ..)| (turn.first..end).contains(at))
+        {
+            return None;
+        }
+        let mut hasher = std::hash::DefaultHasher::new();
+        let what = (
+            turn.number,
+            turn.first,
+            turn.len,
+            turn.started.0,
+            turn.steps,
+        );
+        what.hash(&mut hasher);
+        let reader = (self.folded.contains(&turn.number), self.plans, self.stamp);
+        (reader, self.moving, self.folder, self.held).hash(&mut hasher);
+        for id in messages.iter().flat_map(Message::calls) {
+            let call = self.transcript.tools.get(id);
+            if call.is_some_and(|call| !matches!(call.state, ToolState::Done | ToolState::Failed)) {
+                return None;
+            }
+            self.steps
+                .iter()
+                .any(|step| step.as_str() == id)
+                .hash(&mut hasher);
+            let children = self.thread.agents.iter();
+            for child in
+                children.filter(|a| a.spawned_by.as_ref().is_some_and(|by| by.as_str() == id))
+            {
+                let ended = child.ended()?;
+                (child.id.as_str(), ended, child.last_seen.0, child.gone).hash(&mut hasher);
+                child.flagged.map(|at| at.0).hash(&mut hasher);
+            }
+        }
+        Some(hasher.finish())
+    }
+
+    /// One turn as one keyed row of the timeline, so the timeline lays out only the turns near
+    /// the window; the timeline's gap is kept between the turn's own rows.
+    fn turn(&self, part: &str, rows: Vec<El>) -> El {
+        col()
+            .key(format!("{}.turns.{part}", self.key))
+            .w_full()
+            .gap(GAP)
+            .children(rows)
     }
 
     /// Incident: each answer read its whole turn again to count changed files, 3,600 reads
@@ -192,6 +261,7 @@ impl Frame<'_> {
         // Record 3.4.3: tool rows sit one under the next, 20 apart, whichever message of the
         // turn called them; only what is said between them takes the conversation's gap.
         let mut steps = Vec::new();
+        let mut plan = plan::Track::new(turn.map_or(0, |turn| turn.number));
         let mut told: Vec<(String, Notice)> = Vec::new();
         let close = |told: &mut Vec<(String, Notice)>, at: usize, out: &mut Vec<El>| {
             if !told.is_empty() {
@@ -202,6 +272,7 @@ impl Frame<'_> {
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
                 let key = format!("{}.arrived.{at}", self.key);
@@ -209,6 +280,7 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(watch) = message.watched() {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
                 let key = format!("{}.watched.{at}", self.key);
@@ -216,6 +288,7 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(notice) = message.notice() {
+                plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 let key = format!("{}.notice.{at}", self.key);
                 if notice.level == Level::Model {
@@ -229,8 +302,9 @@ impl Frame<'_> {
             let Some(said) = said else { continue };
             close(&mut told, at, out);
             let at = Place { at, turn, files };
-            self.message(message, said, at, &mut steps, out);
+            self.message(message, said, at, (&mut steps, &mut plan), out);
         }
+        plan.end(self, &mut steps, out);
         flush(&mut steps, out);
         close(&mut told, range.end, out);
     }
@@ -261,8 +335,8 @@ impl Frame<'_> {
             .wrap()
     }
 
-    /// A turn before the open one, as one line: what was asked, its steps and its time. A
-    /// press, or Return on it, opens it in place and closes it again.
+    /// The line over a turn before the open one: what was asked, its steps and its time. A
+    /// press, or Return on it, folds the turn to the line and opens it again.
     fn folded(&self, turn: &Turn) -> El {
         let all = self.transcript.messages.get(turn.first..);
         let range = all.unwrap_or_default().iter().take(turn.len);
@@ -295,7 +369,7 @@ impl Frame<'_> {
             " · {}",
             span(ended.0.saturating_sub(turn.started.0))
         ));
-        let open = self.opened.contains(&turn.number);
+        let open = !self.folded.contains(&turn.number);
         let (pane, number) = (self.pane, turn.number);
         row()
             .key(format!("{}.turn.{}", self.key, turn.number))
@@ -307,11 +381,11 @@ impl Frame<'_> {
             .label(format!("{} {words}", if open { "Close" } else { "Open" }))
             .on_press(move |win: &mut Win| {
                 chat_mut(win, pane, |chat| {
-                    match chat.open.iter().position(|n| *n == number) {
+                    match chat.folded.iter().position(|n| *n == number) {
                         Some(at) => {
-                            chat.open.remove(at);
+                            chat.folded.remove(at);
                         }
-                        None => chat.open.push(number),
+                        None => chat.folded.push(number),
                     }
                 });
             })
@@ -337,16 +411,18 @@ impl Frame<'_> {
         message: &Message,
         said: &Said,
         place: Place,
-        steps: &mut Vec<El>,
+        (steps, plan): (&mut Vec<El>, &mut plan::Track),
         out: &mut Vec<El>,
     ) {
         let key = format!("{}.message.{}", self.key, place.at);
         if said.user {
+            plan.said(self, steps);
             flush(steps, out);
             out.extend(self.user(&key, message, said));
             return;
         }
         if said.stopped {
+            plan.said(self, steps);
             flush(steps, out);
             out.push(
                 text("Stopped")
@@ -358,6 +434,7 @@ impl Frame<'_> {
         for block in &said.blocks {
             match block {
                 Block::Text(words) => {
+                    plan.said(self, steps);
                     flush(steps, out);
                     out.push(self.answer(&key, words, message.done.is_none()));
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
@@ -387,9 +464,15 @@ impl Frame<'_> {
                     );
                 }
                 Block::Call(id) => {
-                    let call = self.transcript.tools.get(id.as_str());
-                    steps.extend(call.map(|call| tools::step(self, call)));
-                    steps.extend(spawned(self.key, self.tokens, self.thread, id));
+                    if let Some(call) = self.transcript.tools.get(id.as_str()) {
+                        plan.call(self, call, steps, out);
+                    }
+                    let children = spawned(self, Some(id.as_str()));
+                    let children: Vec<El> = children.into_iter().collect();
+                    if !children.is_empty() {
+                        plan.hold();
+                    }
+                    steps.extend(children);
                     steps.extend(crate::ipython::pane::link(
                         self.key,
                         self.tokens,
@@ -673,7 +756,7 @@ struct Place {
 }
 
 /// Puts the tool rows gathered so far into `out` as one block with no gap between them.
-fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
+pub(crate) fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
     if !steps.is_empty() {
         out.push(col().w_full().children(std::mem::take(steps)));
     }

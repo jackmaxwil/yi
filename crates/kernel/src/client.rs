@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use yi_types::kernel::{ConnectionInfo, ExecuteResult, ExecuteStatus, JupyterMessage};
-use zeromq::ZmqMessage;
 
 use crate::bootstrap::{BootstrapOptions, ProgressFn, ensure_kernel_python};
 use crate::connection::{has_resolved_ports, make_connection, random_hex, read_connection_info};
@@ -22,7 +21,7 @@ use crate::{
     SNAPSHOT_DISPOSE_TIMEOUT_MS,
 };
 
-const STDERR_TAIL_CAP: usize = 16_384;
+const FAULTHANDLER_EXEC_LINE: &str = "--IPKernelApp.exec_lines=[\"__import__('faulthandler').enable(getattr(__import__('sys').stderr, '_original_stdstream_copy', 2), all_threads=False)\"]";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExecuteError {
@@ -167,7 +166,7 @@ pub(crate) struct Inner {
     pub(crate) pending_control: Mutex<HashMap<String, (String, oneshot::Sender<()>)>>,
     pub(crate) comm_targets: Mutex<HashMap<String, String>>,
     pub(crate) handled_host_comm_ids: Mutex<HashSet<String>>,
-    pub(crate) kernel_stderr: Mutex<String>,
+    pub(crate) kernel_stderr: Mutex<crate::stderr::Stderr>,
     pub(crate) in_flight_host: Mutex<Vec<(String, tokio::task::JoinHandle<()>)>>,
     pub(crate) snapshot: Option<KernelSnapshotConfig>,
     pub(crate) snapshot_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -175,6 +174,7 @@ pub(crate) struct Inner {
     pub(crate) wrap: Option<(String, Vec<String>)>,
     /// A lock the kernel process holds for as long as it lives, a node slot (D285).
     pub(crate) held: Mutex<Option<std::fs::File>>,
+    pub(crate) cell_reply: tokio::sync::watch::Sender<crate::snapshot::CellReply>,
 }
 
 pub struct KernelManager {
@@ -248,6 +248,9 @@ fn spawn_kernel_process(
         .args([
             "--HistoryManager.enabled=False",
             "--InteractiveShell.cache_size=0",
+            // Incident: a kernel killed by SIGSEGV left no Python line in its stderr. ipykernel
+            // points fd 2 at a pipe its own thread drains, so the dump goes to the saved copy.
+            FAULTHANDLER_EXEC_LINE,
         ])
         // ipykernel's parent poller exits the kernel if this pid dies
         // (covers SIGKILL of the owner).
@@ -259,7 +262,7 @@ fn spawn_kernel_process(
     if let Some(cwd) = &inner.cwd {
         command.current_dir(cwd);
     }
-    for (_, variable) in yi_types::PROVIDER_KEY_VARS {
+    for variable in yi_types::child_dropped_vars() {
         command.env_remove(variable);
     }
     for (key, value) in &inner.env {
@@ -277,26 +280,6 @@ fn spawn_kernel_process(
     command
         .spawn()
         .map_err(|error| format!("failed to spawn ipykernel: {error}"))
-}
-
-pub(crate) fn zmq_message(frames: Vec<Vec<u8>>) -> Option<ZmqMessage> {
-    let mut iter = frames.into_iter();
-    let mut message = ZmqMessage::from(iter.next()?);
-    for frame in iter {
-        let tail = ZmqMessage::from(frame);
-        let mut swapped = tail;
-        swapped.prepend(&message);
-        message = swapped;
-    }
-    Some(message)
-}
-
-pub(crate) fn frames_of(message: ZmqMessage) -> Vec<Vec<u8>> {
-    message
-        .into_vec()
-        .into_iter()
-        .map(|frame| frame.as_ref().to_vec())
-        .collect()
 }
 
 impl Inner {
@@ -319,30 +302,16 @@ impl Inner {
 
     pub(crate) fn diagnostic(&self, message: &str) {
         if let Ok(mut stderr) = self.kernel_stderr.lock() {
-            stderr.push_str("[kernel] ");
-            stderr.push_str(message);
-            if !message.ends_with('\n') {
-                stderr.push('\n');
-            }
-            trim_tail(&mut stderr);
+            let end = if message.ends_with('\n') { "" } else { "\n" };
+            stderr.push(&format!("[kernel] {message}{end}"));
         }
     }
 
     pub(crate) fn stderr_tail(&self) -> String {
-        let tail = self
-            .kernel_stderr
+        self.kernel_stderr
             .lock()
-            .map(|stderr| {
-                let chars: Vec<char> = stderr.chars().collect();
-                let start = chars.len().saturating_sub(1_024);
-                chars[start..].iter().collect::<String>()
-            })
-            .unwrap_or_default();
-        if tail.is_empty() {
-            "(empty)".to_owned()
-        } else {
-            tail
-        }
+            .map(|stderr| stderr.shown())
+            .unwrap_or_default()
     }
 
     pub(crate) fn build(
@@ -434,14 +403,15 @@ impl Inner {
         }
     }
 
+    pub(crate) fn take_active(
+        &self,
+    ) -> Option<oneshot::Sender<Result<ExecuteResult, ExecuteError>>> {
+        let mut active = self.active.lock().ok()?;
+        active.take()?.result_tx.take()
+    }
+
     pub(crate) fn reject_active(&self, error: ExecuteError) {
-        let mut sender = None;
-        if let Ok(mut active) = self.active.lock()
-            && let Some(mut current) = active.take()
-        {
-            sender = current.result_tx.take();
-        }
-        if let Some(tx) = sender {
+        if let Some(tx) = self.take_active() {
             let _ = tx.send(Err(error));
         }
         self.idle_notify.notify_waiters();
@@ -489,17 +459,6 @@ impl Drop for Inner {
     }
 }
 
-pub(crate) fn trim_tail(text: &mut String) {
-    if text.len() > STDERR_TAIL_CAP {
-        let boundary = text
-            .char_indices()
-            .map(|(index, _)| index)
-            .find(|index| *index >= text.len() - STDERR_TAIL_CAP)
-            .unwrap_or(0);
-        text.drain(..boundary);
-    }
-}
-
 impl KernelManager {
     pub fn new(options: KernelOptions) -> Result<Self, String> {
         Ok(Self {
@@ -528,13 +487,14 @@ impl KernelManager {
                 pending_control: Mutex::new(HashMap::new()),
                 comm_targets: Mutex::new(HashMap::new()),
                 handled_host_comm_ids: Mutex::new(HashSet::new()),
-                kernel_stderr: Mutex::new(String::new()),
+                kernel_stderr: Mutex::default(),
                 in_flight_host: Mutex::new(Vec::new()),
                 snapshot: options.snapshot,
                 snapshot_timer: Mutex::new(None),
                 checkpoints: crate::snapshot::Checkpoints::default(),
                 wrap: options.wrap,
                 held: Mutex::new(None),
+                cell_reply: tokio::sync::watch::Sender::new(crate::snapshot::CellReply::default()),
             }),
         })
     }
@@ -668,7 +628,7 @@ impl KernelManager {
         }
         tasks.push(crate::pump::spawn_iopub_task(inner, iopub));
 
-        tasks.push(crate::pump::spawn_shell_task(shell, shell_rx));
+        tasks.push(crate::pump::spawn_shell_task(inner, shell, shell_rx));
         if let Ok(mut slot) = inner.channels.lock() {
             *slot = Some(Channels {
                 shell_tx,
@@ -851,7 +811,7 @@ impl KernelManager {
             "code": code,
             "silent": false,
             "store_history": !options.internal,
-            "user_expressions": {},
+            "user_expressions": crate::snapshot::user_expressions(options.internal),
             "allow_stdin": false,
             // The kernel aborts every request queued behind a failed one; Yi's own cell, left
             // running under an abort, must not take the user's next cell with it.
@@ -882,6 +842,7 @@ impl KernelManager {
         if let Some(on_request) = options.on_request {
             on_request(&request_id);
         }
+        inner.expect_reply(&request_id, options.internal);
 
         let internal = options.internal;
         let abort_task = options.abort.clone().map(|abort| {

@@ -1,0 +1,19 @@
+---
+version: 0.1250.0
+decisions: D714
+issue: Closes #2574
+decision: a count of commands is not a changed file: before the first-list nudge or the drive item says work landed, the runtime asks whether the project's files differ from what the prompt started on, and the answer is the tree the checkpointer already captures after every call that is not a read, compared with the turn-start checkpoint's; the classifier stays the cheap first filter, the question is asked last and at most once a turn, and where no capture can say (no git, per-call captures off on a slow tree, a capture still running after a second) the count stands as before (revises D658 and the first-list rule, where a `bash` call landed whenever its command was not provably read-only) | a recorded claude-haiku-5-5 turn of 2026-12-02 ran 22 read-only commands, nine of which the classifier could not prove read-only, and was told "3 changes have landed with no todo list" and then "Work landed, so the runtime added t4 to the todo list"; it wrote its list after the work and had to drop the drive item, and the owner read the turn as the model answering out of order | reversible by dropping `Options.moved` in `todo::coupling`: the count then stands alone again; nothing stored changed
+ledger+: todo tool + loop coupling | neither the first-list nudge nor the drive row is sent for commands that changed no file: the runtime compares the tree its per-call capture found with the turn-start checkpoint's before either says work landed (`ask_drive::commands_that_change_no_file_earn_no_nudge_and_no_drive_row`, `ask_drive::commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row`, T2)
+growth: +114 measured as runtime +114, on top of the +648 of the transcript change this branch is stacked on. It is the probe in `checkpoint.rs` (the newest per-call tree, the wait for a capture to settle, the turn-start lookup), the two places that ask it, and the seventeen lines a file split costs: `todo/coupling.rs` was thirteen lines under its ceiling, so what a turn landed moved to `todo/coupling/landed.rs`. Weighed for deletion: the work nudge, which no turn seems to reach now that calls name their todo; it is left for its own change, since deleting a nudge is a decision of its own
+cut: none crates/runtime/src/todo/coupling.rs
+cut: none crates/cli/tests/ask_drive.rs
+---
+Yi no longer tells the model that work landed when its commands changed no file.
+
+Two host messages rest on a count of "landed" changes: "N changes have landed with no todo list", and "Work landed, so the runtime added tN to the todo list", which adds the "Drive it live" item. A `bash` command counted as a change whenever Yi could not prove it read-only, and that is most commands with a variable, a redirect or a `;` in them, and every program outside a short known list. A turn of `uptime`, `echo $SHELL` and `git config --get user.name; echo done` was told three changes had landed.
+
+Before either message is sent, Yi now checks whether the project's files differ from what the prompt started on. It reads the snapshot it already takes in the background after each command, so the check costs no new work. If nothing changed, neither message is sent.
+
+A turn whose commands did write files still gets both messages, including a write by a program Yi does not know. Where Yi cannot tell (a directory git cannot snapshot, a tree too slow for per-call snapshots, a snapshot still running after a second), the count stands as before.
+
+The work-nudge counter accumulates candidate changes without probing until it reaches its threshold. If that turn's tree is unchanged, the nudge is suppressed without consuming its slot. The probe can still wait up to one second when a nudge is due or when a drive row is about to be inserted, even before the work-nudge threshold.

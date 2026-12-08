@@ -10,6 +10,10 @@ use crate::popup::{BottomMouse, BottomView, PopupResult};
 
 const DEFAULT_VISIBLE: usize = 8;
 const MORE: &str = "↑ More reasoning…";
+const MRU_LEN: usize = 8;
+/// Invariant: recency lifts a match by at most one word-boundary bonus, so a clearly better
+/// match (a longer run, an exact id) still outranks a model picked a moment ago.
+const MRU_BONUS: i32 = 8;
 
 /// The advanced tiers are reachable only from the picker's [`MORE`] row, so no
 /// keystroke can bill the top tier by accident.
@@ -57,6 +61,44 @@ fn selector(model: &Model) -> String {
     format!("{}/{}", model.provider, model.id)
 }
 
+fn mru_order(session: &[String]) -> Vec<String> {
+    let mut order = session.to_vec();
+    for key in remembered() {
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+    order.truncate(MRU_LEN);
+    order
+}
+
+fn promote(list: &mut Vec<String>, key: String) {
+    list.retain(|seen| *seen != key);
+    list.insert(0, key);
+    list.truncate(MRU_LEN);
+}
+
+fn remembered() -> Vec<String> {
+    let Some(home) = crate::theme_file::home() else {
+        return Vec::new();
+    };
+    yi_runtime::settings::user_config(&home)
+        .and_then(|config| config.models)
+        .and_then(|roles| roles.recent)
+        .unwrap_or_default()
+}
+
+/// Best effort: an unwritable config keeps this session's picks and loses only the next one's.
+fn remember(key: &str) {
+    let mut order = mru_order(&[]);
+    promote(&mut order, key.to_owned());
+    let Some(home) = crate::theme_file::home() else {
+        return;
+    };
+    let leaf = vec!["models", "recent"];
+    let _ = yi_runtime::settings::write(&home, &[(leaf, serde_json::Value::from(order))]);
+}
+
 /// `Some` once a model is picked: it, and whether advanced tiers are showing.
 type Stage = Option<(Model, bool)>;
 struct ModelHit {
@@ -69,6 +111,7 @@ pub struct ModelPopup {
     kitty: bool,
     query: String,
     models: Vec<Model>,
+    mru: Vec<String>,
     filtered: Vec<ModelHit>,
     current: String,
     effort: Effort,
@@ -109,6 +152,7 @@ impl ModelPopup {
             kitty,
             query: String::new(),
             models,
+            mru: mru.to_vec(),
             filtered: Vec::new(),
             current,
             effort,
@@ -158,13 +202,14 @@ impl ModelPopup {
             .enumerate()
             .filter_map(|(ord, model)| {
                 let sel = selector(model);
+                let bonus = self.mru_bonus(&sel);
                 let haystack = if model.name.is_empty() || model.name == model.id {
                     sel
                 } else {
                     format!("{sel} {}", model.name)
                 };
                 let matched = crate::fuzzy::match_query(&self.query, &haystack)?;
-                Some((matched.score, ord, matched.indices))
+                Some((matched.score.saturating_add(bonus), ord, matched.indices))
             })
             .collect();
         hits.sort_by_key(|(score, ord, _)| (std::cmp::Reverse(*score), *ord));
@@ -172,6 +217,13 @@ impl ModelPopup {
             .into_iter()
             .map(|(_, model, indices)| ModelHit { model, indices })
             .collect();
+    }
+
+    fn mru_bonus(&self, key: &str) -> i32 {
+        let Some(rank) = self.mru.iter().position(|seen| seen == key) else {
+            return 0;
+        };
+        MRU_BONUS.saturating_sub(i32::try_from(rank).unwrap_or(MRU_BONUS))
     }
 
     fn filtered_hits(&self) -> impl Iterator<Item = (&Model, &[usize])> {
@@ -361,7 +413,16 @@ fn highlighted_label(
     let hit_style = base
         .fg(theme.accent)
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    highlighted_spans(label, indices, cap, base, hit_style)
+}
 
+pub fn highlighted_spans(
+    label: &str,
+    indices: &[usize],
+    cap: usize,
+    base: Style,
+    hit_style: Style,
+) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut buf = String::new();
     let mut cur_hit = false;
@@ -665,9 +726,7 @@ impl Selection {
 
     pub fn select(&mut self, model: Model, effort: Effort) {
         let key = selector(&model);
-        self.mru.retain(|seen| *seen != key);
-        self.mru.insert(0, key);
-        self.mru.truncate(8);
+        promote(&mut self.mru, key);
         self.model = model.clone();
         self.effort = effort;
         self.pending = Some((model, effort));
@@ -722,7 +781,7 @@ impl App {
             yi_runtime::pickable_models(&self.selection.model),
             &self.selection.model,
             self.selection.effort,
-            &self.selection.mru,
+            &mru_order(&self.selection.mru),
             self.kitty,
         );
         popup.set_max_visible((self.rows / 2).clamp(4, 12));
@@ -761,6 +820,10 @@ impl App {
     }
 
     pub(crate) fn select(&mut self, model: Model, effort: Effort) {
+        let changed = selector(&model) != selector(&self.selection.model);
+        if changed {
+            remember(&selector(&model));
+        }
         self.selection.select(model, effort);
         self.scheduler.request();
     }

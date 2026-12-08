@@ -326,3 +326,36 @@ fn a_thought_renders_code_plain_and_reads_the_same() -> TestResult {
     assert_eq!(thought, expected);
     Ok(())
 }
+
+#[test]
+fn every_body_row_of_a_table_is_ruled_off_from_the_next() -> TestResult {
+    let table = rows("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |", 30);
+    println!("{}", table.join("\n"));
+    let rules = table.iter().filter(|row| row.starts_with('├')).count();
+    assert_eq!(
+        rules, 3,
+        "header rule plus one between each body row: {table:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a Nix or Terraform file named in prose drawing no hue, which the hand list of 44
+/// extensions did to every language the pack knows and that list had never heard of.
+#[test]
+fn a_named_file_takes_a_hue_whatever_its_extension_is() {
+    for name in [
+        "crates/tui/src/lib.rs",
+        "flake.nix",
+        "main.tf",
+        "lib/x.proto",
+        "lib/x.zig",
+    ] {
+        let line = format!("edited {name} today");
+        let rendered = render(&line, 80, &theme());
+        let hued = rendered
+            .iter()
+            .flat_map(|row| row.spans.iter())
+            .any(|span| span.content.as_ref() == name && span.style.fg == Some(theme().cyan));
+        assert!(hued, "{name}: {rendered:?}");
+    }
+}

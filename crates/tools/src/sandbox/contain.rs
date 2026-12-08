@@ -48,14 +48,14 @@ pub(super) fn available() -> bool {
 }
 
 /// `root` as rules: whole when nothing denied lies under it, else its children, so a `.ssh` below
-/// costs listing the directory that holds it. Past the walk's limit it grants less, never more.
-fn grants(root: &Path, denied: &[PathBuf], out: &mut Vec<PathBuf>) {
+/// costs listing the directory that holds it. Past the walk's limit it grants less and returns `true`.
+fn grants(root: &Path, denied: &[PathBuf], out: &mut Vec<PathBuf>) -> bool {
     let mut stack = vec![root.to_path_buf()];
     let mut walked = 0usize;
     while let Some(path) = stack.pop() {
         walked = walked.saturating_add(1);
         if walked > GRANT_WALK_MAX {
-            return;
+            return true;
         }
         let real = path.canonicalize().unwrap_or_else(|_| path.clone());
         let inside = |at: &Path| denied.iter().any(|store| at.starts_with(store));
@@ -77,6 +77,7 @@ fn grants(root: &Path, denied: &[PathBuf], out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+    false
 }
 
 /// Toolchains and caches that live outside the listed roots and home.
@@ -100,34 +101,56 @@ fn env_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Each path and where its links lead, so a denial reached through a link is denied too.
+fn with_links(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let resolved = paths.iter().map(|path| yi_permission::resolve_links(path));
+    paths.iter().cloned().chain(resolved).collect()
+}
+
 impl Sandbox {
     fn denied_reads(&self) -> Vec<PathBuf> {
-        let resolved = self
-            .deny_read
-            .iter()
-            .map(|path| yi_permission::resolve_links(path));
-        self.deny_read.iter().cloned().chain(resolved).collect()
+        with_links(&self.deny_read)
     }
 
     /// What `__contain` lets a process read. Reads open on macOS bar the stores are named here: a
     /// directory neither listed nor under home or a writable root reads as absent.
     #[must_use]
     pub fn read_grants(&self, own: Option<&Path>) -> Vec<PathBuf> {
+        self.read_walk(own).0
+    }
+
+    /// The read grants, and the root whose walk [`GRANT_WALK_MAX`] cut, if one was.
+    fn read_walk(&self, own: Option<&Path>) -> (Vec<PathBuf>, Option<PathBuf>) {
         let denied = self.denied_reads();
         let home = crate::plugin::home();
         let roots = (READ_ROOTS.iter().map(PathBuf::from))
             .chain(home)
             .chain(env_roots())
             .chain(self.writable.iter().cloned());
-        let mut out = Vec::new();
+        let (mut out, mut cut) = (Vec::new(), None);
         for root in roots {
-            grants(&root, &denied, &mut out);
+            if grants(&root, &denied, &mut out) {
+                cut.get_or_insert(root);
+            }
         }
         out.extend(self.spared.iter().cloned());
         out.extend(own.map(Path::to_path_buf));
         out.sort();
         out.dedup();
-        out
+        (out, cut)
+    }
+
+    /// The `[…]` row every contained command's result carries when the read grant walk stopped
+    /// at its limit: past it, a folder holding a read entry kept the rest of what it held unread.
+    #[must_use]
+    pub fn read_walk_notice(&self) -> Option<String> {
+        let (grants, cut) = self.read_walk(None);
+        let root = cut?;
+        let granted = grants.iter().filter(|at| at.starts_with(&root)).count();
+        Some(format!(
+            "[… granted {granted} paths under `{}` before the read grant walk stopped at its limit (grant.walk_max {GRANT_WALK_MAX} entries, walking folders that hold a deny_read entry); the rest is unreadable to a contained command, so a read refused there may be this limit rather than the wall, while every walled path stays unread: wall fewer paths, or remove worktrees the repository no longer uses]",
+            root.display()
+        ))
     }
 
     /// Whether the process temp dir itself is write-granted, never only its children.
@@ -143,27 +166,62 @@ impl Sandbox {
     /// keeps its branch and sibling `yi/*` refs, and `refs/stash` and `packed-refs.lock` refuse.
     #[must_use]
     pub fn write_grants(&self, own: Option<&Path>) -> Vec<PathBuf> {
-        let denied = self.denied_reads();
+        self.write_walk(own).0
+    }
+
+    /// The write grants, and the writable root whose walk [`GRANT_WALK_MAX`] cut, if one was.
+    fn write_walk(&self, own: Option<&Path>) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let denied = [self.denied_reads(), with_links(&self.walled)].concat();
+        let (held, open) = match &self.scope {
+            Some(scope) => (with_links(&scope.held), scope.open.as_slice()),
+            None => (Vec::new(), &[][..]),
+        };
+        let around = [denied.as_slice(), &held].concat();
         let mut out: Vec<PathBuf> = WRITE_DEVICES.iter().map(PathBuf::from).collect();
-        for root in &self.writable {
+        let mut cut = None;
+        // Invariant: a held tree is granted at its open folders alone, a root around it piecewise.
+        let roots =
+            (self.writable.iter()).filter(|root| !held.iter().any(|dir| root.starts_with(dir)));
+        for root in roots {
             let parent = root
                 .parent()
                 .filter(|up| up.file_name().is_some_and(|name| name == "yi"));
             if let Some(parent) = parent {
                 out.push(parent.to_path_buf());
-            } else if root.exists() {
-                grants(root, &denied, &mut out);
+            } else if root.exists() && grants(root, &around, &mut out) {
+                cut.get_or_insert_with(|| root.clone());
+            }
+        }
+        for root in open {
+            if root.exists() && grants(root, &denied, &mut out) {
+                cut.get_or_insert_with(|| root.clone());
             }
         }
         out.extend(own.map(Path::to_path_buf));
         out.sort();
         out.dedup();
-        out
+        (out, cut)
+    }
+
+    /// The `[…]` row a refused write carries when the grant walk stopped at its limit: past it,
+    /// what a folder holding a deny entry still held was left unwritable, with no other word.
+    #[must_use]
+    pub fn write_walk_notice(&self) -> Option<String> {
+        let (grants, cut) = self.write_walk(None);
+        let root = cut?;
+        let granted = grants.iter().filter(|at| at.starts_with(&root)).count();
+        Some(format!(
+            "[… granted {granted} paths under `{}` before the write grant walk stopped at its limit (grant.walk_max {GRANT_WALK_MAX} entries, walking folders that hold a deny entry); the rest is unwritable to a contained command: wall a narrower path, or work in a smaller tree]",
+            root.display()
+        ))
     }
 
     /// Records what the host must find unchanged before its next git.
     pub fn seal_git_files(&self) {
+        // A wall's entries are refused at the write instead, so sealing them would only cost a
+        // save that, past its limit, stops every host git.
         let files: Vec<PathBuf> = (self.deny_write.iter())
+            .filter(|path| !self.walled.contains(path))
             .map(|path| match path.ends_with("refs/remotes/origin") {
                 true => path.join("HEAD"),
                 false => path.clone(),

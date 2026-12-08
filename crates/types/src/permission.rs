@@ -52,8 +52,8 @@ impl crate::entry::CustomRecord for SessionPermissionRule {
     const TYPE: &'static str = PERMISSION_RULE_ENTRY;
 }
 
-/// The deny entries a session was launched with, resolved: a reopen without the same wall is
-/// refused, so a session never runs unwalled past the person who walled it.
+/// The deny entries and write scope a session was launched with, resolved: a reopen keeps them,
+/// so a session never runs wider than the person who narrowed it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchWallRecord {
@@ -63,12 +63,37 @@ pub struct LaunchWallRecord {
     pub deny_read: Vec<String>,
     #[serde(default)]
     pub deny_url: Vec<String>,
+    /// The `--scope` globs; absent on a record written before scope was journaled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    /// The image of `--isolation container:<image>`, never the container's name; absent on a
+    /// session launched without one, and on every record written before root containers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
     #[serde(default, flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl crate::entry::CustomRecord for LaunchWallRecord {
     const TYPE: &'static str = "launch_wall";
+}
+
+/// The token limit and wall clock a session was launched with, the smaller of its words and its
+/// launcher's flags; the newest record rules, and the deadline is an instant no rebuild restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchLimitsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::plan::doc::TokenBudget>,
+    /// Unix milliseconds at which the session's wall clock runs out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    #[serde(default, flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl crate::entry::CustomRecord for LaunchLimitsRecord {
+    const TYPE: &'static str = "launch_limits";
 }
 
 /// The custom entry type a session journals each settled ask under.

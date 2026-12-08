@@ -29,6 +29,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// sent a prompt, the runtime answered busy, and the bridge dropped the refusal.
 fn host(dir: &Path) -> Arc<SubagentHost> {
     Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
@@ -121,6 +122,30 @@ fn faux_session(reply: &str) -> AgentSession {
         },
         provider,
     )
+}
+
+fn drive(script: Vec<yi_tui::drive::Step>, dir: &std::path::Path) -> yi_tui::DriveOptions {
+    yi_tui::DriveOptions {
+        script,
+        frames_dir: Some(dir.to_path_buf()),
+        record: None,
+        snap: None,
+        deadline_secs: 60,
+        width: 80,
+        height: 24,
+        theme: None,
+    }
+}
+
+fn last_frame(dir: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
+    let mut frames: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .collect();
+    frames.sort();
+    Ok(std::fs::read_to_string(
+        frames.last().ok_or("no frames dumped")?,
+    )?)
 }
 
 fn options() -> TuiOptions {
@@ -270,20 +295,19 @@ fn subagent_task_cell_focus_and_back() -> TestResult {
         Ok::<(), String>(())
     })?;
     let committed = flat_lines(&app.take_commits());
-    assert!(
-        committed.iter().any(|line| {
-            line.contains("── subagent trace-the-render-path") && line.contains("· reader ·")
-        }),
-        "the child's start row names its task: {committed:?}"
+    let table = common::agent_rows(&committed);
+    let said: Vec<&str> = (table.first().into_iter().flatten())
+        .map(String::as_str)
+        .take(8)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "●", "Trace", "the", "render", "path…", "Done", "child", "answer"
+        ],
+        "the child's row names it and its answer: {committed:?}"
     );
-    assert!(
-        committed.iter().any(|line| {
-            line.contains("── subagent trace-the-render-path")
-                && line.contains("· done ·")
-                && line.contains("child answer")
-        }),
-        "the child's end row names its answer: {committed:?}"
-    );
+    assert_eq!(table.len(), 1, "{committed:?}");
 
     let child_id = host
         .children_view()
@@ -1327,23 +1351,10 @@ fn the_status_cost_sums_the_session_not_the_last_turn() -> TestResult {
         host,
         ask_rx,
         options(),
-        yi_tui::DriveOptions {
-            script,
-            frames_dir: Some(dir.to_path_buf()),
-            record: None,
-            snap: None,
-            deadline_secs: 60,
-            width: 80,
-            height: 24,
-        },
+        drive(script, &dir),
     );
     assert_eq!(code, 0, "drive script must run clean");
-    let mut frames: Vec<_> = std::fs::read_dir(&dir)?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-        .collect();
-    frames.sort();
-    let last = std::fs::read_to_string(frames.last().ok_or("no frames dumped")?)?;
+    let last = last_frame(&dir)?;
     assert!(
         last.contains("$0.05"),
         "the status line must carry both turns ($0.02 + $0.03), not the last one:\n{last}"
@@ -1652,13 +1663,9 @@ fn a_recording_replays_to_the_frame_the_run_asserted_on() -> TestResult {
         ask_rx,
         options(),
         yi_tui::DriveOptions {
-            script,
-            frames_dir: Some(dir.to_path_buf()),
             record: Some(cast.clone()),
             snap: Some(still.clone()),
-            deadline_secs: 60,
-            width: 80,
-            height: 24,
+            ..drive(script, &dir)
         },
     );
     assert_eq!(code, 0, "drive script must run clean");
@@ -1761,9 +1768,13 @@ fn a_flushed_thought_leaves_no_empty_count_row_in_the_live_region() -> TestResul
     });
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let contents = terminal.backend().contents();
+    let counted = contents
+        .lines()
+        .map(str::trim_end)
+        .any(|row| row.trim_start().starts_with("∴ ") && row.ends_with(" 5 chars"));
     assert!(
-        contents.contains("thought ·") && contents.contains("· 5 chars"),
-        "the flushed thought's count row committed:\n{contents}"
+        counted,
+        "the flushed thought's count committed:\n{contents}"
     );
     assert!(
         !contents.contains("thinking ·"),
@@ -1850,15 +1861,30 @@ fn a_child_that_finishes_inside_its_spawning_cell_lands_under_it() -> TestResult
         }
     })?;
     let early = flat_lines(&app.take_commits());
-    assert!(
-        !early.iter().any(|line| line.contains("── subagent trace")),
+    assert_eq!(
+        common::agent_rows(&early),
+        Vec::<Vec<String>>::new(),
         "nothing commits while the spawning cell is still live: {early:?}"
     );
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let contents = terminal.backend().contents();
+    let rows: Vec<String> = (0..24)
+        .map(|row| terminal.backend().row_text(row))
+        .collect();
+    let spawner = rows.iter().position(|row| row.contains("⊙ python"));
+    let held = rows.iter().position(|row| row.contains("Trace sub"));
     assert!(
-        contents.contains("↳ Trace sub"),
-        "a held task is drawn finished under the running cell, not hidden:\n{contents}"
+        spawner.is_some() && spawner < held,
+        "a held task is drawn under the running cell, not hidden:\n{contents}"
+    );
+    let said: Vec<&str> = held
+        .and_then(|at| rows.get(at))
+        .map(|row| row.split_whitespace().take(6).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        said,
+        ["●", "Trace", "sub", "Done", "child", "answer"],
+        "and drawn finished, with what it answered:\n{contents}"
     );
     app.reduce_agent(yi_types::event::AgentEvent::ToolExecutionEnd {
         tool_call_id: "c1".to_owned(),
@@ -1882,20 +1908,23 @@ fn a_child_that_finishes_inside_its_spawning_cell_lands_under_it() -> TestResult
         .ok_or_else(|| format!("no kernel cell row: {committed:?}"))?;
     let task = committed
         .iter()
-        .position(|line| line.contains("── subagent trace") && line.contains("· done ·"))
+        .position(|line| line.contains("Trace sub"))
         .ok_or_else(|| format!("no task row: {committed:?}"))?;
     assert!(
         cell < task,
         "the task lands under the cell that spawned it: {committed:?}"
     );
+    let table = common::agent_rows(&committed);
+    let said: Vec<&str> = (table.first().into_iter().flatten())
+        .map(String::as_str)
+        .take(6)
+        .collect();
     assert_eq!(
-        committed
-            .iter()
-            .filter(|line| line.contains("── subagent trace") && line.contains("· done ·"))
-            .count(),
-        1,
-        "one task row: {committed:?}"
+        said,
+        ["●", "Trace", "sub", "Done", "child", "answer"],
+        "{committed:?}"
     );
+    assert_eq!(table.len(), 1, "one task row: {committed:?}");
     Ok(())
 }
 
@@ -1919,32 +1948,11 @@ fn reader(id: &str, status: yi_runtime::ChildStatus, calls: u64) -> yi_runtime::
     }
 }
 
-/// Blank rows between each box's bottom border and the next box's top border, read off screen.
-fn gaps_between_boxes(rows: impl IntoIterator<Item = String>) -> Vec<usize> {
-    let mut gaps = Vec::new();
-    let mut open: Option<usize> = None;
-    for text in rows {
-        if text.starts_with("  ╭─") {
-            gaps.extend(open.take());
-        } else if text.starts_with("  ╰") {
-            open = Some(0);
-        } else if let Some(blank) = open.as_mut() {
-            if text.trim().is_empty() {
-                *blank += 1;
-            } else {
-                open = None;
-            }
-        }
-    }
-    gaps
-}
-
-fn blank_rows_before_sibling(rows: &[String], sibling: &str) -> Option<usize> {
-    let end = rows.iter().position(|row| row.contains("· done ·"))?;
-    let top = rows
-        .iter()
-        .position(|row| row.contains("╭─") && row.contains(sibling))?;
-    top.checked_sub(end.saturating_add(1))
+/// The cells of the table row that names `child`, read off screen: mark, name, state, now, time.
+fn table_row(rows: &[String], child: &str) -> Option<(usize, Vec<String>)> {
+    let at = rows.iter().position(|row| row.contains(child))?;
+    let cells = rows.get(at)?.split('│').map(|cell| cell.trim().to_owned());
+    Some((at, cells.collect()))
 }
 
 /// The rows a console pane of `height` paints, top to bottom.
@@ -2045,10 +2053,11 @@ fn a_pane_ending_on_a_run_of_boxes_still_ends_on_the_status_row() -> TestResult 
     Ok(())
 }
 
-/// A console pane joins its history to its live rows: a finished box above a running sibling
-/// keeps the one blank row there too, not the box's trailing blank plus the sibling's leading one.
+/// A console pane joins its history to its live rows: the table of a finished child and its
+/// running sibling keeps one blank row under the history, not none and not the history's blank
+/// plus the table's own. The finished one is still a row of it: nothing landed yet.
 #[test]
-fn a_pane_keeps_one_blank_between_a_finished_box_and_its_running_sibling() -> TestResult {
+fn a_pane_keeps_one_blank_between_its_history_and_a_table_with_a_finished_child() -> TestResult {
     use yi_runtime::ChildStatus;
     let mut app = app();
     app.set_pane();
@@ -2059,20 +2068,36 @@ fn a_pane_keeps_one_blank_between_a_finished_box_and_its_running_sibling() -> Te
     }
     app.reduce_child_update(&reader("reader-g1", ChildStatus::Completed, 1));
     let rows = pane_rows(&mut app, 30);
+    let headline = rows
+        .iter()
+        .position(|row| row.trim_start().starts_with("2 Agents"))
+        .ok_or_else(|| format!("the two still share one live table: {rows:#?}"))?;
+    let above = |back: usize| headline.checked_sub(back).and_then(|at| rows.get(at));
+    assert!(
+        above(1).is_some_and(|row| row.trim().is_empty())
+            && above(2).is_some_and(|row| row.starts_with('┃')),
+        "one blank row parts the table from the last prompt: {rows:#?}"
+    );
+    let states: Vec<Vec<String>> = (common::agent_rows(&rows).iter())
+        .map(|row| row.iter().take(4).cloned().collect())
+        .collect();
     assert_eq!(
-        blank_rows_before_sibling(&rows, "Reader g2"),
-        Some(1),
+        states,
+        [
+            ["◐", "Reader", "g2", "Running"],
+            ["●", "Reader", "g1", "Done"]
+        ],
         "{rows:#?}"
     );
     assert!(ends_on_status(&rows), "{rows:#?}");
     Ok(())
 }
 
-/// The dependent finishes first: a reader that ends before its sibling commits to scrollback
-/// while the sibling is still live, and that handoff must keep the one blank row between them.
-/// The roster's first snapshot lands before any call, and its activity is no previous step.
+/// The dependent finishes first: a reader that ends before its sibling stays a row of their
+/// live table, `Done`, and lands with the sibling as one table once that one ends too. Dies
+/// with the family split: one child in scrollback, the other left alone on the live rows.
 #[test]
-fn a_reader_that_finishes_first_stays_one_blank_above_its_running_sibling() -> TestResult {
+fn a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends() -> TestResult {
     use yi_runtime::ChildStatus;
     const ROWS: u16 = 30;
     let backend = VT100Backend::with_scrollback(80, ROWS, 200);
@@ -2101,45 +2126,61 @@ fn a_reader_that_finishes_first_stays_one_blank_above_its_running_sibling() -> T
             );
         }
         yi_tui::render::draw(&mut app, &mut terminal, None);
-        let first = terminal.backend().contents();
-        assert!(
-            !first.contains("⚙ executing"),
-            "a label is not a step:\n{first}"
-        );
     }
-    let live = terminal.backend().contents();
+    let screen = |terminal: &yi_tui::terminal::Terminal<VT100Backend>| -> Vec<String> {
+        (0..ROWS)
+            .map(|row| terminal.backend().row_text(row))
+            .collect()
+    };
+    let live = screen(&terminal);
+    let (first, one) = table_row(&live, "Reader g1").ok_or_else(|| format!("{live:#?}"))?;
+    let (second, two) = table_row(&live, "Reader g2").ok_or_else(|| format!("{live:#?}"))?;
     assert_eq!(
-        gaps_between_boxes((0..ROWS).map(|row| terminal.backend().row_text(row))),
-        vec![1],
-        "{live}"
+        second,
+        first + 1,
+        "siblings are rows of one table: {live:#?}"
     );
+    assert_eq!(one.get(4).map(String::as_str), Some("Read reader-g1/b.rs"));
+    assert_eq!(two.get(4).map(String::as_str), Some("Read reader-g2/b.rs"));
     app.reduce_child_update(&reader("reader-g1", ChildStatus::Completed, 2));
     yi_tui::render::draw(&mut app, &mut terminal, None);
-    let handed = terminal.backend().contents();
+    let held = screen(&terminal);
+    let (done, one) = table_row(&held, "Reader g1").ok_or_else(|| format!("{held:#?}"))?;
+    let (working, two) = table_row(&held, "Reader g2").ok_or_else(|| format!("{held:#?}"))?;
     assert_eq!(
-        blank_rows_before_sibling(
-            &handed.lines().map(str::to_owned).collect::<Vec<_>>(),
-            "Reader g2"
-        ),
-        Some(1),
-        "{handed}"
+        done,
+        working + 1,
+        "the one that ended is the row under its running sibling: {held:#?}"
     );
-    let top = (0..ROWS)
-        .find(|row| terminal.backend().row_text(*row).contains("Reader g2"))
-        .ok_or_else(|| format!("no live sibling:\n{handed}"))?;
-    let below = |offset: u16| terminal.backend().row_text(top.saturating_add(offset));
-    assert!(below(1).contains("⚙ read reader-g2/a.rs"), "{handed}");
-    assert!(
-        below(2).contains("⚙ read reader-g2/b.rs · 1K tokens"),
-        "{handed}"
+    assert_eq!(one.get(3).map(String::as_str), Some("Done"), "{held:#?}");
+    assert_eq!(two.get(4).map(String::as_str), Some("Read reader-g2/b.rs"));
+    app.reduce_child_update(&reader("reader-g2", ChildStatus::Completed, 2));
+    yi_tui::render::draw(&mut app, &mut terminal, None);
+    let landed = screen(&terminal);
+    let header = landed.iter().find(|row| row.contains("│ Name"));
+    let header: Vec<&str> = (header.iter())
+        .flat_map(|row| row.split('│').map(str::trim))
+        .collect();
+    assert_eq!(
+        header,
+        ["", "", "Name", "State", "Result", "Time", ""],
+        "both ended, so one table landed: {landed:#?}"
+    );
+    let names: Vec<String> = (common::agent_rows(&landed).iter())
+        .map(|row| row.iter().take(4).cloned().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        names,
+        ["● Reader g1 Done", "● Reader g2 Done"],
+        "each drawn once, in scrollback, with no live row left: {landed:#?}"
     );
     Ok(())
 }
 
-/// The owner's screenshot: eight readers mid-call stood with two blank rows between boxes.
-/// Live, each running box shows the step before its current one, one blank row apart.
+/// The owner's screenshot: eight readers mid-call. Live they are eight rows of one table, each
+/// naming the call it is on, the block one blank row under the scrollback above it.
 #[test]
-fn eight_running_readers_stack_one_blank_apart_with_their_previous_step() -> TestResult {
+fn eight_running_readers_share_one_table_each_row_naming_its_call() -> TestResult {
     use yi_runtime::ChildStatus;
     const ROWS: u16 = 60;
     let steps = [
@@ -2156,6 +2197,9 @@ fn eight_running_readers_stack_one_blank_apart_with_their_previous_step() -> Tes
     let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;
     let mut app = app();
     app.set_rows(usize::from(ROWS));
+    app.commit_cell(&Cell::User {
+        text: "read the eight files".to_owned(),
+    });
     app.reduce_agent(yi_types::event::AgentEvent::AgentStart);
     for (index, (path, pattern)) in steps.iter().enumerate() {
         let id = format!("reader-g{}", index + 1);
@@ -2176,29 +2220,45 @@ fn eight_running_readers_stack_one_blank_apart_with_their_previous_step() -> Tes
         }
     }
     yi_tui::render::draw(&mut app, &mut terminal, None);
-    let screen = terminal.backend().contents();
-    assert_eq!(
-        gaps_between_boxes((0..ROWS).map(|row| terminal.backend().row_text(row))),
-        vec![1; 7],
-        "{screen}"
+    let rows: Vec<String> = (0..ROWS)
+        .map(|row| terminal.backend().row_text(row))
+        .collect();
+    let headline = rows
+        .iter()
+        .position(|row| row.trim_start().starts_with("8 Agents"))
+        .ok_or_else(|| format!("no headline: {rows:#?}"))?;
+    let above = |back: usize| headline.checked_sub(back).and_then(|at| rows.get(at));
+    assert!(
+        above(1).is_some_and(|row| row.trim().is_empty())
+            && above(2).is_some_and(|row| row.starts_with('┃')),
+        "one blank row parts the block from the prompt in scrollback: {rows:#?}"
     );
-    for (index, (path, pattern)) in steps.iter().enumerate() {
-        let title = format!("Reader g{}", index + 1);
-        let top = (0..ROWS)
-            .find(|row| terminal.backend().row_text(*row).contains(&title))
-            .ok_or_else(|| format!("no {title}:\n{screen}"))?;
-        let below = |offset: u16| terminal.backend().row_text(top.saturating_add(offset));
-        assert!(below(1).contains(&format!("⚙ read {path}")), "{screen}");
-        assert!(below(2).contains(&format!("⚙ grep {pattern}")), "{screen}");
-        assert!(below(3).starts_with("  ╰"), "{screen}");
+    let mut at = headline + 3;
+    for (index, (_, pattern)) in steps.iter().enumerate() {
+        let name = format!("Reader g{}", index + 1);
+        let (row, cells) = table_row(&rows, &name).ok_or_else(|| format!("{rows:#?}"))?;
+        at += 1;
+        assert_eq!(row, at, "{name} is the next row of the table: {rows:#?}");
+        let now = cells.get(4).map(String::as_str).unwrap_or_default();
+        let whole = format!("Grep {pattern}");
+        let shown = now.trim_end_matches('…');
+        assert!(
+            shown.len() > "Grep ".len() && whole.starts_with(shown),
+            "{name} names the call it is on, not the one before: {now:?}"
+        );
     }
+    assert!(
+        rows.get(at + 1).is_some_and(|row| row.starts_with(" └")),
+        "the frame closes under the eighth row: {rows:#?}"
+    );
     Ok(())
 }
 
-/// A box's bottom border is never flush with a one-row cell committed under it (a footer, a
-/// one-row card): the box keeps one blank row below it, in scrollback and in a console pane.
+/// A child that finished and landed leaves only its row in scrollback: a one-row cell committed
+/// under it (a footer, a one-row card) follows the one blank row that closes the block, and no
+/// live row for the child stays behind.
 #[test]
-fn a_committed_child_end_has_no_box_before_a_one_row_cell() -> TestResult {
+fn a_committed_child_end_has_no_live_row_before_a_one_row_cell() -> TestResult {
     use yi_runtime::ChildStatus;
     for pane in [false, true] {
         let mut app = app();
@@ -2223,21 +2283,27 @@ fn a_committed_child_end_has_no_box_before_a_one_row_cell() -> TestResult {
         };
         let end = rows
             .iter()
-            .position(|row| row.contains("· done ·"))
-            .ok_or_else(|| format!("no end row (pane {pane}): {rows:#?}"))?;
+            .position(|row| row.contains("Reader g1"))
+            .ok_or_else(|| format!("no row for the child (pane {pane}): {rows:#?}"))?;
         let below: Vec<&str> = rows
             .iter()
             .skip(end + 1)
             .take(2)
-            .map(String::as_str)
+            .map(|row| row.trim())
             .collect();
-        assert!(
-            below
-                .first()
-                .is_some_and(|row| row.contains("↳ computed 1")),
-            "the footer follows the concise end row (pane {pane}): {rows:#?}"
+        assert_eq!(
+            below,
+            ["", "↳ computed 1 · ran 3 · 24s"],
+            "the footer follows the row and its closing blank (pane {pane}): {rows:#?}"
         );
-        assert!(!rows.iter().any(|row| row.starts_with("  ╰")), "{rows:#?}");
+        let drawn: Vec<String> = (common::agent_rows(&rows).iter())
+            .map(|row| row.iter().take(4).cloned().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            drawn,
+            ["● Reader g1 Done"],
+            "a landed child is drawn once, in scrollback (pane {pane}): {rows:#?}"
+        );
     }
     Ok(())
 }
@@ -2618,7 +2684,11 @@ fn the_recorded_session_orders_every_thought_above_its_prose() -> TestResult {
                 .get(turn..answer)
                 .unwrap_or_default()
                 .iter()
-                .filter(|row| row.contains(thought.as_str()) || row.contains("thought ·"))
+                .filter(|row| {
+                    // Folded, a thought is a `∴` note: its own row, a call's or the answer's.
+                    let folded = row.contains("∴ ");
+                    row.contains(thought.as_str()) || folded
+                })
                 .count();
             assert_eq!(
                 labels,
@@ -2786,16 +2856,28 @@ fn the_recorded_session_titles_nothing_on_a_host_notice() -> TestResult {
             prompts.len(),
             "{mode:?}: only what the user typed is a user cell: {rows:?}"
         );
+        // A turn closes on its receipt rule, and the next opens with one blank above its prompt.
+        let receipts = rows.iter().filter(|row| is_receipt(row)).count();
+        let opened = (rows.windows(2))
+            .filter(|pair| pair[0].is_empty() && pair[1].starts_with('┃'))
+            .count();
         assert_eq!(
-            rows.iter()
-                .filter(|row| row.trim_start().starts_with('─'))
-                .count(),
-            prompts.len().saturating_sub(1),
-            "{mode:?}: a divider opens a turn only for the user's own input, so the notice \
-             left the turn count alone: {rows:?}"
+            (receipts, opened),
+            (prompts.len(), prompts.len().saturating_sub(1)),
+            "{mode:?}: a turn opens only for the user's own input, so the notice left the \
+             turn count alone: {rows:?}"
         );
     }
     Ok(())
+}
+
+/// The rule a turn closes on: `──── ran 1 · 43ms · 3K in / 620 out ──`. A thought's `∴`
+/// note, a step's `✓` close and the answer's titled rule are other rules.
+fn is_receipt(row: &str) -> bool {
+    let note =
+        (row.strip_prefix('─')).and_then(|row| row.trim_start_matches('─').strip_prefix(' '));
+    let note = note.and_then(|note| note.trim_end().strip_suffix(" ──"));
+    note.is_some_and(|note| !(note.contains('─') || note.starts_with(['∴', '✓'])))
 }
 
 /// A user row is the bar plus text; the tint's blank rows carry the bar alone.
@@ -2977,8 +3059,8 @@ fn the_chat_paints_into_a_rectangle_and_stays_inside_it() -> TestResult {
     Ok(())
 }
 
-/// The todo block is the user's window into open work: a headless frame shows the
-/// header and the rows while an item is open, above the composer, without a keypress.
+/// The plan panel is the user's window into open work: a headless frame shows its one row
+/// while an item is open, above the composer, without a keypress.
 #[test]
 fn the_hud_shows_open_todos_in_a_headless_frame() -> TestResult {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3014,32 +3096,17 @@ fn the_hud_shows_open_todos_in_a_headless_frame() -> TestResult {
         host,
         ask_rx,
         options(),
-        yi_tui::DriveOptions {
-            script,
-            frames_dir: Some(dir.to_path_buf()),
-            record: None,
-            snap: None,
-            deadline_secs: 60,
-            width: 80,
-            height: 24,
-        },
+        drive(script, &dir),
     );
     assert_eq!(code, 0, "drive script must run clean");
-    let mut frames: Vec<_> = std::fs::read_dir(&dir)?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-        .collect();
-    frames.sort();
-    let last = std::fs::read_to_string(frames.last().ok_or("no frames dumped")?)?;
-    for needle in [
-        "Todos 0/3",
-        "1. ▷ read the code",
-        "2. ○ write the fix",
-        "  3. ○ parser",
-    ] {
-        assert!(last.contains(needle), "frame lacks {needle:?}:\n{last}");
-    }
-    for stray in ["running:", " t1 ", "├─"] {
+    let last = last_frame(&dir)?;
+    let row = " Plan  0 of 3 done  ◉○○   ▶ read the code   next  write the fix";
+    assert!(
+        last.lines()
+            .any(|line| line.trim_matches('"').trim_end() == row),
+        "frame lacks the panel row {row:?}:\n{last}"
+    );
+    for stray in ["running:", " t1 ", "├─", "Todos", "observed", "claimed"] {
         assert!(!last.contains(stray), "frame shows {stray:?}:\n{last}");
     }
     Ok(())
@@ -3118,7 +3185,7 @@ fn a_forwarder_survives_a_capacity_four_bus() -> TestResult {
 }
 
 /// Guards late adoption: a client that subscribed after a child's tool event drew
-/// "starting" beside a record that said one tool call and `executing`.
+/// `Starting` beside a record that said one tool call and `executing`.
 #[test]
 fn a_card_adopted_after_the_first_tool_event_names_it() -> TestResult {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3189,11 +3256,18 @@ fn a_card_adopted_after_the_first_tool_event_names_it() -> TestResult {
     let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let contents = terminal.backend().contents();
-    assert!(
-        contents.contains("⚙ read") && contents.contains("lagged.rs"),
-        "the card names the tool the record counted:\n{contents}"
+    let rows: Vec<String> = (0..24)
+        .map(|row| terminal.backend().row_text(row))
+        .collect();
+    let row = rows.iter().find(|row| row.contains("Late reader"));
+    let said: Vec<&str> = row
+        .map(|row| row.split_whitespace().take(5).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        said,
+        ["◐", "Late", "reader", "Read", "src/lagged.rs"],
+        "the row names the tool the record counted, and is not Starting:\n{contents}"
     );
-    assert!(!contents.contains("starting"), "{contents}");
     Ok(())
 }
 
@@ -3229,11 +3303,15 @@ fn a_finished_card_commits_under_a_live_cell() -> TestResult {
         Ok::<(), String>(())
     })?;
     let committed = flat_lines(&app.take_commits());
-    assert!(
-        committed
-            .iter()
-            .any(|line| line.contains("── subagent trace") && line.contains("· done ·")),
-        "the finished card commits though a cell is still live: {committed:?}"
+    let table = common::agent_rows(&committed);
+    let said: Vec<&str> = (table.first().into_iter().flatten())
+        .map(String::as_str)
+        .take(6)
+        .collect();
+    assert_eq!(
+        said,
+        ["●", "Trace", "sub", "Done", "child", "answer"],
+        "the finished child lands though a cell is still live: {committed:?}"
     );
     Ok(())
 }
@@ -3274,7 +3352,10 @@ fn a_card_lands_under_the_cell_its_record_names() -> TestResult {
     app.reduce_agent(kernel_cell_end("c2", second));
     let committed = flat_lines(&app.take_commits());
     let at = |needle: &str| committed.iter().position(|line| line.contains(needle));
-    let (cell1, card, cell2) = (at(first), at("── subagent trace"), at(second));
+    let card = committed
+        .iter()
+        .position(|line| line.trim_start().starts_with("●   Trace "));
+    let (cell1, cell2) = (at(first), at(second));
     assert!(
         cell1 < card && card < cell2 && cell1.is_some(),
         "the card sits between its own cell and the next: {committed:?}"
@@ -3296,11 +3377,15 @@ fn a_card_whose_record_names_no_cell_waits_on_none() -> TestResult {
         spawned_by: None,
     }]);
     let committed = flat_lines(&app.take_commits());
-    assert!(
-        committed
-            .iter()
-            .any(|line| line.contains("── subagent plan") && line.contains("· done ·")),
-        "the card commits while the unrelated cell still runs: {committed:?}"
+    let table = common::agent_rows(&committed);
+    let said: Vec<&str> = (table.first().into_iter().flatten())
+        .map(String::as_str)
+        .take(3)
+        .collect();
+    assert_eq!(
+        said,
+        ["●", "Plan", "Done"],
+        "the child lands while the unrelated cell still runs: {committed:?}"
     );
     Ok(())
 }
@@ -3421,14 +3506,23 @@ fn a_dropped_cards_late_mail_stays_quiet() -> TestResult {
 /// child update walked them all. At the cap nothing is said; one past it, the oldest goes.
 #[test]
 fn the_thirty_third_finished_card_drops_the_oldest_and_says_so() -> TestResult {
-    let (mut app, roster) = family(34, 32)?;
+    // A family lands, and its cards count toward the cap, once every child of it has ended.
+    let (mut app, roster) = family(32, 32)?;
     app.sync_children(&roster);
     let (rows, cap) = agents_rows(&mut app)?;
-    assert_eq!((rows.len(), cap), (34, None), "{rows:?}");
-    let (mut app, roster) = family(34, 33)?;
+    assert_eq!((rows.len(), cap), (32, None), "{rows:?}");
+    let (mut app, mut roster) = family(33, 33)?;
+    app.sync_children(&roster);
+    let (rows, _) = agents_rows(&mut app)?;
+    assert_eq!(rows.len(), 32, "the oldest finished card went: {rows:?}");
+    roster.push(yi_runtime::ChildView {
+        update: reader("reader-late", yi_runtime::ChildStatus::Running, 1),
+        session: yi_runtime::ChildFeed::of(Arc::new(faux_session("scouted"))),
+        spawned_by: None,
+    });
     app.sync_children(&roster);
     let (rows, cap) = agents_rows(&mut app)?;
-    assert_eq!(rows.len(), 33, "the oldest finished card went: {rows:?}");
+    assert_eq!(rows.len(), 33, "a running child is never dropped: {rows:?}");
     assert!(
         rows.iter().filter(|row| row.contains('◐')).count() == 1,
         "{rows:?}"
@@ -3466,15 +3560,15 @@ fn a_card_the_roster_stopped_listing_ends_as_gone() -> TestResult {
     host.delete(child.ok_or("no child")?.as_str())?;
     app.sync_children(&host.children_view());
     let committed = flat_lines(&app.take_commits());
-    assert!(
-        committed
-            .iter()
-            .any(|line| line.contains("── subagent trace") && line.contains("· failed ·")),
-        "the orphan card is finished and committed: {committed:?}"
-    );
-    assert!(
-        committed.iter().any(|line| line.contains("gone")),
-        "and says why: {committed:?}"
+    let table = common::agent_rows(&committed);
+    let said: Vec<&str> = (table.first().into_iter().flatten())
+        .map(String::as_str)
+        .take(5)
+        .collect();
+    assert_eq!(
+        said,
+        ["✕", "Trace", "sub", "Failed", "gone"],
+        "the orphan is finished, landed and says why: {committed:?}"
     );
     Ok(())
 }
@@ -3527,15 +3621,15 @@ fn a_kernel_cell_that_spawns_and_deletes_leaves_no_live_card() -> TestResult {
         is_error: false,
     });
     let committed = flat_lines(&app.take_commits());
-    assert!(
-        committed
-            .iter()
-            .any(|line| line.contains("── subagent trace") && line.contains("· reaped ·")),
-        "the deleted child's card is finished and committed: {committed:?}"
-    );
-    assert!(
-        committed.iter().any(|line| line.contains("interrupted")),
-        "and carries the cause: {committed:?}"
+    let table = common::agent_rows(&committed);
+    let said: Vec<&str> = (table.first().into_iter().flatten())
+        .map(String::as_str)
+        .take(5)
+        .collect();
+    assert_eq!(
+        said,
+        ["✕", "Trace", "sub", "Reaped", "interrupted"],
+        "the deleted child is finished, landed and carries the cause: {committed:?}"
     );
     let backend = VT100Backend::with_scrollback(80, 24, 200);
     let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;

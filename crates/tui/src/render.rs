@@ -159,6 +159,9 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
     let content_width = app.content_width();
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
+    if let Some(held) = app.plan_rows.held() {
+        live_lines.extend(held.lines(content_width, theme, app.mode, spinner));
+    }
     if !app.explored.is_empty() {
         let live = crate::cell::explored_cell(app.explored.clone());
         live_lines.extend(live.lines(content_width, theme, app.mode, spinner));
@@ -204,7 +207,7 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     } else {
-        app.pen_command_cache = crate::cell::CommandCache::default();
+        app.pen_command_cache = crate::result_paint::CommandCache::default();
     }
     for tool in &app.live_tools {
         let since = app.tool_started.get(&tool.call_id);
@@ -221,21 +224,28 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     }
-    for id in &app.task_order {
-        if let Some(state) = app.tasks.get(id)
-            && !app.committed_tasks.contains(id)
-        {
-            let elapsed = match state.finished {
-                None => elapsed_ms(state.started, app.clock.now()),
-                Some(_) => state.cell.elapsed_ms,
-            };
-            let (mode, rows) = (app.mode, &state.rows);
-            let rows = state
-                .cell
-                .lines_at(elapsed, content_width, theme, mode, spinner, rows);
-            join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
-        }
+    // Invariant: the cursor is synced to the table drawn this frame, and a table with no child
+    // left ends the mode rather than leave a key line over nothing.
+    if let Some(Bottom::Pick(mut pick)) = app.bottom.take_if(|b| matches!(b, Bottom::Pick(_))) {
+        app.sync_pick(&mut pick);
+        app.bottom = (!pick.spent()).then_some(Bottom::Pick(pick));
     }
+    let children = app.roster();
+    let chain = app.todos.as_ref();
+    let chain = chain.and_then(|list| crate::chain::line(list, content_width, theme));
+    let mut over = crate::roster::Over {
+        pick: None,
+        chain: chain.filter(|_| children.len() > 1),
+        step: app.shared_step(),
+    };
+    if let Some(Bottom::Pick(pick)) = &app.bottom {
+        over.pick = Some(crate::roster::Pick {
+            at: pick.at(),
+            filter: pick.filter(),
+        });
+    }
+    let rows = crate::roster::lines_with(&children, content_width, theme, &over);
+    join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
     live_lines
 }
 
@@ -353,6 +363,7 @@ pub fn layout_chat(
             Some(Bottom::Approval(view, _)) => Some(view.lines(width, &theme)),
             Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
             Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
+            Some(Bottom::Pick(pick)) => Some(pick.lines(width, &theme)),
             Some(Bottom::Manage(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
@@ -372,15 +383,15 @@ pub fn layout_chat(
         if let (Some(mid), Some(label)) =
             (rows.get_mut(usize::from(ORB_ROWS / 2)), app.working_label())
         {
-            let hint = if esc_armed {
-                "esc again to interrupt"
-            } else {
-                "[esc] interrupt"
+            let hint = match (app.running, esc_armed) {
+                (false, _) => "",
+                (true, true) => "  esc again to interrupt",
+                (true, false) => "  [esc] interrupt",
             };
             *mid = Line::from(vec![
                 Span::raw(" ".repeat(usize::from(ORB_COLS) + 2)),
                 Span::styled(label, ratatui::style::Style::default().fg(theme.text)),
-                Span::styled(format!("  {hint}"), theme.dim_style()),
+                Span::styled(hint, theme.dim_style()),
             ]);
         }
         rows
@@ -910,7 +921,11 @@ fn run_reflow<B>(
     // The mark went with the screen; the next tick has to place it again.
     app.mark_orb_stale();
     // Invariant: the next append measures its separator from what scrollback now ends with.
-    (app.last_commit_rows, app.last_commit_blank) = app.history.last_rows(width, theme, app.mode());
+    (
+        app.last_commit_rows,
+        app.last_commit_blank,
+        app.last_commit_rule,
+    ) = app.history.last_rows(width, theme, app.mode());
     let _ = crate::term::commit_lines(terminal, lines);
     terminal.invalidate_viewport();
 }

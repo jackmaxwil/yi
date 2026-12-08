@@ -2241,3 +2241,137 @@ async fn prompts_sent_at_any_spacing_start_turns_in_the_order_sent() -> Result<(
     }
     Ok(())
 }
+
+/// A tool that swaps the session file for a directory, so the call before it saves and its own
+/// result does not. A path swap, not a chmod: CI runs as root and ignores modes.
+struct Breaks(std::path::PathBuf);
+
+impl yi_loop::AgentTool for Breaks {
+    fn definition(&self) -> yi_types::model::ToolDef {
+        yi_types::model::ToolDef {
+            name: "breaks".to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            freeform: None,
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _id: &'a str,
+        _args: serde_json::Map<String, serde_json::Value>,
+        _signal: &'a yi_loop::interrupt::InterruptSignal,
+    ) -> yi_loop::tool::ToolFuture<'a> {
+        Box::pin(async move {
+            let swapped = std::fs::rename(&self.0, self.0.with_extension("aside"))
+                .and_then(|()| std::fs::create_dir(&self.0));
+            let result = yi_types::event::ToolResult {
+                content: vec![faux_text(&format!("swapped: {}", swapped.is_ok()))],
+                details: serde_json::json!({"swapped": swapped.is_ok()}),
+                usage: None,
+                added_tool_names: None,
+                terminate: None,
+            };
+            yi_loop::ToolOutcome {
+                result,
+                is_error: false,
+            }
+        })
+    }
+}
+
+/// Dies with a session that writes on past a failed save, or says nothing: the save of a tool
+/// result fails, the run stops and says so, the next prompt is refused in plain words, and a
+/// reopen loads exactly what ran up to the failure.
+#[tokio::test]
+async fn a_failed_save_stops_the_session_until_it_is_reopened() -> Result<(), Box<dyn Error>> {
+    let root = Scratch::new("yi-runtime-unsaved")?;
+    let mut repo = JsonlRepo::new(root.to_path_buf(), "/tmp/yi-runtime-test");
+    let store = repo.create(CreateOptions {
+        id: Some("unsaved".to_owned()),
+        ..CreateOptions::default()
+    })?;
+    let path = (yi_session::lock_session(&store).file_path().cloned()).ok_or("no file")?;
+    let provider = Arc::new(ProviderStream::new(None));
+    provider.queue_faux(vec![
+        faux_assistant_message(
+            vec![faux_tool_call("call-1", "breaks", serde_json::Map::new())],
+            StopReason::ToolUse,
+        ),
+        faux_assistant_message(vec![faux_text("after")], StopReason::Stop),
+    ]);
+    let session = session(Arc::clone(&provider));
+    session.set_tools(vec![Arc::new(Breaks(path.clone()))]);
+    session.attach_store(Arc::clone(&store))?;
+    session.prompt("go")?;
+    session.wait_idle().await;
+    let failed = session.take_save_failure().unwrap_or_default();
+    let mut other = faux_model(64_000);
+    other.id = "faux-2".to_owned();
+    session.set_model(other);
+    let told_again = session.take_save_failure();
+    let idle = session.status() == Status::Idle;
+    let ran = session.messages();
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(path.with_extension("aside"), &path)?;
+    session.prompt("next")?;
+    session.wait_idle().await;
+    let refused = session.take_save_failure().unwrap_or_default();
+
+    assert!(failed.contains("could not save this session"), "{failed}");
+    assert_eq!(told_again, None, "the failed save was told twice");
+    assert!(idle, "the run did not stop");
+    let words = format!("this session could not save an entry at {}", path.display());
+    assert!(refused.contains(&words), "{refused}");
+    let reopened = self::session(provider);
+    reopened.attach_store(repo.open("unsaved")?)?;
+    assert_eq!(reopened.messages(), ran.get(..2).unwrap_or_default());
+    reopened.prompt("again")?;
+    reopened.wait_idle().await;
+    let answer = reopened.messages().last().map(AgentMessage::plain_text);
+    assert_eq!(
+        answer.as_deref(),
+        Some("after"),
+        "a request went out after the failure"
+    );
+    Ok(())
+}
+
+/// Dies with the resumed model never told its session was renumbered: a file two writers
+/// numbered alike, attached as a resume does, puts the note in the next request.
+#[tokio::test]
+async fn a_resumed_two_writer_session_tells_the_model_it_was_renumbered()
+-> Result<(), Box<dyn Error>> {
+    let root = Scratch::new("yi-runtime-renumbered")?;
+    let path = root.join("two.jsonl");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../session/tests/fixtures/v4-second-process-duplicate-seq.jsonl");
+    std::fs::copy(fixture, &path)?;
+    let store = yi_session::open_shared(&path).ok_or("the fixture did not load")?;
+    let session = session_with_reply("resumed");
+    session.attach_store(store)?;
+    session.prompt("go on")?;
+    session.wait_idle().await;
+    let told = (session.messages().iter()).any(|message| {
+        message
+            .plain_text()
+            .contains("Two writers appended to this session")
+    });
+    assert!(told, "{:#?}", session.messages());
+    Ok(())
+}
+
+/// Dies with attaching a session rewriting its file: a reader that attaches a session whose
+/// last line is torn leaves the bytes for the writer that may still be finishing it.
+#[test]
+fn attaching_a_session_with_a_torn_tail_leaves_its_bytes() -> Result<(), Box<dyn Error>> {
+    let root = Scratch::new("yi-runtime-attach-torn")?;
+    let path = root.join("torn.jsonl");
+    let header = r#"{"kind":"header","version":4,"id":"torn","createdAt":1,"cwd":"/tmp"}"#;
+    let torn = format!("{header}\n{{\"kind\":\"ent");
+    std::fs::write(&path, &torn)?;
+    let store = yi_session::open_shared(&path).ok_or("the torn file did not load")?;
+    session_with_reply("unused").attach_store(store)?;
+    assert_eq!(std::fs::read_to_string(&path)?, torn);
+    Ok(())
+}

@@ -69,14 +69,16 @@ fn a_running_tool_holds_no_rows_for_a_result_that_has_not_come() -> TestResult {
         calls: 1,
         details: serde_json::Value::Null,
     };
-    let running = cell.lines(80, &theme(), TranscriptMode::Thinking, 0).len();
+    let running = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0));
     cell.status = ToolStatus::Done;
     cell.preview = vec!["one".to_owned()];
-    let done = cell.lines(80, &theme(), TranscriptMode::Thinking, 0).len();
+    let done = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0));
+    assert_eq!(running.len(), 1, "a running card is its head: {running:?}");
+    assert_eq!(done.last().map(String::as_str), Some("│ one"), "{done:?}");
     assert_eq!(
-        done,
-        running + 1,
-        "the card reserved or padded rows around its result"
+        done.len(),
+        running.len() + 1,
+        "the card reserved or padded rows around its result: {done:?}"
     );
     Ok(())
 }
@@ -128,7 +130,11 @@ fn a_lone_read_shows_live_as_the_cell_it_commits() -> TestResult {
     });
     let landed = flat(&app.take_commits());
     let card = landed.get(..2).ok_or(format!("no card: {landed:#?}"))?;
-    assert!(card[0].starts_with("│ → Read src/lib.rs"), "{landed:#?}");
+    assert!(card[0].starts_with("→ Read src/lib.rs"), "{landed:#?}");
+    assert!(
+        card[1].starts_with("│ "),
+        "the result sits beside the rail: {landed:#?}"
+    );
     assert_eq!(
         live.get(..2),
         Some(card),
@@ -337,9 +343,21 @@ fn spacing_separates_blocks_but_not_one_line_rows() -> TestResult {
     blocks.commit_cell(&Cell::Tool(edit_cell("a.rs")));
     blocks.commit_cell(&Cell::Tool(edit_cell("b.rs")));
     let spaced = flat(&blocks.take_commits());
+    let second = (spaced.iter().position(|row| row.starts_with("← Edit b.rs")))
+        .ok_or_else(|| format!("no second card: {spaced:?}"))?;
+    let above = second.checked_sub(1).and_then(|at| spaced.get(at));
     assert!(
-        spaced.iter().any(|row| row.is_empty()),
-        "two multi-line blocks are separated: {spaced:?}"
+        above.is_some_and(|row| row.is_empty()),
+        "two multi-line blocks are separated by a blank: {spaced:?}"
+    );
+    assert_eq!(
+        spaced.iter().filter(|row| row.is_empty()).count(),
+        1,
+        "one blank, and no rule beside it: {spaced:?}"
+    );
+    assert!(
+        !spaced.iter().any(|row| row.starts_with('─')),
+        "no rule parts two calls: {spaced:?}"
     );
     Ok(())
 }
@@ -463,38 +481,77 @@ fn a_failed_card_opens_with_a_cross_and_keeps_its_reason() -> TestResult {
 }
 
 /// The head cut at 120 characters whatever the width, and dropped every line after the first.
+/// A head now says what it is in two rows and counts the rest; expanded, it wraps whole.
 #[test]
 fn a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut() -> TestResult {
-    let mut app = app();
-    app.set_rows(24);
-    let room = yi_tui::card::body_width(78) * yi_tui::budget::card_rows(24, false) - 1;
-    let fits = "y".repeat(room - 2);
-    started(&mut app, "b1", "bash", &fits);
-    ended(&mut app, "b1", "bash", "");
-    let rows = flat(&app.reflowed(80)).join("");
-    assert!(
-        !rows.contains('…'),
-        "a head that fills its rows is whole: {rows}"
+    let at = |command: &str, mode| {
+        let cell = ToolCell {
+            name: "bash".to_owned(),
+            call_id: String::new(),
+            status: ToolStatus::Done,
+            summary: ToolCell::summary_of("bash", command),
+            digest: None,
+            preview: Vec::new(),
+            elapsed_ms: 0,
+            calls: 1,
+            details: serde_json::Value::Null,
+        };
+        flat(&cell.lines(80, &theme(), mode, 0))
+    };
+    // Each row holds 78 after its two-column lead: `$ ` on the first, the inset on the second.
+    let word = "y".repeat(78);
+    let fits = format!("{word} {word}");
+    let whole = at(&fits, TranscriptMode::Normal);
+    assert_eq!(
+        whole.len(),
+        2,
+        "two head rows and nothing over them: {whole:#?}"
     );
-    started(&mut app, "b2", "bash", &format!("{fits}y"));
-    ended(&mut app, "b2", "bash", "");
-    let rows = flat(&app.reflowed(80)).join("");
     assert!(
-        rows.contains("y…"),
-        "one character past them is cut: {rows}"
+        !whole.join("").contains('…'),
+        "a head that fills its rows is whole: {whole:#?}"
     );
-    started(&mut app, "b3", "bash", &"好".repeat(room / 2 + 2));
-    ended(&mut app, "b3", "bash", "");
-    let rows = flat(&app.reflowed(80)).join("");
-    assert!(rows.contains("好…"), "a wide head is cut by cells: {rows}");
-    let mut app = self::app();
+    assert_eq!(whole.join("").matches('y').count(), 156, "{whole:#?}");
+    let cut = at(&format!("{fits}y"), TranscriptMode::Normal);
+    assert_eq!(cut.len(), 2, "one past still folds to two rows: {cut:#?}");
+    assert!(
+        cut.last().is_some_and(|row| row.ends_with("y … +1 row")),
+        "one character past them is cut and counted: {cut:#?}"
+    );
+    let wide = at(
+        &format!("{} {}", "好".repeat(39), "好".repeat(40)),
+        TranscriptMode::Normal,
+    );
+    let last = wide.last().map_or("", String::as_str);
+    assert!(
+        last.ends_with("好 … +1 row"),
+        "a wide head is cut by cells: {wide:#?}"
+    );
+    assert!(UnicodeWidthStr::width(last) <= 80, "{wide:#?}");
+    let open = at(&format!("{fits}y"), TranscriptMode::Verbose);
+    assert_eq!(
+        open.join("").matches('y').count(),
+        157,
+        "expanded, it is whole: {open:#?}"
+    );
+    assert!(!open.join("").contains('…'), "{open:#?}");
+
     let command = format!(
         "grep -rn {} crates/*/src\n  --include='*.rs'",
         "x".repeat(170)
     );
+    let mut app = self::app();
     started(&mut app, "b0", "bash", &command);
     ended(&mut app, "b0", "bash", "");
-    let joined = flat(&app.take_commits()).join("\n");
+    let folded = flat(&app.reflowed(80)).join("\n");
+    assert!(folded.contains(&"x".repeat(60)), "{folded}");
+    assert!(folded.contains(" … +2 rows"), "{folded}");
+    for _ in 0..4 {
+        if app.mode() != TranscriptMode::Verbose {
+            app.cycle_mode();
+        }
+    }
+    let joined = flat(&app.reflowed(80)).join("\n");
     assert!(
         joined.contains("crates/*/src --include='*.rs'"),
         "the head wraps instead of cutting: {joined}"
@@ -522,16 +579,16 @@ fn ended_todo(app: &mut App, id: &str, text: &str, is_error: bool) {
     });
 }
 
-/// Six todo steps in one turn were six cards; the HUD block above the composer carries
-/// the list, so a step commits nothing, a refusal keeps its card, and the close is one row.
+/// Six todo steps in one turn were six cards: a step is a heavy line above its first call's card,
+/// a step with no call draws none, a refusal keeps its card, and the close is one thin rule.
 #[test]
-fn todo_steps_live_in_the_hud_not_the_transcript() -> TestResult {
+fn a_todo_step_draws_its_line_above_the_first_call_under_it() -> TestResult {
     let mut app = app();
     started(&mut app, "t0", "todo", "start t1");
     ended_todo(
         &mut app,
         "t0",
-        "Todos 0/2 · running: read\n- [>] read\n- [ ] write",
+        "Todos 0/3 · running: t1 read\n- [>] t1 read\n- [ ] t2 write\n- [ ] t3 ship",
         false,
     );
     assert!(
@@ -542,16 +599,63 @@ fn todo_steps_live_in_the_hud_not_the_transcript() -> TestResult {
     ended_todo(
         &mut app,
         "t1",
+        "Todos 1/3 · running: t2 write\n- [x] t1 read\n- [>] t2 write\n- [ ] t3 ship",
+        false,
+    );
+    assert!(
+        app.take_commits().is_empty(),
+        "a step with no call under it draws no line"
+    );
+    started(&mut app, "b0", "bash", "make");
+    ended(&mut app, "b0", "bash", "");
+    let opened = flat(&app.take_commits());
+    let line = (opened
+        .iter()
+        .position(|row| row.contains("▶ 2 of 3  write")))
+    .ok_or_else(|| format!("no step line: {opened:#?}"))?;
+    let card = (opened.iter().position(|row| row.starts_with("$ make")))
+        .ok_or_else(|| format!("no card: {opened:#?}"))?;
+    assert!(
+        line < card,
+        "the step line is drawn ahead of its call: {opened:#?}"
+    );
+    assert_eq!(
+        line.checked_sub(1).and_then(|at| opened.get(at)),
+        Some(&String::new())
+    );
+    let step = opened.get(line).map_or("", String::as_str);
+    assert!(
+        step.starts_with("━━ ▶ 2 of 3  write ━") && step.ends_with(" ●━◉─○ ━━"),
+        "{step}"
+    );
+    assert!(
+        !opened.iter().any(|row| row.contains("read")),
+        "the step closed with no call drew nothing: {opened:#?}"
+    );
+    started(&mut app, "t2", "todo", "done t2");
+    ended_todo(
+        &mut app,
+        "t2",
         "done needs evidence: the command you ran",
         true,
     );
     let refused = flat(&app.take_commits()).join("\n");
     assert!(refused.contains("done needs evidence"), "{refused}");
-    started(&mut app, "t2", "todo", "done t2");
-    ended_todo(&mut app, "t2", "Todos 2/2\n- [x] read\n- [x] write", false);
-    let closed = flat(&app.take_commits()).join("\n");
-    assert!(closed.contains("↳ Todos 2/2"), "{closed}");
-    assert!(!closed.contains("⚙"), "{closed}");
+    started(&mut app, "t3", "todo", "done t2");
+    ended_todo(
+        &mut app,
+        "t3",
+        "Todos 2/3\n- [x] t1 read\n- [x] t2 write\n- [ ] t3 ship",
+        false,
+    );
+    let closed = flat(&app.take_commits());
+    assert_eq!(closed.len(), 1, "the close is one row: {closed:#?}");
+    let close = closed.first().map_or("", String::as_str);
+    assert!(
+        close.starts_with('─') && close.contains(" ✓ 2 write") && close.ends_with(" ──"),
+        "{close}"
+    );
+    assert!(!close.contains("⚙"), "{close}");
     Ok(())
 }
 
@@ -667,7 +771,7 @@ fn rows_under_diff(app: &mut App, last_diff: &str) -> Result<Vec<String>, Box<dy
     Ok(rows
         .into_iter()
         .skip(at.saturating_add(1))
-        .take_while(|row| row.starts_with('│'))
+        .take_while(|row| row.starts_with("│ "))
         .collect())
 }
 
@@ -685,11 +789,11 @@ fn an_edit_cell_shows_the_check_rows_the_model_read_under_its_diff() -> TestResu
     assert_eq!(
         under,
         [
-            "│   syntax: ok",
-            "│   [ripwire check]",
-            "│   greet at a.py:1: params,broken-callers changed, params 2 -> 1; 1 callers,",
-            "│     1 incompatible",
-            "│     <file-scope> b.py:1 — incompatible at line 3",
+            "│ syntax: ok",
+            "│ [ripwire check]",
+            "│ greet at a.py:1: params,broken-callers changed, params 2 -> 1; 1 callers, 1",
+            "│   incompatible",
+            "│   <file-scope> b.py:1 — incompatible at line 3",
         ]
     );
     Ok(())
@@ -725,10 +829,10 @@ fn a_multi_file_edit_names_the_file_above_each_verdict() -> TestResult {
     assert_eq!(
         rows_under_diff(&mut app, "+    │ two")?,
         [
-            "│   [a.py#1A2B]",
-            "│   syntax: ok",
-            "│   [b.py#3C4D]",
-            "│   syntax: error line 3: '(' was never closed",
+            "│ [a.py#1A2B]",
+            "│ syntax: ok",
+            "│ [b.py#3C4D]",
+            "│ syntax: error line 3: '(' was never closed",
         ]
     );
     Ok(())
@@ -768,8 +872,7 @@ fn every_syntax_error_row_under_a_diff_carries_the_error_colour() -> TestResult 
 /// `ls`, `glob` and `fetch`, so `todo`, `answer` and `get_context` fell through to `_`. The
 /// names come from the recorded sessions, so a tool a real run calls cannot go unlisted.
 #[test]
-fn every_tool_a_recorded_session_calls_has_its_own_glyph_and_hue() -> TestResult {
-    let theme = theme();
+fn every_tool_a_recorded_session_calls_has_its_own_glyph() -> TestResult {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sessions");
     let mut called = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(dir)? {
@@ -795,22 +898,15 @@ fn every_tool_a_recorded_session_calls_has_its_own_glyph_and_hue() -> TestResult
             !head.starts_with('⚙'),
             "{name} draws the generic gear: {head}"
         );
-        assert_ne!(
-            yi_tui::card::tool_hue(&theme, name),
-            theme.warning,
-            "{name} has no hue"
-        );
     }
     Ok(())
 }
 
 #[test]
-fn web_search_card_has_its_query_glyph_hue_and_citation_count() -> TestResult {
-    let theme = theme();
+fn web_search_card_has_its_query_glyph_and_citation_count() -> TestResult {
     let summary = ToolCell::summary_of("web_search", "latest Rust");
     assert!(summary.starts_with('⌕'), "{summary}");
     assert!(summary.contains("latest Rust"));
-    assert_eq!(yi_tui::card::tool_hue(&theme, "web_search"), theme.cyan);
     assert_eq!(yi_tui::cell::explore_verb("web_search"), Some("Search"));
     let digest = ToolCell::digest_of(
         "web_search",
@@ -969,11 +1065,11 @@ fn card_at_its_budget(screen: u16, budget: usize) -> TestResult {
             json!({ "exitCode": 0 }),
         );
         let rows = common::rows_sized(&mut app, 80, screen)?;
-        let head = (rows.iter().position(|row| row.starts_with("│ $ seq")))
+        let head = (rows.iter().position(|row| row.starts_with("$ seq")))
             .ok_or_else(|| format!("no card: {rows:#?}"))?;
         let body: Vec<&str> = (rows.iter().skip(head + 1))
-            .take_while(|row| row.starts_with('│'))
-            .map(|row| row.trim_start_matches('│').trim())
+            .map_while(|row| row.strip_prefix("│ "))
+            .map(|row| row.trim())
             .collect();
         let mut want: Vec<String> = text.iter().take(kept).cloned().collect();
         want.extend(more.map(|n| format!("… {n} more lines")));
@@ -1007,12 +1103,10 @@ fn a_failed_card_cut_past_the_runtime_elision_counts_once() -> TestResult {
         .filter(|row| row.contains("more lines"))
         .collect();
     assert_eq!(counts.len(), 1, "{rows:#?}");
-    let count = counts
-        .first()
-        .map_or("", |row| row.trim_start_matches('│').trim());
-    assert_eq!(count, "… 115 more lines", "{rows:#?}");
+    let count = counts.first().map_or("", |row| row.trim());
+    assert_eq!(count, "│ … 115 more lines", "{rows:#?}");
     let shown: Vec<&str> = (rows.iter())
-        .map(|row| row.trim_start_matches('│').trim())
+        .filter_map(|row| row.trim().strip_prefix("│ "))
         .filter(|row| row.starts_with("row "))
         .collect();
     let mut want: Vec<String> = (1..=7).map(|n| format!("row {n}")).collect();
@@ -1044,11 +1138,11 @@ fn a_failed_card_cut_short_of_the_runtime_elision_keeps_its_tail() -> TestResult
     );
     let rows = common::rows_sized(&mut app, 80, 24)?;
     let body: Vec<&str> = (rows.iter())
-        .map(|row| row.trim_start_matches('│').trim())
+        .filter_map(|row| row.trim().strip_prefix("│ "))
         .filter(|row| row.starts_with("row ") || row.ends_with("more lines"))
         .collect();
+    // The failure's first row is its reason and is drawn once, not again as a digest.
     let want = [
-        "row 1",
         "row 1",
         "row 2",
         "row 3",
@@ -1095,7 +1189,16 @@ fn a_recorded_sessions_results_fill_their_budgets() -> TestResult {
             .iter()
             .find(|(text, error)| text.contains(opens) && *error == failed))
         .ok_or_else(|| format!("no {opens} result in the session"))?;
-        let lines: Vec<&str> = text.lines().collect();
+        // A failing `exit code: N` row is the head's chip, so the card does not draw it again.
+        let chip = |line: &str| {
+            (line.trim().strip_prefix("exit code: "))
+                .is_some_and(|code| code.parse::<i64>().is_ok_and(|code| code != 0))
+        };
+        assert_eq!(text.lines().any(chip), failed, "{text}");
+        let mut lines: Vec<&str> = text.lines().filter(|line| !chip(line)).collect();
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
         let budget = yi_tui::budget::card_rows(36, failed);
         let second = (rows.iter().position(|row| row.contains(opens)))
             .ok_or_else(|| format!("no card opening {opens}: {rows:#?}"))?;
@@ -1237,6 +1340,13 @@ fn a_multi_line_command_is_coloured_from_its_own_lines() -> TestResult {
     use yi_tui::highlight::Token;
 
     let (mut app, theme) = (app(), theme());
+    // A head folds to two rows unless expanded; the lines below them are drawn in verbose.
+    for _ in 0..4 {
+        if app.mode() != TranscriptMode::Verbose {
+            app.cycle_mode();
+        }
+    }
+    assert_eq!(app.mode(), TranscriptMode::Verbose);
     started(&mut app, "s1", "bash", SCRIPT);
     ended(&mut app, "s1", "bash", "ok");
     let lines = app.reflowed(120);

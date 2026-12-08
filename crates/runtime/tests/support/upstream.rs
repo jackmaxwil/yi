@@ -134,7 +134,7 @@ pub(crate) fn root_at(
         },
     );
     // Invariant: a test judges the code, so its root admits by a fixed answer, not the machine's load.
-    host.admit_with(Arc::new(|_, _| Ok(())));
+    host.admit_with(Arc::new(|_, _| Ok(None)));
     Ok((session, host))
 }
 

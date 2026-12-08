@@ -13,6 +13,14 @@ fn theme() -> Theme {
     Theme::new(ColorTier::TrueColor, true)
 }
 
+/// The head row of rendered card rows: a multi-row card opens with a full-width rule above it.
+fn head_row(rows: &[String], width: usize) -> Option<&String> {
+    match rows.first() {
+        Some(first) if *first == "─".repeat(width) => rows.get(1),
+        first => first,
+    }
+}
+
 fn cell(details: serde_json::Value, status: ToolStatus) -> ToolCell {
     ToolCell {
         name: "ipython".to_owned(),
@@ -124,10 +132,8 @@ fn the_head_line_is_byte_identical_in_every_mode() -> TestResult {
     let expected = "⊙ python · df = pd.read_csv(\"data.csv\")";
     assert_eq!(head(&cell, 0), expected);
     let first = |mode| {
-        text(&Cell::Tool(cell.clone()).lines(120, &theme(), mode, 0))
-            .first()
-            .cloned()
-            .unwrap_or_default()
+        let rows = text(&Cell::Tool(cell.clone()).lines(120, &theme(), mode, 0));
+        head_row(&rows, 120).cloned().unwrap_or_default()
     };
     let normal = first(TranscriptMode::Normal);
     assert!(normal.contains("⊙ python  df = pd.read_csv"), "{normal}");
@@ -262,7 +268,7 @@ fn a_loud_failed_cell_is_bounded_and_its_lines_counted() -> TestResult {
         "{normal:?}"
     );
     assert!(
-        normal.first().is_some_and(|row| row.contains("↓ 49 lines")),
+        head_row(&normal, 120).is_some_and(|row| row.contains("↓ 49 lines")),
         "the count includes the traceback: {normal:?}"
     );
     let verbose = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0));

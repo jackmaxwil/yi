@@ -199,6 +199,7 @@ fn build_session(
     if faux {
         yi_runtime::lane::forbid_fetch();
     }
+    lanes::placeable(args, &home)?;
     let claiming = yi_types::trace::span("build_session.claim_lane");
     let claimed = claim_lane(args, &home, session_id);
     drop(claiming);
@@ -214,25 +215,15 @@ fn build_session(
     };
     let work = work_dir(lane.as_ref().map(|lane| lane.path().to_path_buf()), args);
     let settings = config();
-    let rules = (settings
-        .permissions
-        .as_ref()
-        .and_then(|p| p.allow.as_deref()))
-    .into_iter()
-    .flatten()
-    .map(|entry| {
-        let (tool, pattern) = entry
-            .split_once(' ')
-            .ok_or_else(|| format!("{entry:?} is not `TOOL PATTERN`"))?;
-        yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
-    })
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(|reason| Refused {
-        code: 2,
-        reason: format!("permissions.allow: {reason}"),
-        class: yi_types::telemetry::ErrorClass::RefusalConfig,
-    })?;
-    let wall = args.wall(&cwd, &work)?;
+    let configured = (settings.permissions.as_ref()).and_then(|p| p.allow.clone());
+    let rules = args.allow_rules(&configured.unwrap_or_default())?;
+    args.launch_name()?;
+    if let Some(tokens) = args.tokens {
+        session.set_token_lease(yi_types::plan::doc::TokenBudget(tokens));
+        session.charge_token_lease(args.reopen.spent);
+    }
+    let mut wall = args.wall(&cwd, &work)?;
+    let container = lanes::contain(args, lane.as_ref(), &mut wall)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(
             args.mode,
@@ -242,6 +233,7 @@ fn build_session(
             session.events_sender(),
         )
         .with_sandbox(yi_runtime::workspace_sandbox(&work, &home, None))
+        .with_wall(&wall)
         .with_session_store(&default_session_dir(args))
         .with_unattended(unattended)
         .with_egress(
@@ -269,13 +261,7 @@ fn build_session(
                 class: yi_types::telemetry::ErrorClass::RefusalConfig,
             })?;
     }
-    for glob in &args.scope {
-        broker.grant_scope(glob).map_err(|reason| Refused {
-            code: 2,
-            reason: format!("scope: {reason}"),
-            class: yi_types::telemetry::ErrorClass::RefusalConfig,
-        })?;
-    }
+    args.grant_scope(&broker, &cwd, &work)?;
     if prompts_close {
         broker.prompts_close_on_settle();
     }
@@ -373,13 +359,15 @@ fn build_session(
         eprintln!("warning: {why}");
     }
     yi_runtime::cache_miss::attach(&session);
-    session.set_lane(yi_runtime::lane::land::LaneHandle::new(
+    let lane = yi_runtime::lane::land::LaneHandle::new(
         lane,
         pool,
         configured_lanes().land,
         session.events_sender(),
         session.heartbeat_hook(),
-    ));
+    );
+    lane.hold_container(container);
+    session.set_lane(lane);
     Ok((session, host))
 }
 
@@ -653,6 +641,9 @@ fn attach_store(
         })
     }
     .map_err(|error| error.to_string())?;
+    if let Some(name) = args.name.clone().filter(|_| !target.exists) {
+        (lock_session(&store).set_name(Some(name))).map_err(|error| error.to_string())?;
+    }
     let id = lock_session(&store).metadata().id.clone();
     let attaching = yi_types::trace::span("attach_store.session");
     session
@@ -932,29 +923,39 @@ fn run_rpc(args: &Args) -> i32 {
 }
 
 fn run_acp(args: &Args) -> i32 {
-    if let Err(refused) = args.wall(&effective_cwd(args), &effective_cwd(args)) {
-        return exit_refused(refused);
-    }
+    let configured = (config().permissions.as_ref()).and_then(|p| p.allow.clone());
+    let launched = (args.wall(&effective_cwd(args), &effective_cwd(args)))
+        .and_then(|_| args.allow_rules(&configured.unwrap_or_default()))
+        .and_then(|_| args.name_free());
+    let name = match launched {
+        Ok(name) => name,
+        Err(refused) => return exit_refused(refused),
+    };
     let runtime = match current_thread() {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let build_args = args.clone();
+    let build_args = args.acp_launch();
     let defaults_args = args.clone();
+    let admit_args = build_args.clone();
     let build: yi_acp::SessionBuilder = {
         let runtime_handle = runtime.handle().clone();
-        std::sync::Arc::new(move |asker, shower, session| {
+        std::sync::Arc::new(move |asker, shower, session, words| {
             let _guard = runtime_handle.enter();
             let kind = acp_session_kind(build_args.headless);
-            build_session(&build_args, asker, shower, session, false, kind)
-                .map_err(|refused| format!("{} [{}]", refused.reason, refused.class))
+            let shown = |refused: Refused| format!("{} [{}]", refused.reason, refused.class);
+            let given = words.map_or_else(|| Ok(build_args.clone()), |w| build_args.with_words(w));
+            let args = given.and_then(|args| args.kept(session)).map_err(shown)?;
+            build_session(&args, asker, shower, session, false, kind).map_err(shown)
         })
     };
     let options = yi_acp::AcpOptions {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
         build,
+        admit: std::sync::Arc::new(move |words| admit_args.admit(words)),
         agent_version: env!("ARCHITECTURE_VERSION").to_owned(),
+        name,
         defaults: std::sync::Arc::new(move || {
             reload_config();
             let args = refreshed(&defaults_args);

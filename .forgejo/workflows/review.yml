@@ -40,15 +40,18 @@ jobs:
       - run: echo "REVIEW_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV" # zizmor: ignore[github-env] The value is a local timestamp, not event input.
       # Main's tree, never the PR's: this job holds yi-bot's token, whose comments count as rounds,
       # so a PR's own justfile, scripts or probes would judge themselves. The PR is read as data.
-      - uses: https://git.example.invalid/the image registry/actions-checkout@v4 # zizmor: ignore[unpinned-uses,artipacked] Mirror SHA is unverified offline; the review scripts fetch PR heads with the checkout's scoped token.
+      - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: main
           fetch-depth: 0
+          # Lenses read PR text in worktrees sharing this git dir, so no token is kept here; a fetch carries
+          # it in its own environment (forge_pr.forge_env).
+          persist-credentials: false
       # A job's HOME starts with no skills, and this copy is main's, not the PR's tree.
       - run: just install-skills
       - run: rustup show
       # The same dev build the live job reads from postmerge's `test` cache.
-      - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@v2 # zizmor: ignore[unpinned-uses] Forgejo mirror SHA is unverified offline.
+      - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: test
           cache-on-failure: true
@@ -75,8 +78,25 @@ jobs:
           REVIEW_CAP: ${{ vars.REVIEW_CAP }}
           # `sdk` makes each lens and refuter call through yi_sdk over `yi acp`; unset or `cli` runs `yi ask` (pr_review.ask_path).
           BOT_ASK: ${{ vars.BOT_ASK }}
+          # `on` tapes each call's forge and git reads, writes and model launches for the shadow steps below (#2546).
+          REVIEW_SHADOW: ${{ vars.REVIEW_SHADOW }}
         run: |
           set -euo pipefail
+          # One tape per call, so the shadow decides each from what that call read; the job's head is kept to run main's scripts.
+          # Invariant: each write the shadow needs ends `|| true`, so a full or unwritable temp directory never costs the round.
+          taped() {
+            if [ "${REVIEW_SHADOW:-}" = on ]; then
+              export QUEUE_TAPE="$RUNNER_TEMP/review-tape-$1.jsonl"
+              rm -f "$QUEUE_TAPE" || true
+              echo "$1 $2" >> "$RUNNER_TEMP/review-calls" || true
+            fi
+          }
+          rm -f "$RUNNER_TEMP/review-calls" || true
+          if [ "${REVIEW_SHADOW:-}" = on ]; then
+            git rev-parse HEAD > "$RUNNER_TEMP/review-job-head" || true
+          else
+            echo "review shadow: off (REVIEW_SHADOW is '${REVIEW_SHADOW:-}', not on)"
+          fi
           if [ -z "${FGJ_TOKEN:-}" ] || [ -z "${OPENROUTER_API_KEY:-}" ]; then
             echo "review: skipped, the REVIEW_BOT_TOKEN or OPENROUTER_API_KEY secret is not set"
             exit 0
@@ -84,9 +104,53 @@ jobs:
           login=$(fgj api --hostname git.example.invalid user | python3 -c 'import json,sys; print(json.load(sys.stdin).get("login", ""))')
           [ "$login" = yi-bot ] || { echo "review: fgj is signed in as '$login', not yi-bot"; exit 1; }
           if [ "${{ github.event_name }}" != pull_request_target ]; then
+            taped sweep sweep
             just pr sweep
             exit 0
           fi
           # The second call finishes a lens the first lost; a head a round read whole is read once and it says why.
+          taped 1 "review ${{ github.event.pull_request.number }}"
           just pr review ${{ github.event.pull_request.number }}
+          taped 2 "review ${{ github.event.pull_request.number }}"
           just pr review ${{ github.event.pull_request.number }}
+      # The review program in shadow over each call's tape: it decides again and launches nothing (#2546). Neither step can
+      # fail the job, and both fit the POST_SECS (5 minutes) a round leaves before the job's limit, so neither can push a
+      # round that ran to its clock past it; a cancelled job runs neither.
+      - name: review shadow
+        if: ${{ !cancelled() && vars.REVIEW_SHADOW == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          # No token in the env, and the checkout keeps none in .git/config: the program reads the tapes alone.
+          YI_REVIEW_MODEL: openrouter/anthropic/claude-haiku-5.5
+          YI_ROUND_AUTHORS: yi-bot,jack
+          REVIEW_CAP: ${{ vars.REVIEW_CAP }}
+          BOT_ASK: ${{ vars.BOT_ASK }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/review-calls" ]; then
+            echo "review shadow: skipped, no call was taped"
+            exit 0
+          fi
+          # Invariant: the review reads pull requests in scratch worktrees, so this is main's tree; checked out again all the same.
+          if ! git checkout -q --force --detach "$(cat "$RUNNER_TEMP/review-job-head")"; then
+            echo "review shadow: skipped, the job's own head could not be checked out again"
+            exit 0
+          fi
+          touch "$RUNNER_TEMP/review-shadow-ran"
+          while read -r name call; do
+            timeout -k 3 25 python3 scripts/review_program.py compare "$RUNNER_TEMP/review-tape-$name.jsonl" "$RUNNER_TEMP/review-shadow-$name.json" $call || true
+          done < "$RUNNER_TEMP/review-calls"
+      - name: review shadow report
+        if: ${{ !cancelled() && vars.REVIEW_SHADOW == 'on' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+        run: |
+          if [ ! -e "$RUNNER_TEMP/review-shadow-ran" ]; then
+            rm -f "$RUNNER_TEMP"/review-tape-*.jsonl
+            exit 0
+          fi
+          while read -r name call; do
+            timeout -k 3 20 python3 scripts/queue_shadow.py post "$RUNNER_TEMP/review-shadow-$name.json" "$RUNNER_TEMP/review-tape-$name.jsonl" review || true
+          done < "$RUNNER_TEMP/review-calls"

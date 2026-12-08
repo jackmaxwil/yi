@@ -366,6 +366,30 @@ async fn the_kernel_keeps_no_ipython_history() -> TestResult {
     Ok(())
 }
 
+/// A user cell's names came from a second listing cell after it, a round trip per call.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn names_ride_the_cell() -> TestResult {
+    let kernel = manager()?;
+    let counter = "_runs = [0]\nget_ipython().events.register('pre_run_cell', lambda info: _runs.__setitem__(0, _runs[0] + 1))";
+    kernel.execute(counter, ExecuteOptions::default()).await?;
+    kernel
+        .execute("answer = 42", ExecuteOptions::default())
+        .await?;
+    let names = kernel.names_after_cell().await.unwrap_or_default();
+    let runs = kernel
+        .execute("print(_runs[0])", ExecuteOptions::default())
+        .await?;
+    kernel.dispose().await;
+    assert!(names.iter().any(|name| name == "answer"), "{names:?}");
+    assert_eq!(
+        runs.stdout.trim(),
+        "2",
+        "a listing cell ran after the user cell"
+    );
+    Ok(())
+}
+
 /// Incident (#817): kernel code displayed an "image" whose data ended the kitty escape the
 /// console writes it into and made the terminal write the clipboard; the provider then
 /// refused it on every later request. A Pillow PNG through the same display still attaches.
@@ -882,5 +906,76 @@ async fn a_cells_displayed_image_and_html_reach_the_result() -> TestResult {
     );
     assert_eq!(shown.displays.len(), 1);
     assert_eq!(shown.displays[0].data, "<b>only html</b>");
+    Ok(())
+}
+
+/// Incident: a kernel that died of SIGSEGV inside CPython left no Python line in its stderr;
+/// fd 2 is ipykernel's pipe, so faulthandler must be armed on the saved copy at boot.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn a_kernel_boots_with_faulthandler_armed() -> TestResult {
+    let kernel = manager()?;
+    let armed = kernel
+        .execute(
+            "__import__('faulthandler').is_enabled()",
+            ExecuteOptions::default(),
+        )
+        .await?;
+    kernel.dispose().await;
+    assert_eq!(armed.result.as_deref(), Some("True"), "{armed:?}");
+    Ok(())
+}
+
+/// A kernel that dies under a cell reported only "Kernel has been shut down"; the report now
+/// carries the stderr it left. SIGKILL, because a fatal signal files a macOS crash report.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn a_kernel_killed_under_a_cell_reports_its_stderr() -> TestResult {
+    let kernel = manager()?;
+    let code = "import os, sys\n\
+        os.write(getattr(sys.stderr, '_original_stdstream_copy', 2), b'last words before the kill\\n')\n\
+        os.kill(os.getpid(), 9)";
+    let killed = kernel
+        .execute(code, ExecuteOptions::default())
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .ok_or("a cell that kills the kernel must fail")?;
+    assert!(
+        killed
+            .lines()
+            .any(|line| line == "last words before the kill"),
+        "{killed}"
+    );
+    assert!(
+        killed.contains("unexpected exit signal: 9 (SIGKILL)"),
+        "{killed}"
+    );
+    Ok(())
+}
+
+/// The same death by a real SIGSEGV; Linux only, since on macOS it files a crash report.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn a_kernel_killed_by_a_fatal_signal_reports_the_python_stack() -> TestResult {
+    let kernel = manager()?;
+    let died = kernel
+        .execute(
+            "import faulthandler\nfaulthandler._sigsegv()",
+            ExecuteOptions::default(),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .ok_or("a cell that segfaults the kernel must fail")?;
+    assert!(
+        died.contains("Fatal Python error: Segmentation fault"),
+        "{died}"
+    );
+    let frame = died
+        .lines()
+        .find(|line| line.ends_with(", line 2 in <module>"));
+    assert!(frame.is_some(), "the cell's own frame is missing: {died}");
     Ok(())
 }

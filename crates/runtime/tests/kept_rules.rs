@@ -482,7 +482,7 @@ async fn an_exact_write_call_is_no_write_grant_and_rides_no_argv() -> TestResult
     assert_eq!(gate.kept_rules().len(), 1, "{:?}", gate.kept_rules());
     let widen = widen_of(&gate, "touch x");
     let profile = gate
-        .sandbox_for(&project, &Wall::default(), &widen)
+        .sandbox_for(&project, &Wall::default(), &widen)?
         .ok_or("no profile")?;
     let (_, argv) = profile.wrap("true", &[]);
     let kept = format!("{:?} {argv:?}", gate.kept_writes());
@@ -684,7 +684,7 @@ async fn a_granted_dir_is_writable_and_its_sibling_is_not() -> TestResult {
     let gate = broker(&session, &project, sandbox, refuse);
     gate.grant_write(&granted.0)?;
     let profile = gate
-        .sandbox_for(&project, &Wall::default(), &gate.kept_writes())
+        .sandbox_for(&project, &Wall::default(), &gate.kept_writes())?
         .ok_or("no profile")?;
     let touch = |dir: &Path| {
         let target = dir.join("ORIG_HEAD.lock");

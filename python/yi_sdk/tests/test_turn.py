@@ -76,6 +76,13 @@ class Endings(unittest.TestCase):
         turn.feed(idle(record("m1", end="error", kind="quota", message="the provider's quota is spent")))
         self.assertEqual((turn.end().final, turn.answer.error), ("quota", "the provider's quota is spent"))
 
+    def test_a_root_stopped_at_its_token_limit_ends_lease_spent_not_cancelled(self):
+        # The record `yi acp --tokens` writes: the abort at the limit must not read as the caller's cancel.
+        said = "it spent its 99 token limit (--tokens): no tool call or model request past it runs"
+        turn = mine()
+        turn.feed(idle(record("m1", end="aborted", kind="lease_spent", message=said)))
+        self.assertEqual((turn.end().final, turn.answer.error, bool(turn.answer)), ("lease_spent", said, False))
+
     def test_a_schema_turn_that_ends_with_no_record_is_an_error(self):
         turn = mine(schema=list)
         turn.binary = "0.1100.0"
@@ -85,6 +92,18 @@ class Endings(unittest.TestCase):
         self.assertEqual((a.final, a.value, bool(a)), ("error", None, False))
         self.assertIn("did not answer the schema", a.error)
         self.assertIn("0.1100.0", a.error)
+        with self.assertRaises(yi_sdk.Failed):
+            a.require()
+
+    def test_a_checked_turn_whose_record_has_no_check_result_is_an_error(self):
+        turn = mine()
+        turn.binary, turn.check = "0.1100.0", ["cargo test"]
+        turn.feed(said("all green"))
+        turn.feed(idle(record("m1")))
+        a = turn.end()
+        self.assertEqual((a.final, a.check, bool(a)), ("error", None, False))
+        self.assertIn("0.1100.0", a.error)
+        self.assertIn("too old for check=", a.error)
         with self.assertRaises(yi_sdk.Failed):
             a.require()
 

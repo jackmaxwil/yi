@@ -198,6 +198,7 @@ fn harness_with(options: HarnessOptions) -> std::io::Result<Harness> {
     let receiver_sink = Arc::clone(&receivers);
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth,
         max_depth,
@@ -1586,6 +1587,7 @@ fn asking_family(parent: &Arc<AgentSession>) -> std::io::Result<AskingFamily> {
     let kept = store.clone();
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
@@ -2454,6 +2456,7 @@ async fn a_service_whose_kernel_dies_respawns_with_its_pending_mail() -> TestRes
     let (events, _keep) = tokio::sync::broadcast::channel(256);
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,
@@ -3921,38 +3924,47 @@ fn wired_scripted(
     )
     .with_sandbox(sandbox);
     yi_runtime::admission::fix_roomy_sample();
-    let host = yi_runtime::attach_runtime(
-        &mut session,
-        yi_runtime::RuntimeWiring {
-            compact: Default::default(),
-            provider: Arc::clone(&provider),
-            system_prompt: String::new(),
-            tool_execution: ExecutionMode::Sequential,
-            cwd: root.join("project"),
-            home: root.join("home"),
-            lane_slots: 1,
-            broker: Some(Arc::new(broker)),
-            tools: Arc::new(yi_tools::builtin_tools),
-            depth,
-            max_depth,
-            rlm_dir: root.join("rlm"),
-            family_dir: None,
-            summarizer: None,
-            exits_idle: false,
-            advisor: None,
-            plan_stale_turns: None,
-            plans_dir: Some(root.join("plans")),
-            parent_link: None,
-            wall,
-            auto_background: None,
-            deadline: None,
-            kernel_prewarm: false,
-            mcp_read: None,
-            sessions_dir: None,
-            kernels: yi_runtime::fetch::KernelServiceMap::new(),
-        },
-    );
+    let mut wiring = root_wiring(root, Arc::clone(&provider), wall, (depth, max_depth));
+    wiring.broker = Some(Arc::new(broker));
+    let host = yi_runtime::attach_runtime(&mut session, wiring);
     (session, provider, host)
+}
+
+/// A root's wiring over `root/project` with no broker, at `depth` of `max_depth`.
+pub(crate) fn root_wiring(
+    root: &std::path::Path,
+    provider: Arc<ProviderStream>,
+    wall: yi_runtime::Wall,
+    (depth, max_depth): (u8, u8),
+) -> yi_runtime::RuntimeWiring {
+    yi_runtime::RuntimeWiring {
+        compact: Default::default(),
+        provider,
+        system_prompt: String::new(),
+        tool_execution: ExecutionMode::Sequential,
+        cwd: root.join("project"),
+        home: root.join("home"),
+        lane_slots: 1,
+        broker: None,
+        tools: Arc::new(yi_tools::builtin_tools),
+        depth,
+        max_depth,
+        rlm_dir: root.join("rlm"),
+        family_dir: None,
+        summarizer: None,
+        exits_idle: false,
+        advisor: None,
+        plan_stale_turns: None,
+        plans_dir: Some(root.join("plans")),
+        parent_link: None,
+        wall,
+        auto_background: None,
+        deadline: None,
+        kernel_prewarm: false,
+        mcp_read: None,
+        sessions_dir: None,
+        kernels: yi_runtime::fetch::KernelServiceMap::new(),
+    }
 }
 
 fn gate_rule_root(label: &str, rule: Option<&str>) -> Result<Scratch, Box<dyn Error>> {
@@ -4125,6 +4137,8 @@ async fn a_sandboxed_session_admits_a_check_it_would_only_contain() -> TestResul
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
@@ -4167,6 +4181,8 @@ async fn a_wired_sessions_check_runs_in_its_sandbox_under_its_wall() -> TestResu
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let wall = yi_runtime::Wall {
@@ -4257,6 +4273,8 @@ async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
         sealed: Vec::new(),
         host_owned: Vec::new(),
         spared: Vec::new(),
+        walled: Vec::new(),
+        scope: None,
         loopback: None,
     };
     let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));

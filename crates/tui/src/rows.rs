@@ -19,7 +19,7 @@ pub(crate) fn context_numbered(line: &str) -> Option<(&str, &str)> {
 }
 
 fn numbered_by(line: &str, sep: char) -> Option<(&str, &str)> {
-    let (number, text) = line.split_once(sep)?;
+    let (number, text) = line.trim_start().split_once(sep)?;
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some((number, text))
 }
 
@@ -41,6 +41,7 @@ pub(crate) fn grep_context_row(line: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn pathed_row(line: &str, sep: char) -> Option<(&str, &str, &str)> {
+    let line = line.trim_start();
     let (at, _) = line.match_indices(sep).find(|(at, _)| {
         let rest = line.get(at.saturating_add(1)..).unwrap_or_default();
         let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
@@ -56,5 +57,6 @@ fn pathed_row(line: &str, sep: char) -> Option<(&str, &str, &str)> {
 pub(crate) fn counted(digest: &str) -> Option<(&str, &str)> {
     let (count, noun) = digest.split_once(' ')?;
     let numeric = !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit());
-    (numeric && !noun.is_empty() && !noun.contains(' ')).then_some((count, noun))
+    let word = !noun.is_empty() && noun.bytes().all(|b| b.is_ascii_alphabetic());
+    (numeric && word).then_some((count, noun))
 }

@@ -21,8 +21,9 @@ use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{BODY, LABEL, META, colour};
 use yd_ui::win::{Hub, Win, dispatch};
 
+use super::agents::Table;
 use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{line, model_name};
+use crate::chat::messages::{Frame, line, model_name};
 
 /// Opens a chat pane on a child agent beside its parent's, or brings the open one forward.
 pub const OPEN: CommandId = CommandId("agents.open-chat");
@@ -141,21 +142,30 @@ pub fn open_spawned(win: &mut Win, tx: &mut Tx, thread: &ThreadId, agent: &Agent
     }
 }
 
-/// Under a step that started a child: the way into that child's own chat.
-pub fn spawned(key: &str, tokens: &Tokens, thread: &Thread, call: &str) -> Option<El> {
-    let by = |agent: &&Agent| agent.spawned_by.as_ref().map(CallId::as_str) == Some(call);
-    let agent = thread.agents.iter().find(by)?;
-    let (id, name) = (agent.id.clone(), agent.update.name.clone());
-    let thread = thread.id.clone();
-    let words = format!("Open {}'s chat", line(&name, 40));
-    let link = text(words.clone())
-        .key(format!("{key}.spawned.{}", id.as_str()))
-        .font(META)
-        .color(colour(tokens.accent))
-        .cursor(Cursor::Pointer)
-        .label(words)
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| open_spawned(win, tx, &thread, &id));
-    Some(row().h(16.0).pl(19.0).center_y().child(link))
+/// Under a step that started children: their table. With no `call`, the children of the shown
+/// transcript that no step is recorded for, which the open turn ends with.
+pub fn spawned(frame: &Frame<'_>, call: Option<&str>) -> Option<El> {
+    let shown = |agent: &&Agent| std::ptr::eq(&agent.transcript, frame.transcript);
+    let owner = frame
+        .thread
+        .agents
+        .iter()
+        .find(shown)
+        .map(|agent| &agent.id);
+    let by = |agent: &&Agent| match call {
+        Some(call) => agent.spawned_by.as_ref().map(CallId::as_str) == Some(call),
+        None => agent.spawned_by.is_none() && agent.parent.as_ref() == owner,
+    };
+    let children: Vec<&Agent> = frame.thread.agents.iter().filter(by).collect();
+    let table = Table {
+        key: frame.key,
+        pane: frame.pane,
+        tokens: frame.tokens,
+        thread: frame.thread,
+        now: frame.now,
+        asked: frame.asked,
+    };
+    table.view(call.unwrap_or("unrecorded"), &children)
 }
 
 /// In an Agents pane: the agent row just opened, as a zero-size element whose first layout

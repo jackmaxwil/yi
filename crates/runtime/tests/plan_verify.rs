@@ -1202,3 +1202,56 @@ mod caps {
         Ok(())
     }
 }
+
+const VERIFIER_BIN: &str = "PLAN_VERIFY_DOCKER_BIN";
+
+/// Dies with a contained session's plan check run here or sent to a container that does not
+/// mount the verifier's copy: it runs in a one-shot container of the session's image over the
+/// copy, and that container is removed after the red check.
+#[test]
+fn a_contained_sessions_plan_check_runs_in_a_one_shot_container_over_its_copy() -> TestResult {
+    let bin = Scratch::new("yi-verify-docker")?;
+    let path = crate::node::logging_docker(&bin)?;
+    let child = crate::support::rerun_test(
+        "plan_verify::contained_verifier_child",
+        &[(VERIFIER_BIN, bin.as_os_str()), ("PATH", path.as_os_str())],
+    )?;
+    let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
+    assert!(child.status.success(), "docker saw:\n{calls}");
+    let checks = crate::node::one_shot_checks(&calls)?;
+    assert!(
+        checks.iter().all(|c| c.contains("-- alpine:3.20 -c ")),
+        "{checks:?}"
+    );
+    Ok(())
+}
+
+/// The verifier run the contained test reads, in a process whose PATH starts at the fake docker.
+#[test]
+fn contained_verifier_child() -> TestResult {
+    if std::env::var_os(VERIFIER_BIN).is_none() {
+        return Ok(());
+    }
+    let temp = Scratch::new("yi-verify-contained")?;
+    let artifacts = Artifacts::under(&temp);
+    let check = put(&artifacts, &manifest("exit 3", 5_000, &[]))?;
+    let contract = cmd_contract(check, 5_000)?;
+    let wall = yi_runtime::Wall {
+        container: Some("yi-root".to_owned()),
+        image: Some(yi_runtime::node::Image::new("alpine:3.20")?),
+        ..yi_runtime::Wall::default()
+    };
+    let checker = yi_runtime::goal::Checker::new(None, None, wall);
+    let snapshot = Snapshot {
+        id: "tree:test",
+        root: &temp,
+        output: None,
+        artifacts: &artifacts,
+    };
+    let verdict =
+        Verifier::new(5_000)
+            .with_checker(checker)
+            .run(&token(&contract)?, &contract, &snapshot);
+    assert!(!verdict.lines().is_empty(), "the check never ran");
+    Ok(())
+}

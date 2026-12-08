@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""The merge queue's tick as a program: one Snapshot read, `reconcile` deciding Acts from it alone, and an executor.
+"""The merge queue's tick as a program: `acts_of` deciding Acts over a Snapshot, and `perform` doing them.
 
-    queue_program.py --selfcheck   every recorded and hand case through the live tick and through this, write by write
+    queue_program.py run           one live tick: each act done as it is decided, each read made where `pr_queue.main` makes it
+    queue_program.py --selfcheck   the rows, heartbeat and git cases through `pr_queue.main`, `run` and the shadow's path
 
-It runs nowhere yet: it sits beside scripts/pr_queue.py, whose tables, facts and act code it reuses, until a week
-in shadow beside the live tick compares the two on the forge (#2546)."""
+Nothing calls `run` yet: it sits beside scripts/pr_queue.py, whose tables, facts, readers and act code it reuses, until a
+week in shadow (`read`, then `reconcile` over the frozen snapshot, then `perform` over that list) compares the two on the
+forge (#2546) and queue.yml moves onto it (#2744). `run` keeps the listing for its report as the live tick does, and
+re-reads only what that tick re-reads. Where it differs: a read that fails while deciding exits 1 with its message on
+stderr where the live tick may print a traceback. What the selfcheck cannot see: stderr; a stopped tick's message past
+300 characters; a candidate pushed with the same tree and message on a different parent (`push_row`); and when within a
+tick the clock is read, since each tick's clock stands still."""
 import contextlib, dataclasses, functools, inspect, io, json, os, pathlib, re, subprocess, sys, tempfile, textwrap, time
 from unittest import mock
 
@@ -31,16 +37,12 @@ def read_candidate():
     tip = q.git("rev-parse", f"origin/{q.CANDIDATE}").stdout.strip()
     in_main = q.git("merge-base", "--is-ancestor", tip, "origin/main", check=False).returncode == 0
     body = q.git("log", "-1", "--format=%B", tip).stdout
-    base = q.base_of(tip, body, in_main)
-    retries = q.RETRY.findall(body)
-    return {"candidate": tip, "in_main": in_main, "base": base, "members": q.members_of(tip, base) if base else [],
+    base, retries = q.base_of(tip, body, in_main), q.RETRY.findall(body)
+    if base is None:
+        return {"candidate": tip, "base": None}
+    return {"candidate": tip, "in_main": in_main, "base": base, "members": q.members_of(tip, base),
             "lanes": forge_pr.head_jobs(forge_pr.repo(), tip), "time": int(q.git("log", "-1", "--format=%ct", tip).stdout.strip()),
             "retries": int(retries[-1]) if retries else 0}
-
-
-def read_main():
-    q.git("fetch", "-q", "origin", "main")
-    return q.git("rev-parse", "origin/main").stdout.strip()
 
 
 def read_holds(number, base, reviewed, head, merged):
@@ -52,46 +54,79 @@ def read_holds(number, base, reviewed, head, merged):
     return merged[number, base](reviewed, head)
 
 
+def aloud(read, *args):
+    """`read`'s answer, the lines it printed, and the error it raised after them, if any: the tick says the lines where the
+    live tick prints them, not when the snapshot is read."""
+    answer, err = None, None
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        try:
+            answer = read(*args)
+        except (Exception, SystemExit) as raised:
+            err = raised
+    return answer, said.getvalue().splitlines(), err
+
+
+def told(snap, kind, *args, also=(), pr=None):
+    """A read made `aloud`: the lines it printed said as `pr`'s (none: the tick's), then its answer or its failure."""
+    answer, heard, err = snap.get(kind, *args, also=also)
+    yield from (Act("say", pr, line) for line in heard)
+    if err is not None:
+        raise err
+    return answer
+
+
 # The closed set of reads a tick asks the forge and git, by kind; a snapshot holds each answer under (kind, *args).
 READS = {
+    "fetch": lambda: q.git("fetch", "-q", "origin", "main").returncode,
     "open": lambda: q.listing(forge_pr.open_pulls(), "the open pull requests"),
-    "main": read_main,
+    "main": lambda: q.git("rev-parse", "origin/main").stdout.strip(),
     "candidate": read_candidate,
     "notes": lambda number: pr_review.comments(forge_pr.repo(), number, q.FORGE_SECS),
     "statuses": lambda sha: forge_pr.status_rows(forge_pr.repo(), sha, timeout=q.FORGE_SECS),
     "holds": read_holds,
     "timeline": lambda number: q.timeline(number, q.FORGE_SECS),
     "bots": forge_pr.bots,
-    "parent": q.parent_of,
+    "parent": lambda base, every: aloud(q.parent_of, base, every),
     "in_main": lambda sha: q.git("merge-base", "--is-ancestor", sha, "origin/main", check=False).returncode == 0,
     "records": lambda watched, now: q.job_records(watched, now, lambda found: len(q.finished(found)) >= 3),
-    "alarm": lambda watched: forge_pr.alarm_of(forge_pr.repo(), q.beat_title(watched)),
+    "repo": lambda: forge_pr.repo(),
+    "alarm": lambda watched, repo: forge_pr.alarm_of(repo, q.beat_title(watched)),
+    "who": lambda: frozenset(pr_review.authors()),
+    # Invariant: pr_queue's own readers, so each makes the reads, and fails, exactly where `observe` does.
+    "order": lambda pulls: aloud(q.order, pulls),
+    "jobs": lambda sha, pr: forge_pr.jobs_of(pr),
+    "unreviewed": lambda number, pr: pr_review.unreviewed(number, pr),
+    "said": q.already_said,
 }
 
 
 @dataclasses.dataclass(frozen=True)
 class Snapshot:
     """Everything one tick decides from. `answers` maps a read to its answer or the error it raised; while `reading`, a
-    read not yet held is made and kept, and once frozen a missing one is Unread."""
-    now: float
+    read not yet held is made and kept, and once frozen a missing one is Unread. A live one (`keeps` set) makes every
+    read of a kind outside `keeps` again each time it is asked, and runs on the clock (`now` None)."""
+    now: float | None
     queue: str
     report: bool
     rows: str
-    who: frozenset
+    who: frozenset | None
     answers: dict
     watched: str = "autofix.yml"
     reading: bool = False
     merged: dict = dataclasses.field(default_factory=dict, compare=False)
     paths: dict = dataclasses.field(default_factory=dict, compare=False)
+    # Invariant: another bot's program (scripts/review_program.py) holds its own closed set of reads in the same snapshot.
+    reads: dict = dataclasses.field(default=None, compare=False)
+    keeps: tuple | None = None
 
     def get(self, kind, *args, also=()):
         """The answer to read `kind` of `args`; `also` is what the read needs beside its key (the listing, the clock)."""
         key = (kind, *args)
-        if key not in self.answers:
+        if key not in self.answers or self.keeps is not None and kind not in self.keeps:
             if not self.reading:
                 raise Unread(f"the snapshot holds no {kind} {args}")
             try:
-                self.answers[key] = ("ok", READS[kind](*args, *also))
+                self.answers[key] = ("ok", (self.reads or READS)[kind](*args, *also))
             except (Exception, SystemExit) as err:
                 self.answers[key] = ("raised", err)
         held, answer = self.answers[key]
@@ -100,10 +135,14 @@ class Snapshot:
         return answer
 
 
+def switches():
+    queue, report, rows = q.switches()
+    return {"queue": queue, "report": report, "rows": rows, "who": None}
+
+
 def read(now=None, watched="autofix.yml"):
     """The snapshot of the forge and git as a tick finds them: it asks exactly what `reconcile` asks, by running it once."""
-    snap = Snapshot(now=time.time() if now is None else now, queue=os.environ.get("MERGE_QUEUE", "off"), report=os.environ.get("STATE_REPORT") == "on",
-                    rows=q.rows_mode(), who=frozenset(pr_review.authors()), answers={}, watched=watched, reading=True)
+    snap = Snapshot(now=time.time() if now is None else now, **switches(), answers={}, watched=watched, reading=True)
     transport = forge_pr.fgj_api
 
     def kept(method, path, payload=None, timeout=None):
@@ -114,6 +153,17 @@ def read(now=None, watched="autofix.yml"):
     with mock.patch.object(forge_pr, "fgj_api", kept):
         reconcile(snap)
     return dataclasses.replace(snap, reading=False)
+
+
+def live():
+    """The snapshot a live tick reads through: each read made when the tick asks it, and only the listing kept, as
+    `pr_queue.main` keeps `obs["open"]` for its report; the comments `observe` read go to the report as `report` takes them."""
+    return Snapshot(now=None, **switches(), answers={}, reading=True, keeps=("open",))
+
+
+def timed(snap):
+    """`snap` on its own clock; a live one on the clock as it reads now, where the live tick reads `time.time()`."""
+    return snap if snap.now is not None else dataclasses.replace(snap, now=time.time())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -133,20 +183,8 @@ def labels(pr):
 
 
 def holder(snap, pr):
-    number, base = pr["number"], pr["base"]["ref"]
-    return lambda reviewed, head: snap.get("holds", number, base, reviewed, head, also=(snap.merged,))
-
-
-def owes(snap, pr, notes):
-    """What the rounds still owe before a merge, as `pr_review.unreviewed` reads it."""
-    if pr_review.MODE != "blocking":
-        return []
-    return pr_review.ready_problems(pr_review.rounds_of(notes, snap.who, pr["number"]), pr["head"]["sha"], holder(snap, pr))
-
-
-def jobs(snap, sha):
-    rows = snap.get("statuses", sha)
-    return {forge_pr.UNREAD: "pending"} if rows is None else forge_pr.job_states(forge_pr.as_jobs(rows))
+    number, base, merged = pr["number"], pr["base"]["ref"], snap.merged if snap.keeps is None else {}
+    return lambda reviewed, head: snap.get("holds", number, base, reviewed, head, also=(merged,))
 
 
 def state(found, off=""):
@@ -154,110 +192,143 @@ def state(found, off=""):
     return (row[0], row[2], found["since"], row[3]) if row else ("none", "person", found["since"], 0)
 
 
-def consents(snap, pr, events):
-    """`pr_queue.rowed` over the snapshot: a bot's `queue` label is the owner's consent while the row would add it now."""
-    try:
-        if snap.rows != "on":
-            return False
-        bare, number = {**pr, "labels": [label for label in pr.get("labels") or [] if label["name"] != q.LABEL]}, pr["number"]
-        notes, rows, holds = snap.get("notes", number), snap.get("statuses", pr["head"]["sha"]), holder(snap, pr)
-        if rows is None:
-            raise SystemExit(forge_pr.UNREAD)
-        found = q.facts(bare, notes, rows, holds, snap.who)
-        return q.judge(bare, found, notes, rows, holds, snap.who, lambda: events, lambda: snap.get("bots", number))[1] == "enqueue"
-    except (Exception, SystemExit) as err:
-        print(f"queue: #{pr['number']}'s `{q.LABEL}` from the bot is not counted, since the row could not read it: {err}"[:300])
-        return False
-
-
-def tick_acts(snap, off=""):
-    """`observe`, `step` and the dequeues, over the snapshot: the dequeues, then the candidate's one action."""
-    every, acts, notes, pulls = snap.get("open"), [], {}, []
+def tick_acts(snap, held, off=""):
+    """`observe` and `step` over the snapshot, each read where `observe` makes it and each dequeue as it is decided;
+    `held` takes the comments read here, which the report reuses as `report` does."""
+    snap.get("fetch")
+    every, pulls = snap.get("open"), []
     for pr in q.queued_pulls(every):
         if "autofix:failed" not in labels(pr):
-            notes[pr["number"]] = snap.get("notes", pr["number"])
-        if reason := q.dequeue_reason(pr, notes.get(pr["number"], []), snap.who):
-            acts.append(Act("dequeue", pr, reason))
+            held[pr["number"]] = snap.get("notes", pr["number"])
+        who = None if "autofix:failed" in labels(pr) else snap.get("who")
+        if reason := q.dequeue_reason(pr, held.get(pr["number"], []), who):
+            yield Act("dequeue", pr, reason)
         else:
             pulls.append(pr)
     obs = {"candidate": None, "in_main": False, "base": None, "main": snap.get("main"), "stale_member": None, "lanes": {},
-           "age_minutes": 0, "retries": 0, "members": [], "queued": [], "pulls": pulls, "open": every, "notes": notes}
+           "age_minutes": 0, "retries": 0, "members": [], "queued": [], "pulls": pulls, "open": every, "notes": held}
     if found := snap.get("candidate"):
         if found["base"] is None:
-            acts.append(Act("stop", what=f"queue: {q.CANDIDATE} at {found['candidate'][:10]} is in main under a refused base marker, so its "
-                                         f"members are unreadable; take `{q.LABEL}` off and close their issues by hand, then delete the ref"))
-            return acts
-        obs.update({k: v for k, v in found.items() if k != "time"}, age_minutes=(snap.now - found["time"]) / 60)
-        obs["stale_member"] = q.stale_member(obs["members"], pulls, lambda number, pr: owes(snap, pr, notes[number]))
+            raise SystemExit(f"queue: {q.CANDIDATE} at {found['candidate'][:10]} is in main under a refused base marker, so its "
+                             f"members are unreadable; take `{q.LABEL}` off and close their issues by hand, then delete the ref")
+        obs.update({k: v for k, v in found.items() if k != "time"}, age_minutes=(timed(snap).now - found["time"]) / 60)
+        obs["stale_member"] = q.stale_member(obs["members"], pulls, lambda number, pr: snap.get("unreviewed", number, also=(pr,)))
     else:
-        dated = []
-        for pr in pulls:
-            events = snap.get("timeline", pr["number"])
-            if at := q.enqueue_time(events, functools.cache(lambda pr=pr, events=events: consents(snap, pr, events))):
-                dated.append((at, pr))
-        for _, pr in sorted(dated, key=lambda pair: pair[0]):
-            head, said = pr["head"]["sha"], notes[pr["number"]]
-            problem = q.eligible_problem(pr, jobs(snap, head), owes(snap, pr, said))
+        dated = yield from told(snap, "order", also=(pulls,))
+        for pr in dated:
+            head = pr["head"]["sha"]
+            problem = q.eligible_problem(pr, snap.get("jobs", head, also=(pr,)), []) or \
+                next((err.strip() for err in snap.get("unreviewed", pr["number"], also=(pr,))), None)
             if problem is None and snap.get("in_main", head):
                 problem = "its head is already in main"
-            if problem is None and snap.queue == "shadow" and q.landing_said(said, head):
+            if problem is None and snap.queue == "shadow" and snap.get("said", pr["number"], head):
                 problem = "shadow already said it would land"
-            if not problem:
+            if problem:
+                yield Act("say", what=f"queue: #{pr['number']} skipped: {problem}")
+            else:
                 obs["queued"].append(pr)
-    row = RULES.first(obs, off)
-    return acts + [Act("tick", what=(row[2] if row else "none", obs, snap.queue))]
+    action, why = q.step(obs, off)
+    yield Act("say", what=f"queue: {action} ({why}){' ' + obs['stale_member'] if obs['stale_member'] else ''}")
+    yield Act("tick", what=(action, obs, snap.queue))
 
 
-def pr_acts(snap, pr, every, off=""):
-    """`report`'s one PR over the snapshot: its `yi/state`, its `yi/would`, and under rows `on` the act it owes."""
-    number, base, head = pr["number"], pr["base"]["ref"], pr["head"]["sha"]
-    notes, rows, holds = snap.get("notes", number), snap.get("statuses", head), holder(snap, pr)
-    parent = snap.get("parent", base, also=(every,)) if snap.rows != "off" and base != "main" else None
+def pr_acts(snap, pr, every, who, held, off=""):
+    """`report`'s one PR over the snapshot, reading what `report` reads in its order: its `yi/state`, its `yi/would`, and
+    under rows `on` the act it owes."""
+    number, base, head, parent = pr["number"], pr["base"]["ref"], pr["head"]["sha"], None
+    notes = held[number] if number in held else snap.get("notes", number)
+    if snap.rows != "off" and base != "main":
+        parent = yield from told(snap, "parent", base, also=(every,), pr=pr)
+    rows, holds = snap.get("statuses", head), holder(snap, pr)
     if rows is None:
         raise SystemExit(forge_pr.UNREAD)
-    found, act, acts = q.facts(pr, notes, rows, holds, snap.who, parent), None, []
+    found, act = q.facts(pr, notes, rows, holds, who, parent), None
     if snap.rows != "off":
-        found, act = q.judge(pr, found, notes, rows, holds, snap.who, lambda: snap.get("timeline", number), lambda: snap.get("bots", number))
+        found, act = q.judge(pr, found, notes, rows, holds, who, lambda: snap.get("timeline", number), lambda: snap.get("bots", number))
     name, owner, since, clock = state(found, off)
     for context, text in ((q.STATE, snap.report and q.describe(name, owner, since, clock, snap.now)),
                           (q.WOULD, snap.rows != "off" and q.would_text(name, act, since, rows))):
         if text and q.said(q.old_status(rows, context)) != q.said(text):
-            acts.append(Act("status", pr, (rows, context, text)))
-    return acts + ([Act(act, pr, notes)] if act and snap.rows == "on" else [])
+            yield Act("status", pr, (rows, context, text))
+    if act and snap.rows == "on":
+        yield Act(act, pr, notes)
 
 
 def beat_acts(snap):
     if snap.rows != "on":
-        return []
+        return
+    snap = timed(snap)
     try:
-        records, have = snap.get("records", snap.watched, also=(snap.now,)), snap.get("alarm", snap.watched)
+        repo = snap.get("repo")
+        records, have = snap.get("records", snap.watched, also=(snap.now,)), snap.get("alarm", snap.watched, also=(repo,))
         if have is False:
             raise SystemExit("the forge did not list the open issues")
         owed = q.beat(snap.watched, records, have, snap.now)
     except (Exception, SystemExit) as err:
-        print(f"heartbeat: {snap.watched} unread, so nothing is said of it: {err}"[:300])
-        return []
-    return [Act("beat", what=(snap.watched, owed, have))] if owed else []
+        yield Act("say", what=f"heartbeat: {snap.watched} unread, so nothing is said of it: {err}"[:300])
+        return
+    if owed:
+        yield Act("beat", what=(snap.watched, owed, have, repo))
+
+
+def deciding(snap, off=""):
+    """The tick and its report, as `pr_queue.main` runs them inside its try: a failure ends both in a `stop`."""
+    ticking, held = snap.queue in ("shadow", "on"), {}
+    try:
+        if ticking:
+            try:
+                yield from tick_acts(snap, held, off)
+            # Invariant: `pr_queue.tick` says an unanswered read of its observation as the queue's own stop.
+            except forge.Unanswered as err:
+                raise SystemExit(f"queue: {err}") from err
+        else:
+            yield Act("say", what=f"queue: MERGE_QUEUE is {snap.queue}; nothing to do but the state report and the rows")
+        if snap.report or snap.rows != "off":
+            every, snap = snap.get("open"), timed(snap)
+            who = snap.get("who")
+            for pr in every:
+                try:
+                    yield from pr_acts(snap, pr, every, who, held, off)
+                except Skipped:
+                    yield None
+                # Invariant: one PR's unread fact skips that PR alone, as the live report does.
+                except (Exception, SystemExit) as err:
+                    yield Act("say", what=f"queue: no state for #{pr['number']}: {err}"[:300])
+            if snap.report:
+                yield Act("say", what=len(every))
+    except (Exception, SystemExit) as err:
+        yield Act("stop", what=str(err))
+
+
+class Halted(BaseException):
+    """Thrown into a live tick's acts where one of them failed: the phase it is in decides nothing more."""
+
+
+class Skipped(BaseException):
+    """Thrown into a live tick's acts where one PR's act failed: nothing more is decided for that PR."""
+
+
+def acts_of(snap, off=""):
+    """The tick's acts as it decides them, then the heartbeat's, as `pr_queue.main`'s finally runs it after any failure,
+    an interrupt in a read included, which is raised again once the heartbeat is done."""
+    raised = None
+    for phase in (deciding(snap, off), beat_acts(snap)):
+        try:
+            yield from phase
+        except Halted:
+            yield None
+        except GeneratorExit:
+            raise
+        except BaseException as err:
+            raised = err
+    if raised is not None:
+        raise raised
 
 
 def reconcile(snap, off=""):
-    """The tick's acts, in the order the live tick does them, from the snapshot alone; `off` switches one table row off."""
-    acts, ticking = [], snap.queue in ("shadow", "on")
-    try:
-        if ticking:
-            acts += tick_acts(snap, off)
-        if ticking or snap.report or snap.rows != "off":
-            every = snap.get("open")
-            for pr in every:
-                try:
-                    acts += pr_acts(snap, pr, every, off)
-                # Invariant: one PR's unread fact skips that PR alone, as the live report does.
-                except (Exception, SystemExit) as err:
-                    print(f"queue: no state for #{pr['number']}: {err}"[:300])
-    # Invariant: any failure before the acts ends the tick but not the heartbeat, as `pr_queue.main`'s finally does.
-    except (Exception, SystemExit) as err:
-        acts.append(Act("stop", what=str(err)))
-    return acts + beat_acts(snap)
+    """The tick's acts from the snapshot alone, in the order the live tick does them, without the lines it prints;
+    `off` switches one table row off."""
+    return [act for act in acts_of(snap, off) if act.kind != "say"]
 
 
 DO = {
@@ -268,34 +339,53 @@ DO = {
     "enqueue": lambda act: q.do(act.pr, "enqueue", act.what),
     "promote": lambda act: q.do(act.pr, "promote", act.what),
     "repoint": lambda act: q.do(act.pr, "repoint", act.what),
-    "beat": lambda act: q.beat_do(*act.what, forge_pr.repo()),
+    "beat": lambda act: q.beat_do(*act.what),
 }
-KINDS = tuple(DO)
+KINDS = (*DO, "say")
 TICK = ("dequeue", "stop", "tick")
 
 
 def perform(acts, unread=None):
     """Do the acts as the live tick would: a tick act that fails stops all but the heartbeat, a PR's failure that PR alone.
-    An act that needed a read the snapshot lacks fails the same way and is named in `unread`."""
-    failed, skipped, unread = None, set(), [] if unread is None else unread
+    An act that needed a read the snapshot lacks fails the same way and is named in `unread`. A line that cannot be
+    printed fails as its PR's act, or as a tick act when it has none. `acts` may be decided as they are done (`acts_of`);
+    a `say` of a count of open heads is the line saying how many `yi/state` rows were written, as `report` ends."""
+    failed, skipped, wrote, unread, acts = None, set(), 0, [] if unread is None else unread, iter(acts)
     for act in acts:
         number = act.pr and act.pr["number"]
-        if act.kind != "beat" and (failed is not None or number in skipped and act.kind not in TICK):
+        if act.kind not in ("beat", "say") and (failed is not None or number in skipped and act.kind not in TICK):
             continue
         try:
-            DO[act.kind](act)
-        except (Exception, SystemExit, Unread) as err:
-            if isinstance(err, Unread):
-                unread.append((act.kind, number, str(err)))
-            if act.kind == "beat":
-                print(f"heartbeat: {act.what[0]} unread, so nothing is said of it: {err}"[:300])
-            elif act.kind in TICK:
-                failed = err if not isinstance(err, Unread) else SystemExit(f"unread: {err}")
-            else:
-                print(f"queue: no state for #{number}: {err}"[:300])
+            try:
+                if act.kind == "say":
+                    print(q.state_written(wrote, act.what) if isinstance(act.what, int) else act.what)
+                else:
+                    DO[act.kind](act)
+                wrote += act.kind == "status" and act.what[1] == q.STATE
+            except (Exception, SystemExit, Unread) as err:
+                if isinstance(err, Unread):
+                    unread.append((act.kind, number, str(err)))
+                if act.kind in TICK or act.kind == "say" and act.pr is None:
+                    raise
+                print(f"heartbeat: {act.what[0]} unread, so nothing is said of it: {err}"[:300] if act.kind == "beat"
+                      else f"queue: no state for #{number}: {err}"[:300])
                 skipped.add(number)
+                if number is not None and hasattr(acts, "throw"):
+                    acts.throw(Skipped)
+        # Invariant: as an exception out of `pr_queue.main`'s try or finally, a failed tick act, printed line or line
+        # about a failure ends the phase it is in; a tick decided as it is done is told so, and decides nothing more there.
+        except BaseException as err:
+            failed = err if not isinstance(err, Unread) else SystemExit(f"unread: {err}")
+            if hasattr(acts, "throw"):
+                acts.throw(Halted)
     if failed is not None:
         raise failed
+
+
+def run(snap, off=""):
+    """One live tick as the program, each act done as it is decided: 0, or the failure that stopped the tick, raised."""
+    perform(acts_of(snap, off))
+    return 0
 
 
 def stub(method, path, payload):
@@ -319,15 +409,19 @@ def verb(command):
 
 
 def push_row(command):
-    """A push as a write row; a candidate's sha becomes its tree and message, the one part a rebuild changes (commit time)."""
+    """A push as a write row; a sha pushed to the candidate or to main becomes its tree and message, since each side builds
+    its own commit (the candidate's merges, the landing's record) and only the commit time differs. Its `Queue base` names
+    that base by tree for the same reason: a candidate built on each side's own record names two shas of one tree.
+    Incident: the first landing in shadow read `differed` on main, both sides pushing one record commit made seconds apart."""
     at = command.index("push")
     cwd = command[command.index("-C") + 1] if "-C" in command[:at] else None
+    git = lambda *a: subprocess.run(("git", "-C", cwd or ".", *a), capture_output=True, text=True, check=False).stdout.strip()
     row = ["push", *command[at + 1:]]
     for i, spec in enumerate(row):
         sha, _, ref = spec.partition(":")
-        if ref == f"refs/heads/{q.CANDIDATE}":
-            show = subprocess.run(("git", "-C", cwd or ".", "show", "-s", "--format=%T%n%B", sha), capture_output=True, text=True, check=False)
-            row[i] = f"tree {show.stdout.strip()}:{ref}"
+        if ref in (f"refs/heads/{q.CANDIDATE}", "refs/heads/main"):
+            shown = q.FORK.sub(lambda base: f"Queue base tree {git('rev-parse', base.group(1) + '^{tree}')}.", git("show", "-s", "--format=%T%n%B", sha))
+            row[i] = f"tree {shown}:{ref}"
     return tuple(row)
 
 
@@ -444,8 +538,9 @@ def world(env, answer, writes, holds=True):
         yield
 
 
-def old_tick(answer, writes):
-    """The live tick, `pr_queue.main`, with its writes kept from the stand-in forge's answers and every push from git."""
+def old_tick(answer, writes, tick=lambda: q.main([])):
+    """A tick, the live one (`pr_queue.main`) unless `tick` is another, with its writes kept from the stand-in forge's
+    answers and every push from git, then its exit code and printed lines."""
     writes.append([])
     real = gitrun.run
 
@@ -458,27 +553,76 @@ def old_tick(answer, writes):
         if method != "GET":
             writes[-1].append((method, path, payload))
         return answer(method, path, payload, timeout)
-    with mock.patch.object(forge_pr, "fgj_api", kept), mock.patch.object(gitrun, "run", run):
+    said = io.TextIOWrapper(io.BytesIO(), encoding=STDOUT)
+    with mock.patch.object(forge_pr, "fgj_api", kept), mock.patch.object(gitrun, "run", run), contextlib.redirect_stdout(said):
         try:
-            q.main([])
-        except (Exception, SystemExit) as err:
+            code = tick()
+        except (Exception, SystemExit, KeyboardInterrupt) as err:
             writes[-1].append(("stopped", str(err)[:300]))
+            code = 1
+    said.flush()
+    writes.append((code, *said.buffer.getvalue().decode(STDOUT).splitlines()))
 
 
-def new_tick(answer, writes, off="", now=None, watched="autofix.yml", answers=None):
-    """This program over the same forge: the snapshot, `reconcile`, and the acts recorded with the stand-in's answers."""
+# The encoding of the stdout a tick prints to; a case sets it to ascii to stand for a job whose stdout is not UTF-8.
+STDOUT = "utf-8"
+
+
+def new_tick(answer, writes, off=""):
+    """`run` over the same stand-in forge and git as `old_tick`, through the command's own `main(["run"])` unless a
+    refute switches a row `off`."""
+    old_tick(answer, writes, (lambda: run(live(), off)) if off else (lambda: main(["run"])))
+
+
+def frozen_tick(answer, writes, off="", now=None, answers=None):
+    """The shadow's path over the same forge: `read`, `reconcile`, and the acts recorded with the stand-in's answers."""
     try:
-        snap = read(now, watched)
-    except (Exception, SystemExit) as err:
+        snap = read(now)
+    except (Exception, SystemExit, KeyboardInterrupt) as err:
         writes.append([("stopped", f"the snapshot could not be read: {err}"[:300])])
-        return None
+        return
     with recording(answer, answer if answers is None else answers) as rows:
         writes.append(rows)
         try:
             perform(reconcile(snap, off))
         except (Exception, SystemExit) as err:
             rows.append(("stopped", str(err)[:300]))
-    return snap
+
+
+# Invariant: a scenario's checkout and the recorder's clone sit in temp directories named apart on each side, and a line
+# cut short may end inside the name, so the name is masked whole or in part before two sides are compared.
+SCRATCH = re.compile(r"yi-queue-program-(?:scenario-)?\w*")
+
+
+# The cases the shadow's path rightly parts from the live tick on, by what it cannot do that `run` does.
+FROZEN_APART = {
+    "two PRs on one head": "it reads each head's status rows once, before any write",
+    "a round blocked while the candidate is pushed": "it reads every comment before the tick's act",
+    "a closed stdout before the dispatch": "it prints none of the tick's own lines",
+    "a closed stdout at the tally": "it prints none of the tick's own lines",
+    "an unreadable parent whose line cannot be printed": "it prints none of the tick's own lines",
+    "an interrupt in the parent read": "it reads every fact before its first act, so an interrupt there leaves it none",
+}
+
+
+def apart(case, name, live, run, frozen):
+    """Where a case's sides part: `run` from the live tick in every byte, the shadow's path from it in the writes alone
+    unless FROZEN_APART names the case."""
+    bare = lambda writes: json.loads(SCRATCH.sub("~", json.dumps(writes, default=str)))
+    wrote, live, run, frozen = bare([w for w in live if isinstance(w, list)]), bare(live), bare(run), bare(frozen)
+    return ([f"{name}: the live tick wrote {live}, `run` {run}"[:1500]] if live != run else []) + \
+        ([f"{name}: the live tick wrote {wrote}, the shadow's path {frozen}"[:1500]] if wrote != frozen and case not in FROZEN_APART else [])
+
+
+def breaking(start):
+    """`print`, failing as a closed stdout does on a line that starts with `start`."""
+    real = print
+
+    def broken(*args, **options):
+        if start and args and str(args[0]).startswith(start):
+            raise BrokenPipeError(f"stdout closed at {start!r}")
+        return real(*args, **options)
+    return mock.patch("builtins.print", broken)
 
 
 def rows_variants(cases, parked):
@@ -507,29 +651,58 @@ def rows_variants(cases, parked):
         yield how, [child], {"parents": answer, "gone": gone}
     for refusal in ("base", "update"):
         yield f"a refused {refusal}", [{**child, "refuse": (refusal,)}], {}
+    yield "two PRs on one head", [plain, {**plain, "pr": {**plain["pr"], "number": 10**6}}], {}
+    yield "an unreadable parent and a hung status read", [child], {"parents": {base: {"message": "500 database is locked"}},
+                                                                   "hang": (f"commits/{child['pr']['head']['sha']}",)}
+    yield "the round authors unread", cases, {"hang": ("user",), "env": {"YI_ROUND_AUTHORS": ""}}
+    yield "a closed stdout at the tally", cases, {"broken": "queue: state written"}
+    yield "a closed stdout at a refused write's line", cases, {"refuse": {"/statuses/"}, "broken": "queue: no state"}
+    yield "a refused state write", cases, {"refuse": {f"/statuses/{plain['pr']['head']['sha']}"}}
+    yield "an unreadable parent whose line cannot be printed", [child, plain], {"parents": {base: {"message": "500 base verrouillée"}},
+                                                                               "stdout": "ascii"}
+    yield "an interrupt in the parent read", [child, plain], {"interrupt": ("pulls/main/",)}
+
+
+def hung(answer, words, stops=()):
+    """`answer`, but a call on a path holding one of `words` raises as an fgj call that timed out does, and one holding
+    one of `stops` as an interrupt does."""
+    def call(method, path, payload=None, timeout=None):
+        if any(word in path for word in stops):
+            raise KeyboardInterrupt(path)
+        if any(word in path for word in words):
+            raise subprocess.TimeoutExpired(["fgj", "api", path], timeout or 0)
+        return answer(method, path, payload, timeout)
+    return call
 
 
 # (QUEUE_ROWS, STATE_REPORT) for a first and a second tick; the last turns the rows off under a `yi/would` the first wrote.
 SWITCHES = ((("shadow", "off"),) * 2, (("on", "off"),) * 2, (("on", "on"),) * 2, (("off", "on"),) * 2, (("shadow", "on"), ("off", "on")))
 
 
+# Incident: the rows cases aged their recorded moments against the real clock, each half reading it on its own, so a
+# run that crossed an hour of some PR's age between the live tick and the program wrote two `yi/state`s and went red.
+ROWS_NOW = 1796256000.0
+
+
 def rows_cases(off="", quick=False):
     """Each rows moment, under each switch the job reads, for two ticks: the live tick and this program write the same
-    bytes. `quick` runs the two recorded sets under every switch on, which a refute tries before the rest."""
+    bytes, both on the one clock ROWS_NOW (2026-12-03T00:00Z, after every recorded moment). `quick` runs the two recorded
+    sets under every switch on, which a refute tries before the rest."""
     bad = []
     cases, parked = json.loads(ROWS.read_text()), json.loads(PARKED.read_text())
     for name, moment, given in list(rows_variants(cases, parked))[:2 if quick else None]:
         for ticks in SWITCHES[2:3] if quick else SWITCHES:
             sides = []
-            for tick in (old_tick, functools.partial(new_tick, off=off)):
-                answer, *_ = q.rows_forge(moment, **given)
-                writes = []
+            for tick in (old_tick, functools.partial(new_tick, off=off), functools.partial(frozen_tick, off=off)):
+                kept = {k: v for k, v in given.items() if k not in ("hang", "env", "broken", "interrupt", "stdout")}
+                answer, writes = hung(q.rows_forge(moment, **kept)[0], given.get("hang", ()), given.get("interrupt", ())), []
                 for rows, report in ticks:
-                    with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": rows, "STATE_REPORT": report}, answer, writes):
+                    with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": rows, "STATE_REPORT": report, **given.get("env", {})}, answer, writes), \
+                            mock.patch.object(time, "time", lambda: ROWS_NOW), breaking(given.get("broken")), \
+                            mock.patch.object(sys.modules[__name__], "STDOUT", given.get("stdout", "utf-8")):
                         tick(answer, writes)
                 sides.append(writes)
-            if sides[0] != sides[1]:
-                bad.append(f"{name} under (QUEUE_ROWS, STATE_REPORT) {ticks}: the live tick wrote {sides[0]}, the program {sides[1]}"[:900])
+            bad += apart(name, f"{name} under (QUEUE_ROWS, STATE_REPORT) {ticks}", *sides)
     return bad
 
 
@@ -560,31 +733,39 @@ def beat_cases():
                 return issues[-1]
             raise AssertionError(f"the heartbeat asked {method} {path}")
         return answer
-    sides = [[0.0], [0.0]]
+    sides = [[0.0], [0.0], [0.0]]
     for t in range(int(start), int(end), 1800):
         got = []
-        for side, tick in zip(sides, (old_tick, lambda answer, writes: new_tick(answer, writes, now=t))):
+        for side, tick in zip(sides, (old_tick, new_tick, frozen_tick)):
             side[0], writes = t, []
             answer = forge_of(side)
             with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": "on", "STATE_REPORT": "off"}, answer, writes), \
                     mock.patch.object(time, "time", lambda: t):
                 tick(answer, writes)
             got.append(writes)
-        if got[0] != got[1]:
-            bad.append(f"at {t}: the live heartbeat wrote {got[0]}, the program {got[1]}")
-    return bad + ([] if any(len(s) > 1 for s in sides) and sides[0][1:] == sides[1][1:] else [f"the alarm worlds read {sides}"])
+        bad += apart("heartbeat", f"the heartbeat at {t}", *got)
+    return bad + ([] if any(len(s) > 1 for s in sides) and sides[0][1:] == sides[1][1:] == sides[2][1:] else [f"the alarm worlds read {sides}"])
 
 
 BLOCKING = [{"lens": "reuse", "severity": "high", "claim": "c", "path": "a.py", "line": 1, "quote": "x = 1"}]
 
 
+def dates(clock):
+    """The git environment that dates every commit at `clock`, so two worlds built alike hold the same shas."""
+    return {"GIT_AUTHOR_DATE": f"@{clock} +0000", "GIT_COMMITTER_DATE": f"@{clock} +0000"}
+
+
 @contextlib.contextmanager
-def scenario(specs, shared=False, red=None, refused_base=False, stall=False):
-    """A real origin and checkout behind a stand-in forge for the tick's own decisions. `specs` maps a PR number to how it
-    stands: `by` who added `queue` (the owner by default), `user` its author, `labels` beside `queue`, `round` (clean,
-    blocked, lost, or older: clean on a head main has since been merged into), `gate` (green or none), and `in_main`;
-    `stall` makes every fetch of main in the checkout time out."""
-    with tempfile.TemporaryDirectory(prefix="yi-queue-program-scenario-") as tmp:
+def scenario(specs, clock=None, shared=False, red=None, refused_base=False, stall=None, deaf=None, late=None, unpulled=(), lost=(), broken=None):
+    """A real origin and checkout behind a stand-in forge for the tick's own decisions, its commits made at `clock` so two
+    built alike are alike. `specs` maps a PR number to how it stands: `by` who added `queue` (the owner by default), `user`
+    its author, `base`, `labels` beside `queue`, `queued` (no `queue` when false), `draft`, `round` (clean, blocked, lost,
+    or older: clean on a head main has since been merged into), `gate` (green or none), and `in_main`. `stall` makes every
+    fetch naming that ref time out, `deaf` maps a PR to the comments listings answered before the rest go unanswered,
+    `late` blocks that PR's round once the candidate is pushed, `unpulled` PRs answer no read of themselves, `lost` PRs no
+    timeline, and `broken` closes stdout at a line starting so."""
+    deaf = dict(deaf or {})
+    with tempfile.TemporaryDirectory(prefix="yi-queue-program-scenario-") as tmp, mock.patch.dict(os.environ, {} if clock is None else dates(clock)):
         tmp = pathlib.Path(tmp)
         root, origin = tmp / "w", tmp / "origin.git"
         sh = lambda *a: subprocess.run(("git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *a),
@@ -613,9 +794,10 @@ def scenario(specs, shared=False, red=None, refused_base=False, stall=False):
                     sh("checkout", "-q", "--detach", reviewed), sh("merge", "-q", "--no-ff", "-m", "main into the branch", "origin/main")
                     head = sh("rev-parse", "HEAD").stdout.strip()
             sh("push", "-q", "origin", f"{head}:refs/pull/{n}/head")
-            title = f"PR {n}"
+            title = f"{forge_pr.DRAFT if spec.get('draft') else ''}PR {n}"
             prs[n] = {"number": n, "title": title, "body": "", "state": "open", "user": {"login": spec.get("user", "jack")},
-                      "labels": [{"name": name} for name in (q.LABEL, *spec.get("labels", ()))], "base": {"ref": "main"},
+                      "labels": [{"name": name} for name in ((q.LABEL,) if spec.get("queued", True) else ()) + tuple(spec.get("labels", ()))],
+                      "base": {"ref": spec.get("base", "main")},
                       "head": {"sha": head, "ref": f"topic-{n}", "repo": {"full_name": "apex/yi"}}, "mergeable": True, "updated_at": "2026-11-01T00:00:00Z"}
             kind = spec.get("round", "clean")
             notes[n] = [{"id": 100 + n, "user": {"login": pr_review.BOT}, "created_at": "2026-11-01T00:00:00Z",
@@ -675,14 +857,19 @@ def scenario(specs, shared=False, red=None, refused_base=False, stall=False):
             n, tail = re.match(r"(?:pulls|issues)/(\d+)(.*)", rest).groups()
             pr, n = prs[int(n)], int(n)
             if tail == "" and method == "GET":
-                return pr
+                return {"message": "500 database is locked"} if n in unpulled else pr
+            if tail == "" and method == "PATCH":
+                return pr.update(payload) or pr
+            if tail.startswith("/comments?") and n in deaf:
+                deaf[n] -= path.endswith("page=1")
+                return None if deaf[n] < 0 else first(notes[n])
             if tail.startswith("/comments?"):
                 return first(notes[n])
             if tail == "/comments":
                 notes[n].append({"id": 1000 + len(notes[n]), "user": {"login": pr_review.BOT}, "body": payload["body"], "created_at": "2026-11-02T00:00:00Z"})
                 return notes[n][-1]
             if tail.startswith("/timeline?"):
-                return first(events[n])
+                return None if n in lost else first(events[n])
             if tail.startswith("/files?"):
                 return first([{"filename": f"pr-{n}.txt"}])
             if tail == "/labels":
@@ -698,12 +885,15 @@ def scenario(specs, shared=False, red=None, refused_base=False, stall=False):
         merges, real = functools.partial(pr_review.merges_since, repo=root), gitrun.run
 
         def stalled(command, **options):
-            if stall and str(root) in command and "fetch" in command and "main" in command:
+            if stall and str(root) in command and "fetch" in command and stall in command:
                 raise subprocess.TimeoutExpired(command, gitrun.SECS)
+            if late and verb(command) == "push" and any(str(arg).endswith(f"refs/heads/{q.CANDIDATE}") for arg in command):
+                notes[late].append({**notes[late][0], "id": 901, "body": pr_review.render(2, late, prs[late]["head"]["sha"], base, BLOCKING, 0, None,
+                                                                                          pr_review.MODE)})
             return real(command, **options)
-        with mock.patch.object(gitrun, "run", stalled), mock.patch.object(q, "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), mock.patch.object(pr_review, "merges_since", merges), \
+        with breaking(broken), mock.patch.object(gitrun, "run", stalled), mock.patch.object(q, "ROOT", root), mock.patch.object(forge_pr, "ROOT", root), mock.patch.object(pr_review, "merges_since", merges), \
                 mock.patch.object(q, "record_main", lambda root=None: True), mock.patch.object(q, "record_candidate", lambda candidate: (candidate, True)):
-            yield answer, {"prs": prs, "notes": notes, "base": base}
+            yield answer, {"prs": prs, "notes": notes, "base": base, "root": str(tmp), "deaf": deaf}
 
 
 # (name, PR specs, scenario keywords, the job's switches, ticks at most, what happens between ticks)
@@ -724,7 +914,17 @@ SCENARIOS = (
     ("a shadow queue that announced its landing", {1: {}, 2: {}}, {}, {"MERGE_QUEUE": "shadow"}, 5, None),
     ("a candidate in main under a refused base", {1: {"round": "blocked"}, 2: {}}, {"refused_base": True},
      {"QUEUE_ROWS": "shadow", "STATE_REPORT": "on"}, 2, None),
-    ("a fetch of main that times out", {1: {}}, {"stall": True}, {"QUEUE_ROWS": "on"}, 1, None),
+    ("a fetch of main that times out", {1: {}, 2: {"round": "blocked"}}, {"stall": "main"}, {"QUEUE_ROWS": "on"}, 1, None),
+    ("a comments listing unanswered", {1: {}}, {"deaf": {1: 0}}, {}, 1, None),
+    ("a dequeue before an unanswered comments listing", {1: {"round": "blocked"}, 2: {}}, {"deaf": {2: 0}}, {}, 1, None),
+    ("a comments listing unanswered when the round is read", {1: {}}, {"deaf": {1: 1}}, {}, 1, None),
+    ("a queued PR on a deleted base, its round older than its head", {1: {"base": "gone", "round": "older"}, 2: {}}, {}, {}, 2, None),
+    ("a round on its head and a fetch of that head that times out", {1: {}}, {"stall": "refs/pull/1/head"}, {}, 1, None),
+    ("a bot's label on a pull request that cannot be read", {1: {"by": pr_review.BOT}}, {"unpulled": (1,)}, {"QUEUE_ROWS": "on"}, 1, None),
+    ("a closed stdout before the dispatch", {1: {}}, {"broken": "queue: build"}, {}, 1, None),
+    ("a line said in the enqueue order before a later timeline fails", {1: {"by": pr_review.BOT}, 2: {}}, {"unpulled": (1,), "lost": (2,)},
+     {"QUEUE_ROWS": "on"}, 1, None),
+    ("a round blocked while the candidate is pushed", {1: {}, 2: {"draft": True, "queued": False}}, {"late": 2}, {"QUEUE_ROWS": "on"}, 1, None),
 )
 
 
@@ -733,33 +933,92 @@ QUIET = ("a head already in main", "a bot label under rows off")
 
 
 def scenario_cases(only=None, first=False):
-    """The queue's git scenarios tick by tick, the program first: it sees what the live tick would, and its recorded
-    writes must be the live tick's, byte for byte; `first` stops at the first difference."""
+    """The queue's git scenarios, each built twice alike on one clock a minute a tick: in one the shadow's path then the
+    live tick, as on the forge, in the other `run` alone. `run` must match the live tick in every byte and the shadow's
+    path in its writes; `first` stops at the first difference."""
     bad = []
     for name, specs, given, switches, ticks, between in SCENARIOS:
         if only and name not in only:
             continue
-        with scenario(specs, **given) as (answer, w):
-            landed = 0
-            for at in range(ticks):
-                sides = []
-                for tick in (functools.partial(new_tick, answers=lambda *a: stub(*a[:3])), old_tick):
-                    writes = []
-                    with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off", **switches}, answer, writes, holds=False):
-                        tick(answer, writes)
-                    sides.append(writes)
-                if sides[0] != sides[1]:
-                    bad.append(f"{name}, tick {at}: the live tick wrote {sides[1]}, the program {sides[0]}"[:1500])
-                    if first:
-                        return bad
-                landed += sum(row[0] in ("push", "POST", "DELETE", "stopped") for row in sides[1][0])
-                if between:
-                    between(at, w)
-                if not sides[1][0]:
-                    break
-            if not landed and name not in QUIET:
-                bad.append(f"{name} wrote nothing, so it compared nothing")
+        start, landed, got = int(time.time()), 0, {old_tick: [], new_tick: [], frozen_tick: []}
+        for ticking in ((frozen_tick, old_tick), (new_tick,)):
+            with scenario(specs, start, **given) as (answer, w):
+                for at in range(ticks if old_tick in ticking else len(got[old_tick])):
+                    clock = start + 60 * (at + 1)
+                    for tick in ticking:
+                        writes = []
+                        with world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "off", "STATE_REPORT": "off", **switches}, answer, writes, holds=False), \
+                                mock.patch.object(time, "time", lambda: clock), mock.patch.dict(os.environ, dates(clock)):
+                            if tick is frozen_tick:
+                                # Invariant: the shadow's path spends none of a budgeted answer the live tick is meant to meet.
+                                spent = dict(w["deaf"])
+                                frozen_tick(answer, writes, now=clock, answers=lambda *a: stub(*a[:3]))
+                                w["deaf"].update(spent)
+                            else:
+                                tick(answer, writes)
+                        got[tick].append(writes)
+                    if between:
+                        between(at, w)
+                    if old_tick in ticking:
+                        landed += sum(row[0] in ("push", "POST", "DELETE", "stopped") for row in got[old_tick][-1][0])
+                        if not got[old_tick][-1][0]:
+                            break
+        for at, sides in enumerate(zip(got[old_tick], got[new_tick], got[frozen_tick])):
+            bad += apart(name, f"{name}, tick {at}", *sides)
+            if bad and first:
+                return bad
+        if not landed and name not in QUIET:
+            bad.append(f"{name} wrote nothing, so it compared nothing")
     return bad
+
+
+def stepped_cases():
+    """A machine slow enough that the real clock steps an hour between the live tick and the program changes nothing in
+    the rows differential, whose `yi/state` words carry ages in hours: both halves read ROWS_NOW."""
+    clock, here = [time.time()], sys.modules[__name__]
+
+    def late(half):
+        def run(*args, **options):
+            clock[0] += 3600
+            return half(*args, **options)
+        return run
+    with mock.patch.object(here, "new_tick", late(new_tick)), mock.patch.object(here, "old_tick", late(old_tick)), \
+            mock.patch.object(here, "frozen_tick", late(frozen_tick)), mock.patch.object(time, "time", lambda: clock[0]):
+        found = rows_cases(quick=True)
+    return [f"with the clock stepped between the halves: {line}" for line in found]
+
+
+def clock_cases():
+    """A known difference, explained: the shadow's path decides on the clock it read its snapshot at, the live report on
+    the clock after the tick's own acts, minutes later. Held a day apart, the two differ in `yi/state` rows and nothing else."""
+    cases = json.loads(ROWS.read_text())
+    t = max(pr_review.when(c["pr"]["updated_at"]) for c in cases) + 60
+    sides = []
+    for tick in (old_tick, functools.partial(frozen_tick, now=t)):
+        answer, *_ = q.rows_forge(cases)
+        writes = []
+        with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": "shadow", "STATE_REPORT": "on"}, answer, writes), mock.patch.object(time, "time", lambda: t + 86400):
+            tick(answer, writes)
+        sides.append(writes[0])
+    apart = [row for row in sides[0] + sides[1] if (row in sides[0]) != (row in sides[1])]
+    if not apart or [row for row in apart if (row[2] or {}).get("context") != q.STATE]:
+        return [f"a day between the clocks moved {apart}, not some `yi/state` rows alone"[:900]]
+    return []
+
+
+def list_cases():
+    """The shadow's path over a list: after a tick act that fails, none of the report's acts the list holds is done, and
+    the heartbeat's still is."""
+    with scenario({1: {}}) as (answer, _), world({"MERGE_QUEUE": "on", "QUEUE_ROWS": "on", "STATE_REPORT": "on"}, answer, [[]], holds=False):
+        acts = reconcile(read())
+        with recording(answer) as writes, mock.patch.dict(DO, {"tick": refused}), contextlib.suppress(RuntimeError):
+            perform(acts)
+    after = [act.kind for act in acts][[act.kind for act in acts].index("tick"):]
+    if "status" not in after or "beat" not in after:
+        return [f"the list held no report and heartbeat after its tick to skip and keep: {after}"]
+    if [row for row in writes if "/statuses/" in str(row[1])] or not [row for row in writes if str(row[1]).endswith("/issues")]:
+        return [f"after its tick act failed the list path wrote {writes}"[:900]]
+    return []
 
 
 def decision_cases(off=""):
@@ -876,24 +1135,6 @@ def allowed(checkout):
     return bad
 
 
-def clock_cases():
-    """A known difference, explained: the program decides on the clock it read its snapshot at, the live report on the
-    clock after the tick's own acts, minutes later. Held a day apart, the two differ in `yi/state` rows and nothing else."""
-    cases = json.loads(ROWS.read_text())
-    t = max(pr_review.when(c["pr"]["updated_at"]) for c in cases) + 60
-    sides = []
-    for tick, clock in ((old_tick, t + 86400), (functools.partial(new_tick, now=t), t + 86400)):
-        answer, *_ = q.rows_forge(cases)
-        writes = []
-        with world({"MERGE_QUEUE": "off", "QUEUE_ROWS": "shadow", "STATE_REPORT": "on"}, answer, writes), mock.patch.object(time, "time", lambda: clock):
-            tick(answer, writes)
-        sides.append(writes[0])
-    apart = [row for row in sides[0] + sides[1] if (row in sides[0]) != (row in sides[1])]
-    if not apart or [row for row in apart if (row[2] or {}).get("context") != q.STATE]:
-        return [f"a day between the clocks moved {apart}, not some `yi/state` rows alone"[:900]]
-    return []
-
-
 def mutated(target, old, new):
     """The patches putting a copy of `target` (a function or `Class.method` here) with `old` replaced by `new` in its place."""
     owner, name = (globals()[target.split(".")[0]], target.split(".")[1]) if "." in target else (sys.modules[__name__], target)
@@ -909,34 +1150,32 @@ def mutated(target, old, new):
 
 # The program's own decisions, each with a planted bug and the case that must see it: (decision, function, text, bug, case).
 MUTANTS = (
-    ("dequeues come before the candidate's action", "tick_acts", 'return acts + [Act("tick", what=(row[2] if row else "none", obs, snap.queue))]',
-     'return [Act("tick", what=(row[2] if row else "none", obs, snap.queue))] + acts', "dequeues and the eligibility filters"),
-    ("a bot's label is consent only where the row would enqueue", "consents", 'if snap.rows != "on":\n            return False',
-     "return True", "bot labels under rows on"),
-    ("a bot's label is no consent under rows off", "consents", 'if snap.rows != "on":', "if False:", "a bot label under rows off"),
+    ("a queued PR blocked or given up on leaves the queue", "tick_acts", 'yield Act("dequeue", pr, reason)', "pulls.append(pr)",
+     "dequeues and the eligibility filters"),
+    ("main is fetched before the listing", "tick_acts", 'snap.get("fetch")\n    every', "every", "a fetch of main that times out"),
     ("a head already in main is skipped", "tick_acts", 'if problem is None and snap.get("in_main", head):', "if False:", "a head already in main"),
-    ("shadow skips a landing it announced", "tick_acts", 'if problem is None and snap.queue == "shadow" and q.landing_said(said, head):',
+    ("shadow skips a landing it announced", "tick_acts", 'if problem is None and snap.queue == "shadow" and snap.get("said", pr["number"], head):',
      "if False:", "a shadow queue that announced its landing"),
     ("a candidate under a refused base stops the tick", "tick_acts", 'if found["base"] is None:', "if False:", "a candidate in main under a refused base"),
-    ("a member whose round no longer holds makes the candidate stale", "tick_acts", "lambda number, pr: owes(snap, pr, notes[number])",
+    ("a member whose round no longer holds makes the candidate stale", "tick_acts", 'lambda number, pr: snap.get("unreviewed", number, also=(pr,))',
      "lambda number, pr: []", "a member's round lost after the build"),
-    ("a round holds across main merged in", "owes", "holder(snap, pr))", "pr_review.on_head)", "dequeues and the eligibility filters"),
-    ("rounds owe nothing only outside blocking mode", "owes", 'if pr_review.MODE != "blocking":', "if True:", "dequeues and the eligibility filters"),
-    ("an unread or missing gate is not green", "jobs", "return {forge_pr.UNREAD: \"pending\"} if rows is None else forge_pr.job_states(forge_pr.as_jobs(rows))",
-     'return dict.fromkeys((*q.LANES, "title"), "success")', "dequeues and the eligibility filters"),
     ("a candidate's retries come from its body", "read_candidate", '"retries": int(retries[-1]) if retries else 0}', '"retries": 0}',
      "a lone red PR"),
-    ("`yi/state` is written only under STATE_REPORT", "pr_acts", "(q.STATE, snap.report and q.describe(", "(q.STATE, q.describe(", "a green batch of four"),
+    ("`yi/state` is written only under STATE_REPORT", "pr_acts", "(q.STATE, snap.report and q.describe(", "(q.STATE, q.describe(", "rows"),
     ("`yi/would` is written only under QUEUE_ROWS", "pr_acts", '(q.WOULD, snap.rows != "off" and q.would_text(', "(q.WOULD, q.would_text(",
      "rows"),
-    ("a row's act is taken only under QUEUE_ROWS on", "pr_acts", 'if act and snap.rows == "on" else', "if act else", "rows"),
-    ("the report runs after a tick", "reconcile", 'if ticking or snap.report or snap.rows != "off":',
+    ("a row's act is taken only under QUEUE_ROWS on", "pr_acts", 'if act and snap.rows == "on":', "if act:", "rows"),
+    ("the report runs after a tick", "deciding", 'if snap.report or snap.rows != "off":',
      'if not ticking and (snap.report or snap.rows != "off"):', "bot labels under rows on"),
-    ("any failure before the acts still runs the heartbeat", "reconcile", "except (Exception, SystemExit) as err:\n        acts.append(",
-     "except SystemExit as err:\n        acts.append(", "a fetch of main that times out"),
-    ("a failed tick act stops all but the heartbeat", "perform", "(failed is not None or number in skipped", "(number in skipped",
-     "a candidate in main under a refused base"),
+    ("any failure in the tick still runs the heartbeat", "deciding", 'except (Exception, SystemExit) as err:\n        yield Act("stop"',
+     'except SystemExit as err:\n        yield Act("stop"', "a fetch of main that times out"),
     ("the heartbeat runs only under QUEUE_ROWS on", "beat_acts", 'if snap.rows != "on":', "if False:", "a green batch of four"),
+    ("a failed tick act stops all but the heartbeat", "perform", "(failed is not None or number in skipped", "(number in skipped", "list"),
+    ("a line that cannot be printed stops the tick", "perform", 'if act.kind in TICK or act.kind == "say" and act.pr is None:',
+     "if act.kind in TICK:", "a closed stdout before the dispatch"),
+    ("the heartbeat runs after a failed tick act", "perform", 'if act.kind not in ("beat", "say") and (', "if (", "a fetch of main that times out"),
+    ("a stopped tick exits nonzero", "run", "perform(acts_of(snap, off))", "with contextlib.suppress(Exception, SystemExit): perform(acts_of(snap, off))",
+     "a fetch of main that times out"),
 )
 
 
@@ -944,19 +1183,23 @@ def mutant_case(index):
     """The differential with one planted bug: the failures its case finds, which must not be none."""
     name, target, old, new, case = MUTANTS[index]
     patches = mutated(target, old, new)
-    with contextlib.ExitStack() as stack, mock.patch.object(forge, "fgj", refused):
+    forge.FENCED.clear()
+    with contextlib.ExitStack() as stack, mock.patch.object(forge, "fgj", refused), forge.fenced():
         for patch in patches:
             stack.enter_context(patch)
-        return rows_cases() if case == "rows" else scenario_cases(only=(case,), first=True)
+        found = rows_cases() if case == "rows" else list_cases() if case == "list" else scenario_cases(only=(case,), first=True)
+    return found + [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
 
 
 def scenarios_alone(name):
-    with mock.patch.object(forge, "fgj", refused):
+    forge.FENCED.clear()
+    with mock.patch.object(forge, "fgj", refused), forge.fenced():
         try:
             with forge.watched():
-                return scenario_cases(only=(name,))
+                found = scenario_cases(only=(name,))
         except SystemExit:
-            return [f"{name} made a forge call with no timeout; its site is printed above"]
+            found = [f"{name} made a forge call with no timeout; its site is printed above"]
+    return found + [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
 
 
 def selfcheck():
@@ -966,14 +1209,14 @@ def selfcheck():
     with concurrent.futures.ProcessPoolExecutor(max_workers=3) as pool:
         scenarios = pool.map(queue_program.scenarios_alone, [name for name, *_ in SCENARIOS])
         mutants = pool.map(queue_program.mutant_case, range(len(MUTANTS)))
-        with mock.patch.object(forge, "fgj", refused):
+        with mock.patch.object(forge, "fgj", refused), forge.fenced():
             with forge.watched():
-                bad = decision_cases() + rows_cases() + beat_cases() + unreached_cases() + allow_cases() + clock_cases()
+                bad = decision_cases() + rows_cases() + beat_cases() + unreached_cases() + allow_cases() + clock_cases() + list_cases() + stepped_cases()
             bad += shadow_cases()
             bad += [f"rule `{name}` off changes no outcome here" for name in RULES.refute(decision_cases)]
             bad += [f"state `{name}` off changes no outcome here"
                     for name in STATES.refute(lambda off: decision_cases(off) or rows_cases(off, quick=True) or rows_cases(off))]
-        bad += [line for found in scenarios for line in found]
+        bad += [line for found in scenarios for line in found] + [f"a case reached for the forge with no stand-in: {call}" for call in forge.FENCED]
         bad += [f"{MUTANTS[i][0]}: planted wrong in {MUTANTS[i][1]}, and {MUTANTS[i][4]} did not see it" for i, found in enumerate(mutants) if not found]
     for line in bad:
         print(f"FAIL queue program selfcheck: {line}")
@@ -983,7 +1226,15 @@ def selfcheck():
     return 0
 
 
+def main(argv):
+    """The command: `run`, one live tick; `--selfcheck`; anything else is refused with 2."""
+    if argv == ["run"]:
+        return run(live())
+    if "--selfcheck" not in argv:
+        return 2
+    with forge.sealed():
+        return selfcheck()
+
+
 if __name__ == "__main__":
-    if "--selfcheck" not in sys.argv[1:]:
-        sys.exit(2)
-    sys.exit(selfcheck())
+    sys.exit(main(sys.argv[1:]))

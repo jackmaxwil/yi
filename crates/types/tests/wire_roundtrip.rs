@@ -146,6 +146,21 @@ fn daemon_ledger_fixture_round_trips_with_unknown_fields() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Written by `yi serve` while handing over two roots, one replaced onto a development build (the
+/// binary's home path scrubbed): the successor reads each root's sessions and binary from it.
+#[test]
+fn daemon_handover_record_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("daemon-handover-v1.json"))?;
+    let record: yi_types::acp::DaemonHandover = serde_json::from_str(&stored)?;
+    let binaries: Vec<Option<&str>> = (record.roots.iter())
+        .map(|root| root.binary.as_deref())
+        .collect();
+    assert_eq!(binaries, [Some("/home/dev/yi/target/debug/yi"), None]);
+    assert!(record.roots.iter().all(|root| root.sessions.len() == 1));
+    assert_eq!(serde_json::to_string(&record)?, stored.trim_end());
+    Ok(())
+}
+
 /// Written by `yi serve` after one `_yi/pin`: only the pinned row carries `pinnedMs`, byte for byte.
 #[test]
 fn daemon_ledger_with_a_pin_round_trips() -> Result<(), Box<dyn std::error::Error>> {
@@ -524,6 +539,52 @@ fn launch_wall_records_round_trip_with_an_unknown_field() -> Result<(), Box<dyn 
         records.get(1).map(|record| record.deny_url.clone()),
         Some(vec!["https://walled.example".to_owned()])
     );
+    assert_eq!(serde_json::to_value(&records)?, stored);
+    Ok(())
+}
+
+/// A launch record with its scope, as `yi ask --scope notes/** --deny-read .env` journals it: a
+/// reopen reads the scope back, and a later field survives beside it.
+#[test]
+fn launch_wall_records_keep_their_scope() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v2.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let scopes: Vec<Vec<String>> = records.iter().map(|record| record.scope.clone()).collect();
+    assert_eq!(
+        scopes,
+        [vec!["notes/**".to_owned()], vec!["notes/sub/**".to_owned()]]
+    );
+    assert_eq!(serde_json::to_value(&records)?, stored);
+    Ok(())
+}
+
+/// Two records as real builds wrote them, scrubbed to `/repo`: this build's, with a scope, then
+/// one from a build before scope was journaled, with none. Both read back and re-emit as written.
+#[test]
+fn launch_wall_records_from_two_builds_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v3.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let scopes: Vec<usize> = records.iter().map(|record| record.scope.len()).collect();
+    assert_eq!(scopes, [1, 0]);
+    assert_eq!(serde_json::to_value(&records)?, stored);
+    Ok(())
+}
+
+/// Two records as real builds wrote them: `yi ask --isolation container:alpine:3.20`'s, then one
+/// from a build before root containers, with no image. Each reads back and re-emits as written.
+#[test]
+fn launch_wall_records_keep_their_image() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::permission::LaunchWallRecord;
+    let stored: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/launch-wall-record-v4.json"))?;
+    let records: Vec<LaunchWallRecord> = serde_json::from_value(stored.clone())?;
+    let images: Vec<Option<&str>> = records.iter().map(|r| r.container.as_deref()).collect();
+    assert_eq!(images, [Some("alpine:3.20"), None]);
+    assert!(records.iter().all(|record| record.extra.is_empty()));
     assert_eq!(serde_json::to_value(&records)?, stored);
     Ok(())
 }

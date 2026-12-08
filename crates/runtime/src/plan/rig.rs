@@ -44,7 +44,7 @@ pub(in crate::plan) fn scripted(script: Vec<AgentMessage>) -> AgentSession {
     )
 }
 
-pub(in crate::plan) fn faux_session(replies: &[&str]) -> AgentSession {
+pub(crate) fn faux_session(replies: &[&str]) -> AgentSession {
     scripted(replies.iter().map(|text| reply(text)).collect())
 }
 
@@ -96,6 +96,7 @@ pub(crate) fn rig_of(
     let asks = serde_json::to_string(&script).is_ok_and(|text| text.contains("ask_user"));
     let cwd = root.to_path_buf();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(crate::provider::ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,

@@ -369,5 +369,12 @@ mod tests {
         for id in ["red", "todo", "claim"] {
             assert_eq!(drawn(id), Some((2, (4, 2))), "{id} keeps its state line");
         }
+        let index = app.state.order.iter().position(|row| row.0 == "claim");
+        let said = (lines.iter())
+            .filter(|row| row.index.is_some() && row.index == index)
+            .map(|row| row.line.to_string())
+            .collect::<String>();
+        // The row is cut at the sidebar's width, which still tells the word from "claimed".
+        assert!(said.contains("idle · 1 unc"), "{said}");
     }
 }

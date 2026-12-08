@@ -552,6 +552,29 @@ fn renderer_for(mime: Option<&str>) -> Renderer {
         .map_or(Renderer::Text, |(_, renderer)| *renderer)
 }
 
+/// Untagged text is markdown when it shows two different marks, one of them a fence, a table
+/// rule or bold: a `#` comment and a `- ` line alone are as often YAML, Python or plain prose.
+fn looks_markdown(text: &str) -> bool {
+    let lines = || text.lines().map(str::trim_start);
+    let heading = lines().any(|l| {
+        let hashes = l.chars().take_while(|c| *c == '#').count();
+        (1..=6).contains(&hashes) && l.chars().nth(hashes) == Some(' ')
+    });
+    let fence = lines().any(|l| l.starts_with("```"));
+    let table = lines()
+        .any(|l| l.starts_with('|') && l.contains("---") && l.chars().all(|c| "|-: ".contains(c)));
+    let bold = lines().any(|l| {
+        l.matches("**").count() >= 2
+            && l.split("**").skip(1).step_by(2).any(|inner| {
+                inner.starts_with(|c: char| !c.is_whitespace())
+                    && inner.ends_with(|c: char| !c.is_whitespace())
+            })
+    });
+    let list = lines().any(|l| l.starts_with("- ") || l.starts_with("* "));
+    let marks = [heading, fence, table, bold, list];
+    (fence || table || bold) && marks.into_iter().filter(|mark| *mark).count() >= 2
+}
+
 fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
     Line::styled(
         format!("  […] {what} · {cap} · {next}"),
@@ -650,18 +673,6 @@ fn trace_rows(
     }
 }
 
-fn highlight_line(
-    line: &str,
-    lang: Option<&mut yi_tui::highlight::Lang>,
-    theme: &Theme,
-    base: Style,
-) -> Vec<Span<'static>> {
-    match lang {
-        Some(lang) => yi_tui::highlight::spans(line, lang, theme, base),
-        None => vec![Span::styled(line.to_owned(), base)],
-    }
-}
-
 fn capped(
     text: &str,
     lead: Span<'static>,
@@ -709,6 +720,20 @@ fn markdown_rows(
     cap_rows(rows, (cap, tail, full), noun, theme)
 }
 
+fn noticed_markdown(
+    text: &str,
+    byte_capped: bool,
+    lead: &Span<'static>,
+    shape: (usize, usize, bool, bool),
+    noun: &str,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let (body, notice) = split_notice(text, byte_capped);
+    let mut rows = markdown_rows(body, lead, shape, noun, theme);
+    rows.extend(notice.map(|row| Line::styled(format!("  {row}"), theme.muted_style())));
+    rows
+}
+
 /// Incident: the notebook's byte-cap notice rode inside a markdown table or fence and drew as a
 /// cell or as code; only a result the cell says was byte-capped has its notice peeled off.
 fn split_notice(result: &str, byte_capped: bool) -> (&str, Option<&str>) {
@@ -730,13 +755,12 @@ fn result_rows(
     if result.trim().is_empty() {
         return Vec::new();
     }
-    match renderer_for(mime) {
-        Renderer::Markdown => {
-            let (body, notice) = split_notice(result, byte_capped);
-            let mut rows = markdown_rows(body, &lead, shape, "result", theme);
-            rows.extend(notice.map(|row| Line::styled(format!("  {row}"), theme.muted_style())));
-            rows
-        }
+    let renderer = match (renderer_for(mime), mime) {
+        (Renderer::Text, None) if looks_markdown(result) => Renderer::Markdown,
+        (renderer, _) => renderer,
+    };
+    match renderer {
+        Renderer::Markdown => noticed_markdown(result, byte_capped, &lead, shape, "result", theme),
         Renderer::Json => match serde_json::from_str::<serde_json::Value>(result) {
             Ok(value) => {
                 let pretty =
@@ -778,7 +802,10 @@ fn code_rows(code: &str, width: usize, full: bool, theme: &Theme) -> Vec<Line<'s
     let base = Style::default().fg(theme.text);
     let mut out = Vec::new();
     for (index, line) in lines.iter().take(shown).enumerate() {
-        let spans = highlight_line(line, lang.as_mut(), theme, base);
+        let spans = match lang.as_mut() {
+            Some(lang) => yi_tui::highlight::spans(line, lang, theme, base),
+            None => vec![Span::styled(line.to_owned(), base)],
+        };
         let depth = line.chars().take_while(|c| c.is_whitespace()).count();
         let hang = " ".repeat(depth.min(width / 2).saturating_add(4));
         let body = width.saturating_sub(gutter.saturating_add(1));
@@ -855,15 +882,27 @@ pub fn notebook_lines(
         let shape = |cap, tail| (width, cap, tail, full);
         let pad = Span::raw("  ");
         let warn = Style::default().fg(theme.warning);
-        out.extend(capped(
-            &cell.stdout,
-            pad.clone(),
-            text,
-            None,
-            shape(STREAM_ROWS, false),
-            "stdout",
-            theme,
-        ));
+        out.extend(if looks_markdown(&cell.stdout) {
+            let shape = shape(STREAM_ROWS, false);
+            noticed_markdown(
+                &cell.stdout,
+                cell.stdout_capped,
+                &pad,
+                shape,
+                "stdout",
+                theme,
+            )
+        } else {
+            capped(
+                &cell.stdout,
+                pad.clone(),
+                text,
+                None,
+                shape(STREAM_ROWS, false),
+                "stdout",
+                theme,
+            )
+        });
         out.extend(capped(
             &cell.stderr,
             pad,
@@ -951,5 +990,45 @@ mod tests {
                 "{mime} draws as flat text"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod painter_tests {
+    use super::*;
+    use yi_tui::colors::ColorTier;
+
+    /// Dies with a notebook code cell and a tool card disagreeing about a grammar: one word was
+    /// blue in a card and plain in a notebook, which is what a second painter does.
+    #[test]
+    fn one_painter_draws_a_block_the_same_everywhere() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let code = "def main():\n    n = 1";
+        let mut lang = yi_tui::highlight::lang_for(yi_tui::pycell::chip(code))
+            .ok_or("the notebook's chip names no grammar")?;
+        let base = Style::default().fg(theme.text);
+        let direct = yi_tui::highlight::spans("    n = 1", &mut lang, &theme, base);
+        let rendered = code_rows(code, 60, true, &theme);
+        let notebook: Vec<(String, Option<ratatui::style::Color>)> = rendered
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| (span.content.to_string(), span.style.fg))
+            .collect();
+        let mut checked: usize = 0;
+        for span in &direct {
+            let text = span.content.trim();
+            if text.is_empty() {
+                continue;
+            }
+            checked = checked.saturating_add(1);
+            assert!(
+                notebook
+                    .iter()
+                    .any(|(row, fg)| row.trim() == text && *fg == span.style.fg),
+                "the notebook lost the card's colour on {text:?}: {notebook:?}"
+            );
+        }
+        assert!(checked > 0, "the fixture has nothing coloured to compare");
+        Ok(())
     }
 }

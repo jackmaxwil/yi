@@ -1,5 +1,6 @@
 //! Chat pane: the conversation, the approval card and the composer.
 
+pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
@@ -42,14 +43,19 @@ pub struct Chat {
     pub pick: usize,
     /// The reader scrolled up, so the conversation does not follow its tail.
     pub away: bool,
-    /// Earlier turns opened in place, by number.
-    pub open: Vec<u32>,
+    /// Earlier turns the reader folded to their one line, by number.
+    pub folded: Vec<u32>,
     /// Steps opened in place to show their whole command and what it printed.
     pub steps: Vec<CallId>,
+    /// Finished plan steps opened in place to show the rows under them, by their row's key.
+    pub plans: Vec<String>,
     /// The thread whose waiting card last had the keyboard handed to it; a layout that moves
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
 }
+
+/// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
+const TURN_HEIGHT: f32 = 240.0;
 
 pub const DEF: PaneDef = PaneDef {
     kind: PaneKind::Chat,
@@ -76,6 +82,46 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::tools,
         },
         Scene {
+            name: "chat/plan-steps",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::planned,
+        },
+        Scene {
+            name: "chat/plan-step-in-hand",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::planning,
+        },
+        Scene {
+            name: "chat/plan-made",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_made,
+        },
+        Scene {
+            name: "chat/plan-needs-you",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_needs_you,
+        },
+        Scene {
+            name: "chat/plan-refused",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_refused,
+        },
+        Scene {
+            name: "chat/plan-finished",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_finished,
+        },
+        Scene {
+            name: "chat/plan-dropped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-groups",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_groups,
+        },
+        Scene {
             name: "chat/notices",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::notices,
@@ -99,6 +145,26 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/environment",
             stage: Stage::Pane(PaneKind::Chat),
             setup: environment::scene,
+        },
+        Scene {
+            name: "chat/agents-one",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::one,
+        },
+        Scene {
+            name: "chat/agents-five",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::five,
+        },
+        Scene {
+            name: "chat/agents-fifty",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::fifty,
+        },
+        Scene {
+            name: "chat/agents-swarm",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::agents::swarm_128,
         },
         Scene {
             name: "chat/empty",
@@ -212,7 +278,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let queued: Vec<&str> = thread
         .map(|t| model.wire.queued(&t.id).collect())
         .unwrap_or_default();
-    let opened = chat.map(|chat| chat.open.as_slice()).unwrap_or_default();
+    let folded = chat.map(|chat| chat.folded.as_slice()).unwrap_or_default();
     let transcript = match (bound, thread) {
         (Some(_), _) => agent
             .filter(|agent| !agent.gone)
@@ -220,6 +286,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (None, thread) => thread.map(|thread| &thread.transcript),
     };
     let steps = chat.map(|chat| chat.steps.as_slice()).unwrap_or_default();
+    let plans = chat.map(|chat| chat.plans.as_slice()).unwrap_or_default();
     let fallback = crate::live_page::Page::default();
     let page = pane.focused.then(|| {
         let kept = pane.hub.panes.get::<crate::live_page::Page>(None);
@@ -230,9 +297,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (Some(thread), Some(transcript)) => Frame {
             key: &key,
             pane: id,
-            opened,
+            folded,
             folder: yd_ui::shown::works_in(pane.hub, thread),
             steps,
+            plans,
             queued: &queued,
             tokens,
             thread,
@@ -244,6 +312,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             names: RefCell::default(),
             page,
             live,
+            asked: agents::Asked::of(pane),
+            plan_calls: std::cell::OnceCell::new(),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],
@@ -261,7 +331,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .min_h(0.0)
         // Invariant: while a step is open the pane does not follow its tail, so it opens down.
         .scroll(ScrollSpec {
-            stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty()),
+            stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
         // The framework's timeline: a row that grows glides, and the pinned tail follows it.
@@ -269,8 +339,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             reading(col())
                 .key(format!("{key}.timeline"))
                 .py(6.0)
-                .gap(8.0)
+                .gap(crate::chat::messages::GAP)
                 .growth(GrowthSpec::default())
+                .virtualize(TURN_HEIGHT)
                 .children(items),
         );
     let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
@@ -292,6 +363,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .child(header)
             .children(child::replay(&key, thread, bound))
     });
+    // The thread's own plan, above its composer; a child agent's pane shows the child alone.
+    let pinned = thread.filter(|_| bound.is_none());
+    let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
         None => composer(pane, &key, thread),
@@ -325,6 +399,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                         .flatten(),
                 )
                 .children(card)
+                .children(pinned)
                 .child(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));

@@ -1409,6 +1409,45 @@ fn a_show_opens_the_file_beside_the_chat_and_is_answered() -> TestResult {
     )
 }
 
+#[test]
+fn a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered() -> TestResult {
+    run(
+        "show-notebook",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Push(notebook_request),
+            Step::Expect("<response>", notebook_answer),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 5000 the agent opened the notebook beside you\n\
+         wait-frame 5000 the display said notebook\n\
+         quit\n",
+    )
+}
+
+fn notebook_request() -> Vec<Value> {
+    vec![json!({
+        "jsonrpc": "2.0", "id": "show_s-alpha_1", "method": "_yi/show",
+        "params": {"sessionId": "s-alpha", "address": "kernel://self",
+                   "cwd": env!("CARGO_MANIFEST_DIR"), "strength": "tab"},
+    })]
+}
+
+fn notebook_answer(frame: &Value) -> Vec<Value> {
+    let ours = frame.get("id").and_then(Value::as_str) == Some("show_s-alpha_1");
+    let quiet = frame.get("result") == Some(&json!({"outcome": "tab"}));
+    if !ours || !quiet {
+        return Vec::new();
+    }
+    marked("s-alpha", 20, "the display said notebook")
+}
+
 /// A request the console has never heard of is refused, where it used to be left unanswered.
 #[test]
 fn an_unknown_request_is_refused() -> TestResult {
@@ -2663,6 +2702,8 @@ fn subagent_rows_render_under_parent() -> TestResult {
     )
 }
 
+/// Dies with a resumed session's children missing from the pane: the console replays the child
+/// trail through the reducer the solo screen runs, and draws the one row that reducer lands.
 #[test]
 fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
     let frame = run_frames(
@@ -2676,29 +2717,18 @@ fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
-         wait-frame 5000 · reader · Inspect replay ordering\n\
-         wait-frame 5000 · done · 0ms · 0 tokens · start sub-5c90b1bb\n\
+         wait-frame 5000 Scout\n\
          quit\n",
     )?;
-    let start = frame
-        .find("· reader · Inspect replay ordering")
-        .ok_or("no start")?;
-    let end = frame
-        .find("· done · 0ms · 0 tokens · start sub-5c90b1bb")
-        .ok_or("no end")?;
-    assert!(start < end, "{frame}");
-    assert_eq!(
-        frame.matches("· reader · Inspect replay ordering").count(),
-        1,
-        "{frame}"
-    );
-    assert_eq!(
-        frame
-            .matches("· done · 0ms · 0 tokens · start sub-5c90b1bb")
-            .count(),
-        1,
-        "{frame}"
-    );
+    let rows: Vec<&str> = frame.lines().filter(|row| row.contains("Scout")).collect();
+    let [row] = rows.as_slice() else {
+        return Err(format!("one row for the one recorded child: {frame}").into());
+    };
+    let (_, pane) = row
+        .split_once('●')
+        .ok_or_else(|| format!("no mark: {row}"))?;
+    let said: Vec<&str> = pane.split_whitespace().take(5).collect();
+    assert_eq!(said, ["Scout", "Done", "The", "child", "has"], "{frame}");
     Ok(())
 }
 
@@ -4435,8 +4465,7 @@ fn a_todo_update_paints_the_block_above_the_composer() -> TestResult {
         "wait-frame 5000 s-alpha\n\
          key enter\n\
          wait-frame 5000 replayed world\n\
-         wait-frame 5000 Todos 1/2\n\
-         wait-frame 5000 2. ▷ write the plan\n\
+         wait-frame 5000 Plan  1 of 2 done  ●◉   ▶ write the plan\n\
          quit\n",
     )
 }
@@ -5533,7 +5562,7 @@ fn a_live_reply_is_inspectable_once_committed() -> TestResult {
         steps,
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 answer\n\
          type again\nkey enter\nwait-frame 5000 streamed answer\nwait-idle 5000\n\
-         mouse right 25 13\nwait-frame 3000 Inspect\nkey up\nkey enter\n\
+         mouse right 25 12\nwait-frame 3000 Inspect\nkey up\nkey enter\n\
          wait-frame 3000 entry e7\nquit\n",
     )
 }
@@ -5712,7 +5741,7 @@ fn a_prompt_after_an_abandoned_branch_rewinds_to_itself() -> TestResult {
         "menu-abandoned",
         steps,
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 live answer\n\
-         mouse right 25 11\nwait-frame 3000 Rewind to here\nkey up\nkey up\nkey right\n\
+         mouse right 25 9\nwait-frame 3000 Rewind to here\nkey up\nkey up\nkey right\n\
          wait-frame 3000 Conversation and files\nkey enter\nwait-frame 3000 live yes\nquit\n",
     )
 }
@@ -6563,7 +6592,7 @@ fn resume_fenced(frame: &Value) -> Vec<Value> {
     ]
 }
 
-fn resume_thought(frame: &Value) -> Vec<Value> {
+fn thought_then_answer() -> AgentMessage {
     let mut reply = assistant("The crate is yi.");
     if let AgentMessage::Assistant { content, .. } = &mut reply {
         content.insert(
@@ -6577,6 +6606,11 @@ fn resume_thought(frame: &Value) -> Vec<Value> {
             },
         );
     }
+    reply
+}
+
+fn resume_thought(frame: &Value) -> Vec<Value> {
+    let reply = thought_then_answer();
     vec![
         replay(
             "s-alpha",
@@ -6596,7 +6630,9 @@ fn resume_thought(frame: &Value) -> Vec<Value> {
 #[test]
 fn pressing_a_folded_thought_opens_it_in_place() -> TestResult {
     let script = |press: &str| {
-        format!("wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 thought · \n{press}quit\n")
+        format!(
+            "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 thought · 56 chars\n{press}quit\n"
+        )
     };
     let folded = run_frames(
         "thought-fold",
@@ -6606,10 +6642,10 @@ fn pressing_a_folded_thought_opens_it_in_place() -> TestResult {
     let rows: Vec<&str> = folded.lines().collect();
     let y = (rows
         .iter()
-        .position(|row| row.contains("thought · 56 chars")))
+        .position(|row| row.contains("  ∴ thought · 56 chars")))
     .ok_or_else(|| format!("no fold row: {folded}"))?;
     let row = rows.get(y).copied().unwrap_or_default();
-    let at = row.find("thought · ").ok_or("no fold column")?;
+    let at = row.find("∴ thought").ok_or("no fold column")?;
     let x = row
         .get(..at)
         .map_or(0, |lead| lead.chars().count())

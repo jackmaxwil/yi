@@ -155,6 +155,50 @@ fn a_red_check_says_its_exit_and_the_output_names_the_model_tree() -> TestResult
     Ok(())
 }
 
+/// Dies with a scoped holder's warm check syncing the child's snapshot with the shared caches
+/// writable: a committed in-tree uv build backend wrote `~/.npm/marker` before the check ran.
+#[test]
+fn a_scoped_holders_warm_check_syncs_into_no_shared_cache() -> TestResult {
+    let root = Scratch::new("yi-warm-scoped-sync")?;
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    let Some((home, marker)) = crate::child_forks::uv_backend_attack(&repo)? else {
+        return Ok(());
+    };
+    let head = Sha::parse(&git(&repo, &["rev-parse", "HEAD"])?).ok_or("no sha")?;
+    // The pool's home is the process's, as in a run, so uv's cache is the one the profile names.
+    let warm = Pool::open(&home, &repo, 1)?.warm()?;
+    let broker = yi_runtime::PermissionBroker::new(
+        yi_permission::PermissionMode::Auto,
+        repo.clone(),
+        Vec::new(),
+        None,
+        tokio::sync::broadcast::channel(8).0,
+    )
+    .with_sandbox(yi_runtime::workspace_sandbox(&repo, &home, None));
+    broker.grant_scope("pyproject.toml")?;
+    let scoped = yi_runtime::goal::Checker::new(
+        None,
+        Some(std::sync::Arc::new(broker)),
+        yi_runtime::Wall::default(),
+    );
+    let until = Instant::now()
+        .checked_add(CHECK_QUEUE)
+        .ok_or("no instant")?;
+    let budget = Duration::from_secs(40);
+    for (checker, scope) in [
+        (scoped, true),
+        (yi_runtime::goal::Checker::default(), false),
+    ] {
+        let _ = std::fs::remove_file(&marker);
+        let run = check_commit(&warm, &head, &repo, "true", until, budget, &checker);
+        assert_eq!(marker.exists(), !scope, "scope {scope}: {run:?}");
+    }
+    let _ = std::fs::remove_dir_all(warm.dir());
+    Ok(())
+}
+
 #[test]
 fn past_its_budget_a_check_is_no_verdict_on_the_work() -> TestResult {
     let rig = rig("budget", 1)?;

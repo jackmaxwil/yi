@@ -121,9 +121,23 @@ pub fn startup(config: Option<&yi_types::config::ThemeConfig>) -> Theme {
     if let Some(warning) = loaded.warning {
         eprintln!("warning: {warning}");
     }
-    Theme {
-        tool_color: config.and_then(|config| config.tool_color) == Some(true),
-        ..loaded.theme
+    loaded.theme.carded(config)
+}
+
+impl Theme {
+    /// Invariant: a call is coloured unless `theme.callColor` is false, and a result is grey unless
+    /// `theme.resultColor` is true. `theme.toolColor` is the older switch for the result: on, it
+    /// colours both, off, it leaves the call its own colour.
+    #[must_use]
+    pub fn carded(self, config: Option<&yi_types::config::ThemeConfig>) -> Self {
+        Self {
+            call_color: config.and_then(|config| config.call_color).unwrap_or(true),
+            result_color: config
+                .and_then(|config| config.result_color)
+                .or(config.and_then(|config| config.tool_color))
+                .unwrap_or(false),
+            ..self
+        }
     }
 }
 
@@ -240,13 +254,13 @@ impl App {
         theme.run = self.theme.run;
         theme.visuals = self.theme.visuals;
         theme.rows = self.theme.rows;
-        theme.tool_color = self.theme.tool_color;
+        theme.preserve_card_colours(&self.theme);
         self.theme = theme;
         self.scheduler.request();
     }
 
-    pub fn tool_color(&self) -> bool {
-        self.theme.tool_color
+    pub fn card_colours(&self) -> (bool, bool) {
+        (self.theme.call_color, self.theme.result_color)
     }
 
     pub(crate) fn open_theme_list(&mut self) {

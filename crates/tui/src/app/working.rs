@@ -26,7 +26,7 @@ impl App {
             return Some(OrbState::Listening);
         }
         if !self.running {
-            return None;
+            return self.armed_wait.then_some(OrbState::Awaiting);
         }
         match self.wait.as_ref().map(|(wait, _)| wait) {
             Some(yi_types::event::Wait::Retry { .. }) => return Some(OrbState::Stalled),

@@ -49,9 +49,11 @@ fn crumb(runtime: &Runtime<Win>, pane: PaneId) -> Result<String, Box<dyn Error>>
     let shown = runtime.elements();
     let key = format!("code-{}.breadcrumb", pane.0);
     let [x, y, w, h] = by_key(&shown, &key).ok_or(format!("no {key}"))?.rect;
+    // Incident: a longer chat scrolled its clipped words under this row, and they were read.
     let starts = |e: &&ElementInfo| {
-        let [ex, ey, ..] = e.rect;
-        e.text.is_some() && ex >= x && ex < x + w && ey >= y && ey < y + h
+        let ([ex, ey, ..], [.., seen_w, seen_h]) = (e.rect, e.visible);
+        let seen = seen_w > 0.0 && seen_h > 0.0;
+        e.text.is_some() && seen && ex >= x && ex < x + w && ey >= y && ey < y + h
     };
     let mut words: Vec<&ElementInfo> = shown.iter().filter(starts).collect();
     words.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));

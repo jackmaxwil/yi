@@ -1,3 +1,4 @@
+use crate::sandbox::refusal_rows;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -533,8 +534,6 @@ impl SkipReason {
     }
 }
 
-const VIEW_VERBS: [&str; 6] = ["cat", "head", "tail", "sed", "rg", "grep"];
-
 /// One plain view of one existing file can anchor an edit: the command is a single segment,
 /// its verb prints file text, and exactly one argument names a regular file.
 fn bridge_target(command: &str, cwd: &Path) -> Bridge {
@@ -550,7 +549,7 @@ fn bridge_target(command: &str, cwd: &Path) -> Bridge {
     let verb = tokens
         .next()
         .map(|verb| verb.rsplit('/').next().unwrap_or(verb));
-    if !verb.is_some_and(|verb| VIEW_VERBS.contains(&verb)) {
+    if !verb.is_some_and(|verb| yi_types::VIEW_VERBS.contains(&verb)) {
         return Bridge::Skip(SkipReason::NotAView);
     }
     let files: Vec<(String, PathBuf)> = tokens
@@ -892,7 +891,7 @@ impl Tool for BashTool {
         let refusal = context.sandbox.as_ref().and_then(|sandbox| {
             crate::sandbox::sandbox_refusal(sandbox, &context.cwd, capture.exit_code, &raw, command)
         });
-        sections.extend(refusal.as_ref().map(crate::sandbox::denial_hint));
+        sections.extend(refusal_rows(refusal.as_ref(), context.sandbox.as_ref()));
         let note = (context.sandbox.as_ref())
             .and_then(|_| crate::sandbox::outcome_note(&raw, command, exit_code));
         sections.extend(note);

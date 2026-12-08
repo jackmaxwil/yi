@@ -472,7 +472,8 @@ impl RpcState {
                         .unwrap_or_default()
                 });
                 let session_id = self.store_value(|store| store.metadata().id.clone());
-                let forked = locked(&self.repo).fork(
+                let forked = yi_runtime::wall::fork_narrowed(
+                    &mut *locked(&self.repo),
                     &session_id,
                     &ForkScope::Branch {
                         entry_id: Some(entry_id),

@@ -51,7 +51,8 @@ pub use redact::Redactor;
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use sandbox::{
     Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, kernel_cell_note,
-    nested_sandbox_note, reseal, sandbox_refusal, set_wrapper, verify_seal, writes_sealed,
+    nested_sandbox_note, read_walk_row, refusal_rows, reseal, sandbox_refusal, set_wrapper,
+    verify_seal, walk_row, writes_sealed,
 };
 pub use spawn::{FirstUse, Spawn, SpawnFn, SpawnRefused, forget_first_use, register_first_use};
 pub use spill::private_dir;

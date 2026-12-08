@@ -230,20 +230,49 @@ pub async fn admit_under(
     }
 }
 
-/// `container:<image>` names an image docker can take as one argument, never a flag.
-pub fn image_of(tag: &str) -> Option<Result<&str, String>> {
-    let image = tag.strip_prefix("container:")?;
-    let valid = !image.is_empty()
-        && !image.starts_with('-')
-        && image
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'));
-    Some(match valid {
-        true => Ok(image),
-        false => Err(format!(
-            "isolation {tag:?} names no image: container:<image> takes letters, digits and . _ - / : @"
-        )),
-    })
+/// An image docker takes as one argument and never as a flag: [`Image::new`] is the only way
+/// to build one, so no path from a flag, a journal or a parent's wall reaches docker unjudged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image(String);
+
+/// Docker refuses a repository name past 255 characters, so a longer image is never one.
+pub const IMAGE_MAX_CHARS: usize = 255;
+
+impl Image {
+    pub fn new(name: &str) -> Result<Self, String> {
+        let chars = name.chars().count();
+        if chars > IMAGE_MAX_CHARS {
+            return Err(format!(
+                "isolation \"container:…\" names an image of {chars} characters, past IMAGE_MAX_CHARS = {IMAGE_MAX_CHARS}"
+            ));
+        }
+        let valid = !name.is_empty()
+            && !name.starts_with('-')
+            && (name.chars()).all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@')
+            });
+        match valid {
+            true => Ok(Self(name.to_owned())),
+            false => Err(format!(
+                "isolation \"container:{name}\" names no image: container:<image> takes letters, digits and . _ - / : @, not starting with -"
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// `container:<image>` as an [`Image`]; `None` for a tag that names no container.
+pub fn image_of(tag: &str) -> Option<Result<Image, String>> {
+    tag.strip_prefix("container:").map(Image::new)
 }
 
 /// One long-lived container per child over its lane, bind-mounted at the same path; removed
@@ -251,10 +280,69 @@ pub fn image_of(tag: &str) -> Option<Result<&str, String>> {
 #[derive(Debug)]
 pub struct Container {
     name: String,
+    image: Image,
+    marker: Option<std::path::PathBuf>,
+}
+
+fn name_for(lane: &Path) -> String {
+    let hash = crate::ext::content_hash(&lane.to_string_lossy());
+    format!("yi-{}", hash.chars().take(12).collect::<String>())
+}
+
+/// The owner, `HOME`, folder and mounts of a container over `lane`: the lane at its own path,
+/// git dirs and the lane's `.git` pointer read-only, since the host's next git runs what is there.
+fn mount_args(lane: &Path) -> Vec<String> {
+    let lane_text = lane.to_string_lossy().into_owned();
+    let mut args = Vec::new();
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(lane) {
+        use std::os::unix::fs::MetadataExt;
+        args.extend([
+            "--user".to_owned(),
+            format!("{}:{}", meta.uid(), meta.gid()),
+        ]);
+    }
+    args.extend(["-e", "HOME=/tmp", "-w", &lane_text].map(str::to_owned));
+    let pointer = lane.join(".git");
+    let mut mounts = vec![(lane.to_path_buf(), "")];
+    mounts.extend(pointer.is_file().then_some((pointer, ":ro")));
+    mounts.extend((yi_permission::git_dirs(lane).into_iter()).map(|dir| (dir, ":ro")));
+    for (mount, mode) in mounts {
+        let mount = mount.to_string_lossy();
+        args.extend(["-v".to_owned(), format!("{mount}:{mount}{mode}")]);
+    }
+    args
+}
+
+/// Whether `container` is the one [`Container::up`] started over `dir` or a folder above it.
+pub fn mounts(container: &str, dir: &Path) -> bool {
+    dir.ancestors().any(|at| name_for(at) == container)
+}
+
+/// `sh -c script` in a one-shot container of `image` over `dir`, for a check in a tree no live
+/// container mounts (a warm copy), and the sweep that removes it if the check is killed.
+pub fn run_once(image: &Image, dir: &Path, script: &str) -> (String, String) {
+    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("yi-check-{}-{next}", std::process::id());
+    let mut args: Vec<String> = ["docker", "run", "--rm", "--name", &name]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(mount_args(dir));
+    args.extend(["--entrypoint", "sh", "--", image.as_str(), "-c", script].map(str::to_owned));
+    let run: Vec<String> = args.iter().map(|arg| yi_tools::quoted(arg)).collect();
+    (run.join(" "), format!("docker rm -f {name}"))
+}
+
+/// Removes the container a dead host left over `lane`, then its `marker`; a docker that does
+/// not answer runs no container, so the marker goes either way.
+pub fn remove_leaked(lane: &Path, marker: &Path) {
+    let _none_left_is_fine = run("docker", &["rm", "-f", &name_for(lane)], PROBE);
+    let _gone_already_is_fine = std::fs::remove_file(marker);
 }
 
 /// Refused before a lane is claimed: a node whose card lacks `container` places nothing.
-pub fn placeable(home: &Path, image: &str) -> Result<(), String> {
+pub fn placeable(home: &Path, image: &Image) -> Result<(), String> {
     let card = card(home)?;
     if card.isolation.iter().any(|kind| kind == CONTAINER) {
         return Ok(());
@@ -267,16 +355,16 @@ pub fn placeable(home: &Path, image: &str) -> Result<(), String> {
 }
 
 impl Container {
-    pub fn up(image: &str, lane: &Path, notice: &dyn Fn(&str)) -> Result<Self, String> {
-        let lane_text = lane.to_string_lossy().into_owned();
-        let hash = crate::ext::content_hash(&lane_text);
-        let name = format!("yi-{}", hash.chars().take(12).collect::<String>());
+    pub fn up(image: &Image, lane: &Path, notice: &dyn Fn(&str)) -> Result<Self, String> {
+        let kept = image.clone();
+        let image = image.as_str();
+        let (lane_text, name) = (lane.to_string_lossy().into_owned(), name_for(lane));
         // Incident: Docker Desktop's sleeping VM answers an inspect from a cache that 404s a present
         // image, so this remove of a dead host's container runs first: the engine must answer it.
         let _none_left_is_fine = run("docker", &["rm", "-f", &name], PROBE);
         if run(
             "docker",
-            &["image", "inspect", "--format", "{{.Id}}", image],
+            &["image", "inspect", "--format", "{{.Id}}", "--", image],
             PROBE,
         )
         .is_err()
@@ -284,48 +372,47 @@ impl Container {
             notice(&format!(
                 "[node: pulling {image}: it is not on this node, and the spawn waits for the pull]"
             ));
-            run("docker", &["pull", image], PULL)?;
+            run("docker", &["pull", "--", image], PULL)?;
         }
         let mut args: Vec<String> = ["run", "-d", "--rm", "--name", &name, "--label"]
             .map(str::to_owned)
             .to_vec();
         args.push(format!("yi.lane={lane_text}"));
-        #[cfg(unix)]
-        if let Ok(meta) = std::fs::metadata(lane) {
-            use std::os::unix::fs::MetadataExt;
-            args.extend([
-                "--user".to_owned(),
-                format!("{}:{}", meta.uid(), meta.gid()),
-            ]);
-        }
-        args.extend(["-e", "HOME=/tmp", "-w", &lane_text].map(str::to_owned));
-        // Invariant: git dirs and the lane's `.git` pointer are read-only in here: a hook, a
-        // config or a pointer written there runs under the host's next git (the settle's).
-        let pointer = lane.join(".git");
-        let mut mounts = vec![(lane.to_path_buf(), "")];
-        mounts.extend(pointer.is_file().then_some((pointer, ":ro")));
-        mounts.extend(
-            yi_permission::git_dirs(lane)
-                .into_iter()
-                .map(|dir| (dir, ":ro")),
-        );
-        for (mount, mode) in mounts {
-            let mount = mount.to_string_lossy();
-            args.extend(["-v".to_owned(), format!("{mount}:{mount}{mode}")]);
-        }
-        args.extend(["--entrypoint", "tail", image, "-f", "/dev/null"].map(str::to_owned));
+        args.extend(mount_args(lane));
+        // Invariant: `--` ends docker's flags, so even an image spelled as one is never read as one.
+        args.extend(["--entrypoint", "tail", "--", image, "-f", "/dev/null"].map(str::to_owned));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run("docker", &args, START)?;
-        Ok(Self { name })
+        let marker = None;
+        Ok(Self {
+            name,
+            image: kept,
+            marker,
+        })
+    }
+
+    /// Invariant: a root's slot is reused, unlike a child's fork, so its container leaves
+    /// `marker` while it lives and the next claim of the slot removes one a dead host left.
+    pub fn marked(mut self, marker: std::path::PathBuf) -> Result<Self, String> {
+        std::fs::write(&marker, "").map_err(|error| format!("{}: {error}", marker.display()))?;
+        self.marker = Some(marker);
+        Ok(self)
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn image(&self) -> &Image {
+        &self.image
     }
 }
 
 impl Drop for Container {
     fn drop(&mut self) {
         let _gone_already_is_fine = run("docker", &["rm", "-f", &self.name], PROBE);
+        if let Some(marker) = &self.marker {
+            let _swept_already_is_fine = std::fs::remove_file(marker);
+        }
     }
 }

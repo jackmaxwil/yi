@@ -61,6 +61,10 @@ class Replay:
         frame = dict(frame)
         if "method" not in frame and frame.get("id") in self.ids:
             frame["id"] = self.ids[frame["id"]]
+        tag = ((frame.get("params") or {}).get("_meta") or {}).get("yi", {}).get("replayTo")
+        if tag in self.ids:
+            # The daemon tags a replay with the id its client sent, so the recorded id maps as a reply's does.
+            frame["params"] = {**frame["params"], "_meta": {"yi": {"replayTo": self.ids[tag]}}}
         return frame
 
     def answers(self):
@@ -540,7 +544,7 @@ class Created(unittest.TestCase):
     def test_ask_mode_with_no_function_and_a_missing_door_raise_at_the_call(self):
         with self.assertRaises(ValueError):
             _core.Core({"approve": "ask"}, attached=True)
-        for options, door in (({"system": "Be terse."}, "apex/yi#2469"), ({"here": True}, "lanes.enabled"),
+        for options, door in (({"session_dir": "/s"}, "where the daemon does"), ({"unattended": True}, "--headless"),
                               ({"model": yi_sdk.testing.faux(["x"])}, "--faux")):
             with self.assertRaises(yi_sdk.NotYet) as raised:
                 _core.Core(options, attached=True)
@@ -551,6 +555,224 @@ class Created(unittest.TestCase):
         with self.assertRaises(yi_sdk.Failed) as raised:
             yi_sdk.connect(path)
         self.assertIn(f"`yi serve --socket {path}`", str(raised.exception))
+
+
+
+class DaemonWords(unittest.TestCase):
+    """A daemon session's launch words and its cursor, over a recorded `yi serve`."""
+
+    WORDS = {"cwd": "/scratch/attach_since/repo", "scope": "notes/**", "deny_read": "secret.txt"}
+
+    def opened(self, pipe):
+        core = _core.Core(dict(self.WORDS), attached=True)
+        pipe.run(core.hello())
+        pipe.run(core.join(None))
+        for text in ("say one", "say two"):
+            pipe.run(core.finish(pipe.run(core.start(text))))
+        return core
+
+    def cursor(self):
+        sent = [e["frame"] for e in frames("attach_since") if e["dir"] == "out"]
+        return next(f for f in sent if f.get("method") == "session/resume")["params"]["_meta"]["yi"]["replayAfter"]
+
+    def test_the_words_ride_session_new_and_a_cursor_replays_to_this_client(self):
+        # Dies with a word left off `session/new`, or a daemon session's catch-up refused or misread.
+        pipe = Replay("attach_since")
+        core = self.opened(pipe)
+        new = next(f for f in pipe.sent if f.get("method") == "session/new")
+        self.assertEqual(new["params"]["_meta"]["yi"]["launch"], {"scope": ["notes/**"], "denyRead": ["secret.txt"]})
+        feed = pipe.run(core.entries(self.cursor()))
+        self.assertTrue(feed.mine)
+        self.assertIn("two", " ".join(said(stored) for stored in feed.out))
+        self.assertNotIn("one", " ".join(said(stored) for stored in feed.out))
+
+    def test_a_replay_tagged_for_another_client_is_not_this_feeds(self):
+        # Dies with a replay the daemon fanned out read as this client's own: an old daemon routes none.
+        pipe = Replay("attach_since")
+        core = self.opened(pipe)
+        for frame in pipe.incoming:
+            if ((frame.get("params") or {}).get("_meta") or {}).get("yi", {}).get("replayTo"):
+                frame["params"]["_meta"]["yi"]["replayTo"] = "another-client"
+        with self.assertRaises(yi_sdk.Failed) as fanned:
+            pipe.run(core.entries(self.cursor()))
+        self.assertIn("did not send the replay to this client alone", str(fanned.exception))
+        self.assertEqual(core.feeds, [])
+
+    def old_daemon(self, delete_answered):
+        """The recording's daemon predates the words and answers `session/new` without holding them."""
+        pipe = Replay("attach_created_turn")
+        pipe.requests.insert(2, {"jsonrpc": "2.0", "id": "d1", "method": "session/delete"})
+        made = next(n for n, f in enumerate(pipe.incoming) if "sessionId" in (f.get("result") or {}))
+        answer = [{"jsonrpc": "2.0", "id": "d1", "result": {}}] if delete_answered else []
+        pipe.incoming = pipe.incoming[:made + 1] + answer
+        core = _core.Core({"cwd": "/scratch/attach_turn/repo", "deny_read": "secret.txt", "tokens": 9}, attached=True)
+        pipe.run(core.hello())
+        with self.assertRaises(yi_sdk.Failed) as old:
+            pipe.run(core.join(None))
+        deleted = [f["params"]["sessionId"] for f in pipe.sent if f.get("method") == "session/delete"]
+        self.assertEqual(deleted, [core.sid])
+        return str(old.exception), core.sid
+
+    def test_a_daemon_that_ignores_the_words_has_its_session_deleted_and_is_named(self):
+        # Dies with a session opened wider than asked handed to the program.
+        said, sid = self.old_daemon(delete_answered=True)
+        self.assertIn(f"deny_read, tokens: this yi", said)
+        self.assertIn(f"opened session {sid} without them", said)
+        self.assertTrue(said.endswith("the session was deleted"), said)
+
+    def test_a_delete_that_fails_says_the_session_is_still_there_unwalled_and_how_to_remove_it(self):
+        # Dies with "deleted" said of a session that stayed on disk without its wall.
+        said, sid = self.old_daemon(delete_answered=False)
+        self.assertNotIn("was deleted", said)
+        self.assertIn("still exists WITHOUT the words", said)
+        self.assertIn(f"`yi sessions rm {sid}`", said)
+
+
+def said(stored):
+    message = getattr(stored.entry, "message", None)
+    return "".join(getattr(c, "text", "") or "" for c in getattr(message, "content", None) or ())
+
+
+class Queue(unittest.TestCase):
+    def test_two_queued_prompts_each_answer_their_own_run_after_the_one_ahead(self):
+        pipe, core = Replay("queued"), _core.Core({"cwd": "/scratch/queued/repo"})
+        pipe.run(core.open())
+        turn = pipe.run(core.start("Wait for go."))
+        queued = [pipe.run(core.queue(text)) for text in ("Then this.", "And this.")]
+        answers = [pipe.run(core.finish(t)) for t in (turn, *queued)]
+        pipe.run(core.close())
+        self.assertEqual([q.queued for q in queued], [True, True])
+        self.assertEqual([(a.text, a.final) for a in answers],
+                         [("first done", "stop"), ("second done", "stop"), ("third done", "stop")])
+
+    def test_a_refused_queue_raises_busy_and_leaves_no_turn(self):
+        core = _core.Core({})
+        core.sid = "s"
+        refused = [{"jsonrpc": "2.0", "id": "sdk1", "error": {"code": -32000, "message": (
+            "[…] nothing queued: 8 prompts already wait and QUEUE_CAP is 8; a slot frees when the next one's run "
+            "starts (its user message), not when the run ahead answers; a cancel or `_yi/unqueue` drops them")}}]
+        with self.assertRaises(yi_sdk.Busy) as raised:
+            drive(core.queue("ninth"), refused)
+        self.assertIn("QUEUE_CAP is 8", str(raised.exception))
+        self.assertEqual(core.queued, [])
+
+
+def drive(gen, frames):
+    value = None
+    while True:
+        try:
+            effect = gen.send(value)
+        except StopIteration as stop:
+            return stop.value
+        value = frames.pop(0) if effect[0] == "read" and frames else True if effect[0] != "read" else None
+
+
+class Leaks(unittest.TestCase):
+    def test_a_dropped_turn_holds_nothing_and_leaves_the_queue_at_the_next_queue(self):
+        core = _core.Core({})
+        core.sid = "s"
+        dropped = _core.TurnState({}, "s")
+        dropped.replied({"messageId": "m1", "queuePlace": 1})
+        dropped.feed({"sessionUpdate": "_yi/prompt_dropped", "messageId": "m1", "reason": "cancelled"})
+        for _ in range(100):
+            dropped.feed({"sessionUpdate": "_yi/event", "event": {"type": "agent_start"}})
+        core.queued = [dropped]
+        fresh = drive(core.queue("again"), [{"jsonrpc": "2.0", "id": "sdk1", "result": {"messageId": "m2"}}])
+        self.assertEqual((dropped.held, core.queued), ([], [fresh]))
+
+
+class Since(unittest.TestCase):
+    def requested(self):
+        sent = [e["frame"] for e in frames("since") if e["dir"] == "out" and e["frame"].get("method") == "session/resume"]
+        return [r["params"]["_meta"]["yi"].get("replayAfter") for r in sent]
+
+    def test_a_cursor_resume_mid_turn_yields_each_stored_entry_once_in_the_stores_order(self):
+        cursor, unknown, _ = self.requested()
+        pipe, core = Replay("since"), _core.Core({"cwd": "/scratch/since/repo"})
+        pipe.run(core.open())
+        pipe.run(core.finish(pipe.run(core.start("One."))))
+        turn = pipe.run(core.start("Wait for go."))
+        feed, seen = pipe.run(core.entries(cursor)), []
+        while not seen or said(seen[-1]) != "two done":
+            seen.append(pipe.run(core.stored(feed)))
+        self.assertEqual(pipe.run(core.finish(turn)).text, "two done")
+        with self.assertRaises(yi_sdk.Failed) as refused:
+            pipe.run(core.entries(unknown))
+        self.assertIn(f"holds no entry {unknown}", str(refused.exception))
+        store = [stored.id for stored in pipe.run(core.entries(0)).out]
+        ids = [stored.id for stored in seen]
+        self.assertEqual(ids, store[store.index(cursor) + 1:][:len(ids)])
+        self.assertIsInstance(seen[-1].entry, _wire.Entry.Message)
+
+    def entries(self):
+        last = [u for u in updates("since") if u.get("sessionUpdate") == "_yi/replay"][-1]
+        return last["entries"]
+
+    def test_a_commit_read_during_the_replay_lands_after_it_once(self):
+        a, b, c, d = self.entries()[:4]
+        feed = _core.Entries(a["id"])
+        # Invariant: the replay's snapshot holds b and c; d committed after it, its frame ahead of the replay's.
+        feed.take({"sessionUpdate": "_yi/committed", "entry": d})
+        feed.take({"sessionUpdate": "_yi/replay", "entries": [b, c]})
+        feed.take({"sessionUpdate": "_yi/committed", "entry": c, "ancestors": [b]})
+        feed.settle()
+        feed.take({"sessionUpdate": "_yi/committed", "entry": d})
+        self.assertEqual([feed.next().id for _ in range(len(feed.out))], [b["id"], c["id"], d["id"]])
+
+    def test_a_capped_commit_raises_with_kept_total_and_the_cursor_to_resume_from(self):
+        (capped,) = updates("capped")
+        a = self.entries()[0]
+        feed = _core.Entries(0)
+        feed.take({"sessionUpdate": "_yi/replay", "entries": [a]})
+        feed.settle()
+        feed.take(capped)
+        self.assertEqual(feed.next().id, a["id"])
+        with self.assertRaises(yi_sdk.EntriesCut) as cut:
+            feed.next()
+        self.assertEqual((cut.exception.kept, cut.exception.total, cut.exception.cursor),
+                         (512, 515, a["id"]))
+        self.assertIn("replay frame caps 512 entries", str(cut.exception))
+        uncut = _core.Entries(0)
+        uncut.settle()
+        for update in updates("since"):
+            uncut.take(update)
+        self.assertTrue(uncut.out)
+        self.assertTrue(all(isinstance(item, _core.Stored) for item in uncut.out))
+
+    def test_a_yi_that_ignores_the_cursor_is_named_too_old_not_replayed_from_the_start(self):
+        a, b = self.entries()[:2]
+        core = _core.Core({})
+        core.sid, core.info = "s", {"version": "0.1240.0"}
+        full = [{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+                    "sessionUpdate": "_yi/replay", "entries": [a, b], "from": 0, "replayedTo": 2}}},
+                {"jsonrpc": "2.0", "id": "sdk1", "result": {}}]
+        with self.assertRaises(yi_sdk.Failed) as old:
+            drive(core.entries(a["id"]), full)
+        self.assertIn("this yi (0.1240.0) replayed from the first entry", str(old.exception))
+        self.assertEqual(core.feeds, [])
+
+    def live(self, feed, n):
+        row = self.entries()[0]
+        for at in range(n):
+            feed.take({"sessionUpdate": "_yi/committed", "entry": {**row, "id": f"live-{at}"}})
+
+    def test_an_unread_feed_holds_feed_cap_live_entries_and_closes_one_past_with_a_notice(self):
+        full = _core.Entries(0)
+        full.settle()
+        self.live(full, _core.FEED_CAP)
+        self.assertEqual(len([full.next() for _ in range(_core.FEED_CAP)]), _core.FEED_CAP)
+        over = _core.Entries(0)
+        over.take({"sessionUpdate": "_yi/replay", "entries": self.entries()[:2]})
+        over.settle()
+        self.live(over, _core.FEED_CAP + 1)
+        self.live(over, 5)
+        self.assertEqual([over.next().id for _ in range(2)], [e["id"] for e in self.entries()[:2]])
+        with self.assertRaises(yi_sdk.EntriesCut) as cut:
+            over.next()
+        self.assertEqual((cut.exception.kept, cut.exception.total, cut.exception.cursor),
+                         (0, _core.FEED_CAP + 1, self.entries()[1]["id"]))
+        self.assertIn(f"FEED_CAP ({_core.FEED_CAP})", str(cut.exception))
+        self.assertEqual(over.out, [], "a closed feed kept taking entries")
 
 
 if __name__ == "__main__":

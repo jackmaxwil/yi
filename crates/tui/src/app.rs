@@ -34,6 +34,7 @@ pub(crate) enum Bottom {
     Approval(ApprovalView, Sender<AskChoice>),
     Question(crate::question::QuestionView),
     Agents(crate::agents::AgentsPopup),
+    Pick(crate::pick::AgentPick),
     Manage(Box<crate::manage::ManagePage>),
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
@@ -68,7 +69,8 @@ pub struct App {
     pub(crate) plan_tree: Option<crate::plantree::PlanTreeView>,
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
-    pub(crate) todo_clock: crate::hud::TodoClock,
+    pub(crate) plan_rows: planrun::PlanRows,
+    pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
@@ -122,12 +124,13 @@ pub struct App {
     pub(crate) segment: usize,
     pub(crate) pacing: stream::Pacing,
     pub(crate) live_tools: Vec<ToolCell>,
-    pub(crate) command_cache: HashMap<String, crate::cell::CommandCache>,
-    pub(crate) pen_command_cache: crate::cell::CommandCache,
+    pub(crate) command_cache: HashMap<String, crate::result_paint::CommandCache>,
+    pub(crate) pen_command_cache: crate::result_paint::CommandCache,
     /// Finished read-only calls waiting to commit as one `Explored` cell.
     pub(crate) explored: Vec<ToolCell>,
     pub(crate) last_commit_rows: usize,
     pub(crate) last_commit_blank: bool,
+    pub(crate) last_commit_rule: bool,
     pub(crate) tool_started: HashMap<String, Instant>,
     pub(crate) tasks: HashMap<String, TaskState>,
     pub(crate) task_order: Vec<String>,
@@ -144,6 +147,8 @@ pub struct App {
     pub(crate) ctrl_c_at: Option<Instant>,
     pub(crate) focused: Option<String>,
     pub(crate) reply_bound: Option<asks::ReplyTarget>,
+    /// The asking child picked in agent mode: the next draft answers it without opening it.
+    pub(crate) reply_pick: Option<String>,
     pub(crate) hud_hidden: bool,
     seen_turn: bool,
     /// Incident: a submitted prompt reaches the runtime thread over a channel, so the UI can
@@ -183,6 +188,7 @@ pub struct App {
     turn_started: Instant,
     turn_tools: u64,
     pub(crate) last_tool: Option<String>,
+    pub(crate) armed_wait: bool,
     pub(crate) wait: Option<(yi_types::event::Wait, Instant)>,
     pub(crate) claims: Vec<yi_types::todo::Claim>,
     claims_before: Vec<String>,
@@ -211,9 +217,12 @@ pub use children::TaskState;
 pub use command::Command;
 mod clock;
 mod pane;
+pub(crate) mod planrun;
 pub(crate) use crate::transcript::AnswerTrack;
 pub(crate) use pane::PaneRows;
+mod commit;
 mod options;
+mod steps;
 mod stream;
 mod working;
 
@@ -236,7 +245,8 @@ impl App {
             plan_tree: None,
             plan_progress: None,
             todos: None,
-            todo_clock: crate::hud::TodoClock::default(),
+            plan_rows: planrun::PlanRows::default(),
+            steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
             pending_open_tree: false,
             pending_open_plan_tree: false,
@@ -279,10 +289,11 @@ impl App {
             pacing: stream::Pacing::new(options.pace),
             live_tools: Vec::new(),
             command_cache: HashMap::new(),
-            pen_command_cache: crate::cell::CommandCache::default(),
+            pen_command_cache: crate::result_paint::CommandCache::default(),
             explored: Vec::new(),
             last_commit_rows: 0,
             last_commit_blank: false,
+            last_commit_rule: false,
             tool_started: HashMap::new(),
             tasks: HashMap::new(),
             task_order: Vec::new(),
@@ -297,6 +308,7 @@ impl App {
             ctrl_c_at: None,
             focused: None,
             reply_bound: None,
+            reply_pick: None,
             asked: Vec::new(),
             hud_hidden: false,
             seen_turn: false,
@@ -330,6 +342,7 @@ impl App {
             turn_started: Instant::now(),
             turn_tools: 0,
             last_tool: None,
+            armed_wait: false,
             wait: None,
             claims: Vec::new(),
             claims_before: Vec::new(),
@@ -477,9 +490,6 @@ impl App {
             self.claims = claims;
         }
         self.todos = todos;
-        // ponytail: an idle console pane folds its list on the next event, not at the deadline.
-        self.todo_clock
-            .observe(self.todos.as_ref(), self.clock.now());
     }
 
     pub fn mode(&self) -> TranscriptMode {
@@ -488,19 +498,6 @@ impl App {
 
     pub fn take_pending_repaint(&mut self) -> bool {
         std::mem::take(&mut self.pending_repaint)
-    }
-
-    pub fn commit_cell(&mut self, cell: &Cell) {
-        if let Cell::Tool(tool) = cell {
-            self.command_cache.remove(&tool.call_id);
-            if tool.status == ToolStatus::Done && crate::cell::explore_verb(&tool.name).is_some() {
-                self.explored.push(tool.clone());
-                self.scheduler.request();
-                return;
-            }
-        }
-        self.flush_explored();
-        self.write_cell(cell);
     }
 
     /// The call id is the only handle a permission event carries.
@@ -513,51 +510,6 @@ impl App {
             cell.status = status;
             self.scheduler.request();
         }
-    }
-
-    /// A run of read-only calls closes when anything else is said.
-    pub(crate) fn flush_explored(&mut self) {
-        if self.explored.is_empty() {
-            return;
-        }
-        let rows = std::mem::take(&mut self.explored);
-        let cell = crate::cell::explored_cell(rows);
-        self.write_cell(&cell);
-    }
-
-    fn write_cell(&mut self, cell: &Cell) {
-        if matches!(cell, Cell::User { .. }) {
-            self.pending_prompt_mark = true;
-        }
-        // Incident: a console replay rendered every cell for scrollback the pane drops (1.3 s).
-        if !self.pane {
-            if let Cell::Assistant { markdown } = cell {
-                self.commit_visuals(markdown);
-            }
-            let spinner = self.spinner_phase();
-            let width = self.content_width();
-            let rendering = yi_types::trace::span("tui.cell_lines");
-            let mut lines = cell.lines(width, &self.theme, self.mode, spinner);
-            drop(rendering);
-            let blank = crate::history::is_blank;
-            // A blank separates blocks, never a run of one-line calls, measured
-            // from what the previous cell rendered — all an append path knows.
-            if crate::history::separated(self.last_commit_rows, self.last_commit_blank, &lines) {
-                self.pending_commit.push(Line::default());
-            }
-            if lines.first().is_some_and(blank) && self.last_commit_blank {
-                lines.remove(0);
-            }
-            self.last_commit_rows = lines.len();
-            self.last_commit_blank = lines.last().is_some_and(blank);
-            self.pending_commit.extend(lines);
-        }
-        self.retain(cell.clone());
-        // Only a streamed message's own slices merge; the next one opens its cell afresh.
-        self.history.seal();
-        self.live_drawn = false;
-        self.live_thought_spaced = true;
-        self.scheduler.request();
     }
 
     pub(crate) fn retain(&mut self, cell: Cell) {
@@ -596,6 +548,7 @@ impl App {
         match event {
             AgentEvent::AgentStart => self.start_turn(),
             AgentEvent::AgentEnd { reason, .. } => {
+                self.release_thought();
                 if matches!(reason, Some(yi_types::event::RunEnd::Stop)) {
                     self.composer.suggest.arm(self.clock.now());
                 }
@@ -607,7 +560,7 @@ impl App {
                 self.steering.clear();
                 self.live_tools.clear();
                 self.command_cache.clear();
-                self.pen_command_cache = crate::cell::CommandCache::default();
+                self.pen_command_cache = crate::result_paint::CommandCache::default();
                 self.flush_explored();
                 self.release_child_rows();
                 self.commit_turn_footer();
@@ -699,6 +652,7 @@ impl App {
                 args,
             } => {
                 self.note_question(&tool_name, &args);
+                self.armed_wait = false;
                 if tool_name == crate::transcript::ANSWER_TOOL {
                     return;
                 }
@@ -750,7 +704,7 @@ impl App {
             && let Some(state) = self.tasks.get_mut(child_id)
         {
             let summary = arg_summary(tool_name, args, false);
-            state.cell.step(if summary.is_empty() {
+            state.cell.last_tool = Some(if summary.is_empty() {
                 tool_name.clone()
             } else {
                 format!("{tool_name} {summary}")
@@ -827,6 +781,7 @@ impl App {
         self.model_ms = 0;
         self.model_since = None;
         self.last_tool = None;
+        self.armed_wait = false;
         self.turn_tokens = crate::status::TokenTally::default();
         self.turn_spent = crate::status::Money::default();
     }
@@ -905,7 +860,6 @@ pub fn run_tui(
 
     let mut images = orb::Images::default();
     let mut last_spinner_phase = usize::MAX;
-    let mut last_todo_full = false;
     let mut mouse_captured = false;
     while !app.quit {
         let timeout = app
@@ -916,7 +870,6 @@ pub fn run_tui(
                     .min(app.assist_wake())
                     .min(app.suggest_wake()),
             )
-            .min(app.todo_clock.wake(Instant::now()))
             .min(
                 control
                     .as_ref()
@@ -961,11 +914,6 @@ pub fn run_tui(
         let phase = app.spinner_phase();
         if animating && phase != last_spinner_phase {
             last_spinner_phase = phase;
-            app.scheduler.request();
-        }
-        let todo_full = app.todo_clock.full(Instant::now());
-        if todo_full != last_todo_full {
-            last_todo_full = todo_full;
             app.scheduler.request();
         }
         crate::editor::process_pending_editor(&mut app, &mut terminal, true);

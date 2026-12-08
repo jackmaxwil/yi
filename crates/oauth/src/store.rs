@@ -92,9 +92,8 @@ impl Store {
     }
 
     fn path(&self, provider: &str) -> PathBuf {
-        self.root
-            .join("tokens")
-            .join(format!("{}.json", safe(provider)))
+        let name = provider.replace('%', "%25").replace('/', "%2F");
+        self.root.join("tokens").join(format!("{name}.json"))
     }
 
     /// Every stored provider id, read from the token directory itself so a provider
@@ -105,11 +104,9 @@ impl Store {
             .flatten()
             .flatten()
             .filter_map(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| name.strip_suffix(".json"))
-                    .map(str::to_owned)
+                let name = entry.file_name();
+                let stem = name.to_str()?.strip_suffix(".json")?;
+                Some(stem.replace("%2F", "/").replace("%25", "%"))
             })
             .collect();
         found.sort();
@@ -321,6 +318,32 @@ mod tests {
     }
 
     #[test]
+    fn ids_that_differ_in_punctuation_keep_their_own_keys() {
+        let root = std::env::temp_dir().join(format!("yi-oauth-twins-{}", std::process::id()));
+        let store = Store::open(root.clone());
+        store.save("gw_local", &credential("under")).unwrap();
+        assert!(
+            store.load("gw.local").is_none(),
+            "no borrowing a key saved for another id"
+        );
+        store.save("gw.local", &credential("dot")).unwrap();
+        store.save("a:b", &credential("colon")).unwrap();
+        store.save("a/b", &credential("slash")).unwrap();
+        store.save("a%2Fb", &credential("percent")).unwrap();
+        assert_eq!(store.load("a/b").unwrap().access, "slash");
+        assert_eq!(store.load("a%2Fb").unwrap().access, "percent");
+        assert_eq!(store.load("gw_local").unwrap().access, "under");
+        assert_eq!(store.load("gw.local").unwrap().access, "dot");
+        assert_eq!(
+            store.list(),
+            ["a%2Fb", "a/b", "a:b", "gw.local", "gw_local"]
+        );
+        store.delete("gw.local").unwrap();
+        assert_eq!(store.load("gw_local").unwrap().access, "under");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn list_reads_the_token_directory_and_the_lock_name_is_sanitized() {
         let root = std::env::temp_dir().join(format!("yi-oauth-list-{}", std::process::id()));
         let store = Store::open(root.clone());
@@ -328,7 +351,7 @@ mod tests {
         store.save("weird/name", &credential("b")).unwrap();
         assert_eq!(
             store.list(),
-            vec!["openai".to_owned(), "weird_name".to_owned()]
+            vec!["openai".to_owned(), "weird/name".to_owned()]
         );
         store
             .with_refresh_lock("weird/name", || {

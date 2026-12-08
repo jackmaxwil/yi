@@ -6,13 +6,12 @@ use std::error::Error;
 use ratatui::style::Modifier;
 use serde_json::json;
 use yi_tui::app::{App, TuiOptions};
-use yi_tui::cell::{Cell, TaskCell, TaskStatus, TranscriptMode};
+use yi_tui::cell::{Cell, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_tui::keymap::default_keymap;
 use yi_tui::tree::{TreeFilter, TreeView};
-use yi_types::event::{AgentEvent, AssistantMessageEvent, ToolResult};
+use yi_types::event::{AgentEvent, ToolResult};
 use yi_types::message::{AgentMessage, Content, Cost, StopReason, Usage};
-use yi_types::subagent::{ChildActivity, ChildId, ChildStatus, ChildUpdate};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -50,25 +49,6 @@ fn verbose_rows(text: &str) -> Vec<String> {
     flat(&app.reflowed(80))
 }
 
-fn task(status: TaskStatus, answer: &str) -> TaskCell {
-    TaskCell {
-        child_id: "sub-c4bc6302".to_owned(),
-        description: "reply-with-the-single-sub-c4bc6302".to_owned(),
-        status,
-        last_tool: Some("bash ls".to_owned()),
-        prev_tool: None,
-        toolcalls: 2,
-        tokens: 1500,
-        elapsed_ms: 3000,
-        error: None,
-        spawn: None,
-        answer: Some(answer.to_owned()),
-        answer_dropped: 0,
-        activity: ChildActivity::Writing,
-        flag: None,
-    }
-}
-
 #[test]
 fn palette_maps_tokens_and_headings() -> TestResult {
     let theme = theme();
@@ -96,14 +76,18 @@ fn a_thought_folds_to_a_dim_count_and_carries_no_glyph() -> TestResult {
         markdown: "one line".to_owned(),
         took: Some(24_000),
     };
-    let lines = cell.lines(80, &theme, TranscriptMode::Normal, 0);
-    let row = lines.first().ok_or("no row")?;
-    assert!(row.spans[0].style.add_modifier.contains(Modifier::ITALIC));
-    assert_eq!(flat(&lines).join("\n"), "  thought · 24s · 8 chars");
-    assert_eq!(
-        flat(&cell.lines(80, &theme, TranscriptMode::Thinking, 0)).join("\n"),
-        "  thought · 24s · 8 chars · ctrl+o"
-    );
+    for mode in [TranscriptMode::Normal, TranscriptMode::Thinking] {
+        let lines = cell.lines(80, &theme, mode, 0);
+        assert_eq!(lines.len(), 1, "{mode:?}: one row");
+        let italic = (lines.iter().flat_map(|line| &line.spans))
+            .any(|span| span.style.add_modifier.contains(Modifier::ITALIC));
+        assert!(!italic, "{mode:?}: no italic prose row");
+        let row = flat(&lines).join("\n");
+        assert_eq!(
+            row, "  ∴ thought · 24s · 8 chars",
+            "{mode:?}: the measure and no rule"
+        );
+    }
     let open = flat(&cell.lines(80, &theme, TranscriptMode::Verbose, 0)).join("\n");
     assert!(!open.contains('∴'), "{open}");
     assert!(open.contains("one line"), "{open}");
@@ -268,229 +252,6 @@ fn an_oversized_blob_skips_pretty_printing() -> TestResult {
 }
 
 #[test]
-fn a_finished_card_is_titled_boxed_and_collapsed_in_normal_mode() -> TestResult {
-    let cell = task(TaskStatus::Done, "- one\n- two\n- three\n- four\n- five");
-    let rows = flat(&cell.lines(80, &theme(), TranscriptMode::Normal, 0));
-    let title = rows
-        .iter()
-        .find(|r| r.starts_with("  ╭─"))
-        .ok_or("no top")?;
-    assert!(
-        title.contains("↳ Reply with the single sub · c4bc6302 · done 3s · 2 tool calls"),
-        "{title}"
-    );
-    assert_eq!(
-        rows.iter().filter(|r| r.starts_with("  │ ")).count(),
-        4,
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter().any(|r| r.contains("… 2 more lines")),
-        "{rows:?}"
-    );
-    assert!(rows.iter().any(|r| r.starts_with("  ╰")), "{rows:?}");
-    let verbose = flat(&cell.lines(80, &theme(), TranscriptMode::Verbose, 0));
-    assert!(verbose.iter().any(|r| r.contains("five")), "{verbose:?}");
-    Ok(())
-}
-
-#[test]
-fn a_running_child_card_fades_toward_its_top() -> TestResult {
-    let cell = task(TaskStatus::Running, "- a\n- b\n- c\n- d\n- e");
-    let lines = cell.lines(60, &theme(), TranscriptMode::Verbose, 0);
-    let rows = flat(&lines);
-    assert!(rows.iter().any(|r| r.contains("writing")), "{rows:?}");
-    assert!(
-        rows.iter().any(|r| r.contains("⚙ bash ls · 1K tokens")),
-        "{rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|r| r.contains("• a")),
-        "the oldest row scrolled off: {rows:?}"
-    );
-    let fg = |needle: &str| {
-        lines
-            .iter()
-            .flat_map(|l| l.spans.iter())
-            .find(|s| s.content.as_ref() == needle)
-            .map(|s| s.style.fg)
-    };
-    assert_ne!(fg("b"), fg("e"), "the top row is faded, the newest is not");
-    let ansi = task(TaskStatus::Running, "- a\n- b\n- c\n- d\n- e");
-    let lines = ansi.lines(
-        60,
-        &Theme::new(ColorTier::Ansi16, true),
-        TranscriptMode::Verbose,
-        0,
-    );
-    let dimmed = lines
-        .iter()
-        .find(|l| l.spans.iter().any(|s| s.content.as_ref() == "b"))
-        .ok_or("no b row")?;
-    assert!(
-        dimmed
-            .spans
-            .iter()
-            .any(|s| s.style.add_modifier.contains(Modifier::DIM)),
-        "16 colours fall back to DIM"
-    );
-    Ok(())
-}
-
-/// The longest assistant text a scrubbed real session holds, repeated to `bytes` exactly: the
-/// shape of a child's final report, not a run of one letter.
-fn report(bytes: usize) -> Result<String, Box<dyn Error>> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sessions/01a0d6e4.jsonl"
-    );
-    let mut best = String::new();
-    for line in std::fs::read_to_string(path)?.lines() {
-        let entry: serde_json::Value = serde_json::from_str(line)?;
-        for block in entry["message"]["content"].as_array().into_iter().flatten() {
-            let text = block["text"].as_str().unwrap_or_default();
-            if entry["message"]["role"] == "assistant" && text.len() > best.len() {
-                best = text.to_owned();
-            }
-        }
-    }
-    let mut out = String::new();
-    while out.len() < bytes {
-        out.push_str(&best);
-        out.push_str("\n\n");
-    }
-    let end = (0..=bytes)
-        .rev()
-        .find(|at| out.is_char_boundary(*at))
-        .unwrap_or(0);
-    let mut out = out.get(..end).unwrap_or_default().to_owned();
-    out.push_str(&"x".repeat(bytes - out.len()));
-    Ok(out)
-}
-
-fn dropped_head_row(cell: &TaskCell) -> Option<String> {
-    let theme = Theme::new(ColorTier::TrueColor, true);
-    let rows = cell.lines(120, &theme, TranscriptMode::Normal, 0);
-    flat(&rows).into_iter().find(|row| row.contains("[…]"))
-}
-
-/// Dies with a card that cut the head off a long answer and said nothing: sixteen KiB plus one
-/// byte lost its first bytes and the card read as the whole report.
-#[test]
-fn a_child_answer_past_sixteen_kilobytes_names_the_head_it_dropped() -> TestResult {
-    let mut cell = task(TaskStatus::Done, "");
-    cell.keep_answer(report(16 * 1024)?);
-    assert_eq!(cell.answer_dropped, 0);
-    assert_eq!(dropped_head_row(&cell), None, "at the limit nothing is cut");
-
-    let whole = report(16 * 1024 + 1)?;
-    cell.keep_answer(whole.clone());
-    let kept = cell.answer.as_deref().unwrap_or_default();
-    assert!(whole.ends_with(kept), "the tail is what stays");
-    assert_eq!(kept.len() + cell.answer_dropped, whole.len());
-    let row = dropped_head_row(&cell).ok_or("one byte past the limit drew no row")?;
-    let said = format!(
-        "[…] kept the last {} of 16385 B · card cap 16 KiB · alt-↓ opens the child",
-        kept.len()
-    );
-    assert!(row.contains(&said), "{row}");
-    Ok(())
-}
-
-/// A cut inside a three-byte character moves to the next boundary, and the row counts the bytes
-/// actually dropped.
-#[test]
-fn a_multibyte_answer_is_cut_on_a_character_and_counted_in_bytes() -> TestResult {
-    let mut cell = task(TaskStatus::Done, "");
-    cell.keep_answer("€".repeat(5462));
-    assert_eq!(cell.answer.as_deref().map(str::len), Some(16_383));
-    assert_eq!(cell.answer_dropped, 3);
-    let row = dropped_head_row(&cell).ok_or("no row")?;
-    assert!(row.contains("kept the last 16383 of 16386 B"), "{row}");
-    Ok(())
-}
-
-fn child_update(status: ChildStatus, answer_preview: Option<String>) -> ChildUpdate {
-    ChildUpdate {
-        id: ChildId("sub-writer".to_owned()),
-        name: "writer".to_owned(),
-        status,
-        activity: ChildActivity::Waiting,
-        tool_use_count: 1,
-        token_count: 40,
-        cost: None,
-        answer_preview,
-        error: None,
-        exit: None,
-        flag: None,
-        session: None,
-        role: None,
-        task: None,
-        elapsed_ms: None,
-    }
-}
-
-/// Dies with a console card, which has no session feed, showing the record's 240-character head
-/// where the last 16 KiB should be and naming no cut: a tail whose head the card dropped can never
-/// contain the preview, so the preview check threw the tail away. The text is a numbered report,
-/// not a repeated run, so its head cannot reappear in its tail.
-#[test]
-fn a_feedless_childs_long_answer_keeps_its_tail_when_the_preview_arrives() -> TestResult {
-    let mut app = app();
-    app.reduce_agent(AgentEvent::ToolExecutionStart {
-        tool_call_id: "cell-1".to_owned(),
-        tool_name: "ipython".to_owned(),
-        args: serde_json::json!({"code": "h = await rlm.run()"}),
-    });
-    app.adopt(
-        &child_update(ChildStatus::Running, None),
-        None,
-        Some("cell-1"),
-    );
-    let text: String = (0..3_000)
-        .map(|n| format!("line {n} of a long report\n"))
-        .collect();
-    let empty = yi_runtime::faux::faux_assistant_message(
-        vec![yi_runtime::faux::faux_text("")],
-        StopReason::Stop,
-    );
-    app.reduce_child("sub-writer", AgentEvent::MessageStart { message: empty });
-    for chunk in text.as_bytes().chunks(8 * 1024) {
-        app.reduce_child(
-            "sub-writer",
-            AgentEvent::MessageUpdate {
-                assistant_message_event: AssistantMessageEvent::TextDelta {
-                    content_index: 0,
-                    delta: String::from_utf8_lossy(chunk).into_owned(),
-                },
-            },
-        );
-    }
-    let preview = format!("{}…", text.chars().take(240).collect::<String>());
-    app.reduce_child_update(&child_update(ChildStatus::Completed, Some(preview)));
-    let rows = common::live_rows(&mut app)?;
-    let row = rows
-        .iter()
-        .find(|row| row.contains("[…] kept the last"))
-        .ok_or_else(|| format!("the card named no cut: {rows:#?}"))?;
-    assert!(row.contains(&format!("of {} B", text.len())), "{row}");
-    assert!(
-        rows.iter()
-            .all(|row| !row.contains("line 0 of a long report")),
-        "{rows:#?}"
-    );
-    Ok(())
-}
-
-/// A running card shows the newest rows, so the dropped head is the finished card's to name.
-#[test]
-fn a_running_card_draws_no_dropped_head_row() {
-    let mut cell = task(TaskStatus::Running, "");
-    cell.keep_answer("y".repeat(16 * 1024 + 1));
-    assert_eq!(dropped_head_row(&cell), None);
-}
-
-#[test]
 fn a_turn_ends_with_a_dim_footer() -> TestResult {
     let mut app = app();
     app.reduce_agent(AgentEvent::AgentStart);
@@ -538,11 +299,11 @@ fn a_turn_ends_with_a_dim_footer() -> TestResult {
         reason: None,
     });
     let rows = flat(&app.take_commits());
-    let footer = rows
-        .iter()
-        .find(|r| r.starts_with("  ↳ ran 1 · "))
-        .ok_or_else(|| format!("no footer: {rows:?}"))?;
+    let last = rows.last().ok_or("no rows")?;
+    let footer = receipt(last).ok_or_else(|| format!("no receipt rule last: {rows:?}"))?;
+    assert!(footer.starts_with("ran 1 · "), "{footer}");
     assert!(footer.contains("3K in / 620 out · 64% cached"), "{footer}");
+    assert!(last.starts_with('─'), "the receipt is a rule: {last}");
     Ok(())
 }
 
@@ -844,59 +605,29 @@ fn a_turn_receipt_names_its_kinds_of_work_and_the_model_time() -> TestResult {
     let rows = flat(&app.take_commits());
     let footer = rows
         .iter()
-        .find(|r| r.starts_with("  ↳ "))
+        .find_map(|r| receipt(r))
         .ok_or_else(|| format!("no footer: {rows:?}"))?;
     assert!(
-        footer.starts_with("  ↳ read 1 · edited 1 · searched 1 · ran 1 · "),
+        footer.starts_with("read 1 · edited 1 · searched 1 · ran 1 · "),
         "{footer}"
     );
     assert!(footer.contains(" (model "), "{footer}");
     Ok(())
 }
 
-struct ClaimsPort(Vec<yi_types::todo::Claim>);
-
-impl yi_tui::port::SessionPort for ClaimsPort {
-    fn history(&mut self) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn entries(&mut self) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn rewind(&mut self, _: &str) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn new_session(&mut self, _: &str, _: &str) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn undo(&mut self, _: &str) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn slash(&mut self, _: &str, _: &str, _: &str) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn select(
-        &mut self,
-        _: yi_types::model::Model,
-        _: yi_types::model::Effort,
-    ) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn plan(&mut self) -> yi_tui::port::Answer {
-        yi_tui::port::Answer::Later
-    }
-    fn goal(&self) -> Option<yi_tui::hud::GoalView> {
-        None
-    }
-    fn claims(&self, _: bool) -> Option<Vec<yi_types::todo::Claim>> {
-        Some(self.0.clone())
-    }
+/// The text a receipt rule carries at its right end: `──── ran 1 · 43ms ──`. A thought's `∴`
+/// note, a step's `✓` close and the answer's titled rule are other rules.
+fn receipt(row: &str) -> Option<&str> {
+    let note = row.trim_start_matches('─').strip_prefix(' ')?;
+    let note = note.strip_suffix(" ──")?;
+    let other = note.contains('─') || note.starts_with('∴') || note.starts_with('✓');
+    (!other).then_some(note)
 }
 
 fn footer_of(app: &mut App) -> Result<String, String> {
     flat(&app.take_commits())
-        .into_iter()
-        .find(|row| row.starts_with("  ↳ "))
+        .iter()
+        .find_map(|row| receipt(row).map(str::to_owned))
         .ok_or_else(|| "no footer".to_owned())
 }
 
@@ -910,14 +641,17 @@ fn a_receipt_counts_only_the_todos_its_turn_closed_and_no_list_calls() -> TestRe
     };
     let mut app = app();
     app.reduce_agent(AgentEvent::AgentStart);
-    app.sync_port(Some(&ClaimsPort(vec![claim("write the report")])));
+    app.sync_port(Some(&crate::common::ListPort {
+        claims: Some(vec![claim("write the report")]),
+        ..Default::default()
+    }));
     ran(&mut app, "c1", "ok", false);
     app.reduce_agent(AgentEvent::AgentEnd {
         messages: Vec::new(),
         reason: None,
     });
     let first = footer_of(&mut app)?;
-    assert!(first.contains(" · done 0 observed, 1 claimed"), "{first}");
+    assert!(first.contains(" · 0 checked, 1 unchecked"), "{first}");
     let listed = |app: &mut App, id: &str| {
         app.reduce_agent(AgentEvent::ToolExecutionStart {
             tool_call_id: id.to_owned(),
@@ -945,8 +679,8 @@ fn a_receipt_counts_only_the_todos_its_turn_closed_and_no_list_calls() -> TestRe
         reason: None,
     });
     let second = footer_of(&mut app)?;
-    assert!(second.starts_with("  ↳ ran 1 · "), "{second}");
-    assert!(!second.contains("claimed"), "{second}");
+    assert!(second.starts_with("ran 1 · "), "{second}");
+    assert!(!second.contains("checked"), "{second}");
     app.reduce_agent(AgentEvent::AgentStart);
     listed(&mut app, "c4");
     app.reduce_agent(AgentEvent::AgentEnd {
@@ -991,211 +725,21 @@ fn a_retried_stream_error_draws_one_notice() {
     assert_eq!(said, 1, "{rows:?}");
 }
 
-/// A first step has no previous one: its slot stays blank so the box does not grow a row when
-/// the second call starts, and a box too narrow for its frame keeps both rows of steps.
+/// Dies with a receipt that stops reading as the turn's closing rule: a note as wide as the
+/// row left no rule ahead of it, so the row began with a space and was drawn as plain text.
 #[test]
-fn a_first_step_keeps_the_box_height_and_a_narrow_box_keeps_both_steps() -> TestResult {
-    let mut cell = task(TaskStatus::Running, "");
-    cell.description = "lecteur-é".to_owned();
-    cell.last_tool = None;
-    cell.step("read café.rs".to_owned());
-    let first = flat(&cell.lines(60, &theme(), TranscriptMode::Normal, 0));
-    let slot = format!("  │ {} │", " ".repeat(54));
-    assert_eq!(first.get(2), Some(&slot), "{first:#?}");
-    assert!(
-        first
-            .get(3)
-            .is_some_and(|r| r.contains("⚙ read café.rs · 1K")),
-        "{first:#?}"
-    );
-    cell.step("grep naïve".to_owned());
-    let second = flat(&cell.lines(60, &theme(), TranscriptMode::Normal, 0));
-    assert_eq!(first.len(), second.len(), "{first:#?}\n{second:#?}");
-    let narrow = flat(&cell.lines(12, &theme(), TranscriptMode::Normal, 0));
-    assert_eq!(
-        narrow.len(),
-        5,
-        "blank, title, previous, current, blank: {narrow:#?}"
-    );
-    assert!(
-        narrow.get(2).is_some_and(|r| r.contains("⚙ read café.rs")),
-        "{narrow:#?}"
-    );
-    assert!(
-        narrow.get(3).is_some_and(|r| r.contains("⚙ grep naïve")),
-        "{narrow:#?}"
-    );
-    Ok(())
-}
-
-/// The longest assistant text the recorded session holds, as a child's report would read.
-fn recorded_answer() -> Result<String, Box<dyn Error>> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sessions/01a0d6e4.jsonl"
-    );
-    let mut best = String::new();
-    for line in std::fs::read_to_string(path)?.lines() {
-        let entry: serde_json::Value = serde_json::from_str(line)?;
-        for block in entry["message"]["content"].as_array().into_iter().flatten() {
-            let text = block["text"].as_str().unwrap_or_default();
-            if entry["message"]["role"] == "assistant" && text.len() > best.len() {
-                best = text.to_owned();
-            }
-        }
-    }
-    Ok(best)
-}
-
-/// Dies with a card drawn from rows cached past an edit of the same length. The expected rows
-/// are the pre-cache `TaskCell::lines` output, recorded in fixtures/task-card-rows.json.
-#[test]
-fn a_cached_card_draws_the_rows_the_uncached_card_drew() -> TestResult {
-    use yi_types::subagent::ChildFlag;
-    let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/task-card-rows.json"))?;
-    let answer = recorded_answer()?;
-    let asks = ChildFlag::NeedsYou {
-        note: "asks r1: which branch should I merge?".to_owned(),
-    };
-    let error = Some("provider error: 429 Too Many Requests".to_owned());
-    for (label, status, flag, error, dropped) in [
-        ("running", TaskStatus::Running, None, None, 0),
-        ("done", TaskStatus::Done, None, None, 0),
-        ("done-cut", TaskStatus::Done, None, None, 40_000),
-        ("failed", TaskStatus::Failed, None, error, 0),
-        ("flagged", TaskStatus::Running, Some(asks), None, 0),
-    ] {
-        for (name, mode) in [
-            ("normal", TranscriptMode::Normal),
-            ("thinking", TranscriptMode::Thinking),
-            ("verbose", TranscriptMode::Verbose),
-        ] {
-            let mut cell = TaskCell {
-                description: "guardrail-scout".to_owned(),
-                last_tool: Some("grep ratchet".to_owned()),
-                prev_tool: Some("read scripts/guardrails/check_growth.py".to_owned()),
-                toolcalls: 7,
-                tokens: 3516,
-                elapsed_ms: 2507,
-                error: error.clone(),
-                answer: Some(answer.replace('e', "o")),
-                answer_dropped: dropped,
-                flag: flag.clone(),
-                ..task(status, "")
-            };
-            let rows = yi_tui::cell::AnswerRows::default();
-            let _stale = cell.lines_at(2507, 100, &theme(), mode, 0, &rows);
-            cell.answer = Some(answer.clone());
-            let want: Vec<String> = expected[format!("{label}/{name}")]
-                .as_array()
-                .ok_or("no recorded rows")?
-                .iter()
-                .map(|row| row.as_str().unwrap_or_default().trim_end().to_owned())
-                .collect();
-            let warm = flat(&cell.lines_at(2507, 100, &theme(), mode, 0, &rows));
-            assert_eq!(warm, want, "{label}/{name}, cached");
-            assert_eq!(
-                flat(&cell.lines(100, &theme(), mode, 0)),
-                want,
-                "{label}/{name}"
-            );
-        }
-    }
-    Ok(())
-}
-
-const TAIL: &str = "\n\nThe ratchet in `check_growth.py` reads **the src baseline** and prices every line past the free band, so a landing names its number.\n\n```rust\nlet growth: i64 = measured - baseline;\n```";
-
-/// Dies with a live card left wrapped at its old width, or painted in its old palette, after a
-/// resize or a theme change: each key the cache holds rows under is drawn against the uncached rows.
-#[test]
-fn a_cached_card_redraws_when_the_width_or_theme_moves() -> TestResult {
-    let cell = TaskCell {
-        answer: Some(recorded_answer()? + TAIL),
-        elapsed_ms: 2507,
-        ..task(TaskStatus::Running, "")
-    };
-    let rows = yi_tui::cell::AnswerRows::default();
-    let mode = TranscriptMode::Normal;
-    let mut drawn = Vec::new();
-    for (width, theme) in [
-        (100, theme()),
-        (60, theme()),
-        (60, Theme::new(ColorTier::TrueColor, false)),
-        (60, Theme::new(ColorTier::Ansi256, false)),
-    ] {
-        let warm = cell.lines_at(2507, width, &theme, mode, 0, &rows);
-        assert_eq!(
-            warm,
-            cell.lines(width, &theme, mode, 0),
-            "{width} {:?}",
-            theme.dark
-        );
-        drawn.push(warm);
-    }
-    for pair in drawn.windows(2) {
-        assert!(pair.first() != pair.get(1), "each key draws different rows");
-    }
-    Ok(())
-}
-
-/// Dies with a running card at its 16 KiB cap frozen on the rows before its last delta: the cap
-/// holds the answer's length still while the text moves. A sibling's rows stay as they were.
-#[test]
-fn a_running_card_at_its_cap_draws_its_newest_rows_and_leaves_its_sibling_alone() -> TestResult {
-    let mut app = app();
-    let empty = yi_runtime::faux::faux_assistant_message(
-        vec![yi_runtime::faux::faux_text("")],
-        StopReason::Stop,
-    );
-    for id in ["sub-writer", "sub-reader"] {
-        let update = ChildUpdate {
-            id: ChildId(id.to_owned()),
-            name: id.to_owned(),
-            ..child_update(ChildStatus::Running, None)
+fn a_receipt_wider_than_the_row_is_still_a_rule() -> TestResult {
+    let wide = "read 1 · edited 1 · searched 1 · ran 1 · 293ms (model 25ms) · 0 in / 0 out";
+    let cell = Cell::Section(yi_tui::section::Mark::Receipt(wide.to_owned()));
+    for width in [40, wide.chars().count(), wide.chars().count() + 5] {
+        let rows = flat(&cell.lines(width, &theme(), TranscriptMode::Normal, 0));
+        let [row] = rows.as_slice() else {
+            return Err(format!("one row at {width}: {rows:?}").into());
         };
-        app.adopt(&update, None, None);
-        let message = empty.clone();
-        app.reduce_child(id, AgentEvent::MessageStart { message });
-    }
-    let delta = |app: &mut App, id: &str, delta: String| {
-        let event = AssistantMessageEvent::TextDelta {
-            content_index: 0,
-            delta,
-        };
-        app.reduce_child(
-            id,
-            AgentEvent::MessageUpdate {
-                assistant_message_event: event,
-            },
+        assert!(
+            row.starts_with("─ ") && row.contains(wide),
+            "at {width}: {row:?}"
         );
-    };
-    delta(
-        &mut app,
-        "sub-reader",
-        "the reader found one file".to_owned(),
-    );
-    let report: String = (0..1_000)
-        .map(|n| format!("line {n} of a long report\n"))
-        .collect();
-    delta(&mut app, "sub-writer", report);
-    let reader = |rows: &[String]| -> Vec<String> {
-        let rows = rows.iter().filter(|row| row.contains("the reader found"));
-        rows.cloned().collect()
-    };
-    let before = common::rows_sized(&mut app, 100, 40)?;
-    delta(
-        &mut app,
-        "sub-writer",
-        "line 1000 of a long report\n".to_owned(),
-    );
-    let after = common::rows_sized(&mut app, 100, 40)?;
-    assert!(
-        after.iter().any(|row| row.contains("line 1000 of")),
-        "{after:#?}"
-    );
-    assert_eq!(reader(&before), reader(&after));
-    assert_eq!(reader(&after).len(), 1, "{after:#?}");
+    }
     Ok(())
 }

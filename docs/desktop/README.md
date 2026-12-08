@@ -9,9 +9,10 @@ This folder documents how the app was built. The code is `desktop/`, its own car
 | [progress.md](progress.md) | How the app was built, what each wave and each dogfood round found, and the measured numbers |
 | [decisions.md](decisions.md) | The owner's answers, the canonical decision log, and what the app asks of Yi's server |
 
-## Status, 2026-11-16
+## Status
 
-Built and tested; not landed, not signed, nothing pushed.
+Landed on 2026-11-23 as `desktop/` (#2297), built and tested on the forge by a Linux lane (#2344); not
+signed yet. What follows is the record as of 2026-11-16, before the import.
 
 - Eleven build waves (53 planned tasks plus join and fix tasks) and twelve dogfood fixes are merged in the staging repository; its own gate (format, clippy with the HAR lint set, tests, 195 rendered scenes, mockup parity), the real-binary journeys and the supply check (`cargo deny`, `cargo audit`) pass.
 - Three dogfood rounds drove the real app with a real model (Claude Sonnet 5.5) through ten everyday journeys. The last round found every earlier blocker fixed and a normal task working end to end: choose a project, ask, approve, review the diff, comment on a hunk, have the agent commit, merge into the project.
@@ -21,7 +22,7 @@ Built and tested; not landed, not signed, nothing pushed.
 
 | Area | Panes and features |
 |---|---|
-| The conversation | Chat with streamed answers, folded turns, tool steps, an approval card with a queue ("1 of N"), Return to allow once, ⌘Return for Yi's narrowest standing yes; a composer with `@` files, attachments, model and effort; prompts typed mid-turn held and sent when the turn ends; Stop; full-screen Just chat; New chat on a chosen project (chip, ⌘O, or a dropped folder) |
+| The conversation | Chat with streamed answers, every turn open under a line that folds it, tool steps, an approval card with a queue ("1 of N"), Return to allow once, ⌘Return for Yi's narrowest standing yes; a composer with `@` files, attachments, model and effort; prompts typed mid-turn held and sent when the turn ends; Stop; full-screen Just chat; New chat on a chosen project (chip, ⌘O, or a dropped folder) |
 | The code | Files, Changes (a diff against the branch the agent's checkout came from, revert and comment per hunk, "Merge into main" as a local merge that is never pushed), a code viewer with rust-analyzer hover, definitions, references and errors, a debugger over LLDB or GDB |
 | Running things | A real terminal per thread (shells survive a thread switch), the agent's commands in a read-only tab, a Web app pane on Chrome with pick mode and a design mode, a Report pane for pages the agent writes |
 | Watching the work | Agents, Trace, Logs, Findings (a view over what Yi records, with local triage) |
@@ -42,20 +43,21 @@ Six crates in their own workspace, never members of Yi's: Yi caps its dependency
 | `yd-mac` | Menu-bar status items; the only place `unsafe` may appear |
 | `yi-desktop` | The program: root view, shell, windows, notifications, menu bar |
 
-The primitives are few and every pane is a composition of them: a model with one pure step, feeds with a status (loading, live, empty, offline, error), a grid that always tiles with no hole, a pane table, a row list engine, things with stable `yi://` addresses, one command table that drives buttons, menus, the command box and shortcuts, and design tokens. The staging repository's `docs/architecture.md` is the full map; it moves into `desktop/docs/` at landing.
+The primitives are few and every pane is a composition of them: a model with one pure step, feeds with a status (loading, live, empty, offline, error), a grid that always tiles with no hole, a pane table, a row list engine, things with stable `yi://` addresses, one command table that drives buttons, menus, the command box and shortcuts, and design tokens. [`desktop/docs/architecture.md`](../../desktop/docs/architecture.md) is the full map.
 
 The Rust follows the same high-assurance rules as Yi: `#![forbid(unsafe_code)]` outside `yd-mac`, clippy denying `unwrap`, `expect`, `panic`, `todo` and string slicing, typed errors, and a whole-repository HAR audit before the first landing.
 
 ## Running it today
 
-From the staging repository, with an installed `yi` on `PATH`:
+On a Mac, from `desktop/` in this repository, with an installed `yi` on `PATH`:
 
 ```
-cargo run -p yi-desktop
+just install              # package Yi Desktop.app into ~/Applications
+cargo run -p yi-desktop   # or run it from the checkout
 ```
 
 The app finds a running `yi serve` or starts one, as the console does. `just check`, `just journey`, `just supply` and `just budgets` are its gates; `just package` makes an unsigned bundle.
 
 ## What is open
 
-Open work is on the forge, never in this folder: the landing (#2257) and the server asks listed in [decisions.md](decisions.md).
+Open work is on the forge, never in this folder: signing and the dmg, and the server asks listed in [decisions.md](decisions.md).

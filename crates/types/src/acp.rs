@@ -23,6 +23,22 @@ pub struct AcpRouteParams<'a> {
     pub session_id: Option<&'a str>,
     #[serde(borrow, default)]
     pub update: Option<AcpRouteUpdate<'a>>,
+    #[serde(rename = "_meta", borrow, default)]
+    pub meta: Option<AcpRouteMeta<'a>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AcpRouteMeta<'a> {
+    #[serde(borrow, default)]
+    pub yi: Option<AcpRouteYi<'a>>,
+}
+
+/// A replay frame's `replayTo`, routed by the daemon's own `sup_` request id.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRouteYi<'a> {
+    #[serde(borrow, default)]
+    pub replay_to: Option<&'a str>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -63,6 +79,26 @@ pub struct AcpToolCallUpdate {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DaemonLedger {
     pub sessions: BTreeMap<String, DaemonLedgerEntry>,
+}
+
+/// `daemon.handover.json` beside the socket: the roots a server retired for its successor, which
+/// restores them and deletes the file; a server that boots and finds one restores it the same way.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DaemonHandover {
+    pub roots: Vec<DaemonHandoverRoot>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// One retired root: its sessions to load again, and the binary `_yi/worker_replace` last gave it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DaemonHandoverRoot {
+    pub cwd: String,
+    pub sessions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -208,6 +244,9 @@ pub struct AcpYiMeta {
     /// The child that raised a `session/request_permission`; absent for the root session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<AcpAsker>,
+    /// The `token` a `_yi/kernel_execute` request carried, on the ask about that cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<String>,
     /// Present when the session has a rewriter model: the length its composer control starts at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewriter: Option<crate::config::RewriteLength>,
@@ -217,6 +256,14 @@ pub struct AcpYiMeta {
     /// A turn was running when the session was resumed; absent means idle.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
+    /// The session holds the launch words its `session/new` gave it, in this worker; a binary
+    /// that ignored them leaves this absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub launched: bool,
+    /// On a resume's replay frame: the id of the request that asked for it. A daemon sends the
+    /// frame to that client alone, rewritten to the id that client sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_to: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

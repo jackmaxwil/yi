@@ -14,6 +14,7 @@ mod cursor_frames;
 mod decide;
 mod effort_catalog;
 mod faux_events;
+mod fireworks;
 mod harness;
 mod images;
 mod kimi_catalog;

@@ -265,6 +265,41 @@ fn kernel_boot(site: &Site) -> Finding {
     }
 }
 
+fn served(socket: &Path) -> String {
+    use serde_json::Value;
+    let hello = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": yi_acp::PROTOCOL_VERSION,
+            "_meta": {"yi": {"probe": true}}}});
+    let answer = crate::worker::ask(
+        socket,
+        &hello.to_string(),
+        std::time::Duration::from_secs(2),
+    );
+    let Ok(answer) = answer else {
+        return "daemon answers".to_owned();
+    };
+    let version = answer.pointer("/info/version").and_then(Value::as_str);
+    let mut said = format!(
+        "daemon answers: yi {}",
+        version.unwrap_or("of unknown version")
+    );
+    let waiting = answer
+        .pointer("/_meta/yi/upgrade/waiting")
+        .and_then(Value::as_array);
+    let waiting: Vec<&str> = waiting
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !waiting.is_empty() {
+        said = format!(
+            "{said}; moves onto the installed build once these finish: {}",
+            waiting.join("; ")
+        );
+    }
+    said
+}
+
 /// Invariant: `--socket` names the file this row removes, so the row judges what it is before it
 /// unlinks it; a path that is not a socket is reported and left alone.
 fn socket_alive_or_absent(site: &Site) -> Finding {
@@ -274,7 +309,7 @@ fn socket_alive_or_absent(site: &Site) -> Finding {
         return ok("no daemon");
     }
     if std::os::unix::net::UnixStream::connect(path).is_ok() {
-        return ok("daemon answers");
+        return ok(served(path));
     }
     let is_socket = std::fs::metadata(path)
         .map(|meta| meta.file_type().is_socket())
@@ -329,6 +364,11 @@ fn lanes_consistent(site: &Site) -> Finding {
     let pool = match Pool::open(&site.home, &site.cwd, slots) {
         Ok(pool) => pool,
         Err(LaneError::NotARepo(_)) => return ok("not a repository"),
+        Err(LaneError::NoWorkTree(_)) => {
+            return ok(
+                "no lanes: the git directory is not the `.git` folder of a work tree around it",
+            );
+        }
         Err(error) => return fail(error.to_string()),
     };
     let views = match pool.list() {

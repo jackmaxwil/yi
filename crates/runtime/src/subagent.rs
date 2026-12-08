@@ -15,6 +15,8 @@ use crate::mailbox::{ParentLink, timeout_of};
 use crate::schedule::GateFn;
 use crate::session::AgentSession;
 
+use self::report::{child_entry, note};
+
 mod build;
 mod memo;
 pub(crate) mod tree;
@@ -28,7 +30,7 @@ mod runs;
 pub(crate) mod service;
 pub(crate) mod split;
 pub(crate) mod trail;
-pub(crate) use record::{AMBIGUOUS, INTERRUPTED, Step, preview};
+pub(crate) use record::{AMBIGUOUS, Billing, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
 pub(crate) use runs::schema_answer;
 pub(crate) use service::Standing;
@@ -45,7 +47,7 @@ pub(crate) struct ChildRecord {
     spawned_by: Option<String>,
     pub(crate) worktree: Option<crate::lane::fork::ChildTree>,
     /// The container this child's bash runs in; it goes when the record does (D286).
-    _container: Option<crate::node::Container>,
+    pub(crate) container: Option<crate::node::Container>,
     /// How the worktree goes at reap, once the engine has journaled it (plan section 6.6).
     pub(crate) disposition: Option<yi_types::plan::op::Choice>,
     /// Dispatched by the plan engine: its worktree goes through `submit` or a journaled
@@ -173,7 +175,8 @@ pub type ChildFactory = dyn Fn(ChildBuild<'_>) -> Result<AgentSession, String> +
 pub type NoticeFn = dyn Fn(&str, Option<crate::session::StillNews>) + Send + Sync;
 pub type AttributeFn = dyn Fn(&Usage) + Send + Sync;
 pub type FinishFn = dyn Fn(String, ChildExit, Option<String>) -> bool + Send + Sync;
-pub type AdmissionFn = dyn Fn(&Path, usize) -> Result<(), crate::admission::Refusal> + Send + Sync;
+pub type AdmissionFn =
+    dyn Fn(&Path, usize) -> Result<Option<String>, crate::admission::Refusal> + Send + Sync;
 
 pub struct SubagentHostOptions {
     pub depth: u8,
@@ -204,6 +207,8 @@ pub struct SubagentHostOptions {
     pub plans_dir: PathBuf,
     /// The sessions the family holds live right now, shared by every host in it (D165).
     pub family_live: Arc<crate::fetch::KernelServiceMap>,
+    /// The name this session's own kernel is filed under, so a count of its children skips it.
+    pub own_name: String,
 }
 
 pub struct SubagentHost {
@@ -259,15 +264,6 @@ fn optional_string(kwargs: &Map<String, Value>, key: &str) -> Result<Option<Stri
         }
         Some(other) => Err(format!("{key} must be a string, got {other}")),
     }
-}
-
-fn child_entry(child_id: &str, record: &ChildRecord) -> Value {
-    json!({
-        "rlm_child_id": child_id,
-        "session_name": record.session_name,
-        "session_dir": record.session_dir.to_string_lossy(),
-        "status": crate::family::read_exit(record.exit).status.as_str(),
-    })
 }
 
 /// Invariant: a chase turn answers the request, never the brief, so its text is no answer.
@@ -463,7 +459,7 @@ impl SubagentHost {
         }
         let requested_name = optional_string(&kwargs, "name")?;
         let fork = parse_fork(&kwargs)?;
-        let isolation = parse_isolation(&kwargs)?;
+        let isolation = build::under_image(parse_isolation(&kwargs)?, self.held_wall().image);
         let check = optional_string(&kwargs, "check")?;
         let context = crate::mailbox::context_block(&kwargs)?;
         let ask = crate::lease::Ask::from_kwargs(&kwargs)?;
@@ -476,7 +472,7 @@ impl SubagentHost {
                 "fork=all inherits the parent's model and thinking; drop the override".to_owned(),
             );
         }
-        let live = self.options.family_live.live();
+        let live = self.options.family_live.children(&self.options.own_name);
         if let Some(family_cap) = family_cap
             && live >= family_cap.get()
         {
@@ -485,11 +481,11 @@ impl SubagentHost {
                 family_cap.get()
             ));
         }
-        let admitted = match self.admission.get() {
+        let loaded = match self.admission.get() {
             Some(admit) => admit(&self.options.home, live),
             None => crate::admission::check(&self.options.home, live),
         };
-        admitted.map_err(|refusal| refusal.to_string())?;
+        let loaded = loaded.map_err(|refusal| refusal.to_string())?;
         if self.options.depth >= self.options.max_depth {
             return Err(format!(
                 "RLM recursion depth limit reached (RLM_DEPTH={}, RLM_MAX_DEPTH={})",
@@ -530,7 +526,7 @@ impl SubagentHost {
             }
             _ => None,
         };
-        cast.2.container = container.as_ref().map(|held| held.name().to_owned());
+        cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);
         let (child, family) =
             self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
         let (trail, rows) =
@@ -560,7 +556,7 @@ impl SubagentHost {
                     trail,
                     spawned_by: self.spawning_cell(),
                     worktree,
-                    _container: container,
+                    container,
                     disposition: None,
                     managed: false,
                     standing,
@@ -617,12 +613,10 @@ impl SubagentHost {
         let mut reply = service::handle(&child_id, &session_name, spawn_dir.path(), &model);
         if let Some(left_out) = left_out {
             (self.options.notice)(&format!("{session_name}: {left_out}"), None);
-            let next = reply
-                .get("next")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let next = format!("{left_out}\n{next}").trim_end().to_owned();
-            reply.insert("next".to_owned(), next.into());
+            note(&mut reply, &left_out, true);
+        }
+        if let Some(text) = loaded {
+            note(&mut reply, &text, false);
         }
         Ok(reply)
     }
