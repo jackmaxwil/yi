@@ -607,6 +607,7 @@ impl Frame<'_> {
             .streaming(streaming)
             .reveal(fade)
             .selectable(true)
+            .wrap_anywhere(true)
             .render(&style);
         let mut answer = col()
             .key(format!("{key}.answer"))

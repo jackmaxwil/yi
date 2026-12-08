@@ -141,14 +141,15 @@ fn desk_in(
         text(out.join(format!("{name}.png"))),
     ];
     let windows = Shared::clone(&shared);
-    rune::try_run_windows_with_args(RunOptions::default(), args, move |displays| {
-        let launch = Launch {
-            headless: true,
-            places,
-        };
-        specs(&windows, displays, launch)
-    })?;
-    let run = rune::tooling::headless_run().ok_or("no headless run")?;
+    let run =
+        rune::try_run_windows_with_args_report(RunOptions::default(), args, move |displays| {
+            let launch = Launch {
+                headless: true,
+                places,
+            };
+            specs(&windows, displays, launch)
+        })?
+        .ok_or("no headless run")?;
     Ok(Ran {
         shared,
         asked,

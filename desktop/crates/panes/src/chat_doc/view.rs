@@ -236,6 +236,7 @@ fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
     let body = Markdown::new(shown)
         .streaming(streaming)
         .selectable(true)
+        .wrap_anywhere(true)
         .render(&style);
     let caret = streaming.then(|| {
         let caret = el()
