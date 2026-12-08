@@ -1,0 +1,31 @@
+//! The composer's own states over [`super::mockup`]'s thread: what its keys and pastes leave.
+
+use yd_core::ids::ThreadId;
+use yd_ui::pane::SCENE_PANE;
+use yd_ui::win::Hub;
+
+use crate::chat::composer::Draft;
+use crate::chat::composer::history::{Recall, opened, prompts};
+
+/// Puts `words` in the scene pane's box.
+fn typed(hub: &mut Hub, words: &str) {
+    if let Some(draft) = hub.panes.get_mut::<Draft>(Some(SCENE_PANE)) {
+        draft.0.replace_text(words.to_owned());
+    }
+}
+
+/// Ctrl-R and `endpoint` typed in an empty box: the line says the search and the box its match.
+pub(crate) fn history_search(hub: &mut Hub) {
+    super::mockup(hub);
+    let id = ThreadId::new(super::THREAD);
+    let said = hub
+        .model
+        .wire
+        .threads
+        .get(&id)
+        .map(prompts)
+        .unwrap_or_default();
+    let recall = hub.panes.get_mut::<Recall>(Some(SCENE_PANE));
+    let shown = recall.and_then(|recall| opened(recall, &said, "endpoint"));
+    typed(hub, &shown.unwrap_or_default());
+}

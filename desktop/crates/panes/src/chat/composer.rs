@@ -35,6 +35,7 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+pub(crate) mod history;
 mod slash;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
@@ -150,6 +151,7 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
 }
 
 fn clear(win: &mut Win, pane: PaneId) {
+    history::forget(win, pane);
     edit(win, pane).clear();
     sync(win, pane);
 }
@@ -243,6 +245,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     }
     if event.key != rune::Key::Escape {
         arm(win, pane, None);
+    }
+    if *to == Send::Prompt && history::key(win, tx, pane, event) {
+        return true;
     }
     if event.key == rune::Key::Enter {
         let draft = edit(win, pane).text.clone();
@@ -499,6 +504,8 @@ pub struct Composer<'a> {
     pub hint: &'static str,
     /// One Esc was pressed in the running turn: [`stopping`].
     pub stopping: bool,
+    /// The reverse-i-search line while one is open: [`history::line`].
+    pub search: Option<String>,
     pub form: Form,
     pub send: Send,
 }
@@ -546,6 +553,7 @@ impl Composer<'_> {
             said.key(format!("{}.composer.stopping", self.key))
                 .color(colour(tokens.faint))
         });
+        let search = (self.search.as_deref()).map(|s| history::row(tokens, self.key, s));
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -574,6 +582,7 @@ impl Composer<'_> {
             .children(queued)
             .children(held)
             .children(stopping)
+            .children(search)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .child(boxed)

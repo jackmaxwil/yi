@@ -192,6 +192,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::slash_menu,
         },
         Scene {
+            name: "chat/history-search",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::history_search,
+        },
+        Scene {
             name: "context-tray/mockup",
             stage: Stage::View(with_tray),
             setup: |hub| {
@@ -459,6 +464,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
             "Ask about what you attached"
         },
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
+        search: crate::chat::composer::history::line(pane),
         form: Form::Pane,
         send: Send::Prompt,
     }

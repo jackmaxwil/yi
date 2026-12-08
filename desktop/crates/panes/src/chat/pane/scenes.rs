@@ -12,6 +12,7 @@ use yd_ui::pane::SCENE_PANE;
 use super::Chat;
 
 pub(crate) mod agents;
+pub(crate) mod composer;
 
 /// The mockup's thread, by its address slug (record 3.9).
 pub(crate) const THREAD: &str = "rate-limit-uploads";
