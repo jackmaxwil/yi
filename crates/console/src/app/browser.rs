@@ -153,6 +153,7 @@ impl App {
                             Some((rect, Drawn::Fence(mime, body)))
                         }
                         yi_tui::markdown::Block::File(link) => {
+                            linked_page(chat.app.cwd(), &link).ok()?;
                             Some((rect, Drawn::Linked(chat.app.cwd().to_owned(), link)))
                         }
                         yi_tui::markdown::Block::Shell(_) => None,
@@ -469,7 +470,7 @@ impl App {
                             self.dirty = true;
                         }
                         Err(error) => {
-                            watch.key = None;
+                            watch.key = Some(key);
                             self.dirty |= self.state.chat_page.take().is_some();
                             let error = error.to_string();
                             if watch.error.as_ref() != Some(&error) {

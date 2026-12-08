@@ -157,9 +157,6 @@ pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
             "linked page exceeds {MAX_LINKED_PAGE_BYTES} bytes (8 MiB); press its view chip to open it in a browser pane"
         ))
     };
-    if file.metadata()?.len() > MAX_LINKED_PAGE_BYTES {
-        return Err(too_large());
-    }
     let mut bytes = Vec::new();
     file.take(MAX_LINKED_PAGE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)?;
