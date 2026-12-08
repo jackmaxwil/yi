@@ -4541,7 +4541,7 @@ def waits_selfcheck():
             stop.seen, notes[:] = forged, []
             with mock.patch.dict(os.environ, {"FIXER_STOPS": "on"}):
                 said = attempt("o/r", pr, AREA)
-            if said != "failed" or posted[-1].splitlines()[1] != f"<!-- yi-autofix-meta pr=1 from={'a' * 12} cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=failed -->":
+            if said != "failed" or posted[-1].splitlines()[1] != f"<!-- yi-autofix-meta pr=1 from={'a' * 12} cost=0.0000 tin=0 tout=0 tcache=0 twrite=0 calls=0 turns=0 secs=0 models=none verdict=failed -->":
                 errs.append(f"a stop forged as {forged!r} read {said} and reached the ledger: {posted[-1].splitlines()[1]!r}")
         if "runs the lanes again and pays a model only if they fail differently or a higher tier is left" not in posted[-1]:
             errs.append(f"a gate's failure under the stops promises a paid retry: {posted[-1][:260]!r}")
