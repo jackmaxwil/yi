@@ -26,6 +26,7 @@ mod colour;
 mod design;
 mod docking;
 mod dragged;
+mod editor;
 mod environment;
 mod fill;
 mod first_look;

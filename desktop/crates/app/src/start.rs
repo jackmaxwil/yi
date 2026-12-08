@@ -486,7 +486,7 @@ impl Running {
     /// only its feed instance, so the tab is found among the terminal panes' state.
     pub fn shell(&self, feed: FeedId) -> Option<(Screen, Spawn)> {
         let shared = self.hub.upgrade()?;
-        let (pane, screen, cwd, project) = {
+        let (pane, screen, cwd, project, args) = {
             let hub = shared.try_borrow().ok()?;
             let panes = hub.model.grid.panes.iter();
             let terminals = panes.filter(|pane| pane.kind == PaneKind::Terminal);
@@ -505,7 +505,8 @@ impl Running {
                     cwd => Some(cwd.to_owned()),
                 };
                 let project = yd_ui::shown::of_pane(&hub, pane).map(|t| t.cwd.clone());
-                Some((pane, screen, cwd.unwrap_or_default(), project))
+                let args = shell.args.iter().map(Into::into).collect();
+                Some((pane, screen, cwd.unwrap_or_default(), project, args))
             })?
         };
         let cwd = folder::start_in(&screen, cwd, project);
@@ -518,7 +519,8 @@ impl Running {
         {
             shell.cwd.clone_from(&cwd);
         }
-        Some((screen, Spawn::installed(PathBuf::from(cwd))))
+        let spawn = Spawn::installed(PathBuf::from(cwd));
+        Some((screen, Spawn { args, ..spawn }))
     }
 }
 

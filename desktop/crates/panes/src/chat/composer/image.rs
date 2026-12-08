@@ -18,20 +18,20 @@ use yd_ui::win::{Win, dispatch};
 
 use crate::settings::pane::file::Disk;
 
-/// Writes `png` to a new file under `folder`/pasted, readable by this user alone.
+/// Writes `bytes` to a new `<dir>/<salt>.<ext>` under `folder`, readable by this user alone.
 /// Incident: a fixed name in a shared folder was written through a planted link (the
 /// terminal's draft file); the name carries a random salt and the file is made new.
-fn keep(folder: &Path, png: &[u8]) -> std::io::Result<PathBuf> {
-    let dir = folder.join("pasted");
+pub(super) fn keep(folder: &Path, dir: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = folder.join(dir);
     std::fs::create_dir_all(&dir)?;
     let salt = RandomState::new().build_hasher().finish();
-    let path = dir.join(format!("image-{salt:016x}.png"));
+    let path = dir.join(format!("{salt:016x}.{ext}"));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&path)?;
-    file.write_all(png)?;
+    file.write_all(bytes)?;
     Ok(path)
 }
 
@@ -50,7 +50,8 @@ pub(super) fn take(win: &mut Win, image: Option<&ClipboardImage>) -> bool {
         hub.panes.get::<Disk>(None).and_then(Disk::folder)
     };
     // With no folder of the app's (a scene), there is nowhere the server could read it from.
-    let Some(path) = folder.and_then(|folder| keep(&folder, image.png()).ok()) else {
+    let Some(path) = folder.and_then(|folder| keep(&folder, "pasted", "png", image.png()).ok())
+    else {
         return false;
     };
     let Some(address) = path.to_str().and_then(|p| Address::new(Kind::File, p).ok()) else {

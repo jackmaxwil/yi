@@ -35,6 +35,7 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+pub mod editor;
 pub(crate) mod history;
 mod image;
 mod options;
@@ -255,6 +256,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         return true;
     }
     if options::key(win, tx, pane, key, event, to) {
+        return true;
+    }
+    if !page && editor::key(win, tx, pane, key, event) {
         return true;
     }
     if event.key == rune::Key::Enter {
