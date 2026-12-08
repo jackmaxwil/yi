@@ -1,10 +1,10 @@
 ---
 issue: #1908
-growth: +934 the inventory, revision trust, local matcher, delivery path and diagnostics were weighed against a larger provider-backed router; the contrast DP and generalized intent parser were deleted instead
+growth: +935 the inventory, revision trust, local matcher, delivery path and diagnostics were weighed against a larger provider-backed router; the contrast DP and generalized intent parser were deleted instead
 raise: crate cli +171
-raise: crate runtime +751
+raise: crate runtime +752
 raise: crate types +12
-raise: tests +122
+raise: tests +148
 decision: local skill selection replaces provider-based skill selection | pointers remain the default, explicit loading works in preview, and only reviewed auto-load markers permit inference | `skills.routing: pointers` restores pointer behavior without restoring the removed trust checks
 ledger=: local skill matching | 7.8 | preview | core | L | rare-anchor token matching, grouped match phrases and fielded BM25F recall with bounded profiles and explicit rival exclusions
 ledger=: skill body loading | 7.8 | preview | core | M | explicit and reviewed inferred skills load complete authorized bodies within 8192 bytes

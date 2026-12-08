@@ -1048,6 +1048,32 @@ fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
 }
 
 #[test]
+fn an_inferred_phrase_needs_whole_words_and_a_named_skill_loads_once() -> TestResult {
+    let (_root, home, cwd) = scratch("whole-words")?;
+    let land = "---\nname: land\ndescription: Commit and push work as a pull request\nauto-load: true\n---\nShip.\n";
+    let debug = "---\nname: debug\ndescription: Diagnose a failing build\nauto-load: true\n---\nDiagnose.\n";
+    for (name, source) in [("land", land), ("debug", debug)] {
+        write_skill(&home.join(".agents/skills"), name, source)?;
+        yi_runtime::TrustGate::new(&home).grant_skill(&home, name, source)?;
+    }
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("commit and property values"))).is_empty());
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
+        1
+    );
+    let named = engine.observe_user(&typed("use $debug: the build is failing, figure out why"));
+    assert_eq!(skill_notes(&named).len(), 1);
+    Ok(())
+}
+
+#[test]
 fn an_untrusted_skill_does_not_load_even_when_named() -> TestResult {
     let (_root, home, cwd) = scratch("untrusted-explicit")?;
     write_skill(

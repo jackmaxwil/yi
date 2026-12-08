@@ -359,15 +359,13 @@ fn affirmative(clause: &str) -> bool {
 }
 
 fn contains_any(clause: &str, phrases: &[&str]) -> bool {
-    phrases.iter().any(|phrase| {
-        if phrase.chars().all(|character| character.is_alphanumeric()) {
-            clause
-                .split(|character: char| !character.is_alphanumeric())
-                .any(|word| word == *phrase)
-        } else {
-            clause.contains(phrase)
-        }
-    })
+    let words: Vec<&str> = (clause.split(|character: char| !character.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let padded = format!(" {} ", words.join(" "));
+    phrases
+        .iter()
+        .any(|phrase| padded.contains(&format!(" {phrase} ")))
 }
 
 impl Matcher {
@@ -390,6 +388,9 @@ impl Matcher {
         let mut inferred = Vec::new();
         for candidate in self.shortlist(query) {
             let name = candidate.skill.name.as_str();
+            if proposals.iter().any(|proposal| proposal.skill.name == name) {
+                continue;
+            }
             let directive = self.patterns.iter().any(|pattern| {
                 pattern.skill == name
                     && pattern.kind == HintKind::Directive
