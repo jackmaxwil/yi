@@ -21,6 +21,8 @@ pub struct ExtOptions {
     pub context_window: u64,
     pub global_skills: Vec<String>,
     pub pointer: Option<String>,
+    /// `yi.source` as [`source_line`] wrote it; set, the catalog lists the skills that need it.
+    pub source: Option<String>,
     /// Invariant: false where the depth cap already refuses this session's spawns, so the
     /// protocol for delegating is never sent to a session that cannot act on it.
     pub can_delegate: bool,
@@ -45,6 +47,7 @@ pub fn install(options: ExtOptions) -> Host {
         context_window,
         global_skills,
         pointer,
+        source,
         can_delegate,
     } = options;
     let mut host = Host::new(cwd.clone());
@@ -74,7 +77,8 @@ pub fn install(options: ExtOptions) -> Host {
     }
     let resources = ProjectResources::new(cwd.clone(), home.clone())
         .with_context_window(context_window)
-        .with_global_skills(global_skills);
+        .with_global_skills(global_skills)
+        .with_source(source);
     host.register(Box::new(match pointer {
         Some(pointer) => resources.with_pointer(pointer),
         None => resources,
@@ -120,4 +124,18 @@ fn user_packs(cwd: &Path, home: &Path) -> Vec<Pack> {
         }
     }
     packs
+}
+
+/// The prompt's `Yi source:` line for a `yi.source` that holds a checkout; a path that holds
+/// none is no source, so a stale key never points a session at nothing.
+pub fn source_line(source: &Path, installed: &str) -> Option<String> {
+    let map = std::fs::read_to_string(source.join("docs/ARCHITECTURE.md")).ok()?;
+    let version = (map.lines())
+        .find_map(|line| line.strip_prefix("version:"))
+        .and_then(|rest| rest.split_whitespace().next())?;
+    Some(format!(
+        "Yi source: {} (installed {installed}, source {version}). A fault in Yi itself is fixed there: read(\"{}self-repair\").",
+        source.display(),
+        crate::rules::SKILL_ADDRESS
+    ))
 }
