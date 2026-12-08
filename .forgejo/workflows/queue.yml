@@ -70,7 +70,6 @@ jobs:
           YI_ROUND_AUTHORS: yi-bot,jack
           QUEUE_SHADOW: ${{ vars.QUEUE_SHADOW }}
         run: |
-          # Invariant: each write the shadow needs ends `|| true`, so a full or unwritable temp directory never costs the tick.
           if [ "$QUEUE_SHADOW" = on ]; then
             export QUEUE_TAPE="$RUNNER_TEMP/queue-tape.jsonl"
             rm -f "$QUEUE_TAPE" "$RUNNER_TEMP/queue-shadow-ran" "$RUNNER_TEMP/queue-shadow.json" || true

@@ -77,7 +77,7 @@ class Desk(tape.Replay):
 
     def __init__(self, path):
         super().__init__(path)
-        self.order, self.served, self.acts, self.muted, self.last, self.on, self.lacking = {}, {}, [], False, None, "pass", {}
+        self.order, self.served, self.acts, self.muted, self.on, self.lacking = {}, {}, [], False, "pass", {}
         for row in self.rows:
             self.order.setdefault(tape.key(row["seam"], row["command"], row.get("input")), []).append(row)
         self.clock = self.start
@@ -89,7 +89,7 @@ class Desk(tape.Replay):
         row = held[min(n, len(held) - 1)] if held else None
         if row:
             self.clock = max(self.clock, row["at"])
-            self.first[at], self.last = row, row
+            self.first[at] = row
         return row
 
     def answer(self, seam, command, given, options):
@@ -152,7 +152,7 @@ def clocked(now):
 def over(desk):
     """The program's world: every forge and git call answered by the desk, the clock the live pass's, and each launch
     seam the desk's stand-in, inside `no_launch` so a seam left out still refuses."""
-    real_attempt, real_push, real_alarm_of, real_signed, filtering, seals = a.attempt, a.push_head, forge_pr.alarm_of, a.signed, [""], {}
+    real_attempt, real_push, filtering = a.attempt, a.push_head, [""]
 
     def fix(*args, **options):
         raise Launched()
@@ -177,18 +177,6 @@ def over(desk):
         finally:
             desk.on = "pass"
 
-    def alarm_of(name, title, *args, **options):
-        found = real_alarm_of(name, title, *args, **options)
-        if title == a.LOST_TITLE and found:
-            # Invariant: the shadow holds no token, so the live seal verdict is read back as the PRs whose comments it read next.
-            read = set()
-            for row in desk.rows[next(i for i, row in enumerate(desk.rows) if row is desk.last) + 1:]:
-                if not (hit := row["seam"] == "fgj" and re.search(r"/issues/(\d+)/comments\?x=1", " ".join(row["command"]))):
-                    break
-                read.add(int(hit.group(1)))
-            seals.update({(int(n), body): seal if int(n) in read else "" for n, seal, body in a.LOST_ROW.findall(found.get("body") or "")})
-        return found
-
     def ran(work, op, args, ends=None):
         # A filter the live pass could not run taped no answer, and its pass read that as a failure it moved past.
         row = desk.nth("ran", ["ran", filtering[0]], None)
@@ -208,8 +196,9 @@ def over(desk):
         desk.launch(fields)
     stand = {(forge, "fgj"): desk.fgj, (gitrun, "run"): desk.run, (a, "fix"): fix, (a, "conflicts"): conflicts, (r, "yi_bin"): built, (a, "attempt"): attempt,
              (a, "workspace"): lambda root, sha: contextlib.nullcontext(pathlib.Path("/nonexistent")), (a, "lock_job"): lambda root=None: None,
-             (a, "in_worker"): ran, (tape, "launch"): launch, (forge_pr, "alarm_of"): alarm_of,
-             (a, "signed"): lambda n, body: seals.get((n, body), real_signed(n, body)),
+             (a, "in_worker"): ran, (tape, "launch"): launch,
+             # Invariant: the shadow holds no token, so a lost row's seal is the one the live pass taped for it.
+             (a, "signed"): lambda n, body: desk.fact("seal", n, a.digest([body]))["seal"],
              (tape, "mark"): lambda *args, **fields: None, (time, "time"): lambda: desk.clock, (time, "monotonic"): lambda: desk.clock,
              (time, "sleep"): lambda secs: setattr(desk, "clock", desk.clock + secs),
              (a, "datetime"): clocked(lambda: desk.clock), (bot_meter, "datetime"): clocked(lambda: desk.clock)}
