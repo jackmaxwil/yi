@@ -574,21 +574,13 @@ impl Frame<'_> {
     /// Writes an html or svg fence as a page file and shows it in the window's web pane, which runs
     /// it in the page engine; a fence past the cap opens nothing.
     fn open_page(win: &mut Win, tx: &mut rune::Tx, mime: &str, body: &str) {
-        use yd_core::command::table::{Run, Target};
-        use yd_core::command::tools::web;
         if body.chars().count() > yi_browser::MAX_FENCE {
             return;
         }
         let Ok(file) = yi_browser::page_file(&yi_browser::page_html(mime, body)) else {
             return;
         };
-        let kind = yd_core::pane::PaneKind::Web;
-        let Some(pane) = yd_ui::grid_view::view::show_pane(win, tx, kind) else {
-            return;
-        };
-        let mut asked = Run::new(web::OPEN).on(Target::Pane(pane));
-        asked.text = Some(format!("file://{}", file.display()));
-        yd_ui::menu::command_box::run(win, tx, asked);
+        open_file(win, tx, &file);
     }
 
     /// The working caret: it blinks while the answer streams, and holds still under reduced
@@ -685,6 +677,18 @@ impl Frame<'_> {
         paths.dedup();
         paths.len()
     }
+}
+
+pub(super) fn open_file(win: &mut Win, tx: &mut rune::Tx, path: &std::path::Path) {
+    use yd_core::command::table::{Run, Target};
+    use yd_core::command::tools::web;
+    let kind = yd_core::pane::PaneKind::Web;
+    let Some(pane) = yd_ui::grid_view::view::show_pane(win, tx, kind) else {
+        return;
+    };
+    let mut asked = Run::new(web::OPEN).on(Target::Pane(pane));
+    asked.text = Some(format!("file://{}", path.display()));
+    yd_ui::menu::command_box::run(win, tx, asked);
 }
 
 /// Where a message sits: its number in the transcript, its turn, and the files that turn's

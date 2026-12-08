@@ -146,7 +146,6 @@ impl App {
             else {
                 return None;
             };
-            let cwd = chat.app.cwd();
             let (chip, drawn) =
                 (chat.app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
                     match chat.app.chip_block(cell, ordinal)? {
@@ -154,7 +153,7 @@ impl App {
                             Some((rect, Drawn::Fence(mime, body)))
                         }
                         yi_tui::markdown::Block::File(link) => {
-                            Some((rect, Drawn::Linked(linked_page(cwd, &link).ok()?)))
+                            Some((rect, Drawn::Linked(chat.app.cwd().to_owned(), link)))
                         }
                         yi_tui::markdown::Block::Shell(_) => None,
                     }
@@ -175,33 +174,28 @@ impl App {
             };
             let fits = match &drawn {
                 Drawn::Fence(_, body) => yi_browser::fits(body),
-                Drawn::Linked(_) => true,
+                Drawn::Linked(_, _) => true,
             };
             (area.height >= 3 && fits).then_some((pane, area, drawn))
         })();
         let Some((pane, area, drawn)) = due else {
+            self.state.linked_page_watch.source = None;
             self.dirty |= self.state.chat_page.take().is_some();
             return;
         };
-        let key = match &drawn {
-            Drawn::Fence(mime, body) => crate::browser::body_key(mime, body),
-            Drawn::Linked(path) => {
-                let modified = std::fs::metadata(path)
-                    .and_then(|meta| meta.modified())
-                    .ok();
-                crate::browser::body_key("file", &format!("{}{modified:?}", path.display()))
+        match drawn {
+            Drawn::Fence(mime, body) => {
+                self.state.linked_page_watch.source = None;
+                let key = crate::browser::body_key(mime, &body);
+                let open = matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
+                if !open {
+                    self.state.chat_page = crate::browser::NotebookPage::open(mime, &body, key)
+                        .ok()
+                        .map(|page| (pane, page));
+                    self.dirty = true;
+                }
             }
-        };
-        let open =
-            matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
-        if !open {
-            let page = match drawn {
-                Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
-                Drawn::Linked(path) => crate::browser::picture_html(&path)
-                    .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
-            };
-            self.state.chat_page = page.ok().map(|page| (pane, page));
-            self.dirty = true;
+            Drawn::Linked(cwd, link) => self.pump_linked_page(pane, cwd, link),
         }
         if !self.kitty {
             return;
@@ -405,7 +399,130 @@ mod tests {
 
 enum Drawn {
     Fence(&'static str, String),
-    Linked(std::path::PathBuf),
+    Linked(String, String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LinkedPageSource {
+    pane: crate::layout::PaneId,
+    cwd: String,
+    link: String,
+}
+
+type LinkedPageUpdate = Result<Option<(u64, String)>, String>;
+
+pub(crate) struct LinkedPageWatch {
+    source: Option<LinkedPageSource>,
+    pending: Option<(
+        LinkedPageSource,
+        std::sync::mpsc::Receiver<LinkedPageUpdate>,
+    )>,
+    next: std::time::Instant,
+    key: Option<u64>,
+    error: Option<String>,
+}
+
+impl Default for LinkedPageWatch {
+    fn default() -> Self {
+        Self {
+            source: None,
+            pending: None,
+            next: std::time::Instant::now(),
+            key: None,
+            error: None,
+        }
+    }
+}
+
+impl App {
+    fn pump_linked_page(&mut self, pane: crate::layout::PaneId, cwd: String, link: String) {
+        let source = LinkedPageSource { pane, cwd, link };
+        let watch = &mut self.state.linked_page_watch;
+        if watch.source.as_ref() != Some(&source) {
+            watch.source = Some(source.clone());
+            watch.key = None;
+            watch.error = None;
+            watch.next = std::time::Instant::now();
+            self.dirty |= self.state.chat_page.take().is_some();
+        }
+        let finished = watch
+            .pending
+            .as_ref()
+            .and_then(|(_, receiver)| match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("page reader stopped".to_owned()))
+                }
+            });
+        if let Some(result) = finished
+            && let Some((requested, _)) = watch.pending.take()
+            && requested == source
+        {
+            match result {
+                Ok(Some((key, html))) => {
+                    match crate::browser::NotebookPage::open("text/html", &html, key) {
+                        Ok(page) => {
+                            watch.key = Some(key);
+                            watch.error = None;
+                            self.state.chat_page = Some((pane, page));
+                            self.dirty = true;
+                        }
+                        Err(error) => {
+                            watch.key = None;
+                            self.dirty |= self.state.chat_page.take().is_some();
+                            let error = error.to_string();
+                            if watch.error.as_ref() != Some(&error) {
+                                watch.error = Some(error.clone());
+                                self.note(&format!("[page not drawn: {error}]"));
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    watch.key = None;
+                    self.dirty |= self.state.chat_page.take().is_some();
+                    if watch.error.as_ref() != Some(&error) {
+                        watch.error = Some(error.clone());
+                        self.note(&format!("[page not drawn: {error}]"));
+                    }
+                }
+            }
+        }
+        let watch = &mut self.state.linked_page_watch;
+        if watch.pending.is_none() && std::time::Instant::now() >= watch.next {
+            watch.next = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            let requested = source.clone();
+            let key = watch.key;
+            let started = std::thread::Builder::new()
+                .name("linked-page".to_owned())
+                .spawn(move || {
+                    let _ = sender.send(read_linked_page(&requested.cwd, &requested.link, key));
+                });
+            match started {
+                Ok(_) => watch.pending = Some((source, receiver)),
+                Err(error) => self.note(&format!("[page not drawn: {error}]")),
+            }
+        }
+    }
+}
+
+fn read_linked_page(cwd: &str, link: &str, previous: Option<u64>) -> LinkedPageUpdate {
+    let path = linked_page(cwd, link)?;
+    let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+    let modified = metadata.modified().map_err(|error| error.to_string())?;
+    let key = crate::browser::body_key(
+        "file",
+        &format!("{}{modified:?}{}", path.display(), metadata.len()),
+    );
+    if previous == Some(key) {
+        return Ok(None);
+    }
+    crate::browser::picture_html(&path)
+        .map(|html| Some((key, html)))
+        .map_err(|error| error.to_string())
 }
 
 /// A reply's linked page under the chat's folder, or why it is refused: the link is the model's
@@ -437,6 +554,56 @@ fn newest_page<'p>(written: impl Iterator<Item = (&'p str, u64)>) -> Option<&'p 
 
 #[cfg(test)]
 mod page_tests {
+    #[test]
+    fn a_late_linked_page_never_replaces_the_new_link() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = super::App::new("/not-a-project".to_owned(), theme);
+        let pane = app.state.focused_pane_id().ok_or("no pane")?;
+        let old = super::LinkedPageSource {
+            pane,
+            cwd: "/not-a-project".into(),
+            link: "old.html".into(),
+        };
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        app.state.linked_page_watch.source = Some(old.clone());
+        app.state.linked_page_watch.pending = Some((old, receiver));
+        for _ in 0..100 {
+            app.pump_linked_page(pane, "/not-a-project".into(), "new.html".into());
+        }
+        assert!(app.state.linked_page_watch.pending.is_some());
+        sender.send(Ok(Some((1, "<h1>old page</h1>".into()))))?;
+        app.pump_linked_page(pane, "/not-a-project".into(), "new.html".into());
+        assert!(
+            app.state.chat_page.is_none(),
+            "a late old page replaced the new link"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_linked_page_updates_when_its_file_changes_and_refuses_a_retargeted_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("yi-page-watch-{}", std::process::id()));
+        let project = root.join("project");
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(project.join("report.html"), "first")?;
+        let cwd = project.to_string_lossy();
+        let (key, first) = super::read_linked_page(&cwd, "report.html", None)?.ok_or("no page")?;
+        assert_eq!(first, "first");
+        assert!(super::read_linked_page(&cwd, "report.html", Some(key))?.is_none());
+        std::fs::write(project.join("report.html"), "second page")?;
+        let (changed, second) =
+            super::read_linked_page(&cwd, "report.html", Some(key))?.ok_or("no update")?;
+        assert_ne!(changed, key);
+        assert_eq!(second, "second page");
+        std::fs::write(root.join("outside.html"), "outside")?;
+        std::fs::remove_file(project.join("report.html"))?;
+        std::os::unix::fs::symlink(root.join("outside.html"), project.join("report.html"))?;
+        assert!(super::read_linked_page(&cwd, "report.html", Some(changed)).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     /// Dies with the browser key opening an older report, or a written `.rs` file as a page.
     #[test]
     fn the_newest_written_html_file_is_the_page_the_browser_key_opens() {

@@ -39,23 +39,11 @@ pub fn picture(folder: &str, src: &str) -> Option<Image> {
 
 pub fn pressable(folder: String) -> impl Fn(El, &ImageFrame<'_>) -> El {
     move |image, frame| match linked(&folder, frame.src) {
-        Some(path) => {
-            image.on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| open(win, tx, &path))
-        }
+        Some(path) => image.on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
+            super::messages::open_file(win, tx, &path)
+        }),
         None => image,
     }
-}
-
-fn open(win: &mut Win, tx: &mut rune::Tx, path: &Path) {
-    use yd_core::command::table::{Run, Target};
-    use yd_core::command::tools::web;
-    let kind = yd_core::pane::PaneKind::Web;
-    let Some(pane) = yd_ui::grid_view::view::show_pane(win, tx, kind) else {
-        return;
-    };
-    let mut asked = Run::new(web::OPEN).on(Target::Pane(pane));
-    asked.text = Some(format!("file://{}", path.display()));
-    yd_ui::menu::command_box::run(win, tx, asked);
 }
 
 #[cfg(test)]

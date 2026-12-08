@@ -493,6 +493,7 @@ pub struct ConsoleState {
     pub browser_placed: BTreeMap<PaneId, crate::placed::Placed>,
     pub notebook_page: Option<(PaneId, crate::browser::NotebookPage)>,
     pub chat_page: Option<(PaneId, crate::browser::NotebookPage)>,
+    pub(crate) linked_page_watch: crate::app::browser::LinkedPageWatch,
     pub home: Option<String>,
     /// The Files sidebar on the right edge; it stays up while a file opens in a pane beside it.
     pub files: Option<crate::files::Files>,
@@ -560,6 +561,7 @@ impl ConsoleState {
             browser_placed: BTreeMap::new(),
             notebook_page: None,
             chat_page: None,
+            linked_page_watch: crate::app::browser::LinkedPageWatch::default(),
             home: None,
             files: None,
             snap: None,

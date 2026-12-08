@@ -975,7 +975,7 @@ impl App {
     }
 }
 
-mod browser;
+pub(crate) mod browser;
 mod chat;
 mod diffs;
 mod editor;
