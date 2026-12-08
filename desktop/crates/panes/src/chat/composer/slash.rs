@@ -14,10 +14,11 @@ use yd_ui::win::{Win, dispatch};
 use crate::chat::messages::line;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
-/// `_yi/slash` but the four [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 23] = [
+/// `_yi/slash` but the five [`run`] opens here; Yi refuses any other word in its own words.
+pub(crate) const COMMANDS: [(&str, &str); 24] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
+    ("tree", "open the entry tree"),
     ("advisor", "ask the advisor"),
     ("plan", "open a plan"),
     ("goal", "set the session goal"),
@@ -104,6 +105,7 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
         "theme" => {
             show_pane(win, tx, PaneKind::Themes);
         }
+        "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
         _ => {
             if let Some(run) = super::thread_run(win, pane, SLASH, Some(line.to_owned())) {
                 dispatch(win, Msg::Command(Route::Wire, run));

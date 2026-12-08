@@ -7,6 +7,7 @@ mod finder;
 mod scenes;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tree;
 
 use std::cell::RefCell;
 
@@ -52,6 +53,10 @@ pub struct Chat {
     /// The thread whose waiting card last had the keyboard handed to it; a layout that moves
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
+    /// The session tree over the composer, while it is open.
+    pub tree: Option<tree::Open>,
+    /// When Esc was last pressed in the empty composer: a second soon after opens the tree.
+    pub esc: Option<std::time::Instant>,
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -190,6 +195,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/slash-menu",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::slash_menu,
+        },
+        Scene {
+            name: "chat/tree",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: tree::scene,
         },
         Scene {
             name: "context-tray/mockup",
@@ -398,6 +408,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
     let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
+    let opened = chat
+        .and_then(|chat| chat.tree.as_ref())
+        .filter(|_| bound.is_none());
+    let tree = thread
+        .zip(opened)
+        .map(|(thread, open)| tree::view(tokens, &key, id, thread, open));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
         None => composer(pane, &key, thread),
@@ -432,6 +448,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 )
                 .children(card)
                 .children(pinned)
+                .children(tree)
                 .child(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));

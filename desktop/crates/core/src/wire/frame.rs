@@ -18,7 +18,7 @@ use yi_types::subagent::ChildUpdate;
 use yi_types::todo::{Claim, TodoList};
 use yi_types::wire::SessionStats;
 
-use crate::ids::{AgentId, ThreadId};
+use crate::ids::{AgentId, EntryId, ThreadId};
 use crate::reduce::threads::Run;
 use crate::reduce::todos::Plan;
 use crate::wire::request::RequestId;
@@ -187,6 +187,8 @@ pub struct Replay {
     pub todos: Option<Box<TodoList>>,
     pub goal: Option<Box<Goal>>,
     pub window: Option<u64>,
+    /// The entry the thread's branch ends at, on the last frame of a replay.
+    pub leaf: Option<EntryId>,
     /// The thread's totals, on its last frame: set, never added to.
     pub stats: Option<SessionStats>,
     /// Parts of the frame this build could not read, by field name.
@@ -375,6 +377,7 @@ fn replay(fields: &mut Map<String, Value>) -> Option<Replay> {
         child: text(fields, "childId").map(AgentId::new),
         name: text(fields, "name"),
         window: fields.get("contextWindow").and_then(Value::as_u64),
+        leaf: text(fields, "leafId").map(EntryId::new),
         ..Replay::default()
     };
     // Each part is read on its own: one a newer server changed must not cost the rest.
