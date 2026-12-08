@@ -1,4 +1,5 @@
 ---
+version: 0.1332.0
 issue: Closes #2735
 cut: none scripts/pr_autofix.py
 cut: none scripts/pr_autofix_cases.py
