@@ -3485,55 +3485,6 @@ async fn a_checked_hand_back_merges_only_a_lane_whose_check_passes() -> TestResu
     Ok(())
 }
 
-/// Dies with a refused check merging, or the work lost: the check runs on the settled commit, so a
-/// refusal leaves the work on the branch the error names and this checkout as it was.
-#[tokio::test]
-async fn a_check_the_hooks_refuse_leaves_the_work_on_its_branch() -> TestResult {
-    let rig = Rig::new("check-refused")?;
-    let deny = rig.root.join("deny.sh");
-    std::fs::write(
-        &deny,
-        "#!/bin/sh\nprintf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no checks here\"}}'\n",
-    )?;
-    let settings = serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": format!("sh '{}'", deny.display())}
-    ]}]}});
-    let home = rig.root.join("hook-home");
-    std::fs::create_dir_all(home.join(".claude"))?;
-    std::fs::write(
-        home.join(".claude/settings.json"),
-        serde_json::to_vec(&settings)?,
-    )?;
-    let family = writer(&rig, "echo x > draft.txt").await?;
-    assert!(family.reaches("writer", "finished").await);
-    let managed = rig.root.join("managed");
-    family
-        .host
-        .set_checker(yi_runtime::goal::Checker::from_hooks(Some(
-            yi_runtime::claude_hooks::Hooks::load_from(&rig.repo, Some(&home), &managed),
-        )));
-    let refused = family
-        .host
-        .merge_worktree("writer", Some("test -f NEW"))
-        .err()
-        .ok_or("a check the hooks refuse merged anyway")?;
-    assert!(refused.contains("PreToolUse hook refused"), "{refused}");
-    assert!(
-        !rig.repo.join("draft.txt").exists(),
-        "a refused check merged"
-    );
-    let branch = refused
-        .split("kept on branch ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .ok_or("the error names no branch")?;
-    assert_eq!(
-        git(&rig.repo, &["show", &format!("{branch}:draft.txt")])?,
-        "x"
-    );
-    Ok(())
-}
-
 /// Dies with `check` read as an optional string: a list is no check, and the work lands unrun.
 #[tokio::test]
 async fn a_check_that_is_not_a_string_is_refused_and_merges_nothing() -> TestResult {

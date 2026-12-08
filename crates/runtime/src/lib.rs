@@ -13,7 +13,7 @@ pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
-pub mod claude_hooks;
+
 mod client_tool;
 pub mod compaction;
 pub mod egress;

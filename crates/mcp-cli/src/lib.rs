@@ -17,7 +17,7 @@ pub mod tokens;
 
 use std::path::PathBuf;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use yi_types::mcp::{McpServerSpec, McpSessionState};
 
 use args::{Command, Flags, SchemaMode, SessionOp};
@@ -52,15 +52,6 @@ Commands:
 
 Options: --json (MCP-spec JSON on stdout), --max-chars <n> (truncate non-JSON)
 Exit codes: 0 ok, 1 grep-no-match, 2 usage, 3 server failure";
-
-pub type Arguments = Result<Map<String, Value>, String>;
-pub type Outcome = Result<Value, String>;
-
-/// What runs around one `tools-call`; yi-cli implements it with Yi's Claude Code hooks.
-pub trait CallHooks {
-    fn before(&self, server: &str, tool: &str, arguments: Map<String, Value>) -> Arguments;
-    fn after(&self, call: (&str, &str, &Map<String, Value>), outcome: Outcome) -> Outcome;
-}
 
 fn fail(message: &str, code: i32) -> i32 {
     eprintln!("error: {message}");
@@ -248,7 +239,6 @@ fn do_session_op(
     session: &str,
     op: SessionOp,
     flags: &Flags,
-    hooks: Option<&dyn CallHooks>,
     version: &str,
 ) -> i32 {
     let record = match store.get(session) {
@@ -308,24 +298,7 @@ fn do_session_op(
             })
         }
         SessionOp::ToolsCall { name, args } => match callargs::resolve(&args) {
-            Ok(arguments) => match hooks {
-                None => run(store, Op::ToolsCall { name, arguments }),
-                Some(hooks) => {
-                    let server = record.extra.get("server").and_then(Value::as_str);
-                    let server = server.unwrap_or(&record.name).to_owned();
-                    (hooks.before(&server, &name, arguments)).and_then(|sent| {
-                        let (tool, arguments) = (name.clone(), sent.clone());
-                        let outcome = run(
-                            store,
-                            Op::ToolsCall {
-                                name: tool,
-                                arguments,
-                            },
-                        );
-                        hooks.after((&server, &name, &sent), outcome)
-                    })
-                }
-            },
+            Ok(arguments) => run(store, Op::ToolsCall { name, arguments }),
             Err(error) => return fail(&error, 2),
         },
         SessionOp::ResourcesList => run(store, Op::ResourcesList),
@@ -369,14 +342,75 @@ fn do_grep(
     }
 }
 
+fn edited(done: Result<PathBuf, String>, name: &str, state: &str, flags: &Flags) -> i32 {
+    match done {
+        Ok(path) => {
+            output::emit(
+                &json!({"server": name, "path": path.display().to_string(), "state": state}),
+                flags.json,
+                flags.max_chars,
+            );
+            0
+        }
+        Err(error) => fail(&error, 2),
+    }
+}
+
+fn do_login(server: &str, options: &oauth::LoginOptions, flags: &Flags) -> i32 {
+    let agent = ureq::AgentBuilder::new().build();
+    match oauth::login(&agent, server, options) {
+        Ok((record, credential)) => {
+            let key = oauth::profile_key(&record.name, &record.server_url);
+            let mut profiles = ProfilesStore::open(sessions::mcp_root(&home_dir()));
+            if let Err(error) = profiles
+                .upsert(&record)
+                .and_then(|()| token_store().save(&key, &credential))
+            {
+                return fail(&error, 3);
+            }
+            output::emit(
+                &json!({
+                    "profile": record.name,
+                    "server": record.server_url,
+                    "issuer": record.issuer,
+                    "state": "authorized",
+                }),
+                flags.json,
+                flags.max_chars,
+            );
+            0
+        }
+        Err(error) => fail(&error, 3),
+    }
+}
+
+fn do_restart(store: &mut SessionsStore, session: &str, flags: &Flags, version: &str) -> i32 {
+    let Some(record) = store.get(session) else {
+        return fail(&format!("unknown session @{session}"), 2);
+    };
+    let server = record.name.clone();
+    let _ = store.set_state(session, McpSessionState::Connecting);
+    match client::one_shot(&record.spec, Op::Discover, version) {
+        Ok(connected) => {
+            let _ = store.set_state(session, McpSessionState::Live);
+            let _ = store.write_snapshot(session, &snapshot_from(&connected));
+            output::emit(
+                &json!({"session": format!("@{server}"), "state": "live"}),
+                flags.json,
+                flags.max_chars,
+            );
+            0
+        }
+        Err(error) => {
+            let _ = store.set_state(session, McpSessionState::Expired);
+            fail(&format!("@{session}: {error}"), 3)
+        }
+    }
+}
+
 /// Entry point for the `yi mcp` subcommand. The `mcp.enabled` gate lives in
 /// the caller (yi-cli) — this crate assumes it was consulted.
-pub fn run(
-    raw_args: &[String],
-    configured_token_store: Option<&str>,
-    hooks: Option<&dyn CallHooks>,
-    version: &str,
-) -> i32 {
+pub fn run(raw_args: &[String], configured_token_store: Option<&str>, version: &str) -> i32 {
     let _already_set = TOKEN_STORE.set(configured_token_store.map(str::to_owned));
     let parsed = match args::parse(raw_args) {
         Ok(parsed) => parsed,
@@ -403,52 +437,22 @@ pub fn run(
         } => {
             let path = edit::scope_path(project, &home_dir());
             let done = edit::entry_from(&target).and_then(|entry| edit::add(&path, &name, entry));
-            match done {
-                Ok(()) => {
-                    output::emit(
-                        &json!({"server": name, "path": path.display().to_string(), "state": "added"}),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
-                    );
-                    0
-                }
-                Err(error) => fail(&error, 2),
-            }
+            edited(done.map(|()| path), &name, "added", &parsed.flags)
         }
         Command::Remove { name } => {
             let done = edit::owner(&name, &home_dir()).and_then(|path| {
                 edit::remove(&path, &name)?;
                 Ok(path)
             });
-            match done {
-                Ok(path) => {
-                    output::emit(
-                        &json!({"server": name, "path": path.display().to_string(), "state": "removed"}),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
-                    );
-                    0
-                }
-                Err(error) => fail(&error, 2),
-            }
+            edited(done, &name, "removed", &parsed.flags)
         }
         Command::SetDisabled { name, disabled } => {
             let done = edit::owner(&name, &home_dir()).and_then(|path| {
                 edit::set_disabled(&path, &name, disabled)?;
                 Ok(path)
             });
-            match done {
-                Ok(path) => {
-                    let state = if disabled { "disabled" } else { "enabled" };
-                    output::emit(
-                        &json!({"server": name, "path": path.display().to_string(), "state": state}),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
-                    );
-                    0
-                }
-                Err(error) => fail(&error, 2),
-            }
+            let state = if disabled { "disabled" } else { "enabled" };
+            edited(done, &name, state, &parsed.flags)
         }
         Command::Skill => {
             println!("{SKILL}");
@@ -475,37 +479,13 @@ pub fn run(
             client_id,
             no_browser,
         } => {
-            let agent = ureq::AgentBuilder::new().build();
             let options = oauth::LoginOptions {
-                profile: profile.clone(),
+                profile,
                 scopes,
                 client_id,
                 no_browser,
             };
-            match oauth::login(&agent, &server, &options) {
-                Ok((record, credential)) => {
-                    let key = oauth::profile_key(&record.name, &record.server_url);
-                    let mut profiles = ProfilesStore::open(sessions::mcp_root(&home_dir()));
-                    if let Err(error) = profiles
-                        .upsert(&record)
-                        .and_then(|()| token_store().save(&key, &credential))
-                    {
-                        return fail(&error, 3);
-                    }
-                    output::emit(
-                        &json!({
-                            "profile": record.name,
-                            "server": record.server_url,
-                            "issuer": record.issuer,
-                            "state": "authorized",
-                        }),
-                        parsed.flags.json,
-                        parsed.flags.max_chars,
-                    );
-                    0
-                }
-                Err(error) => fail(&error, 3),
-            }
+            do_login(&server, &options, &parsed.flags)
         }
         Command::Logout {
             server,
@@ -542,30 +522,7 @@ pub fn run(
                 Err(error) => fail(&error, 2),
             }
         }
-        Command::Restart { session } => match store.get(&session) {
-            Some(record) => {
-                let server = record.name.clone();
-                let _ = store.set_state(&session, McpSessionState::Connecting);
-                let spec = record.spec;
-                match client::one_shot(&spec, Op::Discover, version) {
-                    Ok(connected) => {
-                        let _ = store.set_state(&session, McpSessionState::Live);
-                        let _ = store.write_snapshot(&session, &snapshot_from(&connected));
-                        output::emit(
-                            &json!({"session": format!("@{server}"), "state": "live"}),
-                            parsed.flags.json,
-                            parsed.flags.max_chars,
-                        );
-                        0
-                    }
-                    Err(error) => {
-                        let _ = store.set_state(&session, McpSessionState::Expired);
-                        fail(&format!("@{session}: {error}"), 3)
-                    }
-                }
-            }
-            None => fail(&format!("unknown session @{session}"), 2),
-        },
+        Command::Restart { session } => do_restart(&mut store, &session, &parsed.flags, version),
         Command::Grep {
             pattern,
             max_results,
@@ -574,7 +531,7 @@ pub fn run(
             do_grep(&store, &names, &pattern, max_results, &parsed.flags)
         }
         Command::Session { session, op } => {
-            do_session_op(&mut store, &session, op, &parsed.flags, hooks, version)
+            do_session_op(&mut store, &session, op, &parsed.flags, version)
         }
     }
 }

@@ -566,24 +566,10 @@ impl AgentSession {
         self.set_wall(wall);
     }
 
-    /// Hooks, sandbox and wall for a check this session runs.
-    pub(crate) fn checker(&self, cwd: &std::path::Path) -> crate::goal::Checker {
+    /// Sandbox and wall for a check this session runs.
+    pub(crate) fn checker(&self) -> crate::goal::Checker {
         let broker = self.permission.lock().ok().and_then(|slot| slot.clone());
-        crate::goal::Checker::new(self.claude_hooks(cwd), broker, self.wall())
-    }
-
-    pub(crate) fn claude_hooks(
-        &self,
-        cwd: &std::path::Path,
-    ) -> Option<Arc<crate::claude_hooks::Hooks>> {
-        let broker = self.permission.lock().ok().and_then(|slot| slot.clone());
-        match broker {
-            Some(broker) => broker.claude_hooks(),
-            None => self
-                .claude_hooks
-                .get_or_init(|| crate::claude_hooks::Hooks::load(cwd))
-                .clone(),
-        }
+        crate::goal::Checker::new(broker, self.wall())
     }
 
     /// Invariant: an idle queue holds inboxed notices and held follow-ups waiting for another
@@ -591,8 +577,7 @@ impl AgentSession {
     pub fn heartbeat_deliverer(&self) -> Arc<crate::schedule::DeliverFn> {
         let shared = Arc::clone(&self.shared);
         let compactor = self.compactor.clone();
-        let cwd = self.tool_cwd.lock().ok().and_then(|slot| slot.clone());
-        let checker = self.checker(cwd.as_deref().unwrap_or_else(|| std::path::Path::new(".")));
+        let checker = self.checker();
         let (hook, quiet) = (self.heartbeat_hook(), self.deliver_hook());
         Arc::new(move |job, firing| {
             let is_streaming = shared
