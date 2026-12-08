@@ -149,7 +149,16 @@ pub struct NotebookPage {
     pane: BrowserPane,
 }
 
+/// The most bytes of a linked picture or page the console reads for its pane.
+pub const MAX_LINKED_BYTES: u64 = 16 << 20;
+
 pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
+    if std::fs::metadata(path)?.len() > MAX_LINKED_BYTES {
+        return Err(std::io::Error::other(format!(
+            "{} is over MAX_LINKED_BYTES ({MAX_LINKED_BYTES} bytes), so it is not drawn",
+            path.display()
+        )));
+    }
     let bytes = std::fs::read(path)?;
     let extension = path
         .extension()
@@ -802,6 +811,10 @@ mod tests {
         let photo = dir.join("shot.jpeg");
         std::fs::write(&photo, [0xFF, 0xD8, 0xFF])?;
         assert!(picture_html(&photo)?.contains("data:image/jpeg;base64,/9j/"));
+        let huge = dir.join("big.png");
+        std::fs::File::create(&huge)?.set_len(MAX_LINKED_BYTES + 1)?;
+        let refused = picture_html(&huge).map_err(|error| error.to_string());
+        assert!(refused.is_err_and(|error| error.contains("MAX_LINKED_BYTES")));
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

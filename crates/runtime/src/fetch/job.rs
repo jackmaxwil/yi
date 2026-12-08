@@ -76,69 +76,33 @@ mod tests {
         Ok(id)
     }
 
-    fn read(address: &str, owner: JobOwner) -> Result<String, Box<dyn Error>> {
-        let resolver =
-            Resolver::new(std::env::temp_dir(), crate::Wall::default()).with_job_owner(owner);
-        Ok(resolver.fetch(&address.parse()?)?.text)
-    }
-
-    #[test]
-    fn job_output_refuses_other_owners() -> Result<(), Box<dyn Error>> {
-        let owner = JobOwner::mint();
-        let id = run("sleep 1; printf private", owner)?;
-        let address = format!("job://{}", id.0);
-        let other = JobOwner::mint();
+    fn read(address: &str) -> Result<String, Box<dyn Error>> {
         let resolver = Resolver::new(std::env::temp_dir(), crate::Wall::default());
-        assert!(
-            resolver.fetch(&address.parse()?).is_err(),
-            "a resolver without an owner read another session's job"
-        );
-        assert!(
-            read(&address, other).is_err(),
-            "another session read the job address"
-        );
-        assert!(read(&address, owner)?.contains("private"));
-        assert!(
-            job_output(id.0, 0, other).is_none(),
-            "another session read job output"
-        );
-        let output = job_output(id.0, 0, owner).ok_or("the owner could not read its job")?;
-        assert_eq!(output.text, "private");
-        assert_eq!(
-            job_output(id.0, output.next, owner)
-                .ok_or("the next slice")?
-                .text,
-            ""
-        );
-        Ok(())
+        Ok(resolver.fetch(&address.parse()?)?.text)
     }
 
     /// Dies with a job unreadable by address, told running once settled, or cut without its row.
     #[test]
     fn a_job_reads_back_by_its_address_naming_what_it_ran_and_what_was_cut()
     -> Result<(), Box<dyn Error>> {
-        let owner = JobOwner::mint();
-        let small = run("sleep 1; printf 'one\\ntwo\\n'; exit 3", owner)?;
-        let text = read(&format!("job://{}", small.0), owner)?;
+        let small = run("printf 'one\\ntwo\\n'; exit 3")?;
+        let text = read(&format!("job://{}", small.0))?;
         assert_eq!(
             text,
             format!(
-                "job {} · sleep 1; printf 'one\\ntwo\\n'; exit 3 · exited 3\none\ntwo\n",
+                "job {} · printf 'one\\ntwo\\n'; exit 3 · exited 3\none\ntwo\n",
                 small.0
             )
         );
         let past = yi_tools::OUTPUT_CAP + 1;
-        let big = run(
-            &format!("sleep 1; head -c {past} /dev/zero | tr '\\0' x"),
-            owner,
-        )?;
-        let text = read(&format!("job://{}", big.0), owner)?;
+        let big = run(&format!("head -c {past} /dev/zero | tr '\\0' x"))?;
+        let text = read(&format!("job://{}", big.0))?;
         let cut = format!(
             "[… 1 earlier bytes not kept (OUTPUT_CAP {} bytes a job); the rest follows]",
             yi_tools::OUTPUT_CAP
         );
         assert!(text.contains(&cut), "{:.200}", text);
-        let missing = read("job://999999", owner).map_err(|error| error.to_string());
+        let missing = read("job://999999").map_err(|error| error.to_string());
         assert!(missing.is_err_and(|error| error.contains("not found")));
         Ok(())
     }

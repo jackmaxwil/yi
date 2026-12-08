@@ -24,6 +24,9 @@ pub const POLL: Millis = Millis(300);
 /// The most lines of a job's output a watch keeps and draws, the last ones.
 // ponytail: a line a row; a virtual list if a person wants the whole log.
 pub const MAX_LINES: usize = 1_000;
+/// The most bytes a watch keeps: output with no line break (progress redrawn with `\r`) never
+/// reaches [`MAX_LINES`], so the head past this many bytes is let go and counted in `dropped`.
+pub const MAX_BYTES: usize = 1 << 20;
 
 pub const AUTO: &str = "terminal.watch";
 pub const ROW: Setting = Setting {
@@ -72,8 +75,17 @@ impl Watch {
                 .cut
                 .saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
         }
+        let mut over = self.text.len().saturating_sub(MAX_BYTES);
+        while over < self.text.len() && !self.text.is_char_boundary(over) {
+            over = over.saturating_add(1);
+        }
+        self.text.drain(..over);
         (self.command, self.next) = (output.command, output.next);
-        self.dropped = self.dropped.saturating_add(output.dropped);
+        let gone = u64::try_from(over).unwrap_or(u64::MAX);
+        self.dropped = self
+            .dropped
+            .saturating_add(output.dropped)
+            .saturating_add(gone);
         if output.done {
             let code = output.exit_code.map(|code| format!("exited {code}"));
             self.ended

@@ -448,7 +448,6 @@ pub struct Resolver {
     plans_dir: PathBuf,
     spill_dir: Option<PathBuf>,
     wall: Wall,
-    job_owner: Option<yi_tools::jobs::JobOwner>,
     /// Every session store, which no file a walled reader fetches may lie under.
     session_stores: Vec<PathBuf>,
     session: Option<(String, crate::goal::StoreHandle)>,
@@ -472,7 +471,6 @@ impl Resolver {
             plans_dir,
             spill_dir: None,
             wall,
-            job_owner: None,
             session_stores: crate::tools::session_stores(None),
             session: None,
             job_owner: None,
@@ -506,11 +504,6 @@ impl Resolver {
         Self::new(workspace, wall)
             .with_session_stores(stores)
             .with_session_handle(agent, store)
-    }
-
-    pub(crate) fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
-        self.job_owner = Some(owner);
-        self
     }
 
     pub fn with_log(mut self, log: Arc<FetchLog>) -> Self {

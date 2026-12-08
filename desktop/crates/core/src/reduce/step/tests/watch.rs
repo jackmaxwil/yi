@@ -70,6 +70,24 @@ fn watching(at: u64) -> Result<Model, Box<dyn std::error::Error>> {
     Ok(model)
 }
 
+/// Dies with a job that redraws one line with `\r` growing the pane's text without bound.
+#[test]
+fn output_with_no_line_break_is_cut_at_the_byte_cap() -> Check {
+    let mut model = watching(1_000)?;
+    let first = tick(&mut model, 1_000)?;
+    let text = "é".repeat(watch::MAX_BYTES);
+    let output = json!({"command": "build", "text": text, "next": 9, "dropped": 0, "done": false});
+    reply(&mut model, &first, json!({"result": output}))?;
+    let kept = read(&model, 3)?;
+    assert!(kept.text.len() <= watch::MAX_BYTES, "{}", kept.text.len());
+    assert_eq!(
+        kept.dropped,
+        u64::try_from(2 * watch::MAX_BYTES - kept.text.len())?,
+        "the cut bytes are not counted"
+    );
+    Ok(())
+}
+
 #[test]
 fn dropped_bytes_remain_visible_across_reads() -> Check {
     let mut model = watching(1_000)?;
