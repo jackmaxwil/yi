@@ -98,6 +98,7 @@ pub mod node;
 pub mod notice;
 pub mod oauth;
 pub mod permission;
+pub mod place_state;
 pub mod plan;
 pub mod plan_row;
 pub mod reclaim;

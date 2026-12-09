@@ -59,6 +59,10 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    Hosts {
+        note: Option<String>,
+        state: Box<yi_types::place_state::PlaceState>,
+    },
     /// A take-back the runtime refused: the box still holds the words of a message that stays queued.
     Untaken(String),
     SecretOutcome {
@@ -233,6 +237,14 @@ pub(crate) fn slash_off_thread(
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
+        if command == "host"
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            let note = yi_runtime::place::switch(args);
+            let state = Box::new(yi_runtime::place::snapshot(std::path::Path::new(&home)));
+            let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Hosts { note, state }));
+            return;
+        }
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
         } else if matches!(command, "update" | "reload") {
@@ -749,6 +761,10 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Hosts { note, state } => {
+                self.commit_cell(&Cell::Hosts { state, note });
+                self.scheduler.request();
+            }
             Reply::Untaken(text) => {
                 if self.composer.text() == text {
                     self.composer.set_text("");
