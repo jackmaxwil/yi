@@ -535,6 +535,7 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
+            yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" => self.pair_code(client, id),
@@ -800,8 +801,7 @@ impl Supervisor {
         if named.is_some() {
             entry.name = named;
         }
-        let detached = entry.attached.is_empty();
-        if transition && detached {
+        if transition && entry.attached.is_empty() {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
@@ -813,7 +813,7 @@ impl Supervisor {
         if let Some(owed) = owed {
             return self.refuse_ask(root, &session_id, &frame, &owed);
         }
-        if detached {
+        if watchers.is_empty() {
             return;
         }
         // Fan out to every watcher; for a worker-originated request the first answer wins

@@ -36,6 +36,8 @@ pub struct Files {
     cursor: usize,
     scroll: usize,
     notice: Option<String>,
+    /// Joined to another machine's daemon: a reload would walk this machine's disk instead.
+    off: bool,
     /// Keys go to the tree while true; a press outside it hands them back to the panes.
     pub focused: bool,
     /// The row under the pointer, so a mouse user sees what a click will take.
@@ -142,6 +144,19 @@ fn walk(nodes: &[Node]) -> impl Iterator<Item = (usize, &Node)> {
 }
 
 impl Files {
+    pub(crate) fn off(root: &str, notice: String) -> Self {
+        Self {
+            root: root.to_owned(),
+            nodes: Vec::new(),
+            cursor: 0,
+            scroll: 0,
+            notice: Some(notice),
+            off: true,
+            focused: true,
+            hover: None,
+        }
+    }
+
     pub(crate) fn open(root: &str) -> Self {
         Self::opened(root, CAP)
     }
@@ -178,6 +193,7 @@ impl Files {
             cursor: 0,
             scroll: 0,
             notice,
+            off: false,
             focused: true,
             hover: None,
         }
@@ -330,6 +346,9 @@ impl Files {
 
     /// A fresh walk that keeps which folders were open and the row the cursor was on.
     pub(crate) fn refresh(&mut self) {
+        if self.off {
+            return;
+        }
         let was: HashMap<PathBuf, bool> = (self.nodes.iter())
             .filter(|node| node.dir)
             .map(|node| (node.path.clone(), node.open))
@@ -484,7 +503,7 @@ pub(crate) fn render(
         spans.push(Span::styled(" ".repeat(pad), tint));
         lines.push(Line::from(spans));
     }
-    if files.nodes.is_empty() {
+    if files.nodes.is_empty() && !files.off {
         lines.push(Line::styled(
             " nothing to list · r reloads",
             theme.dim_style(),
@@ -528,6 +547,7 @@ mod tests {
             cursor: 0,
             scroll: 0,
             notice: None,
+            off: false,
             focused: true,
             hover: None,
         }
@@ -827,6 +847,23 @@ mod tests {
         assert_eq!(shown, ["a", "b", "y.rs", "new.rs"], "{shown:?}");
         assert_eq!(files.current().map(|node| node.name.as_str()), Some("b"));
         std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// Dies with `r` walking this machine's disk into a joined console's tree: the rows were
+    /// this checkout's files under a session that works on the home's.
+    #[test]
+    fn an_off_tree_stays_off_through_a_reload() -> std::io::Result<()> {
+        let root = scratch("off")?;
+        std::fs::write(root.join("here.rs"), "")?;
+        let mut files = Files::off(&root.display().to_string(), "[no tree]".to_owned());
+        files.refresh();
+        std::fs::remove_dir_all(&root)?;
+        assert!(
+            files.nodes.is_empty(),
+            "a reload listed this machine's files"
+        );
+        assert_eq!(files.notice.as_deref(), Some("[no tree]"));
         Ok(())
     }
 

@@ -232,25 +232,101 @@ pub fn spill_path(pointer: &str) -> Option<(&str, &str)> {
     Some((clip.strip_prefix(", ").unwrap_or("every byte"), path))
 }
 
-/// Walk the descendants, then kill the group, the shell and each walked pid: a live grandchild
-/// holds the capture pipes. The group dies before the shell: macOS refuses a zombie group (EPERM).
+/// Incident: a `git commit` killed outright at its time limit left `index.lock`, and three
+/// sessions stopped for the user to remove it. A stop is asked for first; this long is waited.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Walk the descendants, ask all to stop, then kill the group, the shell and each walked pid: a
+/// live grandchild holds the capture pipes. The group dies before the shell (macOS, EPERM).
 fn kill_tree(child: &mut Child) -> Result<(), String> {
     // Walked before any signal, while a re-grouped child (GNU timeout's) still has its parent.
     // ponytail: one orphaned before the cancel escapes; a subreaper or cgroup needs libc (§18.3).
     #[cfg(unix)]
     let tree = descendants(child.id());
     #[cfg(unix)]
-    let group = group_kill(child.id());
+    let group = if stopped(child, tree.as_deref().unwrap_or_default()) {
+        Ok(())
+    } else {
+        group_signal("KILL", child.id())
+    };
     let shell = child
         .kill()
         .map_err(|error| format!("kill {}: {error}", child.id()));
     #[cfg(unix)]
-    let tree = tree.and_then(|pids| pid_kill(&pids));
+    let tree = tree.and_then(|pids| pid_signal("KILL", &pids));
     #[cfg(unix)]
     group?;
     #[cfg(unix)]
     tree?;
     shell
+}
+
+/// True when the group is gone: it and each walked pid were asked to stop and given the grace.
+/// A group that could not be asked is not waited on, and its kill reports why.
+#[cfg(unix)]
+fn stopped(child: &mut Child, pids: &[u32]) -> bool {
+    let pgid = child.id();
+    if group_signal("TERM", pgid).is_err() {
+        return false;
+    }
+    let _asked = pid_signal("TERM", pids);
+    let until = std::time::Instant::now().checked_add(STOP_GRACE);
+    loop {
+        // Reaped here: an exited shell left unreaped keeps its group signalable on Linux.
+        let _reaped = child.try_wait();
+        if !alive(pgid, pids) {
+            return true;
+        }
+        if until.is_none_or(|until| std::time::Instant::now() >= until) {
+            return group_signal("0", pgid).is_err();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the group or any walked pid still runs. Incident: a container's pid 1 never reaps, so
+/// a dead process stays a zombie that still takes `kill -0`; a zombie is gone.
+#[cfg(target_os = "linux")]
+fn alive(pgid: u32, pids: &[u32]) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let mut after = stat
+            .rsplit(')')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace();
+        let (state, group) = (
+            after.next(),
+            after.nth(1).and_then(|group| group.parse::<u32>().ok()),
+        );
+        state != Some("Z") && (group == Some(pgid) || pids.contains(&pid))
+    })
+}
+
+/// Whether the group or any walked pid still takes a signal.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn alive(pgid: u32, pids: &[u32]) -> bool {
+    command("/bin/sh")
+        .arg("-c")
+        .arg(r#"g="-$1"; shift; for p in "$g" "$@"; do kill -0 "$p" 2>/dev/null && exit 0; done; exit 1"#)
+        .arg("kill")
+        .arg(pgid.to_string())
+        .args(pids.iter().map(u32::to_string))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
@@ -310,17 +386,81 @@ fn process_table() -> Result<Vec<(u32, u32)>, String> {
         .collect())
 }
 
+/// Every running process named `name`, each with its working folder where that can be read.
+#[cfg(target_os = "linux")]
+pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
+    let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
+    Ok(entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let comm = std::fs::read_to_string(entry.path().join("comm")).ok()?;
+            let cwd = std::fs::read_link(entry.path().join("cwd")).ok();
+            // Incident: a container's pid 1 never reaps, and a defunct git has no folder to read.
+            let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+            let defunct = stat
+                .rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'));
+            (comm.trim_end() == name && !defunct).then_some((pid, cwd))
+        })
+        .collect())
+}
+
+/// macOS has no `/proc`: ps(1) names the processes and lsof(8) their folders. A pid lsof leaves
+/// out, gone or another user's, comes back with no folder.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
+    let read = |program: &str, args: &[&str]| {
+        let run = command(program).args(args).stdin(Stdio::null()).output();
+        run.map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .map_err(|error| format!("{program}: {error}"))
+    };
+    let listed = read("/bin/ps", &["-axo", "pid=,comm="])?;
+    let pids: Vec<u32> = (listed.lines())
+        .filter_map(|line| line.trim_start().split_once(' '))
+        .filter(|(_, comm)| {
+            Path::new(comm.trim())
+                .file_name()
+                .is_some_and(|base| base == name)
+        })
+        .filter_map(|(pid, _)| pid.parse().ok())
+        .collect();
+    if pids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wanted = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let folders = read("/usr/sbin/lsof", &["-a", "-d", "cwd", "-Fn", "-p", &wanted])?;
+    let mut found = std::collections::HashMap::new();
+    let mut pid = None;
+    for line in folders.lines() {
+        if let Some(id) = line.strip_prefix('p') {
+            pid = id.parse::<u32>().ok();
+        } else if let (Some(pid), Some(folder)) = (pid, line.strip_prefix('n')) {
+            found.insert(pid, PathBuf::from(folder));
+        }
+    }
+    Ok((pids.into_iter())
+        .map(|pid| (pid, found.remove(&pid)))
+        .collect())
+}
+
 /// A walked pid already killed and reaped fails its own operand, so the exit status says nothing.
-/// ponytail: a pid reused inside the walk-to-kill window takes the KILL; pids allocate upward.
+/// ponytail: a pid reused inside the walk-to-kill window, now the grace, takes the signal.
 #[cfg(unix)]
-fn pid_kill(pids: &[u32]) -> Result<(), String> {
+fn pid_signal(signal: &str, pids: &[u32]) -> Result<(), String> {
     if pids.is_empty() {
         return Ok(());
     }
     command("/bin/sh")
         .arg("-c")
-        .arg(r#"kill -KILL "$@""#)
+        .arg(r#"s="-$1"; shift; kill "$s" "$@""#)
         .arg("kill")
+        .arg(signal)
         .args(pids.iter().map(u32::to_string))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -333,9 +473,15 @@ fn pid_kill(pids: &[u32]) -> Result<(), String> {
 /// Incident: slim images ship no `kill(1)`, and its dropped ENOENT left timed-out `python3`
 /// jobs running. No `libc` (§18.3): the shell's builtin, in the one form dash and bash parse.
 #[cfg(unix)]
-fn group_kill(pgid: u32) -> Result<(), String> {
+fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
     let status = command("/bin/sh")
-        .args(["-c", r#"kill -KILL "-$1""#, "kill", &pgid.to_string()])
+        .args([
+            "-c",
+            r#"kill "-$1" "-$2""#,
+            "kill",
+            signal,
+            &pgid.to_string(),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -344,7 +490,7 @@ fn group_kill(pgid: u32) -> Result<(), String> {
     if status.success() {
         return Ok(());
     }
-    Err(format!("kill -KILL -{pgid}: {status}"))
+    Err(format!("kill -{signal} -{pgid}: {status}"))
 }
 
 /// Incident: keeping only the first `cap` bytes lost a long build's last lines, where its verdict
@@ -818,7 +964,7 @@ mod tests {
     fn a_parent_step_never_borrows_a_neighbours_repository() -> Fallible {
         let base = std::env::temp_dir()
             .canonicalize()?
-            .join(format!("yi-git-root-{}", std::process::id()));
+            .join(format!("yi-git-root-parent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (repo, other) = (base.join("repo"), base.join("other"));
         std::fs::create_dir_all(repo.join("nested"))?;

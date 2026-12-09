@@ -1,0 +1,49 @@
+---
+name: hosts
+description: >
+  Put a Yi daemon on another machine over ssh with `yi daemon send`, and read its state. Use
+  when a person wants Yi to run on a server, a cloud box or a second computer they reach by
+  ssh, or asks why a placed daemon stopped. Do NOT use for boxes inside a session (that is
+  `isolation`).
+---
+
+# Hosts
+
+Usage: `yi daemon send <user@host> --name <name> [--binary <path>]` and `yi daemon status <name>`.
+Each prints one row per step, a label and what it found:
+
+```
+Connect over SSH          ready
+Check the host key        known (SHA256:…)
+Install Yi                yi <version> at ~/.local/bin/yi
+Start the user service    running, survives logout
+Record host               forge saved to ~/.yi/config.json
+Python for cells          building in the background (yi daemon status forge)
+```
+
+`send` records `hosts.<name>` in `~/.yi/config.json`: `ssh` (the destination), `hostKey` and
+`remoteUser`, the machine it placed the daemon on. It copies only the Yi executable: no `~/.yi`,
+no key, no provider login and no session. The daemon is `~/.local/bin/yi serve` as a systemd user
+service (`yi.service`) on Linux and a LaunchAgent (`yi.daemon`) on macOS.
+
+## Reaching for it
+
+- The person runs `send` from their own terminal; it uses their ssh setup (keys, agent,
+  `~/.ssh/config`, jump hosts) with `BatchMode`, so it never asks for a password. Hand them the
+  one command.
+- A released `yi` sends the signed release for the host's system and processor, fetched and
+  checked on the laptop; the host needs no access to the forge. A development build is refused;
+  `--binary <path>` sends a build that runs on the host.
+- A rerun against the same machine and user only reports state. A model provider login on the
+  host is the host's own, made there.
+
+## Failures and their fix
+
+- `presents host key …, which your known_hosts does not hold`: the person checks the fingerprint,
+  runs `ssh <user@host>` once to accept it, then sends again.
+- `now presents host key …` or `a different machine`: the address points somewhere new. Nothing
+  was sent. A name stays tied to the machine it was first sent to; pick another `--name`.
+- `stops at logout; sudo loginctl enable-linger <user> keeps it`: the host does not let a user
+  service outlive logout without root. Only someone with root runs that command; Yi never does.
+- `not running`: the service failed to start; `systemctl --user status yi.service` on the host
+  says why.

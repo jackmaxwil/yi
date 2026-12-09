@@ -258,12 +258,11 @@ impl App {
             let Some(anim) = self.animations.get(index) else {
                 break;
             };
-            let elapsed = now.saturating_duration_since(anim.start);
-            let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
+            let t =
+                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
             let inverse = 1.0 - t.clamp(0.0, 1.0);
             let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
-            let tab = anim.tab;
-            let path = anim.path.clone();
+            let (tab, path) = (anim.tab, anim.path.clone());
             if let Some(tab) = self.state.tabs.get_mut(tab) {
                 tab.layout.set_ratio_at(&path, ratio);
             }
@@ -626,7 +625,7 @@ impl App {
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = json!({"cwd": root, "_meta": {"yi": {"shows": true}}});
+        let params = self.new_session_params(&root);
         self.send_request(
             outbound,
             RequestKind::NewSession(pane_id, root),
@@ -919,6 +918,7 @@ mod mouse;
 mod navigator;
 mod notebook;
 pub mod port;
+mod remote;
 mod review;
 mod rewrite;
 mod rows;
@@ -932,3 +932,4 @@ mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
+pub(crate) use remote::settings_title;

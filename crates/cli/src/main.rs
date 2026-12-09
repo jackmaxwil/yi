@@ -11,6 +11,7 @@ mod debug;
 mod doctor;
 mod early;
 mod fetch;
+mod host;
 mod lanes;
 mod local;
 mod memory;
