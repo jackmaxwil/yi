@@ -367,7 +367,13 @@ pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
             let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
             let comm = std::fs::read_to_string(entry.path().join("comm")).ok()?;
             let cwd = std::fs::read_link(entry.path().join("cwd")).ok();
-            (comm.trim_end() == name).then_some((pid, cwd))
+            // Incident: a container's pid 1 never reaps, and a defunct git has no folder to read.
+            let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+            let defunct = stat
+                .rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z'));
+            (comm.trim_end() == name && !defunct).then_some((pid, cwd))
         })
         .collect())
 }
