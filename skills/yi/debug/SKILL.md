@@ -60,6 +60,12 @@ concurrent build; re-measure idle before believing it, never to explain
 away a number that stays high. A stale-cache theory is tested by
 `touch`ing the changed source file and re-running, not by believing it.
 
+## When the failing thing is Yi
+
+A refusal, time limit, kill or crash that came from Yi's own tools, and that
+neither the task nor this project's code explains, is not this project's
+bug. Stop debugging the project: read `yi://skills/unblock`.
+
 ## Sandbox denials are not bugs
 
 `PermissionDenied` on a socket bind, a network call or a write outside the

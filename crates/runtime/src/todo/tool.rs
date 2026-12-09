@@ -18,6 +18,10 @@ const OPS: [&str; 10] = [
     "set", "init", "append", "start", "done", "drop", "block", "unblock", "rm", "view",
 ];
 
+/// Rides a block on the user that carries no options: the moment a fault of Yi's own is about
+/// to be handed over as a chore.
+pub(crate) const OWN_FAULT_HINT: &str = "if what stopped you is Yi's own behaviour (a refusal, limit, kill or crash from Yi's tools that the task does not explain), read(\"yi://skills/unblock\") before you ask";
+
 pub fn schema() -> Value {
     json!({
         "type": "object",
@@ -663,6 +667,14 @@ impl TodoTool {
         crate::plan::ask::few_options(&mut args, &mut said);
         let args = &args;
         let mut op = self.store.aim(self.parse(args)?)?;
+        let hint = match &op {
+            Op::Block {
+                on: BlockedOn::User,
+                ask: None,
+                ..
+            } => format!("\nnote: {OWN_FAULT_HINT}"),
+            _ => String::new(),
+        };
         let mut inferred = if string(args, "op").as_deref() == Some(op.name()) {
             String::new()
         } else {
@@ -674,7 +686,7 @@ impl TodoTool {
         if let Some(carried) = self.store.carry(&op) {
             let text = carried.map_err(TodoToolError::Plan)?;
             return Ok(format!(
-                "{inferred}(the plan tool's {} on the plan's list)\n{text}",
+                "{inferred}(the plan tool's {} on the plan's list)\n{text}{hint}",
                 op.name()
             ));
         }
@@ -731,7 +743,7 @@ impl TodoTool {
             .map(|note| format!("\nnote: {note}"))
             .collect();
         Ok(format!(
-            "{inferred}{replaced}{body}\ntouched: {}{notes}{drive_note}",
+            "{inferred}{replaced}{body}\ntouched: {}{notes}{drive_note}{hint}",
             applied.touched
         ))
     }

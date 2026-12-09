@@ -1,4 +1,6 @@
 ---
+version: 0.1340.0
+decisions: D815, D816
 issue: Closes #2714
 growth: +181 a held upgrade is one state struct, a two-second timer and one typed answer; weighed for deletion: a retry on session state changes (cut, it stalled when a turn reported idle before its worker stopped counting it), a `wait` flag (cut, every whole-server upgrade waits), early per-root moves (cut, a root would run a newer build under the old server), and the `yi doctor` row (kept, #2714 asks for it, about 25 lines)
 raise: tests +196, comments +12, crate acp +110, crate cli +54, crate types +17

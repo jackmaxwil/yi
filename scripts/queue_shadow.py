@@ -887,6 +887,11 @@ def workflow_cases():
                     for verb, a, b in (("compare", "tape", "shadow"), ("post", "shadow", "tape"))]
             if ran != (calls == want) or (not ran and ("skipped" not in said or calls or pathlib.Path(tmp, "queue-tape.jsonl").exists())):
                 bad.append(f"a tick that ended {ago} s after it started ran {calls}, not {want}, and said {said!r}")
+        # A temp directory nothing can be written under, root included: the shadow's bookkeeping fails and the tick still runs.
+        pathlib.Path(tmp, "ran").write_text("")
+        done = step("tick", {"QUEUE_SHADOW": "on", "RUNNER_TEMP": f"{tmp}/absent/temp"}, cwd=repo)
+        if done.returncode or not pathlib.Path(tmp, "ran").read_text().startswith("scripts/pr_queue.py"):
+            bad.append(f"an unwritable temp directory stopped the tick before it ran: {done.stderr[-300:]!r}")
     return bad
 
 

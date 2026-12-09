@@ -52,6 +52,7 @@ mod daemon_words;
 mod install_script;
 mod journeys;
 mod kimi_login;
+mod lanes_unlock;
 mod launch_wall;
 mod mcp_cli;
 mod mcp_oauth;
