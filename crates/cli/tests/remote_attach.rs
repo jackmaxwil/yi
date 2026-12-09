@@ -281,9 +281,13 @@ fn the_console_on_a_host_works_through_ssh_yi_attach() -> TestResult {
         .env("PATH", path)
         .stdin(Stdio::null())
         .status()?;
-    let last = crate::session_files::frames_text(&frames).unwrap_or_default();
-    let last = last.lines().rev().take(4).collect::<Vec<_>>();
-    assert!(status.success(), "console exited {status}: {last:?}");
+    if !status.success() {
+        let shown = crate::session_files::frames_text(&frames).unwrap_or_default();
+        let last: Vec<&str> = shown.lines().rev().take(24).collect();
+        let ledger = std::fs::read_to_string(socket.with_extension("ledger.json"));
+        let worker = std::fs::read_to_string(socket.with_extension("worker.log"));
+        return Err(format!("console exited {status}: {last:#?}\n{ledger:?}\n{worker:?}").into());
+    }
     let options = std::fs::read_to_string(&argv)?;
     let options: Vec<&str> = options.lines().collect();
     for wanted in [
