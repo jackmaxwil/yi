@@ -204,6 +204,18 @@ pub(crate) fn end_host(
 }
 
 pub(crate) fn run_lanes(args: &Args) -> i32 {
+    if args.prompt == "unlock" {
+        return match yi_runtime::lane::unlock(&effective_cwd(args)) {
+            Ok(text) => {
+                println!("{text}");
+                0
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                1
+            }
+        };
+    }
     let pool = match yi_runtime::lane::Pool::open(crate::home(), &effective_cwd(args), lane_slots())
     {
         Ok(pool) => pool,

@@ -128,6 +128,9 @@ mod supervisor;
 #[path = "support/family.rs"]
 mod support;
 mod tailnet;
+mod task_board;
+mod task_register;
+mod task_store;
 mod telemetry;
 mod title;
 mod todo_check;

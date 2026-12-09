@@ -306,6 +306,23 @@ fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::R
 /// The link `--on HOST` runs for each connect. OpenSSH keeps one connection per host open and
 /// reuses it, so a reconnect costs a channel, not a handshake; host keys are checked as configured.
 #[cfg(feature = "tui")]
+fn workspace_id(root: &std::path::Path) -> Option<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the workspace id lives in the checkout's own git config, read once at console start"
+    )]
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["config", "--local", "--get", "yi.workspace"])
+        .output()
+        .ok()?;
+    let id = String::from_utf8(out.stdout).ok()?;
+    let id = id.trim();
+    (out.status.success() && !id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(feature = "tui")]
 fn ssh_link(host: &str) -> Vec<std::ffi::OsString> {
     let dir = crate::home().join(".yi/ssh");
     let control = dir.join("%C");
@@ -657,6 +674,11 @@ pub fn run_console_command(args: &Args) -> i32 {
         engine: configured_engine(),
         chrome_pin: chrome_pin(),
         home: std::env::var("HOME").ok(),
+        remote: remote.map(|host| yi_console::model::RemoteHome {
+            host: host.to_owned(),
+            ssh: host.to_owned(),
+            workspace: workspace_id(&effective_cwd(args)),
+        }),
         theme: config().theme.clone(),
         ensure_daemon: ensure,
         restart: Some(restart_check(&due)),
@@ -767,6 +789,34 @@ mod tests {
             super::follow_mode(Some(FollowMode::Slide), || Some(true)),
             FollowMode::Slide
         );
+    }
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture is a real checkout, made and configured by git itself"
+    )]
+    fn a_joined_console_carries_the_checkouts_own_workspace_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/yi-workspace-id-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .output()
+        };
+        git(&["init", "-q"])?;
+        let bare = super::workspace_id(&dir);
+        git(&["config", "--local", "yi.workspace", "ws-7f3a"])?;
+        let bound = super::workspace_id(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(bare, None);
+        assert_eq!(bound.as_deref(), Some("ws-7f3a"));
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     #[test]
