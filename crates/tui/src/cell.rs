@@ -134,6 +134,11 @@ pub enum Cell {
     Notice {
         text: String,
     },
+    /// The Hosts card: the snapshot `/host` took, and the note a switch left above it.
+    Hosts {
+        state: Box<yi_types::place_state::PlaceState>,
+        note: Option<String>,
+    },
     SecretOutcome {
         ok: bool,
         text: String,
@@ -770,6 +775,7 @@ impl Cell {
                 Cell::Agents(cells) => ("agents", cells.len()),
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
+                Cell::Hosts { state, .. } => ("hosts", state.hosts.len()),
                 Cell::SecretOutcome { text, .. } => ("outcome", text.len()),
                 Cell::Footer { text } => ("footer", text.len()),
                 Cell::Rule { .. } | Cell::Divider | Cell::Section(_) => ("rule", 0),
@@ -811,6 +817,9 @@ impl Cell {
             Cell::Agents(cells) => crate::roster::cells(cells, width, theme),
             Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
             Cell::Notice { text } => callout(None, text, width, theme),
+            Cell::Hosts { state, note } => {
+                crate::hostcard::lines(state, note.as_deref(), width, theme)
+            }
             Cell::SecretOutcome { ok, text } => {
                 let tone = if *ok { theme.success } else { theme.error };
                 let mark = if *ok { "✓" } else { "✕" };

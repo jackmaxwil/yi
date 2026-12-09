@@ -256,6 +256,9 @@ use Meet::{Checked, Confined, Inert, Refused};
 const BROWSER: Meet = Refused(
     "any web page, a local file the page loads and a download directory, through an engine started outside any sandbox",
 );
+const PLACE: Meet = Refused(
+    "a microVM the host starts outside any sandbox profile, whose network and mounted lane the wall cannot confine",
+);
 const MCP: Meet = Refused(
     "whatever a server from ~/.yi/mcp.json can, since that server runs on the host with no sandbox profile",
 );
@@ -332,6 +335,22 @@ pub static ROWS: &[Row] = &[
     all("browser.events", BROWSER),
     all("browser.list", BROWSER),
     all("browser.close", BROWSER),
+    all("place.up", PLACE),
+    all("place.exec", PLACE),
+    all("place.put", PLACE),
+    all("place.get", PLACE),
+    all("place.net", PLACE),
+    all("place.logs", PLACE),
+    all("place.start", PLACE),
+    all("place.stop", PLACE),
+    all("place.down", PLACE),
+    all("place.list", PLACE),
+    all("place.restart", PLACE),
+    all("place.inspect", PLACE),
+    all("place.stats", PLACE),
+    all("place.top", PLACE),
+    all("place.kill", PLACE),
+    all("place.signal", PLACE),
     all("mcp.connect", MCP),
     all("rlm.run", Checked),
     all("rlm.service", Checked),

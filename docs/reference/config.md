@@ -78,6 +78,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
 | `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
+| `hosts` | machines a box may run on, by name: {"build1": {"ssh": "me@build1"}}; each needs boxlite on its PATH; edit in config.json. | next session |
 
 ## Budget
 
