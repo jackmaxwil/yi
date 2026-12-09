@@ -127,7 +127,7 @@ fn classifier_answers(site: &Site) -> Finding {
     };
     match yi_runtime::classifier::probe(&at, Some(key.expose())) {
         Ok(ms) => ok(format!(
-            "{} at {} answered in {ms} ms; typed messages, judged commands and the working directory leave the machine",
+            "{} at {} answered in {ms} ms; judged commands, the working directory and screened outside text leave the machine",
             at.model, at.url
         )),
         Err(error) => fail(format!(

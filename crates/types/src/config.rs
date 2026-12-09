@@ -586,13 +586,11 @@ pub enum ModeName {
 }
 
 /// `classifier`: the endpoint's URL, one decision's deadline, and the confidence it points at
-/// (0.9 when unset). The bearer is the OpenRouter key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClassifierConfig {
     pub url: Option<String>,
     pub timeout_ms: Option<u64>,
-    pub threshold: Option<serde_json::Number>,
     /// Before `approval` existed: `false` is `wait-for-user`, `true` is `instant`.
     pub approve: Option<bool>,
     /// When the classifier answers an auto-mode approval; unset is `instant`.
@@ -661,6 +659,10 @@ const REMOVED: &[(&str, &str)] = &[
     (
         "models.autoReview",
         "the model auto-reviewer was removed; an ask the classifier does not settle goes to you",
+    ),
+    (
+        "classifier.threshold",
+        "skill selection is local and uses no remote threshold",
     ),
 ];
 
@@ -789,10 +791,20 @@ pub struct TelemetryConfig {
 
 /// `skills.global`: the skills under the home roots (`~/.yi`, `~/.agents`, `~/.pi`, `~/.claude`)
 /// that the root session's catalog lists; absent, it lists only the repository's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillRouting {
+    #[default]
+    Pointers,
+    Preview,
+    Auto,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillsConfig {
     pub global: Option<Vec<String>>,
+    pub routing: Option<SkillRouting>,
 }
 
 /// `catalog.refreshHours`: how old `~/.yi/catalog/<provider>.json` may be before a session

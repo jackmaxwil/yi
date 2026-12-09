@@ -192,6 +192,115 @@ fn show_config(args: &Args) -> i32 {
     0
 }
 
+fn route_skills(
+    args: &Args,
+    project: &[yi_runtime::skills::Skill],
+    global: &[yi_runtime::skills::Skill],
+    home: &std::path::Path,
+    named: &[String],
+) -> Option<i32> {
+    let rest = args.prompt.trim_start_matches("skills").trim_start();
+    let query = rest.strip_prefix("--match").map(str::trim);
+    let replay = rest.strip_prefix("--replay").map(str::trim);
+    if query.is_none() && replay.is_none() {
+        return None;
+    }
+    let skills: Vec<yi_runtime::skills::Skill> = (project.iter().cloned())
+        .chain(
+            (global.iter())
+                .filter(|skill| yi_runtime::ext::listed(skill, home, named))
+                .cloned(),
+        )
+        .collect();
+    let matcher = yi_runtime::skills::matching::Matcher::new(skills);
+    if let Some(query) = query {
+        let proposals = matcher.proposals(query);
+        if args.json {
+            let rows: Vec<serde_json::Value> = proposals
+                .iter()
+                .map(|proposal| {
+                    serde_json::json!({
+                        "name": proposal.skill.name,
+                        "decision": format!("{:?}", proposal.decision).to_lowercase(),
+                        "reason": proposal.reason,
+                        "explicit": proposal.explicit,
+                        "path": proposal.skill.path,
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::json!({"match": query, "proposals": rows}));
+        } else {
+            for proposal in &proposals {
+                println!(
+                    "{:?} {}: {}",
+                    proposal.decision, proposal.skill.name, proposal.reason
+                );
+            }
+            if proposals.is_empty() {
+                println!("silent");
+            }
+        }
+        return Some(0);
+    }
+
+    if let Some(path) = replay {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return Some(1);
+            }
+        };
+        let mut messages = std::collections::BTreeMap::new();
+        for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+            let text = serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|value| value.get("text").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| line.to_owned());
+            let normalized = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            messages.entry(normalized).or_insert(text);
+        }
+        let mut counts = std::collections::BTreeMap::new();
+        let mut loads = Vec::new();
+        for text in messages.values() {
+            let proposals = matcher.proposals(text);
+            let decision = if proposals
+                .iter()
+                .any(|p| p.decision == yi_runtime::skills::matching::Decision::Load)
+            {
+                "load"
+            } else if proposals.is_empty() {
+                "silent"
+            } else {
+                "suggest"
+            };
+            *counts.entry(decision).or_insert(0_usize) += 1;
+            for proposal in proposals
+                .into_iter()
+                .filter(|p| p.decision == yi_runtime::skills::matching::Decision::Load)
+            {
+                loads.push(serde_json::json!({"skill": proposal.skill.name, "reason": proposal.reason, "text": text}));
+            }
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "messages": messages.len(),
+                "decisions": counts,
+                "loads": loads,
+                "bodyDelivery": false,
+            })
+        );
+        return Some(0);
+    }
+
+    None
+}
+
 fn skills(args: &Args) -> i32 {
     let (cwd, home) = (effective_cwd(args), home());
     let named = crate::config()
@@ -200,6 +309,10 @@ fn skills(args: &Args) -> i32 {
         .and_then(|skills| skills.global.clone())
         .unwrap_or_default();
     let (global, project) = yi_runtime::skills::discover_split(&cwd, home);
+    if let Some(code) = route_skills(args, &project, &global, home, &named) {
+        return code;
+    }
+
     let shown =
         |skill: &yi_runtime::skills::Skill| match yi_runtime::ext::listed(skill, home, &named) {
             true => "listed",

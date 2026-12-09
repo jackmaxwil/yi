@@ -585,6 +585,26 @@ pub(crate) fn parse_args() -> Result<Args, lexopt::Error> {
     parse_from(std::env::args_os())
 }
 
+fn debug_flag(flag: String, value: String) -> [String; 2] {
+    [format!("--{flag}"), value]
+}
+
+fn stats_flag(flag: String, value: String, flags: &mut stats::Flags) {
+    match flag.as_str() {
+        "by" => flags.by = Some(value),
+        "top" => flags.top = Some(value),
+        _ => flags.since = Some(value),
+    }
+}
+
+fn prompt_value(command: &mut String, prompt_parts: &mut Vec<String>, value: String) {
+    if command.is_empty() {
+        *command = value;
+    } else {
+        prompt_parts.push(value);
+    }
+}
+
 pub(super) fn parse_from(
     argv: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
 ) -> Result<Args, lexopt::Error> {
@@ -660,20 +680,14 @@ pub(super) fn parse_from(
             Long("session") => session = Some(parser.value()?.string()?),
             Long("schema") => schema = Some(parser.value()?.string()?),
             Long("check") => check.push(parser.value()?.string()?),
-            Long("since") if command == "stats" => {
-                stats_flags.since = Some(parser.value()?.string()?)
+            Long(flag @ ("by" | "top" | "since")) if command == "stats" => {
+                stats_flag(flag.to_owned(), parser.value()?.string()?, &mut stats_flags)
             }
-            Long("by") if command == "stats" => stats_flags.by = Some(parser.value()?.string()?),
-            Long("top") if command == "stats" => stats_flags.top = Some(parser.value()?.string()?),
+            Long(flag @ ("match" | "replay")) => {
+                prompt_parts.extend(debug_flag(flag.to_owned(), parser.value()?.string()?))
+            }
             Long("role") if command == "models" => role = Some(parser.value()?.string()?),
-            Value(value) => {
-                let value = value.string()?;
-                if command.is_empty() {
-                    command = value;
-                } else {
-                    prompt_parts.push(value);
-                }
-            }
+            Value(value) => prompt_value(&mut command, &mut prompt_parts, value.string()?),
             _ => return Err(argument.unexpected()),
         }
     }
