@@ -1,4 +1,5 @@
 ---
+version: 0.1387.0
 issue: Refs #2733
 growth: +219 net src lines: the recall arm in the composer, the take-back verb with its ACP method, and the branch seeding. The first take-back lived in the run file and the seeding in the composer, and both moved to a seam rather than past the file ceiling; nothing else was worth deleting.
 ledger~: TUI | headless drive mode | headless drive mode, up and down recalling the session's own prompts at the box's edge row and taking a message still waiting to be sent back into the box to edit (`input::up_edits_a_queued_message_instead_of_recalling_an_older_prompt`, T0; `input::a_resumed_session_recalls_its_own_prompts`, T0)

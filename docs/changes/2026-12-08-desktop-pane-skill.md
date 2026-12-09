@@ -1,4 +1,5 @@
 ---
+version: 0.1375.0
 issue: Refs #2789
 ledger+: desktop app | ; beside a plugin pane's two files the app writes `status.json` (the loaded version, the error with its `pane.js` line, the pieces drawn, addresses never yet answered, hosts not switched on), which the `desktop-panes` skill has a Yi session read after it writes a pane, and a headless run told `--files <folder>` reads that folder as the user's own (`script_pane::pane::tests::a_plugins_folder_says_how_it_stands_and_names_a_failing_line`, `script_pane::pane::tests::a_timed_refresh_of_an_answered_address_is_not_waited_on`, journey `plugin-pane`, T2)
 ---

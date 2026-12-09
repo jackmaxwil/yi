@@ -44,6 +44,11 @@ fn each_built_in_theme_draws_the_values_the_mockup_gives_it() -> Result<(), Box<
                 "surface.pane" => ("glass.pane", value.clone()),
                 "surface.pane_active" => ("glass.pane_in_use", value.clone()),
                 "surface.window" => ("glass.window", value.clone()),
+                // Invariant: the owner chose white for waits-on-you on 2026-12-08 (#2832);
+                // the mockup still draws teal for yi, so this mapping is the deliberate override.
+                "needs_you" if drawn.id == ThemeId::new("yi") => {
+                    ("needs_you", ThemeValue::Text("#ffffff".into()))
+                }
                 "font.text" => match value {
                     ThemeValue::Text(css) if css.contains("Geist Mono") => {
                         ("font.text", ThemeValue::Text("Geist Mono".into()))

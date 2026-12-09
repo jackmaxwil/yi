@@ -1,4 +1,6 @@
 ---
+version: 0.1393.0
+decisions: D839
 issue: Refs #2407
 cut: none crates/ai/src/request.rs
 cut: none crates/oauth/src/cursor.rs
