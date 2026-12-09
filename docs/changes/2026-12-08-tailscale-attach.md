@@ -1,6 +1,11 @@
 ---
 issue: Refs #2767
 growth: +145 for this change, measured as +1018 over the fork less the +873 that #2781, #2764, #2765 and #2767 beneath it carry: the console's `Remote` hook with its route event, status-line segment and all-of-stderr hint (86), the cli's `remote_link` probe and `Tailnet` hook (53), and `tailnet::ssh` so the cli needs no yi-tools (6); weighed for deletion: a route polled on a timer (not added: read once per connect), and a probe on every reconnect (not added: a reconnect rides the authenticated ControlMaster connection)
+shares: #2817 the files both change come from #2802 and #2811 carried beneath this branch, which declare their own sharing; this branch's own edit to shells.rs is the `--on` link (`ssh_link`, `remote_link`, the link `match`), beside no line that branch edits
+shares: #2816 the files both change come from #2802 and #2811 carried beneath this branch, which declare their own sharing; this branch's own edit to shells.rs is the `--on` link (`ssh_link`, `remote_link`, the link `match`), beside no line that branch edits
+shares: #2814 every file both change comes from #2802 and #2811 carried beneath this branch, which declare their own sharing; this branch adds nothing to them
+shares: #2813 the files both change come from #2802 and #2811 carried beneath this branch, which declare their own sharing; this branch's own edit to shells.rs is the `--on` link (`ssh_link`, `remote_link`, the link `match`), beside no line that branch edits
+shares: #2805 this branch carries #2805's two commits cherry-picked beneath its own, so the same tailnet module, fixture and mirror swaps; its own edit to tailnet.rs adds `tailnet::ssh` only
 raise: crate cli +53, crate console +86, crate runtime +6, tests +168, comments +10
 ledger+: ACP v2 server | a host ssh reaches at a Tailscale address is a tailnet peer: ssh trusts the host keys `tailscale status` lists for it, one bounded `ssh HOST true` runs first so a Tailscale check prints its approval address and `yi` exits rather than wait, a refusal is named with one line on what to run, and while the link is up the status line names its path, direct or relayed (`remote_attach::the_console_on_a_tailnet_peer_trusts_its_keys_and_names_its_path`, T2)
 ---
