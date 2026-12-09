@@ -172,7 +172,7 @@ fn probe_remote(program: &Program, dest: &str) -> (bool, Option<String>, Vec<Run
 }
 
 /// Every host the card names, probed side by side, and the live boxes grouped under theirs.
-pub fn snapshot(home: &Path) -> PlaceState {
+pub fn snapshot(home: &Path, session: &crate::AgentSession) -> PlaceState {
     let program = Program::default();
     let mut by_host: BTreeMap<String, Vec<BoxState>> = BTreeMap::new();
     for state in boxes_in(&home.join(".yi").join("place")) {
@@ -205,7 +205,7 @@ pub fn snapshot(home: &Path) -> PlaceState {
             .collect::<Vec<_>>()
     });
     let state = PlaceState {
-        default_host: default_host(),
+        default_host: default_host(session.store().as_ref()),
         taken_unix: unix_now(),
         hosts: names
             .into_iter()

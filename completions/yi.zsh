@@ -27,9 +27,11 @@ _yi() {
         'serve:run the session daemon'
         'attach:carry stdin and stdout to the daemon on this machine, for ssh'
         'worker:swap a running worker for a fresh binary'
+        'bind:bind this checkout to the machine its sessions live on'
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
         'version:print the version'
+        'daemon:put a daemon on a machine over ssh, or show its state'
         'update:replace this install from the latest release'
         'plugin:list, add, remove or sync pinned programs'
         'local:install, start, stop or remove a local inference engine'
@@ -91,6 +93,7 @@ _yi() {
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'
         '--tls-host[print the negotiated TLS group a host presents]:host:'
+        '--show[with bind: print the workspace id and home of this checkout]'
         '--role[after models recommend: only this role]:role:'
     )
     _arguments -C $flags '1: :->command' '*:: :->rest'
@@ -100,6 +103,7 @@ _yi() {
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
                 worker) _values 'subcommand' replace ;;
+                daemon) _values 'subcommand' send status ;;
             esac
             ;;
     esac
