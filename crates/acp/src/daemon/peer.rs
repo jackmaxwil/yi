@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use yi_types::acp_method::AcpUnpairParams;
 use yi_types::pairing::{PairCodeResult, PairHello};
 
 use super::client::spawn_client;
@@ -165,38 +166,48 @@ impl super::Supervisor {
         frame: &serde_json::Value,
     ) {
         let Some(id) = id else { return };
-        if let Some(refused) = self.refuse_peer(client, "_yi/unpair") {
-            return self.send_client(client, super::error_frame(id, -32002, &refused));
-        }
-        let name = frame
-            .pointer("/params/name")
-            .and_then(serde_json::Value::as_str);
+        let params = crate::method::params_of(frame).clone();
+        let Ok(asked) = serde_json::from_value::<AcpUnpairParams>(params) else {
+            let why = "_yi/unpair needs the name of a paired device";
+            return self.send_client(client, super::error_frame(id, -32602, why));
+        };
         let doomed: Vec<super::ClientId> = self
             .origins
             .iter()
-            .filter(|(_, origin)| matches!((origin, name), (Origin::Peer(peer), Some(name)) if peer == name))
+            .filter(|(_, origin)| matches!(origin, Origin::Peer(peer) if *peer == asked.name))
             .map(|(client, _)| *client)
             .collect();
         for gone in &doomed {
             let _ = self.input.send(Input::ClientClosed(*gone));
         }
-        let closed = serde_json::json!({"closed": doomed.len()});
-        self.send_client(client, super::result_frame(id, closed));
+        let closed = u64::try_from(doomed.len()).unwrap_or(u64::MAX);
+        self.send_client(
+            client,
+            super::result_frame(id, crate::method::unpair(closed)),
+        );
     }
 
-    /// The sentence a paired device is told when it asks for a verb that acts on the host itself.
-    pub(super) fn refuse_peer(&self, client: super::ClientId, method: &str) -> Option<String> {
+    /// The sentence a paired device is told when it asks for a verb only the host's own machine may use.
+    pub(super) fn refuse_peer(
+        &self,
+        client: super::ClientId,
+        method: &str,
+        why: &str,
+    ) -> Option<String> {
         let Origin::Peer(name) = self.origin(client) else {
             return None;
         };
         Some(format!(
-            "{method} acts on this host's own screen, so it is refused for {name}, a paired device; run it from the host itself"
+            "{method} {why}, so it is refused for {name}, a paired device; run it from the host itself"
         ))
     }
 
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.
     fn pair_code(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
+        if let Some(refused) = self.refuse_peer(client, "_yi/pair_code", "pairs new devices") {
+            return self.send_client(client, super::error_frame(id, -32002, &refused));
+        }
         let Some(peers) = self.peers.clone() else {
             let why =
                 "this daemon dials no relay; start it with `yi serve --relay`, as yi-host does";

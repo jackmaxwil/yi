@@ -211,9 +211,9 @@ fn a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection()
         &["daemon", "unpair", &pair.name, "--socket", &pair.socket],
     )?;
     assert!(said.contains("closed 1 open connection"), "{said}");
-    // The host answers `initialize` whenever it hears it, so silence means the road is cut.
+    // A local client is answered to any `_yi/open`, so no answer means the line was never run.
     let request =
-        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":2}}"#;
+        r#"{"jsonrpc":"2.0","id":2,"method":"_yi/open","params":{"name":"copier","text":"x"}}"#;
     std::io::Write::write_all(&mut live.stdin, format!("{request}\n").as_bytes())?;
     let wait = std::time::Duration::from_secs(5);
     let heard: Vec<String> = std::iter::from_fn(|| live.lines.recv_timeout(wait).ok()).collect();
@@ -221,6 +221,16 @@ fn a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection()
         !heard.iter().any(|line| line.contains(r#""id":2"#)),
         "the unpaired device still hears the host: {heard:?}"
     );
+    let twice = yi_command(&pair.host)
+        .args(["daemon", "unpair", &pair.name, "--socket", &pair.socket])
+        .output()?;
+    let said = text(&twice);
+    assert!(!twice.status.success(), "{said}");
+    assert!(
+        said.contains(&format!("no client named {} is paired", pair.name)),
+        "{said}"
+    );
+    assert!(said.contains("closed 0 open connection"), "{said}");
     let again = yi_command(&pair.laptop)
         .args(["host", "connect", &pair.name])
         .output()?;

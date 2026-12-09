@@ -78,7 +78,11 @@ impl Supervisor {
     /// spawns, and only an app named in config.json can run.
     pub(super) fn open(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
-        if let Some(refused) = self.refuse_peer(client, "_yi/open") {
+        if let Some(refused) = self.refuse_peer(
+            client,
+            "_yi/open",
+            "starts an app on this host's own screen",
+        ) {
             return self.send_client(client, error_frame(id, -32002, &refused));
         }
         let home = self.options.home.clone();
