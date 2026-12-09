@@ -438,6 +438,7 @@ pub(crate) fn attach_like_yi_ask(
     yi_runtime::attach_runtime(
         session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             deadline,
             ..crate::wiring::root_wiring(provider, root)
         },
@@ -660,6 +661,7 @@ async fn journaled(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             broker: Some(broker),
             ..crate::wiring::root_wiring(provider, root)
         },
@@ -823,6 +825,7 @@ fn brokered_session(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             home: home.clone(),
             broker: Some(Arc::clone(&broker)),
             ..crate::wiring::root_wiring(provider, &root)
@@ -1083,6 +1086,8 @@ async fn a_mode_flip_and_the_protocol_survive_a_compaction() -> Result<(), Box<d
         enabled: true,
         reserve_tokens: Tokens(1_000),
         keep_recent_tokens: Tokens(3_000),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     });
     session.install_extensions(yi_runtime::ext::install(yi_runtime::ext::ExtOptions {
         cwd: dir.to_path_buf(),

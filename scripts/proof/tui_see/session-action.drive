@@ -1,0 +1,11 @@
+#! solo --size 100x34 --faux scripts/proof/tui_see/session-action.jsonl
+# A session tool card offers its Open session action.
+wait-frame 5000 faux-1
+tick 1
+type start a session
+key enter
+wait-frame 30000 requires permission
+key enter
+wait-frame 30000 Open session Fix the flaky test
+snap session-action
+quit

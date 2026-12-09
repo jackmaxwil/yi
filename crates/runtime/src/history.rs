@@ -321,6 +321,15 @@ impl Index {
 /// all of it; one corpus per process, shared by reference, holds it once.
 static SHARED: LazyLock<Arc<Corpus>> = LazyLock::new(Arc::default);
 
+/// Every session directory, for the session tools' all-sessions scope.
+pub fn all_sessions(sessions_dir: &Path) -> RepoSessions {
+    let mut found = RepoSessions::default();
+    for dir in session_dirs(sessions_dir) {
+        found.files.extend(jsonl_files(&dir));
+    }
+    found
+}
+
 impl Corpus {
     pub fn sessions(&self, sessions_dir: &Path, cwd: &Path) -> RepoSessions {
         let repo = repo_of(cwd);
