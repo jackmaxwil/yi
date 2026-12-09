@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "note": "One pairing and one connect, recorded from yi's own channel code with every random input fixed. Frames are the bytes after each frame's big-endian u16 length, in the order they crossed the wire. Pairing is Noise_XXpsk3 with the psk from HKDF-SHA256 of the code; connect is Noise_KK with prologue 'yi kk v1' then the client public key. The last two frames of pairing are the hellos, as JSON in Noise transport messages; the connect request and reply are plaintext each way.",
+  "code": "7K4M2P9QXRB2T6H",
+  "client": {
+    "public": "64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466",
+    "private": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "hello": {
+      "name": "laptop",
+      "os": "macos",
+      "arch": "aarch64"
+    }
+  },
+  "host": {
+    "public": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49",
+    "private": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+    "hello": {
+      "name": "forge",
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "rendezvous": "a96e775fab576a39aebdcefaa3441e9c2a4ff6b310df9355971a665d5584b575"
+  },
+  "pairing": {
+    "clientEphemeral": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+    "hostEphemeral": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+    "psk": "10b26ac3adfa5953831c2a06e63acee3be8f5826e82269a468e7cf317bcb8988",
+    "rendezvous": "e334929612512234672f961a5a6c806bfa50da0601fa79e6465e29e60b5ef765",
+    "frames": [
+      {
+        "from": "client",
+        "hex": "01"
+      },
+      {
+        "from": "host",
+        "hex": "00"
+      },
+      {
+        "from": "client",
+        "hex": "883186b800b41d5cf0429695da9b3cc4f328ebcd184a6e482fa578c103f06c77e66cb4d95134c6a6e6c22b8ce766ad3a"
+      },
+      {
+        "from": "host",
+        "hex": "ad438bfae31f6c093d61d4339255ea798092c9fadd07b97827f4b0ae9dee7c1c6963e792442434abb1780d639720194af2c3d13073781559c0acbe968095cdc68fc137b8e58f16c901e33fff4d88a4af9fd744bf96fddc60c563b31391447716"
+      },
+      {
+        "from": "client",
+        "hex": "d5a73adbf019b59dbe9ed90d7105a882a055c154724c08dfc53562e595857553cde5f0385ad6da67bf15b13a478e759b08a42e351ff067acbc8e5d8a23f57603"
+      },
+      {
+        "from": "host",
+        "hex": "8d0f2e20e943f522a9636eff5e4f7c67c55aed7ccc83a61dfdd16f79b624eb5bfcda8596da30e27c7ae5f3d07e40c03ca97bd77ce09bf8c35e02ad6082"
+      },
+      {
+        "from": "client",
+        "hex": "b95af2a869a12ccafb00fe9057ba597a40f0fbdd9054ec9c14a3c9c465cf2352418a653e44cd5ec9d9fd0a9ed8670ef3d6975bf2b9007ebf68599d94ec60c4"
+      }
+    ]
+  },
+  "connect": {
+    "clientEphemeral": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+    "hostEphemeral": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n",
+    "reply": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
+    "frames": [
+      {
+        "from": "client",
+        "hex": "0264b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466"
+      },
+      {
+        "from": "host",
+        "hex": "00"
+      },
+      {
+        "from": "client",
+        "hex": "3a553d74792d727efa9b9a4cde3da1ad93f1a2d0c09cb639b1a3c0fda14cbe24777d7c806143c6368279d7ba5c558c23"
+      },
+      {
+        "from": "host",
+        "hex": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a151953fbeda45271b0f02ce7c9299027ec31"
+      },
+      {
+        "from": "client",
+        "hex": "0cb02603f20e1df4b4f16e7d400cc0736379671915a07ae660da166883e8e1174c87dc377c7687d2f03870f234c60a46bc783106d38b2197ed7e338269fdb6"
+      },
+      {
+        "from": "host",
+        "hex": "4a3c5637b4c952395a5b9070050d63493d70169ba90b91f69cd02aeb7d0ad5bfa8db7c29016b1d8b6c013dbb4049f31ba32136f1bf"
+      }
+    ]
+  }
+}

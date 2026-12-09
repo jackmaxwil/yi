@@ -74,3 +74,21 @@ fn a_key_that_is_not_64_hex_digits_is_refused() {
     assert!(NoiseKey::parse(&"zz".repeat(32)).is_err());
     assert!(serde_json::from_str::<NoiseKey>("\"éé\"").is_err());
 }
+
+#[test]
+fn the_recorded_channel_names_the_constants_a_second_client_reads()
+-> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::pairing_wire::{
+        JOIN_PURPOSE_CONNECT, JOIN_ROLE_HOST, host_rendezvous, join_line,
+    };
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pairing-channel-v1.json"))?;
+    let host = NoiseKey::parse(doc["host"]["public"].as_str().unwrap_or_default())?;
+    let id = host_rendezvous(&host);
+    assert_eq!(Some(id.as_str()), doc["host"]["rendezvous"].as_str());
+    assert_eq!(
+        join_line(JOIN_ROLE_HOST, JOIN_PURPOSE_CONNECT, &id),
+        format!("YI-RELAY 1 host connect {id}\n")
+    );
+    Ok(())
+}
