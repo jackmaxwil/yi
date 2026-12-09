@@ -692,6 +692,7 @@ pub(super) fn parse_from(
                 prompt_parts.extend(debug_flag(flag.to_owned(), parser.value()?.string()?))
             }
             Long("role") if command == "models" => role = Some(parser.value()?.string()?),
+            Long("show") if command == "bind" => {}
             Value(value) => prompt_value(&mut command, &mut prompt_parts, value.string()?),
             _ => return Err(argument.unexpected()),
         }
