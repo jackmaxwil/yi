@@ -852,6 +852,9 @@ TUI | `plan_rows::two_refusals_of_one_move_on_one_step_are_one_block` (T0)
 TUI | `plan_panel::eight_groups_keep_their_shape_in_six_rows` (T0)
 TUI | `plan_panel::a_list_mirroring_a_plan_counts_only_the_plans_rows` (T0)
 plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries_each_check_and_a_drifted_contract_says_its_checks_changed` (T0)
+place broker | `place::tests::a_real_microvm_runs_a_command_moves_a_file_through_tmp_and_goes_away`
+isolation boxlite | `node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`
+hosts | `place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`
 local skill matching | `skills::matching::tests::rare_anchors_respect_token_boundaries`
 skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
 skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`

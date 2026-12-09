@@ -201,7 +201,7 @@ impl Isolation {
     /// in a container of that image, so an older reader keeps the tag verbatim.
     pub fn container_image(&self) -> Option<&str> {
         match self {
-            Self::Other(tag) => tag.strip_prefix("container:"),
+            Self::Other(t) => t.strip_prefix("container:").or(t.strip_prefix("boxlite:")),
             Self::None | Self::Worktree => None,
         }
     }

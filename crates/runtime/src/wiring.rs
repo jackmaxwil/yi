@@ -575,6 +575,7 @@ fn attach_kernel(
     let (tools_now, root) = (session.tools_handle(), wiring.parent_link.is_none());
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
     crate::browser_host::register(&mut registry, wiring.home.clone());
+    crate::place::register(&mut registry, wiring);
     crate::wake::register_program(session, &mut registry);
     let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());
@@ -614,8 +615,7 @@ pub(crate) fn worker_ipython(
         resolver = resolver.with_checkpoint_show(show);
     }
     resolver = resolver.with_mcp_read(wiring.mcp_read.clone());
-    let resolver = Arc::new(resolver);
-    register_fetch(session, wiring, &mut registry, &resolver);
+    register_fetch(session, wiring, &mut registry, &Arc::new(resolver));
     let (service, calls) = attach_kernel(session, wiring, registry);
     crate::kernel_tools::ipython_tool(service, Some(calls))
 }
