@@ -13,6 +13,7 @@ mod delta;
 pub mod faux;
 pub mod kimi;
 pub use yi_oauth::flow::desktop_opener;
+pub use yi_oauth::tls;
 pub use yi_types::json_salvage;
 pub mod leak;
 pub mod openai;

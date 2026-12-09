@@ -42,6 +42,7 @@ mod resume;
 mod reveal;
 mod roster;
 mod run_chip;
+mod secret_field;
 mod settled;
 mod streaming;
 mod suggest;
