@@ -179,7 +179,6 @@ fn a_scoped_holders_warm_check_syncs_into_no_shared_cache() -> TestResult {
     .with_sandbox(yi_runtime::workspace_sandbox(&repo, &home, None));
     broker.grant_scope("pyproject.toml")?;
     let scoped = yi_runtime::goal::Checker::new(
-        None,
         Some(std::sync::Arc::new(broker)),
         yi_runtime::Wall::default(),
     );

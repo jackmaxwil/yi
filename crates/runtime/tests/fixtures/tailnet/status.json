@@ -1,0 +1,158 @@
+{
+  "Version": "1.98.5-t8f8fe6a2e-gc1619fb10",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": [
+    "100.128.102.102",
+    "fd7a:115c:a1e0::3"
+  ],
+  "Self": {
+    "ID": "n1CNTRL",
+    "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000001",
+    "HostName": "laptop",
+    "DNSName": "laptop.example-tailnet.invalid.",
+    "OS": "macOS",
+    "UserID": 1,
+    "TailscaleIPs": [
+      "100.128.102.102",
+      "fd7a:115c:a1e0::3"
+    ],
+    "AllowedIPs": [
+      "100.128.102.102/32",
+      "fd7a:115c:a1e0::3/128"
+    ],
+    "Addrs": [
+      "192.0.2.1:41641"
+    ],
+    "CurAddr": "",
+    "Relay": "lax",
+    "PeerRelay": "",
+    "RxBytes": 0,
+    "TxBytes": 0,
+    "Created": "2026-12-01T00:00:00Z",
+    "LastWrite": "2026-12-01T00:00:00Z",
+    "LastSeen": "2026-12-01T00:00:00Z",
+    "LastHandshake": "2026-12-01T00:00:00Z",
+    "Online": true,
+    "ExitNode": false,
+    "ExitNodeOption": false,
+    "Active": false,
+    "PeerAPIURL": [
+      "http://100.128.102.102:12345"
+    ],
+    "TaildropTarget": 0,
+    "NoFileSharingReason": "",
+    "InNetworkMap": true,
+    "InMagicSock": false,
+    "InEngine": false,
+    "KeyExpiry": "2027-06-01T00:00:00Z"
+  },
+  "Health": [],
+  "MagicDNSSuffix": "example-tailnet.invalid",
+  "CurrentTailnet": {
+    "Name": "owner.example",
+    "MagicDNSSuffix": "example-tailnet.invalid",
+    "MagicDNSEnabled": true
+  },
+  "CertDomains": null,
+  "Peer": {
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000002": {
+      "ID": "n2CNTRL",
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000002",
+      "HostName": "forge",
+      "DNSName": "forge.example-tailnet.invalid.",
+      "OS": "linux",
+      "UserID": 1,
+      "TailscaleIPs": [
+        "100.128.102.103",
+        "fd7a:115c:a1e0::1"
+      ],
+      "AllowedIPs": [
+        "100.128.102.103/32",
+        "fd7a:115c:a1e0::1/128"
+      ],
+      "PrimaryRoutes": [
+        "192.0.2.0/24"
+      ],
+      "Addrs": null,
+      "CurAddr": "192.0.2.2:41641",
+      "Relay": "lax",
+      "PeerRelay": "",
+      "RxBytes": 13674380,
+      "TxBytes": 15054404,
+      "Created": "2026-12-01T00:00:00Z",
+      "LastWrite": "2026-12-01T00:00:00Z",
+      "LastSeen": "2026-12-01T00:00:00Z",
+      "LastHandshake": "2026-12-01T00:00:00Z",
+      "Online": true,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": true,
+      "PeerAPIURL": [
+        "http://100.128.102.103:12345"
+      ],
+      "TaildropTarget": 1,
+      "NoFileSharingReason": "",
+      "sshHostKeys": [
+        "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCgvA5poxMbl4YSWeIfj4Ro/8XM6KEp4rSEepewFeAB2HWU4fJdTqKcoBcEM4P1mIaq1mH1wblTV6qnL37A01FezXvuKsktBijk7yQtr0Tobsp9/KZN3ALo/1/U+ljZHCDeO9HaPtaiX+NudPSixemmER51gtuWsW6CT09GJgmRiuCfyTeQ8EalWpRRy06sb5aShTfEDAYP94PSqIH0JVEqI01UyiMF+ReVB2nsDsi4jHxGwFqUVHYxoaMyAzkKX76riG2zWs8fhHKjxa5zeMSwd4+7oO+N5OOmLSE4bw1qIBtd4OwCWULm8/YZ9c1QS2MSdQR3+VDZERUwebh223NQeI9IoKHfV6IQKIqJxGu6v8xJ35wiLqLh3mrerzG4CnK9cFWalK4MW5JUztzThmEnNcrXOuGhOVXHEW4q2IaF7zBOOu+2un1VSOOZGanIVy8eoiXq1o7s6Mg2fjiLxh0/Zcm+mlGhtd7ThYNKVDKKC22LTDv4yxfK9Mp//hHEvgE=",
+        "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDU+LNqh2mJMRtLsakwv02FJicxx+RC5YqQUhkm7TGmD0lqvJSIBH1x2QnwGm+iBa8cy4dDMNl6ZTpbmQjpCLD0=",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHXy6IPxxBE4WgUg8zEvkx1uHbY2GESjptjiJChu2lTV"
+      ],
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": true,
+      "KeyExpiry": "2027-06-01T00:00:00Z"
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000003": {
+      "ID": "n3CNTRL",
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000003",
+      "HostName": "phone",
+      "DNSName": "phone.example-tailnet.invalid.",
+      "OS": "iOS",
+      "UserID": 1,
+      "TailscaleIPs": [
+        "100.128.102.104",
+        "fd7a:115c:a1e0::2"
+      ],
+      "AllowedIPs": [
+        "100.128.102.104/32",
+        "fd7a:115c:a1e0::2/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "lax",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-12-01T00:00:00Z",
+      "LastWrite": "2026-12-01T00:00:00Z",
+      "LastSeen": "2026-12-01T00:00:00Z",
+      "LastHandshake": "2026-12-01T00:00:00Z",
+      "Online": false,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": [
+        "http://100.128.102.104:12345"
+      ],
+      "TaildropTarget": 5,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false,
+      "KeyExpiry": "2027-06-01T00:00:00Z"
+    }
+  },
+  "User": {
+    "1": {
+      "ID": 1,
+      "LoginName": "owner@example.com",
+      "DisplayName": "Owner",
+      "ProfilePicURL": "",
+      "Roles": []
+    }
+  },
+  "ClientVersion": null
+}

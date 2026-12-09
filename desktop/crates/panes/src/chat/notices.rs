@@ -11,7 +11,7 @@ use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::win::Win;
 
 use crate::chat::messages::Frame;
-use crate::chat::pane::chat_mut;
+use crate::chat::pane::toggle;
 
 static REFUSED: Icon = line_icon!(
     "refused",
@@ -127,16 +127,7 @@ pub(super) fn fold(frame: &Frame, at: usize, run: &[(String, Notice)]) -> Vec<El
         .center_y()
         .cursor(Cursor::Pointer)
         .label(format!("{} {words}", if open { "Close" } else { "Open" }))
-        .on_press(move |win: &mut Win| {
-            chat_mut(win, pane, |chat| {
-                match chat.steps.iter().position(|step| *step == id) {
-                    Some(at) => {
-                        chat.steps.remove(at);
-                    }
-                    None => chat.steps.push(id.clone()),
-                }
-            });
-        })
+        .on_press(move |win: &mut Win| toggle(win, pane, &id))
         .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
         .child(
             text(words)

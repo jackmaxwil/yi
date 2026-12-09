@@ -532,8 +532,10 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
+            yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
-            "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -861,6 +863,7 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -945,8 +948,16 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             );
             return 1;
         }
-        let mut handed_over = false;
-        while let Some(event) = input_rx.recv().await {
+        let (mut handed_over, mut stop) = (false, crate::stop::Stop::listen());
+        loop {
+            let event = tokio::select! {
+                event = input_rx.recv() => event,
+                _ = stop.next() => {
+                    let _ = std::fs::write(stopped_marker(&supervisor.options.socket), b"");
+                    None
+                }
+            };
+            let Some(event) = event else { break };
             match event {
                 Input::Upgrade(trigger) => {
                     let upgrade =
@@ -960,9 +971,14 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                 event => supervisor.step(event).await,
             }
         }
-        for worker in supervisor.workers.values_mut() {
-            let _ = worker.child.kill().await;
-        }
+        supervisor.clients.clear();
+        let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
+        let settle = if handed_over {
+            std::time::Duration::ZERO
+        } else {
+            crate::stop::SETTLE
+        };
+        let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let socket = supervisor.options.socket.clone();
         supervisor.swap.image.unpin();
@@ -974,7 +990,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         if !handed_over {
             let _ = std::fs::remove_file(&socket);
         }
-        0
+        code
     })
 }
 
@@ -1311,7 +1327,7 @@ mod tests {
         supervisor.clients.insert(7, sink);
         let binary = std::env::current_exe().map_err(|error| error.to_string())?;
         let frame = json!({"params": {"cwd": "/repo/", "binary": binary.display().to_string()}});
-        supervisor.replace(7, Some(json!(1)), &frame).await;
+        supervisor.replace(7, Some(json!(1)), &frame, false).await;
         let reply = replies.try_recv().map_err(|error| error.to_string())?;
         assert!(reply.contains("no worker serves /repo/"), "{reply}");
         assert!(supervisor.workers.is_empty(), "a worker was spawned");

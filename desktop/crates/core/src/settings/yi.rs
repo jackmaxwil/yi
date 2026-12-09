@@ -96,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_a_threshold_and_a_list_become_the_controls_they_are_edited_with()
+    fn a_choice_a_number_and_a_list_become_the_controls_they_are_edited_with()
     -> Result<(), Box<dyn Error>> {
         let base = |id: &str, kind: Value, value: Value| {
             json!({"id": id, "label": id, "tab": "Models", "help": "h", "kind": kind,
@@ -108,7 +108,7 @@ mod tests {
             json!("high"),
         ))?;
         all.extend(sent(base(
-            "classifier.threshold",
+            "classifier.allowAt",
             json!({"type": "number", "integer": false, "min": 0, "max": 1}),
             Value::Null,
         ))?);
