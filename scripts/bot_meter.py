@@ -25,7 +25,7 @@ import forge_tracking  # noqa: E402
 
 BOT = forge_tracking.BOT
 # The meta lines whose `cost=` the totals sum: a review round, a voided round, an autofix attempt.
-FIELDS = ("cost", "tin", "tout", "tcache", "calls", "turns", "secs", "models", "spends")
+FIELDS = ("cost", "tin", "tout", "tcache", "twrite", "calls", "turns", "secs", "models", "spends")
 
 
 def skill_name(url):
@@ -43,12 +43,12 @@ class Meter:
 
     def __init__(self):
         self.lock, self.started = threading.Lock(), time.monotonic()
-        self.calls = self.turns = self.tin = self.tout = self.tcache = 0
+        self.calls = self.turns = self.tin = self.tout = self.tcache = self.twrite = 0
         self.cost, self.models, self.skills, self.earlier = 0.0, set(), collections.Counter(), []
 
     def add_sessions(self, directory):
         """One call's session files: every assistant reply's usage, model and skill reads."""
-        turns, tin, tout, tcache, cost, models = 0, 0, 0, 0, 0.0, set()
+        turns, tin, tout, tcache, twrite, cost, models = 0, 0, 0, 0, 0, 0.0, set()
         skills = collections.Counter()
         for path in pathlib.Path(directory).rglob("*.jsonl"):
             for line in path.read_text(errors="replace").splitlines():
@@ -68,12 +68,16 @@ class Meter:
                 tin += int(usage.get("input") or 0)
                 tout += int(usage.get("output") or 0)
                 tcache += int(usage.get("cacheRead") or 0)
+                # Incident: a turn's `--tokens` limit counts cache writes, which the meter left out, so #2691's calls read as cut at
+                # 64,500 tokens with under 23,000 on the ledger.
+                twrite += int(usage.get("cacheWrite") or 0)
                 cost += float((usage.get("cost") or {}).get("total") or 0)
                 if message.get("model"):
                     models.add(message["model"])
         with self.lock:
             self.calls += 1
             self.turns, self.tin, self.tout, self.tcache = self.turns + turns, self.tin + tin, self.tout + tout, self.tcache + tcache
+            self.twrite += twrite
             self.cost += cost
             self.models |= models
             self.skills += skills
@@ -84,14 +88,14 @@ class Meter:
         with self.lock:
             self.earlier = [*self.earlier, *spends(fields)]
             self.cost += cost(fields)
-            for key in ("calls", "turns", "tin", "tout", "tcache"):
+            for key in ("calls", "turns", "tin", "tout", "tcache", "twrite"):
                 setattr(self, key, getattr(self, key) + int(fields.get(key) or 0))
             self.models |= set((fields.get("models") or "none").split(",")) - {"none"}
 
     def fields(self):
         own = self.cost - sum(c for c, _ in self.earlier)
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return {"cost": f"{self.cost:.4f}", "tin": self.tin, "tout": self.tout, "tcache": self.tcache,
+        return {"cost": f"{self.cost:.4f}", "tin": self.tin, "tout": self.tout, "tcache": self.tcache, "twrite": self.twrite,
                 "calls": self.calls, "turns": self.turns, "secs": int(time.monotonic() - self.started),
                 "models": ",".join(sorted(m.split("/")[-1] for m in self.models)) or "none",
                 "skills": ",".join(f"{name}:{n}" for name, n in sorted(self.skills.items())) or "none",
@@ -109,7 +113,7 @@ def per_attempt(found):
     out = []
     for row in found:
         *before, last = spends(row)
-        out += [{**row, "cost": c, "at": at, "tin": 0, "tout": 0, "tcache": 0} for c, at in before] + [{**row, "cost": last[0], "at": last[1]}]
+        out += [{**row, "cost": c, "at": at, "tin": 0, "tout": 0, "tcache": 0, "twrite": 0} for c, at in before] + [{**row, "cost": last[0], "at": last[1]}]
     return out
 
 
@@ -131,7 +135,7 @@ def status_line(meter, pr_total, day_total, what):
     """The last visible line of a bot comment: what this comment cost and where the totals stand."""
     f = meter.fields()
     return (f"<sub>{what} · {f['models'].replace(',', ', ')} · {f['calls']} call(s), {f['turns']} turn(s) · in {tokens(f['tin'])} "
-            f"(cached {tokens(f['tcache'])}) · out {tokens(f['tout'])} · ${float(f['cost']):.2f} · "
+            f"(cached {tokens(f['tcache'])}, cache writes {tokens(f.get('twrite') or 0)}) · out {tokens(f['tout'])} · ${float(f['cost']):.2f} · "
             f"{duration(f['secs'])} · skills read {f['skills']} · " + (f"this PR ${pr_total:.2f} · today ${day_total:.2f}</sub>"
             if pr_total is not None else "totals not read: the forge did not answer</sub>"))
 
@@ -234,15 +238,18 @@ def selfcheck():
     try:
         (tmp / "a").mkdir()
         reply = lambda i, o, c, cost, model: json.dumps({"message": {"role": "assistant", "model": model, "usage": {
-            "input": i, "output": o, "cacheRead": c, "cost": {"total": cost}}}})
+            "input": i, "output": o, "cacheRead": c, "cacheWrite": 4 * o, "totalTokens": i + o, "cost": {"total": cost}}}})
         (tmp / "a/s.jsonl").write_text("\n".join([json.dumps({"kind": "header"}), reply(1000, 50, 800, 0.01, "z-ai/glm-5.3-flash"),
                                                   json.dumps({"message": {"role": "user"}}), reply(2000, 70, 1900, 0.02, "z-ai/glm-5.3-flash"), "not json"]))
         meter = Meter()
         meter.add_sessions(tmp / "a")
         meter.add_sessions(tmp / "empty")
         f = meter.fields()
-        if (f["calls"], f["turns"], f["tin"], f["tout"], f["tcache"], f["cost"], f["models"]) != (2, 2, 3000, 120, 2700, "0.0300", "glm-5.3-flash"):
+        if (f["calls"], f["turns"], f["tin"], f["tout"], f["tcache"], f.get("twrite"), f["cost"], f["models"]) != (2, 2, 3000, 120, 2700, 480, "0.0300", "glm-5.3-flash"):
             errs.append(f"the meter read {f}")
+        old = type("Recorded", (), {"fields": lambda self: {k: v for k, v in f.items() if k != "twrite"}})()
+        if "cache writes 0)" not in status_line(old, 1.0, 1.0, "round 1"):
+            errs.append(f"a row recorded before cache writes were counted read {status_line(old, 1.0, 1.0, 'round 1')}")
         if "models=glm-5.3-flash" not in meta(f).split():
             errs.append(f"the meta line drops the models a comment paid for: {meta(f)}")
         if f["skills"] != "none":
@@ -259,7 +266,7 @@ def selfcheck():
         if "skills read har:2,har-api:1,har-io:1" not in status_line(reads, 0, 0, "round"):
             errs.append("the status line does not say which skills a round read")
         line = status_line(meter, 1.234, 5.5, "round 2")
-        for part in ("round 2", "glm-5.3-flash", "2 call(s), 2 turn(s)", "in 3.0k", "(cached 2.7k)", "out 120", "$0.03", "this PR $1.23", "today $5.50"):
+        for part in ("round 2", "glm-5.3-flash", "2 call(s), 2 turn(s)", "in 3.0k", "(cached 2.7k, cache writes 480)", "out 120", "$0.03", "this PR $1.23", "today $5.50"):
             if part not in line:
                 errs.append(f"the status line lacks {part!r}: {line}")
     finally:
@@ -289,9 +296,11 @@ def selfcheck():
     if round(spent(found), 4) != 0.85 or [r["kind"] for r in found] != ["yi-round", "yi-autofix", "yi-round-void"]:
         errs.append(f"the ledger read {found}: only the bot's own meta lines, at the top, count")
     # #2074's round 2 ($0.0534, 11-07) finished in place on 11-08 for $0.0200: the forge lists it under 11-08's `since=`.
-    first = dict(bot, created_at="2026-11-07T21:27:29Z", body="<!-- yi-round 2 -->\n<!-- yi-round-meta pr=9 sha=abc verdict=partial cost=0.0534 -->\n")
+    first = dict(bot, created_at="2026-11-07T21:27:29Z", body="<!-- yi-round 2 -->\n<!-- yi-round-meta pr=9 sha=abc verdict=partial cost=0.0534 twrite=700 -->\n")
     finishing = Meter()
     finishing.absorb(rows([first])[0])
+    if finishing.fields()["twrite"] != 700 or "cache writes 700)" not in status_line(finishing, 1.0, 1.0, "round 2"):
+        errs.append(f"an attempt finished in place lost the earlier attempt's cache writes: {finishing.fields()}")
     finishing.cost += 0.02
     edited = dict(first, body=f"<!-- yi-round 2 -->\n<!-- yi-round-meta pr=9 sha=abc verdict=clean {meta(finishing.fields())} -->\n")
     day = sys.modules[__name__]
