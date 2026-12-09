@@ -422,7 +422,9 @@ impl Supervisor {
         // worker-originated request (the permission bridge).
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = request_id.starts_with("show_");
+                let shown = ["show_", "handoff_"]
+                    .iter()
+                    .any(|kind| request_id.starts_with(kind));
                 let held = self.worker_requests.get(request_id);
                 let foreign = held
                     .and_then(|held| held.only)

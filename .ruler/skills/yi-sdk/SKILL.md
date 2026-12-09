@@ -31,7 +31,8 @@ with yi.session() as s:                            # the `with` reaps the child
 ```
 
 An `Answer` is never raised away: every ending (`stop`, `error`, `length`, `cancelled`, `denied`,
-`asked`, ...) is one `final` value. Only opening a session raises (`yi.Failed`). `answer.leftovers` lists
+`asked`, ...) is one `final` value. Endings never raise; opening a session, `answer.require()`, a
+`steer` or `cancel` on an ended turn (`yi.Failed`) and a `queue` past 8 (`yi.Busy`) do. `answer.leftovers` lists
 the children and services still running when the turn ended, as `list_subagents()` rows.
 
 ## Typed answers, timeouts, totals
@@ -121,7 +122,7 @@ with yi.session() as s:
     with s.tree().fork("try") as t:                       # also t.head(), t.log(), t.merge(), t.rewind()
         print(t.diff().summary)
     print(s.memory.search("release steps").hits)          # also s.memory.save(), .read(), .forget()
-    w = s.watch("test -f done.flag", every="30s")         # also s.subscribe(), s.check_watcher(), s.resume()
+    w = s.watch("test -f done.flag", every="60s")         # also s.subscribe(), s.check_watcher(), s.resume()
     print(s.tree().check("cargo test").state)             # the command is asked about as a bash call
     s.goal_create("Ship it", token_budget=200_000)        # a client's goal names its budget
     for w in s.watchers():                                # also s.watcher(), s.subscriptions(), s.pause()
@@ -140,10 +141,12 @@ inbox. `request` and `receive` block and count toward the same caps as `wait`. A
 the session's own. Memory is the checkout's and the user's notes, as a cell's is, three saves a
 session. Every command a request runs or arms (a watcher's probe, an `exec://` subscription,
 `t.check`, a goal's check) meets the gate a `bash` call with it meets: rules, wall, mode, and an
-ask that reaches `approve=` as a `bash` call; a refusal raises `Failed` and stores nothing. These
-gates bind requests, not a kernel cell a program sends (#2518). A session holds at most 8 live
+ask that reaches `approve=` as a `bash` call; a refusal raises `Failed` and stores nothing. A cell a
+program sends is judged as the model's `ipython` call; its ask reaches `approve=` with
+`call.tool == "ipython"` and `call.args["code"]`. A session holds at most 8 live
 watchers and subscriptions a program arms (`Failed` names the cap and
-`cancel_watcher`/`unsubscribe`), each ticking at most once a minute; `watch` takes no `todo`, a
+`cancel_watcher`/`unsubscribe`), each ticking at most once a minute (a faster `every` raises
+`Failed`); `watch` takes no `todo`, a
 `file://` address must exist inside the checkout, links followed, and through a daemon an ask goes
 to the requesting program alone; a program's goal needs `token_budget=` (at most 10,000,000) and
 it settles only a goal a program made. Standing work is the
@@ -225,8 +228,8 @@ with d.session(cwd=".") as s:                      # a session the daemon keeps;
     print(s.id)
 ```
 
-A session you join by id can be watched (`events()`, `pending()`) and nudged (`steer`, `cancel`),
-not prompted.
+A session you join by id can be prompted, watched (`events()`, `pending()`) and nudged (`steer`,
+`cancel`), but not reconfigured: a mode word for `approve=`, `model=` and `thinking=` raise `NotYet`.
 
 ## Narrowing a session
 
@@ -284,8 +287,8 @@ gets its new session deleted and the program a `yi.Failed` naming the words.
 
 A word whose door the wire lacks raises `yi.NotYet` naming the issue; nothing is faked. Today:
 `role=` and `partition=` on a root (a child takes them); `isolation="container:<image>"`, `session_dir=`,
-`unattended=` and a prompt's `check=` on any daemon session; and
+`unattended=`, a `testing.faux` model and a prompt's `check=` on any daemon session; and
 on a joined one a mode word for `approve=`, `model=` and `thinking=`. The table in `docs/sdk.md` is current; read it before reaching
 past the five stable names. An older `yi` that does not speak ACP 2 fails at open with `yi.Failed`.
 
-A bot that talks to the forge uses `yi_sdk.kit` (`forge`, `ledger`, `gitrun`), outside the stable promise: `docs/sdk.md`, "The bot kit".
+A bot that talks to the forge uses `yi_sdk.kit` (`forge`, `ledger`, `gitrun`, `tape`, `table`, `shadow`), outside the stable promise: `docs/sdk.md`, "The bot kit".

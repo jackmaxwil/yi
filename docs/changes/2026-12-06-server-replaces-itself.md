@@ -1,4 +1,6 @@
 ---
+version: 0.1336.0
+decisions: D813, D814
 issue: Closes #2713
 growth: +885 the handover is one new module beside settings and mail; weighed for deletion: a kept previous release beside the install for rollback (cut, a hard link to the server's own file beside its socket does the same for every install path), a `serve --check` flag (cut, `--version` already loads the config strictly), the `{cwd}` and wait-until-idle forms of the request and a doctor row (moved to #2714), a second event loop for the handover (cut, the main loop's body became `Supervisor::step`, which the handover pumps), and a select loop on each retiring worker (cut, its close is one more reply the pump waits for)
 raise: tests +497, comments +62, crate acp +798, crate cli +52, crate runtime +1, crate types +34
