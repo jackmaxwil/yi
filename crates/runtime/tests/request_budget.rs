@@ -159,6 +159,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: yi_runtime::ExecutionMode::Sequential,

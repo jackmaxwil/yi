@@ -41,7 +41,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `sandbox.hostRecipes` | a call and the paths pinned to the trunk on origin, under which it runs outside the sandbox; edit in config.json. | next session |
 | `classifier.url` | the sidecar's address; unset, the daemon starts one. | daemon restart |
 | `classifier.timeoutMs` | one decision's deadline. | next session |
-| `classifier.threshold` | the confidence it acts on; unset is 0.9, 1 records without pointing. | next session |
 | `classifier.approve` | before approval existed: false waits for the user. | next session |
 | `classifier.approval` | when it answers an auto-mode ask; unset is instant. One of `instant`, `after-delay`, `wait-for-user`. | next session |
 | `classifier.allowAt` | confidence at which it allows a command. | next session |
@@ -61,6 +60,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
+| `skills.routing` | pointers, preview or auto; unset is pointers. One of `pointers`, `preview`, `auto`. | next session |
 | `plan.staleReminderTurns` | turns before an untouched plan is mentioned. | next session |
 | `plans.dir` | relative to the workspace; unset is .yi/plans. | next session |
 | `browser.engine` | the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin. One of `moli`, `chrome`. | console restart |
@@ -78,6 +78,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
 | `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
+| `hosts` | machines a box may run on, by name: {"build1": {"ssh": "me@build1"}}; each needs boxlite on its PATH; edit in config.json. | next session |
 
 ## Budget
 
@@ -89,6 +90,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
 | `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
 | `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
+| `compaction.reserve` | the window kept clear for the summary request; unset, the model's own output ceiling plus 13,000, never below 16,384. | next session |
 
 ## Interface
 
@@ -121,11 +123,20 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 |---|---|---|
 | `local.autoStart` | start a local engine when a session picks one of its models and nothing answers; unset is on. | at once |
 | `local.splash` | model, port and extra flags `yi local start splash` serves; set from /local or yi local. | at once |
+| `local.splash.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.splash.port` | the loopback port splash listens on, unset a free one. | daemon restart |
+| `local.splash.args` | flags passed to splash after Yi's own. | daemon restart |
 | `local.llamaCpp` | model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local. | at once |
+| `local.llamaCpp.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.llamaCpp.port` | the loopback port llama.cpp listens on, unset a free one. | daemon restart |
+| `local.llamaCpp.args` | flags passed to llama.cpp after Yi's own. | daemon restart |
 | `local.mlx` | model, port and extra flags `yi local start mlx` serves; set from /local or yi local. | at once |
+| `local.mlx.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.mlx.port` | the loopback port MLX listens on, unset a free one. | daemon restart |
+| `local.mlx.args` | flags passed to MLX after Yi's own. | daemon restart |
 
 ## Keys
 
-`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. The actions:
+`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. Up and down are bound to `history-prev` and `history-next` unless a config moves them: at the edge row of the box they recall the last prompt, and up takes back a message still waiting to be sent so it can be edited. The actions:
 
 `submit`, `insert-newline`, `abort`, `quit`, `history-prev`, `history-next`, `toggle-expand`, `toggle-hud`, `external-editor`, `focus-child`, `focus-parent`, `focus-next-sibling`, `focus-prev-sibling`, `raise-effort`, `lower-effort`, `cycle-model`, `cycle-model-back`, `open-model-picker`, `history-search`, `paste-image`, `cycle-rewrite`.

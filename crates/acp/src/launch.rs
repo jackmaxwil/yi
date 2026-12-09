@@ -49,7 +49,7 @@ impl AcpState {
                 .attach(&store)
                 .map_err(|error| (INTERNAL_ERROR, error))?;
             self.lend_new(&session_id, lent)?;
-            self.emit_servers_notice(&session_id, params);
+            self.emit_start_notices(&session_id, params);
             return Ok(json!(self.session_result(&session_id)));
         };
         let options = crate::options_for(
@@ -59,7 +59,7 @@ impl AcpState {
         );
         let session_id = self.attach_later(&store);
         self.lend_new(&session_id, lent)?;
-        self.emit_servers_notice(&session_id, params);
+        self.emit_start_notices(&session_id, params);
         let mut result = self.session_result(&session_id);
         result.config_options = options;
         Ok(json!(result))
@@ -73,6 +73,14 @@ impl AcpState {
         self.replay_to = Some(id.clone());
         let resumed = self.handle("session/resume", params);
         self.replay_to = None;
+        // Invariant: said after the replay, which a pane redraws from, so the pane keeps it.
+        if let Ok(session) = Self::session_id(params)
+            && resumed.is_ok()
+            && let Some(said) = self.reloaded.remove(&session)
+        {
+            let said = crate::update::notice(said);
+            (self.sink)(&crate::update::update_notification(&session, said));
+        }
         resumed
     }
 

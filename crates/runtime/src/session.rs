@@ -7,7 +7,7 @@ use yi_loop::ExecutionMode;
 use yi_loop::interrupt::InterruptSignal;
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
-use yi_types::message::{AgentMessage, Usage, UserContent};
+use yi_types::message::{AgentMessage, Attribution, Usage, UserContent};
 use yi_types::model::{Effort, Model};
 
 use crate::ext::Host;
@@ -16,8 +16,10 @@ mod answer;
 mod deadline;
 mod hooks;
 mod prompt;
+mod prompting;
 pub mod run;
 mod save;
+mod secrets;
 use save::{failed_save, persist_message};
 mod toolset;
 
@@ -38,6 +40,7 @@ pub enum SessionError {
     Busy,
     /// No Tokio handle was captured at construction and none is entered now.
     Detached,
+    SecretUnsafe(String),
 }
 
 impl std::fmt::Display for SessionError {
@@ -45,6 +48,10 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::Busy => formatter.write_str("a run is already in progress"),
             Self::Detached => formatter.write_str("no Tokio runtime is attached to this session"),
+            Self::SecretUnsafe(why) => write!(
+                formatter,
+                "the prompt holds a secret that could not be kept, so it was not sent: {why}"
+            ),
         }
     }
 }
@@ -179,7 +186,6 @@ pub struct AgentSession {
     schedule: Mutex<Option<Arc<crate::schedule::HeartbeatService>>>,
     advisor: Mutex<Option<Arc<crate::advisor::AdvisorRuntime>>>,
     permission: Mutex<Option<Arc<crate::permission::PermissionBroker>>>,
-    claude_hooks: OnceLock<Option<Arc<crate::claude_hooks::Hooks>>>,
     goal: Mutex<Option<Arc<crate::goal::GoalService>>>,
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
     memory: Mutex<Option<Arc<crate::memory::Activity>>>,
@@ -189,6 +195,7 @@ pub struct AgentSession {
     pub(crate) selector: Mutex<Option<Arc<crate::select::Selector>>>,
     pub(crate) front: crate::show::FrontEnd,
     kernel: Arc<Mutex<Option<Arc<crate::kernel::KernelService>>>>,
+    secret_broker: Mutex<Option<Arc<crate::secret::SecretBroker>>>,
     on_attach: Mutex<Vec<Box<hooks::LedgerFold>>>,
 }
 
@@ -271,7 +278,6 @@ impl AgentSession {
             schedule: Mutex::new(None),
             advisor: Mutex::new(None),
             permission: Mutex::new(None),
-            claude_hooks: OnceLock::new(),
             goal: Mutex::new(None),
             plan: Mutex::new(None),
             memory: Mutex::new(None),
@@ -281,6 +287,10 @@ impl AgentSession {
             selector: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
             kernel: Arc::new(Mutex::new(None)),
+            secret_broker: Mutex::new(
+                yi_tools::plugin::home()
+                    .and_then(|home| crate::secret::SecretBroker::spawn(&home).ok().map(Arc::new)),
+            ),
             on_attach: Mutex::new(Vec::new()),
         };
         session
@@ -313,6 +323,19 @@ impl AgentSession {
 
     pub fn system_prompt(&self) -> String {
         assembled_prompt(&self.shared, &self.config.system_prompt, Host::peek_prompt)
+    }
+
+    /// Why loading this session again would change it: its own system text (`--system`) lives
+    /// in memory alone, so a load from disk drops it (#2469).
+    pub fn reload_refused(&self) -> Option<&'static str> {
+        let own = crate::ext::Slot::new(crate::ext::Rank::User, "system");
+        let host = self.extensions()?;
+        let held = host
+            .lock()
+            .is_ok_and(|host| host.state().slot_text(&own).is_some());
+        held.then_some(
+            "this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead",
+        )
     }
 
     fn prompt_source(&self) -> PromptSource {
@@ -751,66 +774,6 @@ impl AgentSession {
         }
         if let Err(error) = session.append_entry(entry, "main") {
             failed_save(&self.shared, &mut session, &error, false);
-        }
-    }
-
-    pub fn reset(&self) {
-        if let Some(broker) = self.permission_broker() {
-            broker.forget_rules();
-        }
-        if let Ok(mut messages) = self.shared.messages.lock() {
-            messages.clear();
-        }
-        if let Ok(mut store) = self.shared.store.lock() {
-            *store = None;
-        }
-        if let Ok(mut slot) = self.shared.store_error.lock() {
-            *slot = None;
-        }
-        if let Ok(mut slot) = self.shared.save_failure.lock() {
-            *slot = None;
-        }
-    }
-
-    pub(crate) fn runs(&self) -> (u64, u64) {
-        let running = self
-            .shared
-            .status
-            .lock()
-            .is_ok_and(|status| *status == Status::Running);
-        let started = self.shared.runs.load(std::sync::atomic::Ordering::SeqCst);
-        (started, started.saturating_sub(u64::from(running)))
-    }
-
-    pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
-        self.prompt_message(task(text))
-    }
-
-    pub fn prompt_message(&self, prompt: AgentMessage) -> Result<(), SessionError> {
-        self.prompt_requested(prompt, None)
-    }
-
-    pub fn prompt_requested(
-        &self,
-        prompt: AgentMessage,
-        requested: Option<u64>,
-    ) -> Result<(), SessionError> {
-        if self.status() == Status::Idle {
-            start_ext(&self.shared, &prompt_text(&prompt));
-        }
-        run::spawn_run(self.parts(), prompt, requested)
-    }
-
-    fn parts(&self) -> RunParts {
-        RunParts {
-            shared: Arc::clone(&self.shared),
-            provider: Arc::clone(&self.provider),
-            system_prompt: self.prompt_source(),
-            tool_execution: self.config.tool_execution,
-            compactor: self.compactor.clone(),
-            on_compacted: self.on_compacted.lock().ok().and_then(|slot| slot.clone()),
-            tool_cwd: self.tool_cwd.lock().ok().and_then(|slot| slot.clone()),
-            wall: self.wall(),
         }
     }
 

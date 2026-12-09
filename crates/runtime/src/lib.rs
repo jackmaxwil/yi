@@ -13,7 +13,7 @@ pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
-pub mod claude_hooks;
+
 mod client_tool;
 pub mod compaction;
 pub mod egress;
@@ -27,6 +27,8 @@ pub mod goal;
 pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod hosts;
+pub mod image;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;
@@ -47,6 +49,7 @@ pub mod memory;
 pub mod node;
 mod packed;
 pub mod permission;
+pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod post;
@@ -65,8 +68,10 @@ pub mod schema;
 #[cfg(test)]
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_tools;
 pub mod settings;
 mod show;
 pub mod skills;
@@ -76,6 +81,7 @@ pub mod spend;
 pub mod subagent;
 pub use subagent::tree::discard_session_forks;
 pub mod suggest;
+pub mod tailnet;
 pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
@@ -137,6 +143,7 @@ pub use yi_ai::recommend;
 pub use yi_ai::request::ProxyConfig;
 pub use yi_ai::roots;
 pub use yi_ai::search;
+pub use yi_ai::tls;
 pub use yi_kernel::bootstrap::{python_root, unpack_embedded_python};
 pub use yi_kernel::tarball;
 pub use yi_session::replace_file;

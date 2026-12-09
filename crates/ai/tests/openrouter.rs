@@ -376,6 +376,115 @@ fn chunk_mapper_captures_openrouter_reasoning_deltas_and_cached_usage() -> TestR
     Ok(())
 }
 
+/// Dies with a $0 write beside a $0.05 charge: Bedrock bills Kimi's cache writes, which the
+/// catalog cannot price, so the write is what the charge leaves after the parts it can price.
+/// The usage chunk is the one Bedrock answered a 9,874-token Kimi probe with on 2026-12-07.
+#[test]
+fn an_unpriced_cache_write_takes_the_rest_of_the_charge() -> TestResult {
+    let model = model("moonshotai/kimi-k2.6")?;
+    let mut mapper = ChunkMapper::new(&model);
+    for chunk in [
+        json!({"id": "gen-1", "choices": [{"delta": {"content": "OK"}}]}),
+        json!({"id": "gen-1", "provider": "Amazon Bedrock",
+               "choices": [{"delta": {}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 9874, "completion_tokens": 64, "cost": 0.050003,
+                          "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 9867},
+                          "cost_details": {"upstream_inference_prompt_cost": 0.049363,
+                                           "upstream_inference_completions_cost": 0.00064}}}),
+    ] {
+        mapper.push_chunk(&chunk);
+    }
+    let Some(yi_types::event::AssistantMessageEvent::Done { message, .. }) = mapper.finish().pop()
+    else {
+        return Err("expected a done event".into());
+    };
+    let AgentMessage::Assistant { usage, .. } = message else {
+        return Err("expected an assistant message".into());
+    };
+    let part = |number: &serde_json::Number| number.as_f64().unwrap_or(f64::NAN);
+    let cost = &usage.cost;
+    let sum =
+        part(&cost.input) + part(&cost.output) + part(&cost.cache_read) + part(&cost.cache_write);
+    assert_eq!(usage.cache_write, 9867);
+    assert!(part(&cost.cache_write) > 0.049, "{cost:?}");
+    assert!(
+        (sum - 0.050003).abs() < 1e-9,
+        "the parts add up to the charge: {cost:?}"
+    );
+    assert!(
+        (part(&cost.output) - 0.00064).abs() < 1e-12,
+        "the output is the host's completions cost: {cost:?}"
+    );
+    Ok(())
+}
+
+/// Dies when the catalog's Kimi input rate stands in for what InferenceNet billed: $0.0731646
+/// for 27,098 uncached K3.1 Pro prompt tokens on 2026-12-07; the bundled catalog carries K2.6.
+#[test]
+fn the_hosts_own_prompt_and_completion_costs_set_the_parts() -> TestResult {
+    let model = model("moonshotai/kimi-k2.6")?;
+    let mut mapper = ChunkMapper::new(&model);
+    for chunk in [
+        json!({"id": "gen-1", "choices": [{"delta": {"content": "OK"}}]}),
+        json!({"id": "gen-1", "provider": "InferenceNet",
+               "choices": [{"delta": {}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 27098, "completion_tokens": 87, "cost": 0.0743391,
+                          "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                          "cost_details": {"upstream_inference_prompt_cost": 0.0731646,
+                                           "upstream_inference_completions_cost": 0.0011745}}}),
+    ] {
+        mapper.push_chunk(&chunk);
+    }
+    let Some(yi_types::event::AssistantMessageEvent::Done { message, .. }) = mapper.finish().pop()
+    else {
+        return Err("expected a done event".into());
+    };
+    let AgentMessage::Assistant { usage, .. } = message else {
+        return Err("expected an assistant message".into());
+    };
+    let part = |number: &serde_json::Number| number.as_f64().unwrap_or(f64::NAN);
+    let cost = &usage.cost;
+    assert!((part(&cost.input) - 0.0731646).abs() < 1e-12, "{cost:?}");
+    assert!((part(&cost.output) - 0.0011745).abs() < 1e-12, "{cost:?}");
+    assert_eq!(
+        (part(&cost.cache_read), part(&cost.cache_write)),
+        (0.0, 0.0)
+    );
+    Ok(())
+}
+
+/// The 429 OpenRouter sent a DeepSeek nitro request on 2026-11-29, `user_id` scrubbed.
+const BASETEN_429: &str = r#"HTTP 429: {"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"deepseek/deepseek-v4.1-flash-1017 is temporarily rate-limited upstream. Please retry shortly, or add your own provider key to use your own limits: https://openrouter.ai/workspaces/default/byok","provider_name":"BaseTen","is_byok":false,"provider_error_code":"rate_limit_exceeded","limit_source":"upstream_provider_shared_pool","retry_after_seconds":3,"headers":{"Retry-After":"3"}}},"user_id":"user_scrubbed"}"#;
+
+/// Dies with an anonymous refusal: a status error before the stream names the host OpenRouter
+/// blamed, so the fold can count it against that host; a body naming none adds nothing.
+#[test]
+fn a_refusal_before_the_stream_names_its_upstream() -> TestResult {
+    let model = target_model()?;
+    let upstream = |text: &str| {
+        let mut output = yi_ai::request::empty_assistant(&model);
+        yi_ai::request::fail_message(&mut output, text);
+        match output {
+            AgentMessage::Assistant { diagnostics, .. } => diagnostics
+                .into_iter()
+                .flatten()
+                .find(|d| d.diagnostic_type == "upstream")
+                .and_then(|d| d.details?.get("provider")?.as_str().map(str::to_owned)),
+            _ => None,
+        }
+    };
+    assert_eq!(upstream(BASETEN_429).as_deref(), Some("BaseTen"));
+    assert_eq!(
+        upstream(&format!("{BASETEN_429} (resent once after: HTTP 502)")).as_deref(),
+        Some("BaseTen")
+    );
+    assert_eq!(
+        upstream(r#"HTTP 400: {"error":{"message":"bad","code":400}}"#),
+        None
+    );
+    Ok(())
+}
+
 /// Dies without the order: a pinned upstream rides `provider.order` on a routed base only,
 /// never over an order the config set, and never as a slug a reply could smuggle.
 #[test]
@@ -418,6 +527,49 @@ fn a_pinned_upstream_rides_the_provider_order() -> TestResult {
         .is_none(),
         "a base that routes nothing cannot carry the pin"
     );
+    Ok(())
+}
+
+/// Dies with the host still served: a skipped upstream joins `provider.ignore` beside the
+/// config's own, and never where the config names its hosts.
+#[test]
+fn an_avoided_upstream_rides_the_provider_ignore() -> TestResult {
+    let model = target_model()?;
+    let avoided = |routing: Option<serde_json::Value>| OpenAiOptions {
+        avoid: vec!["Amazon Bedrock".to_owned()],
+        routing,
+        ..OpenAiOptions::default()
+    };
+    let provider = |options: &OpenAiOptions| {
+        build_params(&model, &history_context(), options)
+            .get("provider")
+            .cloned()
+    };
+    assert_eq!(
+        provider(&avoided(None)),
+        Some(json!({"ignore": ["amazon-bedrock"]}))
+    );
+    assert_eq!(
+        provider(&avoided(Some(
+            json!({"data_collection": "deny", "ignore": ["novita"]})
+        ))),
+        Some(json!({"data_collection": "deny", "ignore": ["novita", "amazon-bedrock"]}))
+    );
+    assert_eq!(
+        provider(&avoided(Some(json!({"ignore": ["amazon-bedrock"]})))),
+        Some(json!({"ignore": ["amazon-bedrock"]})),
+        "a host already skipped is not listed twice"
+    );
+    for owned in [
+        json!({"order": ["amazon-bedrock"]}),
+        json!({"only": ["amazon-bedrock"]}),
+    ] {
+        assert_eq!(
+            provider(&avoided(Some(owned.clone()))),
+            Some(owned),
+            "hosts the config names are the owner's"
+        );
+    }
     Ok(())
 }
 

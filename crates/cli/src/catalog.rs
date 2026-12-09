@@ -149,7 +149,15 @@ pub(crate) fn run(args: &Args) -> i32 {
             code
         }
         Some("usage") => {
-            let wanted = words.next().unwrap_or("all");
+            let mut wanted = "all";
+            let mut as_json = args.json;
+            for word in words {
+                if word == "--json" {
+                    as_json = true;
+                } else if wanted == "all" {
+                    wanted = word;
+                }
+            }
             let sections = match yi_runtime::quota_view::collect("", wanted) {
                 Ok(sections) => sections,
                 Err(error) => {
@@ -159,7 +167,9 @@ pub(crate) fn run(args: &Args) -> i32 {
             };
             let (good, bad): (Vec<_>, Vec<_>) =
                 sections.into_iter().partition(|(_, result)| result.is_ok());
-            if !good.is_empty() {
+            if as_json {
+                println!("{}", usage_json(&good));
+            } else if !good.is_empty() {
                 println!(
                     "{}",
                     yi_runtime::quota_view::text(&good, yi_runtime::session_store::now_ms())
@@ -181,8 +191,70 @@ pub(crate) fn run(args: &Args) -> i32 {
     }
 }
 
+fn usage_json(good: &[(String, Result<yi_runtime::quota::Quota, String>)]) -> serde_json::Value {
+    serde_json::json!({
+        "providers": good
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().ok())
+            .map(|quota| {
+                serde_json::json!({
+                    "provider": quota.provider,
+                    "plan": quota.plan,
+                    "project": quota.project,
+                    "note": quota.note,
+                    "groups": quota.groups.iter().map(|group| {
+                        serde_json::json!({
+                            "name": group.name,
+                            "models": group.models,
+                            "windows": group.windows.iter().map(|window| {
+                                serde_json::json!({
+                                    "label": window.label,
+                                    "short": window.short,
+                                    "used": window.used,
+                                    "reset": window.reset,
+                                })
+                            }).collect::<Vec<_>>(),
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use super::usage_json;
+
+    #[test]
+    fn usage_json_emits_provider_groups_and_windows() {
+        let quota = yi_runtime::quota::Quota {
+            provider: "antigravity".to_owned(),
+            plan: Some("Google AI Pro".to_owned()),
+            groups: vec![yi_runtime::quota::Group {
+                name: "Gemini".to_owned(),
+                models: Some("gemini-4-neon".to_owned()),
+                windows: vec![yi_runtime::quota::Window {
+                    label: "5-hour".to_owned(),
+                    short: "5h".to_owned(),
+                    used: 0.42,
+                    reset: Some("2026-11-26T00:00:00Z".to_owned()),
+                }],
+            }],
+            ..Default::default()
+        };
+        let rendered = usage_json(&[("antigravity".to_owned(), Ok(quota))]);
+        assert_eq!(rendered["providers"][0]["provider"], "antigravity");
+        assert_eq!(
+            rendered["providers"][0]["groups"][0]["windows"][0]["short"],
+            "5h"
+        );
+        assert_eq!(
+            rendered["providers"][0]["groups"][0]["windows"][0]["used"],
+            0.42
+        );
+    }
+
     #[test]
     fn a_session_on_another_listed_provider_still_refreshes_claude() {
         let targets = super::refresh_targets;

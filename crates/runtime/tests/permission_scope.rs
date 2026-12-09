@@ -347,9 +347,9 @@ fn an_always_kept_by_a_held_session_still_runs_inside() -> TestResult {
     Ok(())
 }
 
-/// A rule may allow a credential read the profile would refuse; it runs outside, and says so.
+/// A rule may allow a credential read; the read is denied anyway, in every mode.
 #[test]
-fn an_allowed_credential_read_runs_outside_and_says_so() -> TestResult {
+fn a_credential_read_is_denied_in_every_mode() -> TestResult {
     let project = PathBuf::from("/nonexistent/project");
     let rule = yi_runtime::ConfigRule::new("bash", "cat *", yi_runtime::ConfigRuleAction::Allow)?;
     let broker = PermissionBroker::new(
@@ -363,13 +363,11 @@ fn an_allowed_credential_read_runs_outside_and_says_so() -> TestResult {
     let mut args = Map::new();
     args.insert("command".to_owned(), json!("cat ~/.netrc"));
     let outcome = broker.decide_call("bash", ToolKind::Exec, true, "c1", &args, None);
-    assert_eq!(outcome.containment, Containment::Uncontained);
-    let notice = broker
-        .outside_notice("bash", &args, &outcome)
-        .unwrap_or_default();
+    assert!(!outcome.allowed, "{}", outcome.reason);
     assert!(
-        notice.contains("outside the sandbox (credential stores)"),
-        "{notice}"
+        outcome.reason.contains("denied in every mode"),
+        "{}",
+        outcome.reason
     );
     Ok(())
 }
@@ -432,7 +430,7 @@ fn a_hard_linked_key_keeps_an_allowed_search_contained() -> TestResult {
         assert_eq!(by_ask.containment, contained, "{state}: {}", by_ask.reason);
     };
     check("an outside alias", "c1");
-    // Only the alias asks: main allows `rg` outright, and a cut scan names no alias.
+    // The alias is contained, so the sandbox is the boundary and nobody is asked.
     assert_eq!(
         *asks.lock().map_err(|_| "poisoned")?,
         1,
@@ -488,13 +486,18 @@ fn a_leaving_segment_does_not_carry_a_compound_out() -> TestResult {
     let decide = |id: &str, command: &str| {
         broker.decide_call("bash", ToolKind::Exec, true, id, &bash_args(command), None)
     };
-    assert!(decide("c1", "python3 evil.py && cat ~/.netrc").allowed);
+    assert!(decide("c1", "python3 evil.py && rm notes.txt").allowed);
     let carried = decide("c2", "python3 evil.py && head -c0 ~/.aws/credentials");
     assert!(!carried.allowed, "{}", carried.reason);
+    assert!(
+        carried.reason.contains("denied in every mode"),
+        "{}",
+        carried.reason
+    );
     assert_eq!(
         *asks.lock().map_err(|_| "poisoned")?,
-        2,
-        "the compound asks"
+        1,
+        "the compound asks; the credential read asks nobody"
     );
     Ok(())
 }
@@ -510,7 +513,7 @@ fn a_kept_scope_is_not_a_session_pass() -> TestResult {
     let decide = |id: &str, command: &str| {
         broker.decide_call("bash", ToolKind::Exec, true, id, &bash_args(command), None)
     };
-    assert!(decide("c1", "python3 evil.py && cat ~/.netrc").allowed);
+    assert!(decide("c1", "python3 evil.py && rm notes.txt").allowed);
     broker.note_containment_failure(yi_tools::SandboxRefusal::Scopes(
         yi_permission::refused_scopes("python3 other.py"),
     ));
@@ -584,7 +587,8 @@ fn an_unparsed_command_never_leaves_unasked() -> TestResult {
             outcome.reason
         );
     }
-    assert_eq!(*asks.lock().map_err(|_| "poisoned")?, hidden.len());
+    // Two of them read a credential store, which is denied before anyone is asked.
+    assert_eq!(*asks.lock().map_err(|_| "poisoned")?, hidden.len() - 2);
     Ok(())
 }
 
@@ -1694,7 +1698,7 @@ fn a_call_asked_while_its_session_is_stopped_is_journaled_as_stopped() -> TestRe
         ToolKind::Exec,
         true,
         "c1",
-        &bash_args("python3 evil.py && cat ~/.netrc"),
+        &bash_args("rm -rf ../shared"),
         None,
     );
     assert!(!decided.allowed);
@@ -1738,7 +1742,7 @@ fn aborting_the_owning_session_stops_its_brokers_asks() -> TestResult {
         ToolKind::Exec,
         true,
         "c1",
-        &bash_args("python3 evil.py && cat ~/.netrc"),
+        &bash_args("rm -rf ../shared"),
         None,
     );
     assert!(!decided.allowed);

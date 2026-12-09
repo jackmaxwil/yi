@@ -18,6 +18,7 @@ fn a_lag_that_refuses_the_checked_prompt_stops_its_loop_and_no_other() {
             request: Some(serde_json::json!(7)),
             schema: None,
             queued: false,
+            request_id: None,
         };
         let ids = IdMap::with_prompts(0, Arc::new(Mutex::new(vec![prompt])));
         super::halt_refused(&checks, &ids);

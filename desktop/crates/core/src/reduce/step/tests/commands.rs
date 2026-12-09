@@ -57,7 +57,10 @@ fn each_command_sends_what_the_recorded_client_sent() -> Check {
         call(m, PROMPT, live.clone(), Some("something to fork"))?,
         recorded(4)?
     );
-    assert_eq!(call(m, PIN, live.clone(), None)?, recorded(29)?);
+    // This recording's pin names no folder; `pin.jsonl`, recorded since, names it.
+    let (method, mut params) = recorded(29)?;
+    params["cwd"] = Value::from("$OTHER");
+    assert_eq!(call(m, PIN, live.clone(), None)?, (method, params));
     assert_eq!(call(m, FORK, message.clone(), Some("at"))?, recorded(35)?);
     assert_eq!(call(m, FORK, message, None)?, recorded(37)?);
     assert_eq!(call(m, SETTINGS_READ, Target::App, None)?, recorded(39)?);
@@ -448,6 +451,26 @@ fn what_a_slash_command_answers_is_kept_as_a_note() -> Check {
     )?;
     let notes = &thread(&model, LIVE)?.notes;
     assert_eq!(notes.last().map(|note| note.text.as_str()), Some(words));
+    Ok(())
+}
+
+#[test]
+fn a_slash_line_the_server_refuses_says_why_in_its_thread() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(
+        &mut model,
+        SLASH,
+        address(Kind::Thread, LIVE)?,
+        Some("tree"),
+    ))?;
+    let id = frames.first().map(|frame| frame["id"].clone());
+    // What Yi's `_yi/slash` answers for a verb only the terminal knows.
+    let error = json!({"code": -32602, "message": "unknown command: /tree"});
+    let reply = json!({"jsonrpc": "2.0", "id": id.ok_or("nothing sent")?, "error": error});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let notes = &thread(&model, LIVE)?.notes;
+    let last = notes.last().map(|note| note.text.as_str());
+    assert_eq!(last, Some("unknown command: /tree"));
     Ok(())
 }
 

@@ -34,6 +34,7 @@ fn app_at(width: usize) -> App {
             pace: 0,
             follow: yi_types::config::FollowMode::default(),
             assist: None,
+            start_notice: None,
         },
         Theme::new(ColorTier::TrueColor, true),
         default_keymap(),

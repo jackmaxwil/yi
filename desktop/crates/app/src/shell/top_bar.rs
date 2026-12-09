@@ -161,9 +161,18 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let thread = current(hub, win.window);
     let grips = hub.panes.get::<yd_ui::grid_view::view::Grips>(None);
     let open = grips.is_some_and(|grips| grips.of(win.window).picking);
-    let heading = thread.map(|thread| {
+    let fresh = yd_ui::shown::fresh(hub, win.window);
+    let new = fresh.then(|| {
+        let folder = yd_panes::new_chat::view::folder(hub, win.window).unwrap_or_default();
+        let name = yd_panes::new_chat::view::name(&folder).to_owned();
+        (name, "New chat".to_owned(), String::new())
+    });
+    let shown = thread.filter(|_| !fresh).map(|thread| {
         let name = project(&thread.cwd).to_owned();
         let title = thread.title.clone().unwrap_or_default();
+        (name, title, facts(hub, thread))
+    });
+    let heading = new.or(shown).map(|(name, title, facts)| {
         row()
             .key("shell.title")
             .gap(7.0)
@@ -180,7 +189,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
                     .min_w(0.0),
             )
             .child(
-                text(facts(hub, thread))
+                text(facts)
                     .font(META)
                     .color(colour(tokens.faint))
                     .truncate()

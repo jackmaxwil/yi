@@ -1619,3 +1619,57 @@ fn a_coloured_result_row_reaches_the_drive_frame() -> TestResult {
     assert!(coloured, "no coloured cell reached the frame: {styles}");
     Ok(())
 }
+
+/// With no server the solo TUI's `/update` runs this program's own update and shows each line it
+/// prints and how it failed, `/reload` says it runs through the server and names the command that
+/// resumes this session, and why that command alone loses a session's own system text, and a
+/// mistyped form gets the usage line.
+#[test]
+fn solo_update_shows_its_lines_and_reload_names_the_resume_command() -> TestResult {
+    let lost = "; this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead";
+    for (system, kept) in [(None, ""), (Some("be terse"), lost)] {
+        let dir = Scratch::new("yi-tui-reload")?;
+        let keys = dir.join("script.keys");
+        std::fs::write(
+            &keys,
+            "wait-idle 10000\ntype /reload\nkey enter\nwait-frame 10000 /reload runs\n\
+             type /reload everything\nkey enter\nwait-frame 10000 usage: /update\n\
+             type /update\nkey enter\nwait-frame 30000 /update failed\nquit\n",
+        )?;
+        let frames = dir.join("frames");
+        let mut drive = drive(&dir, &keys, &frames)?;
+        drive.args(["--size", "600x40", "--cwd"]).arg(&dir);
+        if let Some(system) = system {
+            drive.args(["--system", system]);
+        }
+        let output = drive.arg("ping").output()?;
+        assert!(
+            output.status.success(),
+            "drive run must exit 0: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = frames_text(&frames)?;
+        let rows: Vec<&str> = (text.lines())
+            .map(|line| line.trim_matches('"').trim().trim_start_matches("· "))
+            .collect();
+        let lead = "/reload runs through the server (yi console), and this TUI has none; quit and run `yi tui --session ";
+        let tail = format!(
+            " --session-dir {}` to load this session again from disk{kept}",
+            dir.join("sessions").display()
+        );
+        let resume = rows
+            .iter()
+            .any(|row| row.starts_with(lead) && row.ends_with(&tail));
+        assert!(resume, "no row names the resume command: {rows:?}");
+        assert!(
+            rows.contains(&yi_runtime::image::USAGE),
+            "no usage row: {rows:?}"
+        );
+        let failed = rows.iter().any(|row| {
+            row.starts_with("/update failed (exit status: 1): error: ")
+                && row.ends_with("is not the installed binary")
+        });
+        assert!(failed, "the update's failure is not said: {rows:?}");
+    }
+    Ok(())
+}

@@ -76,9 +76,9 @@ impl AgentSession {
         let (cwd, permission) = (cwd.unwrap_or_default(), self.permission_broker());
         let spills = self.spills.lock().ok().and_then(|dir| dir.clone());
         let selector = self.selector.lock().ok().and_then(|slot| slot.clone());
-        let hooks = crate::claude_hooks::Attached::of(self.claude_hooks(&cwd));
         let (rules, wall, store) = (self.rules_engine(), self.wall(), self.store_handle());
         let (shared, ext) = (Arc::clone(&self.shared), self.ext_hook());
+        let secret = self.secret_broker.lock().ok().and_then(|slot| slot.clone());
         let handoff = Arc::clone(&self.front.handoff);
         tools.into_iter().map(move |tool| {
             let cancelled = cancel.clone().unwrap_or_else(|| {
@@ -99,7 +99,7 @@ impl AgentSession {
                     .with_transcript(store.clone())
                     .with_job_owner(shared.job_owner)
                     .with_extensions(Some(ext.clone()))
-                    .with_claude_hooks(hooks.clone())
+                    .with_secret_broker(secret.clone())
                     .with_handoff(Arc::clone(&handoff)),
             ) as Arc<dyn yi_loop::AgentTool>
         })

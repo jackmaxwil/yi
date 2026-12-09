@@ -180,14 +180,14 @@ const PANES: [Pane; 24] = [
     pane(
         PaneKind::Plugins,
         plugins,
-        "panes/queue.luau:12: attempt to index nil with 'state'",
+        "panes/queue.js:12: attempt to index nil with 'state'",
     ),
     server(PaneKind::Settings),
     server(PaneKind::PluginKit),
     pane(
         PaneKind::Script,
         plugins,
-        "panes/queue.luau:12: attempt to index nil with 'state'",
+        "panes/queue.js:12: attempt to index nil with 'state'",
     ),
     pane(
         PaneKind::Design,

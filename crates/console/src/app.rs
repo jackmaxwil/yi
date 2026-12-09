@@ -36,36 +36,8 @@ struct Anim {
     start: Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestKind {
-    Initialize,
-    ListWorker,
-    ListDaemon,
-    NewSession(PaneId, String),
-    Pin(SessionId),
-    Resume(SessionId),
-    Prompt,
-    Cancel,
-    Seen,
-    Tracked(SessionId, Vec<String>, bool),
-    BranchDiff(SessionId),
-    Why(SessionId),
-    Slash(SessionId),
-    Rewind(SessionId),
-    Plan(SessionId),
-    SetConfig(SessionId),
-    Settings(PaneId, settings::Ask),
-    Manage(PaneId),
-    Sidebar,
-    Fork(PaneId),
-    Open(String),
-    Steer,
-    Shutdown,
-    Rewrite(SessionId, u64),
-    Suggest(SessionId, u64),
-    Watch(PaneId),
-    Handoff,
-}
+mod kind;
+pub use kind::RequestKind;
 
 struct Pending {
     kind: RequestKind,
@@ -114,6 +86,7 @@ pub struct App {
     /// Invariant: a `replayedTo` offset is valid only while nothing later streamed for that
     /// session; any update clears it, keeping a skip-ahead resume equal to a full replay.
     resume_offsets: HashMap<SessionId, u64>,
+    pending_prompts: HashMap<SessionId, String>,
     /// The last `_yi/event` seen per session; `None` between a resume and its first event.
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
@@ -169,6 +142,7 @@ impl App {
             accents: HashMap::new(),
             drag: None,
             resume_offsets: HashMap::new(),
+            pending_prompts: HashMap::new(),
             seq: HashMap::new(),
             replayed: std::collections::HashSet::new(),
             quit_at: None,
@@ -208,7 +182,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn note(&mut self, text: &str) {
+    pub(crate) fn note(&mut self, text: &str) {
         match self.focused_chat() {
             Some(chat) => chat.app.notice(text),
             None => self.state.banner = Some(text.to_owned()),
@@ -337,7 +311,7 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.banner = None;
-                self.pending.clear();
+                self.park_prompts();
                 self.send_request(
                     outbound,
                     RequestKind::Initialize,
@@ -350,8 +324,8 @@ impl App {
             }
             ClientEvent::Disconnected { reason } => {
                 self.state.link = Link::Disconnected { reason };
-                // Cancel correctness: nothing in flight survives the socket.
-                self.pending.clear();
+                // Cancel correctness: nothing in flight survives the socket but a prompt.
+                self.park_prompts();
                 self.dirty = true;
             }
             ClientEvent::BadFrame => {
@@ -446,6 +420,7 @@ impl App {
                 if std::mem::take(&mut self.autostart) {
                     self.autostart_session(outbound);
                 }
+                self.resend_prompts(outbound);
                 let root = self.state.root.clone();
                 self.send_request(
                     outbound,
@@ -481,9 +456,7 @@ impl App {
                     self.note("no sessions for this root — alt+n starts one");
                 }
             }
-            RequestKind::ListDaemon => {
-                self.merge_daemon_list(&result);
-            }
+            RequestKind::ListDaemon => self.merge_daemon_list(&result),
             RequestKind::Tracked(session, paths, open) => {
                 self.absorb_tracked(&session, &paths, &result, open)
             }
@@ -493,7 +466,7 @@ impl App {
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
             | RequestKind::Fork(_)
-            | RequestKind::Steer
+            | RequestKind::Steer(..)
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
@@ -505,6 +478,20 @@ impl App {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+            }
+            RequestKind::Secret(session) => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let text = result
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.fan_out(&session, || {
+                    UiEvent::Reply(Reply::SecretOutcome {
+                        ok,
+                        text: text.clone(),
+                    })
+                });
             }
             RequestKind::Rewind(session) => self.absorb_rewind(&session, &result),
             RequestKind::Plan(session) => {
@@ -545,7 +532,7 @@ impl App {
                 }
             }
             RequestKind::Resume(session) => self.finish_resume(outbound, session, &result),
-            RequestKind::Prompt => {
+            RequestKind::Prompt(_) => {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
@@ -963,6 +950,7 @@ pub mod port;
 mod review;
 mod rewrite;
 mod rows;
+mod session_open;
 mod settings;
 mod show;
 pub(crate) mod snap;

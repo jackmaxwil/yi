@@ -7,6 +7,9 @@ description: >
   "review the codebase". Do NOT use for a diff or a pull request (that is
   the review skill) or for a bug ("why does X fail" is a diagnosis).
 trigger: rate it, assess, audit, evaluate, comprehensive analysis, how good is, review the codebase
+match_phrases: |
+  action.assess-system: evaluate the design | assess the architecture | analyze the repo | analyze the codebase | rate it out
+  scope.existing-system: existing subsystem | current architecture
 ---
 
 # assess

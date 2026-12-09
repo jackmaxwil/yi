@@ -1,11 +1,13 @@
 //! The Panes panel's list: the session's panes under the place each is in, a press that
 //! goes to one, a cross that closes one, and the kinds with something to show not yet open.
 
+use yd_core::feed::{FeedEvent, WEB};
 use yd_core::grid::layout::Size;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::row::Row;
 use yd_ui::grid_view::view::Grips;
 use yd_ui::win::dispatch;
 
@@ -98,11 +100,11 @@ fn the_panel_lists_the_sessions_panes_under_the_place_each_is_in() -> Check {
     assert_eq!(
         work,
         [
+            "Browser, in front",
             "Changes, in front",
             "Code, in front",
             "Remote desktop, in front",
             "Report, in front",
-            "Web app, in front",
         ]
     );
     // The session has child agents: Agents came by itself as a tab behind Files, not seen.
@@ -214,6 +216,41 @@ fn a_kind_not_open_opens_as_show_does_and_a_cross_closes_with_no_hole() -> Check
     drop(hub);
     let chat = row_of(&panel, "Chat")?;
     assert!(!live(&panel, &format!("{chat}.close")), "chat cannot close");
+    Ok(())
+}
+
+/// Dies with no Browser to find in the panel: with a page open and no pane of it, the panel
+/// offers it by that name, and a press draws it with its buttons and address field.
+#[test]
+fn the_panel_offers_the_browser_and_a_press_opens_it_with_its_bar() -> Check {
+    let mut runtime = settled("shell/mockup")?;
+    let page = Row::new("page:0").text("url", "http://localhost:5173/");
+    runtime.update(move |win, _| dispatch(win, Msg::Feed(WEB, FeedEvent::Upsert(page.clone()))));
+    rest(&mut runtime);
+    open(&mut runtime);
+    let shown = row_of(&runtime, "Browser")?;
+    tap(&mut runtime, &format!("{shown}.close"))?;
+    let closed = under(&by_place(&runtime), "closed");
+    assert!(
+        closed.contains(&"Browser, not open".to_owned()),
+        "{closed:?}"
+    );
+    tap(&mut runtime, "grid.panel.kind.web")?;
+    assert!(!live(&runtime, PANEL), "the panel closed");
+    assert!(
+        kinds(&runtime)?.contains(&PaneKind::Web),
+        "the Browser is drawn"
+    );
+    let web = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let mut panes = hub.model.grid.panes.iter();
+        let found = panes.find(|pane| pane.kind == PaneKind::Web);
+        found.map(|pane| pane.id).ok_or("no Browser pane")?
+    };
+    for part in ["back", "forward", "reload", "address.input"] {
+        let key = format!("web-{}.{part}", web.0);
+        assert!(live(&runtime, &key), "no {key}");
+    }
     Ok(())
 }
 

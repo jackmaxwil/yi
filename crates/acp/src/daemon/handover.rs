@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -22,48 +21,17 @@ use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 /// Boot, the restore and the ready line; past this the successor is killed and the old server
 /// resumes.
 const READY: Duration = Duration::from_secs(RESTORE_TIMEOUT.as_secs() + 30);
-const PROBE: Duration = Duration::from_secs(10);
 /// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
 /// idle before its worker stops counting it as running, and some blockers end with no report.
 const RETRY: Duration = Duration::from_secs(2);
 const RESTARTING: &str = "the server is restarting onto a new build; nothing was sent; retry";
 
-/// The file at the path a process started from, as it was then.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: (i64, i64),
-}
+use yi_runtime::image::Stamp;
 
-fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(Stamp {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        len: meta.len(),
-        mtime: (meta.mtime(), meta.mtime_nsec()),
-    })
-}
-
-/// Invariant: the path is read once at boot; on Linux `current_exe` of a replaced file names a
-/// deleted one, and on macOS it names the new file, so neither may be asked again.
+/// The server's own file, read once at boot, and the hard link its workers start from.
+#[derive(Default)]
 pub(crate) struct Image {
-    pub(crate) path: PathBuf,
-    started: Option<Stamp>,
     pinned: Option<PathBuf>,
-}
-
-impl Default for Image {
-    fn default() -> Self {
-        let path = std::env::current_exe().unwrap_or_default();
-        Self {
-            started: stamp(&path),
-            path,
-            pinned: None,
-        }
-    }
 }
 
 impl Image {
@@ -84,14 +52,21 @@ impl Image {
         }
         let pin = dir.join(format!("{name}{}", std::process::id()));
         let _stale = std::fs::remove_file(&pin);
-        if std::fs::hard_link(&self.path, &pin).is_ok() && stamp(&pin) == self.started {
+        let boot = yi_runtime::image::boot();
+        if std::fs::hard_link(&boot.path, &pin).is_ok()
+            && yi_runtime::image::stamp(&pin) == boot.started
+        {
             self.pinned = Some(pin);
         }
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &yi_runtime::image::boot().path
+    }
+
     /// What a worker starts from: the pin, or the path when no link could be made.
     pub(crate) fn spawned(&self) -> &Path {
-        self.pinned.as_deref().unwrap_or(&self.path)
+        self.pinned.as_deref().unwrap_or(self.path())
     }
 
     pub(crate) fn unpin(&self) {
@@ -100,19 +75,18 @@ impl Image {
         }
     }
 
-    /// The file now at the image's path, when it is not the one this process started from.
     pub(crate) fn stale(&self) -> Option<Stamp> {
-        let now = stamp(&self.path)?;
-        (Some(now) != self.started).then_some(now)
+        yi_runtime::image::boot().stale()
     }
 }
 
-/// What asked for the upgrade: a request answered either way (true accepts kernel loss), a
-/// connecting client whose `initialize` is answered only if this server stays, or a pending one.
+/// What asked: a request answered either way (true accepts kernel loss), a connecting client
+/// answered only if this server stays, a pending one, or a slash line, answered as text.
 pub(crate) enum Trigger {
     Asked(ClientId, Value, bool),
     Connect(ClientId, Value, Value),
     Idle,
+    Slash(ClientId, Value, bool),
 }
 
 /// An upgrade a blocker refused, for the file `stamp` names; new turns are never held back for
@@ -228,9 +202,132 @@ fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Clears the `/update` flag however its run ends, a panic included.
+struct Running(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn said(id: Value, text: String) -> String {
+    result_frame(id, crate::method::text(text))
+}
+
 impl Supervisor {
+    /// `/update`, `/update status`, `/reload project` and `/reload all` are this server's own;
+    /// false hands the line to its session's worker, `/reload` of that one session included.
+    pub(crate) async fn app_slash(
+        &mut self,
+        client: ClientId,
+        id: Option<&Value>,
+        frame: &Value,
+    ) -> bool {
+        let line = frame.pointer("/params/line").and_then(Value::as_str);
+        let mut words: Vec<&str> = line.unwrap_or_default().split_whitespace().collect();
+        let accept = words.contains(&"--accept-kernel-loss");
+        words.retain(|word| *word != "--accept-kernel-loss");
+        let Some(id) = id.cloned() else { return false };
+        match words.as_slice() {
+            ["update"] => self.update(client, id, frame, accept),
+            ["update", "status"] => self.send_client(client, said(id, self.status(client))),
+            ["reload", "project"] => match self.root_of(frame) {
+                Some(cwd) => {
+                    let ask = json!({"params": {"cwd": cwd, "acceptKernelLoss": accept}});
+                    self.replace(client, Some(id), &ask, true).await;
+                }
+                None => self.send_client(client, said(id, "unknown sessionId".to_owned())),
+            },
+            ["reload", "all"] => {
+                let _queued = self
+                    .input
+                    .send(Input::Upgrade(Trigger::Slash(client, id, accept)));
+            }
+            ["reload"] => return false,
+            ["update" | "reload", ..] => {
+                let usage = yi_runtime::image::USAGE.to_owned();
+                self.send_client(client, said(id, usage));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Runs `<image> update` off the loop, each line it prints a notice to the asking session; a
+    /// file it put at this server's path is then moved onto as `/reload all` does.
+    fn update(&self, client: ClientId, id: Value, frame: &Value, accept: bool) {
+        if self.swap.updating.swap(true, Ordering::SeqCst) {
+            let busy = "an /update is already running; its lines go to the session that asked";
+            return self.send_client(client, said(id, busy.to_owned()));
+        }
+        let session = frame.pointer("/params/sessionId").and_then(Value::as_str);
+        let session = session.unwrap_or_default().to_owned();
+        let (input, updating) = (self.input.clone(), Arc::clone(&self.swap.updating));
+        tokio::task::spawn_blocking(move || {
+            let running = Running(updating);
+            let boot = yi_runtime::image::boot();
+            let notice = |line: String| {
+                let notice = crate::update::notice(line);
+                let frame = crate::update::update_notification(&session, notice);
+                let _shown = input.send(Input::Answer(client, frame.to_string()));
+            };
+            let within = yi_runtime::image::UPDATE_MAX;
+            let ran = yi_runtime::image::update(&boot.path, true, within, notice);
+            drop(running);
+            let last = ran.last.join(" / ");
+            let failed = |why: String| format!("update failed ({why}): {last}");
+            let answer = match ran.status {
+                _ if boot.stale().is_some() => {
+                    let _queued = input.send(Input::Upgrade(Trigger::Slash(client, id, accept)));
+                    return;
+                }
+                Ok(status) if status.success() => {
+                    format!("nothing new was put at {}", boot.path.display())
+                }
+                Ok(status) => failed(status.to_string()),
+                Err(why) => failed(why),
+            };
+            let answer = format!("{answer}; this server keeps serving");
+            let _queued = input.send(Input::Answer(client, said(id, answer)));
+        });
+    }
+
+    fn status(&self, client: ClientId) -> String {
+        let (version, path) = (
+            &self.options.agent_version,
+            self.swap.image.path().display(),
+        );
+        let pid = std::process::id();
+        let mut rows = vec![format!("server pid {pid} serves yi {version} from {path}")];
+        rows.push(match self.swap.image.stale() {
+            Some(_) => format!("{path} was replaced since; /update or /reload all moves onto it"),
+            None => format!("{path} is still the file the server started from"),
+        });
+        let mut moved: Vec<String> = (self.swap.binaries.iter())
+            .map(|(root, binary)| format!("project {root} runs {}", binary.display()))
+            .collect();
+        moved.sort_unstable();
+        rows.extend(moved);
+        if let Some(pending) = &self.swap.pending {
+            let waiting = pending.waiting.waiting.join("; ");
+            rows.push(format!("upgrade waits on: {waiting}"));
+        }
+        if let Some(build) = self.swap.versions.get(&client) {
+            rows.push(format!("this client: {build}"));
+        }
+        rows.join("\n")
+    }
+
     /// The answer names an upgrade this server waits to make, and what it waits on.
     pub(crate) fn initialize(&mut self, client: ClientId, id: Value, frame: &Value) {
+        let info = frame.pointer("/params/clientInfo");
+        let field = |key: &str| info.and_then(|info| info.get(key)).and_then(Value::as_str);
+        if let (Some(name), Some(version)) = (field("name"), field("version")) {
+            self.swap
+                .versions
+                .insert(client, format!("{name} {version}"));
+        }
         let requested = frame
             .pointer("/params/protocolVersion")
             .and_then(Value::as_u64)
@@ -264,7 +361,11 @@ async fn aside(sup: &mut Supervisor, event: Input, stop: &mut bool) {
                 sup.send_client(client, error_frame(id, BUSY, RESTARTING));
             }
         }
-        Input::Upgrade(Trigger::Asked(client, id, _) | Trigger::Connect(client, id, _)) => {
+        Input::Upgrade(
+            Trigger::Asked(client, id, _)
+            | Trigger::Connect(client, id, _)
+            | Trigger::Slash(client, id, _),
+        ) => {
             sup.send_client(client, error_frame(id, BUSY, RESTARTING));
         }
         Input::Upgrade(Trigger::Idle) => {
@@ -419,6 +520,7 @@ pub(crate) async fn restore(
     sup: &mut Supervisor,
     rx: &mut mpsc::UnboundedReceiver<Input>,
     record: &DaemonHandover,
+    said: Option<&str>,
     stop: &mut bool,
 ) -> (Vec<String>, Vec<String>) {
     let mut failed = Vec::new();
@@ -430,7 +532,10 @@ pub(crate) async fn restore(
                 .insert(root.cwd.clone(), PathBuf::from(binary));
         }
         match sup.spawn_worker(&root.cwd) {
-            Ok(()) => drop(params.insert(root.cwd.clone(), json!({"sessions": root.sessions}))),
+            Ok(()) => {
+                let asked = json!({"sessions": root.sessions, "said": said});
+                drop(params.insert(root.cwd.clone(), asked));
+            }
             Err(why) => failed.push(format!("{}: {why}", root.cwd)),
         }
     }
@@ -454,33 +559,17 @@ pub(crate) async fn restore(
     (loaded, failed)
 }
 
-/// Runs `<image> --version`: a file that cannot start, or cannot read the user's config, is
-/// refused before anything is retired.
+/// A file that cannot start, or cannot read the user's config, is refused before anything is
+/// retired.
 async fn probe(image: &Path) -> Result<(), String> {
-    let mut command = tokio::process::Command::new(image);
-    command
-        .arg("--version")
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(PROBE, command.output()).await;
-    let cannot = |why: String| format!("{} cannot start: {why}", image.display());
-    let output = output
-        .map_err(|_| {
-            cannot(format!(
-                "no answer to --version within {} s",
-                PROBE.as_secs()
-            ))
-        })?
-        .map_err(|error| cannot(error.to_string()))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    Err(cannot(format!(
-        "--version {}: {}",
-        output.status,
-        said.trim()
-    )))
+    let path = image.to_path_buf();
+    let answered = tokio::task::spawn_blocking(move || yi_runtime::image::version(&path)).await;
+    let why = match answered {
+        Ok(Ok(_)) => return Ok(()),
+        Ok(Err(why)) => why,
+        Err(error) => error.to_string(),
+    };
+    Err(format!("{} cannot start: {why}", image.display()))
 }
 
 /// Starts the successor on the listening socket and reads its one ready line.
@@ -491,7 +580,7 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .listener
         .try_clone()
         .map_err(|error| error.to_string())?;
-    let mut command = tokio::process::Command::new(&sup.swap.image.path);
+    let mut command = tokio::process::Command::new(sup.swap.image.path());
     command
         .arg("serve")
         .arg("--socket")
@@ -504,7 +593,7 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .process_group(0);
     let mut child = command
         .spawn()
-        .map_err(|error| format!("{}: {error}", sup.swap.image.path.display()))?;
+        .map_err(|error| format!("{}: {error}", sup.swap.image.path().display()))?;
     let stdout = child.stdout.take().ok_or("the successor has no stdout")?;
     let line = tokio::time::timeout(READY, BufReader::new(stdout).lines().next_line()).await;
     let ready = match line {
@@ -558,7 +647,7 @@ async fn attempt(
         return Err((why.clone(), Then::Wait(vec![why])));
     }
     if sup.swap.image.pinned.is_none() {
-        let path = sup.swap.image.path.display();
+        let path = sup.swap.image.path().display();
         let why = format!(
             "no hard link to {path} could be made beside the socket, so a successor that failed would leave its projects to restart on the new build"
         );
@@ -566,7 +655,7 @@ async fn attempt(
     }
     let stamp = sup.swap.image.stale();
     if sup.swap.probed != stamp {
-        probe(&sup.swap.image.path)
+        probe(sup.swap.image.path())
             .await
             .map_err(|why| (why, Then::Remember))?;
         sup.swap.probed = stamp;
@@ -640,11 +729,11 @@ async fn attempt(
         if served.writer.is_none() {
             resume_ledger(sup, served);
         }
-        let (_, failed) = restore(sup, rx, &record, stop).await;
+        let (_, failed) = restore(sup, rx, &record, None, stop).await;
         for root in &prepared {
             let generation = sup.workers.get(root).map_or(0, |worker| worker.generation);
             let binary = sup.swap.binaries.get(root).cloned();
-            let binary = binary.unwrap_or_else(|| sup.swap.image.path.clone());
+            let binary = binary.unwrap_or_else(|| sup.swap.image.path().to_path_buf());
             let _sessions = sup.notify_replaced(root, generation, &binary);
         }
         reaccept(sup, served, stop)?;
@@ -687,6 +776,10 @@ pub(crate) async fn upgrade(
     served: &mut Served,
     trigger: Trigger,
 ) -> bool {
+    if sup.swap.updating.load(Ordering::SeqCst) {
+        held_for_update(sup, trigger);
+        return false;
+    }
     let mut stop = false;
     let stamp = sup.swap.image.stale();
     let gone = stamp.is_none() || stamp == sup.swap.upgrade_failed;
@@ -705,11 +798,13 @@ pub(crate) async fn upgrade(
             return false;
         }
         Trigger::Idle if sup.swap.pending.is_none() => return false,
-        Trigger::Asked(..) | Trigger::Connect(..) | Trigger::Idle => {}
+        Trigger::Asked(..) | Trigger::Connect(..) | Trigger::Idle | Trigger::Slash(..) => {}
     }
     let pending = sup.swap.pending.as_ref();
-    let accept = matches!(trigger, Trigger::Asked(_, _, true))
-        || pending.is_some_and(|pending| pending.accept_kernel_loss);
+    let accept = matches!(
+        trigger,
+        Trigger::Asked(_, _, true) | Trigger::Slash(_, _, true)
+    ) || pending.is_some_and(|pending| pending.accept_kernel_loss);
     let outcome = attempt(sup, rx, served, &mut stop, accept).await;
     if stop {
         let _ = sup.input.send(Input::Shutdown);
@@ -720,8 +815,16 @@ pub(crate) async fn upgrade(
             let ready = serde_json::to_value(ready).unwrap_or_default();
             sup.send_client(client, result_frame(id, ready));
         }
+        (Ok(ready), Trigger::Slash(client, id, _)) => {
+            let (pid, version, loaded) = (ready.pid, ready.version, ready.sessions.len());
+            let moved = format!(
+                "server pid {pid} now serves yi {version}; {loaded} session(s) loaded again"
+            );
+            sup.send_client(client, said(id, moved));
+        }
         (Ok(_), Trigger::Connect(..) | Trigger::Idle) => {}
-        (Err((why, Then::Wait(waiting))), trigger) => {
+        // Invariant: only a replaced file is waited for; a reload onto the same one is refused.
+        (Err((_, Then::Wait(waiting))), trigger) if stamp.is_some() => {
             let pending = sup.swap.pending.get_or_insert_with(|| Pending {
                 waiting: AcpUpgradeWaiting::default(),
                 accept_kernel_loss: false,
@@ -730,20 +833,9 @@ pub(crate) async fn upgrade(
             });
             pending.accept_kernel_loss |= accept;
             pending.waiting.waiting = waiting;
-            let data = serde_json::to_value(&pending.waiting).unwrap_or_default();
+            let waiting = pending.waiting.clone();
             arm(sup);
-            match trigger {
-                Trigger::Asked(client, id, _) => {
-                    let held = format!(
-                        "server upgrade held until these finish: {why}; it then runs by itself"
-                    );
-                    let error = json!({"code": BUSY, "message": held, "data": data});
-                    let line = json!({"jsonrpc": "2.0", "id": id, "error": error});
-                    sup.send_client(client, line.to_string());
-                }
-                Trigger::Connect(client, id, frame) => sup.initialize(client, id, &frame),
-                Trigger::Idle => {}
-            }
+            tell_held(sup, trigger, &waiting);
         }
         (Err((why, then)), trigger) => {
             if let Then::Remember = then {
@@ -755,6 +847,7 @@ pub(crate) async fn upgrade(
                 Trigger::Asked(client, id, _) => {
                     sup.send_client(client, error_frame(id, BUSY, &refused));
                 }
+                Trigger::Slash(client, id, _) => sup.send_client(client, said(id, refused)),
                 Trigger::Connect(client, id, frame) => {
                     note(&sup.options.socket, &refused);
                     sup.initialize(client, id, &frame);
@@ -764,6 +857,38 @@ pub(crate) async fn upgrade(
         }
     }
     !staying
+}
+
+/// Invariant: a handover while `/update`'s child runs would wait on it to drop the runtime; the
+/// child's own move comes once it is done, after the flag is cleared.
+fn held_for_update(sup: &mut Supervisor, trigger: Trigger) {
+    if let Trigger::Idle = trigger
+        && let Some(pending) = &mut sup.swap.pending
+    {
+        pending.armed = false;
+        arm(sup);
+    }
+    let waiting = AcpUpgradeWaiting {
+        waiting: vec!["an /update is running".to_owned()],
+        extra: serde_json::Map::new(),
+    };
+    tell_held(sup, trigger, &waiting);
+}
+
+fn tell_held(sup: &mut Supervisor, trigger: Trigger, waiting: &AcpUpgradeWaiting) {
+    let why = waiting.waiting.join("; ");
+    let held = format!("server upgrade held until these finish: {why}; it then runs by itself");
+    match trigger {
+        Trigger::Asked(client, id, _) => {
+            let data = serde_json::to_value(waiting).unwrap_or_default();
+            let error = json!({"code": BUSY, "message": held, "data": data});
+            let line = json!({"jsonrpc": "2.0", "id": id, "error": error});
+            sup.send_client(client, line.to_string());
+        }
+        Trigger::Slash(client, id, _) => sup.send_client(client, said(id, held)),
+        Trigger::Connect(client, id, frame) => sup.initialize(client, id, &frame),
+        Trigger::Idle => {}
+    }
 }
 
 /// A successor's boot: the old server's roots are loaded again before anyone is accepted, then
@@ -780,7 +905,10 @@ pub(crate) async fn adopt(
         return;
     };
     let mut stop = false;
-    let (sessions, failed) = restore(sup, rx, &record, &mut stop).await;
+    let (pid, version) = (std::process::id(), &sup.options.agent_version);
+    let moved =
+        format!("server pid {pid} now serves yi {version}; this session loaded again from disk");
+    let (sessions, failed) = restore(sup, rx, &record, Some(&moved), &mut stop).await;
     sup.persist();
     if stop {
         let _ = sup.input.send(Input::Shutdown);
@@ -794,7 +922,7 @@ fn ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) -> AcpSer
     AcpServerReplaceResult {
         pid: std::process::id(),
         version: sup.options.agent_version.clone(),
-        binary: sup.swap.image.path.display().to_string(),
+        binary: sup.swap.image.path().display().to_string(),
         sessions,
         failed,
         extra: serde_json::Map::new(),

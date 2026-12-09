@@ -542,7 +542,7 @@ const FORK_CEILING_PERCENT: u64 = 80;
 pub(super) fn seed_for_fork(
     parent: &dyn Fn() -> Vec<AgentMessage>,
     fork: super::Fork,
-    window: u64,
+    model: &yi_types::model::Model,
 ) -> Vec<AgentMessage> {
     let wanted = match fork {
         super::Fork::None => return Vec::new(),
@@ -571,8 +571,10 @@ pub(super) fn seed_for_fork(
             .unwrap_or(0)
     });
     let tail = parent.get(start..).unwrap_or_default();
+    let window = model.context_window;
+    let reserve = yi_context::Settings::default().reserve_for(model).0;
     let share = window.saturating_mul(FORK_CEILING_PERCENT) / 100;
-    let below = window.saturating_sub(yi_context::Settings::default().reserve_tokens.0);
+    let below = window.saturating_sub(reserve);
     let (budget, rule) = if share <= below {
         (
             share,
@@ -676,7 +678,12 @@ mod tests {
                 AgentMessage::user_input(UserContent::Text("now".to_owned()), 0),
             ]
         };
-        let seed = seed_for_fork(&parent, Fork::All, 32_768);
+        let model = yi_types::model::Model {
+            max_tokens: 0,
+            context_window: 32_768,
+            ..yi_ai::faux::faux_model()
+        };
+        let seed = seed_for_fork(&parent, Fork::All, &model);
         let notice = seed.first().map(|m| format!("{m:?}")).unwrap_or_default();
         assert_eq!(seed.len(), 2, "only the last turn fits: {seed:?}");
         assert!(

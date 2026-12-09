@@ -34,13 +34,20 @@ pub(crate) fn soften(buffer: &mut ratatui::buffer::Buffer, rect: Rect, theme: &T
     }
 }
 
+const REASON_CHARS: usize = 96;
+
 pub(crate) fn banner_spans(app: &App, theme: &Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     match &app.state.link {
         Link::Connecting => spans.push(Span::styled(" connecting… ", theme.dim_style())),
         Link::Connected => {}
         Link::Disconnected { reason } => {
-            let short: String = reason.chars().take(28).collect();
+            // Incident: a cut at 28 showed a refused ssh as `link exit status: 255: Contr`; ssh's
+            // own sentence leads the reason and needs the room.
+            let mut short: String = reason.chars().take(REASON_CHARS).collect();
+            if reason.chars().nth(REASON_CHARS).is_some() {
+                short.push('…');
+            }
             spans.push(Span::styled(
                 format!(" ✕ disconnected: {short} "),
                 Style::default().fg(theme.error),

@@ -341,6 +341,41 @@ pub struct AcpPromptResult {
     pub queue_place: Option<u64>,
 }
 
+/// A `session/prompt`'s `_meta.yi.requestId`, chosen by the client: a resend carrying it is
+/// answered with the first answer and inserts nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PromptRequestId(String);
+
+impl PromptRequestId {
+    /// Invariant: the id is written into the session log, so a client cannot grow it unbounded.
+    pub const MAX_BYTES: usize = 256;
+
+    pub fn new(id: String) -> Result<Self, String> {
+        match id.len() {
+            0 => Err("_meta.yi.requestId is empty".to_owned()),
+            len if len > Self::MAX_BYTES => Err(format!(
+                "_meta.yi.requestId is {len} bytes; at most {} are kept",
+                Self::MAX_BYTES
+            )),
+            _ => Ok(Self(id)),
+        }
+    }
+}
+
+/// `custom{prompt_request}`: written once the prompt's `user_message` is in the log, so a worker
+/// rebuilt from the file answers a resend; `message_id` is the id the first answer named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptRequestRecord {
+    pub request_id: PromptRequestId,
+    pub message_id: String,
+}
+
+impl crate::entry::CustomRecord for PromptRequestRecord {
+    const TYPE: &'static str = "prompt_request";
+}
+
 /// `session/request_permission` request params.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
