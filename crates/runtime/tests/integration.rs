@@ -154,6 +154,7 @@ mod warm_checks;
 mod watcher_e2e;
 mod web_search;
 mod worker_prompt;
+mod workspace_binding;
 mod write_scope;
 
 /// A real `pytest -v` run (#1153): 32,955 B, its FAILED row at line 223 of 419 and the verdict

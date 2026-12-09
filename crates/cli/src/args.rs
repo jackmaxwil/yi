@@ -603,9 +603,8 @@ pub(super) fn parse_from(
     let (mut record, mut snap, mut size, mut session) = (None, None, None, None);
     let (mut eval, mut deadline, mut accept_kernel_loss, mut continue_leaf) =
         (false, None, false, false);
-    let (mut schema, mut check) = (None, Vec::new());
+    let (mut schema, mut check, mut role) = (None, Vec::new(), None);
     let mut stats_flags = stats::Flags::default();
-    let mut role = None;
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
@@ -666,6 +665,7 @@ pub(super) fn parse_from(
             Long("by") if command == "stats" => stats_flags.by = Some(parser.value()?.string()?),
             Long("top") if command == "stats" => stats_flags.top = Some(parser.value()?.string()?),
             Long("role") if command == "models" => role = Some(parser.value()?.string()?),
+            Long("show") if command == "bind" => {}
             Value(value) => {
                 let value = value.string()?;
                 if command.is_empty() {

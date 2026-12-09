@@ -25,6 +25,7 @@ _yi() {
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
         'worker:swap a running worker for a fresh binary'
+        'bind:bind this checkout to the machine its sessions live on'
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
         'version:print the version'
@@ -86,6 +87,7 @@ _yi() {
         '--since[after stats: fold the sessions of this window]:span:'
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'
+        '--show[with bind: print the workspace id and home of this checkout]'
         '--role[after models recommend: only this role]:role:'
     )
     _arguments -C $flags '1: :->command' '*:: :->rest'

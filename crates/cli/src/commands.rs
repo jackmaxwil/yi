@@ -5,6 +5,9 @@ use crate::{
     worker,
 };
 
+#[path = "bind.rs"]
+mod bind;
+
 pub(crate) enum Route {
     Run(fn(&Args) -> i32),
     /// Invariant: answered in `main` before the shared flags parse, so it lands here only when
@@ -56,6 +59,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
     Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },
+    Verb { name: "bind", route: Run(bind::run), words: Any, summary: "bind this checkout to the machine its sessions live on" },
     Verb { name: "console", route: Run(run_console_command), words: Only(&[]), summary: "open the workspace shell" },
     Verb { name: "tui", route: Run(run_tui), words: Any, summary: "open the solo terminal UI" },
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },
@@ -119,6 +123,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "since", value: Some("span"), summary: "after stats: fold the sessions of this window" },
     Flag { name: "by", value: Some("axis"), summary: "after stats: group by model, upstream, day, prices, plan or skills" },
     Flag { name: "top", value: Some("n"), summary: "after stats: list the n costliest sessions" },
+    Flag { name: "show", value: None, summary: "with bind: print the workspace id and home of this checkout" },
     Flag { name: "role", value: Some("role"), summary: "after models recommend: only this role" },
 ];
 
@@ -253,7 +258,11 @@ mod tests {
                 _ => "x",
             };
             let flag = format!("--{name}");
-            let verb = if *name == "role" { "models" } else { "stats" };
+            let verb = match *name {
+                "role" => "models",
+                "show" => "bind",
+                _ => "stats",
+            };
             let argv = ["yi", verb, flag.as_str()];
             let parsed = crate::args::parse_from(argv.into_iter().chain(value.map(|_| sample)));
             if let Err(error) = parsed {
