@@ -78,6 +78,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         pace: reveal_pace(args),
         follow: configured_follow(),
         assist: native_assist(args),
+        start_notice: crate::last_good_notice(),
     };
     let control = match control(args) {
         Ok(control) => control,
