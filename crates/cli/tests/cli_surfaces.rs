@@ -2999,15 +2999,71 @@ fn stats_rolls_sessions_up_by_day_and_window() -> TestResult {
         reason = "the fixture is restamped to this instant so a `--since` window sees it"
     )]
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?);
+    // Two replies turned into errors, so the host's error count has something to count.
+    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?).replacen(
+        "\"stopReason\":\"toolUse\"",
+        "\"stopReason\":\"error\"",
+        2,
+    );
     with_priced_sessions(&workspace, &fresh)?;
     let recent = rolled(
         &workspace,
         &["stats", "--since", "1d", "--by", "upstream", "--json"],
     )?;
+    let row = &recent["rows"][0];
     assert_eq!(recent["rows"].as_array().map(Vec::len), Some(1), "{recent}");
-    assert_eq!(recent["rows"][0]["key"], "Together", "{recent}");
-    assert_eq!(recent["rows"][0]["requests"], 30, "{recent}");
+    assert_eq!(
+        row["key"], "Together openrouter/z-ai/glm-5.3-flash",
+        "{recent}"
+    );
+    assert_eq!(row["requests"], 30, "{recent}");
+    assert_eq!(row["errors"], 2, "{recent}");
+    // $0.0653525 over 1,162,496 prompt tokens, summed from the fixture by Python.
+    let per_million = row["perMillionPrompt"].as_f64().ok_or("no $/M")?;
+    assert!((per_million - 0.056_217_4).abs() < 1e-6, "{recent}");
+    Ok(())
+}
+
+/// Dies when a host switch goes uncounted or is charged to the host it left: the session's last
+/// reply alone is rewritten to Wafer, so OpenRouter moved the route once, onto Wafer.
+#[test]
+fn stats_counts_each_host_switch_on_the_host_it_moved_to() -> TestResult {
+    let workspace = Workspace::new("rollup-switches")?;
+    let host = "\"details\":{\"provider\":\"Together\"}";
+    let mut replies = TOGETHER.split(host);
+    let head: Vec<&str> = replies.by_ref().take(30).collect();
+    let rest: Vec<&str> = replies.collect();
+    let moved = format!(
+        "{}{}{}",
+        head.join(host),
+        host.replace("Together", "Wafer"),
+        rest.join(host)
+    );
+    with_priced_sessions(&workspace, &moved)?;
+    let rows = rolled(&workspace, &["stats", "--by", "upstream", "--json"])?;
+    let switches = |key: &str| {
+        rows["rows"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["key"] == key)
+                .map(|row| (row["requests"].clone(), row["switches"].clone()))
+        })
+    };
+    let glm = "openrouter/z-ai/glm-5.3-flash";
+    assert_eq!(
+        switches(&format!("Wafer {glm}")),
+        Some((json!(1), json!(1))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Together {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Fireworks {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
     Ok(())
 }
 

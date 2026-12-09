@@ -350,11 +350,14 @@ impl ProviderStream {
             .map(str::to_owned)
     }
 
-    fn avoided_upstream(&self, model: &Model) -> Option<String> {
-        let advice = self.advice()?;
-        advice
-            .avoid(yi_session::now_ms(), &model.route())
+    fn avoided_upstreams(&self, model: &Model) -> Vec<String> {
+        self.advice().map_or_else(Vec::new, |advice| {
+            (advice
+                .avoid(yi_session::now_ms(), &model.route())
+                .into_iter())
             .map(str::to_owned)
+            .collect()
+        })
     }
 }
 
@@ -435,7 +438,7 @@ impl ProviderStream {
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
             pin: self.pinned_upstream(model),
-            avoid: self.avoided_upstream(model),
+            avoid: self.avoided_upstreams(model),
             stop: Some(signal.cut_flag()),
             extra_headers: openai_extra(model, &credential),
             oauth,
@@ -450,6 +453,7 @@ impl ProviderStream {
                     stop: Some(signal.cut_flag()),
                     oauth,
                     claude_code: oauth && model.provider == "anthropic",
+                    session_id: self.session_id.clone(),
                     extra_headers: credential.headers.clone(),
                     ..AnthropicOptions::default()
                 };

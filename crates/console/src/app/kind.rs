@@ -11,7 +11,7 @@ pub enum RequestKind {
     NewSession(PaneId, String),
     Pin(SessionId),
     Resume(SessionId),
-    Prompt,
+    Prompt(super::chat::Resend),
     Cancel,
     Seen,
     Tracked(SessionId, Vec<String>, bool),
