@@ -864,3 +864,4 @@ fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_co
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
 ACP v2 server | `acp_protocol::a_resent_prompt_is_answered_once_across_a_worker_restart` (T2)
 ACP v2 server | `remote_attach::two_attached_clients_see_the_same_twelve_messages` (T2)
+ACP v2 server | `remote_attach::a_client_a_revision_away_is_refused_by_name_at_initialize` (T2)

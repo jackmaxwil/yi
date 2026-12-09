@@ -575,6 +575,11 @@ pub fn run_console_command(args: &Args) -> i32 {
             || yi_console::client::Dial::Socket(socket.clone()),
             |host| yi_console::client::Dial::Program(ssh_link(host)),
         ),
+        version: env!("ARCHITECTURE_VERSION").to_owned(),
+        update_daemon: remote.map_or_else(
+            || "yi update".to_owned(),
+            |host| format!("ssh {host} yi update"),
+        ),
         root: effective_cwd(args).display().to_string(),
         autostart: !args.headless,
         auto_side: config()
