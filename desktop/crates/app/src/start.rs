@@ -22,7 +22,7 @@ use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL_ASKS;
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
-use yd_core::wire::client::{Client, Clock, Config};
+use yd_core::wire::client::{Client, Clock, Config, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::browser::{self, Chrome};
@@ -278,12 +278,11 @@ pub fn start(win: &mut Win, app: AppHandle<Win>, native: bool) {
         sender.clone(),
         server::clock(),
     )));
+    let start = server::starter(server::installed_yi().unwrap_or_else(|missing| missing.fallback));
     let config = Config {
-        socket,
+        link: Box::new(UnixLink::new(socket, Some(start))),
         poll: Some(POLL),
-        start: Some(server::starter(
-            server::installed_yi().unwrap_or_else(|missing| missing.fallback),
-        )),
+        client: APP,
     };
     if let Ok(mut run) = running.try_borrow_mut() {
         match Client::spawn(config, sender, run.clock.clone()) {
@@ -760,9 +759,9 @@ mod tests {
         let clock: Clock = std::sync::Arc::new(|| Millis(0));
         let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());
         let config = Config {
-            socket: socket.clone(),
+            link: Box::new(UnixLink::new(socket.clone(), None)),
             poll: None,
-            start: None,
+            client: APP,
         };
         running.client = Some(Client::spawn(config, sender, clock)?);
         let running = Rc::new(RefCell::new(running));
