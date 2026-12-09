@@ -604,5 +604,9 @@
   "wire::SessionStats": "#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = \"camelCase\")] pub struct SessionStats { pub message_count: u64, pub cached_tokens: i64, pub uncached_tokens: i64, pub total_tokens: i64, pub cost_total: f64, #[serde(default, skip_serializing_if = \"std::ops::Not::not\")] pub unknown_usage: bool, }",
   "wire::Unknown": "#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(transparent)] pub struct Unknown<K>(Map<String, Value>, #[serde(skip)] PhantomData<fn() -> K>);",
   "wire::UnknownFact": "#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(transparent)] pub struct UnknownFact(Map<String, Value>);",
-  "wire::UnknownMutation": "#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(transparent)] pub struct UnknownMutation(Map<String, Value>);"
+  "wire::UnknownMutation": "#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(transparent)] pub struct UnknownMutation(Map<String, Value>);",
+  "workspace::Bindings": "#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(transparent)] pub struct Bindings(pub BTreeMap<WorkspaceId, Home>);",
+  "workspace::Home": "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(from = \"String\", into = \"String\")] pub enum Home { Local, Host(String), }",
+  "workspace::WorkspaceId": "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)] #[serde(transparent)] pub struct WorkspaceId(String);",
+  "workspace::Workspaces": "#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(transparent)] pub struct Workspaces(pub BTreeMap<WorkspaceId, String>);"
 }
