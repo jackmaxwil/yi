@@ -253,7 +253,9 @@ fn a_remote_childs_command_stops_when_its_parent_is_gone() -> TestResult {
     wait_for(Duration::from_secs(60), || started.exists())?;
     let pid = std::fs::read_to_string(far.remote.join("pid"))?;
     drop(client);
-    wait_for(Duration::from_secs(20), || !alive(pid.trim()))?;
+    wait_for(Duration::from_secs(20), || {
+        matches!(crate::acp_check::alive(pid.trim()), Ok(false))
+    })?;
     std::thread::sleep(Duration::from_secs(5));
     assert!(
         !finished.exists(),
@@ -268,14 +270,6 @@ fn holds(dir: &Path, name: &str) -> bool {
         let path = entry.path();
         entry.file_name() == name || (path.is_dir() && !path.is_symlink() && holds(&path, name))
     })
-}
-
-fn alive(pid: &str) -> bool {
-    yi_tools::command("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 fn wait_for(limit: Duration, done: impl Fn() -> bool) -> TestResult {
