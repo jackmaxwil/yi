@@ -34,6 +34,7 @@ pub mod script_pane;
 pub mod settings;
 pub mod terminal;
 pub mod themes;
+pub mod thread_list;
 pub mod trace;
 pub mod vms;
 pub mod web;
