@@ -7,7 +7,7 @@ use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_types::message::StopReason;
 
 use crate::scratch::Scratch;
-use crate::session_files::{first_session_file, swap_command};
+use crate::session_files::first_session_file;
 use crate::yi_bin::yi_command;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -191,16 +191,15 @@ fn commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row() -> Test
     Ok(())
 }
 
-/// Dies with a run whose save failed exiting 0 and saying nothing: a call swaps the session
-/// file for a directory, and the run says so on stderr and exits nonzero.
+/// Dies with a run whose save failed exiting 0 and saying nothing: the session file is swapped for a
+/// directory while the run is held in a tool call, so the next append fails and the run says so.
 #[test]
 fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
     let dir = Scratch::new("yi-ask-held")?;
     let (project, sessions) = (dir.join("shop"), dir.join("sessions"));
     std::fs::create_dir_all(&project)?;
-    let swap = swap_command(&sessions);
     let turns = [
-        faux_assistant_message(vec![bash("c1", &swap, None)], StopReason::ToolUse),
+        faux_assistant_message(vec![bash("c1", "sleep 2", None)], StopReason::ToolUse),
         faux_assistant_message(vec![faux_text("unsaid")], StopReason::Stop),
     ];
     let lines: Vec<String> = (turns.iter())
@@ -208,7 +207,7 @@ fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
         .collect::<Result<_, _>>()?;
     let script = dir.join("script.jsonl");
     std::fs::write(&script, lines.join("\n"))?;
-    let output = yi_command(&dir.home()?)
+    let child = yi_command(&dir.home()?)
         .args(["ask", "--yolo", "--model", "faux/faux-1", "--faux"])
         .arg(&script)
         .arg("--session-dir")
@@ -217,7 +216,22 @@ fn an_ask_whose_save_fails_says_so_and_fails() -> TestResult {
         .arg(&project)
         .arg("swap it")
         .current_dir(&project)
-        .output()?;
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let file = loop {
+        if let Ok(file) = first_session_file(&sessions) {
+            break file;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("no session file appeared".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    std::fs::rename(&file, file.with_extension("aside"))?;
+    std::fs::create_dir(&file)?;
+    let output = child.wait_with_output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     let named = (stderr.lines()).filter(|line| {

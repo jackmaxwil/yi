@@ -120,7 +120,7 @@ pub fn negotiate(protocol_version: u64) -> Result<u16, String> {
 pub(crate) mod permission;
 
 pub use crate::permission::bridge_asker;
-pub use crate::show::bridge_shower;
+pub use crate::show::{bridge_passer, bridge_shower};
 struct SessionHandle {
     session: Arc<AgentSession>,
     host: Arc<SubagentHost>,
@@ -259,6 +259,7 @@ impl AcpState {
             lane.reattach();
         }
         self.relend(&session_id, &session);
+        session.set_passer(self.passer(&session_id));
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);
@@ -672,6 +673,24 @@ impl AcpState {
                 let (session, _) = found?;
                 Ok(crate::review::why(&session, &self.cwd, params))
             }
+            yi_types::acp::JOB_OUTPUT_METHOD => {
+                let (session, _) = found?;
+                let asked: yi_types::acp::AcpJobOutputParams = method::parse(params);
+                let output = yi_runtime::fetch::job_output(
+                    asked.job,
+                    asked.since,
+                    Some(session.job_owner()),
+                );
+                let output = output.ok_or((INVALID_PARAMS, format!("no job {}", asked.job)))?;
+                Ok(serde_json::to_value(output).unwrap_or(Value::Null))
+            }
+            yi_types::acp::HANDOFF_DONE_METHOD => {
+                let (_, session_id) = found?;
+                let done: yi_types::acp::AcpHandoffDone = method::parse(params);
+                yi_runtime::handoff::done(&session_id, done)
+                    .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+                Ok(method::empty())
+            }
             "_yi/branch_diff" => {
                 let (session, _) = found?;
                 let root = crate::review::root(&session, &self.cwd);
@@ -705,6 +724,22 @@ impl AcpState {
                     self.emit_config(&session_id);
                 }
                 Ok(method::text(reply))
+            }
+            "_yi/secret" => {
+                let (session, _) = found?;
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let value = params
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let (ok, text) = match session.keep_secret(name, value) {
+                    Ok(note) => (true, note),
+                    Err(reason) => (false, reason),
+                };
+                Ok(json!({ "ok": ok, "text": text }))
             }
             "_yi/heartbeat" => {
                 let (session, session_id) = found?;

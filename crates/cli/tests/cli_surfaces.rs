@@ -2350,6 +2350,7 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "cache",
             "sandbox-listeners",
             "plugins",
+            "tls",
             "exec-tools"
         ]
     );

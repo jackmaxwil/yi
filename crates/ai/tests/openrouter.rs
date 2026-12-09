@@ -421,6 +421,49 @@ fn a_pinned_upstream_rides_the_provider_order() -> TestResult {
     Ok(())
 }
 
+/// Dies with the host still served: a skipped upstream joins `provider.ignore` beside the
+/// config's own, and never where the config names its hosts.
+#[test]
+fn an_avoided_upstream_rides_the_provider_ignore() -> TestResult {
+    let model = target_model()?;
+    let avoided = |routing: Option<serde_json::Value>| OpenAiOptions {
+        avoid: Some("Amazon Bedrock".to_owned()),
+        routing,
+        ..OpenAiOptions::default()
+    };
+    let provider = |options: &OpenAiOptions| {
+        build_params(&model, &history_context(), options)
+            .get("provider")
+            .cloned()
+    };
+    assert_eq!(
+        provider(&avoided(None)),
+        Some(json!({"ignore": ["amazon-bedrock"]}))
+    );
+    assert_eq!(
+        provider(&avoided(Some(
+            json!({"data_collection": "deny", "ignore": ["novita"]})
+        ))),
+        Some(json!({"data_collection": "deny", "ignore": ["novita", "amazon-bedrock"]}))
+    );
+    assert_eq!(
+        provider(&avoided(Some(json!({"ignore": ["amazon-bedrock"]})))),
+        Some(json!({"ignore": ["amazon-bedrock"]})),
+        "a host already skipped is not listed twice"
+    );
+    for owned in [
+        json!({"order": ["amazon-bedrock"]}),
+        json!({"only": ["amazon-bedrock"]}),
+    ] {
+        assert_eq!(
+            provider(&avoided(Some(owned.clone()))),
+            Some(owned),
+            "hosts the config names are the owner's"
+        );
+    }
+    Ok(())
+}
+
 /// Dies with the tail marked: a suspended tail leaves the marks before it alone.
 #[test]
 fn a_suspended_tail_mark_keeps_the_marks_before_it_only() -> TestResult {

@@ -72,11 +72,7 @@ impl Default for Composer {
     }
 }
 
-/// Invariant: a paste reaches the model as typed, tabs and escapes included, so only line
-/// endings change here; the box draws the rest through [`show_controls`].
-pub fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
+pub use crate::compose_text::normalize_newlines;
 
 const MARKER_LINES: usize = 10;
 const MARKER_CHARS: usize = 1000;

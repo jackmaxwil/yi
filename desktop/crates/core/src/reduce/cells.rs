@@ -70,6 +70,27 @@ impl ToolCall {
         self.args.get("code").and_then(Value::as_str).unwrap_or("")
     }
 
+    /// The pictures the result carried that a page can take as written, by their place in it.
+    pub fn pictures(&self) -> impl Iterator<Item = (usize, Picture<'_>)> {
+        self.output
+            .iter()
+            .enumerate()
+            .filter_map(|(at, block)| match block {
+                Content::Image { data, mime_type }
+                    if yi_types::image::is_page_picture(mime_type, data) =>
+                {
+                    Some((
+                        at,
+                        Picture {
+                            mime: mime_type,
+                            data,
+                        },
+                    ))
+                }
+                _ => None,
+            })
+    }
+
     /// What a finished kernel cell put out, read from its result's details and images; none
     /// while it runs, since Yi sends a cell's result whole when it ends.
     pub fn outputs(&self) -> Vec<Output<'_>> {
@@ -163,6 +184,32 @@ fn sextet(byte: u8) -> Option<u32> {
 mod tests {
     use super::{Output, Picture};
     use crate::reduce::turns::{ToolCall, ToolState};
+
+    /// Dies with a picture whose type or body could break out of a page's address kept: the PNG
+    /// stays at its place in the result; a masked body and an html type are dropped.
+    #[test]
+    fn a_tool_keeps_only_the_pictures_a_page_can_draw_as_written() {
+        let image = |mime: &str, data: &str| yi_types::message::Content::Image {
+            data: data.to_owned(),
+            mime_type: mime.to_owned(),
+        };
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let call = ToolCall {
+            name: "read".to_owned(),
+            output: vec![
+                yi_types::message::Content::Text {
+                    text: "pixel.png: a PNG image, 1x1 px, 70 bytes".to_owned(),
+                    text_signature: None,
+                },
+                image("image/png", png),
+                image("image/png", "[MASKED]"),
+                image("text/html", png),
+            ],
+            ..ToolCall::default()
+        };
+        let kept: Vec<(usize, &str)> = call.pictures().map(|(at, p)| (at, p.mime)).collect();
+        assert_eq!(kept, [(1, "image/png")]);
+    }
 
     /// Dies with a cell's html or svg display dropped before the pane (it drew nothing where
     /// the kernel showed a chart), or a kind no engine draws let through.

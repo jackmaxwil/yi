@@ -68,12 +68,25 @@ impl Windows {
     /// aside. None before the window is first told what its session has.
     #[must_use]
     pub fn unopened(&self, window: WindowId) -> Vec<PaneKind> {
+        self.unlisted(window)
+            .into_iter()
+            .filter(|(kind, live)| *live && *kind != PaneKind::Chat)
+            .map(|(kind, _)| kind)
+            .collect()
+    }
+
+    /// Every kind `window` lists no pane of, each with whether its session has something to
+    /// show of it. Chat is included, unlike [`Windows::unopened`].
+    #[must_use]
+    pub fn unlisted(&self, window: WindowId) -> Vec<(PaneKind, bool)> {
         let listed = self.listed(window);
-        let open = |kind: &PaneKind| listed.iter().any(|entry| entry.kind == *kind);
         let shown = self.shows.get(&window).cloned();
-        let have = self.have.get(&(window, shown));
-        let have = have.into_iter().flatten().copied();
-        have.filter(|kind| *kind != PaneKind::Chat && !open(kind))
+        let have = self.have.get(&(window, shown)).cloned().unwrap_or_default();
+        PaneKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| !listed.iter().any(|entry| entry.kind == *kind))
+            .map(|kind| (kind, have.contains(&kind)))
             .collect()
     }
 }

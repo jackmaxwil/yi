@@ -13,6 +13,7 @@ use yd_core::ids::{PaneId, RowId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::pointed::handoff;
 use yd_core::reduce::state::{Link, Wire};
 use yd_core::reduce::step::commands::{CLOSE, OPEN};
 use yd_core::reduce::threads::Thread;
@@ -315,8 +316,11 @@ fn hand_over(win: &mut Win, to: Option<ThreadId>) -> bool {
     if held == to {
         return false;
     }
+    // A hand-off's shell belongs to its command, not to the thread the window shows.
     let mine = |pane: &&yd_core::grid::windows::Pane| {
-        pane.kind == PaneKind::Terminal && model.grid.window_of(pane.id) == Some(window)
+        pane.kind == PaneKind::Terminal
+            && model.grid.window_of(pane.id) == Some(window)
+            && handoff::of_pane(model, pane.id).is_none()
     };
     let mut took = false;
     for pane in model.grid.panes.iter().filter(mine) {
@@ -351,7 +355,9 @@ pub fn restart_shells(win: &mut Win, folder: Option<&str>) {
     };
     let Hub { model, panes, .. } = &mut *hub;
     let mine = |pane: &&yd_core::grid::windows::Pane| {
-        pane.kind == PaneKind::Terminal && model.grid.window_of(pane.id) == Some(window)
+        pane.kind == PaneKind::Terminal
+            && model.grid.window_of(pane.id) == Some(window)
+            && handoff::of_pane(model, pane.id).is_none()
     };
     let mut hung = Vec::new();
     for pane in model.grid.panes.iter().filter(mine) {

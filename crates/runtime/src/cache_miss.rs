@@ -1,7 +1,8 @@
 //! Cache outcomes as a fold over the session JSONL (design C5): a request that reads more than
 //! 1,024 tokens less than the prompt before it gets one named cause, and two unexplained total
 //! misses in a row on a write-billed route raise one shown notice, as does a route that read back
-//! less than it wrote over its last ten requests. No LLM, nothing stored.
+//! less than it wrote over its last ten requests. No LLM, nothing stored. A route is
+//! write-billed when its engine prices writes or its usage reports one.
 //! A cause names only what usage shows: which marks were sent is not in the record.
 //! The same fold estimates the next gap and write for the cost-minimising TTL choice (D315):
 //! [`CacheAdvice::cheapest`] writes a loop request's history for an hour when the hour's write
@@ -32,10 +33,12 @@ const HOUR_MS: u64 = 60 * 60 * 1000;
 /// Pseudo-gaps added to the short band: one pause early in a short session counts for a third
 /// of its gaps rather than a half.
 const SHORT_PSEUDO_GAPS: f64 = 2.0;
-const SWITCH_WINDOW_MS: u64 = 30 * 60 * 1000;
 const DRILL_HOLD_MS: u64 = HOUR_MS;
 /// Consecutive unexplained requests that wrote the prompt and read nothing back, on one route.
 const ZERO_READ_WRITES: u32 = 4;
+/// Incident: Bedrock serving Kimi and Ergo through OpenRouter wrote the whole prompt on every
+/// request and read none back, 329 requests and $199 in 30 days; two such writes skip the host.
+const AVOID_AFTER: u32 = 2;
 
 /// Why a request read less than the prompt before it, in the order the causes are tested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,9 +79,10 @@ impl MissCause {
     }
 }
 
-/// The host the fold asks a router for first, the route that earned it, and until when.
+/// A host the fold names to a router for the route that earned it, until when: asked for
+/// first (a pin) or skipped (an avoid).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pin {
+pub struct Hold {
     upstream: String,
     route: String,
     until: u64,
@@ -122,9 +126,10 @@ pub struct MissTracker {
     reuse: std::collections::VecDeque<(u64, u64)>,
     reuse_announced: bool,
     notice: Option<String>,
-    switch_misses: Vec<u64>,
     reading: Option<String>,
-    pin: Option<Pin>,
+    pin: Option<Hold>,
+    /// Earned by the host's own writes, so a compaction or a route change keeps it.
+    avoid: Option<Hold>,
     zero_read_writes: u32,
     /// When the tail mark is written again, and the route it was suspended on.
     tail_suspended: Option<(u64, String)>,
@@ -222,7 +227,7 @@ impl MissTracker {
             }));
         }
         let moved = std::mem::take(&mut self.system_moved);
-        let billed = !matches!(engine, Engine::Prefix);
+        let billed = !matches!(engine, Engine::Prefix) || write > 0;
         if self
             .last
             .as_ref()
@@ -287,15 +292,10 @@ impl MissTracker {
         cause
     }
 
-    /// Invariant: a switch or a gap explains its own miss, so only a run moves the marks: two
-    /// switches pin the reading host an hour, four unexplained zero-read writes rest the tail.
+    /// Invariant: a gap explains its own miss, so only a host or a run moves the routing: a switch
+    /// pins the host that read, two zero-read writes skip their host, four rest the tail.
     fn escalate(&mut self, request: &Request, cause: Option<MissCause>, read: u64) {
         let at = request.at;
-        self.switch_misses
-            .retain(|miss| at.saturating_sub(*miss) <= SWITCH_WINDOW_MS);
-        if cause == Some(MissCause::UpstreamSwitch) {
-            self.switch_misses.push(at);
-        }
         if read > 0
             && let Some(upstream) = request.upstream.clone()
         {
@@ -303,15 +303,14 @@ impl MissTracker {
         }
         let pinned = self.pin.as_ref().is_some_and(|pin| at < pin.until);
         if !pinned
-            && self.switch_misses.len() >= 2
+            && cause == Some(MissCause::UpstreamSwitch)
             && let Some(upstream) = self.reading.clone()
         {
-            self.switch_misses.clear();
             self.notice.get_or_insert_with(|| format!(
-                "[cache] OpenRouter moved {} to another host twice in 30 minutes, and the cached prompt was lost each time; for the next hour it is asked for {upstream} first, fallbacks allowed, unless the routing config sets its own order.",
+                "[cache] OpenRouter moved {} to another host and the cached prompt was lost; for the next hour it is asked for {upstream} first, fallbacks allowed, unless the routing config sets its own order.",
                 request.route,
             ));
-            self.pin = Some(Pin {
+            self.pin = Some(Hold {
                 upstream,
                 route: request.route.clone(),
                 until: at.saturating_add(DRILL_HOLD_MS),
@@ -338,9 +337,47 @@ impl MissTracker {
         } else {
             0
         };
+        if self.zero_read_writes == AVOID_AFTER
+            && let Some(upstream) = request.upstream.clone()
+        {
+            self.avoid_host(request, upstream);
+        }
         if self.zero_read_writes >= ZERO_READ_WRITES {
             self.zero_read_writes = 0;
             self.tail_suspended = Some((at.saturating_add(DRILL_HOLD_MS), request.route.clone()));
+        }
+    }
+
+    /// Invariant: at most one host per route is skipped, so the router always has hosts left. A
+    /// second host that writes without reading clears the skip: the prompt is at fault, not the host.
+    fn avoid_host(&mut self, request: &Request, upstream: String) {
+        let at = request.at;
+        let live = self
+            .avoid
+            .as_ref()
+            .filter(|hold| hold.route == request.route && at < hold.until);
+        match live {
+            Some(hold) if hold.upstream == upstream => {}
+            Some(_) => self.avoid = None,
+            None => {
+                self.notice = Some(format!(
+                    "[cache] {upstream} wrote {}'s whole prompt to the cache {AVOID_AFTER} times in a row and read none of it back, billing every write; for the next hour OpenRouter is asked to skip it, unless the routing config names its own hosts.",
+                    request.route,
+                ));
+                (self.announced, self.reuse_announced) = (true, true);
+                if self
+                    .pin
+                    .as_ref()
+                    .is_some_and(|pin| pin.upstream == upstream)
+                {
+                    self.pin = None;
+                }
+                self.avoid = Some(Hold {
+                    upstream,
+                    route: request.route.clone(),
+                    until: at.saturating_add(DRILL_HOLD_MS),
+                });
+            }
         }
     }
 
@@ -376,7 +413,7 @@ impl MissTracker {
 
     /// The drills were earned on one route's prompt: a new route or a rewrite restarts them.
     fn clear_drills(&mut self) {
-        (self.switch_misses, self.reading, self.pin) = (Vec::new(), None, None);
+        (self.reading, self.pin) = (None, None);
         (self.zero_read_writes, self.tail_suspended) = (0, None);
     }
 
@@ -390,6 +427,7 @@ impl MissTracker {
             growth: self.growth,
             gaps: self.gaps,
             pin: self.pin.clone(),
+            avoid: self.avoid.clone(),
             tail_suspended: self.tail_suspended.clone(),
         })
     }
@@ -408,8 +446,14 @@ pub struct CacheAdvice {
     pub last_prompt: u64,
     pub growth: Option<u64>,
     pub gaps: [u32; 3],
-    pub pin: Option<Pin>,
+    pub pin: Option<Hold>,
+    pub avoid: Option<Hold>,
     pub tail_suspended: Option<(u64, String)>,
+}
+
+fn held<'a>(hold: Option<&'a Hold>, now: u64, route: &str) -> Option<&'a str> {
+    hold.filter(|hold| hold.route == route && now < hold.until)
+        .map(|hold| hold.upstream.as_str())
 }
 
 fn lifetime_ms(ttl: Ttl) -> u64 {
@@ -424,12 +468,14 @@ fn tokens_f64(count: u64) -> f64 {
 }
 
 impl CacheAdvice {
-    /// The upstream `route`'s request at `now` asks for first, once two switches pinned one.
+    /// The upstream `route`'s request at `now` asks for first, once a switch pinned one.
     pub fn pin(&self, now: u64, route: &str) -> Option<&str> {
-        self.pin
-            .as_ref()
-            .filter(|pin| pin.route == route && now < pin.until)
-            .map(|pin| pin.upstream.as_str())
+        held(self.pin.as_ref(), now, route)
+    }
+
+    /// The upstream `route`'s request at `now` asks the router to skip.
+    pub fn avoid(&self, now: u64, route: &str) -> Option<&str> {
+        held(self.avoid.as_ref(), now, route)
     }
 
     /// Whether `route`'s request at `now` writes a moving tail mark.

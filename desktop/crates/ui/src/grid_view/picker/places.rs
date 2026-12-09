@@ -132,9 +132,16 @@ fn pane_row(hub: &Hub, entry: Listed) -> El {
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| bring(win, tx, entry))
 }
 
-/// A kind with something to show and no pane here: a press opens one in its place.
-fn kind_item(hub: &Hub, kind: PaneKind) -> El {
+/// A kind this window has no pane of: a press opens one in its place. A kind with nothing to
+/// show yet is drawn dimmer, and says so, so a pane nobody has filled is still one press away.
+fn kind_item(hub: &Hub, kind: PaneKind, live: bool) -> El {
     let tokens = &hub.model.tokens;
+    let ink = if live { tokens.dim } else { tokens.faint };
+    let state = if live { "not open" } else { "nothing yet" };
+    let help = match live {
+        true => format!("Show {}", kind.title()),
+        false => format!("Show {}: it has nothing to show yet", kind.title()),
+    };
     row()
         .key(format!("{KEY}.kind.{}", kind.slug()))
         .w((WIDTH - 16.0) / 2.0)
@@ -143,15 +150,15 @@ fn kind_item(hub: &Hub, kind: PaneKind) -> El {
         .gap(6.0)
         .center_y()
         .radius(RADIUS_CHIP.of(tokens))
-        .label(format!("{}, not open", kind.title()))
-        .help(format!("Show {}", kind.title()))
+        .label(format!("{}, {state}", kind.title()))
+        .help(help)
         .hover(colour(HOVER.of(tokens)))
         .cursor(Cursor::Pointer)
-        .child(glyph(icon_of(kind), 11.0, tokens.faint))
+        .child(glyph(icon_of(kind), 11.0, ink))
         .child(
             text(kind.title())
                 .font(LABEL)
-                .color(colour(tokens.faint))
+                .color(colour(ink))
                 .truncate()
                 .grow(1.0)
                 .min_w(0.0),
@@ -181,15 +188,33 @@ pub(super) fn rows(hub: &Hub, window: WindowId) -> Vec<El> {
         list.push(heading.key(format!("{KEY}.place.{}", place.slug())));
         list.extend(here.into_iter().map(|entry| pane_row(hub, entry)));
     }
-    let unopened = grid.unopened(window);
-    let closed: Vec<PaneKind> = unopened.into_iter().filter(|kind| gridded(*kind)).collect();
-    if !closed.is_empty() {
+    let unlisted: Vec<(PaneKind, bool)> = grid
+        .unlisted(window)
+        .into_iter()
+        .filter(|(kind, _)| gridded(*kind))
+        .collect();
+    if !unlisted.is_empty() {
         list.push(section(tokens, "Not open", None, None).key(format!("{KEY}.closed")));
-        let pairs = closed.chunks(2).map(|pair| {
-            let items = pair.iter().map(|kind| kind_item(hub, *kind));
+        let pairs = unlisted.chunks(2).map(|pair| {
+            let items = pair.iter().map(|&(kind, live)| kind_item(hub, kind, live));
             row().gap(4.0).children(items)
         });
         list.extend(pairs);
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind a person can have is listed in the panel; the two that open a window of their
+    /// own are the only exceptions.
+    #[test]
+    fn every_kind_is_gridded_except_the_two_that_open_a_window() {
+        for kind in PaneKind::ALL {
+            let apart = matches!(kind, PaneKind::Settings | PaneKind::Themes);
+            assert_eq!(!gridded(*kind), apart, "{kind:?}");
+        }
+    }
 }

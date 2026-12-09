@@ -92,6 +92,29 @@ pub fn comma_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The list and JSON rows the pane edits. Every other one points at config.json: its value must
+/// not leave the daemon (a key), or another control owns it (a local engine).
+pub fn pane_edits(id: &str) -> bool {
+    matches!(
+        id,
+        "routing.order"
+            | "routing.only"
+            | "permissions.allowWrite"
+            | "permissions.allow"
+            | "sandbox.egress"
+            | "sandbox.hostRecipes"
+            | "skills.global"
+            | "node.isolation"
+            | "lanes.land"
+            | "console.titleWeights"
+            | "console.projectOrder"
+            | "open"
+            | "local.splash.args"
+            | "local.llamaCpp.args"
+            | "local.mlx.args"
+    )
+}
+
 /// Model roles that do nothing until named: the pages flag them and a session start lists them.
 pub const OFF_WHEN_UNSET: [(&str, &str); 4] = [
     ("models.advisor", "no review of the work"),
@@ -123,11 +146,6 @@ pub fn unset_roles_notice(unset: &[&str]) -> Option<String> {
         "model roles not set: {} · set them in yi console under Settings > Models",
         named.join(", ")
     ))
-}
-
-/// The list rows the settings pane edits; every other list row points at config.json.
-pub fn pane_edits_list(id: &str) -> bool {
-    matches!(id, "routing.order" | "routing.only")
 }
 
 /// Why `value` cannot be saved under `row`; `null` (unset) always can.
@@ -188,4 +206,12 @@ pub fn lookup<'a>(config: &'a Value, id: &str) -> &'a Value {
     id.split('.')
         .try_fold(config, |at, key| at.get(key))
         .unwrap_or(&Value::Null)
+}
+
+pub fn primary_model_id(primary_set: bool) -> &'static str {
+    if primary_set {
+        "models.primary"
+    } else {
+        "model"
+    }
 }

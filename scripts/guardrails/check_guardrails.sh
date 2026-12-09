@@ -220,6 +220,7 @@ run env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMM
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true "$PY" scripts/intake/journey.py
 run "$PY" scripts/owners.py --selfcheck
 run "$PY" scripts/checkout_guard.py --selfcheck
+run env -u GATE_SLOT -u CI "$PY" scripts/gate_slot.py --selfcheck
 # Incident: FIXER_STOPS=shadow on the forge reached the fixer's commit hook and its selfcheck refused every fix for a day.
 # Each round sets every switch the forge can set to one documented value, the last misspells them all (forge.switched).
 KIT='import sys; sys.path.insert(0, "python/yi_sdk/src/yi_sdk/kit"); import forge'
@@ -227,11 +228,12 @@ KIT='import sys; sys.path.insert(0, "python/yi_sdk/src/yi_sdk/kit"); import forg
 # A pull request that changes no script, workflow or kit cannot change a bot, so it skips their selfchecks; main and the candidate run them.
 # Baselines and proof drives sit under scripts/ but no bot reads them from the tree: 11 of 23 PR runs paid the rounds for a ratchet alone.
 BOTS=1
-if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && base=$(git merge-base HEAD origin/main) \
+# Incident: the commit hook ran them on every commit too, so a two-second check took six minutes on a Rust-only change.
+if { [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "$FAST" -eq 1 ]; } && base=$(git merge-base HEAD origin/main) \
     && git diff --quiet "$base" -- scripts ':!scripts/guardrails/baselines' ':!scripts/proof' \
       python/yi_sdk/src/yi_sdk/kit .forgejo justfile rust-toolchain.toml; then
   BOTS=0
-  run echo "skip the bot programs' selfchecks (this pull request changes no script, workflow or kit since ${base:0:10})"
+  run echo "skip the bot programs' selfchecks (this branch changes no script, workflow or kit since ${base:0:10}; main and the candidate run them)"
 fi
 for ROUND in $([ "$BOTS" -eq 1 ] && seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(forge.ROUNDS - 1)")))); do
   SWITCHED=(env $("$PY" -c "$KIT; print(*forge.switched(int(sys.argv[1]), sys.argv[2]))" "$ROUND" "$OUT"))

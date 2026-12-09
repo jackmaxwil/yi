@@ -3,7 +3,9 @@ use std::error::Error;
 use ratatui::text::Line;
 use yi_tui::cell::{Cell, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
-use yi_tui::markdown::{Block, chip_blocks, render, render_answer, run_chip};
+use yi_tui::markdown::{Block, VISUAL_ROWS, chip_blocks, render, render_answer, run_chip};
+use yi_tui::port::Reply;
+use yi_types::entry::Entry;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -266,25 +268,40 @@ fn a_chip_past_its_pane_is_clamped_to_it_and_one_entirely_outside_is_not_offered
     );
     Ok(())
 }
-
-/// Dies with a linked page given no chip (nothing to press to open it), a linked PNG or a web
-/// address chipped as a page, or the file's chip counted out of draw order.
 #[test]
-fn an_image_link_to_a_page_file_gets_a_view_chip() {
+fn htm_links_get_the_same_page_chip_as_html_links() {
+    assert_eq!(
+        chip_blocks("![report](out/report.HTM)"),
+        [Block::File("out/report.HTM".to_owned())]
+    );
+}
+
+/// Dies with a linked page or picture given no chip (nothing to press to open it), a GIF or a
+/// web address chipped as one, the file's chip counted out of draw order, or no rows kept for it.
+#[test]
+fn an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows() {
     let reply = "See ![coverage](out/coverage.html) and ![plot](out/plot.png).\n\n\
-                 ![remote](https://x.dev/a.html)\n\n```sh\nls\n```\n";
+                 ![remote](https://x.dev/a.html) ![spin](out/a.gif)\n\n```sh\nls\n```\n";
     assert_eq!(
         chip_blocks(reply),
         [
             Block::File("out/coverage.html".to_owned()),
+            Block::File("out/plot.png".to_owned()),
             Block::Shell("ls\n".to_owned()),
         ]
     );
     let mut theme = theme();
     theme.run = true;
     let rows = render_answer(reply, 80, &theme);
-    let chipped = rows.iter().filter(|line| run_chip(line).is_some()).count();
-    assert_eq!(chipped, 2);
+    let chipped: Vec<usize> = (rows.iter().enumerate())
+        .filter_map(|(at, line)| run_chip(line).map(|_| at))
+        .collect();
+    assert_eq!(chipped.len(), 3);
+    let plot = chipped.get(1).copied().unwrap_or_default();
+    let kept = (rows.iter().skip(plot + 1).take(VISUAL_ROWS))
+        .filter(|line| text(line).trim().is_empty())
+        .count();
+    assert_eq!(kept, VISUAL_ROWS, "the picture's rows under its chip");
 }
 
 /// Dies with a one-line chart fence keeping one row, so the page drawn over it is a sliver.
@@ -380,7 +397,7 @@ fn a_streamed_reply_commits_each_picture_under_its_own_text_naming_its_whole_bod
         .into_iter()
         .filter_map(|block| match block {
             Block::Visual(_, body) => Some(yi_tui::visual::id_for(&body)),
-            Block::Shell(_) | Block::File(_) => None,
+            Block::Shell(_) | Block::File(_) | Block::Picture(..) => None,
         })
         .collect();
     let ids: Vec<u32> = drawn.iter().map(|(_, id)| *id).collect();
@@ -427,4 +444,99 @@ fn a_fence_that_gets_no_picture_keeps_its_code() {
         .filter(|row| row.contains("<svg id=n/>"))
         .count();
     assert_eq!((headers, code), (5, 0), "{said:#?}");
+}
+
+/// The recorded session whose one message read a text file and then a 64×64 PNG, its picture's
+/// type and body set to `picture`; the scrubber masks an image body as a secret, so the
+/// recording carries the PNG it read back.
+fn read_a_picture(picture: Option<(&str, &str)>) -> Result<Vec<Entry>, Box<dyn Error>> {
+    let recorded = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sessions/01a24cbc.jsonl"
+    );
+    let mut entries = Vec::new();
+    for line in std::fs::read_to_string(recorded)?.lines() {
+        let mut value: serde_json::Value = serde_json::from_str(line)?;
+        if let Some((mime, data)) = picture
+            && let Some(blocks) = value["message"]["content"].as_array_mut()
+        {
+            for block in blocks.iter_mut().filter(|block| block["type"] == "image") {
+                block["mimeType"] = mime.into();
+                block["data"] = data.into();
+            }
+        }
+        if let Ok(entry) = serde_json::from_value(value) {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
+
+fn painted(app: &mut yi_tui::app::App) -> Vec<String> {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 40));
+    yi_tui::render::paint_pane(app, None, &mut buffer, Rect::new(2, 0, 70, 40), &mut 0);
+    (0..40)
+        .map(|y| {
+            (0..80)
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol().to_owned()))
+                .collect()
+        })
+        .collect()
+}
+
+/// Dies with a tool's picture the user never sees: the card of a `read` that returned a PNG
+/// ends in a picture row with a view chip over the rows a pane draws it in, even after a read
+/// that folds, the chip names that picture, and a body that is not an image's base64 draws no
+/// chip a page would take as written.
+#[test]
+fn a_tool_results_picture_ends_its_card_in_a_view_chip_and_its_rows() -> TestResult {
+    let png = yi_types::encoding::base64(&std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../runtime/tests/fixtures/documents/checker.png"
+    ))?);
+    let mut themed = theme();
+    themed.run = true;
+    let opened = |picture| -> Result<yi_tui::app::App, Box<dyn Error>> {
+        let keymap = yi_tui::keymap::default_keymap();
+        let mut app = yi_tui::app::App::new(crate::common::options(), themed, keymap, 80);
+        app.apply(Reply::History(read_a_picture(picture)?));
+        Ok(app)
+    };
+    let mut app = opened(None)?;
+    let rows = painted(&mut app);
+    let chips = app.run_chips();
+    let [(rect, cell, ordinal)] = chips.as_slice() else {
+        return Err(format!("one chip, got {chips:?} over {rows:#?}").into());
+    };
+    let head = rows.get(usize::from(rect.y)).ok_or("chip row")?;
+    assert!(
+        head.contains("│ picture 64×64  ◆ view"),
+        "the picture row: {head:?}"
+    );
+    let under = rows.iter().skip(usize::from(rect.y) + 1).take(VISUAL_ROWS);
+    assert!(
+        under.clone().count() == VISUAL_ROWS && under.clone().all(|row| row.trim() == "│"),
+        "the rows kept for it: {rows:#?}"
+    );
+    assert_eq!(
+        app.chip_block(*cell, *ordinal),
+        Some(Block::Picture("image/png".to_owned(), png.clone()))
+    );
+    let (_, body) = app.chip_picture(*cell, *ordinal).ok_or("picture missing")?;
+    let (_, again) = app.chip_picture(*cell, *ordinal).ok_or("picture missing")?;
+    assert!(std::ptr::eq(body.as_ptr(), again.as_ptr()));
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("It is a 64 by 64 checkerboard."))
+    );
+
+    for picture in [("image/png", "[MASKED]"), ("text/html", png.as_str())] {
+        let mut app = opened(Some(picture))?;
+        let rows = painted(&mut app);
+        assert!(app.run_chips().is_empty(), "{:?} drew a chip", picture.0);
+        assert!(rows.iter().all(|row| !row.contains("picture")), "{rows:#?}");
+    }
+    Ok(())
 }

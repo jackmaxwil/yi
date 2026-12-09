@@ -352,6 +352,7 @@ pub fn hook(
     let deadline = session.deadline();
     let kernel = session.kernel_state_handle();
     let spec = session.spec_handle();
+    let secrets = session.secret_broker().ok();
     let clock = Mutex::new(None);
     let summary = GitSummary::new(cwd.clone(), session.tree_generation());
     let contained = (wiring.wall.image.as_ref()).map(|image| {
@@ -385,6 +386,29 @@ pub fn hook(
                 "todos: {}",
                 crate::todo::text::header(&list).trim_start_matches("Todos ")
             ));
+        }
+        if let Some(line) = secrets
+            .as_ref()
+            .and_then(|broker| broker.names().ok())
+            .and_then(|names| {
+                if names.is_empty() {
+                    None
+                } else {
+                    let shown = names
+                        .iter()
+                        .take(8)
+                        .map(|name| name.0.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Some(if names.len() > 8 {
+                        format!("secrets: {shown}, +{} more", names.len() - 8)
+                    } else {
+                        format!("secrets: {shown}")
+                    })
+                }
+            })
+        {
+            lines.push(line);
         }
         if let Some(time) = time_per_minute(&clock, yi_session::now_ms(), || local_time(&cwd)) {
             lines.push(format!("time: {time}"));

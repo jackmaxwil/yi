@@ -45,7 +45,7 @@ pub struct HttpTransport {
 impl HttpTransport {
     pub fn new(url: &str, auth_token: Option<String>) -> Self {
         Self {
-            agent: ureq::AgentBuilder::new().build(),
+            agent: yi_oauth::tls::agent().build(),
             url: url.to_owned(),
             auth_token,
             session_id: None,
@@ -171,6 +171,7 @@ fn frame_reply(data: &mut Vec<String>, id: u64) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

@@ -4089,6 +4089,29 @@ fn an_oversubscribed_pool_never_hands_one_slot_out_twice() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_claim_does_not_remove_a_live_missing_worktree_registration() -> TestResult {
+    let rig = Rig::new("live-missing")?;
+    let pool = rig.pool(2)?;
+    let first = pool.claim("s-first", ClaimBase::Main)?;
+    let path = first.path().to_path_buf();
+    let parked = rig.root.join("parked");
+    std::fs::rename(&path, &parked)?;
+    let second = pool.claim("s-second", ClaimBase::Main);
+    let listing = git(&rig.repo, &["worktree", "list", "--porcelain"])?;
+    std::fs::rename(&parked, &path)?;
+    let second = second?;
+    assert_ne!(first.slot(), second.slot());
+    assert!(
+        listing
+            .lines()
+            .any(|line| line == format!("worktree {}", path.display())),
+        "a held slot lost its registration: {listing}"
+    );
+    git(&path, &["rev-parse", "HEAD"])?;
+    Ok(())
+}
+
 /// Dies with a claim that signals whatever process reuses a stale warm receipt's pid.
 #[test]
 fn a_claim_leaves_a_process_that_is_not_the_warmer_alive() -> TestResult {

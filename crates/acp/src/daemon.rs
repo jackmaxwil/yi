@@ -426,7 +426,9 @@ impl Supervisor {
         // worker-originated request (the permission bridge).
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = request_id.starts_with("show_");
+                let shown = ["show_", "handoff_"]
+                    .iter()
+                    .any(|kind| request_id.starts_with(kind));
                 let held = self.worker_requests.get(request_id);
                 let foreign = held
                     .and_then(|held| held.only)
@@ -536,8 +538,7 @@ impl Supervisor {
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
-            "_yi/pair_code" => self.pair_code(client, id),
-            "_yi/relay_status" => self.relay_status(client, id),
+            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}

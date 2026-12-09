@@ -419,5 +419,14 @@
   "count": 1,
   "source": "hand-made: `No space left` without `on device`, which the fixer's pattern matched and runner_retry's did not",
   "text": "zstd: error 70 : Write error : cannot write block : No space left"
+ },
+ {
+  "reads": "spent",
+  "count": 1,
+  "source": "fixer-missed #2728 on 2026-12-08: the provider's refusal of a key past its $1,000 limit, key id zeroed",
+  "prs": [
+   2728
+  ],
+  "text": "yi ask exited 3:  used; resets 2026-12-14T00:00:00.000Z. Limit: Per-API key limit.\",\"code\":403,\"metadata\":{\"limit_source\":\"openrouter_key_limit\",\"remedy_hint\":\"Raise or remove this API key's usage limit at https://openrouter.ai/workspaces/default/keys/0000000000000000000000000000000000000000000000000000000000000000, or use a key without a limit.\",\"scope\":\"key_limit\",\"limit_usd\":1000,\"spend_usd\":1001.744100282,\"resets_at\":\"2026-12-14T00:00:00.000Z\",\"manage_url\":\"https://openrouter.ai/workspaces/default/keys/0000000000000000000000000000000000000000000000000000000000000000\"}}}\nerror: answer contains no JSON value"
  }
 ]

@@ -32,6 +32,7 @@ fn tool(id: &str, rows: usize) -> Cell {
         elapsed_ms: 0,
         calls: 1,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     })
 }
 

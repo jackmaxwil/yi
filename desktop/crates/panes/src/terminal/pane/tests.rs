@@ -289,3 +289,42 @@ fn the_agent_tab_is_named_by_the_first_line_of_its_command() -> Result<(), Box<d
     assert_eq!(tab, "agent: git commit -F - <<'EOF'… · exit 0");
     Ok(())
 }
+
+/// Job 3 of a session as a watch pane shows it: its tab, and what it printed and how it ended.
+fn watching(hub: &mut Hub) {
+    use yd_core::grid::windows::{Pane, Scope};
+    use yd_core::reduce::jobs::watch::{Watch, thing};
+    let thread = yd_core::ids::ThreadId::new("s1");
+    hub.model.grid.panes.push(Pane {
+        id: SCENE_PANE,
+        kind: PaneKind::Terminal,
+        seated: false,
+        scope: Scope::Window,
+        thing: thing(&thread, 3),
+        at: None,
+        unseen: false,
+    });
+    let mut watch = Watch::default();
+    watch.command = "cargo build".to_owned();
+    watch.text = "one\ntwo\n".to_owned();
+    watch.ended = Some("exited 0".to_owned());
+    hub.model.wire.watches.insert((thread, 3), watch);
+}
+
+/// Dies with a watch that runs its job's lines together, draws no tab or end for it, or
+/// starts a shell in a pane that only shows a job.
+#[test]
+fn a_watch_draws_each_line_of_its_job_on_a_row_and_starts_no_shell() -> Result<(), Box<dyn Error>> {
+    let (rt, sent) = scene(watching)?;
+    let shown = texts(&rt.elements());
+    for want in ["job 3 · cargo build", "one", "two", "exited 0"] {
+        assert!(shown.iter().any(|t| t == want), "{want:?} not in {shown:?}");
+    }
+    let hub = rt.state.hub.try_borrow()?;
+    assert!(
+        hub.panes.get::<Shells>(Some(SCENE_PANE)).is_none(),
+        "no shells"
+    );
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+    Ok(())
+}

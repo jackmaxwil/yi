@@ -575,10 +575,10 @@ fn the_cheapest_ttl_tracks_the_better_static_ttl_on_known_gap_mixes() -> Result<
     Ok(())
 }
 
-/// Dies with a pin after one switch: two switch misses pin the reading host for an hour, on
-/// the route that earned it only.
+/// Dies with no pin until a second switch: one switch miss pins the host that read the entry
+/// for an hour, on the route that earned it only.
 #[test]
-fn an_upstream_pin_needs_two_switch_misses_inside_half_an_hour() -> Result<(), Box<dyn Error>> {
+fn one_switch_miss_pins_the_host_that_read_the_entry() -> Result<(), Box<dyn Error>> {
     let minute = 60_000;
     let route = format!("{}/{}", CLAUDE.0, CLAUDE.1);
     let mut tracker = MissTracker::default();
@@ -586,40 +586,147 @@ fn an_upstream_pin_needs_two_switch_misses_inside_half_an_hour() -> Result<(), B
     for entry in [
         request(CLAUDE, (100, 40_000, 0), 0, "Amazon Bedrock")?,
         request(CLAUDE, (40_100, 0, 0), minute, "Google Vertex")?,
-        request(CLAUDE, (100, 40_000, 0), 2 * minute, "Google Vertex")?,
-        request(CLAUDE, (40_100, 0, 0), 3 * minute, "Amazon Bedrock")?,
     ] {
         tracker.observe_entry(&entry);
         let advice = tracker.advice().ok_or("no advice after a request")?;
-        after.push(advice.pin(4 * minute, &route).map(str::to_owned));
+        after.push(advice.pin(2 * minute, &route).map(str::to_owned));
     }
-    assert_eq!(
-        after,
-        [None, None, None, Some("Google Vertex".to_owned())],
-        "one switch explains its own miss; the second pins the host that read the entry"
-    );
+    assert_eq!(after, [None, Some("Amazon Bedrock".to_owned())]);
     let notice = tracker.take_notice().ok_or("a pin took hold unannounced")?;
-    assert!(notice.contains("Google Vertex"), "{notice}");
+    assert!(notice.contains("Amazon Bedrock"), "{notice}");
     let advice = tracker.advice().ok_or("no advice after a request")?;
     let glm = format!("{}/{}", GLM.0, GLM.1);
-    assert_eq!(advice.pin(4 * minute, &glm), None, "a pin is its route's");
+    assert_eq!(advice.pin(2 * minute, &glm), None, "a pin is its route's");
     assert_eq!(
-        advice.pin(64 * minute, &route),
+        advice.pin(62 * minute, &route),
         None,
         "a pin holds an hour, no longer"
     );
-    tracker.observe_entry(&request(GLM, (40_100, 0, 0), 5 * minute, "Z.AI")?);
+    tracker.observe_entry(&request(GLM, (40_100, 0, 0), 3 * minute, "Z.AI")?);
     tracker.observe_entry(&request(
         CLAUDE,
         (40_100, 0, 0),
-        6 * minute,
-        "Amazon Bedrock",
+        4 * minute,
+        "Google Vertex",
     )?);
     let advice = tracker.advice().ok_or("no advice after a request")?;
     assert_eq!(
-        advice.pin(6 * minute, &route),
+        advice.pin(4 * minute, &route),
         None,
         "a route change ends the pin"
+    );
+    Ok(())
+}
+
+const KIMI: (&str, &str) = ("openrouter", "moonshotai/kimi-k3.1-pro");
+
+/// Session 3d5104e7 (2026-12-07): OpenRouter served Kimi K3.1 Pro from Amazon Bedrock, which wrote
+/// the whole prompt on all 29 requests and read none back, $37, while the fold stayed silent.
+#[test]
+fn a_host_that_writes_every_prompt_and_reads_none_back_is_skipped() -> Result<(), Box<dyn Error>> {
+    let path = format!(
+        "{}/tests/fixtures/cache/kimi_bedrock_whole_prompt.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let route = format!("{}/{}", KIMI.0, KIMI.1);
+    let mut tracker = MissTracker::default();
+    let (mut avoided, mut notices) = (Vec::new(), Vec::new());
+    for line in std::fs::read_to_string(path)?.lines() {
+        let entry: Entry = serde_json::from_str(line)?;
+        tracker.observe_entry(&entry);
+        notices.extend(tracker.take_notice());
+        if let Entry::Message {
+            message: AgentMessage::Assistant { model, usage, .. },
+            timestamp,
+            ..
+        } = &entry
+            && model == KIMI.1
+            && !usage.unknown
+        {
+            let advice = tracker.advice().ok_or("no advice after a request")?;
+            avoided.push(advice.avoid(*timestamp, &route).map(str::to_owned));
+        }
+    }
+    let bedrock = Some("Amazon Bedrock".to_owned());
+    assert_eq!(avoided.len(), 29);
+    assert_eq!(
+        avoided.iter().position(Option::is_some),
+        Some(2),
+        "the second unread write skips the host, not the first"
+    );
+    assert_eq!(avoided.last(), Some(&bedrock), "a reclaim keeps the skip");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .all(|n| n.contains("Amazon Bedrock") && n.contains(&route)),
+        "{notices:?}"
+    );
+    Ok(())
+}
+
+/// Dies with every host skipped in turn: a second host that also writes without reading blames
+/// the prompt, so the skip is lifted and the tail drill decides.
+#[test]
+fn a_second_host_that_never_reads_lifts_the_skip() -> Result<(), Box<dyn Error>> {
+    let second = 1000;
+    let route = format!("{}/{}", KIMI.0, KIMI.1);
+    let mut tracker = MissTracker::default();
+    let mut avoided = Vec::new();
+    for (n, upstream) in ["Amazon Bedrock"; 3]
+        .into_iter()
+        .chain(["Novita"; 5])
+        .enumerate()
+    {
+        let at = u64::try_from(n)? * second;
+        tracker.observe_entry(&request(KIMI, (7, 0, 40_000), at, upstream)?);
+        let advice = tracker.advice().ok_or("no advice after a request")?;
+        avoided.push(advice.avoid(at, &route).map(str::to_owned));
+    }
+    let bedrock = Some("Amazon Bedrock".to_owned());
+    assert_eq!(
+        avoided,
+        [
+            None,
+            None,
+            bedrock.clone(),
+            bedrock.clone(),
+            bedrock,
+            None,
+            None,
+            None
+        ]
+    );
+    let advice = tracker.advice().ok_or("no advice after a request")?;
+    assert!(
+        !advice.tail(8 * second, &route),
+        "the tail drill still runs on the second host"
+    );
+    Ok(())
+}
+
+/// Dies silent: a route whose engine prior caches its own prefix but whose usage reports writes
+/// is write-billed, so two unread writes raise the notice even where no host is named.
+#[test]
+fn reported_writes_make_a_prefix_route_billed() -> Result<(), Box<dyn Error>> {
+    let entries = (0..3u64)
+        .map(|n| {
+            let mut entry = request(KIMI, (7, 0, 40_000), n * 1000, "Amazon Bedrock")?;
+            if let Entry::Message {
+                message: AgentMessage::Assistant { diagnostics, .. },
+                ..
+            } = &mut entry
+            {
+                *diagnostics = None;
+            }
+            Ok(entry)
+        })
+        .collect::<Result<Vec<Entry>, Box<dyn Error>>>()?;
+    let (_, notices) = fold(&entries);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices.iter().all(|n| n.contains("read 0 cached tokens")),
+        "{notices:?}"
     );
     Ok(())
 }

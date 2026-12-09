@@ -1,5 +1,7 @@
-//! The model's `show`: a file, a page or the notebook put where the person can see it, and the
-//! answer that says how.
+//! The model's `show`: a file, a page, the notebook or a background job put where the person
+//! can see it, and the answer that says how.
+
+pub mod handoff;
 
 use serde_json::Value;
 use yi_types::acp::{AcpShowOutcome, AcpShowParams, AcpShowResult, AcpShowStrength};
@@ -16,6 +18,7 @@ use crate::kind::Kind;
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::pane::PaneKind;
+use crate::reduce::jobs::watch;
 use crate::wire::request::Request;
 
 /// How long the app must have been left alone before the model's `front` comes forward.
@@ -26,7 +29,8 @@ pub const IDLE: Millis = Millis(10_000);
 const PAGE_FILES: [&str; 6] = ["html", "htm", "svg", "png", "jpg", "jpeg"];
 
 const REFUSED_KIND: &str = "The app shows files, pages (an http or https address, or an html, \
-    svg, png or jpg file) and the notebook (a kernel:// address); this address is none.";
+    svg, png or jpg file), the notebook (a kernel:// address) and a background command (a \
+    job:// address); this address is none.";
 
 /// What a show names other than a file for the code pane.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,9 +38,11 @@ pub enum Other {
     /// An address for the web pane: as written, or a page file as `file://`.
     Page(String),
     Notebook,
+    /// A background job of the session, for a watch pane.
+    Job(u64),
 }
 
-/// A web address, a page or picture file, or a kernel address; None for a file to read.
+/// A web address, a page or picture file, a kernel address or a job; None for a file to read.
 pub fn other(address: &str, cwd: &str) -> Option<Other> {
     let lower = address.to_ascii_lowercase();
     if ["http://", "https://"]
@@ -47,6 +53,9 @@ pub fn other(address: &str, cwd: &str) -> Option<Other> {
     }
     if lower.starts_with("kernel://") {
         return Some(Other::Notebook);
+    }
+    if let Some(job) = lower.strip_prefix("job://") {
+        return job.trim_matches('/').parse().ok().map(Other::Job);
     }
     let (path, line) = target(address, cwd)?;
     let name = path.rsplit('/').next().unwrap_or(&path);
@@ -77,6 +86,9 @@ fn file_url(path: &str) -> String {
 /// The file an address names and its line: `yi://file/<path>#L<n>`, `<path>:<n>`, or a path.
 /// One under `cwd` is named by its place in it, as the files source names a file.
 pub fn target(address: &str, cwd: &str) -> Option<(String, Option<u32>)> {
+    if address.to_ascii_lowercase().starts_with("job://") {
+        return None;
+    }
     let (path, line) = match address.strip_prefix("yi://") {
         Some(_) => {
             let named: Address = address.parse().ok()?;
@@ -150,7 +162,7 @@ fn shown(model: &mut Model, params: &AcpShowParams, effects: &mut Vec<Effect>) -
 }
 
 /// A page sent to the one browser the web panes draw, or the notebook: the window's pane of
-/// that kind if it has one, else a quiet tab about the session.
+/// that kind if it has one, else a quiet tab about the session. A job's watch is its own pane.
 fn elsewhere(
     model: &mut Model,
     window: crate::ids::WindowId,
@@ -172,6 +184,14 @@ fn elsewhere(
             PaneKind::Web
         }
         Other::Notebook => PaneKind::IPython,
+        Other::Job(job) => {
+            let (opened, pane) = watch::open(model, window, (thread.clone(), *job), front);
+            effects.extend(opened);
+            let Some(pane) = pane else {
+                return refused("There is no room for another pane.");
+            };
+            return told(model, pane, params, idle);
+        }
     };
     let grid = &model.grid;
     let mut panes = grid.panes.iter();

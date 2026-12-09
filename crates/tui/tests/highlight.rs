@@ -325,6 +325,7 @@ fn a_bash_cell_shows_the_command_and_its_exit() -> TestResult {
         elapsed_ms: 1_200,
         calls: 1,
         details: json!({ "exitCode": 1 }),
+        pictures: Vec::new(),
     };
     let lines = Cell::Tool(cell).lines(100, &theme(), TranscriptMode::Normal, 0);
     let rendered: Vec<String> = lines
@@ -533,6 +534,7 @@ fn tool_spans(name: &str, argument: &str, preview: &[&str]) -> Vec<(String, Styl
         elapsed_ms: 0,
         calls: 1,
         details: json!({}),
+        pictures: Vec::new(),
     };
     Cell::Tool(cell)
         .lines(100, &theme(), TranscriptMode::Verbose, 0)

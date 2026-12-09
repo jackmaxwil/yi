@@ -689,6 +689,7 @@ fn a_wait_card_keeps_to_a_width_too_narrow_for_its_title() {
         elapsed_ms: 60_000,
         calls: 1,
         details: json!({ "command": "just check", "job": 26, "backgrounded": true, "timeoutSecs": 600, "afterMs": 900_000 }),
+        pictures: Vec::new(),
     });
     let theme = Theme::new(ColorTier::TrueColor, true);
     // A command in double-width characters is cut by cells, not by characters.

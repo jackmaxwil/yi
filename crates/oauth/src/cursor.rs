@@ -134,7 +134,7 @@ pub fn tokens_from_exchange(body: &[u8], previous_refresh: &str) -> Result<Crede
 
 pub fn login_ureq(no_browser: bool, proxy: Option<&ureq::Proxy>) -> Result<Credential> {
     let agent = {
-        let mut builder = ureq::AgentBuilder::new()
+        let mut builder = crate::tls::agent()
             .user_agent(yi_types::USER_AGENT)
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(30));
@@ -166,7 +166,7 @@ fn poll_once(agent: &ureq::Agent, url: &str) -> std::result::Result<(u16, Vec<u8
 }
 
 pub fn refresh_ureq(refresh_token: &str, proxy: Option<&ureq::Proxy>) -> Result<Credential> {
-    let mut builder = ureq::AgentBuilder::new()
+    let mut builder = crate::tls::agent()
         .user_agent(yi_types::USER_AGENT)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30));
@@ -203,7 +203,7 @@ mod tests {
             .local_addr()?
             .port();
         let url = format!("http://127.0.0.1:{port}/auth/poll?uuid=u&verifier=SECRET-VERIFIER");
-        let error = poll_once(&ureq::AgentBuilder::new().build(), &url)
+        let error = poll_once(&crate::tls::agent().build(), &url)
             .err()
             .ok_or("a closed port answered")?;
         assert!(error.starts_with("cursor poll: "), "{error}");

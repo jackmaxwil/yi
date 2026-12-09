@@ -122,8 +122,20 @@ impl Peers {
 }
 
 impl super::Supervisor {
+    pub(super) fn relay_request(
+        &mut self,
+        client: super::ClientId,
+        id: Option<serde_json::Value>,
+        method: &str,
+    ) {
+        match method {
+            "_yi/pair_code" => self.pair_code(client, id),
+            _ => self.relay_status(client, id),
+        }
+    }
+
     /// `_yi/relay_status`: the one-line state of this daemon's road through the relay.
-    pub(super) fn relay_status(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
+    fn relay_status(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
         let row = self.peers.as_ref().map_or_else(
             || {
@@ -145,7 +157,7 @@ impl super::Supervisor {
     }
 
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.
-    pub(super) fn pair_code(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
+    fn pair_code(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
         let Some(peers) = self.peers.clone() else {
             let why =

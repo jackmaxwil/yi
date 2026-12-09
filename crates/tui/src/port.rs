@@ -16,7 +16,7 @@ use crate::app::App;
 use crate::cell::{Cell, ToolCell, ToolStatus};
 use crate::hud::GoalView;
 use crate::plantree::PlanTreeView;
-use crate::transcript::{card_head, text_of, user_text};
+use crate::transcript::{card_head, user_text};
 use crate::tree::{TreeFilter, TreeView};
 use serde_json::Value;
 use yi_types::message::{AgentMessage, Attribution, Content, HostSource};
@@ -59,6 +59,10 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    SecretOutcome {
+        ok: bool,
+        text: String,
+    },
     Rewriter(yi_types::config::RewriteLength),
     Rewritten {
         ask: u64,
@@ -539,10 +543,11 @@ impl App {
                         elapsed_ms: 0,
                         calls: 1,
                         details: crate::waitcard::called(&self.history, tool_name, args),
+                        pictures: Vec::new(),
                     };
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);
-                    self.settle_tool(cell, &text_of(content), *is_error, details, terminate);
+                    self.settle_tool(cell, content, *is_error, details, terminate);
                     self.commit_finished_tasks();
                 }
                 _ => {}
@@ -623,6 +628,7 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();
