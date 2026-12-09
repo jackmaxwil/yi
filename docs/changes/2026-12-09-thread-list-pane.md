@@ -1,5 +1,5 @@
 ---
-issue: Refs #2828
+issue: Closes #2828
 cut: none desktop/crates/app/src/shell/sidebar.rs
 ---
 Yi Desktop's thread list moved from the Mac app's sidebar into `yd-panes` as `thread_list`, so a

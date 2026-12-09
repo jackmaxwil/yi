@@ -163,7 +163,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::chat::pane::carry(win, tx, command, target)
 }
 
-pub use yd_panes::thread_list::{dot, project, thing};
+pub use yd_panes::thread_list::{project, thing};
 
 fn git_rows(model: &Model) -> impl Iterator<Item = &Row> {
     let table = model.tables.get(yd_sources::git::FEED);

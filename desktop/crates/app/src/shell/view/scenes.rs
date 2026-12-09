@@ -125,9 +125,15 @@ pub const SCENES: &[Scene] = &[
     },
 ];
 
-/// The list alone at a phone's size, with no git feed behind it.
+/// The mockup's threads and nothing else: no git feed, so no `CHANGES` table.
+fn listed_only(hub: &mut Hub) {
+    played(hub, MOCKUP);
+    yd_ui::shown::pick(hub, MAIN, ThreadId::new(SHOWN));
+}
+
+/// The list alone, filling its window; `tools/harness/scenes.py` renders it at 390 by 844.
 fn thread_list(win: &Win, hub: &Hub, _: &mut Cx<Win>) -> El {
-    col().w(390.0).h(844.0).child(yd_panes::thread_list::view(
+    col().w_full().h_full().child(yd_panes::thread_list::view(
         win,
         hub,
         hub.model.tokens.row,
@@ -176,7 +182,7 @@ pub fn mockup(hub: &mut Hub) {
 
 /// The mockup's threads in tokens sized for a finger, as a phone draws them.
 fn phone(hub: &mut Hub) {
-    mockup(hub);
+    listed_only(hub);
     hub.model.tokens = hub.model.tokens.clone().touch(1.0);
 }
 

@@ -397,7 +397,7 @@ pub fn project(cwd: &str) -> &str {
 }
 
 /// A thread's dot: a held approval needs you, a question asked without one is a ring.
-pub fn dot(wire: &Wire, thread: &Thread) -> Dot {
+fn dot(wire: &Wire, thread: &Thread) -> Dot {
     match wire.status(&thread.id) {
         Status::NeedsYou if wire.asks.iter().any(|ask| ask.thread == thread.id) => Dot::Need,
         Status::NeedsYou => Dot::Ask,
