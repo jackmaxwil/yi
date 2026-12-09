@@ -123,6 +123,10 @@ pub fn desktop_opener() -> &'static str {
 }
 
 pub fn open_url(url: &str, no_browser: bool) {
+    if crate::relay::active() {
+        crate::relay::send(crate::relay::OPEN, url);
+        return;
+    }
     if no_browser {
         println!("Open this URL to authorize: {url}");
         return;
@@ -168,15 +172,24 @@ pub fn login_oauth(
             );
         }
     };
-    let listener = loopback::bind(login.callback_port, login.port_fallback)?;
-    let redirect = loopback::redirect_uri(&listener, &login.redirect_host, &login.callback_path)?;
+    let (listener, redirect) = if crate::relay::active() {
+        (None, crate::relay::redirect(login)?)
+    } else {
+        let listener = loopback::bind(login.callback_port, login.port_fallback)?;
+        let redirect =
+            loopback::redirect_uri(&listener, &login.redirect_host, &login.callback_path)?;
+        (Some(listener), redirect)
+    };
     let pkce = pkce::generate()?;
     let mut auth_url = authorize_url(spec, &login.authorize, &redirect, &pkce);
     for (key, value) in &login.extra_authorize {
         auth_url.push_str(&format!("&{key}={}", urlencode(value)));
     }
     open_url(&auth_url, options.no_browser);
-    let callback = loopback::wait_for_callback(&listener, &login.callback_path)?;
+    let callback = match &listener {
+        Some(listener) => loopback::wait_for_callback(listener, &login.callback_path)?,
+        None => crate::relay::read_callback(&mut std::io::stdin().lock(), &login.callback_path)?,
+    };
     if callback.state != pkce.state {
         return Err("state mismatch in OAuth callback (possible CSRF); aborting".into());
     }

@@ -27,6 +27,7 @@ pub mod goal;
 pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod hosts;
 pub mod image;
 pub mod journal;
 pub mod kernel;
