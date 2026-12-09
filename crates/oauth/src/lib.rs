@@ -14,6 +14,7 @@ pub mod loopback;
 pub mod pkce;
 pub mod registry;
 pub mod store;
+pub mod tls;
 pub mod url;
 
 /// Every public function returns this, so a caller matches instead of parsing
