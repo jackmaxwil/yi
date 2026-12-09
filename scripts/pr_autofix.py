@@ -2628,7 +2628,8 @@ def steps(died, began, ended):
             return "other"
         return {"the commit hook starts": "hook", "the base trial starts": "base trial", "the commit starts": "commit"}.get(what)
     day = lambda t: (lambda at: at.tm_hour * 3600 + at.tm_min * 60 + at.tm_sec)(time.localtime(t))
-    marks = [(int(h) * 3600 + int(m) * 60 + int(s), n) for h, m, s, what in MARK.findall(died) if (n := name(what))]
+    found = ((int(h) * 3600 + int(m) * 60 + int(s), name(what)) for h, m, s, what in (x.groups() for x in MARK.finditer(died)))
+    marks = list(itertools.islice(((t, n) for t, n in found if n), SHOWN + 1))
     at, names = [day(began), *(t for t, _ in marks), day(ended)], ["setup", *(n for _, n in marks)]
     shown = [f"{n} {g // 60}m{g % 60:02d}s" for n, g in zip(names, ((b - a) % 86400 for a, b in zip(at, at[1:])))]
     return "steps: " + " · ".join(shown[:SHOWN] + ["…"] * (len(shown) > SHOWN)) if marks else ""

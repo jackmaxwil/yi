@@ -1440,6 +1440,8 @@ def forged_marks_selfcheck(m, day, mark):
                    + "99:99:99 autofix: the commit starts\n24:00:00 autofix: the commit starts\n", day, day + 9)
     long = m.steps(mark(("10:00:01", "lanes " + "x" * 200_000), ("10:00:02", "lanes test " + "y" * 200 + " start"),
                       ("10:00:03", f"model turn 1\u0662 starts on {m.TIERS[0][0]}"), ("10:00:04", "the commit starts")), day, day + 9)
+    if m.steps("99:99:99 autofix: the commit starts\n24:00:00 autofix: the commit starts\n", day, day + 9):
+        errs.append("a mark at no hour of the day named a step")
     if not m.re.fullmatch(r"steps: setup [0-9]+m[0-9]{2}s · commit [0-9]+m[0-9]{2}s", long):
         errs.append(f"a mark past 160 characters or with a digit no ASCII has named a step: {long[:200]!r}")
     if any(bad in forged for bad in ("<", "@", "[", token, "evil", "T0K")) or len(forged) > 1000 or not forged.endswith(" · …"):
