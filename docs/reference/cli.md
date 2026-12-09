@@ -28,6 +28,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
+| `yi bind` | bind this checkout to the machine its sessions live on |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
@@ -89,4 +90,5 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--since <span>` | after stats: fold the sessions of this window |
 | `--by <axis>` | after stats: group by model, upstream, day, prices, plan or skills |
 | `--top <n>` | after stats: list the n costliest sessions |
+| `--show` | with bind: print the workspace id and home of this checkout |
 | `--role <role>` | after models recommend: only this role |

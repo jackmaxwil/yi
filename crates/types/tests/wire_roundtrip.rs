@@ -742,3 +742,32 @@ fn a_known_event_kind_that_does_not_decode_is_an_error_not_other() {
     let broken = r#"{"type":"agent_end","messages":"not a list"}"#;
     assert!(serde_json::from_str::<yi_types::event::AgentEvent>(broken).is_err());
 }
+
+/// Written by `yi bind forge` in one checkout and `yi bind local` in another: `local` is this
+/// machine and any other word a host, byte for byte.
+#[test]
+fn client_bindings_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::workspace::{Bindings, Home};
+    let stored = fs::read_to_string(fixtures()?.join("bindings-v1.json"))?;
+    let bindings: Bindings = serde_json::from_str(&stored)?;
+    let homes: Vec<&Home> = bindings.0.values().collect();
+    assert_eq!(homes, [&Home::Host("forge".into()), &Home::Local]);
+    assert_eq!(serde_json::to_string_pretty(&bindings)?, stored.trim_end());
+    Ok(())
+}
+
+/// Written by the same two binds on the daemon's side (the scratch prefix scrubbed): each
+/// workspace id maps to its checkout's absolute path on this machine.
+#[test]
+fn daemon_workspaces_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("workspaces-v1.json"))?;
+    let workspaces: yi_types::workspace::Workspaces = serde_json::from_str(&stored)?;
+    let paths: Vec<&str> = workspaces.0.values().map(String::as_str).collect();
+    assert_eq!(paths, ["/home/dev/yi", "/home/dev/notes"]);
+    assert!(workspaces.0.keys().all(|id| id.as_str().len() == 32));
+    assert_eq!(
+        serde_json::to_string_pretty(&workspaces)?,
+        stored.trim_end()
+    );
+    Ok(())
+}

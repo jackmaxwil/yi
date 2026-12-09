@@ -22,6 +22,7 @@ complete -c yi -n __fish_use_subcommand -a sessions -d 'list, show, or remove st
 complete -c yi -n __fish_use_subcommand -a stats -d 'tools and tokens of a session, or a rollup'
 complete -c yi -n __fish_use_subcommand -a serve -d 'run the session daemon'
 complete -c yi -n __fish_use_subcommand -a worker -d 'swap a running worker for a fresh binary'
+complete -c yi -n __fish_use_subcommand -a bind -d 'bind this checkout to the machine its sessions live on'
 complete -c yi -n __fish_use_subcommand -a console -d 'open the workspace shell'
 complete -c yi -n __fish_use_subcommand -a tui -d 'open the solo terminal UI'
 complete -c yi -n __fish_use_subcommand -a version -d 'print the version'
@@ -81,4 +82,5 @@ complete -c yi -l check -r -d 'after ask: probe, then re-prompt until this comma
 complete -c yi -l since -r -d 'after stats: fold the sessions of this window'
 complete -c yi -l by -r -d 'after stats: group by model, upstream, day, prices, plan or skills'
 complete -c yi -l top -r -d 'after stats: list the n costliest sessions'
+complete -c yi -l show -d 'with bind: print the workspace id and home of this checkout'
 complete -c yi -l role -r -d 'after models recommend: only this role'
