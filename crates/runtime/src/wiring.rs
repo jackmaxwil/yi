@@ -575,7 +575,7 @@ fn attach_kernel(
     let (tools_now, root) = (session.tools_handle(), wiring.parent_link.is_none());
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
     crate::browser_host::register(&mut registry, wiring.home.clone());
-    crate::place::register(&mut registry, wiring);
+    crate::place::register(&mut registry, session, wiring);
     crate::wake::register_program(session, &mut registry);
     let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());

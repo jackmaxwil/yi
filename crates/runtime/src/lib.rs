@@ -98,10 +98,12 @@ mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;
+pub mod workspace;
 
 pub use checkpoint::{
-    RecordedCheckpoint, UndoOutcome, describe_undo, over_budget, recorded, snapshots_off_row,
-    take_snapshots_off_row, undo, undo_notes, undo_to, wire_turn_checkpoints,
+    RecordedCheckpoint, Scope, Turn, UndoOutcome, describe_undo, over_budget, preview, recorded,
+    restore_files, restore_scoped, snapshots_off_row, take_snapshots_off_row, turns, undo,
+    undo_notes, undo_to, wire_turn_checkpoints,
 };
 pub use compaction::{CompactStatus, Compactor};
 
