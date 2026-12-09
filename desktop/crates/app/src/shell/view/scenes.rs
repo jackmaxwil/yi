@@ -116,7 +116,7 @@ pub const SCENES: &[Scene] = &[
     Scene {
         name: "shell/thread-list",
         stage: Stage::View(thread_list),
-        setup: mockup,
+        setup: phone,
     },
     Scene {
         name: "shell/new-chat",
@@ -127,10 +127,12 @@ pub const SCENES: &[Scene] = &[
 
 /// The list alone at a phone's size, with no git feed behind it.
 fn thread_list(win: &Win, hub: &Hub, _: &mut Cx<Win>) -> El {
-    col()
-        .w(390.0)
-        .h(844.0)
-        .child(yd_panes::thread_list::view(win, hub, |_| None))
+    col().w(390.0).h(844.0).child(yd_panes::thread_list::view(
+        win,
+        hub,
+        hub.model.tokens.row,
+        |_| None,
+    ))
 }
 
 /// The status bar's git row and the mockup's repositories, as the git feed reports them.
@@ -170,6 +172,12 @@ fn played(hub: &mut Hub, recording: &str) {
 pub fn mockup(hub: &mut Hub) {
     played(hub, MOCKUP);
     git(hub);
+}
+
+/// The mockup's threads in tokens sized for a finger, as a phone draws them.
+fn phone(hub: &mut Hub) {
+    mockup(hub);
+    hub.model.tokens = hub.model.tokens.clone().touch(1.0);
 }
 
 /// The repositories' rows, beside whatever changes the feed already holds.

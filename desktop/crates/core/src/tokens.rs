@@ -312,6 +312,28 @@ impl Tokens {
             .unwrap_or(default)
     }
 
+    /// These tokens sized for a finger: 44-point rows, a 49-point bar and the type ramp raised
+    /// to a 16-point body, times the system's text scale but never below those sizes.
+    pub fn touch(self, scale: f32) -> Tokens {
+        let grow = scale.max(1.0);
+        let body = 16.0 * grow;
+        let ramp = if self.size_body > 0.0 {
+            body / self.size_body
+        } else {
+            grow
+        };
+        Tokens {
+            row: 44.0 * grow,
+            bar: 49.0 * grow,
+            line: 22.0 * grow,
+            size_title: self.size_title * ramp,
+            size_body: body,
+            size_label: self.size_label * ramp,
+            size_meta: self.size_meta * ramp,
+            ..self
+        }
+    }
+
     /// The base with `file`'s values set; a value that cannot be taken is returned by name.
     pub fn themed(file: &ThemeFile) -> (Tokens, Vec<(String, TokenError)>) {
         let mut tokens = Tokens::default();
@@ -374,6 +396,15 @@ mod tests {
         assert!(again.contains(r#""author": "me""#), "{again}");
         assert_eq!(ThemeFile::parse(&again)?, ThemeFile::parse(text)?);
         Ok(())
+    }
+
+    #[test]
+    fn touch_sizes_grow_with_the_system_text_but_never_shrink_under_a_finger() {
+        let small = Tokens::default().touch(0.8);
+        assert_eq!((small.row, small.bar, small.size_body), (44.0, 49.0, 16.0));
+        let large = Tokens::default().touch(2.0);
+        assert_eq!((large.row, large.bar, large.size_body), (88.0, 98.0, 32.0));
+        assert_eq!(Tokens::default().touch(f32::NAN).row, 44.0);
     }
 
     #[test]

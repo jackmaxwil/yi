@@ -58,6 +58,7 @@ mod stop;
 mod suggest;
 mod tabs;
 mod tools;
+mod touch;
 
 type Check = Result<(), Box<dyn Error>>;
 
