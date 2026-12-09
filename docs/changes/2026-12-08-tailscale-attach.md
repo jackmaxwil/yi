@@ -5,7 +5,7 @@ shares: #2817 the files both change come from #2811 carried beneath this branch,
 shares: #2823 the files both change come from #2811 carried beneath this branch, which declares its own sharing; this branch's own edit to shells.rs is the `--on` link (`ssh_link`, `remote_link`, the link `match`), beside no line that branch edits
 shares: #2822 the files both change come from #2811 carried beneath this branch, which declares its own sharing; this branch's own edit to shells.rs is the `--on` link (`ssh_link`, `remote_link`, the link `match`), beside no line that branch edits
 shares: #2728 both edit crates/console/src/app.rs; this branch adds one `ClientEvent::Route` arm and clears the route on connect, beside no line that branch edits
-raise: crate cli +53, crate console +90, crate runtime +6, tests +168, comments +10
+raise: crate cli +51, crate console +90, crate runtime +6, tests +168, comments +10
 cut: crates/console/src/client.rs | let last = Arc::new(Mutex::new(None::<String>)); | the link's stderr now keeps every line ssh printed, not only the last: a Tailscale policy refusal's sentence sits above ssh's closing `Connection closed by …`, and the hint is read from all of them
 ledger+: ACP v2 server | a host ssh reaches at a Tailscale address is a tailnet peer: ssh trusts the host keys `tailscale status` lists for it, one bounded `ssh HOST true` runs first so a Tailscale check prints its approval address and `yi` exits rather than wait, a refusal is named with one line on what to run, and while the link is up the status line names its path, direct or relayed (`remote_attach::the_console_on_a_tailnet_peer_trusts_its_keys_and_names_its_path`, T2)
 ---

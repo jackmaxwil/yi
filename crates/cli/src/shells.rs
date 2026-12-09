@@ -656,9 +656,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         None
     };
     let socket = daemon_socket(args);
-    let (remote, root) = match crate::commands::bind::remote(args, |host| {
-        yi_console::client::Dial::Program(ssh_link(host, &[]), None)
-    }) {
+    let (remote, root) = match crate::commands::bind::remote(args, remote_link) {
         Ok(Some((host, path))) => (Some(host), path),
         Ok(None) => (None, effective_cwd(args).display().to_string()),
         Err(why) => {
