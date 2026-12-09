@@ -19,6 +19,7 @@ mod resident;
 pub mod review;
 mod rewrite;
 pub mod show;
+mod stop;
 mod suggest;
 pub(crate) mod swap;
 mod turn;
@@ -54,6 +55,9 @@ const INVALID_PARAMS: i64 = -32602;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INTERNAL_ERROR: i64 = -32603;
 const REQUEST_CANCELLED: i64 = -32800;
+/// Incident: a model that never answered held a blocking read the runtime's drop waited on, so a
+/// worker told to stop mid-turn outlived its settle; past this grace it exits without the read.
+const BLOCKING_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Builds a session for a store id, so a lane is claimed under the id that resumes it.
 pub type SessionBuilder = Arc<
@@ -788,6 +792,28 @@ pub(crate) fn meta_map(meta: &AcpMeta) -> acp::Meta {
     }
 }
 
+impl AcpState {
+    async fn settle_all(&self) {
+        // A signal ends the loop while the reader still blocks on stdin, so its asks fail here.
+        if let Ok(mut map) = self.pending.lock() {
+            *map = None;
+        }
+        let mut kernels = tokio::task::JoinSet::new();
+        for handle in self.sessions.values() {
+            handle.session.abort();
+            if let Some(kernel) = handle.session.kernel_service() {
+                kernels.spawn(async move { kernel.dispose().await });
+            }
+        }
+        kernels.join_all().await;
+        for handle in self.sessions.values() {
+            if let Some(lane) = handle.session.lane() {
+                lane.teardown();
+            }
+        }
+    }
+}
+
 fn respond(sink: &LineSink, id: Value, outcome: Result<Value, (i64, String)>) {
     let frame = match outcome {
         Ok(result) => update::result_envelope(id, result),
@@ -797,6 +823,43 @@ fn respond(sink: &LineSink, id: Value, outcome: Result<Value, (i64, String)>) {
         }
     };
     sink(&frame);
+}
+
+fn read_stdin(line_tx: tokio::sync::mpsc::UnboundedSender<attach::Incoming>, pending: PendingAsks) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Permission responses are routed here, off the executor:
+            // the asker blocks the current-thread runtime while waiting.
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed)
+                && value.get("method").is_none()
+                && let Some(id) = value.get("id").and_then(Value::as_str)
+            {
+                let sender = (pending.lock().ok()).and_then(|map| map.as_ref()?.get(id).cloned());
+                if let Some(sender) = sender {
+                    let _ = sender.send(value);
+                    continue;
+                }
+            }
+            if line_tx
+                .send(attach::Incoming::Line(trimmed.to_owned()))
+                .is_err()
+            {
+                break;
+            }
+        }
+        // Incident: a bash ask in flight when stdin closed waited forever on a reply, and the
+        // runtime's drop waited on that blocking task, so `yi acp` never exited (Linux asks).
+        if let Ok(mut map) = pending.lock() {
+            *map = None;
+        }
+    });
 }
 
 pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
@@ -832,43 +895,15 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         cwd: options.cwd,
         prompt_serial: 0,
     };
-    runtime.block_on(async move {
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                let Ok(line) = line else { break };
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                // Permission responses are routed here, off the executor:
-                // the asker blocks the current-thread runtime while waiting.
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed)
-                    && value.get("method").is_none()
-                    && let Some(id) = value.get("id").and_then(Value::as_str)
-                {
-                    let sender =
-                        (pending.lock().ok()).and_then(|map| map.as_ref()?.get(id).cloned());
-                    if let Some(sender) = sender {
-                        let _ = sender.send(value);
-                        continue;
-                    }
-                }
-                if line_tx
-                    .send(attach::Incoming::Line(trimmed.to_owned()))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            // Incident: a bash ask in flight when stdin closed waited forever on a reply, and the
-            // runtime's drop waited on that blocking task, so `yi acp` never exited (Linux asks).
-            if let Ok(mut map) = pending.lock() {
-                *map = None;
-            }
-        });
-        while let Some(incoming) = line_rx.recv().await {
+    let code = runtime.block_on(async move {
+        read_stdin(line_tx, pending);
+        let mut stop = stop::Stop::listen();
+        loop {
+            let incoming = tokio::select! {
+                incoming = line_rx.recv() => incoming,
+                _ = stop.next() => None,
+            };
+            let Some(incoming) = incoming else { break };
             let line = match incoming {
                 attach::Incoming::Line(line) => line,
                 attach::Incoming::Built(session_id) => {
@@ -940,12 +975,11 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None => {}
             }
         }
-        for handle in state.sessions.values() {
-            handle.session.abort();
-            if let Some(lane) = handle.session.lane() {
-                lane.teardown();
-            }
+        tokio::select! {
+            () = state.settle_all() => 0,
+            forced = stop.next() => forced,
         }
-        0
-    })
+    });
+    runtime.shutdown_timeout(BLOCKING_GRACE);
+    code
 }
