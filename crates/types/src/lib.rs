@@ -109,6 +109,7 @@ pub mod settings;
 pub mod spec;
 pub mod status_mark;
 pub mod subagent;
+pub mod task;
 pub mod telemetry;
 pub mod todo;
 pub mod todo_row;

@@ -77,6 +77,7 @@ pub struct ConsoleOptions {
     pub engine: yi_types::config::BrowserEngine,
     pub chrome_pin: Option<crate::browser::Pinned>,
     pub home: Option<String>,
+    pub remote: Option<crate::model::RemoteHome>,
     pub theme: Option<yi_types::config::ThemeConfig>,
     pub assist: Option<(yi_tui::assist::AssistSettings, PathBuf)>,
     pub ensure_daemon: Option<client::RespawnDaemon>,
@@ -852,6 +853,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.chat_assist = options.assist.clone();
     app.state.follow_fallback = options.follow;
     app.state.home.clone_from(&options.home);
+    app.state.remote.clone_from(&options.remote);
     app.state.chrome = crate::browser::Chrome::new(
         options.engine,
         options.browser.clone(),

@@ -751,3 +751,58 @@ fn a_pressed_card_opens_whole_where_it_stands_and_folds_back() -> TestResult {
     assert!(!whole, "a second press folds it: {rows:#?}");
     Ok(())
 }
+
+fn offer_card() -> Cell {
+    Cell::Tool(ToolCell {
+        name: "offer".to_owned(),
+        call_id: "o1".to_owned(),
+        status: ToolStatus::Done,
+        summary: ToolCell::summary_of("offer", "next"),
+        digest: None,
+        preview: Vec::new(),
+        elapsed_ms: 0,
+        calls: 1,
+        details: serde_json::json!({"offers": [
+            {"title": "Fix the flaky test", "prompt": "Fix it", "why": "It fails"}
+        ]}),
+        pictures: Vec::new(),
+    })
+}
+
+fn press(app: &mut App, tx: &yi_tui::app::CommandSender, column: u16, row: u16) {
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    yi_tui::input::handle_terminal_event(
+        app,
+        tx,
+        CtEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+}
+
+/// Dies with a card whose rows draw but never hit-test: the click on an offer row sends the
+/// choice, and a click anywhere else sends nothing.
+#[test]
+fn a_press_on_an_offer_row_sends_the_choice_and_a_press_elsewhere_sends_nothing() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = yi_tui::app::command_channel();
+    app.commit_cell(&offer_card());
+    let mut scroll = 0;
+    let _ = paint_in(&mut app, AREA, &mut scroll);
+    let hits = app.chat_hits();
+    let (rect, _) = hits.offers.first().ok_or("no offer row was drawn")?;
+    press(&mut app, &tx, rect.x, rect.y.saturating_add(8));
+    assert!(rx.try_recv().is_err(), "a press off the row sent a command");
+    press(&mut app, &tx, rect.x, rect.y);
+    let sent = rx
+        .try_recv()
+        .map_err(|_| "the press on the row sent nothing")?;
+    let yi_tui::Command::Prompt(text) = sent else {
+        return Err("the press did not prompt".into());
+    };
+    assert!(text.contains("Fix the flaky test"), "{text}");
+    Ok(())
+}
