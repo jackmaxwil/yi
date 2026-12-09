@@ -140,7 +140,7 @@ impl Opens {
 
 panes! {
     Chat "chat" "Chat" false, Files "files" "Files" false, Changes "changes" "Changes" false,
-    Code "code" "Code" false, Terminal "terminal" "Terminal" false, Web "web" "Web app" false,
+    Code "code" "Code" false, Terminal "terminal" "Terminal" false, Web "web" "Browser" false,
     Remote "remote" "Remote desktop" false, Report "report" "Report" false, Design "design" "Design" false,
     Agents "agents" "Agents" false, Trace "trace" "Trace" false, Logs "logs" "Logs" false,
     Findings "findings" "Findings" false, Assets "assets" "Assets" true,

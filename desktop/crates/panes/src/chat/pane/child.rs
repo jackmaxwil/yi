@@ -102,7 +102,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 
 /// Shows the chat about `child` in front: the pane the window has, else a new tab beside
 /// the session's own chat, in the place work goes.
-fn open(win: &mut Win, tx: &mut Tx, child: Child) {
+pub(super) fn open(win: &mut Win, tx: &mut Tx, child: Child) {
     let Ok(thing) = child_address(&child.thread, &child.agent) else {
         return;
     };
@@ -356,11 +356,15 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         pane: pane.pane,
         tokens,
         thread: None,
+        starting: &[],
         draft: drawn(pane),
         queued: Vec::new(),
         held: false,
         files: None,
         hint: "Answer its question",
+        stopping: false,
+        rewrite: None,
+        search: None,
         form: Form::Pane,
         send: Send::Answer(to),
     };

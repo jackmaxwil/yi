@@ -27,7 +27,7 @@ pub enum RequestKind {
     Sidebar,
     Fork(PaneId),
     Open(String),
-    Steer,
+    Steer(Option<(SessionId, String)>),
     Shutdown,
     Rewrite(SessionId, u64),
     Suggest(SessionId, u64),
