@@ -84,8 +84,40 @@ fn a_server_stopped_on_purpose_is_never_started_again() -> Check {
 }
 
 #[test]
+fn a_server_that_dies_after_accepting_is_not_started_again_at_once() -> Check {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    // Like a `yi serve` that crashes on its first client: it takes one connection and is gone.
+    let start: Starter = Box::new(move |socket: &Path| {
+        counted.fetch_add(1, Ordering::Relaxed);
+        let listener = UnixListener::bind(socket)?;
+        let socket = socket.to_path_buf();
+        std::thread::Builder::new().spawn(move || {
+            let accepted = listener.accept();
+            std::fs::remove_file(&socket).ok();
+            drop(accepted);
+        })?;
+        Ok(())
+    });
+    let rig = Rig::bare(Some(start), None)?;
+    // Absence over a window: the backoff would have retried several times within it.
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "started again inside ten seconds"
+    );
+    rig.finish()
+}
+
+#[test]
 fn a_server_that_speaks_another_protocol_is_never_taken_as_connected() -> Check {
-    let mut hello: Vec<_> = rows("turn.jsonl")?.into_iter().take(2).collect();
+    let recorded = rows("turn.jsonl")?;
+    // Rows 0 and 1 are `initialize`; row 6 is an update about a thread, sent right behind.
+    let mut hello: Vec<_> = [0, 1, 6]
+        .iter()
+        .filter_map(|row| recorded.get(*row).cloned())
+        .collect();
     let answer = hello.get_mut(1).ok_or("the recording has no answer")?;
     answer.1["result"]["protocolVersion"] = json!(1);
     let mut rig = Rig::start(hello, Plan::default())?;
@@ -102,6 +134,10 @@ fn a_server_that_speaks_another_protocol_is_never_taken_as_connected() -> Check 
     assert!(
         why.contains("protocol 1") && why.contains("protocol 2"),
         "the reason names neither side's version: {why}"
+    );
+    assert!(
+        rig.model.wire.threads.is_empty(),
+        "a frame from a refused server reached the model"
     );
     rig.finish()
 }

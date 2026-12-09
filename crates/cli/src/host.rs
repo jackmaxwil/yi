@@ -1,0 +1,447 @@
+//! `yi daemon send|status|upgrade|remove`: a daemon placed on a machine over the user's own
+//! ssh, as a user service running `~/.local/bin/yi serve`; nothing but the executable is copied.
+
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde_json::json;
+use yi_types::config::HostConfig;
+
+const VERSION: &str = env!("ARCHITECTURE_VERSION");
+const USAGE: &str = "usage: yi daemon send <user@host> --name <name> [--binary <path>] | yi daemon upgrade <name> [--binary <path>] | yi daemon status|remove <name>";
+
+/// The installed binary is written beside itself and renamed, so a reader never runs half a file.
+const INSTALL: &str = r#"set -e
+d="$HOME/.local/bin"; mkdir -p "$d"; t="$d/.yi.new.$$"
+cat > "$t"; chmod 755 "$t"; mv -f "$t" "$d/yi"
+"$d/yi" --version"#;
+
+const SERVICE: &str = r#"set -e
+case "$(uname -s)" in
+Linux)
+  u="$HOME/.config/systemd/user"; mkdir -p "$u"
+  printf '%s\n' '[Unit]' 'Description=Yi session daemon' '[Service]' \
+    'ExecStart=%h/.local/bin/yi serve' 'Restart=on-failure' '[Install]' 'WantedBy=default.target' \
+    > "$u/yi.service"
+  systemctl --user daemon-reload
+  systemctl --user enable --now yi.service
+  [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ] \
+    || loginctl enable-linger >/dev/null 2>&1 || true ;;
+Darwin)
+  a="$HOME/Library/LaunchAgents"; mkdir -p "$a"; p="$a/yi.daemon.plist"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+    '<key>Label</key><string>yi.daemon</string><key>ProgramArguments</key><array>' \
+    "<string>$HOME/.local/bin/yi</string>" '<string>serve</string></array>' \
+    '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>' > "$p"
+  launchctl bootstrap "gui/$(id -u)" "$p" 2>/dev/null || launchctl bootstrap "user/$(id -u)" "$p" ;;
+esac"#;
+
+const PROBE: &str = r#"echo "os=$(uname -s)"; echo "arch=$(uname -m)"; echo "user=$(id -un)"
+v=$("$HOME/.local/bin/yi" --version 2>/dev/null) && echo "yi=$v"
+case "$(uname -s)" in
+Linux) echo "service=$(systemctl --user is-active yi.service 2>/dev/null)"
+  echo "linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" ;;
+Darwin) launchctl list yi.daemon >/dev/null 2>&1 && echo service=active ;;
+esac
+p="$HOME/.yi/toolchain.pid"
+if [ -f "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null; then echo toolchain=building
+elif [ -s "$HOME/.yi/toolchain.log" ]; then echo "toolchain=$(tail -n 1 "$HOME/.yi/toolchain.log")"; fi"#;
+
+/// `doctor --fix` builds the kernel venv; it outlives this connection, so its output goes to a
+/// file `status` reads.
+const TOOLCHAIN: &str = r#"mkdir -p "$HOME/.yi"
+nohup "$HOME/.local/bin/yi" doctor --fix </dev/null >"$HOME/.yi/toolchain.log" 2>&1 &
+echo $! > "$HOME/.yi/toolchain.pid""#;
+
+/// The file the server runs was replaced by rename, so it is stale: `worker replace` hands it over
+/// now, or names the busy roots it waits on and moves by itself once they finish.
+const HANDOVER: &str = r#""$HOME/.local/bin/yi" worker replace --if-running"#;
+
+/// Session files and boxes are the user's work on that machine: listed, never touched.
+const REMOVE: &str = r#"case "$(uname -s)" in
+Linux) systemctl --user disable --now yi.service >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/systemd/user/yi.service"; systemctl --user daemon-reload || true ;;
+Darwin) launchctl bootout "gui/$(id -u)/yi.daemon" 2>/dev/null \
+    || launchctl bootout "user/$(id -u)/yi.daemon" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/yi.daemon.plist" ;;
+esac
+[ -d "$HOME/.yi/sessions" ] && find "$HOME/.yi/sessions" -type f -name '*.jsonl' | sed 's/^/session /'
+[ -d "$HOME/.yi/place" ] && ls -1 "$HOME/.yi/place" | sed 's/^/box /'
+exit 0"#;
+
+pub(crate) fn early() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().map(String::as_str) != Some("daemon") {
+        return;
+    }
+    let code = match run(&words[1..]) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(words: &[String]) -> Result<i32, String> {
+    let mut name = None;
+    let mut binary = None;
+    let mut rest = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--name" => name = words.next().cloned(),
+            "--binary" => binary = words.next().cloned(),
+            _ => rest.push(word.as_str()),
+        }
+    }
+    match (rest.as_slice(), name) {
+        (["send", dest], Some(name)) => send(dest, &name, binary.as_deref()),
+        (["status", name], None) => status(name),
+        (["upgrade", name], None) => upgrade(name, binary.as_deref()),
+        (["remove", name], None) => remove(name),
+        _ => {
+            eprintln!("{USAGE}");
+            Ok(2)
+        }
+    }
+}
+
+struct Probe {
+    os: String,
+    arch: String,
+    user: String,
+    host_key: String,
+    yi: Option<String>,
+    service: bool,
+    linger: Option<bool>,
+    toolchain: Option<String>,
+}
+
+impl Probe {
+    fn triple(&self) -> Result<&'static str, String> {
+        match (self.os.as_str(), self.arch.as_str()) {
+            ("Linux", "x86_64") => Ok("x86_64-unknown-linux-musl"),
+            ("Linux", "aarch64" | "arm64") => Ok("aarch64-unknown-linux-musl"),
+            ("Darwin", "arm64") => Ok("aarch64-apple-darwin"),
+            (os, arch) => Err(format!("Yi ships no release for {os} on {arch}")),
+        }
+    }
+
+    fn same(&self, host: &HostConfig) -> bool {
+        host.host_key.as_deref() == Some(self.host_key.as_str())
+            && host.remote_user.as_deref() == Some(self.user.as_str())
+    }
+}
+
+fn send(dest: &str, name: &str, binary: Option<&str>) -> Result<i32, String> {
+    if dest.starts_with('-') || name.is_empty() || name == "local" || name.contains('.') {
+        return Err(format!(
+            "`{dest}` --name `{name}`: a destination never starts with `-`, and a name is not empty, `local` or dotted"
+        ));
+    }
+    let home = crate::home();
+    let hosts = hosts(home)?;
+    let probe = probe(dest)?;
+    row("Connect over SSH", "ready");
+    row("Check the host key", &format!("known ({})", probe.host_key));
+    if let Some((placed, _)) = hosts.iter().find(|(_, host)| probe.same(host)) {
+        report(placed, &probe);
+        println!(
+            "{placed} is this machine as {}; nothing changed",
+            probe.user
+        );
+        return Ok(0);
+    }
+    if let Some(taken) = hosts.get(name) {
+        return Err(format!(
+            "host {name} is {} as {}, and {dest} is {} as {}: a different machine; `yi daemon remove {name}` first, or pick another --name",
+            taken.host_key.as_deref().unwrap_or("an unrecorded key"),
+            taken.remote_user.as_deref().unwrap_or("an unrecorded user"),
+            probe.host_key,
+            probe.user
+        ));
+    }
+    install(dest, &sendable(binary, &probe)?, binary.is_none())?;
+    probe_service(dest, &probe)?;
+    let value = json!({"ssh": dest, "hostKey": probe.host_key, "remoteUser": probe.user});
+    let saved = yi_runtime::settings::write(home, &[(vec!["hosts", name], value)])?;
+    row(
+        "Record host",
+        &format!("{name} saved to {}", saved.display()),
+    );
+    match ssh(dest, TOOLCHAIN, None, false) {
+        Ok(_) => row(
+            "Python for cells",
+            &format!("building in the background (yi daemon status {name})"),
+        ),
+        Err(error) => row("Python for cells", &format!("not started: {error}")),
+    }
+    Ok(0)
+}
+
+fn sendable(binary: Option<&str>, probe: &Probe) -> Result<Vec<u8>, String> {
+    match binary {
+        Some(path) => std::fs::read(path).map_err(|error| format!("--binary {path}: {error}")),
+        None if crate::update::runs_installed() => {
+            crate::update::release_binary(VERSION, probe.triple()?)
+        }
+        None => Err(
+            "this yi is a development build, not a release; `--binary <path>` sends a build explicitly"
+                .to_owned(),
+        ),
+    }
+}
+
+fn install(dest: &str, bytes: &[u8], release: bool) -> Result<(), String> {
+    let said = ssh(dest, INSTALL, Some(bytes), false)?;
+    let ran = said.trim();
+    let want = format!("yi {VERSION}");
+    if release && ran != want {
+        return Err(format!("the installed yi says `{ran}`, not `{want}`"));
+    }
+    row("Install Yi", &format!("{ran} at ~/.local/bin/yi"));
+    Ok(())
+}
+
+/// The check runs on a second connection, so a service that died with the first one shows.
+fn probe_service(dest: &str, first: &Probe) -> Result<(), String> {
+    ssh(dest, SERVICE, None, false)?;
+    let after = probe(dest)?;
+    if after.host_key != first.host_key {
+        return Err(format!(
+            "{dest} answered with host key {} after {}",
+            after.host_key, first.host_key
+        ));
+    }
+    row("Start the user service", &service_line(&after));
+    if !after.service {
+        return Err(format!(
+            "the user service on {dest} is not running; `systemctl --user status yi.service` (Linux) or `launchctl print gui/$(id -u)/yi.daemon` (macOS) there says why"
+        ));
+    }
+    Ok(())
+}
+
+fn status(name: &str) -> Result<i32, String> {
+    let (_, probe) = placed(name)?;
+    report(name, &probe);
+    Ok(i32::from(!probe.service))
+}
+
+fn upgrade(name: &str, binary: Option<&str>) -> Result<i32, String> {
+    let (dest, probe) = placed(name)?;
+    if binary.is_none() && probe.service && probe.yi == Some(format!("yi {VERSION}")) {
+        report(name, &probe);
+        println!("{name} already runs yi {VERSION}; nothing changed");
+        return Ok(0);
+    }
+    install(&dest, &sendable(binary, &probe)?, binary.is_none())?;
+    if !probe.service {
+        probe_service(&dest, &probe)?;
+        return Ok(0);
+    }
+    let said = ssh(&dest, HANDOVER, None, false)?;
+    for (n, line) in said.lines().enumerate() {
+        row(if n == 0 { "Hand over" } else { "" }, line.trim());
+    }
+    Ok(0)
+}
+
+fn remove(name: &str) -> Result<i32, String> {
+    let (dest, _) = placed(name)?;
+    let left = ssh(&dest, REMOVE, None, false)?;
+    row("Stop the user service", "stopped and removed");
+    let forgot = yi_runtime::settings::write(crate::home(), &[(vec!["hosts", name], json!(null))])?;
+    row(
+        "Forget host",
+        &format!("{name} removed from {}", forgot.display()),
+    );
+    let left: Vec<&str> = left.lines().filter(|line| !line.is_empty()).collect();
+    println!(
+        "left on {dest}, none deleted: {} session file(s) and box(es)",
+        left.len()
+    );
+    for kept in left {
+        println!("  {kept}");
+    }
+    Ok(0)
+}
+
+/// The recorded host, asked nothing past the probe unless it is still the machine `send` placed.
+fn placed(name: &str) -> Result<(String, Probe), String> {
+    let hosts = hosts(crate::home())?;
+    let host = hosts.get(name).ok_or_else(|| {
+        format!(
+            "no host {name} in config.json; `yi daemon send <user@host> --name {name}` places one"
+        )
+    })?;
+    let dest = host
+        .ssh
+        .as_deref()
+        .ok_or_else(|| format!("hosts.{name} names no ssh destination"))?;
+    let probe = probe(dest)?;
+    if !probe.same(host) {
+        return Err(format!(
+            "{dest} is now {} as {}, not the machine recorded as {name}; nothing was asked of it",
+            probe.host_key, probe.user
+        ));
+    }
+    Ok((dest.to_owned(), probe))
+}
+
+fn report(name: &str, probe: &Probe) {
+    let installed = match &probe.yi {
+        Some(found) if found == &format!("yi {VERSION}") => found.clone(),
+        Some(found) => format!("{found}; `yi daemon upgrade {name}` installs yi {VERSION}"),
+        None => "absent".to_owned(),
+    };
+    row("Installed", &installed);
+    row("User service", &service_line(probe));
+    if let Some(toolchain) = &probe.toolchain {
+        row("Python for cells", toolchain);
+    }
+}
+
+fn service_line(probe: &Probe) -> String {
+    match (probe.service, probe.os.as_str(), probe.linger) {
+        (false, ..) => "not running".to_owned(),
+        (true, "Linux", Some(true)) => "running, survives logout".to_owned(),
+        (true, "Linux", _) => format!(
+            "running, stops at logout; `sudo loginctl enable-linger {}` keeps it (needs root; Yi does not run it)",
+            probe.user
+        ),
+        (true, ..) => format!("running while {} is logged in", probe.user),
+    }
+}
+
+fn row(step: &str, said: &str) {
+    println!("{step:<26}{said}");
+}
+
+fn hosts(home: &Path) -> Result<std::collections::BTreeMap<String, HostConfig>, String> {
+    let (config, _) = crate::user_config::read_config(home)?;
+    Ok(config.hosts.unwrap_or_default())
+}
+
+fn probe(dest: &str) -> Result<Probe, String> {
+    let (said, key) = ssh_keyed(dest, PROBE)?;
+    let field = |name: &str| {
+        said.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .map(str::to_owned)
+    };
+    let need = |name: &str| field(name).ok_or_else(|| format!("{dest} did not say its {name}"));
+    Ok(Probe {
+        os: need("os")?,
+        arch: need("arch")?,
+        user: need("user")?,
+        host_key: key,
+        yi: field("yi"),
+        service: field("service").as_deref() == Some("active"),
+        linger: field("linger").map(|said| said == "yes"),
+        toolchain: field("toolchain"),
+    })
+}
+
+/// `-v` makes ssh print the key the server presented, so the identity recorded is the one this
+/// very connection was checked against, and an unknown key is shown before anything runs.
+fn ssh_keyed(dest: &str, script: &str) -> Result<(String, String), String> {
+    let output = spawn(dest, script, None, true)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let key = stderr
+        .lines()
+        .find_map(|line| {
+            line.split_once("Server host key: ")?
+                .1
+                .split_whitespace()
+                .nth(1)
+        })
+        .map(str::to_owned);
+    if !output.status.success() {
+        return Err(refusal(dest, &stderr, key.as_deref()));
+    }
+    let key = key.ok_or_else(|| format!("ssh to {dest} named no host key"))?;
+    Ok((String::from_utf8_lossy(&output.stdout).into_owned(), key))
+}
+
+fn ssh(dest: &str, script: &str, stdin: Option<&[u8]>, verbose: bool) -> Result<String, String> {
+    let output = spawn(dest, script, stdin, verbose)?;
+    if !output.status.success() {
+        return Err(refusal(
+            dest,
+            &String::from_utf8_lossy(&output.stderr),
+            None,
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn refusal(dest: &str, stderr: &str, key: Option<&str>) -> String {
+    let key = key.unwrap_or("an unseen key");
+    if stderr.contains("IDENTIFICATION HAS CHANGED") {
+        return format!(
+            "{dest} now presents host key {key}, not the one your known_hosts holds; nothing was sent"
+        );
+    }
+    if stderr.contains("Host key verification failed") {
+        return format!(
+            "{dest} presents host key {key}, which your known_hosts does not hold; check it, run `ssh {dest}` once to accept it, then send again"
+        );
+    }
+    let said: Vec<&str> = stderr
+        .lines()
+        .filter(|line| !line.starts_with("debug") && !line.trim().is_empty())
+        .collect();
+    format!("ssh {dest}: {}", said.last().unwrap_or(&"failed"))
+}
+
+/// Agent and X11 forwarding are off and every forward cleared, so the laptop lends the host
+/// nothing for the length of the connection.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the user's own ssh is the transport and the trust; Yi passes BatchMode and nothing looser"
+)]
+fn spawn(
+    dest: &str,
+    script: &str,
+    stdin: Option<&[u8]>,
+    verbose: bool,
+) -> Result<std::process::Output, String> {
+    let mut command = Command::new("ssh");
+    if verbose {
+        command.arg("-v");
+    }
+    command
+        .args([
+            "-a",
+            "-x",
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ClearAllForwardings=yes",
+        ])
+        .args(["-o", "ConnectTimeout=20", dest, script])
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| format!("ssh: {error}"))?;
+    let wrote = match (stdin, child.stdin.take()) {
+        (Some(bytes), Some(mut pipe)) => pipe.write_all(bytes),
+        _ => Ok(()),
+    };
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("ssh {dest}: {error}"))?;
+    match wrote {
+        Err(error) if output.status.success() => Err(format!("ssh {dest}: {error}")),
+        _ => Ok(output),
+    }
+}

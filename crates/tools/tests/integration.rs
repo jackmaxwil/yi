@@ -25,6 +25,7 @@ mod paths;
 mod program_values;
 mod sandbox;
 mod spell;
+mod stop;
 mod tools;
 mod write_atomic;
 

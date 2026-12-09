@@ -1288,7 +1288,10 @@ schema, upstream `schema/v2/schema.json` at tag v1.17.0, vendored under
 `crates/cli/tests/fixtures/acp-v2/` beside the older `schema-v2.0.0-alpha.5` file (D351, whose
 hand-rolled subset the crate supersedes): every frame a faux session emits must pass it, with no custom root field and no
 `other` value outside `_`. Yi's own fields on a standard shape ride `_meta.yi`. `initialize` advertises `session: {delete: {}}`; below version 2 it fails −32602,
-an unknown method −32601, bad JSON −32700.
+an unknown method −32601, bad JSON −32700. Both sides send `_meta.yi{version, revisions}` (`AcpHello`) at
+`initialize`: the Yi version and the `_yi/*` revisions they speak (`REVISIONS`; none named is
+revision 1). A daemon refuses a client sharing none −32602, and the console refuses such a daemon
+and stops redialing, both with one sentence naming both versions and where to run `yi update`.
 
 | Method | Side | What |
 |---|---|---|

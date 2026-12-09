@@ -59,7 +59,7 @@ impl Pty {
     )]
     pub fn spawn(
         exe: &Path,
-        shell: &str,
+        argv: &[String],
         cwd: &str,
         wake: Option<SyncSender<ClientEvent>>,
     ) -> std::io::Result<Self> {
@@ -74,7 +74,7 @@ impl Pty {
         rustix::termios::tcsetwinsize(&master, winsize(rows, cols))?;
         let child = Command::new(exe)
             .arg("__pty")
-            .arg(shell)
+            .args(argv)
             .current_dir(cwd)
             .env("TERM", "xterm-256color")
             .stdin(Stdio::from(slave.try_clone()?))
@@ -132,7 +132,11 @@ impl Pty {
             child: Some(child),
             exited: None,
             size: (rows, cols),
-            title: format!(">_ {} · {}", short_path(shell), short_path(cwd)),
+            title: format!(
+                ">_ {} · {}",
+                short_path(argv.first().map_or("", String::as_str)),
+                short_path(cwd)
+            ),
             watch: None,
         })
     }

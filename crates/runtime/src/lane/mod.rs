@@ -9,6 +9,7 @@ use reap::{Uncommitted, Wiped};
 
 pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_by, git_capture, git_fed};
 pub use names::{BranchName, Head, Sha};
+pub use unlock::unlock;
 
 pub mod carry;
 pub mod fork;
@@ -22,6 +23,7 @@ pub mod settle;
 pub mod stage;
 pub mod toolchain;
 pub mod tree;
+mod unlock;
 pub mod warm;
 
 const GIT_TIMEOUT_MS: u64 = 120_000;
@@ -115,6 +117,8 @@ pub enum LaneError {
         exit_code: Option<i32>,
         output: String,
     },
+    #[error("{lock} is left in place: {why}")]
+    LockHeld { lock: PathBuf, why: String },
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,

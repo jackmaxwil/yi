@@ -1,4 +1,5 @@
 ---
+version: 0.1369.0
 issue: Refs #2789
 ledger+: desktop app | a thread is pinned or unpinned from its sidebar row's right-click menu ("Pin to the top", "Unpin" once pinned) or ⌘⇧P on the shown thread, through Yi's own `_yi/pin`; the sidebar heads its projects with a Pinned group of Yi's pins in pin order once Yi answers, a press there opens the thread, the group goes with its last pin or when Yi stops listing the thread, a restart reads the pins back from Yi's list, and the projects below stay newest first (`shell::view::tests::pinned`, the `shell/pinned` scene, T0)
 ---

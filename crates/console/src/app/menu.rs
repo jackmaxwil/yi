@@ -284,8 +284,7 @@ impl App {
                 let Some(name) = self.state.open_apps.get(at).cloned() else {
                     return;
                 };
-                let params = json!({"name": name, "text": source});
-                self.send_request(outbound, RequestKind::Open(name), "_yi/open", params);
+                self.open_with(outbound, name, source);
             }
             (Target::Message { pane, source, .. }, Verb::Quote) => {
                 self.focus_pane(pane);

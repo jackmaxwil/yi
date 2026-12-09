@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::spawn_daemon;
 use crate::scratch::Scratch;
+use crate::serve_daemon::DaemonClient;
 use crate::yi_bin::{bin, yi_command};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -312,6 +313,59 @@ fn the_console_on_a_host_works_through_ssh_yi_attach() -> TestResult {
         saved,
         ["hello forge"],
         "the prompt reached the daemon behind ssh"
+    );
+    Ok(())
+}
+
+/// The `initialize` answer to a client naming `revisions` and `version` in its `_meta.yi`.
+fn hello(client: &mut DaemonClient, id: &str, meta: Value) -> Result<Value, Box<dyn Error>> {
+    let params = json!({"protocolVersion": 2, "_meta": {"yi": meta}});
+    client.request(id, "initialize", params)
+}
+
+/// Dies with a console one `_yi/*` revision away from its daemon meeting "method not found" mid
+/// session: a client a revision newer or older is refused at `initialize`, by both versions and the
+/// side `yi update` must run on, and a client that names no revision is served as before.
+#[test]
+fn a_client_a_revision_away_is_refused_by_name_at_initialize() -> TestResult {
+    let dir = Scratch::new("yi-revisions")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    let served = hello(
+        &mut client,
+        "same",
+        json!({"version": "0.1.0", "revisions": [1]}),
+    )?;
+    assert_eq!(
+        served["result"]["_meta"]["yi"]["revisions"],
+        json!([1]),
+        "{served}"
+    );
+    let old = client.request("old", "initialize", json!({"protocolVersion": 2}))?;
+    assert!(
+        old.get("result").is_some(),
+        "a client from before revisions: {old}"
+    );
+    let newer = hello(
+        &mut client,
+        "new",
+        json!({"version": "9.0.0", "revisions": [2]}),
+    )?;
+    let said = newer["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("yi 9.0.0") && said.contains("run `yi update` where the daemon runs"),
+        "{newer}"
+    );
+    let older = hello(
+        &mut client,
+        "older",
+        json!({"version": "0.0.1", "revisions": [0]}),
+    )?;
+    let said = older["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("yi 0.0.1") && said.contains("run `yi update` where the client runs"),
+        "{older}"
     );
     Ok(())
 }

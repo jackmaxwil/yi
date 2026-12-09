@@ -1,4 +1,6 @@
 ---
+version: 0.1396.0
+decisions: D846
 issue: Closes #2764
 cut: none crates/console/src/client.rs
 shares: #2801 both edit shells.rs, app.rs, chat.rs, lib.rs, drive.rs; this branch adds `yi attach` and the console's `--on` link in hunks of its own (a verb and flag row, the dial beside the socket, new tests), and carries #2781's prompt request id beneath it
