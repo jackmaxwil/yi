@@ -498,20 +498,21 @@ def gate_selfcheck(m):
             vars(m).update(NEEDS=real_needs, in_worker=real_worker)
             m.LACKS.clear()
         # A fix's turns stop at `ends` and its worker is killed only at `wall`: the commit hook after the last turn needs the time between.
-        ends, wall, deadlines = m.time.time() + 1000, m.time.time() + 4000, []
+        ends, wall, deadlines, told = m.time.time() + 1000, m.time.time() + 4000, [], []
 
-        def stands_in(work, op, args, deadline):
+        def stands_in(work, op, args, deadline, given=None):
             deadlines.append((args["ends"], deadline))
+            given.append("steps: setup 0m01s")
             raise m.Handoff("stood in")
         vars(m).update(in_worker=stands_in)
         try:
-            m.fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, ends=ends, wall=wall)
-        except m.Handoff:
+            m.fix({"number": 7, "title": "t", "head": {"sha": head, "ref": "ruled"}, "base": {"ref": "main"}}, root=tmp, ends=ends, wall=wall, told=told)
+        except (m.Handoff, AttributeError):
             pass
         finally:
             vars(m).update(in_worker=real_worker)
-        if deadlines != [(ends, wall)]:
-            errs.append(f"a fix whose turns end at {ends:.0f} and whose pass ends at {wall:.0f} gave its worker {deadlines}")
+        if deadlines != [(ends, wall)] or told != ["steps: setup 0m01s"]:
+            errs.append(f"a fix whose turns end at {ends:.0f} and whose pass ends at {wall:.0f} gave its worker {deadlines}, and its caller took the steps {told}")
         # The same evidence at the same tier is bought once: a lane that names a.txt, on a head that already paid for it.
         git("checkout", "-q", "-f", "-b", "again", "origin/main"); (tmp / "a.txt").write_text("bug\n")
         (tmp / "lane.sh").write_text("if grep -q bug a.txt; then echo 'error: a.txt holds a bug'; echo '  --> a.txt:1:1'; exit 1; fi\n")
@@ -781,6 +782,19 @@ def silent_selfcheck(m):
         alive = bool(pid) and m.subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
         if not isinstance(got, m.Slow) or alive or m.time.monotonic() - started > 20 or "(filter)" not in str(got):
             errs.append(f"a hung worker read {got!r} after {m.time.monotonic() - started:.0f} s, its child alive={alive}")
+        # However the worker ends, by its reply, a raised reply or a kill, the caller takes the steps its two marks make.
+        told = {}
+        for end, tail in (("replied", "echo '{\"value\": 1}'"), ("raised", "echo '{\"raised\": \"Handoff\", \"args\": [\"x\"]}'"), ("killed", "exec sleep 30")):
+            (bins / end).write_text(f"#!/bin/sh\necho '10:00:00 autofix: lanes test start' >&2\necho '10:00:01 autofix: the commit starts' >&2\n{tail}\n")
+            (bins / end).chmod(0o755)
+            stub = (m.mock.patch.object(module, "worker_python", lambda _, end=end: (str(bins / end), {})) if not m.os.geteuid()
+                    else m.mock.patch.object(module, "PYTHON", str(bins / end)))
+            with stub, m.mock.patch.dict(m.os.environ, bare), m.mock.patch.object(module, "WORKER_GRACE", 3), \
+                    m.workspace(tmp / "repo", git("rev-parse", "HEAD").stdout.strip()) as work, m.contextlib.suppress(RuntimeError):
+                told[end] = []
+                m.in_worker(work, "filter", {"expr": "test(=x)"}, m.time.time() + (0 if end == "killed" else 60), told[end])
+        if [len(t) == 1 and t[0].startswith("steps: setup ") and " · lanes test 0m01s · commit " in t[0] for t in told.values()] != [True] * 3:
+            errs.append(f"a worker's steps did not reach its caller on every end: {told}")
         # A Ratchet commit the hook refuses is left out by rule and said: the fix's own commit is pushed, never a model's baseline.
         repo = tmp / "repo"
         (repo / "scripts/hooks").mkdir(parents=True)
@@ -1413,4 +1427,28 @@ def batch_books_selfcheck(m, branch, attempt, landed):
     if not isinstance(got, dict) or len(asked) != 2 or "Carried raise: crate a +5 that the branch declared" not in got["summary"] \
             or "raised its ceiling by 2" not in got["summary"] or landed("carry-cap", mine) != "---\nissue: Closes #41\nraise: crate a +5\n---\nDraw the thing.\n":
         errs.append(f"a crossing fix over a carried raise read {type(got).__name__} {str(got)[:400]!r} after {len(asked)} call(s): {landed('carry-cap', mine)!r}")
+    return errs
+
+
+def forged_marks_selfcheck(m, day, mark):
+    """The steps line under marks a pull request's own code forged: fixed words only, short, quick to refuse, and no word of it a failure class."""
+    errs = []
+    # A mark the PR's code forged names no step: no markup, mention, token or model id of its own reaches the line, and it stays short.
+    token = "T0K" * 40
+    forged = m.steps(mark(("10:00:01", f"lanes <!--x-->@someone[link](u){token} start"), ("10:00:02", "model turn 1 starts on evil/model"),
+                        ("10:00:03", f"model turn 7 starts on {m.TIERS[0][0]}<!--"), ("10:00:04", "lanes test start")) * 500
+                   + "99:99:99 autofix: the commit starts\n24:00:00 autofix: the commit starts\n", day, day + 9)
+    long = m.steps(mark(("10:00:01", "lanes " + "x" * 200_000), ("10:00:02", "lanes test " + "y" * 200 + " start"),
+                      ("10:00:03", f"model turn 1\u0662 starts on {m.TIERS[0][0]}"), ("10:00:04", "the commit starts")), day, day + 9)
+    if m.steps("99:99:99 autofix: the commit starts\n24:00:00 autofix: the commit starts\n", day, day + 9):
+        errs.append("a mark at no hour of the day named a step")
+    if not m.re.fullmatch(r"steps: setup [0-9]+m[0-9]{2}s · commit [0-9]+m[0-9]{2}s", long):
+        errs.append(f"a mark past 160 characters or with a digit no ASCII has named a step: {long[:200]!r}")
+    if any(bad in forged for bad in ("<", "@", "[", token, "evil", "T0K")) or len(forged) > 1000 or not forged.endswith(" · …"):
+        errs.append(f"forged marks reached the steps line ({len(forged)} characters): {forged[:200]!r}")
+    every = m.steps(mark(*((f"10:{i:02d}:00", what) for i, what in enumerate([*(f"lanes {lane} start" for lane in m.LANES),
+                  *(f"model turn {n} starts on {model}" for n, (model, _) in enumerate(m.TIERS, 1)), "the commit hook starts", "the commit hook passed",
+                  "the base trial starts", "the commit starts"]))), day, day + 3600)
+    if [words for _, words in m.CLASSES if words and m.re.search(words, every)] or every.count(" · ") != len(m.LANES) + len(m.TIERS) + 4:
+        errs.append(f"a steps line can move the day report's class of a failure: {every}")
     return errs
