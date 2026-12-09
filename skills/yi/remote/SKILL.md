@@ -22,3 +22,8 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   `ssh: connect to host forge port 22: Connection refused (link exit status: 255)`.
 - `--cwd` is required with `--on`: the path is the host's, not this machine's, and nothing yet maps
   one to the other. The solo TUI and other verbs run in this process and refuse `--on`.
+- A client that shares no disk with the host reads through the worker, never a path of its own:
+  `_yi/read {sessionId, address, offset?, limit?}` answers `{text, next?}` for any address the
+  model's `read` takes (`local://src/lib.rs`; `local://.` lists the workspace, folders first with a
+  `/`) under that session's wall, which refuses by name. Past 51,200 bytes the text ends in the
+  model's `[…]` cut row, and `next` is the `offset` that reads on.

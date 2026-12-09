@@ -2725,6 +2725,36 @@ fn why_answers_for_a_committed_edit_and_an_unknown_extension_is_not_found() -> T
     client.finish()
 }
 
+/// A far client shares no disk with the host: `_yi/read` is its one way to open a file or list a
+/// folder, through the session's resolver, and an address out of the workspace is refused by name.
+#[test]
+fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
+    let dir = temp_dir("read")?;
+    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::write(dir.join("notes.txt"), "notes\n")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut read = |id: &str, address: &str| -> Result<Value, Box<dyn Error>> {
+        let asked = json!({"sessionId": session_id, "address": address});
+        let frames = client.request(id, "_yi/read", asked)?;
+        Ok(frames.last().ok_or("no reply")?.clone())
+    };
+    let file = read("3", "local://notes.txt")?;
+    assert_eq!(file["result"]["text"], "notes\n", "{file}");
+    let folder = read("4", "local://.")?;
+    let rows = folder["result"]["text"].as_str().ok_or("no listing")?;
+    assert!(
+        rows.lines().any(|row| row == "src/") && rows.lines().any(|row| row == "notes.txt"),
+        "{folder}"
+    );
+    let escaped = read("5", "local://../notes.txt")?;
+    let refused = escaped["error"]["message"].as_str().unwrap_or_default();
+    assert!(refused.contains("outside the workspace"), "{escaped}");
+    let bare = read("6", "notes.txt")?;
+    assert!(bare["error"]["message"].is_string(), "{bare}");
+    client.finish()
+}
+
 /// The `read` result recorded in tui fixture session 01a129b6, its text repeated past `bytes`.
 fn recorded_result(bytes: usize) -> Result<yi_types::message::AgentMessage, Box<dyn Error>> {
     let result = crate::recorded_read::recorded_read(|t| t.repeat(bytes / t.len().max(1) + 1));
@@ -3527,7 +3557,7 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             refused = refused.saturating_add(1);
         }
     }
-    assert_eq!(refused, 21, "every recorded refusal");
+    assert_eq!(refused, 23, "every recorded refusal");
     client.finish()
 }
 
