@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -47,7 +47,7 @@ fn ticking() -> Clock {
     Arc::new(move || Millis(now.fetch_add(1, Ordering::Relaxed)))
 }
 
-fn size(dir: &PathBuf, session: &str) -> u64 {
+fn size(dir: &Path, session: &str) -> u64 {
     fs::metadata(dir.join(format!("{session}.jsonl"))).map_or(0, |meta| meta.len())
 }
 

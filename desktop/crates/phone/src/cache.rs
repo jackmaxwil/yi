@@ -1,6 +1,5 @@
-//! The saved view: each opened session's stored entries as the host sent them, one recording
-//! a session in the app's own folder. Played into the model at launch, it shows the last state
-//! with no link, and its replays set where the next resume starts. Deleting it loses nothing.
+//! The saved view: each opened session's stored entries as the host sent them, a recording a
+//! session, played at launch to show the last state offline. Deleting it loses nothing.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
