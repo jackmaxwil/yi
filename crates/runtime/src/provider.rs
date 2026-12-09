@@ -344,9 +344,20 @@ impl ProviderStream {
     }
 
     fn pinned_upstream(&self, model: &Model) -> Option<String> {
-        let route = model.route();
         let advice = self.advice()?;
-        advice.pin(yi_session::now_ms(), &route).map(str::to_owned)
+        advice
+            .pin(yi_session::now_ms(), &model.route())
+            .map(str::to_owned)
+    }
+
+    fn avoided_upstreams(&self, model: &Model) -> Vec<String> {
+        self.advice().map_or_else(Vec::new, |advice| {
+            (advice
+                .avoid(yi_session::now_ms(), &model.route())
+                .into_iter())
+            .map(str::to_owned)
+            .collect()
+        })
     }
 }
 
@@ -427,6 +438,7 @@ impl ProviderStream {
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
             pin: self.pinned_upstream(model),
+            avoid: self.avoided_upstreams(model),
             stop: Some(signal.cut_flag()),
             extra_headers: openai_extra(model, &credential),
             oauth,

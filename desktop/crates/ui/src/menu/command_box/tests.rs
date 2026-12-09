@@ -391,3 +391,25 @@ fn the_command_box_and_the_help_sheet_are_opaque_so_no_page_text_shows_through()
     }
     Ok(())
 }
+
+/// Dies when every caller builds the map again, and when a kept map hides a changed key.
+#[test]
+fn the_map_is_kept_until_a_key_setting_changes() -> Check {
+    use yd_core::command::keys::{setting_key, settings};
+    use yd_core::settings::store::SettingsMsg;
+    let hub = Hub::new(&[], Vec::new());
+    let mut hub = hub.try_borrow_mut()?;
+    let rows = settings(&table(&hub));
+    step(&mut hub.model, Msg::Settings(SettingsMsg::Declare(rows)));
+    let first = keymap(&hub);
+    assert!(
+        Rc::ptr_eq(&first, &keymap(&hub)),
+        "nothing changed: one map"
+    );
+    let chord = SettingValue::Text("cmd+shift+j".into());
+    let set = SettingsMsg::Set(setting_key(OPEN_COMMANDS), Some(chord));
+    step(&mut hub.model, Msg::Settings(set));
+    assert_eq!(keymap(&hub).hint(OPEN_COMMANDS).as_deref(), Some("⌘⇧J"));
+    assert_eq!(first.hint(OPEN_COMMANDS).as_deref(), Some("⌘K"));
+    Ok(())
+}

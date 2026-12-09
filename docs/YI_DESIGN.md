@@ -396,8 +396,6 @@ extension `Host` whose synchronous extensions turn session events into effects.
   more calls than its lever; `edit_before_read`, `files_matched`, `failed_check_after_edit` remind.
   `RuleEngine` reads `~/.yi/rules` and `.yi/rules` (none built in). A `yi://skills/` hint answers
   only a message the user typed, placed right behind it: ≤ 2 a message, a typed `$name` always.
-  With `models.classifier` set and an OpenRouter key, Jev is also asked which triggered skill the
-  message calls for (`classify` entry); it points only at or above `classifier.threshold`.
 - Next-step lines: `affordance::render` over the compiled-in `graph.json` walks 2 hops from the
   last call over edges whose condition is `always` or a host-asserted fact from the closed
   `PREDICATES`, by weight, ≤ 2 `next:` lines (3 for `todo`). `Graph::check` bounds edges (400),
@@ -534,24 +532,40 @@ preview) or `yi gc --fix`, one `kept of found, removed, trimmed` line per store.
   Settled by: D248.
 
 ### 7.8 Skills
-Roots `{.yi,.agents,.pi,.claude}/skills` under cwd, then home; first root wins a name;
-`<name>/SKILL.md` walked 2 levels. The catalog lists every repository skill and every
-`~/.yi/skills` skill, but another home-root skill only when config `skills.global` names it.
-A child is sent no catalog: one line points it at `read("yi://skills")`, and a second names each
-skill its parent read through `yi://skills/<name>`; a reader with no `read` is sent neither.
-Frontmatter at discovery; the catalog clips each description at 60 chars, `read("yi://skills")`
-serves every listed skill with its whole description (32 KiB, then names past a cut row), and the
-whole skill is `read("yi://skills/<name>")`; `$name` or a `trigger:` needle in a message the
-user typed points at it as `Relevant: yi://skills/<name>`. Bundled: `skills/yi` (`just install-skills`), and Python skills `attach-image`,
-`compact`, `goal`, `memory` shipped in the binary for the kernel venv.
-A plugin's skills (`yi plugin add`, §17.1) are read the same way but never listed: one Yi skill
-points at them (`skills/yi/ripwire`), and its `requires: ripwire` lists it only while that
-plugin's skills are installed. A skill written for one repository says `within: <path>` and is
-listed, triggered, classified and read only where the repository holds that path (`gate`,
-`land`, `pr-review` name Yi's own scripts). `read("yi://skills/<name>/<file>")` serves a file beside a skill's
-`SKILL.md`; a path that would leave the skill's directory is refused.
+Roots `{.yi,.ruler,.agents,.pi,.claude}/skills` under cwd, then home; an applicable project
+skill shadows a home one, and an inapplicable override does not hide it. `<name>/SKILL.md` is
+walked 2 levels. The catalog lists every repository skill and every `~/.yi/skills` skill, but
+another home-root skill only when config `skills.global` names it; `read("yi://skills")` uses
+that same configuration and the actor's read wall. A child is sent no catalog: one line points it
+at `read("yi://skills")`, and a second names each skill its parent read; a reader with no `read`
+is sent neither.
 
-- Owner: [`skills.rs`](../crates/runtime/src/skills.rs). Settled by: D139, D290, D292.
+Frontmatter is read at discovery. `trigger:` supplies literal directive evidence, and the optional
+`match_phrases:` block supplies grouped recall phrases, never permission. The local matcher uses
+rare-anchor token matching, punctuation-preserving diagnostic prefixes and fielded BM25F over the
+name, description, headings and body. `skills.routing` defaults to `pointers`; `preview` loads a
+complete authorized body for an explicit `$name`, while `auto` additionally permits a reviewed
+profile or exact directive only when the manifest carries `auto-load: true`. `debug` and `assess`
+are the initial bounded profiles; publishing directives load `land` but never authorize a side
+effect. An inferred load requires a positive witness and an explicit exclusion for every rival.
+Bodies fit within 8192 bytes including their envelope, and authority is checked again at delivery.
+`yi debug skills --match` explains a proposal and `--replay` evaluates distinct messages without
+injecting bodies.
+
+The catalog clips each description at 60 chars, `read("yi://skills")` serves every listed skill
+with its whole description (32 KiB, then names past a cut row), and `read("yi://skills/<name>")`
+serves the manifest. Bundled skills are authorized by their release digest. A home or project
+skill needs a grant for its exact manifest revision through `yi trust skill <name>`; revoke it
+with `yi trust revoke-skill <name>`. The rewriter uses the same authorized-body path. Bundled:
+`skills/yi` (`just install-skills`), and Python skills `attach-image`, `compact`, `goal`, `memory`
+shipped in the binary for the kernel venv. A plugin's skills (`yi plugin add`, §17.1) are read the
+same way but never listed: one Yi skill points at them (`skills/yi/ripwire`), and its `requires:
+ripwire` lists it only while that plugin's skills are installed. A skill written for one
+repository says `within: <path>` and is listed, matched and read only where the repository holds
+that path. `read("yi://skills/<name>/<file>")` serves a file beside a skill's `SKILL.md`; a path
+that would leave the skill's directory is refused.
+
+- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292.
 
 ### 7.9 Claude Code hooks
 With `YI_CLAUDE_HOOKS=1`, Yi runs the `PreToolUse`, `PostToolUse` and `PostToolUseFailure` command
@@ -1312,20 +1326,31 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 - The default permission mode is `permissions.mode`, else `auto`; `--confirm` selects `ask`, `--yolo` selects `yolo` (§8).
 - `yi ask -` reads the prompt from stdin: one argument past Linux's 128 KiB cap is refused before `yi` starts.
 - Exit codes: 0 ok; 1 error; 2 usage, bad flag, bad config (a `permissions.allow` or `--allow` entry
-  that is not `TOOL PATTERN`, a `--name` that is not a title) or refused build; 3 an answer failing
+  that is not `TOOL PATTERN`, a `--name` that is not a title, a `config.json` with no last good copy
+  that loads) or refused build; 3 an answer failing
   `--schema`; 4 a root stopped at its `--tokens` limit (`final` kind `lease_spent`), or a headless `ask` whose last tool
   call was refused with no one to ask: stderr names it, `--json` ends with `{"type": "denied", "tool",
   "args", "reason"}`, and the tool result already carried the `permissions.allow` entry that would run
   that exact call (a `--scope` refusal carries none: no rule lifts it). Under `--json` an agent failure is in-band and exits 0. Errors print `error: …`.
 - `~/.yi/config.json` is the only config file, parsed strictly before dispatch and read again as each
   session starts, since the console's settings page saves it while workers run; every struct is `deny_unknown_fields`
-  and `migrate` drops keys an older build read, reporting each. Keys: `model`, `thinking`,
+  and `migrate` drops keys an older build read, reporting each. Each start that loads it keeps its
+  bytes, when they changed, as `~/.yi/config.last-good.json` (0600, renamed into place), so a file
+  broken since the last start that loaded it (a hand edit, a typo) does not stop Yi: a start whose
+  file fails, or holds a `permissions.allow` entry that is not `TOOL PATTERN`, runs on that copy,
+  never rewrites the file, and names the error (values in it elided, field names kept),
+  the file and the copy's time on stderr, as a `_yi/notice` opening each ACP session its worker opens
+  or resumes while the file still fails, and as a notice opening a solo TUI session; `yi doctor`'s
+  `last-good` row fails while it is in use or when this build cannot read it. A key a newer build
+  wrote is not covered: that build's first start keeps the copy with the key in it. `yi --version`,
+  a probe and not a start, neither keeps nor takes the copy, so `yi update`'s probe refuses a
+  release that cannot read the file. Keys: `model`, `thinking`,
   `models{primary,summarizer,advisor,classifier,selector,webSearch}`, `webSearch{engine}`,
   `bash{autoBackgroundMs}`, `plans{dir}`, `plan{staleReminderTurns}`, `mcp{enabled,tokenStore}`,
   `kernel{prewarm}`, `console{autoSide}`,
   `edit{freeformGrammar}`, `keys{<action>:<key>}`, `tui{pace,follow}`, `lanes{enabled,slots,land}`,
   `catalog{enabled,refreshHours}`, `telemetry{enabled}`, `routing`, `rlm{maxDepth}`,
-  `classifier{url,timeoutMs,threshold,approve,approval,allowAt,allowDestructiveAt,askAt,askTimeoutSecs}`, `permissions{mode,allowWrite,allow}`,
+  `classifier{url,timeoutMs,approve,approval,allowAt,allowDestructiveAt,askAt,askTimeoutSecs}`, `permissions{mode,allowWrite,allow}`,
   `mail{hopLimit}`, `open[{name,command}]`, `providers{<id>:{baseUrl,api,apiKeyEnv,apiKey,models}}`.
 - The default cargo feature `tui` gates `yi-tui` and `yi-console`; without it both verbs exit 2.
 - Owner: [`main.rs`](../crates/cli/src/main.rs); config:
@@ -1586,9 +1611,10 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `serde` | `derive`, `std` | types | every wire and disk shape (§20) | hand-rolled JSON: compat correctness matters more |
 | `serde_json` | `std`, `preserve_order` | all but orb, permission | JSON with key order kept, so a session file round-trips byte for byte | same |
 | `agent-client-protocol-schema` | `unstable_protocol_v2`; no `schemars` | acp, console | the ACP v2 wire shapes, so Yi stops hand-writing a protocol another team versions (§17.2); pulls `anyhow` (scoped wrapper in `deny.toml`), `serde_with`, `strum`, `derive_more` | the full `agent-client-protocol` crate (96 crates with futures, tracing and uuid, a runtime Yi does not use); keeping `yi-types::acp` (every protocol revision a hand edit) |
-| `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers | `smol`: `zeromq` is tokio-shaped |
+| `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`, `signal`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers, a daemon or worker stopped by SIGTERM | `smol`: `zeromq` is tokio-shaped |
 | `ureq` | `tls` | ai, oauth, mcp-cli, kernel, cli | blocking HTTP and SSE to providers, OAuth, MCP HTTP, the uv download, the release tarball; bundled webpki roots only, because `native-certs` linked CoreFoundation into every command's startup, a flat ~13.05M instructions per command: 33.8% of `--version`, 8.3% of `ask` | `reqwest` (hyper stack), `native-tls` (openssl on Linux), `native-certs` (keychain CAs, a corporate-proxy CA, at that startup cost) |
 | `h2` | — | ai | HTTP/2 Connect to Cursor's agent `Run` method; the server rejects HTTP/1.1 | `reqwest` / `hyper` (banned); `ureq` (HTTP/1.1) |
+| `rustls` | `std`, `tls12`, `aws_lc_rs` | oauth | post-quantum key exchange on every provider, OAuth, MCP and release-download leg, with the one shared config in `oauth::tls`; `aws-lc-sys` is the one `-sys` exception accepted by the owner | `ring` (no post-quantum algorithms; rustls deprecated it) |
 | `http` | `std` | ai | request type `h2`'s handshake takes | hand-rolling header frames |
 | `bytes` | — | ai | body buffers `h2` sends and reads | `Vec<u8>` copies at the crate boundary |
 | `zeromq` | `tokio-runtime`, `tcp-transport` | kernel | Jupyter DEALER/SUB channels | `zmq`: libzmq FFI |
@@ -1619,7 +1645,7 @@ Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep
 ### 18.5 Banned
 `deny.toml` `[bans].deny`: `reqwest`, `hyper`, `openssl-sys`, `native-tls`, `git2`,
 `libgit2-sys`, `gix`, `clap`, `anyhow`, `once_cell`, `rand`, `lazy_static`, `textwrap`, `toml`,
-`onig`, `onig_sys`, `tracing-subscriber`. Wrapper exceptions: `once_cell` through `rustls`,
+`onig`, `onig_sys`, `tracing-subscriber`. `aws-lc-sys` is excepted through `rustls` for that key exchange. Wrapper exceptions: `once_cell` through `rustls`, `once_cell` through `rustls`,
 `ureq`, `zeromq`, `syntect`, `tracing-core` (the `h2` client logs through `tracing`); `rand` through `zeromq`.
 
 ### 18.6 Budgets

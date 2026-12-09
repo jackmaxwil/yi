@@ -422,7 +422,9 @@ impl Supervisor {
         // worker-originated request (the permission bridge).
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = request_id.starts_with("show_");
+                let shown = ["show_", "handoff_"]
+                    .iter()
+                    .any(|kind| request_id.starts_with(kind));
                 let held = self.worker_requests.get(request_id);
                 let foreign = held
                     .and_then(|held| held.only)
@@ -943,8 +945,16 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             );
             return 1;
         }
-        let mut handed_over = false;
-        while let Some(event) = input_rx.recv().await {
+        let (mut handed_over, mut stop) = (false, crate::stop::Stop::listen());
+        loop {
+            let event = tokio::select! {
+                event = input_rx.recv() => event,
+                _ = stop.next() => {
+                    let _ = std::fs::write(stopped_marker(&supervisor.options.socket), b"");
+                    None
+                }
+            };
+            let Some(event) = event else { break };
             match event {
                 Input::Upgrade(trigger) => {
                     let upgrade =
@@ -958,9 +968,14 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                 event => supervisor.step(event).await,
             }
         }
-        for worker in supervisor.workers.values_mut() {
-            let _ = worker.child.kill().await;
-        }
+        supervisor.clients.clear();
+        let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
+        let settle = if handed_over {
+            std::time::Duration::ZERO
+        } else {
+            crate::stop::SETTLE
+        };
+        let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let socket = supervisor.options.socket.clone();
         supervisor.swap.image.unpin();
@@ -972,7 +987,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         if !handed_over {
             let _ = std::fs::remove_file(&socket);
         }
-        0
+        code
     })
 }
 

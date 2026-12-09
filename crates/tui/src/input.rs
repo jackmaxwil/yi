@@ -165,6 +165,7 @@ fn paste_into(bottom: &mut Bottom, text: &str) {
         Bottom::Quota(_) => {}
         Bottom::Model(popup) => popup.paste(text),
         Bottom::Theme(picker) => picker.list.paste(text),
+        Bottom::Secret(view) => view.paste(text),
     }
 }
 
@@ -217,6 +218,7 @@ pub(crate) fn handle_bottom_key(
         Bottom::Quota(page) => BottomView::handle_key(page.as_mut(), key),
         Bottom::Model(popup) => popup.handle_key(key),
         Bottom::Theme(picker) => picker.list.handle_key(key),
+        Bottom::Secret(view) => view.handle_key(key),
     };
     app.apply_bottom_result(Some(cmd_tx), bottom, result);
 }
@@ -256,7 +258,10 @@ impl App {
                     Bottom::Manage(page) if page.is_busy() => {
                         self.bottom = Some(Bottom::Manage(page));
                     }
-                    Bottom::Manage(_) | Bottom::Question(_) | Bottom::Quota(_) => {}
+                    Bottom::Manage(_)
+                    | Bottom::Question(_)
+                    | Bottom::Quota(_)
+                    | Bottom::Secret(_) => {}
                     Bottom::Model(popup) => {
                         if let Some((model, effort)) = popup.chosen {
                             self.select(model, effort);
@@ -281,7 +286,8 @@ impl App {
                     | Bottom::Pick(_)
                     | Bottom::Manage(_)
                     | Bottom::Model(_)
-                    | Bottom::Quota(_) => {}
+                    | Bottom::Quota(_)
+                    | Bottom::Secret(_) => {}
                 }
             }
         }
@@ -349,7 +355,7 @@ pub(crate) fn submit_line(
     let text = match slash_line(text) {
         Slash::Command(command) => match yi_runtime::slash::split(&command) {
             ("learn", focus) => format!("{} {focus}", yi_runtime::slash::LEARN),
-            _ => return handle_slash(app, &command),
+            _ => return handle_slash(app, cmd_tx, &command),
         },
         Slash::Prompt(text) => text,
     };
@@ -364,6 +370,18 @@ pub(crate) fn submit_line(
         return;
     }
     send_message(app, cmd_tx, text, images);
+}
+
+/// Takes the newest queued message back out of the session's queue and into the box, where the
+/// person edits it instead of recalling an older prompt; false when nothing is queued.
+fn recall_queued(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) -> bool {
+    let Some(text) = app.steering.pop() else {
+        return false;
+    };
+    let _ = cmd_tx.send(Command::Unsteer(text.clone()));
+    app.composer.set_text(&text);
+    app.scheduler.request();
+    true
 }
 
 fn send_message(
@@ -443,14 +461,19 @@ pub(crate) fn handle_action(
             }
         }
         Action::HistoryPrev => {
-            if !app.composer.move_assist(false) {
-                app.composer.history_prev();
+            if app.composer.move_assist(false) || app.composer.move_row(true) {
+                return;
             }
+            if app.composer.is_empty() && recall_queued(app, cmd_tx) {
+                return;
+            }
+            app.composer.history_prev();
         }
         Action::HistoryNext => {
-            if !app.composer.move_assist(true) {
-                app.composer.history_next();
+            if app.composer.move_assist(true) || app.composer.move_row(false) {
+                return;
             }
+            app.composer.history_next();
         }
         Action::HistorySearch => app.composer.begin_search(),
         Action::PasteImage => attach_clipboard_image(app, true),
@@ -498,7 +521,11 @@ fn slash_line(text: String) -> Slash {
     }
 }
 
-pub(crate) fn handle_slash(app: &mut App, line: &str) {
+pub(crate) fn handle_slash(
+    app: &mut App,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
+    line: &str,
+) {
     let (command, args) = yi_runtime::slash::split(line);
     match command {
         "new" => app.pending_new = true,
@@ -513,6 +540,13 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
+        "secret" if args.is_empty() => app.commit_cell(&Cell::Notice {
+            text: "usage: /secret <name>, for example /secret github.token".to_owned(),
+        }),
+        "secret" => match yi_types::secret::SecretName::parse(args) {
+            Ok(name) => app.open_secret(name, cmd_tx.clone()),
+            Err(reason) => app.commit_cell(&Cell::Notice { text: reason }),
+        },
         "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
         | "todo" => {
             app.pending_command = Some(if args.is_empty() {

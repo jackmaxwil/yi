@@ -347,6 +347,7 @@ fn wire_fetch(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir.to_path_buf())
     .with_log(log)
     .with_kernel_variables(wiring.kernels.clone())
@@ -685,6 +686,7 @@ pub(crate) fn worker_ipython(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir)
     .with_kernel_variables(wiring.kernels.clone())
     .with_family_dir(wiring.family_dir())
@@ -802,6 +804,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle(), &tools));
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
+    crate::handoff::wire(session, &wiring);
     crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));
@@ -821,7 +824,12 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     }
     // Attached even with zero rules: the adapters capture this Arc when tools
     // are installed, so a rule promoted mid-session (§16) arms immediately.
-    let engine = Arc::new(crate::rules::RuleEngine::new(rule_set.rules));
+    let engine = Arc::new(crate::rules::RuleEngine::new_with_skills(
+        rule_set.rules,
+        &wiring.cwd,
+        &wiring.home,
+        wiring.wall.deny_read.clone(),
+    ));
     engine.set_fetch(fetch_log);
     if wiring.depth == 0 {
         engine.count_repeats();

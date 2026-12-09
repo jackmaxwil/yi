@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use yd_core::feed::TERMINAL;
 use yd_core::ids::FeedId;
+use yd_core::reduce::pointed::handoff;
 
 use crate::term::screen::{Cell, Rows, Selection};
+use crate::win::Hub;
 
 /// The feed every shell is an instance of; `yd_sources::pty` fills it.
 pub const FEED: FeedId = TERMINAL;
@@ -54,17 +56,25 @@ pub struct Shell {
     pub program: String,
     /// The working folder as shown; empty means the thread's own.
     pub cwd: String,
+    /// What the login shell is started with; none for an interactive shell.
+    pub args: Vec<String>,
     pub surface: Surface,
 }
 
 impl Shell {
     /// A new shell tab running the user's login shell in `cwd`.
     pub fn new(cwd: String) -> Self {
+        Self::on(FEED.instance(NEXT.fetch_add(1, Ordering::Relaxed)), cwd)
+    }
+
+    /// The shell tab of `feed`, whose instance someone else chose.
+    pub fn on(feed: FeedId, cwd: String) -> Self {
         let program = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
         Self {
-            feed: FEED.instance(NEXT.fetch_add(1, Ordering::Relaxed)),
+            feed,
             program,
             cwd,
+            args: Vec::new(),
             surface: Surface::new(24, 80),
         }
     }
@@ -126,6 +136,16 @@ impl Shells {
         feed
     }
 
+    /// Opens a tab named `name` whose login shell runs `args`, in the shown shell's folder.
+    pub fn run(&mut self, name: &str, args: Vec<String>) -> FeedId {
+        let feed = self.open();
+        if let Some(shell) = self.shell_mut(feed) {
+            name.clone_into(&mut shell.program);
+            shell.args = args;
+        }
+        feed
+    }
+
     /// Drops a shell tab and shows its neighbour; the last shell cannot close.
     pub fn close(&mut self, feed: FeedId) -> bool {
         let Some(at) = self.tabs.iter().position(|shell| shell.feed == feed) else {
@@ -140,6 +160,24 @@ impl Shells {
             self.active = next.map_or(Tab::Agent, Tab::Shell);
         }
         true
+    }
+}
+
+/// Gives a hand-off's pane its one shell, on the feed the reducer named, before the shell's
+/// source looks for the tab that holds it.
+pub fn hand_off(hub: &mut Hub, feed: FeedId) {
+    let Some((handoff, pane)) = handoff::of_feed(&hub.model, feed) else {
+        return;
+    };
+    let cwd = handoff.cwd.clone();
+    let Some(shells) = hub.panes.get_mut::<Shells>(Some(pane)) else {
+        return;
+    };
+    if shells.shell(feed).is_none() {
+        *shells = Shells {
+            tabs: vec![Shell::on(feed, cwd)],
+            active: Tab::Shell(feed),
+        };
     }
 }
 

@@ -13,6 +13,15 @@ const REWRITE_DEADLINE: Duration = Duration::from_secs(30);
 /// Incident: a first engine start downloads its model, 18 GB for Inkling, before it answers.
 const LOCAL_DEADLINE: Duration = Duration::from_secs(60 * 60);
 
+pub(super) fn trace_answered(pending: &super::Pending) {
+    if yi_types::trace::enabled() {
+        let kind = format!("{:?}", pending.kind);
+        let label = kind.split('(').next().unwrap_or_default();
+        let name = format!("rpc {label}");
+        yi_types::trace::complete(&name, pending.sent_us, serde_json::Map::new());
+    }
+}
+
 pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
     match kind {
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
