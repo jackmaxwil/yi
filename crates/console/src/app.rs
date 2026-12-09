@@ -258,12 +258,11 @@ impl App {
             let Some(anim) = self.animations.get(index) else {
                 break;
             };
-            let elapsed = now.saturating_duration_since(anim.start);
-            let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
+            let t =
+                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
             let inverse = 1.0 - t.clamp(0.0, 1.0);
             let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
-            let tab = anim.tab;
-            let path = anim.path.clone();
+            let (tab, path) = (anim.tab, anim.path.clone());
             if let Some(tab) = self.state.tabs.get_mut(tab) {
                 tab.layout.set_ratio_at(&path, ratio);
             }

@@ -1123,7 +1123,7 @@ async fn contained_family_child() -> TestResult {
     assert_eq!(forked.1.as_deref(), Some("alpine:3.20"));
     assert_eq!(other.1.as_deref(), Some("busybox:1.36"));
     let mut registry = yi_runtime::HostRegistry::default();
-    registry.register_exec((repo.to_path_buf(), None), || Ok(None));
+    registry.register_exec((repo.to_path_buf(), None), || Ok(None), None);
     let registry = registry.with_wall(contained);
     let spawn = |payload: Value| {
         let payload = payload.as_object().cloned().unwrap_or_default();
