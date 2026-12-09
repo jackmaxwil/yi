@@ -1,7 +1,7 @@
 ---
 issue: #1908
 growth: +935 the inventory, revision trust, local matcher, delivery path and diagnostics were weighed against a larger provider-backed router; the contrast DP and generalized intent parser were deleted instead
-raise: crate cli +171
+raise: crate cli +172
 raise: crate runtime +752
 raise: crate types +12
 raise: tests +148

@@ -335,6 +335,10 @@ def cmd_commit(args):
     return 0
 
 
+# Incident: a push that changed one script compiled the whole workspace for Linux; these are the paths clippy reads (justfile rust-fast).
+RUST_PATHS = ("crates/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "rustfmt.toml", ".cargo/")
+
+
 def changed_crates(text):
     paths = (line.split("/") for line in text.splitlines())
     return sorted({f"yi-{parts[1]}" for parts in paths if len(parts) > 2 and parts[0] == "crates" and parts[1]})
@@ -400,6 +404,9 @@ def linux_clippy():
         diff = git("diff", "--name-only", base, check=True)
         if not diff:
             print("skip linux-clippy (no changes relative to main)")
+            return 0
+        if not any(path.startswith(RUST_PATHS) for path in diff.splitlines()):
+            print("skip linux-clippy (this branch changes no Rust; the forge's lint lane runs it)")
             return 0
         crates = changed_crates(diff)
         print(f"linux-clippy: {', '.join(crates) if crates else 'workspace'}")
@@ -1746,6 +1753,8 @@ def linux_clippy_selfcheck():
         code, calls, _ = drive("Cargo.lock\n")
         cargo = [call for call in calls if call[0] == "cargo"]
         assert code == 0 and cargo and "--workspace" in cargo[0], cargo
+        code, calls, said = drive("scripts/forge_pr.py\ndocs/FORGE.md\n")
+        assert code == 0 and not any(call[0] == "cargo" for call in calls) and "changes no Rust" in said, "a branch with no Rust change skips the Linux compile, and says so"
         code, calls, _ = drive("")
         assert code == 0 and not [call for call in calls if call[0] == "cargo"], calls
         code, calls, _ = drive("crates/cli/src/main.rs\n", installed="")

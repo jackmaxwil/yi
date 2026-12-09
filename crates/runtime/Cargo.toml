@@ -23,6 +23,7 @@ yi-kernel = { workspace = true }
 yi-browser = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+ureq = { workspace = true }
 sha2 = { workspace = true }
 globset = { workspace = true }
 rustix = { workspace = true }

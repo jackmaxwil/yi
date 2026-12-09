@@ -21,6 +21,7 @@ _yi() {
         'todo:print the newest todo list'
         'watch:list, inspect, probe, or cancel durable watchers'
         'memory:list, search, import or forget memories'
+        'secret:add, list or remove a stored secret'
         'sessions:list, show, or remove stored sessions'
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
@@ -87,6 +88,7 @@ _yi() {
         '--since[after stats: fold the sessions of this window]:span:'
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'
+        '--tls-host[print the negotiated TLS group a host presents]:host:'
         '--role[after models recommend: only this role]:role:'
     )
     _arguments -C $flags '1: :->command' '*:: :->rest'
