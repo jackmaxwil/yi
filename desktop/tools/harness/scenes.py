@@ -19,6 +19,8 @@ PARITY = ROOT / "tools/parity/parity.py"
 TIMEOUT = 120
 # A scene of a whole window is compared with the whole mockup frame it draws, bars and panes together.
 WHOLE = {"shell/everything": "1"}
+# A scene drawn at a size other than the default window: a phone's, for the list alone.
+SIZES = {"shell/thread-list": "390x844"}
 
 
 def run(cmd):
@@ -39,7 +41,8 @@ def render(name):
     """One problem line, or None when the scene rendered (and matched the mockup, if it is one)."""
     png, tree = OUT / f"{name}.png", OUT / f"{name}.tree.json"
     png.parent.mkdir(parents=True, exist_ok=True)
-    code, tail = run([str(BIN), "--scene", name, "--snap", str(png), "--tree", str(tree)])
+    size = ["--size", SIZES[name]] if name in SIZES else []
+    code, tail = run([str(BIN), "--scene", name, *size, "--snap", str(png), "--tree", str(tree)])
     if code != 0:
         return f"{name}: exit {code}: {tail}"
     if not (png.is_file() and png.stat().st_size and tree.is_file() and tree.stat().st_size):
