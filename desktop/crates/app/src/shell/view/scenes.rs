@@ -1,5 +1,6 @@
 //! The shell's scenes, built by playing the mockup's threads through the wire reducer.
 
+use rune::{Cx, El, col};
 use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
@@ -13,7 +14,7 @@ use yd_core::wire::replay::play;
 use yd_ui::grid_view::carried::{Carried, Hands};
 use yd_ui::grid_view::view::{Grip, Grips};
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
-use yd_ui::win::Hub;
+use yd_ui::win::{Hub, Win};
 
 use crate::root::MAIN;
 use crate::shell::view::{JUST_CHAT, change};
@@ -113,11 +114,24 @@ pub const SCENES: &[Scene] = &[
         setup: pointed,
     },
     Scene {
+        name: "shell/thread-list",
+        stage: Stage::View(thread_list),
+        setup: mockup,
+    },
+    Scene {
         name: "shell/new-chat",
         stage: Stage::App,
         setup: new_chat,
     },
 ];
+
+/// The list alone at a phone's size, with no git feed behind it.
+fn thread_list(win: &Win, hub: &Hub, _: &mut Cx<Win>) -> El {
+    col()
+        .w(390.0)
+        .h(844.0)
+        .child(yd_panes::thread_list::view(win, hub, |_| None))
+}
 
 /// The status bar's git row and the mockup's repositories, as the git feed reports them.
 fn repositories() -> Vec<Row> {
