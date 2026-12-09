@@ -1,6 +1,7 @@
 ---
 issue: Closes #2830
 shares: #2856 both add a paragraph to desktop/docs/architecture.md, in different sections; whichever lands second merges main
+shares: #2854 this branch stands on #2858, which adds `Tokens::touch` to desktop/crates/core/src/tokens.rs; #2854 changes one colour there
 ---
 Yi Desktop gains a view for a window too narrow for its grid, `yd_panes::compact::view`: a top row
 (back, the session's name, its state), the one pane the window is filled with, and a bottom bar of
