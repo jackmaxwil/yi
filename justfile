@@ -429,20 +429,24 @@ package-musl version target='x86_64-unknown-linux-musl':
       echo "package-musl: rustup target '$target' not installed -- run: rustup target add $target"
       exit 1
     }
-    command -v zig >/dev/null || {
-      echo "package-musl: zig not found -- install zig, or use musl-cross gcc / cargo-zigbuild instead"
-      exit 1
-    }
-    cargo_var=CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER
-    cc_var=CC_$(echo "$target" | tr '-' '_')
-    ar_var=AR_$(echo "$target" | tr '-' '_')
-    export "$cargo_var=$(pwd)/scripts/zigcc.sh"
-    export "$cc_var=$(pwd)/scripts/zigcc.sh"
-    export "$ar_var=$(pwd)/scripts/zigar.sh"
-    export ZIG_TARGET="${target%-unknown*}-${target##*-unknown-}"
-    # Incident: rustc's self-contained musl crt (rcrt1.o) and zig's crt1.o both
-    # define _start_c; zig supplies the crt, so rustc must not.
-    export RUSTFLAGS="${RUSTFLAGS:-} -C link-self-contained=no"
+    # Off a Mac, build_dist.sh links through cargo-zigbuild, which finds its own zig; the release
+    # runner has only python-zig. The shims below are the Mac's linker.
+    if [ "$(uname -s)" = Darwin ]; then
+      command -v zig >/dev/null || {
+        echo "package-musl: zig not found -- install zig, or use musl-cross gcc / cargo-zigbuild instead"
+        exit 1
+      }
+      cargo_var=CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER
+      cc_var=CC_$(echo "$target" | tr '-' '_')
+      ar_var=AR_$(echo "$target" | tr '-' '_')
+      export "$cargo_var=$(pwd)/scripts/zigcc.sh"
+      export "$cc_var=$(pwd)/scripts/zigcc.sh"
+      export "$ar_var=$(pwd)/scripts/zigar.sh"
+      export ZIG_TARGET="${target%-unknown*}-${target##*-unknown-}"
+      # Incident: rustc's self-contained musl crt (rcrt1.o) and zig's crt1.o both
+      # define _start_c; zig supplies the crt, so rustc must not.
+      export RUSTFLAGS="${RUSTFLAGS:-} -C link-self-contained=no"
+    fi
     scripts/build_dist.sh --target "$target"
     python3 scripts/check_elf.py "target/$target/dist/yi" "$target"
     scripts/package.sh {{version}} "$target"
