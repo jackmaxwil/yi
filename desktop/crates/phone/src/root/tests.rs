@@ -22,6 +22,8 @@ use yd_ui::win::dispatch;
 
 use super::*;
 
+mod saved;
+
 type Check = Result<(), Box<dyn Error>>;
 
 /// A bash call asks and is answered `allow_once`, recorded from `yi serve` on `faux/faux-1`.

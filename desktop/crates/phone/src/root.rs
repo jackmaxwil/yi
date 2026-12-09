@@ -15,10 +15,10 @@ use yd_ui::grid_view::view::{alone, grid};
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
 use yd_ui::shown;
-use yd_ui::theme::look::{BODY, colour};
+use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::win::{Hub, Win, drain};
 
-use crate::start;
+use crate::{cache, start};
 
 #[cfg(test)]
 mod tests;
@@ -63,7 +63,23 @@ fn list(win: &Win, hub: &Hub) -> El {
     col()
         .key("phone.list")
         .h_full()
+        .children(saved(hub))
         .child(thread_list::view(win, hub, |_| None))
+}
+
+/// The line under the header that says the view is the saved one, or what the cache let go.
+fn saved(hub: &Hub) -> Option<El> {
+    let said = cache::line(hub)?;
+    let tokens = &hub.model.tokens;
+    let line = text(said).font(META).color(colour(tokens.dim));
+    Some(
+        row()
+            .key("phone.saved")
+            .w_full()
+            .px(12.0)
+            .py(4.0)
+            .child(line),
+    )
 }
 
 /// The row over a conversation that goes back to the thread list.
@@ -90,6 +106,7 @@ fn compact(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .child(back(hub))
+        .children(saved(hub))
         .child(under.child(alone(win, hub, cx, PaneKind::Chat)))
 }
 

@@ -127,6 +127,9 @@ pub struct Thread {
     /// The last update of each kind newer than this app, as written.
     pub extras: BTreeMap<String, Value>,
     pub sync: Sync,
+    /// The store offset its own replays reached: a resume from it sends only entries after
+    /// them. Entries committed live since may come again, and are taken once.
+    pub cursor: u64,
     /// The length its composer's rewrite control starts at; none without a rewriter model.
     pub rewriter: Option<RewriteLength>,
     /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
@@ -202,6 +205,7 @@ impl Thread {
             notes: Vec::new(),
             extras: BTreeMap::new(),
             sync: Sync::default(),
+            cursor: 0,
             rewriter: None,
             suggester: false,
             suggestion: Suggestion::default(),
@@ -371,6 +375,13 @@ impl Thread {
                 fold(&mut agent.transcript, replay.entries, whole)
             }
             None => {
+                // A resume past zero brings the stored form of what streamed before the link
+                // fell: the unstored copy goes, as a whole replay's rebuild lets it go.
+                if !whole && !self.sync.live() {
+                    self.transcript
+                        .messages
+                        .retain(|message| message.entry.is_some());
+                }
                 self.sync = Sync::Live(None);
                 self.title = replay.name.or(self.title.take());
                 self.work.todos = replay.todos.or(self.work.todos.take());
@@ -382,6 +393,8 @@ impl Thread {
                 if whole {
                     self.entries.clear();
                 }
+                let len = u64::try_from(replay.entries.len()).unwrap_or(u64::MAX);
+                self.cursor = replay.from.saturating_add(len);
                 replay
                     .entries
                     .iter()

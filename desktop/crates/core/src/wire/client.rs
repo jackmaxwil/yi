@@ -51,6 +51,12 @@ pub trait Link: Send {
     /// One attempt; it bounds its own time, since the client sets no limit on it.
     /// The error is what the app is told while there is no connection.
     fn open(&mut self) -> Result<Stream, Down>;
+
+    /// The host's name when the link reaches another machine; none for this machine's own
+    /// daemon, whose folders and offline behaviour are the Mac's. The app reads it once.
+    fn far(&self) -> Option<String> {
+        None
+    }
 }
 
 /// One open connection, in halves.

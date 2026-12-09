@@ -442,7 +442,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .children(items),
         );
     let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
-    let card = thread.and_then(|thread| {
+    // A far host that has not answered is shown read only: nothing typed or chosen here
+    // could be sent, and none is kept to send later.
+    let offline = model.wire.offline();
+    let card = thread.filter(|_| !offline).and_then(|thread| {
         Card {
             key: &key,
             pane: id,
@@ -464,7 +467,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let pinned = thread.filter(|_| bound.is_none());
     let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
     let answered = chat.map(|chat| chat.answers.as_slice()).unwrap_or_default();
-    let question = pinned.and_then(|thread| {
+    let question = pinned.filter(|_| !offline).and_then(|thread| {
         let asked = crate::chat::question::waiting(thread);
         crate::chat::question::card(tokens, &key, id, asked, answered)
     });
@@ -475,9 +478,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let tree = thread
         .zip(opened)
         .map(|(thread, open)| tree::view(tokens, &key, id, thread, open));
-    let foot = match bound {
-        Some(bound) => child::foot(pane, &key, bound, agent),
-        None => composer(pane, &key, thread),
+    let foot = match (bound, offline) {
+        (_, true) => None,
+        (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
+        (None, false) => Some(composer(pane, &key, thread)),
     };
     let tint = if pane.focused {
         tokens.glass_pane_focus
@@ -512,7 +516,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .children(goal)
                 .children(pinned)
                 .children(tree)
-                .child(foot),
+                .children(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));
     environment::beside(pane, cx, &key, body, fill)
