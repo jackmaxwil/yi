@@ -21,7 +21,7 @@ use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::keys::Action;
 use crate::layout::PaneId;
-use crate::model::{Chat, PaneContent, PendingAsk, SessionId, SessionRow, SessionStatus};
+use crate::model::{Chat, PaneContent, PendingAsk, SessionId};
 
 const CHILD_ROW_CAP: usize = 32;
 
@@ -612,35 +612,6 @@ impl App {
         self.deliver_orphan_asks(session);
     }
 
-    pub(crate) fn open_session_action(
-        &mut self,
-        outbound: &Outbound,
-        pane_id: PaneId,
-        action: yi_tui::hits::SessionAction,
-    ) {
-        let session = SessionId(action.id.clone());
-        if let Some(cwd) = action.cwd.clone() {
-            self.state
-                .sessions
-                .entry(session.clone())
-                .or_insert_with(|| SessionRow {
-                    id: session.clone(),
-                    root: cwd,
-                    status: SessionStatus::Idle,
-                    attached: false,
-                    name: Some(action.title.clone()),
-                    created_ms: 0,
-                    last_ms: 0,
-                    pinned: None,
-                });
-        }
-        if let Some(prompt) = action.prompt {
-            self.pending_prompts.insert(session.clone(), prompt);
-        }
-        self.resume_into(outbound, pane_id, &session);
-        self.dirty = true;
-    }
-
     pub(super) fn resume_into(
         &mut self,
         outbound: &Outbound,
@@ -768,16 +739,12 @@ impl App {
         }
     }
 
-    pub(super) fn send_prompt_text(
+    pub(super) fn send_command(
         &mut self,
         outbound: &Outbound,
         session: &SessionId,
-        text: String,
+        command: Command,
     ) {
-        self.send_command(outbound, session, Command::Prompt(text));
-    }
-
-    fn send_command(&mut self, outbound: &Outbound, session: &SessionId, command: Command) {
         let id = session.0.as_str();
         match command {
             Command::Prompt(text) => {
