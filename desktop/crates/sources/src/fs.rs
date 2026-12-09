@@ -452,18 +452,18 @@ pub(crate) mod tests {
         let (at, base) = (scratch("second-root")?, scratch("second-base")?);
         let panes = base.join("panes");
         std::fs::create_dir_all(panes.join("queue"))?;
-        std::fs::write(panes.join("queue/pane.luau"), "return {}\n")?;
+        std::fs::write(panes.join("queue/pane.js"), "return {}\n")?;
         std::fs::write(base.join("settings.json"), "{}")?;
         std::os::unix::fs::symlink(base.join("settings.json"), panes.join("link.json"))?;
         let also = Some(panes.as_path());
         let path = |rest: &str| base.join(rest).display().to_string();
-        let source = read(&at, also, &path("panes/queue/pane.luau"));
+        let source = read(&at, also, &path("panes/queue/pane.js"));
         assert_eq!(source.words("text"), Some("return {}\n"));
         for outside in ["settings.json", "panes/link.json", "panes/../settings.json"] {
             let row = read(&at, also, &path(outside));
             assert_eq!(row.get("text"), None, "{outside} was read");
         }
-        let unnamed = read(&at, None, &path("panes/queue/pane.luau"));
+        let unnamed = read(&at, None, &path("panes/queue/pane.js"));
         assert_eq!(unnamed.get("text"), None, "read with no second root named");
         Ok(())
     }

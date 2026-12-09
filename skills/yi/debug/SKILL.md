@@ -7,6 +7,9 @@ description: >
   differently from what the code says, or the user reports a bug. Do NOT
   use to prove a change works (that is the verify skill).
 trigger: panicked at, error[E, FAILED, thread ', test result: FAILED
+match_phrases: |
+  action.diagnose: figure out why | diagnose the failure | debug the failure
+  observation.failure: my build is failing | weird error | test failed
 ---
 
 # debug

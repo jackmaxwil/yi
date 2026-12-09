@@ -20,6 +20,9 @@ pub enum Hit {
     FilesClose,
     Fold(String),
     Session(usize),
+    /// A tool card's session action row: the pane and the session to open.
+    SessionOpen(PaneId, yi_tui::hits::SessionAction),
+    Offer(PaneId, yi_tui::hits::OfferAction),
     /// A chat pane's run chip: the answer cell and the ordinal of the shell block it stands for.
     Run(PaneId, usize, usize),
     /// An editor panel's tab, and its ✕: the panel and the tab's place in the strip.
@@ -53,5 +56,16 @@ pub(crate) fn offer_chat(app: &mut App, pane: PaneId, found: yi_tui::hits::ChatH
         .improve
         .into_iter()
         .map(|(rect, position)| (rect, Hit::Improve(pane, position)));
-    offer(app, runs.chain(improve).collect());
+    let sessions = found
+        .sessions
+        .into_iter()
+        .map(|(rect, action)| (rect, Hit::SessionOpen(pane, action)));
+    let offers = found
+        .offers
+        .into_iter()
+        .map(|(rect, action)| (rect, Hit::Offer(pane, action)));
+    offer(
+        app,
+        runs.chain(improve).chain(sessions).chain(offers).collect(),
+    );
 }

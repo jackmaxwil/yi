@@ -11,7 +11,7 @@ pub use alias::{Links, command_reads_alias, links};
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
 /// and MCP OAuth tokens are keys too (#887), and so are the CLI logins egress would carry (#598),
 /// and a kernel's connection file, whose key runs code in that kernel over loopback (#599).
-const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
+pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -398,7 +398,7 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
 
 /// Invariant: a default macOS volume folds letter case, so `~/.SSH` names `~/.ssh`; folding
 /// both sides of a comparison only ever denies more.
-fn folded(path: &Path) -> PathBuf {
+pub(crate) fn folded(path: &Path) -> PathBuf {
     match cfg!(target_os = "macos") {
         true => PathBuf::from(path.to_string_lossy().to_lowercase()),
         false => path.to_path_buf(),
@@ -418,7 +418,7 @@ pub fn credential_stores(home: &Path) -> Vec<PathBuf> {
 /// store keep each stdio server's `env` (#906). The read gate and the bash read belt refuse them.
 const CONTAINED_KEY_FILES: [&str; 2] = [".yi/mcp.json", ".yi/mcp/sessions.json"];
 
-fn stores(context: &CatastrophicContext) -> Vec<PathBuf> {
+pub(crate) fn stores(context: &CatastrophicContext) -> Vec<PathBuf> {
     let Some(home) = context.home_dir.as_deref() else {
         return Vec::new();
     };

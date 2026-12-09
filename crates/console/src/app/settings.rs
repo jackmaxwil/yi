@@ -309,6 +309,10 @@ impl App {
             self.absorb_fork(outbound, *pane, reply);
             return true;
         }
+        if let RequestKind::Watch(pane) = kind {
+            self.absorb_watch(*pane, reply);
+            return true;
+        }
         false
     }
 
@@ -360,6 +364,8 @@ impl App {
         if let Some(rows) = &rows {
             let side = rows.iter().find(|row| row.id == "console.autoSide");
             self.state.auto_side = side.and_then(|row| row.value.as_bool()).unwrap_or(true);
+            let watch = rows.iter().find(|row| row.id == "console.autoWatch");
+            self.state.auto_watch = watch.and_then(|row| row.value.as_bool()).unwrap_or(false);
         }
         let follow = rows.as_ref().and_then(|rows| {
             rows.iter()

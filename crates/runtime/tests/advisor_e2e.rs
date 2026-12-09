@@ -229,6 +229,7 @@ async fn an_untargeted_hold_warns_instead_of_holding_every_call() -> TestResult 
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: "sys".to_owned(),
             tool_execution: ExecutionMode::Sequential,

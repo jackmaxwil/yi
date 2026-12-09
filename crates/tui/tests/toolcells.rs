@@ -68,6 +68,7 @@ fn a_running_tool_holds_no_rows_for_a_result_that_has_not_come() -> TestResult {
         elapsed_ms: 0,
         calls: 1,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     };
     let running = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0));
     cell.status = ToolStatus::Done;
@@ -182,6 +183,7 @@ fn source(tool: &str, arg: &str) -> ToolCell {
         elapsed_ms: 0,
         calls: 0,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     }
 }
 
@@ -321,6 +323,7 @@ fn edit_cell(path: &str) -> ToolCell {
             "added": 1,
             "removed": 1,
         }),
+        pictures: Vec::new(),
     }
 }
 
@@ -495,6 +498,7 @@ fn a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut() -> TestResult
             elapsed_ms: 0,
             calls: 1,
             details: serde_json::Value::Null,
+            pictures: Vec::new(),
         };
         flat(&cell.lines(80, &theme(), mode, 0))
     };
@@ -1435,6 +1439,39 @@ fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
         parses.load(Ordering::Relaxed),
         before + 1,
         "a reused call id cannot keep an old command"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_session_tool_card_shows_an_open_action_for_each_session() -> TestResult {
+    let mut cell = source("session_search", "needle");
+    cell.details = json!({"sessions": [
+        {"id": "s1", "title": "Fix the parser", "prompt": "fix it", "cwd": "/tmp"},
+        {"id": "s2", "title": "Investigate cache", "prompt": "look", "cwd": "/tmp"}
+    ]});
+    let actions = cell.session_actions();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let text = flat(&lines).join("\n");
+    assert!(text.contains("↗ Open session Fix the parser"), "{text}");
+    assert!(text.contains("↗ Open session Investigate cache"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn an_offer_card_shows_do_here_and_a_new_parent() -> TestResult {
+    let mut cell = source("offer", "next");
+    cell.details = json!({"offers": [
+        {"title": "Fix the flaky test", "prompt": "Fix it", "why": "It fails"}
+    ]});
+    assert_eq!(cell.offer_actions().len(), 2);
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let text = flat(&lines).join("\n");
+    assert!(text.contains("✓ Do Fix the flaky test here"), "{text}");
+    assert!(
+        text.contains("↗ Start Fix the flaky test in a new parent"),
+        "{text}"
     );
     Ok(())
 }

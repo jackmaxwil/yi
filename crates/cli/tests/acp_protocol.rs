@@ -853,6 +853,30 @@ fn slash_compact_keeps_cancel_responsive() -> TestResult {
     client.finish()
 }
 
+/// A session started with its own system text refuses `/reload` and says why, since a load from
+/// disk would drop that text; a mistyped form gets the usage line, not a reload.
+#[test]
+fn reload_refuses_a_session_with_its_own_system_text() -> TestResult {
+    let dir = temp_dir("reload-system")?;
+    let flags = ["--model", "faux/faux-1", "--system", "be terse"];
+    let mut client = AcpClient::spawn_with(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mut slash = |id: &str, line: &str| -> Result<Option<String>, Box<dyn Error>> {
+        let frames =
+            client.request(id, "_yi/slash", json!({"sessionId": session, "line": line}))?;
+        Ok(frames
+            .last()
+            .and_then(|frame| frame["result"]["text"].as_str().map(str::to_owned)))
+    };
+    let refused = "/reload refused: this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead; nothing was reloaded";
+    assert_eq!(slash("r", "reload")?.as_deref(), Some(refused));
+    assert_eq!(
+        slash("m", "reload everything")?.as_deref(),
+        Some(yi_runtime::image::USAGE)
+    );
+    client.finish()
+}
+
 pub(crate) fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,
@@ -1032,6 +1056,7 @@ fn yi_event_stream_is_lossless_for_a_faux_turn() -> TestResult {
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
         assist: None,
+        start_notice: None,
     };
     let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
     let mut app = yi_tui::app::App::new(options, theme, yi_tui::keymap::default_keymap(), 80);
@@ -1927,9 +1952,9 @@ pub(crate) fn transcript_has(dir: &std::path::Path, text: &str) -> Result<bool, 
 
 /// Dies on an ask left unanswered when the client hangs up: the ask waited on stdin forever, the
 /// runtime's drop waited on the ask, and `yi acp` never exited (every bash ask on Linux).
-#[test]
-fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
-    let dir = temp_dir("hangup-ask")?;
+/// A worker whose one turn waits on a write ask nobody answers.
+fn an_open_ask(tag: &str) -> Result<(Scratch, AcpClient), Box<dyn Error>> {
+    let dir = temp_dir(tag)?;
     let script = faux_script(
         &dir,
         &[
@@ -1944,27 +1969,52 @@ fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
         "session/set_config_option",
         json!({"sessionId": session_id, "configId": "mode", "type": "id", "value": "ask"}),
     )?;
-    prompt(
-        &mut client,
-        "p",
-        &session_id,
-        json!([{"type": "text", "text": "tidy"}]),
-    )?;
+    let tidy = json!([{"type": "text", "text": "tidy"}]);
+    prompt(&mut client, "p", &session_id, tidy)?;
     client.read_until(|frame| frame["method"] == "session/request_permission")?;
+    Ok((dir, client))
+}
+
+#[test]
+fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
+    let (dir, mut client) = an_open_ask("hangup-ask")?;
     drop(client.stdin.take());
-    let child = &mut client.child.0;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while child.try_wait()?.is_none() {
-        if std::time::Instant::now() > deadline {
-            child.kill()?;
-            return Err("yi acp still running 20 s after stdin closed on an open ask".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    crate::serve_signals::exit_within(&mut client.child.0, Duration::from_secs(20))?;
     assert!(
         !dir.join("note.txt").exists(),
         "an unanswered ask is a refusal"
     );
+    Ok(())
+}
+
+/// Dies with a worker a service manager's SIGTERM kills: with its input still open it must end
+/// as a closed input ends it, the open ask refused, the file whole, exit 0.
+#[test]
+fn a_sigterm_settles_a_worker_with_an_ask_open() -> TestResult {
+    settled_by("TERM")
+}
+
+/// Dies with Ctrl-C left at its default kill on a worker run in the foreground.
+#[test]
+fn a_sigint_settles_a_worker_with_an_ask_open() -> TestResult {
+    settled_by("INT")
+}
+
+fn settled_by(name: &str) -> TestResult {
+    let (dir, mut client) = an_open_ask(&format!("sig{name}-ask"))?;
+    let child = &mut client.child.0;
+    crate::serve_signals::signal(&child.id().to_string(), name)?;
+    let code = crate::serve_signals::exit_within(child, Duration::from_secs(20))?;
+    assert_eq!(
+        code,
+        Some(0),
+        "SIG{name} ends a worker as a closed input does"
+    );
+    assert!(!dir.join("note.txt").exists(), "an open ask is refused");
+    let stored = crate::session_files::first_session_file(&dir.join("sessions"))?;
+    for line in std::fs::read_to_string(stored)?.lines() {
+        serde_json::from_str::<Value>(line)?;
+    }
     Ok(())
 }
 

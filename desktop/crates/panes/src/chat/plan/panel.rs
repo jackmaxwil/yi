@@ -243,6 +243,31 @@ fn quiet(tokens: &Tokens, words: String) -> El {
     text(words).font(BODY).color(colour(tokens.dim))
 }
 
+/// The thread's goal over its plan, as the terminal heads its plan panel: the objective, its
+/// state, and the tokens spent of a budget it has.
+pub fn goal(tokens: &Tokens, key: &str, thread: &Thread) -> Option<El> {
+    let goal = thread.work.goal.as_deref()?;
+    let mut words = format!(
+        "Goal {} · {}",
+        crate::chat::messages::line(&goal.objective, 200),
+        goal.status.as_str()
+    );
+    if let Some(budget) = goal.token_budget {
+        words.push_str(&format!(
+            " · {}k/{}k",
+            goal.tokens_used / 1000,
+            budget / 1000
+        ));
+    }
+    Some(
+        text(words)
+            .key(format!("{key}.goal"))
+            .font(BOLD)
+            .color(colour(tokens.accent))
+            .truncate(),
+    )
+}
+
 /// The panel over `thread`'s list while any of it is open; `pane` sends an option as a reply.
 pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
     thread.work.open()?;

@@ -1,6 +1,8 @@
 //! Background jobs as a thread's calls tell of them: what one call says of its job, and
 //! which jobs still run.
 
+pub mod watch;
+
 use serde_json::Value;
 use yi_types::job;
 pub use yi_types::job::{Standing, Times};

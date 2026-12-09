@@ -1,7 +1,8 @@
 //! Cache outcomes as a fold over the session JSONL (design C5): a request that reads more than
 //! 1,024 tokens less than the prompt before it gets one named cause, and two unexplained total
 //! misses in a row on a write-billed route raise one shown notice, as does a route that read back
-//! less than it wrote over its last ten requests. No LLM, nothing stored.
+//! less than it wrote over its last ten requests. No LLM, nothing stored. A route is
+//! write-billed when its engine prices writes or its usage reports one.
 //! A cause names only what usage shows: which marks were sent is not in the record.
 //! The same fold estimates the next gap and write for the cost-minimising TTL choice (D315):
 //! [`CacheAdvice::cheapest`] writes a loop request's history for an hour when the hour's write
@@ -9,16 +10,20 @@
 //! entry would pay, the chance of that rewrite being the session's own share of pauses between
 //! five minutes and an hour.
 
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use yi_ai::breakpoints::{Engine, Ttl};
 use yi_types::entry::Entry;
-use yi_types::event::{AgentEvent, Wait};
-use yi_types::message::AgentMessage;
+use yi_types::event::{AgentEvent, ToolErrorKind, Wait};
+use yi_types::message::{AgentMessage, Content, StopReason};
 use yi_types::model::CACHE_DIAGNOSTIC;
 use yi_types::model::Model;
 
 use crate::AgentSession;
+use crate::hosts::{Fault, HostBook};
 
 pub const CACHE_ALERT_TYPE: &str = "cache_alert";
 
@@ -32,11 +37,9 @@ const HOUR_MS: u64 = 60 * 60 * 1000;
 /// Pseudo-gaps added to the short band: one pause early in a short session counts for a third
 /// of its gaps rather than a half.
 const SHORT_PSEUDO_GAPS: f64 = 2.0;
-const SWITCH_WINDOW_MS: u64 = 30 * 60 * 1000;
 const DRILL_HOLD_MS: u64 = HOUR_MS;
 /// Consecutive unexplained requests that wrote the prompt and read nothing back, on one route.
 const ZERO_READ_WRITES: u32 = 4;
-
 /// Why a request read less than the prompt before it, in the order the causes are tested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissCause {
@@ -76,12 +79,12 @@ impl MissCause {
     }
 }
 
-/// The host the fold asks a router for first, the route that earned it, and until when.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pin {
-    upstream: String,
+/// The tool calls of the last reply from a named host, until each has its result.
+struct Calls {
     route: String,
-    until: u64,
+    upstream: String,
+    open: Vec<String>,
+    valid: bool,
 }
 
 struct Request {
@@ -122,9 +125,9 @@ pub struct MissTracker {
     reuse: std::collections::VecDeque<(u64, u64)>,
     reuse_announced: bool,
     notice: Option<String>,
-    switch_misses: Vec<u64>,
     reading: Option<String>,
-    pin: Option<Pin>,
+    hosts: HostBook,
+    calls: Option<Calls>,
     zero_read_writes: u32,
     /// When the tail mark is written again, and the route it was suspended on.
     tail_suspended: Option<(u64, String)>,
@@ -160,6 +163,15 @@ impl MissTracker {
     }
 
     pub fn observe(&mut self, message: &AgentMessage, at: u64) -> Option<MissCause> {
+        if let AgentMessage::ToolResult {
+            tool_call_id,
+            details,
+            ..
+        } = message
+        {
+            self.judge_tool_result(tool_call_id, details.as_ref(), at);
+            return None;
+        }
         let AgentMessage::Assistant {
             api,
             provider,
@@ -171,6 +183,7 @@ impl MissTracker {
         else {
             return None;
         };
+        self.judge_host(message, at);
         let (read, write) = (tokens(usage.cache_read), tokens(usage.cache_write));
         let prompt = tokens(usage.input)
             .saturating_add(read)
@@ -222,7 +235,7 @@ impl MissTracker {
             }));
         }
         let moved = std::mem::take(&mut self.system_moved);
-        let billed = !matches!(engine, Engine::Prefix);
+        let billed = !matches!(engine, Engine::Prefix) || write > 0;
         if self
             .last
             .as_ref()
@@ -287,35 +300,123 @@ impl MissTracker {
         cause
     }
 
-    /// Invariant: a switch or a gap explains its own miss, so only a run moves the marks: two
-    /// switches pin the reading host an hour, four unexplained zero-read writes rest the tail.
+    /// A reply from a named host: an overload or a gateway fault strikes it, a reply that
+    /// arrived whole clears it and prices it.
+    fn judge_host(&mut self, message: &AgentMessage, at: u64) {
+        let AgentMessage::Assistant {
+            provider,
+            model,
+            diagnostics,
+            stop_reason,
+            error_message,
+            usage,
+            content,
+            ..
+        } = message
+        else {
+            return;
+        };
+        let detail = |kind: &str, key: &str| diagnostic_detail(diagnostics.as_deref(), kind, key);
+        let Some(upstream) = detail("upstream", "provider") else {
+            self.calls = None;
+            return;
+        };
+        let route =
+            detail(CACHE_DIAGNOSTIC, "route").unwrap_or_else(|| format!("{provider}/{model}"));
+        let open: Vec<String> = (content.iter())
+            .filter_map(|block| match block {
+                Content::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.calls = (!open.is_empty()).then(|| Calls {
+            route: route.clone(),
+            upstream: upstream.clone(),
+            open,
+            valid: false,
+        });
+        if *stop_reason != StopReason::Error {
+            self.hosts.clean(Fault::Failing, &route, &upstream);
+            let read = tokens(usage.cache_read);
+            let prompt = (tokens(usage.input).saturating_add(read))
+                .saturating_add(tokens(usage.cache_write));
+            if prompt > 0
+                && !usage.unknown
+                && let Some(cost) = usage.cost.total.as_f64()
+                && let Some(notice) = self
+                    .hosts
+                    .served(&route, &upstream, (prompt, read), cost, at)
+            {
+                self.notice.get_or_insert(notice);
+            }
+        } else if error_message.as_deref().is_some_and(host_failure)
+            && let Some(notice) = self.hosts.strike(Fault::Failing, &route, &upstream, at)
+        {
+            self.notice = Some(notice);
+        }
+    }
+
+    /// A result for the last reply's calls: once all are answered, a reply none of whose calls
+    /// passed validation strikes its host, and one whose calls did clears it.
+    fn judge_tool_result(&mut self, id: &str, details: Option<&serde_json::Value>, at: u64) {
+        let Some(calls) = self.calls.as_mut() else {
+            return;
+        };
+        if !calls.open.iter().any(|open| open == id) {
+            return;
+        }
+        calls.open.retain(|open| open != id);
+        let kind = details.and_then(|details| details.get("errorKind")?.as_str());
+        calls.valid |= kind != Some(ToolErrorKind::InvalidArgs.as_str());
+        if !calls.open.is_empty() {
+            return;
+        }
+        let Some(calls) = self.calls.take() else {
+            return;
+        };
+        if calls.valid {
+            self.hosts
+                .clean(Fault::BadToolCalls, &calls.route, &calls.upstream);
+        } else if let Some(notice) =
+            self.hosts
+                .strike(Fault::BadToolCalls, &calls.route, &calls.upstream, at)
+        {
+            self.notice = Some(notice);
+        }
+    }
+
+    /// Invariant: a gap explains its own miss, so only a host or a run moves the routing: a switch
+    /// pins the host that read, two zero-read writes skip their host, four rest the tail.
     fn escalate(&mut self, request: &Request, cause: Option<MissCause>, read: u64) {
         let at = request.at;
-        self.switch_misses
-            .retain(|miss| at.saturating_sub(*miss) <= SWITCH_WINDOW_MS);
-        if cause == Some(MissCause::UpstreamSwitch) {
-            self.switch_misses.push(at);
-        }
         if read > 0
             && let Some(upstream) = request.upstream.clone()
         {
             self.reading = Some(upstream);
         }
-        let pinned = self.pin.as_ref().is_some_and(|pin| at < pin.until);
-        if !pinned
-            && self.switch_misses.len() >= 2
-            && let Some(upstream) = self.reading.clone()
-        {
-            self.switch_misses.clear();
-            self.notice.get_or_insert_with(|| format!(
-                "[cache] OpenRouter moved {} to another host twice in 30 minutes, and the cached prompt was lost each time; for the next hour it is asked for {upstream} first, fallbacks allowed, unless the routing config sets its own order.",
-                request.route,
-            ));
-            self.pin = Some(Pin {
+        if cause == Some(MissCause::UpstreamSwitch)
+            && let Some(upstream) = self.reading.as_deref()
+            && let Some(notice) = self.hosts.prefer(
+                &request.route,
                 upstream,
-                route: request.route.clone(),
-                until: at.saturating_add(DRILL_HOLD_MS),
-            });
+                at,
+                DRILL_HOLD_MS,
+                "lost its cached prompt when OpenRouter moved it to another host",
+            )
+        {
+            self.notice.get_or_insert(notice);
+        }
+        if let Some(upstream) = request.upstream.as_deref() {
+            if read > 0 {
+                self.hosts.clean(Fault::CacheCold, &request.route, upstream);
+            } else if zero_read_write(request, cause, read)
+                && let Some(notice) =
+                    self.hosts
+                        .strike(Fault::CacheCold, &request.route, upstream, at)
+            {
+                self.notice = Some(notice);
+                (self.announced, self.reuse_announced) = (true, true);
+            }
         }
         if read > 0
             && self
@@ -329,10 +430,7 @@ impl MissTracker {
             .tail_suspended
             .as_ref()
             .is_some_and(|(until, route)| route == &request.route && at < *until);
-        let zero_read = !suspended
-            && read == 0
-            && request.write > 0
-            && cause.is_some_and(MissCause::is_unexplained);
+        let zero_read = !suspended && zero_read_write(request, cause, read);
         self.zero_read_writes = if zero_read {
             self.zero_read_writes.saturating_add(1)
         } else {
@@ -376,20 +474,24 @@ impl MissTracker {
 
     /// The drills were earned on one route's prompt: a new route or a rewrite restarts them.
     fn clear_drills(&mut self) {
-        (self.switch_misses, self.reading, self.pin) = (Vec::new(), None, None);
+        self.reading = None;
+        self.hosts.drop_prefer();
         (self.zero_read_writes, self.tail_suspended) = (0, None);
     }
 
     /// What the fold advises; `None` before a first request and after a compaction.
     pub fn advice(&self) -> Option<CacheAdvice> {
-        let last = self.last.as_ref()?;
+        let last = self.last.as_ref();
+        if last.is_none() && self.hosts.is_empty() {
+            return None;
+        }
         Some(CacheAdvice {
-            last_start: last.at,
-            last_ttl: last.ttl,
-            last_prompt: last.prompt,
+            last_start: last.map_or(0, |last| last.at),
+            last_ttl: last.map_or(Ttl::Min5, |last| last.ttl),
+            last_prompt: last.map_or(0, |last| last.prompt),
             growth: self.growth,
             gaps: self.gaps,
-            pin: self.pin.clone(),
+            hosts: self.hosts.clone(),
             tail_suspended: self.tail_suspended.clone(),
         })
     }
@@ -401,15 +503,32 @@ impl MissTracker {
 }
 
 /// The fold's advice for the next request: the TTL, the upstream to prefer, the tail mark.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CacheAdvice {
     pub last_start: u64,
     pub last_ttl: Ttl,
     pub last_prompt: u64,
     pub growth: Option<u64>,
     pub gaps: [u32; 3],
-    pub pin: Option<Pin>,
+    pub hosts: HostBook,
     pub tail_suspended: Option<(u64, String)>,
+}
+
+/// Whether an error reply is the host's fault: a 429 or a 5xx, by HTTP status or by the code an
+/// in-band error carries, or a stream the host ended with `error`; never the request's own 4xx.
+fn host_failure(text: &str) -> bool {
+    let code = |rest: &str| rest.get(..3).and_then(|code| code.parse::<u16>().ok());
+    let status = (text.strip_prefix("HTTP ").and_then(code))
+        .or_else(|| text.split(", code ").nth(1).and_then(code));
+    match status {
+        Some(code) => code == 429 || (500..600).contains(&code),
+        None => text == "Provider finish_reason: error",
+    }
+}
+
+/// An unexplained request that wrote the prompt and read none of it back.
+fn zero_read_write(request: &Request, cause: Option<MissCause>, read: u64) -> bool {
+    read == 0 && request.write > 0 && cause.is_some_and(MissCause::is_unexplained)
 }
 
 fn lifetime_ms(ttl: Ttl) -> u64 {
@@ -424,12 +543,14 @@ fn tokens_f64(count: u64) -> f64 {
 }
 
 impl CacheAdvice {
-    /// The upstream `route`'s request at `now` asks for first, once two switches pinned one.
+    /// The upstream `route`'s request at `now` asks for first, once a switch pinned one.
     pub fn pin(&self, now: u64, route: &str) -> Option<&str> {
-        self.pin
-            .as_ref()
-            .filter(|pin| pin.route == route && now < pin.until)
-            .map(|pin| pin.upstream.as_str())
+        self.hosts.preferred(now, route)
+    }
+
+    /// The upstreams `route`'s request at `now` asks the router to skip.
+    pub fn avoid(&self, now: u64, route: &str) -> Vec<&str> {
+        self.hosts.skipped(now, route)
     }
 
     /// Whether `route`'s request at `now` writes a moving tail mark.
@@ -481,16 +602,84 @@ impl CacheAdvice {
     }
 }
 
+/// Sibling ledgers read for their skips: the newest this many, written within the hour.
+const SEED_FILES: usize = 20;
+/// Bytes read from the end of each: a skip is earned on a session's latest requests.
+const SEED_TAIL: u64 = 256 * 1024;
+
+/// The skips this project's other sessions earned within the hour, folded from the tails of
+/// their ledgers: a skip convicts a host, not a conversation, so it holds for every session.
+pub fn seed_hosts(own: &Path, now: u64) -> HostBook {
+    let mut book = HostBook::default();
+    let cutoff =
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(now.saturating_sub(HOUR_MS)));
+    let Some((dir, cutoff)) = own.parent().zip(cutoff) else {
+        return book;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            (path.extension().is_some_and(|ext| ext == "jsonl")
+                && path != own
+                && modified >= cutoff)
+                .then_some((modified, path))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.truncate(SEED_FILES);
+    for (_, path) in files {
+        let mut tracker = MissTracker::default();
+        for line in ledger_tail(&path).lines() {
+            if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+                tracker.observe_entry(&entry);
+            }
+        }
+        book.adopt(&tracker.hosts, now);
+    }
+    book
+}
+
+/// The last [`SEED_TAIL`] bytes of `path` from its first whole line; empty when unreadable.
+fn ledger_tail(path: &Path) -> String {
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let start = file.metadata()?.len().saturating_sub(SEED_TAIL);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        if start > 0 {
+            let first = bytes
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(bytes.len(), |at| at.saturating_add(1));
+            bytes.drain(..first);
+        }
+        Ok(bytes)
+    };
+    read().map_or_else(
+        |_| String::new(),
+        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
 /// Watches the session's own requests, shows the notice when the tripwire fires, and hands
 /// the fold's estimate to the session's provider for its next loop request.
 pub fn attach(session: &AgentSession) {
     let tracker = Arc::new(Mutex::new(MissTracker::default()));
     let provider = Arc::clone(session.provider_arc());
     let (resumed, seeded) = (Arc::clone(&tracker), Arc::clone(&provider));
-    session.on_attach(move |_, entries, _| {
+    session.on_attach(move |_, entries, _, file| {
         let mut folded = MissTracker::default();
         for entry in entries {
             folded.observe_entry(entry);
+        }
+        if let Some(file) = file {
+            let now = yi_session::now_ms();
+            folded.hosts.adopt(&seed_hosts(file, now), now);
         }
         // The process that wrote the ledger showed its notice; this one alerts on its own misses.
         (folded.notice, folded.announced, folded.total_misses) = (None, false, 0);

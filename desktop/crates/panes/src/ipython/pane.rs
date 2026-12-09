@@ -1,6 +1,6 @@
 //! IPython pane: the shown thread's kernel cells, each its input and its outputs, newest last.
 
-mod cell;
+pub(crate) mod cell;
 mod scenes;
 #[cfg(test)]
 mod tests;

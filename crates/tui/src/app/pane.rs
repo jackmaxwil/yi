@@ -1,4 +1,5 @@
 use ratatui::layout::Rect;
+use yi_types::message::Content;
 
 use super::App;
 use crate::render::Chip;
@@ -12,8 +13,10 @@ pub(crate) struct PaneRows {
     pub(crate) rows: Vec<Option<(usize, Chip)>>,
     /// Rows above the composer when no transcript row was drawn, the room a start screen has.
     pub(crate) blank: Option<u16>,
+    /// Per transcript row, the session action ordinal on that row, if it is an action row.
+    pub(crate) sessions: Vec<Option<(usize, usize)>>,
+    pub(crate) offers: Vec<Option<(usize, usize)>>,
 }
-
 impl App {
     /// What a pinned view's rows were measured at: the width, and the card budget heights read.
     pub(crate) fn pane_key(&self) -> (usize, usize) {
@@ -43,7 +46,75 @@ impl App {
         crate::hits::ChatHits {
             runs: self.run_chips(),
             improve: self.rewrite_slots(),
+            sessions: self.session_chips(),
+            offers: self.offer_chips(),
         }
+    }
+
+    fn session_chips(&self) -> Vec<(Rect, crate::hits::SessionAction)> {
+        let rows = &self.pane_rows;
+        rows.sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(at, action)| {
+                let (cell, ordinal) = action.as_ref()?;
+                let action = self
+                    .history
+                    .tool_cell(*cell)?
+                    .session_actions()
+                    .get(*ordinal)?
+                    .clone();
+                let y = rows.top.saturating_add(u16::try_from(at).ok()?);
+                let width = u16::try_from(self.content_width()).unwrap_or(u16::MAX);
+                Some((Rect::new(rows.left, y, width, 1), action))
+            })
+            .collect()
+    }
+
+    pub fn has_session_actions(&self) -> bool {
+        self.pane_rows.sessions.iter().any(Option::is_some)
+    }
+
+    pub(crate) fn session_action_at(&self, x: u16, y: u16) -> Option<crate::hits::SessionAction> {
+        self.session_chips()
+            .into_iter()
+            .find(|(rect, _)| x >= rect.x && x < rect.x.saturating_add(rect.width) && y == rect.y)
+            .map(|(_, action)| action)
+    }
+
+    fn offer_chips(&self) -> Vec<(Rect, crate::hits::OfferAction)> {
+        let rows = &self.pane_rows;
+        rows.offers
+            .iter()
+            .enumerate()
+            .filter_map(|(at, action)| {
+                let (cell, ordinal) = action.as_ref()?;
+                let action = self
+                    .history
+                    .tool_cell(*cell)?
+                    .offer_actions()
+                    .get(*ordinal)?
+                    .clone();
+                let y = rows.top.saturating_add(u16::try_from(at).ok()?);
+                let width = u16::try_from(self.content_width()).unwrap_or(u16::MAX);
+                Some((Rect::new(rows.left, y, width, 1), action))
+            })
+            .collect()
+    }
+
+    pub fn has_offer_actions(&self) -> bool {
+        self.pane_rows.offers.iter().any(Option::is_some)
+    }
+
+    pub fn has_actions(&self) -> bool {
+        self.has_session_actions() || self.has_offer_actions()
+    }
+
+    pub(crate) fn offer_action_at(&self, x: u16, y: u16) -> Option<crate::hits::OfferAction> {
+        self.offer_chips()
+            .into_iter()
+            .find(|(rect, _)| x >= rect.x && x < rect.x.saturating_add(rect.width) && y == rect.y)
+            .map(|(_, action)| action)
     }
 
     pub fn bottom_area(&self) -> Option<Rect> {
@@ -54,7 +125,6 @@ impl App {
         self.composer.rewrite.pick(position);
         self.scheduler.request();
     }
-
     pub fn pane_row(&self, y: u16) -> Option<Option<(usize, Option<&str>)>> {
         let rows = &self.pane_rows;
         let row = rows.rows.get(usize::from(y.checked_sub(rows.top)?))?;
@@ -85,8 +155,24 @@ impl App {
         self.scheduler.request();
     }
 
+    pub fn history_stamp(&self) -> (u64, u64) {
+        self.history.stamp()
+    }
+
+    pub fn chip_picture(&self, cell: usize, ordinal: usize) -> Option<(&str, &str)> {
+        match self.history.pictures(cell).get(ordinal)? {
+            Content::Image { data, mime_type } => Some((mime_type, data)),
+            _ => None,
+        }
+    }
+
     /// The block the nth chip of `cell` stands for, parsed from the answer once.
     pub fn chip_block(&self, cell: usize, ordinal: usize) -> Option<crate::markdown::Block> {
+        if !self.history.pictures(cell).is_empty() {
+            return self.chip_picture(cell, ordinal).map(|(mime, data)| {
+                crate::markdown::Block::Picture(mime.to_owned(), data.to_owned())
+            });
+        }
         crate::markdown::chip_blocks(self.history.source(cell)?)
             .into_iter()
             .nth(ordinal)

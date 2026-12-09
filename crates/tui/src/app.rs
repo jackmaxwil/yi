@@ -39,6 +39,7 @@ pub(crate) enum Bottom {
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
     Theme(Box<crate::theme_file::Picker>),
+    Secret(crate::secret::SecretView),
 }
 pub type CommandSender = tokio::sync::mpsc::UnboundedSender<Command>;
 pub type CommandReceiver = tokio::sync::mpsc::UnboundedReceiver<Command>;
@@ -85,6 +86,7 @@ pub struct App {
     pub(crate) pending_summary: Option<yi_runtime::BranchStub>,
     pub(crate) pending_stop: Option<String>,
     pub(crate) pending_focus: Option<String>,
+    pub(crate) pending_open_session: Option<crate::hits::SessionAction>,
     pub(crate) clip_read: Option<ClipRead>,
     pub selection: crate::model::Selection,
     pub(crate) pending_repaint: bool,
@@ -259,6 +261,7 @@ impl App {
             pending_summary: None,
             pending_stop: None,
             pending_focus: None,
+            pending_open_session: None,
             clip_read: None,
             selection: crate::model::Selection::new(options.model.clone()),
             pending_repaint: false,
@@ -668,6 +671,7 @@ impl App {
                     // The result carries the source too, but a running cell has
                     // no result yet and its head is built from the same record.
                     details: crate::waitcard::called(&self.history, &tool_name, &args),
+                    pictures: Vec::new(),
                 });
                 self.scheduler.request();
             }
@@ -755,6 +759,7 @@ impl App {
                     elapsed_ms: 0,
                     calls: 1,
                     details: result.details.clone(),
+                    pictures: Vec::new(),
                 });
                 self.commit_cell(&cell);
             }
@@ -800,8 +805,15 @@ pub fn run_tui(
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
     crate::highlight::prewarm();
-    let (ui_rx, cmd_tx, runtime_thread) =
-        spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_millis(300));
+    let notice = options.start_notice.clone();
+    let (ui_rx, cmd_tx, runtime_thread) = spawn_runtime_bridge(
+        runtime,
+        &session,
+        &host,
+        ask_rx,
+        Duration::from_millis(300),
+        notice,
+    );
     let mut port = Arc::clone(&session);
 
     let mut writer = match term::terminal_writer() {
@@ -916,7 +928,7 @@ pub fn run_tui(
         }
         crate::editor::process_pending_editor(&mut app, &mut terminal, true);
         crate::render::step_frame(&mut app, &mut terminal, Some(&port), &mut images);
-        let want_mouse = app.bottom_open();
+        let want_mouse = app.bottom_open() || app.has_actions();
         if want_mouse != mouse_captured {
             crate::term::set_mouse_capture(terminal.backend_mut(), want_mouse);
             mouse_captured = want_mouse;

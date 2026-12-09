@@ -238,7 +238,7 @@ Random: the 15 sites are `HashMap` and `HashSet` construction (`RandomState`, se
 | docker, git, launchctl, xcrun, curl output | each spawn | 8 MiB, 32 MiB, 1 MiB, 4 KiB, 256 KiB body and 4 KiB stderr | killed with its group |
 | Shell output | `sources/pty.rs:318` | 64 KiB reads, parsed per 4 KiB under the lock; 10,000 lines kept | the oldest lines go |
 | Daemon flags file | `sources/server.rs:38` | 64 KiB (6) | cut |
-| Plugin scripts, their fetches | `rune-luau` sandbox; `library.rs` | watchdog and heap cap; 64 answers, 8 waiting, 32 addresses | stopped at the cap, said |
+| Plugin scripts, their fetches | `rune-psychoscript` sandbox; `library.rs` | watchdog and heap cap; 64 answers, 8 waiting, 32 addresses | stopped at the cap, said |
 | Pasted or sent addresses | `core/address/uri.rs` | 2,048 bytes; 12 attached, 8 KiB excerpts | refused |
 
 ### Threads: 21 sites

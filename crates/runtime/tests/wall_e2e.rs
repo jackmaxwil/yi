@@ -899,6 +899,7 @@ fn wired_child(
     let _host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider: Arc::clone(&provider) as _,
             system_prompt: String::new(),
             tool_execution: ExecutionMode::Sequential,

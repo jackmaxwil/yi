@@ -142,3 +142,59 @@ fn redact_line<'a>(line: &'a [u8], shapes: &[(&str, Regex)]) -> Cow<'a, [u8]> {
 fn mark(name: &str, len: usize) -> Vec<u8> {
     format!("[redacted: {name}, {len} chars]").into_bytes()
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretHit {
+    pub kind: &'static str,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub fn find_secrets(text: &str) -> Vec<SecretHit> {
+    let mut hits = Vec::new();
+    let Some(shapes) = COMPILED.as_ref() else {
+        return Vec::new();
+    };
+    for (name, regex) in shapes {
+        for captures in regex.captures_iter(text.as_bytes()) {
+            let Some(full) = captures.get(0) else {
+                continue;
+            };
+            let range = if *name == "assigned-secret" {
+                captures
+                    .name("value")
+                    .map_or(full.range(), |hit| hit.range())
+            } else {
+                full.range()
+            };
+            if hits
+                .iter()
+                .any(|hit: &SecretHit| range.start < hit.end && hit.start < range.end)
+            {
+                continue;
+            }
+            hits.push(SecretHit {
+                kind: name,
+                start: range.start,
+                end: range.end,
+            });
+        }
+    }
+    hits.sort_by_key(|hit| hit.start);
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_finder_returns_a_value_span_for_a_pasted_token() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let hits = find_secrets(&format!("use {token}"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(&hits[0].kind, &"github-token");
+        assert_eq!(hits[0].start, 4);
+        assert_eq!(hits[0].end, 4 + token.len());
+    }
+}

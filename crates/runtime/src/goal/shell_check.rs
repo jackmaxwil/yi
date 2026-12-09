@@ -71,14 +71,13 @@ impl<'a> ShellCheck<'a> {
     }
 
     /// # Errors
-    /// A hook or probe refused it, or the shell did not spawn.
+    /// The probe refused it, or the shell did not spawn.
     pub(crate) fn run(self) -> Result<yi_tools::CommandCapture, String> {
         self.guard()?;
         self.capture()
     }
 
     pub(crate) fn guard(&self) -> Result<(), String> {
-        self.checker.guard(self.command, self.cwd)?;
         if self.probe
             && let Some(refusal) = self.checker.probe(self.command, self.cwd)
         {
@@ -118,7 +117,7 @@ impl<'a> ShellCheck<'a> {
 }
 
 /// `/bin/sh -c`, `env_clear()` plus the allowlist; the caller reads the capture, and its Err is
-/// no spawn or a refused Bash hook.
+/// no spawn.
 pub(crate) fn run_check_in(
     cwd: &std::path::Path,
     command: &str,

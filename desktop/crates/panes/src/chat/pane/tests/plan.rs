@@ -22,7 +22,7 @@ const WIDE: (f32, f32) = (1200.0, 900.0);
 
 /// The words inside `key` line by line, left to right: a chip's words sit a point lower than
 /// the row's, so lines are read by their middles.
-fn inside(tree: &[ElementInfo], key: &str) -> Result<String, Box<dyn Error>> {
+pub(super) fn inside(tree: &[ElementInfo], key: &str) -> Result<String, Box<dyn Error>> {
     let outer = tree
         .iter()
         .find(|e| !e.exiting && e.key.as_deref() == Some(key));
@@ -51,7 +51,7 @@ fn shows(tree: &[ElementInfo], key: &str) -> bool {
 }
 
 /// What the app sends to Yi from here on, a line a request.
-fn sent(rt: &mut Runtime<Win>) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
+pub(super) fn sent(rt: &mut Runtime<Win>) -> Result<Rc<RefCell<Vec<String>>>, Box<dyn Error>> {
     let sent = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&sent);
     rt.state.hub.try_borrow_mut()?.set_sink(move |effect| {

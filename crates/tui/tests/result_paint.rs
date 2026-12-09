@@ -45,6 +45,7 @@ fn card_in(
         elapsed_ms: 0,
         calls: 1,
         details,
+        pictures: Vec::new(),
     };
     Cell::Tool(cell)
         .lines(100, theme, TranscriptMode::Verbose, 0)
@@ -933,6 +934,7 @@ fn workload() -> std::io::Result<Vec<ToolCell>> {
                 preview,
                 elapsed_ms: 0,
                 calls: 1,
+                pictures: Vec::new(),
                 details: json!({}),
             });
         }

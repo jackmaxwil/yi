@@ -1,7 +1,7 @@
 ---
 issue: Closes #2761
 cut: none crates/acp/src/turn.rs
-raise: crate acp +69, crate console +33, crate types +35, tests +180, comments +6
+raise: crate acp +69, crate console +31, crate types +35, tests +180, comments +6
 shares: #2748 both edit YI_DESIGN.md; this branch adds a prompt request id in hunks of its own (a session-handle field, a test literal field, new tests and items, one clause of the session/prompt row)
 shares: #2741 both edit lib.rs, resident.rs, acp_protocol.rs, app.rs, drive.rs, YI_DESIGN.md; this branch adds a prompt request id in hunks of its own (a session-handle field, a test literal field, new tests and items, one clause of the session/prompt row)
 shares: #2740 both edit lib.rs, chat.rs; this branch adds a prompt request id in hunks of its own (a session-handle field, a test literal field, new tests and items, one clause of the session/prompt row)

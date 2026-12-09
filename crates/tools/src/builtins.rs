@@ -328,6 +328,15 @@ fn broad_root(token: &str) -> bool {
 
 /// A search that walks a whole tree with no bound is refused before it spawns: the gate calls
 /// `find /` safe, and one rollout spent its whole attempt inside `find / -name slug.py`.
+fn refused(input: &Map<String, Value>, command: &str) -> Option<String> {
+    if input.get("handoff").and_then(Value::as_bool) == Some(true) {
+        return Some(
+            "Not handed off: nothing here hands a command to a user. Nothing ran.".to_owned(),
+        );
+    }
+    broad_search(command)
+}
+
 pub(crate) fn broad_search(command: &str) -> Option<String> {
     let segments = command_segments(command, true);
     segments.into_iter().find_map(broad_segment)
@@ -744,7 +753,7 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command with bash -c (sh where bash is absent) in the working directory and return its output and exit code. Each call starts fresh in the session's working directory; a `cd` does not carry over to the next call. `a && b` stops at the first nonzero segment, so later segments silently never run: a chain that stopped is reported, a truncation is not the cause. Output over 30,000 bytes per stream keeps its first and last 15,000 bytes ([N bytes omitted from the middle]), and over 8,192 bytes it is reduced ([N lines omitted: A-B]); a cut or reduced output names [full output: path], a file with every byte (the first 256 MiB), which read opens; max_output_lines raises the reducer's budget; -v/--verbose bypass it for cargo and test runners, --porcelain for git, and -la for ls. Pass wait (5-300 s, below timeout_secs) with a command to get the turn back: still running then, it becomes a job. Its result reaches you on its own only if it exits while your turn is still running, so before you end the turn, wait for it: bash with job=N, wait and no command returns once it exits or wait passes. A command is killed at timeout_secs (default 300 s, ceiling 600 s), job or not; raise it for a build or a test suite. An unbounded walk of / or ~ (find /, grep -r … /, rg … /, du /, ls -R /) is refused before it runs: search from the cwd, bound it (-maxdepth, --max-depth, -d), or name the directory. Where a sandbox exists (macOS) every command runs contained, outside yolo mode: network only through a proxy where unlisted hosts ask, no unix socket, writes only under cwd, its git dirs and tmp, no reads of credential stores or walled paths; a PermissionDenied there says nothing about the code, and a test that binds a unix socket fails there: the repository's CI is where the answer lives. After a refusal the next such call asks, and approving widens that run by the refused directory; \"always\" on a refusal naming no path passes that exact command outside for the session. Unasked, only a command needing git's network, a global install or a credential store runs outside, and its result says so; a compound mixing such a part with one that could stay inside, or one Yi cannot parse, asks. An approval runs outside only where its question says so. A container child's commands have its image's network."
+        "Run a shell command with bash -c (sh where bash is absent) in the working directory and return its output and exit code. Each call starts fresh in the session's working directory; a `cd` does not carry over to the next call. `a && b` stops at the first nonzero segment, so later segments silently never run: a chain that stopped is reported, a truncation is not the cause. Output over 30,000 bytes per stream keeps its first and last 15,000 bytes ([N bytes omitted from the middle]), and over 8,192 bytes it is reduced ([N lines omitted: A-B]); a cut or reduced output names [full output: path], a file with every byte (the first 256 MiB), which read opens; max_output_lines raises the reducer's budget; -v/--verbose bypass it for cargo and test runners, --porcelain for git, and -la for ls. Pass wait (5-300 s, below timeout_secs) with a command to get the turn back: still running then, it becomes a job. Its result reaches you on its own only if it exits while your turn is still running, so before you end the turn, wait for it: bash with job=N, wait and no command returns once it exits or wait passes. A command is killed at timeout_secs (default 300 s, ceiling 600 s), job or not; raise it for a build or a test suite. An unbounded walk of / or ~ (find /, grep -r … /, rg … /, du /, ls -R /) is refused before it runs: search from the cwd, bound it (-maxdepth, --max-depth, -d), or name the directory. Where a sandbox exists (macOS) every command runs contained, outside yolo mode: network only through a proxy where unlisted hosts ask, no unix socket, writes only under cwd, its git dirs and tmp, no reads of credential stores or walled paths; a PermissionDenied there says nothing about the code, and a test that binds a unix socket fails there: the repository's CI is where the answer lives. After a refusal the next such call asks, and approving widens that run by the refused directory; \"always\" on a refusal naming no path passes that exact command outside for the session. Unasked, only a command needing git's network, a global install or a credential store runs outside, and its result says so; a compound mixing such a part with one that could stay inside, or one Yi cannot parse, asks. An approval runs outside only where its question says so. A container child's commands have its image's network. handoff: true runs nothing: it types the command into a shell pane of the user's own for an interactive program or a login, ends your turn, and wakes you when that shell exits."
     }
 
     fn schema(&self) -> Value {
@@ -756,7 +765,8 @@ impl Tool for BashTool {
                 "wait": {"type": "integer", "description": "With command: seconds, below timeout_secs, before a still-running command becomes a background job. Without: seconds to wait for that job. Clamped 5-300."},
                 "timeout_secs": {"type": "integer", "description": "Wall-clock limit in seconds, default 300, ceiling 600; raise it for a build or a test suite. Past it the command is killed and reported as timed out."},
                 "kill": {"type": "boolean", "description": "With job and no command: end this session's job and report how it stopped"},
-                "max_output_lines": {"type": "integer", "description": "Per-call reducer line budget, for when the full output matters"}
+                "max_output_lines": {"type": "integer", "description": "Per-call reducer line budget, for when the full output matters"},
+                "handoff": {"type": "boolean", "description": "Type command into the user's own shell pane for them to run, instead of running it; ends the turn"}
             }
         })
     }
@@ -787,7 +797,7 @@ impl Tool for BashTool {
         if command.trim().is_empty() {
             return crate::jobs::poll_job(&input, context);
         }
-        if let Some(refusal) = broad_search(command) {
+        if let Some(refusal) = refused(&input, command) {
             return error_output(refusal);
         }
         let requested_timeout = input.get("timeout_secs").and_then(Value::as_u64);
