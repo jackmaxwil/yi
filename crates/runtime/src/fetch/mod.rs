@@ -1,9 +1,12 @@
 mod docs;
 mod grep;
+mod job;
 mod log;
 mod read;
 mod schemes;
 mod transcripts;
+
+pub use job::job_output;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -172,10 +175,21 @@ impl KernelServiceMap {
 
     /// Incident: a reaped child something still referenced kept its seat at the family cap.
     pub fn live(&self) -> usize {
+        self.count(None)
+    }
+
+    /// Invariant: the session's own kernel is one of the map's entries, so a count of the
+    /// children it holds leaves that entry out.
+    pub fn children(&self, own: &str) -> usize {
+        self.count(Some(own))
+    }
+
+    fn count(&self, own: Option<&str>) -> usize {
         let kernels = {
             let mut kernels = self.lock();
             kernels.retain(|_, service| service.upgrade().is_some_and(|k| !k.is_disposed()));
-            kernels.len()
+            let held = own.is_some_and(|own| kernels.contains_key(own));
+            kernels.len().saturating_sub(usize::from(held))
         };
         kernels.saturating_add(self.kernelless().len())
     }
@@ -423,6 +437,7 @@ fn unsupported(url: &Url, missing: &'static str) -> FetchError {
 const FAMILY: &str = "family";
 const TREE: &str = "tree";
 const DOCS: &str = "yi";
+const JOB: &str = "job";
 /// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
 pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
 
@@ -436,6 +451,7 @@ pub struct Resolver {
     /// Every session store, which no file a walled reader fetches may lie under.
     session_stores: Vec<PathBuf>,
     session: Option<(String, crate::goal::StoreHandle)>,
+    job_owner: Option<yi_tools::jobs::JobOwner>,
     checkpoint_show: Option<Arc<dyn CheckpointShow>>,
     mcp_read: Option<Arc<dyn McpResourceRead>>,
     kernel_variables: Option<Arc<dyn KernelVariables>>,
@@ -457,6 +473,7 @@ impl Resolver {
             wall,
             session_stores: crate::tools::session_stores(None),
             session: None,
+            job_owner: None,
             checkpoint_show: None,
             mcp_read: None,
             kernel_variables: None,
@@ -509,6 +526,10 @@ impl Resolver {
 
     pub fn with_spill_dir(mut self, dir: PathBuf) -> Self {
         self.spill_dir = Some(dir);
+        self
+    }
+    pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
+        self.job_owner = Some(owner);
         self
     }
 
@@ -658,6 +679,7 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
+            Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),
@@ -1331,6 +1353,35 @@ mod tests {
         service.dispose().await;
         assert_eq!(map.live(), 0);
         drop(service);
+        Ok(())
+    }
+
+    /// Dies with the own-entry exclusion removed: a session's own kernel counts as its child.
+    #[tokio::test]
+    async fn a_sessions_own_kernel_is_not_one_of_its_children() -> TestResult {
+        let dir = Scratch::new("yi-fetch-own-kernel")?;
+        let service = Arc::new(crate::kernel::KernelService::new(
+            crate::kernel::KernelServiceOptions {
+                cwd: dir.to_path_buf(),
+                home: dir.to_path_buf(),
+                session_dir: None,
+                family_dir: None,
+                host: Arc::new(NoHost),
+                on_restore: None,
+                on_boot: None,
+                sandbox: None,
+                snapshot_key: None,
+                per_session_state: false,
+                cell_ceiling: None,
+            },
+        ));
+        let map = KernelServiceMap::new();
+        map.insert("main", &service);
+        map.insert("child", &service);
+        assert_eq!(map.live(), 2, "the family counts every live session");
+        assert_eq!(map.children("main"), 1, "its own entry is not a child");
+        assert_eq!(map.children("child"), 1, "nor is a child's own entry");
+        assert_eq!(map.children("ghost"), 2, "a name it never took holds both");
         Ok(())
     }
 }

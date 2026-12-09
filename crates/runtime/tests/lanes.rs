@@ -37,8 +37,8 @@ use crate::scratch;
 use crate::support;
 use scratch::Scratch;
 
-use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::{error::Error, sync::Arc};
 
 use yi_runtime::lane::handback::Held;
 use yi_runtime::lane::land::{
@@ -3485,55 +3485,6 @@ async fn a_checked_hand_back_merges_only_a_lane_whose_check_passes() -> TestResu
     Ok(())
 }
 
-/// Dies with a refused check merging, or the work lost: the check runs on the settled commit, so a
-/// refusal leaves the work on the branch the error names and this checkout as it was.
-#[tokio::test]
-async fn a_check_the_hooks_refuse_leaves_the_work_on_its_branch() -> TestResult {
-    let rig = Rig::new("check-refused")?;
-    let deny = rig.root.join("deny.sh");
-    std::fs::write(
-        &deny,
-        "#!/bin/sh\nprintf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no checks here\"}}'\n",
-    )?;
-    let settings = serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": format!("sh '{}'", deny.display())}
-    ]}]}});
-    let home = rig.root.join("hook-home");
-    std::fs::create_dir_all(home.join(".claude"))?;
-    std::fs::write(
-        home.join(".claude/settings.json"),
-        serde_json::to_vec(&settings)?,
-    )?;
-    let family = writer(&rig, "echo x > draft.txt").await?;
-    assert!(family.reaches("writer", "finished").await);
-    let managed = rig.root.join("managed");
-    family
-        .host
-        .set_checker(yi_runtime::goal::Checker::from_hooks(Some(
-            yi_runtime::claude_hooks::Hooks::load_from(&rig.repo, Some(&home), &managed),
-        )));
-    let refused = family
-        .host
-        .merge_worktree("writer", Some("test -f NEW"))
-        .err()
-        .ok_or("a check the hooks refuse merged anyway")?;
-    assert!(refused.contains("PreToolUse hook refused"), "{refused}");
-    assert!(
-        !rig.repo.join("draft.txt").exists(),
-        "a refused check merged"
-    );
-    let branch = refused
-        .split("kept on branch ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .ok_or("the error names no branch")?;
-    assert_eq!(
-        git(&rig.repo, &["show", &format!("{branch}:draft.txt")])?,
-        "x"
-    );
-    Ok(())
-}
-
 /// Dies with `check` read as an optional string: a list is no check, and the work lands unrun.
 #[tokio::test]
 async fn a_check_that_is_not_a_string_is_refused_and_merges_nothing() -> TestResult {
@@ -4089,6 +4040,29 @@ fn an_oversubscribed_pool_never_hands_one_slot_out_twice() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_claim_does_not_remove_a_live_missing_worktree_registration() -> TestResult {
+    let rig = Rig::new("live-missing")?;
+    let pool = rig.pool(2)?;
+    let first = pool.claim("s-first", ClaimBase::Main)?;
+    let path = first.path().to_path_buf();
+    let parked = rig.root.join("parked");
+    std::fs::rename(&path, &parked)?;
+    let second = pool.claim("s-second", ClaimBase::Main);
+    let listing = git(&rig.repo, &["worktree", "list", "--porcelain"])?;
+    std::fs::rename(&parked, &path)?;
+    let second = second?;
+    assert_ne!(first.slot(), second.slot());
+    assert!(
+        listing
+            .lines()
+            .any(|line| line == format!("worktree {}", path.display())),
+        "a held slot lost its registration: {listing}"
+    );
+    git(&path, &["rev-parse", "HEAD"])?;
+    Ok(())
+}
+
 /// Dies with a claim that signals whatever process reuses a stale warm receipt's pid.
 #[test]
 fn a_claim_leaves_a_process_that_is_not_the_warmer_alive() -> TestResult {
@@ -4210,9 +4184,12 @@ fn a_scoped_claim_syncs_under_the_holders_scope() -> TestResult {
     Ok(())
 }
 
-async fn spawn_reply(rig: &Rig) -> Result<(String, Vec<String>), Box<dyn Error>> {
+async fn spawn_reply(rig: &Rig, loaded: bool) -> Result<(String, Vec<String>), Box<dyn Error>> {
     let store = support::memory_store("lanes-base");
     let family = support::family(rig.root.to_path_buf(), rig.repo.clone(), store, None);
+    let host = &family.host;
+    host.admit_with(Arc::new(move |_, _| Ok(loaded.then(|| "loaded".into()))));
+
     let mut asked = serde_json::Map::new();
     asked.insert("name".to_owned(), "kid".into());
     asked.insert("role".to_owned(), "root".into());
@@ -4230,21 +4207,18 @@ async fn a_worktree_spawn_names_the_edits_its_child_starts_without() -> TestResu
     let dirty = Rig::new("base-dirty")?;
     std::fs::write(dirty.repo.join("README.md"), "edited\n")?;
     let head = git(&dirty.repo, &["rev-parse", "--short=8", "HEAD"])?;
-    let (next, notices) = spawn_reply(&dirty).await?;
-    let row = format!("the child starts at HEAD {head}, without 1 uncommitted path");
-    assert!(next.starts_with(&row), "{next}");
-    assert!(
-        notices.iter().any(|notice| notice.contains(&row)),
-        "{notices:?}"
-    );
+    for loaded in [true, false] {
+        let (next, notices) = spawn_reply(&dirty, loaded).await?;
+        let row = format!("the child starts at HEAD {head}, without 1 uncommitted path");
+        assert_eq!(next.contains("loaded"), loaded, "{next}");
+        assert!(next.starts_with(&row), "{next}");
+        assert!(notices.iter().any(|n| n.contains(&row)), "{notices:?}");
+    }
 
     let clean = Rig::new("base-clean")?;
-    let (next, notices) = spawn_reply(&clean).await?;
+    let (next, notices) = spawn_reply(&clean, false).await?;
     assert!(!next.contains("uncommitted"), "{next}");
-    assert!(
-        !notices.iter().any(|notice| notice.contains("uncommitted")),
-        "{notices:?}"
-    );
+    assert!(!notices.join("\n").contains("uncommitted"), "{notices:?}");
     Ok(())
 }
 
@@ -4254,7 +4228,7 @@ async fn a_worktree_spawn_whose_status_fails_still_names_the_head() -> TestResul
     let rig = Rig::new("base-unread")?;
     std::fs::write(rig.repo.join(".git/index"), "not an index\n")?;
     let head = git(&rig.repo, &["rev-parse", "--short=8", "HEAD"])?;
-    let (next, _) = spawn_reply(&rig).await?;
+    let (next, _) = spawn_reply(&rig, false).await?;
     let row = format!("the child starts at HEAD {head}; uncommitted paths not counted: git status");
     assert!(next.starts_with(&row), "{next}");
     assert!(next.contains("index"), "git's own cause is dropped: {next}");

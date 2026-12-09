@@ -7,12 +7,17 @@ use std::error::Error;
 use std::time::Instant;
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
-use support::long::{ANSWER, answers, feed, fresh, heavy_tool_lines, line, tool_lines};
+use support::long::{
+    ANSWER, answers, feed, fresh, heavy_tool_lines, line, many_threads, tool_lines,
+};
 use support::scene::{WINDOW, frame, timed};
 use yd_core::command::table::{FLIP_CHAT, Route, Run};
+use yd_core::ids::CommandId;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::spans::{CLICK_TO_OPEN, KEY_TO_SCREEN};
 use yd_core::wire::replay::play_line;
+use yd_ui::chrome::tabs::CLOSE;
 use yd_ui::win::{Win, dispatch};
 use yi_desktop::root;
 
@@ -178,10 +183,10 @@ fn a_long_thread_of_answers() -> Check {
     let mut rt = window(&lines)?;
     // Incident: lines numbered out of order are dropped by the reducer, and this thread once
     // drew nothing while its numbers read as fast.
-    assert_eq!(
-        drawn(&rt, ".answer"),
-        60,
-        "the open turn's answers are drawn"
+    let answers = drawn(&rt, ".answer");
+    assert!(
+        answers >= 60,
+        "the open turn's answers are drawn, and the earlier turns' near it: {answers}"
     );
     scroll("scroll_answers", &mut rt);
     typing("type_answers", &mut rt)?;
@@ -221,6 +226,50 @@ fn a_turn_of_many_tool_calls_with_life_sized_outputs() -> Check {
     println!("\nbudget type_long_turn_ms {typed:.3}");
     println!("\nbudget stream_long_turn_ms {streamed:.3}");
     Ok(())
+}
+
+/// Opens a pane by its command and closes it again six times, every frame until each rests or
+/// a second passes; `part` is in the open pane's keys.
+fn open_and_close(name: &str, rt: &mut Runtime<Win>, command: CommandId, part: &str) -> Check {
+    let mut frames = Vec::new();
+    for _ in 0..6 {
+        for step in [command, CLOSE] {
+            rt.update(move |win: &mut Win, tx| {
+                yd_ui::grid_view::view::run(win, tx, step);
+            });
+            for _ in 0..120 {
+                let (ms, more) = frame(rt, FRAME);
+                frames.push(ms);
+                if !more {
+                    break;
+                }
+            }
+            let open = drawn(rt, part) > 0;
+            assert_eq!(open, step == command, "{part} is drawn only while open");
+        }
+    }
+    report(name, frames);
+    Ok(())
+}
+
+#[test]
+fn a_sidebar_of_three_hundred_threads() -> Check {
+    let (lines, _, _) = answers(40, 60);
+    let mut rt = window(&lines)?;
+    rt.update(|win: &mut Win, _| many_threads(win, 306));
+    rt.frame(FRAME);
+    let rows = drawn(&rt, ".sidebar-row");
+    assert!(rows > 20, "the sidebar draws {rows} thread rows");
+    let mut frames = Vec::new();
+    for step in 0..240 {
+        let dy = if step < 160 { -40.0 } else { 40.0 };
+        rt.wheel_xy(90.0, WINDOW.1 * 0.5, 0.0, dy);
+        frames.push(timed(&mut rt, FRAME));
+    }
+    report("scroll_sidebar", frames);
+    typing("type_sidebar", &mut rt)?;
+    let files = yd_ui::grid_view::picker::show(PaneKind::Files).ok_or("no Show Files")?;
+    open_and_close("open_pane_sidebar", &mut rt, files, "files-")
 }
 
 /// How many drawn elements have `part` in their key.

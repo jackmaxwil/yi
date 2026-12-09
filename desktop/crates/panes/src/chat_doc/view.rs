@@ -11,7 +11,7 @@ use yd_core::ids::{Millis, PaneId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::turns::{Message, Turn};
+use yd_core::reduce::turns::{CallId, Message, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::kit::icons::glyph;
@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{Block as Part, MAX_FOLDED, clean, clock, line, model_name};
+use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
@@ -40,6 +40,8 @@ pub const WIDTH: f32 = 770.0;
 /// The column's side padding: content is 726 wide.
 pub const SIDE: f32 = 22.0;
 const MAX_TEXT: usize = 20_000;
+/// Earlier turns drawn as one folded line each.
+const MAX_FOLDED: usize = 50;
 
 /// How the details are shown: as the pointer finds them, or all at once (the mockup's pose).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -74,6 +76,11 @@ pub const SCENES: &[Scene] = &[
         name: "chat-doc/hover",
         stage: Stage::View(page),
         setup: scene::hover,
+    },
+    Scene {
+        name: "chat-doc/thought",
+        stage: Stage::View(page),
+        setup: crate::chat::pane::scenes::answered,
     },
     Scene {
         name: "chat-doc/empty",
@@ -234,6 +241,7 @@ fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
     let body = Markdown::new(shown)
         .streaming(streaming)
         .selectable(true)
+        .wrap_anywhere(true)
         .render(&style);
     let caret = streaming.then(|| {
         let caret = el()
@@ -290,6 +298,8 @@ fn heading(tokens: &Tokens, words: &str) -> El {
 /// What the document draws from; one per view run.
 struct Page<'a> {
     hover: Hover<'a>,
+    /// The chat pane's state, which keeps the thoughts the reader opened.
+    chat: Option<&'a Chat>,
     model: &'a Model,
     thread: &'a Thread,
     moving: bool,
@@ -392,6 +402,7 @@ impl Page<'_> {
             .map(|(at, _)| at)
             .last();
         for (at, message) in messages(self.thread, turn) {
+            out.extend(self.thoughts(at, message));
             let Some((user, said)) = words(message) else {
                 continue;
             };
@@ -439,6 +450,35 @@ impl Page<'_> {
                 move |win, inside| over(win, pane, inside),
             )
         })
+    }
+
+    /// The message's thoughts, each folded to its line until pressed, as the chat pane has them.
+    fn thoughts(&self, at: usize, message: &Message) -> Vec<El> {
+        let Some(said) = message.said().filter(|said| !said.user) else {
+            return Vec::new();
+        };
+        let opened = self
+            .chat
+            .map(|chat| chat.steps.as_slice())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (n, block) in said.blocks.iter().enumerate() {
+            if let Part::Thinking(words) = block {
+                let id = CallId::new(format!("thought.{at}.{n}"));
+                let key = format!("{}.message.{at}.thought.{n}", self.hover.key);
+                let open = opened.contains(&id);
+                let rows = thought(
+                    self.tokens(),
+                    self.hover.pane,
+                    (&key, id),
+                    words,
+                    open,
+                    READ_SMALL,
+                );
+                out.extend(rows);
+            }
+        }
+        out
     }
 
     fn ask(&self, message: &Message, said: &str) -> El {
@@ -582,6 +622,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             tokens,
             doc: pane.state::<Doc>(),
         },
+        chat: pane.state::<Chat>(),
         model,
         thread,
         moving: !cx.is_reduced_motion(),
@@ -605,6 +646,14 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     blocks.extend(earlier.iter().skip(hidden).map(|turn| page.folded(*turn)));
     let popover = current.and_then(|turn| page.current(turn, &mut blocks));
+    let since = current.map_or(Millis(0), |turn| turn.started);
+    let notes = thread.notes.iter().enumerate();
+    let answers = notes.filter(|(_, note)| note.asked && note.at >= since);
+    blocks.extend(answers.map(|(n, note)| {
+        let said = text(note.text.clone()).font(READ_SMALL).wrap();
+        said.key(format!("{key}.answer-note.{n}"))
+            .color(colour(tokens.dim))
+    }));
     let pick = pane.state::<Chat>().map_or(0, |chat| chat.pick);
     let (waiting, pick) = queue(&model.wire.asks, thread, pick);
     let card = Card {
@@ -616,16 +665,24 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         wide: true,
     }
     .view(&waiting, pick);
+    let answered = pane.state::<Chat>().map(|chat| chat.answers.as_slice());
+    let asked = crate::chat::question::waiting(thread);
+    let question =
+        crate::chat::question::card(tokens, &key, pane.pane, asked, answered.unwrap_or_default());
     let composer = Composer {
         key: &key,
         pane: pane.pane,
         tokens,
         thread: Some(thread),
+        starting: &[],
         draft: drawn(pane),
         queued: model.wire.queued(&thread.id).collect(),
         held: model.wire.holds(&thread.id),
         files: model.tables.get(yd_core::feed::FILES),
         hint: "Reply, or ask for a change to any section",
+        stopping: crate::chat::composer::stopping(pane, thread),
+        rewrite: pane.state(),
+        search: crate::chat::composer::history::line(pane),
         form: Form::Reading { gap: 10.0 },
         send: Send::Prompt,
     };
@@ -670,6 +727,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .children(down(pane).map(|down| bar(pane, &key, &down, &SERVER)))
                 .children(crate::chat::tray::view(pane))
                 .children(card)
+                .children(question)
                 .child(composer.view()),
         ))
         .child(

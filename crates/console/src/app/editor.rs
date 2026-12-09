@@ -10,7 +10,7 @@ use crate::client::Outbound;
 use crate::editor_view::Tabs;
 use crate::keys::Action;
 use crate::layout::PaneId;
-use crate::model::{Editor, PaneContent};
+use crate::model::{Editor, PaneContent, Primes};
 
 use super::App;
 
@@ -51,7 +51,9 @@ pub(super) fn load(path: &str, workdir: String) -> Result<Editor, String> {
         scroll_top: 0,
         widest: None,
         scroll_left: 0,
-        primed: None,
+        primes: Primes::default(),
+        rev: 0,
+        drawn: None,
         last_cursor: (0, 0),
         lang: Path::new(path)
             .extension()
@@ -119,19 +121,23 @@ impl Editor {
         self.mtime = fresh.mtime;
         self.dirty = false;
         self.stale = false;
-        self.primed = None;
+        self.primes.clear();
+        self.rev = self.rev.saturating_add(1);
         Ok(())
     }
 
-    fn check_disk(&mut self) -> Result<(), String> {
+    /// Whether what the panel draws moved: a reload, or a first sight of the file changing.
+    fn check_disk(&mut self) -> Result<bool, String> {
         if mtime_of(&self.path) == self.mtime {
-            return Ok(());
+            return Ok(false);
         }
         if self.dirty {
+            let stale = self.stale;
             self.stale = true;
-            return Ok(());
+            return Ok(!stale);
         }
-        self.reload()
+        self.reload()?;
+        Ok(true)
     }
 
     fn key(&mut self, key: KeyEvent) -> Option<String> {
@@ -149,12 +155,10 @@ impl Editor {
         let before = self.text.cursor().0;
         if yi_tui::composer::edit_key(&mut self.text, key) {
             self.dirty = true;
+            self.rev = self.rev.saturating_add(1);
             self.widest = None;
-            // Only an edit above the viewport can change what the visible rows sit inside.
             let touched = before.min(self.text.cursor().0);
-            if touched < self.scroll_top {
-                self.primed = None;
-            }
+            self.primes.edited(touched);
         }
         None
     }
@@ -327,6 +331,7 @@ impl App {
 
     /// ⌥x on an editor with other tabs closes the showing tab; the pane goes with the last one.
     pub(super) fn close_tab_or_pane(&mut self) -> Option<crate::model::Pane> {
+        self.note_closed_side();
         if let Some(PaneContent::Editor(tabs)) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
             && tabs.take(tabs.shown_index()).is_some()
@@ -369,9 +374,11 @@ impl App {
         };
         if matches!(action, Action::Undo | Action::Redo) {
             editor.widest = None;
-        }
-        if matches!(action, Action::Undo | Action::Redo) && note.is_none() {
-            editor.dirty = true;
+            editor.primes.clear();
+            if note.is_none() {
+                editor.rev = editor.rev.saturating_add(1);
+                editor.dirty = true;
+            }
         }
         if let Some(note) = note {
             self.note(&note);
@@ -426,20 +433,176 @@ impl App {
 
     pub(super) fn editors_touched(&mut self, path: Option<&str>) {
         let mut notes = Vec::new();
+        let mut moved = false;
         for pane in self.state.panes.values_mut() {
             if let PaneContent::Editor(tabs) = &mut pane.content {
                 for editor in tabs.files_mut() {
-                    if path.is_none_or(|path| path == editor.path)
-                        && let Err(error) = editor.check_disk()
-                    {
-                        notes.push(error);
+                    if path.is_none_or(|path| path == editor.path) {
+                        match editor.check_disk() {
+                            Ok(changed) => moved = moved || changed,
+                            Err(error) => notes.push(error),
+                        }
                     }
                 }
             }
         }
+        if moved || !notes.is_empty() {
+            self.dirty = true;
+        }
         for note in notes {
             self.note(&note);
         }
-        self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(rows: usize) -> Editor {
+        let text: Vec<String> = (0..rows)
+            .map(|i| format!("let value_{i} = compute({i});"))
+            .collect();
+        let mut area = TextArea::from(text);
+        area.set_cursor_line_style(ratatui::style::Style::default());
+        Editor {
+            path: "/repo/a.rs".to_owned(),
+            text: Box::new(area),
+            dirty: false,
+            mtime: None,
+            stale: false,
+            scroll_top: 0,
+            scroll_left: 0,
+            widest: None,
+            lang: Some("rs".to_owned()),
+            primes: Primes::default(),
+            rev: 0,
+            drawn: None,
+            last_cursor: (0, 0),
+            crlf: false,
+            final_newline: true,
+            workdir: "/repo".to_owned(),
+        }
+    }
+
+    fn showing(
+        app: &mut App,
+        rows: usize,
+        cursor: usize,
+        scroll_top: usize,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let id = app.state.focused_pane_id().ok_or("a pane")?;
+        let mut editor = file(rows);
+        editor.scroll_top = scroll_top;
+        editor.jump(cursor, 0);
+        editor.primed_lang().ok_or("a primed state")?;
+        if let Some(pane) = app.state.panes.get_mut(&id) {
+            pane.content = PaneContent::Editor(Box::new(Tabs::new(editor)));
+        }
+        Ok(())
+    }
+
+    fn editor_of(app: &mut App) -> Result<&mut Editor, Box<dyn std::error::Error>> {
+        let id = app.state.focused_pane_id().ok_or("a pane")?;
+        match app.state.panes.get_mut(&id).map(|pane| &mut pane.content) {
+            Some(PaneContent::Editor(tabs)) => Ok(tabs),
+            _ => Err("an editor pane".into()),
+        }
+    }
+
+    fn seek(editor: &mut Editor, row: usize) -> Result<usize, Box<dyn std::error::Error>> {
+        let before = editor.primes.parsed();
+        editor
+            .primes
+            .seek(editor.text.lines(), row, || {
+                yi_tui::highlight::lang_for("rs")
+            })
+            .ok_or("a state at the row")?;
+        Ok(editor.primes.parsed().saturating_sub(before))
+    }
+
+    /// Dies with an edit above the view re-parsing the file from its first row: the single state
+    /// this replaced paid the whole prefix, 1,978 ms at 20,000 rows, on the next draw.
+    #[test]
+    fn an_edit_keeps_the_checkpoints_below_it_and_drops_the_ones_above()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        showing(&mut app, 1000, 300, 700)?;
+        app.editor_key(KeyEvent::from(KeyCode::Char('x')));
+        let editor = editor_of(&mut app)?;
+        assert!(editor.rev > 0, "a keystroke left the rows key where it was");
+        let kept = seek(editor, 290)?;
+        assert!(
+            kept <= crate::primes::STRIDE,
+            "an edit above the view cost {kept} rows below it, over the stride"
+        );
+        let dropped = seek(editor, 500)?;
+        assert!(
+            dropped > crate::primes::STRIDE,
+            "an edit at row 300 kept a checkpoint above it: {dropped} rows replayed"
+        );
+        Ok(())
+    }
+
+    /// Dies with a panel repainting on a poll that found nothing, once a second, forever, or
+    /// with a reload landing in the buffer without a repaint.
+    #[test]
+    fn a_poll_that_finds_no_change_reports_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("yi-console-quiet-{}.rs", std::process::id()));
+        std::fs::write(&path, "let a = 1;\n")?;
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let id = app.state.focused_pane_id().ok_or("a pane")?;
+        let seen = path.to_str().ok_or("a utf8 path")?;
+        let editor = load(seen, "/repo".to_owned())?;
+        if let Some(pane) = app.state.panes.get_mut(&id) {
+            pane.content = PaneContent::Editor(Box::new(Tabs::new(editor)));
+        }
+        app.dirty = false;
+        app.editors_touched(None);
+        assert!(!app.dirty, "a poll found no change and repainted anyway");
+        std::fs::write(&path, "let a = 2;\n")?;
+        app.editors_touched(None);
+        assert!(app.dirty, "a poll reloaded the file and did not repaint");
+        assert!(
+            editor_of(&mut app)?
+                .text
+                .lines()
+                .iter()
+                .any(|line| line.contains("let a = 2;")),
+            "the rewritten file was never loaded back into the panel"
+        );
+        let _ = std::fs::remove_file(&path);
+        Ok(())
+    }
+
+    /// Dies with a keystroke re-highlighting the whole window, or with a window never redrawn
+    /// after the text moved: a frame reuses the rows it drew until something they depend on moves.
+    #[test]
+    fn a_frame_reuses_its_rows_until_the_text_moves() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        showing(&mut app, 40, 0, 0)?;
+        let id = app.state.focused_pane_id().ok_or("a pane")?;
+        let tabs = app.tabs_of(id).ok_or("an editor pane")?;
+        let area = ratatui::layout::Rect::new(0, 0, 80, 20);
+        crate::editor_view::view(tabs, area, &theme);
+        let (key, palette, _) = tabs.drawn.take().ok_or("a cache")?;
+        tabs.drawn = Some((key, palette, vec![ratatui::text::Line::from("sentinel")]));
+        let (_, reused, _) = crate::editor_view::view(tabs, area, &theme);
+        assert_eq!(
+            reused.get(1).map(ToString::to_string).as_deref(),
+            Some("sentinel"),
+            "a frame with nothing moved re-highlighted its window"
+        );
+        tabs.rev = tabs.rev.saturating_add(1);
+        let (_, fresh, _) = crate::editor_view::view(tabs, area, &theme);
+        assert_ne!(
+            fresh.get(1).map(ToString::to_string).as_deref(),
+            Some("sentinel"),
+            "a frame after an edit kept the rows drawn from the text before it"
+        );
+        Ok(())
     }
 }

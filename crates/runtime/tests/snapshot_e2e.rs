@@ -35,6 +35,7 @@ fn process(
     attach_runtime(
         &mut session,
         RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: yi_loop::ExecutionMode::Sequential,

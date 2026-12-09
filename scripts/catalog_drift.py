@@ -11,8 +11,9 @@ import json, os, pathlib, re, sys, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA = ROOT / "crates/ai/data"
-PROVIDERS = ("anthropic", "openai", "openrouter")
+PROVIDERS = ("anthropic", "openai", "openrouter", "fireworks")
 MODELS_DEV = "https://models.dev/api.json"
+MODELS_DEV_ID = {"fireworks": "fireworks-ai"}
 OPENROUTER = "https://openrouter.ai/api/v1/models"
 TITLE = "Catalog drift"
 COMPAT = ROOT / "crates/ai/src/compat.rs"
@@ -27,6 +28,10 @@ def bundled_ids(provider):
     data = json.loads((DATA / f"{provider}.json").read_text())
     return {model["id"] for models in data.values() for model in models.values()}
 
+
+def served_ids(api, provider):
+    """models.dev keys Fireworks as `fireworks-ai`, as `refresh.rs`'s mapping says."""
+    return set((api.get(MODELS_DEV_ID.get(provider, provider)) or {}).get("models") or {})
 
 def drift(bundled, served):
     """Per provider: the ids served that the bundle lacks, sorted; an empty map is no drift."""
@@ -109,6 +114,8 @@ def selfcheck():
     assert "`openai`: 1 — `c`" in text and "refresh" in text
     assert report({}).startswith("Catalog drift: none")
     rows = reasoning_rows()
+    assert served_ids({"fireworks-ai": {"models": {"accounts/fireworks/models/x": {}}}},
+                      "fireworks") == {"accounts/fireworks/models/x"}
     assert ("deepseek/", True) in rows and ("deepseek/deepseek-r1", False) in rows, rows
     floor = {"openrouter": ["deepseek/deepseek-r1", "deepseek/deepseek-v4-pro"], "anthropic": ["claude-haiku-4-5"]}
     new = {"openrouter": ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-r2"], "anthropic": ["claude-haiku-5", "claude-haiku-4-5-20251001"]}
@@ -131,7 +138,7 @@ def main(argv):
         selfcheck(); return 0
     bundled = {p: bundled_ids(p) for p in PROVIDERS}
     api = fetch(MODELS_DEV)
-    served = {p: set((api.get(p) or {}).get("models") or {}) for p in PROVIDERS}
+    served = {p: served_ids(api, p) for p in PROVIDERS}
     served["openrouter"] |= {row["id"] for row in fetch(OPENROUTER).get("data", []) if "id" in row}
     missing = drift(bundled, served)
     text = report(missing, fact_drift(bundled, missing, reasoning_rows()))

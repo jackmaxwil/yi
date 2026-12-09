@@ -791,8 +791,13 @@ def yi_bin():
         if not _REFRESHED:
             # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's model as unknown. A pinned
             # YI_BIN is left alone: the fixer's host refreshed with the key before it pinned one for a worker that has none.
-            _REFRESHED.append(given or subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
-            code = getattr(_REFRESHED[-1], "returncode", 0)
+            providers = ["antigravity"] if antigravity_token_path().is_file() and (os.environ.get("YI_REVIEW_MODEL") or "").startswith("antigravity/") else []
+            if os.environ.get("OPENROUTER_API_KEY") or not providers:
+                providers.append("openrouter")
+            for provider in [] if given else providers:
+                _REFRESHED.append(subprocess.run([found, "catalog", "refresh", provider], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+            code = max([getattr(done, "returncode", 0) for done in _REFRESHED] or [0])
+            _REFRESHED.append(given) if given else None
             print("yi: catalog not refreshed here: YI_BIN pins this yi" if given else
                   f"yi: catalog refresh {f'exited {code}; the bundled catalog stands' if code else 'done'}")
         return found
@@ -822,6 +827,96 @@ OWN_FAILURE = re.compile(r'Traceback \(most recent|^\s*File "[^"]+", line \d+|\b
 def throttled(text):
     """Whether `text` says a provider is busy, never the run itself."""
     return bool(THROTTLED.search(text)) and not OWN_FAILURE.search(text)
+
+
+FALLBACK_TRIPPED = threading.Event()
+QUOTA_5H_MAX = float(os.environ.get("ANTIGRAVITY_QUOTA_5H_MAX") or 0.80)
+QUOTA_WK_MAX = float(os.environ.get("ANTIGRAVITY_QUOTA_WK_MAX") or 0.85)
+QUOTA_FALLBACK = re.compile(
+    r'RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|UNSUPPORTED_CLIENT|quota exhausted|HTTP 401|HTTP 403|"kind"\s*:\s*"quota"',
+    re.I,
+)
+
+
+def antigravity_token_path():
+    return pathlib.Path.home() / ".yi/providers/tokens/antigravity.json"
+
+
+def quota_within_headroom(payload, max_5h=QUOTA_5H_MAX, max_wk=QUOTA_WK_MAX):
+    for provider in payload.get("providers") or []:
+        if provider.get("provider") != "antigravity":
+            continue
+        for group in provider.get("groups") or []:
+            for window in group.get("windows") or []:
+                used = float(window.get("used") or 0.0)
+                short = (window.get("short") or "").lower()
+                label = (window.get("label") or "").lower()
+                if (short == "5h" or "5-hour" in label) and used >= max_5h:
+                    return False, f"antigravity 5h quota {used * 100:.0f}% >= {max_5h * 100:.0f}%"
+                if (short == "wk" or "week" in label) and used >= max_wk:
+                    return False, f"antigravity weekly quota {used * 100:.0f}% >= {max_wk * 100:.0f}%"
+    return True, ""
+
+
+_READY = []
+
+
+def antigravity_ready(yi=None, env=None):
+    """Whether this process may still call Antigravity: a token, no trip, quota under its headroom; a pass is read once."""
+    if FALLBACK_TRIPPED.is_set() or not antigravity_token_path().is_file():
+        return False
+    if _READY:
+        return True
+    try:
+        proc = subprocess.run(
+            [yi or yi_bin(), "catalog", "usage", "antigravity", "--json"],
+            capture_output=True, text=True, check=False, timeout=forge_pr.FORGE_SECS,
+            env=env if env is not None else token_free(),
+        )  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+        if proc.returncode != 0:
+            FALLBACK_TRIPPED.set()
+            print(f"review: antigravity quota check failed (rc={proc.returncode}), falling back to openrouter", flush=True)
+            return False
+        ok, why = quota_within_headroom(json.loads(proc.stdout or "{}"))
+        if not ok:
+            FALLBACK_TRIPPED.set()
+            print(f"review: {why}, falling back to openrouter", flush=True)
+            return False
+        _READY.append(True)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError) as err:
+        FALLBACK_TRIPPED.set()
+        print(f"review: antigravity quota check error ({err}), falling back to openrouter", flush=True)
+        return False
+
+
+# Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. Both markers
+# of that recorded refusal are required, as `yi ask` echoes a prose answer's words to stderr too.
+SPENT = (re.compile(r'"code":\s*403\b'), re.compile(r'"scope":\s*"key_limit"'))
+
+
+def key_refused_for_spend(text):
+    """Whether `text` carries the provider's structured refusal of the bots' key for spend."""
+    return all(marker.search(text) for marker in SPENT) and not OWN_FAILURE.search(text)
+
+
+SPENT_TITLE = "The model provider refuses the bots' key"
+
+
+def cut_links(text):
+    """`text` with its links cut, as a provider's refusal names the key in them."""
+    return re.sub(r"https://[^\s\",]+", "(link cut)", text)
+
+
+def spend_alarm(repo, ids, number, said):
+    """Open the one alarm for the provider refusing the bots' key for spend; `said` comes with its links cut, as they name the key."""
+    if forge_pr.alarm_of(repo, SPENT_TITLE) is not None:
+        return
+    reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
+    forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
+                   + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
+                   f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
+                   f"```\n{tape.scrub(said)}\n```")
 
 
 def recorded_errors():
@@ -920,19 +1015,27 @@ LAUNCH = threading.local()
 
 
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
-        until=None, flags=(), attempts=None):
+        until=None, flags=(), attempts=None, fallback_model=None, fallback_thinking=None):
     """One `yi ask` answering `schema`; raises forge.Unanswered, and appends each attempt's (exit, error) to `attempts`. A reader runs under --confirm
     with no terminal, so every write and command that would ask is refused; the fixer runs
     --yolo (owner, 2026-10-04): --auto asked about a network or install command, which a
     runner with no terminal refused."""
-    # Every round's calls land in one session directory, so the ledger of what each lens and
-    # refuter read and answered is found in one place rather than under a temp checkout's name.
-    # One directory per call, so `--continue` below resumes this call's session and no parallel one.
+    model = model or os.environ.get("YI_REVIEW_MODEL")
+    if thinking is None:
+        thinking = os.environ.get("REVIEW_THINKING") or ("medium" if (model or "").startswith("antigravity/") else None)
+    if fallback_model is None and (model or "").startswith("antigravity/"):
+        fallback_model = os.environ.get("REVIEW_FALLBACK_MODEL")
+    can_fallback = bool(
+        (model or "").startswith("antigravity/")
+        and fallback_model
+        and (env if env is not None else os.environ).get("OPENROUTER_API_KEY")
+    )
+    if can_fallback and not antigravity_ready():
+        model, thinking, can_fallback = fallback_model, fallback_thinking, False
     sessions = pathlib.Path(sessions or pathlib.Path.home() / ".yi/sessions/pr-rounds") / os.urandom(6).hex()
     command = [yi_bin(), "ask", "--here", "--cwd", str(cwd), "--session-dir", str(sessions), "--schema", json.dumps(schema)]
     command += ["--yolo"] if write else ["--confirm"]
     command += list(flags)
-    model = model or os.environ.get("YI_REVIEW_MODEL")
     if model:
         command += ["--model", model]
     if thinking:
@@ -985,6 +1088,10 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
         out = run(extra, text)
         if attempts is not None:
             attempts.append((out.returncode, out.stderr))
+        # Incident: on 2026-12-08 each lens sent six calls the provider refused for spend; a repair or retry meets it again.
+        if out.returncode and key_refused_for_spend(out.stderr or ""):
+            (meter or METER).add_sessions(sessions)
+            raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
         return out
 
     for tries in range(THROTTLE_RETRIES + 1):
@@ -1002,10 +1109,17 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
             break
         # A rate limit or an overload is waited out before the next attempt; the loss is recorded
         # only once the retries are spent. A writer's attempts already share one budget.
+        if can_fallback and QUOTA_FALLBACK.search(out.stderr or ""):
+            break
         if (not write and tries < THROTTLE_RETRIES and throttled(out.stderr or "")
                 and time.monotonic() + THROTTLE_DELAY <= ends):
             time.sleep(THROTTLE_DELAY)
     (meter or METER).add_sessions(sessions)
+    if can_fallback and (QUOTA_FALLBACK.search(out.stderr or "") or throttled(out.stderr or "")):
+        FALLBACK_TRIPPED.set()
+        print(f"review: antigravity call failed ({(out.stderr or '').strip()[-160:]}); retrying on {fallback_model}", flush=True)
+        return ask(prompt, schema, cwd, write=write, deadline=deadline, model=fallback_model, thinking=fallback_thinking,
+                   env=env, sessions=sessions.parent, meter=meter, until=until, flags=flags, fallback_model=None)
     raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
 
 
@@ -1047,7 +1161,11 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 
     # Incident: refuters shared the lens pool and waited for the slowest lens, so a round ran in waves
     # of one worker per lens (113 minutes on #1279); each finding's refuters now start when its lens answers.
-    with ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool, ThreadPoolExecutor(max_workers=REFUTERS) as seats_pool:
+    use_ag = (review_model() or "").startswith("antigravity/") and not FALLBACK_TRIPPED.is_set()
+    max_par = int(os.environ.get("REVIEW_MAX_PARALLEL") or 2) if use_ag else 0
+    lens_workers = min(max(1, len(chosen)), max_par) if max_par else max(1, len(chosen))
+    refute_workers = min(REFUTERS, max_par) if max_par else REFUTERS
+    with ThreadPoolExecutor(max_workers=lens_workers) as pool, ThreadPoolExecutor(max_workers=refute_workers) as seats_pool:
         held = [(f, refute(f)) for f in carry]
         block = check_intent.intent_block(records)
         asked = {pool.submit(tried, f"{probe['id']} lens", lens_prompt(probe, pr, diff, base, sha, full_read, memory, block), LENS_SCHEMA, tree): i
@@ -1309,6 +1427,9 @@ def cmd_review(args):
             if standing and standing == twins(twin["findings"]):
                 print(f"#{number}: no round — round {twin['n']}'s twin still stands; close one or /override")
                 return STANDS
+        if forge_pr.alarm_of(repo, SPENT_TITLE):
+            print(f"#{number}: no round — the alarm {SPENT_TITLE!r} is open, so no model is paid until a person closes it")
+            return 1
         global METER
         METER = bot_meter.Meter()
         notes = comments(repo, number, forge_pr.FORGE_SECS)
@@ -1317,12 +1438,18 @@ def cmd_review(args):
         try:
             read = read_pr(repo, number, allowed)
         except forge.Unanswered as err:
-            print(f"#{number}: no round — a lens or refuter did not answer ({err})")
+            spent = key_refused_for_spend(str(err))
+            said, why = (cut_links(str(err)), "the model provider refuses the bots' key for spend, so an alarm issue is open") if spent \
+                else (err, "a lens or refuter did not answer")
+            print(f"#{number}: no round — {why} ({said})")
+            if spent and not args.dry_run:
+                spend_alarm(repo, None, number, said)
             # Incident: voided rounds spent money and posted nothing, so no total counted them.
-            if not args.dry_run:
-                void = void_body(number, pr["head"]["sha"], err, pr_base + METER.cost, day_base + METER.cost)
+            if not args.dry_run and (METER.cost or not spent):
+                void = void_body(number, pr["head"]["sha"], said, pr_base + METER.cost, day_base + METER.cost, why)
                 if not (written(lambda: forge_pr.comment(number, void, forge_pr.FORGE_SECS)) or {}).get("id"):
                     print(f"#{number}: the forge refused the void; its spend is only in this log:\n{void.splitlines()[1]}")
+            # Invariant: the red check is what marks a head nobody read; the sweep re-reads no ready PR.
             return 1
         n, sha, base, findings, dropped = read["n"], read["sha"], read["base"], read["intake"] + read["kept"], read["dropped"]
         pr_total, day_total = pr_base + METER.cost, day_base + METER.cost
@@ -1365,7 +1492,7 @@ def cmd_review(args):
 
 # Incident: #1694 ran 23 rounds for $14.92 with no cap; on the 10-20..11-24 record $8 stops 7 of 428 PRs (#1694 #1800
 # #1829 #1832 #1951 #2048 #2167). Rounds cost about $0.19 since 11-16, so it is a backstop beside the fixer's CAP_PR.
-CAP_REVIEW, CAPPED = 8.0, "<!-- yi-review-capped -->"
+CAP_REVIEW, CAP_REVIEW_ROUNDS, CAPPED = 8.0, 6, "<!-- yi-review-capped -->"
 
 
 def finish_round(repo, number, finish, merged, own):
@@ -1414,25 +1541,30 @@ def cap_note(why):
 def review_cap(notes):
     """Why this PR's next round does not run: its rounds and voids so far, plus one more at their mean price, pass
     CAP_REVIEW. None while under it, or while the REVIEW_CAP switch is not `on`, which the log then says."""
-    costs = [bot_meter.cost(r) for r in bot_meter.rows(notes) if r["kind"] in ("yi-round", "yi-round-void") and bot_meter.cost(r) > 0]
+    rows = [r for r in bot_meter.rows(notes) if r["kind"] in ("yi-round", "yi-round-void")]
+    costs = [bot_meter.cost(r) for r in rows if bot_meter.cost(r) > 0]
     spent = sum(costs)
     mean = spent / len(costs) if costs else 0.0
-    if spent + mean <= CAP_REVIEW:
+    if spent + mean > CAP_REVIEW:
+        why = (f"this PR's review rounds spent ${spent:.2f}, and one more at their mean ${mean:.2f} passes the ${CAP_REVIEW:.2f} cap "
+               "(CAP_REVIEW); a person reads it, runs `just pr review --again`, or closes it")
+    elif len(rows) - len(costs) >= CAP_REVIEW_ROUNDS:
+        why = (f"this PR already ran {len(rows) - len(costs)} unpriced review rounds (CAP_REVIEW_ROUNDS={CAP_REVIEW_ROUNDS}); "
+               "a person reads it, runs `just pr review --again`, or closes it")
+    else:
         return None
-    why = (f"this PR's review rounds spent ${spent:.2f}, and one more at their mean ${mean:.2f} passes the ${CAP_REVIEW:.2f} cap "
-           "(CAP_REVIEW); a person reads it, runs `just pr review --again`, or closes it")
     if os.environ.get("REVIEW_CAP") != "on":
         print(f"review: REVIEW_CAP={os.environ.get('REVIEW_CAP', '')!r} is not on, so the round runs; on, {why}")
         return None
     return why
 
 
-def void_body(number, sha, err, pr_total, day_total):
+def void_body(number, sha, err, pr_total, day_total, why="a lens or refuter did not answer"):
     """A round that a model left unanswered: no verdict, but its spend is on the record."""
     return "\n".join([
         ledger.head("yi-round-void"),
         ledger.line("yi-round-void", f"pr={number}", f"sha={sha}", bot_meter.meta(METER.fields())),
-        f"**Review round voided** on `{sha[:8]}`: a lens or refuter did not answer, so no verdict was posted. "
+        f"**Review round voided** on `{sha[:8]}`: {why}, so no verdict was posted. "
         "The next push or `just pr review --again` reads it again.", "", "```", str(err)[-600:], "```", "",
         bot_meter.status_line(METER, pr_total, day_total, "voided round"),
     ]) + "\n"
@@ -1650,10 +1782,11 @@ VOID_1888 = ("<!-- yi-round-void -->\n<!-- yi-round-void-meta pr=1888 sha=" + SH
 RECORDED = ROOT / "scripts/fixtures/review-rounds"
 
 
-def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0):
+def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0,
+               alarm_of=lambda repo, title, *a, **k: None):
     """cmd_review on PR `number` at `head` over these comments, every forge and model call stubbed: (exit, the forge writes,
     the lenses asked, what it printed). `message` is the head commit's, `reread` what a comment reads as when fetched
-    alone, `hang` how many writes time out first."""
+    alone, `hang` how many writes time out first; with no `lens` the model call is the real `ask`."""
     writes, lenses, tree = [], [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-run-"))
     (tree / "a.py").write_text("x = 1\n")
     hung = [hang]
@@ -1678,20 +1811,22 @@ def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, n
 
     pr = {"number": number, "title": "t", "body": "", "head": {"sha": head}, "base": {"ref": "main"}}
     stubs = {"comments": lambda repo, n, timeout=None: list(notes), "authors": lambda: {BOT, "jack"}, "holds_for": lambda n, base: on_head,
-             "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), "ask": ask_,
+             "intake_of": lambda repo, pr: [], "checked_out": lambda sha, ref: contextlib.nullcontext(tree), **({"ask": ask_} if lens else {}),
              "held": lambda n: contextlib.nullcontext(True), "POST_PAUSE": 0}
-    saved, saved_forge = {k: globals()[k] for k in stubs}, (forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git)
+    saved, saved_forge = {k: globals()[k] for k in stubs}, (forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git,
+                                                             forge_pr.alarm_of)
     said = io.StringIO()
     try:
         globals().update(stubs)
         forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull = forge, (lambda: "o/r"), (lambda arg: number), (lambda n, timeout=None: pr)
+        forge_pr.alarm_of = alarm_of
         forge_pr.git = lambda *a, **k: "+++ b/a.py\n@@ -0,0 +1 @@\n+x = 1\n" if a[0] == "diff" else "m" * 40 if a[0] == "merge-base" else message if a[0] == "log" else ""
         with contextlib.redirect_stdout(said):
             code = cmd_review(argparse.Namespace(number=number, dry_run=False, again=again))
         return code, writes, lenses, said.getvalue()
     finally:
         globals().update(saved)
-        forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git = saved_forge
+        forge_pr.fgj_api, forge_pr.repo, forge_pr.pull_number, forge_pr.pull, forge_pr.git, forge_pr.alarm_of = saved_forge
         shutil.rmtree(tree)
 
 
@@ -1821,6 +1956,65 @@ def written_cases(notes, head):
     code, writes, lenses, out = run_review([], "b" * 40, lens=lose)
     if "#7 round 1: partial" not in out or code:
         bad.append(f"partial: a first round that lost the reuse lens printed {out.strip().splitlines()[-2:]} and exit {code}")
+    return bad
+
+
+def spent_cases():
+    """A key the provider refuses for spend: one call per lens, one alarm, no void unless the round paid, a red job."""
+    bad, spent = [], next(row["text"] for row in recorded_errors() if row["reads"] == "spent")
+    prose = ('error: answer contains no JSON value: The new SPENT reads key_limit, Per-API key limit, out of credits and '
+             '"code":402 as a spent key, which is too loose')
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-spent-"))
+    try:
+        (tmp / "yi").write_text(f'#!/bin/sh\ncat >/dev/null\necho "$*" >> {tmp}/calls\n'
+                                'case "$*" in *--continue*) echo \'{"findings": []}\'; exit 0;; esac\n'
+                                f"cat {tmp}/said >&2\nexit 3\n")
+        (tmp / "yi").chmod(0o755)
+        for name, text, want in (("recorded", spent.split(": ", 1)[1], 1), ("prose", prose, 2)):
+            (tmp / "said").write_text(text)
+            (tmp / "calls").write_text("")
+            meter, metered = bot_meter.Meter(), []
+            meter.add_sessions = metered.append
+            with mock.patch.dict(os.environ, {"YI_BIN": str(tmp / "yi")}), mock.patch.dict(globals(), THROTTLE_DELAY=0):
+                try:
+                    said = ask("lens", LENS_SCHEMA, tmp, sessions=tmp / "s", meter=meter)
+                except forge.Unanswered as err:
+                    said = str(err)
+            calls = (tmp / "calls").read_text().splitlines()
+            if len(calls) != want or ["--continue" in c for c in calls] != [False, True][:want] or len(metered) != 1 \
+                    or (name == "recorded") != ("resets 2026-12-14T00:00:00.000Z" in str(said)):
+                bad.append(f"spent: a {name} refusal was sent {len(calls)} time(s), metered {len(metered)} time(s) and read {said!r:.200}")
+    finally:
+        shutil.rmtree(tmp)
+
+    def refused(paid):
+        def lens(prompt):
+            METER.cost += paid
+            raise forge.Unanswered(spent)
+        return lens
+
+    def silent(prompt):
+        raise forge.Unanswered("yi ask exited 3: error: answer contains no JSON value")
+
+    for name, have, lens, want, voids in (("shut", None, refused(0.0), 1, 0), ("open before", None, refused(0.0), 1, 0),
+                                          ("open", {"number": 62}, None, 1, 0), ("paid", None, refused(0.1), 1, 1), ("silent", None, silent, 1, 1)):
+        opened, asked = [], []
+        def alarm_of(repo, title, *a, **k):
+            return (have or ({"number": 62} if name == "open before" and asked else None)) if title == SPENT_TITLE else None
+        with mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
+            code, writes, lenses, out = run_review([], "c" * 40, lens=lambda p: asked.append(p) or (lens or silent)(p), alarm_of=alarm_of)
+        posts, body = [w[2] for w in writes if w[0] == "POST"], "".join(b for _, b in opened)
+        alarms = 1 if name in ("shut", "paid") else 0
+        if code != want or len(posts) != voids or (name == "open") != (not lenses) or len(opened) != alarms \
+                or (opened and (opened[0][0] != SPENT_TITLE or "2026-12-14T00:00:00" not in body or "https://" in body or "0" * 64 in body)):
+            bad.append(f"spent: {name} exit {code}, {len(posts)} post(s), {len(lenses)} lens(es), alarms {opened!r:.300}")
+        elif voids and not posts[0].startswith("<!-- yi-round-void -->"):
+            bad.append(f"spent: {name} posted {posts[0]!r:.200}, not a void")
+        elif name == "paid" and (abs(bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": posts[0]}])) - 0.1 * len(lenses)) > 1e-6
+                                 or "https://" in posts[0] or "a lens or refuter did not answer" in posts[0]):
+            bad.append(f"spent: a refused round that paid recorded {posts[0]!r:.400}")
+        elif name == "silent" and "a lens or refuter did not answer" not in posts[0]:
+            bad.append(f"spent: an ordinary silent round posted {posts[0]!r:.300}")
     return bad
 
 
@@ -2136,6 +2330,46 @@ def cassette(path, replies, cost=0.0):
     return path
 
 
+def faux_shim(binary, reply, verbs, python=sys.executable):
+    """A stand-in yi's text: it notes the verb in `verbs`, swaps the model a bot names for the stand-in model answering the
+    cassette `reply`, and runs the real `binary`."""
+    return (f"#!{python}\nimport os, sys\nargs = sys.argv[1:]\nopen({str(verbs)!r}, 'a').write(args[0] + ' ')\nat = args.index('--model')\n"
+            f"args[at:at + 2] = ['--model', 'faux/faux-1', '--faux', {str(reply)!r}]\nos.execv({binary!r}, [{binary!r}, *args])\n")
+
+
+def round_cases(binary):
+    """A whole round on each BOT_ASK path, the real yi on the stand-in model: every lens the round picks for its diff
+    and each finding's refuter, and the same comment reaches the forge, its seconds aside."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-both-"))
+    finding = {"severity": "medium", "claim": "x is never read", "path": "a.py", "line": 1, "quote": "x = 1"}
+    try:
+        # One reply answers a lens and a refuter alike: each reads only its own keys.
+        reply = cassette(tmp / "round.jsonl", [json.dumps({"findings": [finding], "refuted": False, "reason": "holds"})], 0.25)
+        (tmp / "verbs").write_text("")
+        (tmp / "yi").write_text(faux_shim(binary, reply, tmp / "verbs"))
+        (tmp / "yi").chmod(0o755)
+        got = []
+        for path in ("cli", "sdk"):
+            with mock.patch.dict(os.environ, {"BOT_ASK": path, "YI_BIN": str(tmp / "yi"), "YI_REVIEW_MODEL": "bot/model",
+                                              "HOME": faux_home(tmp / path)["HOME"]}), \
+                    mock.patch.dict(globals(), JOB_ENDS=time.monotonic() + 300):
+                code, writes, _, said = run_review([], "a" * 40, lens=None)
+            got.append((code, [(m, url, re.sub(r"\bsecs=\d+|· \d+(?:m\d+)?s ·", "", body)) for m, url, body in writes], said))
+        verbs = (tmp / "verbs").read_text()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    (code, writes, said), sdk = got[0], got[1]
+    body = writes[0][2] if len(writes) == 1 else ""
+    # Each lens reports the finding and each finding meets one refuter, so half the calls are lenses, each is paid for,
+    # and a lost refuter, which keeps its finding and its cost, is ruled out by the round's own words.
+    lenses = body.count("| x is never read |")
+    if (code, writes) != sdk[:2] or code != 1 or lenses < 2 or f" cost={lenses * 0.5:.4f} " not in body or f" calls={lenses * 2} " not in body \
+            or "No answer after retries" in body or verbs != "ask " * lenses * 2 + "acp " * lenses * 2:
+        return [f"sdk: a round launched {verbs!r} and said {said[-300:]!r} through yi ask and {sdk[2][-300:]!r} through yi_sdk, reading "
+                f"{(code, writes)} and {sdk[:2]}"[:2400]]
+    return []
+
+
 def sdk_cases(binary):
     """BOT_ASK=sdk beside `yi ask` on the stand-in model: the same value, meter, repair, retries and refusals."""
     yi_sdk = sdk_module()
@@ -2229,7 +2463,7 @@ def selfcheck():
     # round is running"; the cases' locks live in this run's own directory.
     locks = pathlib.Path(tempfile.mkdtemp(prefix="yi-round-locks-"))
     globals()["held"].__init__ = lambda self, number: setattr(self, "path", locks / f"yi-round-{number}.lock")
-    bad = honest_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
+    bad = honest_cases() + spent_cases() + fetch_cases() + ledger_bytes_cases() + scratch_cases() + paging_cases()
     with mock.patch.object(forge_pr, "GIT_SECS", None):
         bad += [] if fetch_cases() else ["refute: the fetch's timeout disabled and the fetch case still passes"]
     real = verdict
@@ -2455,11 +2689,11 @@ def selfcheck():
         stubs = {"comments": lambda repo, n, timeout=None: notes, "authors": lambda: {BOT}, "holds_for": lambda n, base: on_head,
                  "review_model": lambda: flags.get("model", "openrouter/z-ai/glm-5.3-flash"), "read_pr": began_round}
         saved = {k: globals()[k] for k in stubs}
-        saved_forge = (forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals)
+        saved_forge = (forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals, forge_pr.alarm_of)
         began.clear()
         try:
             globals().update(stubs)
-            forge_pr.repo, forge_pr.pull_number = (lambda: "o/r"), (lambda arg: 9)
+            forge_pr.repo, forge_pr.pull_number, forge_pr.alarm_of = (lambda: "o/r"), (lambda arg: 9), (lambda repo, title, *a, **k: None)
             bot_meter.totals = lambda repo, notes, meter, timeout=None: (0.0, 0.0)
             forge_pr.pull = lambda n, timeout=None: {"head": {"sha": "abcdef1ff"}, "base": {"ref": "main"}}
             said = io.StringIO()
@@ -2468,7 +2702,7 @@ def selfcheck():
             return said.getvalue(), bool(began)
         finally:
             globals().update(saved)
-            forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals = saved_forge
+            forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals, forge_pr.alarm_of = saved_forge
 
     posted = lambda cid, *shown, who=BOT, **kw: {"user": {"login": who}, "id": cid, "body": render(cid, 9, "abcdef1ff", "base000", *shown, **kw)}
     blocked_note = [posted(1, [finding], 0, None, "blocking")]
@@ -3204,6 +3438,12 @@ def selfcheck():
     assert '{"refuted": true or false' in refute_prompt(finding), "a refuter is shown the JSON it must answer with"
     for row in recorded_errors():
         assert throttled(row["text"]) == (row["reads"] == "provider"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+    assert quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.5}, {"short": "wk", "used": 0.4}]}]}]})[0]
+    assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.85}]}]}]})[0]
+    assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "wk", "used": 0.90}]}]}]})[0]
+    with mock.patch.dict(os.environ, {"REVIEW_CAP": "on"}):
+        free_rounds = [{"user": {"login": BOT}, "body": f"<!-- yi-round {i} -->\n<!-- yi-round-meta pr=1 sha=a cost=0.0000 -->"} for i in range(CAP_REVIEW_ROUNDS)]
+        assert review_cap(free_rounds), "unpriced Antigravity rounds must trip CAP_REVIEW_ROUNDS"
     # The intake's three forge reads, which no case above reaches, run once for the recorder to judge their limits.
     read = lambda method, path, payload=None, timeout=None: [] if "/pulls" in path else {"number": 5, "state": "open", "labels": []}
     with mock.patch.object(forge_pr, "fgj_api", read), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \
@@ -3213,16 +3453,24 @@ def selfcheck():
     bad, binary = switch_cases() + stand_in_cases(), built_yi()
     if not binary:
         print("skip pr_review sdk cases (no yi built: cargo build -p yi-cli, or set YI_BIN)")
-    assert not (bad := bad + (sdk_cases(binary) if binary else [])), "\n".join(bad)
+    assert not (bad := bad + (sdk_cases(binary) + round_cases(binary) if binary else [])), "\n".join(bad)
     print("ok   pr_review selfcheck")
 
 
 if __name__ == "__main__":
-    if "--selfcheck" in sys.argv[1:]:
+    if {"--selfcheck", "--sdk-cases"} & set(sys.argv[1:]):
+        # The seal takes YI_BIN out, so the yi `--sdk-cases` runs on is read first.
+        binary = built_yi()
         with forge.watched(), forge.sealed():
             # Invariant: the job's clock was read at import, before the seal took REVIEW_JOB_STARTED out; the cases run on a fresh one.
             JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS
-            selfcheck()
+            if "--selfcheck" in sys.argv[1:]:
+                selfcheck()
+            else:
+                # The cases a selfcheck skips where no yi is built, for the test lane, which always has one (python_sdk.rs).
+                bad = sdk_cases(binary) + round_cases(binary) if binary else ["sdk: no yi to run: YI_BIN names none and target/debug/yi is absent"]
+                assert not bad, "\n".join(bad)
+                print("ok   pr_review sdk cases")
         sys.exit(0)
     print("use `just pr review|fix|sweep`", file=sys.stderr)
     sys.exit(2)

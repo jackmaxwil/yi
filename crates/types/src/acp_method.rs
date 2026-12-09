@@ -736,7 +736,8 @@ pub struct AcpOpenResult {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/worker_replace` params: the root whose worker moves to `binary`; both or it is refused.
+/// `_yi/worker_replace` params: the root whose worker moves to `binary`, or neither for the whole
+/// server onto the file at its own path; one alone is refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpWorkerReplaceParams {
     #[serde(
@@ -751,6 +752,14 @@ pub struct AcpWorkerReplaceParams {
         skip_serializing_if = "Option::is_none"
     )]
     pub binary: Option<String>,
+    /// The whole-server form only: a kernel variable its snapshot cannot hold stops blocking, and
+    /// is lost when its worker retires.
+    #[serde(
+        rename = "acceptKernelLoss",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub accept_kernel_loss: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -764,6 +773,28 @@ pub struct AcpWorkerReplaceResult {
     pub to: u64,
     pub binary: String,
     pub sessions: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/worker_replace` with neither `cwd` nor `binary`: the server that took over the socket,
+/// as its successor prints it on its one stdout line, and the sessions it loaded or could not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpServerReplaceResult {
+    pub pid: u32,
+    pub version: String,
+    pub binary: String,
+    pub sessions: Vec<String>,
+    pub failed: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A server upgrade held until these blockers clear, after which it runs by itself: the error
+/// `data` of a held `_yi/worker_replace`, and `_meta.yi.upgrade` of `initialize`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpUpgradeWaiting {
+    pub waiting: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

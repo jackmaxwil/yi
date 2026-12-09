@@ -91,7 +91,7 @@ def paged(transport, url):
 
 
 BOTS = ("forge_pr", "pr_review", "pr_autofix", "pr_queue", "bot_meter", "runner_retry", "owners", "bridge", "forge_tracking",
-        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow", "review_program")
+        "forgejo_pr_comment", "record_changes", "queue_program", "queue_shadow", "review_program", "fixer_program")
 
 
 class Unconfirmed(str):
@@ -189,7 +189,8 @@ SWITCHES = {"FIXER_STOPS": ("shadow", "on"), "FIXER_TIER_SPLIT": ("on",), "FIXER
             "QUEUE_ROWS": ("shadow", "on"), "QUEUE_SHADOW": ("on",), "REVIEW_SHADOW": ("on",), "STATE_REPORT": ("on",),
             "MERGE_QUEUE": ("shadow", "on"), "RECORD_CHANGES": ("on",), "REVIEW_CAP": ("on",), "QUEUE_TAPE": None,
             "REVIEW_JOB_STARTED": None, "YI_ROUND_AUTHORS": ("yi-bot,jack",), "YI_REVIEW_MODEL": ("openrouter/anthropic/claude-haiku-5.5",),
-            "YI_BIN": None, "CI": ("true",), "GITHUB_ACTIONS": ("true",)}
+            "YI_BIN": None, "CI": ("true",), "GITHUB_ACTIONS": ("true",), "REVIEW_THINKING": ("medium",),
+            "REVIEW_FALLBACK_MODEL": ("openrouter/anthropic/claude-haiku-5.5",), "REVIEW_MAX_PARALLEL": ("2",)}
 ROUNDS = 1 + max(len(values or ()) for values in SWITCHES.values())
 
 

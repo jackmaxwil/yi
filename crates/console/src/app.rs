@@ -36,34 +36,8 @@ struct Anim {
     start: Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestKind {
-    Initialize,
-    ListWorker,
-    ListDaemon,
-    NewSession(PaneId, String),
-    Pin(SessionId),
-    Resume(SessionId),
-    Prompt,
-    Cancel,
-    Seen,
-    Tracked(SessionId, Vec<String>, bool),
-    BranchDiff(SessionId),
-    Why(SessionId),
-    Slash(SessionId),
-    Rewind(SessionId),
-    Plan(SessionId),
-    SetConfig(SessionId),
-    Settings(PaneId, settings::Ask),
-    Manage(PaneId),
-    Sidebar,
-    Fork(PaneId),
-    Open(String),
-    Steer,
-    Shutdown,
-    Rewrite(SessionId, u64),
-    Suggest(SessionId, u64),
-}
+mod kind;
+pub use kind::RequestKind;
 
 struct Pending {
     kind: RequestKind,
@@ -112,6 +86,7 @@ pub struct App {
     /// Invariant: a `replayedTo` offset is valid only while nothing later streamed for that
     /// session; any update clears it, keeping a skip-ahead resume equal to a full replay.
     resume_offsets: HashMap<SessionId, u64>,
+    pending_prompts: HashMap<SessionId, String>,
     /// The last `_yi/event` seen per session; `None` between a resume and its first event.
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
@@ -124,15 +99,7 @@ pub struct App {
     pub(crate) auto_notebooks: HashMap<PaneId, Instant>,
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
-}
-
-fn trace_answered(pending: &Pending) {
-    if yi_types::trace::enabled() {
-        let kind = format!("{:?}", pending.kind);
-        let label = kind.split('(').next().unwrap_or_default();
-        let name = format!("rpc {label}");
-        yi_types::trace::complete(&name, pending.sent_us, serde_json::Map::new());
-    }
+    handoffs: Vec<handoff::Handoff>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -175,6 +142,7 @@ impl App {
             accents: HashMap::new(),
             drag: None,
             resume_offsets: HashMap::new(),
+            pending_prompts: HashMap::new(),
             seq: HashMap::new(),
             replayed: std::collections::HashSet::new(),
             quit_at: None,
@@ -182,6 +150,7 @@ impl App {
             auto_notebooks: HashMap::new(),
             window_title: String::new(),
             wake: None,
+            handoffs: Vec::new(),
         }
     }
 
@@ -213,39 +182,12 @@ impl App {
         self.dirty = true;
     }
 
-    fn note(&mut self, text: &str) {
+    pub(crate) fn note(&mut self, text: &str) {
         match self.focused_chat() {
             Some(chat) => chat.app.notice(text),
             None => self.state.banner = Some(text.to_owned()),
         }
         self.dirty = true;
-    }
-
-    pub fn accent_of(&self, key: &str, seed: &str) -> usize {
-        self.accents
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| yi_tui::colors::accent_index(seed))
-    }
-
-    pub fn assign_accents(&mut self) {
-        let mut keys: Vec<(String, String)> = Vec::new();
-        for index in self.state.visible_rows() {
-            let Some(id) = self.state.order.get(index) else {
-                continue;
-            };
-            let Some(row) = self.state.sessions.get(id) else {
-                continue;
-            };
-            keys.push((id.0.clone(), crate::avatar::hue_seed(row).to_owned()));
-        }
-        let seeds: Vec<&str> = keys.iter().map(|(_, seed)| seed.as_str()).collect();
-        let hues = crate::avatar::assign_accents(&seeds);
-        self.accents = keys
-            .into_iter()
-            .zip(hues)
-            .map(|((key, _), hue)| (key, hue))
-            .collect();
     }
 
     fn connected(&self) -> bool {
@@ -284,6 +226,8 @@ impl App {
         self.tick_notes(now);
         self.check_editors(now);
         self.poll_terminals();
+        self.pump_watches(outbound);
+        self.pump_handoffs(outbound);
         self.pump_chats(outbound);
         self.pump_panes();
         if self
@@ -367,7 +311,7 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.banner = None;
-                self.pending.clear();
+                self.park_prompts();
                 self.send_request(
                     outbound,
                     RequestKind::Initialize,
@@ -380,8 +324,8 @@ impl App {
             }
             ClientEvent::Disconnected { reason } => {
                 self.state.link = Link::Disconnected { reason };
-                // Cancel correctness: nothing in flight survives the socket.
-                self.pending.clear();
+                // Cancel correctness: nothing in flight survives the socket but a prompt.
+                self.park_prompts();
                 self.dirty = true;
             }
             ClientEvent::BadFrame => {
@@ -454,7 +398,7 @@ impl App {
         let Some(pending) = self.pending.remove(&RequestId(id)) else {
             return;
         };
-        trace_answered(&pending);
+        rewrite::trace_answered(&pending);
         if self.absorb_side(&pending.kind, value) {
             return;
         }
@@ -476,6 +420,7 @@ impl App {
                 if std::mem::take(&mut self.autostart) {
                     self.autostart_session(outbound);
                 }
+                self.resend_prompts(outbound);
                 let root = self.state.root.clone();
                 self.send_request(
                     outbound,
@@ -511,9 +456,7 @@ impl App {
                     self.note("no sessions for this root — alt+n starts one");
                 }
             }
-            RequestKind::ListDaemon => {
-                self.merge_daemon_list(&result);
-            }
+            RequestKind::ListDaemon => self.merge_daemon_list(&result),
             RequestKind::Tracked(session, paths, open) => {
                 self.absorb_tracked(&session, &paths, &result, open)
             }
@@ -523,16 +466,32 @@ impl App {
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
             | RequestKind::Fork(_)
-            | RequestKind::Steer
+            | RequestKind::Steer(..)
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
-            | RequestKind::Suggest(..) => {}
+            | RequestKind::Suggest(..)
+            | RequestKind::Watch(_)
+            | RequestKind::Handoff => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+            }
+            RequestKind::Secret(session) => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let text = result
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.fan_out(&session, || {
+                    UiEvent::Reply(Reply::SecretOutcome {
+                        ok,
+                        text: text.clone(),
+                    })
+                });
             }
             RequestKind::Rewind(session) => self.absorb_rewind(&session, &result),
             RequestKind::Plan(session) => {
@@ -573,7 +532,7 @@ impl App {
                 }
             }
             RequestKind::Resume(session) => self.finish_resume(outbound, session, &result),
-            RequestKind::Prompt => {
+            RequestKind::Prompt(_) => {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
@@ -629,6 +588,7 @@ impl App {
         }
         self.absorb_edit(outbound, &id, &update);
         self.absorb_kernel(&id, &update);
+        self.absorb_job(&id, &update);
         self.fill_notebook(&id, &update);
     }
 
@@ -975,11 +935,12 @@ impl App {
     }
 }
 
-mod browser;
+pub(crate) mod browser;
 mod chat;
 mod diffs;
 mod editor;
 mod files;
+mod handoff;
 pub(crate) mod ids;
 mod menu;
 mod mouse;
@@ -989,11 +950,13 @@ pub mod port;
 mod review;
 mod rewrite;
 mod rows;
+mod session_open;
 mod settings;
 mod show;
 pub(crate) mod snap;
 mod suggest;
 mod terminal;
+mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;

@@ -4,7 +4,7 @@ use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::Millis;
+use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -27,6 +27,8 @@ const ALLOWED: &str = include_str!("../../../../../fixtures/wire/approval-allow.
 const EMPTY: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl");
 /// A real server's turn whose child asked its parent, was answered and finished.
 const ASKS: &str = include_str!("../../../../../fixtures/wire/child-ask.jsonl");
+/// A real server's turn whose replies read from cache, ending on a question, then its answer.
+const CACHED: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -49,6 +51,16 @@ pub const SCENES: &[Scene] = &[
         name: "shell/mockup",
         stage: Stage::App,
         setup: mockup,
+    },
+    Scene {
+        name: "shell/cached",
+        stage: Stage::App,
+        setup: cached,
+    },
+    Scene {
+        name: "shell/pinned",
+        stage: Stage::App,
+        setup: pinned,
     },
     Scene {
         name: "shell/hidden",
@@ -99,6 +111,11 @@ pub const SCENES: &[Scene] = &[
         name: "shell/pointed",
         stage: Stage::App,
         setup: pointed,
+    },
+    Scene {
+        name: "shell/new-chat",
+        stage: Stage::App,
+        setup: new_chat,
     },
 ];
 
@@ -151,6 +168,52 @@ fn git(hub: &mut Hub) {
         &mut hub.model,
         Msg::Feed(feed, FeedEvent::Status(FeedStatus::Live)),
     );
+}
+
+/// [`CACHED`] shown, with its repository reporting two changed paths.
+fn cached(hub: &mut Hub) {
+    played(hub, CACHED);
+    git(hub);
+    let feed = yd_sources::git::FEED;
+    for path in ["src/reader.rs", "notes.md"] {
+        let row = Row::new(format!("change:{path}")).text("path", path);
+        step(&mut hub.model, Msg::Feed(feed, FeedEvent::Upsert(row)));
+    }
+    // Incident: a re-recording gave the thread a new id, and a written one then showed none.
+    let made = CACHED.split("\"sessionId\": \"").nth(1);
+    let id = made
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default();
+    yd_ui::shown::pick(hub, MAIN, ThreadId::new(id));
+}
+
+/// The mockup with two threads of two projects pinned, as Yi's list would name them.
+fn pinned(hub: &mut Hub) {
+    mockup(hub);
+    let pins = [("rotate-the-deploy-keys", 1), ("tidy-ci-cache-keys", 2)];
+    for (id, order) in pins {
+        if let Some(thread) = hub.model.wire.threads.get_mut(&ThreadId::new(id)) {
+            thread.pinned = Some(Millis(NOW.0.saturating_add(order)));
+        }
+    }
+    yd_ui::shown::pick(hub, MAIN, ThreadId::new(SHOWN));
+}
+
+/// New chat asked for over the mockup's threads: the home view the sidebar's New chat opens.
+fn new_chat(hub: &mut Hub) {
+    mockup(hub);
+    let checkouts = [
+        ("rate-limit-uploads", "~/atlas-api"),
+        ("fix-retry-header", "~/atlas-api-retry"),
+    ];
+    for (branch, path) in checkouts {
+        let row = Row::new(["checkout:", branch].concat()).text("path", path);
+        step(
+            &mut hub.model,
+            Msg::Feed(yd_sources::git::FEED, FeedEvent::Upsert(row)),
+        );
+    }
+    yd_ui::shown::start_in(hub, MAIN);
 }
 
 fn hidden(hub: &mut Hub) {

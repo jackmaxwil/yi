@@ -358,3 +358,82 @@ pub fn write_still(path: &Path, buffer: &Buffer) -> io::Result<()> {
     cast.write_all(&buffer_to_ansi(buffer)?)?;
     Write::flush(&mut cast)
 }
+
+/// The styles a still shows, beside its text: a colour regression is a run that changed, and a
+/// text dump cannot show that.
+pub fn write_styles(path: &Path, buffer: &Buffer) -> io::Result<()> {
+    use ratatui::style::{Color, Modifier};
+
+    fn colour(color: Color) -> String {
+        match color {
+            Color::Reset => "reset".to_owned(),
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Color::Indexed(n) => format!("idx{n}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        let mut runs: Vec<(u16, u16, Color, Color, Modifier)> = Vec::new();
+        let mut start: u16 = 0;
+        let mut current = (Color::Reset, Color::Reset, Modifier::empty());
+        for x in 0..buffer.area.width {
+            let Some(cell) = buffer.cell((x, y)) else {
+                continue;
+            };
+            let style = (cell.fg, cell.bg, cell.modifier);
+            if style != current {
+                runs.push((start, x, current.0, current.1, current.2));
+                current = style;
+                start = x;
+            }
+        }
+        runs.push((start, buffer.area.width, current.0, current.1, current.2));
+        let runs: Vec<serde_json::Value> = runs
+            .into_iter()
+            .map(|(col, end, fg, bg, mods)| {
+                serde_json::json!({
+                    "col": col,
+                    "len": end.saturating_sub(col),
+                    "fg": colour(fg),
+                    "bg": colour(bg),
+                    "mods": if mods.is_empty() { String::new() } else { format!("{mods:?}") },
+                })
+            })
+            .collect();
+        out.push_str(&serde_json::json!({"row": y, "runs": runs}).to_string());
+        out.push('\n');
+    }
+    std::fs::write(path, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::layout::Rect;
+    use ratatui::style::{Color, Style};
+    use ratatui::text::Span;
+
+    /// Dies with a frame whose colour no test can read: a text dump proves nothing about it.
+    #[test]
+    fn a_snap_carries_the_colour_of_every_cell() -> std::io::Result<()> {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
+        buffer.set_span(0, 0, &Span::styled("let ", Style::new().fg(Color::Cyan)), 4);
+        buffer.set_span(
+            4,
+            0,
+            &Span::styled("x", Style::new().fg(Color::Rgb(1, 2, 3))),
+            1,
+        );
+        let dir = std::env::temp_dir().join(format!("yi-styles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("snap-done.styles.jsonl");
+        write_styles(&path, &buffer)?;
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.contains("\"fg\":\"Cyan\""), "{text}");
+        assert!(text.contains("#010203"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

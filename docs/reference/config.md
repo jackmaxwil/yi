@@ -12,6 +12,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `model` | provider/id a new session starts on; unset, models.primary decides. | next session |
 | `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `models.primary` | the main role; wins over model when both are set. | next session |
+| `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
 | `models.summarizer` | compaction and session titles; unset, the primary. | next session |
 | `models.advisor` | naming one turns the advisor on; unset, it is off. | next session |
 | `models.classifier` | naming one (english) runs the local permission classifier. | daemon restart |
@@ -40,7 +41,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `sandbox.hostRecipes` | a call and the paths pinned to the trunk on origin, under which it runs outside the sandbox; edit in config.json. | next session |
 | `classifier.url` | the sidecar's address; unset, the daemon starts one. | daemon restart |
 | `classifier.timeoutMs` | one decision's deadline. | next session |
-| `classifier.threshold` | the confidence it acts on; unset is 0.9, 1 records without pointing. | next session |
 | `classifier.approve` | before approval existed: false waits for the user. | next session |
 | `classifier.approval` | when it answers an auto-mode ask; unset is instant. One of `instant`, `after-delay`, `wait-for-user`. | next session |
 | `classifier.allowAt` | confidence at which it allows a command. | next session |
@@ -60,6 +60,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
+| `skills.routing` | pointers, preview or auto; unset is pointers. One of `pointers`, `preview`, `auto`. | next session |
 | `plan.staleReminderTurns` | turns before an untouched plan is mentioned. | next session |
 | `plans.dir` | relative to the workspace; unset is .yi/plans. | next session |
 | `browser.engine` | the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin. One of `moli`, `chrome`. | console restart |
@@ -89,6 +90,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
 | `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
 | `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
+| `compaction.reserve` | the window kept clear for the summary request; unset, the model's own output ceiling plus 13,000, never below 16,384. | next session |
 
 ## Interface
 
@@ -109,10 +111,11 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `theme.dark` | a shipped theme or ~/.yi/themes/<name>.json for a dark terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.light` | a shipped theme or ~/.yi/themes/<name>.json for a light terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.callColor` | colour the code a tool call ran, a shell command or a notebook cell; off draws it in one tone. | console restart |
-| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off draws it in one grey tone with no colour at all. | console restart |
-| `theme.toolColor` | the older single switch: sets the call and the result together wherever the two rows above are unset. | console restart |
+| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off, the default, draws it in one grey tone with no colour at all. | console restart |
+| `theme.toolColor` | the older single switch: on colours the call and the result; off leaves the call its own colour and the result grey, the defaults above. | console restart |
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
+| `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
 
 ## Local
 
@@ -120,11 +123,20 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 |---|---|---|
 | `local.autoStart` | start a local engine when a session picks one of its models and nothing answers; unset is on. | at once |
 | `local.splash` | model, port and extra flags `yi local start splash` serves; set from /local or yi local. | at once |
+| `local.splash.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.splash.port` | the loopback port splash listens on, unset a free one. | daemon restart |
+| `local.splash.args` | flags passed to splash after Yi's own. | daemon restart |
 | `local.llamaCpp` | model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local. | at once |
+| `local.llamaCpp.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.llamaCpp.port` | the loopback port llama.cpp listens on, unset a free one. | daemon restart |
+| `local.llamaCpp.args` | flags passed to llama.cpp after Yi's own. | daemon restart |
 | `local.mlx` | model, port and extra flags `yi local start mlx` serves; set from /local or yi local. | at once |
+| `local.mlx.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.mlx.port` | the loopback port MLX listens on, unset a free one. | daemon restart |
+| `local.mlx.args` | flags passed to MLX after Yi's own. | daemon restart |
 
 ## Keys
 
-`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. The actions:
+`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. Up and down are bound to `history-prev` and `history-next` unless a config moves them: at the edge row of the box they recall the last prompt, and up takes back a message still waiting to be sent so it can be edited. The actions:
 
 `submit`, `insert-newline`, `abort`, `quit`, `history-prev`, `history-next`, `toggle-expand`, `toggle-hud`, `external-editor`, `focus-child`, `focus-parent`, `focus-next-sibling`, `focus-prev-sibling`, `raise-effort`, `lower-effort`, `cycle-model`, `cycle-model-back`, `open-model-picker`, `history-search`, `paste-image`, `cycle-rewrite`.

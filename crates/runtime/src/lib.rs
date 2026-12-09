@@ -13,7 +13,7 @@ pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
-pub mod claude_hooks;
+
 mod client_tool;
 pub mod compaction;
 pub mod egress;
@@ -24,8 +24,11 @@ pub mod fetch;
 mod file_cache;
 pub mod gate;
 pub mod goal;
+pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod hosts;
+pub mod image;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;
@@ -65,8 +68,10 @@ pub mod schema;
 #[cfg(test)]
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_tools;
 pub mod settings;
 mod show;
 pub mod skills;
@@ -76,6 +81,7 @@ pub mod spend;
 pub mod subagent;
 pub use subagent::tree::discard_session_forks;
 pub mod suggest;
+pub mod tailnet;
 pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
@@ -103,6 +109,7 @@ pub use compaction::{CompactStatus, Compactor};
 pub type Deliver = std::sync::Arc<dyn Fn(yi_types::message::AgentMessage) + Send + Sync>;
 pub use client_tool::{ClientAnswer, ClientCall, ClientCaller, check_lent};
 pub use ext::{ExtOptions, Host as ExtensionHost, Trust, TrustGate};
+pub use handoff::{HandoffAsk, HandoffId, Passer};
 pub use kernel::{
     HostRegistry, KernelService, KernelServiceOptions, compaction_notice, restore_notice_text,
 };
@@ -136,8 +143,10 @@ pub use yi_ai::recommend;
 pub use yi_ai::request::ProxyConfig;
 pub use yi_ai::roots;
 pub use yi_ai::search;
+pub use yi_ai::tls;
 pub use yi_kernel::bootstrap::{python_root, unpack_embedded_python};
 pub use yi_kernel::tarball;
+pub use yi_session::replace_file;
 
 /// Stops shell jobs whose reaper would otherwise end with this process.
 pub fn kill_running_jobs() {

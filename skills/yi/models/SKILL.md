@@ -52,3 +52,8 @@ One model can hold two tags; that means it is both the cheapest and the best rat
 Name the pick and its arithmetic, then let the user decide. When they agree, the role is a key in
 `~/.yi/config.json` under `models` (`models.advisor`, `models.summarizer`, ...), and its value is
 the row's id as printed (`openrouter/<id>`).
+
+The picker keeps its own order in `models.recent`: the last eight `provider/id` values, newest
+first, written as models are picked. `/model` lists them above the rest of the catalog and ranks
+them higher while the user types, so a pick is recommended again next session; editing the list
+pins an order, and a model nobody picks never enters it.

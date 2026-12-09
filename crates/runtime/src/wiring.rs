@@ -16,6 +16,8 @@ use crate::wall::Wall;
 pub(crate) use crate::wake::wire_job_completions;
 
 mod child;
+mod fetch;
+use fetch::{register_fetch, wire_fetch};
 
 /// Carried again by every child one level deeper.
 #[derive(Clone)]
@@ -37,6 +39,8 @@ pub struct RuntimeWiring {
     pub family_dir: Option<PathBuf>,
     /// §5 roles resolved to models; `None` keeps the session's own model.
     pub summarizer: Option<Model>,
+    /// `compaction.*` config: the ceiling, the reserve, the kept tail, and whether it runs.
+    pub compact: yi_types::config::CompactionConfig,
     /// Naming `models.advisor` in config enables the LLM reviewer (D28).
     pub advisor: Option<Model>,
     /// `plan.staleReminderTurns` config; None keeps the default.
@@ -153,6 +157,13 @@ impl RuntimeWiring {
         self.depth == 0 || (self.parent_link.as_ref()).is_some_and(|link| link.supervises)
     }
 
+    /// The name this session's own kernel is filed under in the family's live map.
+    pub(crate) fn own_name(&self) -> String {
+        self.parent_link
+            .as_ref()
+            .map_or_else(|| "main".to_owned(), |link| link.child_name.clone())
+    }
+
     /// The shared board: the root session's `family/<id>` once its store is known (D242), else
     /// the root `rlm_dir`'s `family/`, the first non-`sub-*` ancestor of a child's (D164).
     pub fn family_dir(&self) -> PathBuf {
@@ -178,9 +189,6 @@ impl RuntimeWiring {
         let private = self.writable_kernel_dir();
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());
-        sandbox
-            .deny_write
-            .extend(crate::permission::claude_dir(self.broker.as_deref()));
         if !self.wall.is_empty() {
             let roots = crate::tools::walled_roots(&self.wall, self.broker.as_deref());
             sandbox.deny_read.extend(roots);
@@ -272,7 +280,7 @@ fn wire_schedule(
             .with_lane(Arc::clone(&shared.hub), Arc::clone(&deliver))
             .with_stop(session.halt_hook())
             .with_notice(session.notice_hook(HostSource::Notice))
-            .with_checker(session.checker(&wiring.cwd))
+            .with_checker(session.checker())
             .with_words(session.store_handle())
             .with_channels(
                 wiring
@@ -315,75 +323,6 @@ fn wire_goal(
     session.set_goal_service(service);
     let plan = crate::plan::attach_plan(session, plan_stale_turns, plans_dir.to_path_buf());
     session.set_plan_service(plan);
-}
-
-fn wire_fetch(
-    session: &AgentSession,
-    wiring: &RuntimeWiring,
-    plans_dir: &Path,
-    host: &Arc<SubagentHost>,
-    registry: &mut crate::kernel::HostRegistry,
-    log: Arc<crate::fetch::FetchLog>,
-    checkpoint_show: Arc<dyn crate::fetch::CheckpointShow>,
-) -> Arc<crate::fetch::Resolver> {
-    let transcripts = crate::fetch::SessionTranscripts::new(
-        Arc::clone(host),
-        wiring.sessions_dir.clone(),
-        &wiring.cwd,
-    );
-    let transcripts = Arc::new(transcripts.walled_by(&wiring.wall));
-    let agent = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
-    let mut resolver = crate::fetch::Resolver::for_child(
-        wiring.cwd.clone(),
-        wiring.wall.clone(),
-        agent,
-        session.store_handle(),
-        wiring.broker.as_deref(),
-    )
-    .with_plans_dir(plans_dir.to_path_buf())
-    .with_log(log)
-    .with_kernel_variables(wiring.kernels.clone())
-    .with_transcripts(transcripts)
-    .with_family_dir(wiring.family_dir())
-    .with_member_trees(Arc::clone(host) as Arc<dyn crate::fetch::MemberTrees>)
-    .with_home(wiring.home.clone())
-    .with_screen(session.screeners());
-    resolver = resolver.with_checkpoint_show(checkpoint_show);
-    resolver = resolver.with_mcp_read(wiring.mcp_read.clone());
-    let resolver = Arc::new(resolver);
-    host.set_resolver(Arc::clone(&resolver));
-    if let (Some(sessions), 0) = (&wiring.sessions_dir, wiring.depth) {
-        crate::post::wire(host, sessions.join("channels"));
-    }
-    register_fetch(session, wiring, registry, &resolver);
-    resolver
-}
-
-fn register_fetch(
-    session: &AgentSession,
-    wiring: &RuntimeWiring,
-    registry: &mut crate::kernel::HostRegistry,
-    resolver: &Arc<crate::fetch::Resolver>,
-) {
-    let handler = Arc::clone(resolver);
-    registry.register("fetch", move |payload| {
-        let resolver = Arc::clone(&handler);
-        Box::pin(async move { crate::fetch::serve(&resolver, &payload).await })
-    });
-    crate::history::register_grep(registry, session.store_handle(), &wiring.wall);
-    if let Some(dir) = wiring.sessions_dir.clone().filter(|_| wiring.depth == 0) {
-        crate::history::register(registry, dir, wiring.cwd.clone());
-    }
-    crate::memory::attach(
-        Some(session),
-        registry,
-        wiring.home.clone(),
-        wiring.cwd.clone(),
-        wiring.depth == 0,
-    );
 }
 
 /// The engine and `plan.op` with this session's principal; `None` (no plan surface at all)
@@ -429,10 +368,7 @@ fn wire_plan_request(
         deliver,
         log,
     ));
-    let todo_actor = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let todo_actor = wiring.own_name();
     let todos = crate::todo::TodoStore::new(session.store_handle(), todo_actor);
     let mut ops: Arc<dyn crate::plan::ops::OpSink> =
         Arc::new(crate::plan::ledger::SessionOpSink(session.store_handle()));
@@ -456,7 +392,7 @@ fn wire_plan_request(
     // Invariant: a verification never outlives the run (D177): the verifier and every lane
     // settle read the session's deadline too.
     let mut verifier = crate::plan::verify::Verifier::new(crate::goal::DEFAULT_CHECK_TIMEOUT_MS)
-        .with_checker(session.checker(&cwd));
+        .with_checker(session.checker());
     if let Some(deadline) = session.deadline()
         && let Some(ends) = deadline.started.checked_add(deadline.total)
     {
@@ -523,8 +459,7 @@ fn wire_plan_engine(
         tool = tool.confirming(crate::plan::authority::Confirming { broker, store });
     }
     tools.push(Arc::new(tool));
-    let todo = crate::todo::tool::TodoTool::new(Arc::clone(&todos))
-        .with_checker(session.checker(&wiring.cwd));
+    let todo = crate::todo::tool::TodoTool::new(Arc::clone(&todos)).with_checker(session.checker());
     tools.push(Arc::new(todo));
     session.set_todos(Arc::clone(&todos));
     if let Some(clock) = session.heartbeat_service() {
@@ -665,13 +600,7 @@ fn attach_kernel(
     let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());
     session.set_kernel_service(Arc::clone(&service));
-    wiring.kernels.insert(
-        wiring
-            .parent_link
-            .as_ref()
-            .map_or_else(|| "main".to_owned(), |link| link.child_name.clone()),
-        &service,
-    );
+    wiring.kernels.insert(wiring.own_name(), &service);
     (service, calls)
 }
 
@@ -682,10 +611,7 @@ pub(crate) fn worker_ipython(
     let mut registry = crate::kernel::HostRegistry::default();
     registry.register_exec(wiring.exec_home(), job_profile(wiring, session));
     crate::kernel_state::register_host_stores(&mut registry, wiring);
-    let agent = wiring
-        .parent_link
-        .as_ref()
-        .map_or_else(|| "main".to_owned(), |link| link.child_name.clone());
+    let agent = wiring.own_name();
     let plans_dir = crate::plan::resolve_plans_dir(wiring.plans_dir.clone(), &wiring.cwd);
     let mut resolver = crate::fetch::Resolver::for_child(
         wiring.cwd.clone(),
@@ -694,6 +620,7 @@ pub(crate) fn worker_ipython(
         session.store_handle(),
         wiring.broker.as_deref(),
     )
+    .with_job_owner(session.job_owner())
     .with_plans_dir(plans_dir)
     .with_kernel_variables(wiring.kernels.clone())
     .with_family_dir(wiring.family_dir())
@@ -708,8 +635,7 @@ pub(crate) fn worker_ipython(
         resolver = resolver.with_checkpoint_show(show);
     }
     resolver = resolver.with_mcp_read(wiring.mcp_read.clone());
-    let resolver = Arc::new(resolver);
-    register_fetch(session, wiring, &mut registry, &resolver);
+    register_fetch(session, wiring, &mut registry, &Arc::new(resolver));
     let (service, calls) = attach_kernel(session, wiring, registry);
     crate::kernel_tools::ipython_tool(service, Some(calls))
 }
@@ -723,10 +649,11 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     wiring.plans_dir = Some(plans_dir.clone());
     if session.compactor().is_none() {
         session.enable_compaction_with_summarizer(
-            yi_context::Settings::default(),
+            yi_context::Settings::from_config(&wiring.compact),
             wiring.summarizer.clone(),
         );
     }
+    crate::compaction::apply_ceiling(session, wiring.compact.at, wiring.depth);
     let checkpoint_show =
         crate::checkpoint::wire_turn_checkpoints(session, &wiring.home, &wiring.cwd);
     let mut registry = crate::kernel::HostRegistry::default();
@@ -801,7 +728,6 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     if wiring.kernel_prewarm {
         crate::kernel_bootstrap::prewarm_on_attach(session, &service);
     }
-
     let mut tools = (wiring.tools)();
     crate::web_search::wire_search(&wiring, &mut tools, &resolver, session.screeners());
     let ipython = crate::kernel_tools::ipython_tool(Arc::clone(&service), Some(calls));
@@ -811,6 +737,8 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(crate::answer::tool(session.answer_handle(), &tools));
     tools.extend(session.shower().map(crate::show::tool));
     crate::ask_user::wire(&wiring, &mut tools);
+    crate::session_tools::wire_tools(&mut tools, &wiring, session.store_id_hook()());
+    crate::handoff::wire(session, &wiring);
     crate::wait::wire(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));
@@ -830,7 +758,12 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     }
     // Attached even with zero rules: the adapters capture this Arc when tools
     // are installed, so a rule promoted mid-session (§16) arms immediately.
-    let engine = Arc::new(crate::rules::RuleEngine::new(rule_set.rules));
+    let engine = Arc::new(crate::rules::RuleEngine::new_with_skills(
+        rule_set.rules,
+        &wiring.cwd,
+        &wiring.home,
+        wiring.wall.deny_read.clone(),
+    ));
     engine.set_fetch(fetch_log);
     if wiring.depth == 0 {
         engine.count_repeats();
@@ -870,6 +803,7 @@ fn subagent_host(
 ) -> Arc<SubagentHost> {
     let factory = child::child_factory(wiring.clone(), session.screeners());
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: wiring.own_name(),
         depth: wiring.depth,
         max_depth: wiring.max_depth,
         max_children: crate::levers::get().family_max_children,
@@ -889,7 +823,7 @@ fn subagent_host(
         plans_dir: plans_dir.to_path_buf(),
         family_live: Arc::clone(&wiring.kernels),
     }));
-    host.set_checker(session.checker(&wiring.cwd));
+    host.set_checker(session.checker());
     host.set_grant(wiring.wall.clone(), None);
     host.family.get_or_init(|| wiring.family_dir());
     let (handle, own) = (session.rules_handle(), wiring.own_paths(session));

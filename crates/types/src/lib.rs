@@ -7,12 +7,13 @@ pub const SECRET_NAME_MARKS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", 
 
 /// Each provider's key variable, by provider name. No host process running code the model wrote
 /// or can edit (bash, the kernel, checks, lane setup) inherits one, contained or not (#906).
-pub const PROVIDER_KEY_VARS: [(&str, &str); 5] = [
+pub const PROVIDER_KEY_VARS: [(&str, &str); 6] = [
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
     ("lyber", "LYBER_API_KEY"),
     ("google", "GEMINI_API_KEY"),
+    ("fireworks", "FIREWORKS_API_KEY"),
 ];
 
 /// Set by `yi serve` on a worker it starts, to the daemon's pid: a worker keeps a session's
@@ -33,7 +34,7 @@ pub fn child_dropped_vars() -> impl Iterator<Item = &'static str> {
 
 /// The providers the compiled-in catalog carries, in its load order; a custom provider in
 /// `config.json` may take none of these ids.
-pub const CATALOG_PROVIDERS: [&str; 8] = [
+pub const CATALOG_PROVIDERS: [&str; 9] = [
     "anthropic",
     "openai",
     "openrouter",
@@ -42,6 +43,7 @@ pub const CATALOG_PROVIDERS: [&str; 8] = [
     "cursor",
     "kimi",
     "antigravity",
+    "fireworks",
 ];
 
 /// Every provider, catalog and login request names Yi; ureq's default named the HTTP library.
@@ -102,6 +104,7 @@ pub mod plan_row;
 pub mod reclaim;
 pub mod record;
 pub mod schedule;
+pub mod secret;
 pub mod settings;
 pub mod spec;
 pub mod status_mark;

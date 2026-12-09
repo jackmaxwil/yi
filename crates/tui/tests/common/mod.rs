@@ -472,6 +472,7 @@ pub fn options() -> yi_tui::app::TuiOptions {
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
         assist: None,
+        start_notice: None,
     }
 }
 
@@ -492,6 +493,7 @@ pub fn child_host_options(
     factory: Arc<yi_runtime::subagent::ChildFactory>,
 ) -> yi_runtime::SubagentHostOptions {
     yi_runtime::SubagentHostOptions {
+        own_name: "main".to_owned(),
         provider: Arc::new(yi_runtime::ProviderStream::new(None)),
         depth: 0,
         max_depth: 1,

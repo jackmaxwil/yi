@@ -11,7 +11,10 @@ set -euo pipefail
 tarball="$(cd "$(dirname "${1:?usage: smoke.sh <tarball>}")" && pwd)/$(basename "$1")"
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# Incident: a lane process still writing into HOME made the last `rm -rf` fail "Directory not empty", and a
+# failing EXIT trap replaces the exit status, so a passed smoke failed three nightly releases. Retry, then leave it.
+cleanup() { for _ in 1 2 3 4 5; do rm -rf "$work" 2>/dev/null && return 0; sleep 1; done; echo "smoke: could not remove $work"; return 0; }
+trap cleanup EXIT
 export HOME="$work/home"
 mkdir -p "$HOME"
 

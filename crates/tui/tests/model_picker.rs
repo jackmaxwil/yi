@@ -586,3 +586,134 @@ fn antigravity_picker_offers_only_the_families_and_their_real_tiers()
     assert!(!advanced.contains("\n   max"), "{advanced}");
     Ok(())
 }
+
+fn somewhere(provider: &str, id: &str) -> Model {
+    let mut model = common::test_model(id);
+    model.provider = provider.to_owned();
+    model
+}
+
+fn first_place(shown: &str, key: &str, other: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let at = |needle: &str| {
+        shown
+            .find(needle)
+            .ok_or_else(|| format!("{needle} is not listed: {shown}"))
+    };
+    Ok(at(key)? < at(other)?)
+}
+
+/// "a" scores 13 on `a/b` and 10 on `faux/a`: three points one place of recency covers.
+#[test]
+fn recency_lifts_a_worse_match_over_a_stranger() -> Result<(), Box<dyn std::error::Error>> {
+    let used = somewhere("faux", "a");
+    let mut popup = ModelPopup::new(
+        vec![somewhere("a", "b"), used.clone()],
+        &used,
+        Effort::Medium,
+        &["faux/a".to_owned()],
+        false,
+    );
+    popup.handle_key(&key(KeyCodeValue::Char('a')));
+    let shown = text(&popup);
+    assert!(
+        first_place(&shown, "faux/a", "a/b")?,
+        "recency did not lift the recent model: {shown}"
+    );
+    Ok(())
+}
+
+/// The bonus is bounded: a consecutive run scores 19 against 10 + 8 and keeps the top row.
+#[test]
+fn a_consecutive_run_still_outranks_recency() -> Result<(), Box<dyn std::error::Error>> {
+    let used = somewhere("faux", "axb");
+    let mut popup = ModelPopup::new(
+        vec![somewhere("faux", "ab"), used.clone()],
+        &used,
+        Effort::Medium,
+        &["faux/axb".to_owned()],
+        false,
+    );
+    popup.handle_key(&key(KeyCodeValue::Char('a')));
+    popup.handle_key(&key(KeyCodeValue::Char('b')));
+    let shown = text(&popup);
+    assert!(
+        first_place(&shown, "faux/ab", "faux/axb")?,
+        "recency outranked a better match: {shown}"
+    );
+    Ok(())
+}
+
+fn keyed(provider: &str, id: &str) -> Result<Model, Box<dyn std::error::Error>> {
+    yi_runtime::resolve_model(provider, id)
+        .ok_or_else(|| format!("{provider}/{id} is absent from the catalog").into())
+}
+
+fn press(app: &mut App, tx: &tokio::sync::mpsc::UnboundedSender<yi_tui::Command>, keys: &str) {
+    for character in keys.chars() {
+        handle_terminal_event(
+            app,
+            tx,
+            Event::Key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)),
+        );
+    }
+    handle_terminal_event(
+        app,
+        tx,
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+}
+
+fn picked(session: &str, model: Model) -> App {
+    App::new(
+        TuiOptions {
+            model,
+            session_name: session.to_owned(),
+            ..common::options()
+        },
+        Theme::new(ColorTier::TrueColor, true),
+        default_keymap(),
+        80,
+    )
+}
+
+/// The pick reaches `models.recent`, so the composer of the next session recommends it again.
+#[test]
+fn a_pick_is_remembered_for_the_next_session() -> Result<(), Box<dyn std::error::Error>> {
+    if common::isolated("model_picker::a_pick_is_remembered_for_the_next_session")? {
+        return Ok(());
+    }
+    let scratch = crate::scratch::Scratch::new("yi-recent-models")?;
+    let home = scratch.home()?;
+    // Invariant: the settings this test writes are its own file, never the runner's.
+    unsafe { std::env::set_var("HOME", &home) };
+    install_keyed_and_unkeyed_providers()?;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let mut app = picked("first", keyed("keyed", "present")?);
+    press(&mut app, &tx, "/model");
+    handle_terminal_event(
+        &mut app,
+        &tx,
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+    );
+    handle_terminal_event(
+        &mut app,
+        &tx,
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    let written = yi_runtime::settings::user_config(&home)
+        .ok_or("the config this run wrote is unreadable")?
+        .models
+        .and_then(|roles| roles.recent)
+        .unwrap_or_default();
+    assert_eq!(written.first().map(String::as_str), Some("keyed/m-01"));
+
+    let mut next = picked("second", keyed("keyed", "m-03")?);
+    press(&mut next, &tx, "/model");
+    let shown = common::live_rows(&mut next)?.join("\n");
+    assert!(
+        first_place(&shown, "keyed/m-01", "keyed/m-02")?,
+        "the model picked last session is not recommended again: {shown}"
+    );
+    Ok(())
+}

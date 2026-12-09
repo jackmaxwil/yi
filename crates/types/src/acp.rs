@@ -81,6 +81,26 @@ pub struct DaemonLedger {
     pub sessions: BTreeMap<String, DaemonLedgerEntry>,
 }
 
+/// `daemon.handover.json` beside the socket: the roots a server retired for its successor, which
+/// restores them and deletes the file; a server that boots and finds one restores it the same way.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DaemonHandover {
+    pub roots: Vec<DaemonHandoverRoot>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// One retired root: its sessions to load again, and the binary `_yi/worker_replace` last gave it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DaemonHandoverRoot {
+    pub cwd: String,
+    pub sessions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonLedgerEntry {
@@ -321,6 +341,41 @@ pub struct AcpPromptResult {
     pub queue_place: Option<u64>,
 }
 
+/// A `session/prompt`'s `_meta.yi.requestId`, chosen by the client: a resend carrying it is
+/// answered with the first answer and inserts nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PromptRequestId(String);
+
+impl PromptRequestId {
+    /// Invariant: the id is written into the session log, so a client cannot grow it unbounded.
+    pub const MAX_BYTES: usize = 256;
+
+    pub fn new(id: String) -> Result<Self, String> {
+        match id.len() {
+            0 => Err("_meta.yi.requestId is empty".to_owned()),
+            len if len > Self::MAX_BYTES => Err(format!(
+                "_meta.yi.requestId is {len} bytes; at most {} are kept",
+                Self::MAX_BYTES
+            )),
+            _ => Ok(Self(id)),
+        }
+    }
+}
+
+/// `custom{prompt_request}`: written once the prompt's `user_message` is in the log, so a worker
+/// rebuilt from the file answers a resend; `message_id` is the id the first answer named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptRequestRecord {
+    pub request_id: PromptRequestId,
+    pub message_id: String,
+}
+
+impl crate::entry::CustomRecord for PromptRequestRecord {
+    const TYPE: &'static str = "prompt_request";
+}
+
 /// `session/request_permission` request params.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -365,6 +420,76 @@ pub enum AcpPermissionOptionKind {
     RejectAlways,
     #[serde(untagged)]
     Other(String),
+}
+
+/// A client's read of a background job's output from a byte offset on, to draw it live.
+pub const JOB_OUTPUT_METHOD: &str = "_yi/job_output";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpJobOutputParams {
+    pub session_id: String,
+    pub job: u64,
+    /// The `next` of the previous answer; 0 reads all that is kept.
+    pub since: u64,
+}
+
+/// `_yi/job_output` answer: the text since `since`, the offset to ask from next, the bytes
+/// trimmed off the front before `since` was reached, and the exit once the job settled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpJobOutput {
+    pub command: String,
+    pub text: String,
+    pub next: u64,
+    pub dropped: u64,
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+/// The agent's request that its client type a command into a shell of the user's own, not run:
+/// it runs on the user's Enter, outside Yi's sandbox. Sent only to a client that set `_meta.yi.shows`.
+pub const HANDOFF_METHOD: &str = "_yi/handoff";
+
+/// The client's word that a hand-off's shell exited, with what the pane showed.
+pub const HANDOFF_DONE_METHOD: &str = "_yi/handoff_done";
+
+/// `_yi/handoff` request params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHandoffParams {
+    pub session_id: String,
+    /// The number `_yi/handoff_done` names back.
+    pub handoff: u64,
+    /// The line typed at the prompt, already ending in `; exit` so the shell ends with the
+    /// command's status.
+    pub line: String,
+    pub cwd: String,
+}
+
+/// `_yi/handoff` response: whether the line was typed into a pane, and the client's words on why
+/// not when it was not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHandoffResult {
+    pub opened: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `_yi/handoff_done` request params; the answer is `{}`, or -32602 for a hand-off the worker
+/// does not hold.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHandoffDone {
+    pub session_id: String,
+    pub handoff: u64,
+    /// The shell's exit status; absent when it was killed or the pane closed first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The pane's text, scrollback then screen, one line a row, unredacted; the worker redacts.
+    pub output: String,
 }
 
 /// The agent's request that its client show a thing; only a client that set `_meta.yi.shows`
