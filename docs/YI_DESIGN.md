@@ -1492,9 +1492,10 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `serde` | `derive`, `std` | types | every wire and disk shape (§20) | hand-rolled JSON: compat correctness matters more |
 | `serde_json` | `std`, `preserve_order` | all but orb, permission | JSON with key order kept, so a session file round-trips byte for byte | same |
 | `agent-client-protocol-schema` | `unstable_protocol_v2`; no `schemars` | acp, console | the ACP v2 wire shapes, so Yi stops hand-writing a protocol another team versions (§17.2); pulls `anyhow` (scoped wrapper in `deny.toml`), `serde_with`, `strum`, `derive_more` | the full `agent-client-protocol` crate (96 crates with futures, tracing and uuid, a runtime Yi does not use); keeping `yi-types::acp` (every protocol revision a hand edit) |
-| `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers | `smol`: `zeromq` is tokio-shaped |
+| `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`, `signal`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers, a daemon or worker stopped by SIGTERM | `smol`: `zeromq` is tokio-shaped |
 | `ureq` | `tls` | ai, oauth, mcp-cli, kernel, cli | blocking HTTP and SSE to providers, OAuth, MCP HTTP, the uv download, the release tarball; bundled webpki roots only, because `native-certs` linked CoreFoundation into every command's startup, a flat ~13.05M instructions per command: 33.8% of `--version`, 8.3% of `ask` | `reqwest` (hyper stack), `native-tls` (openssl on Linux), `native-certs` (keychain CAs, a corporate-proxy CA, at that startup cost) |
 | `h2` | — | ai | HTTP/2 Connect to Cursor's agent `Run` method; the server rejects HTTP/1.1 | `reqwest` / `hyper` (banned); `ureq` (HTTP/1.1) |
+| `rustls` | `std`, `tls12`, `aws_lc_rs` | oauth | post-quantum key exchange on every provider, OAuth, MCP and release-download leg, with the one shared config in `oauth::tls`; `aws-lc-sys` is the one `-sys` exception accepted by the owner | `ring` (no post-quantum algorithms; rustls deprecated it) |
 | `http` | `std` | ai | request type `h2`'s handshake takes | hand-rolling header frames |
 | `bytes` | — | ai | body buffers `h2` sends and reads | `Vec<u8>` copies at the crate boundary |
 | `zeromq` | `tokio-runtime`, `tcp-transport` | kernel | Jupyter DEALER/SUB channels | `zmq`: libzmq FFI |
@@ -1525,7 +1526,7 @@ Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep
 ### 18.5 Banned
 `deny.toml` `[bans].deny`: `reqwest`, `hyper`, `openssl-sys`, `native-tls`, `git2`,
 `libgit2-sys`, `gix`, `clap`, `anyhow`, `once_cell`, `rand`, `lazy_static`, `textwrap`, `toml`,
-`onig`, `onig_sys`, `tracing-subscriber`. Wrapper exceptions: `once_cell` through `rustls`,
+`onig`, `onig_sys`, `tracing-subscriber`. `aws-lc-sys` is excepted through `rustls` for that key exchange. Wrapper exceptions: `once_cell` through `rustls`, `once_cell` through `rustls`,
 `ureq`, `zeromq`, `syntect`, `tracing-core` (the `h2` client logs through `tracing`); `rand` through `zeromq`.
 
 ### 18.6 Budgets

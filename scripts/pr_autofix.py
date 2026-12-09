@@ -2108,6 +2108,7 @@ def base_clears(clone, base_ref, tests, lanes=(), ends=None):
     if not (tests or lanes) or forge_pr.ancestor(f"origin/{base_ref}", "HEAD", clone):
         return False
     expr = filter_of(tests) if tests else ""
+    print(f"{time.strftime('%H:%M:%S')} autofix: the base trial starts", file=sys.stderr)
     try:
         with scratch_worktree(clone, "HEAD") as trial:
             red = bool(tests) and bool(run_filtered(trial, expr).returncode)
@@ -2177,6 +2178,7 @@ def lanes_red(clone, lanes, base_ref, flaked, flakes=None, ends=None, again=Fals
     flakes = flakes if flakes is not None else {}
     found, shared, own = [], set(), set()
     for lane in lanes:
+        print(f"{time.strftime('%H:%M:%S')} autofix: lanes {lane} start", file=sys.stderr)
         try:
             try:
                 refused, theirs, mine = lane_failures(clone, [lane], base_ref)
@@ -2608,12 +2610,35 @@ def worker_python(work, executable=None, prefix=None):
 
 # What a worker gets past the end its pass gave it, for the bundle and its reply, before it is killed.
 WORKER_GRACE = 60
+# Invariant: the worker runs the PR's code, which can print a mark of its own, so a step's name is only ever fixed words.
+# Incident: a review forged one long line that a two-wildcard lane pattern took minutes to refuse, on the host, after the kill.
+MARK, SHOWN = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]) autofix: (.{1,160})$", re.M), 24
 
 
-def in_worker(work, op, args, ends=None):
+def steps(died, began, ended):
+    """The `steps:` line a worker's timestamped stderr lines make, or "": each step runs from its mark to the next, the
+    first from `began` and the last to `ended` (Unix times), on the clock of day; a mark it cannot name is no step."""
+    def name(what):
+        if turn := re.fullmatch(r"model turn ([1-9][0-9]?) starts on (\S+)", what):
+            return next((f"turn {turn[1]} ({tier})" for (model, _), tier in zip(TIERS, TIER_NAMES) if model == turn[2]), None)
+        words = what.split(" ")
+        if words[0] == "lanes" and words[-1] == "start" and len(words) > 2:
+            return f"lanes {words[1]}" if words[1] in LANES else None
+        if re.match(r"the commit hook (passed|refused)|the free check ran ", what):
+            return "other"
+        return {"the commit hook starts": "hook", "the base trial starts": "base trial", "the commit starts": "commit"}.get(what)
+    day = lambda t: (lambda at: at.tm_hour * 3600 + at.tm_min * 60 + at.tm_sec)(time.localtime(t))
+    found = ((int(h) * 3600 + int(m) * 60 + int(s), name(what)) for h, m, s, what in (x.groups() for x in MARK.finditer(died)))
+    marks = list(itertools.islice(((t, n) for t, n in found if n), SHOWN + 1))
+    at, names = [day(began), *(t for t, _ in marks), day(ended)], ["setup", *(n for _, n in marks)]
+    shown = [f"{n} {g // 60}m{g % 60:02d}s" for n, g in zip(names, ((b - a) % 86400 for a, b in zip(at, at[1:])))]
+    return "steps: " + " · ".join(shown[:SHOWN] + ["…"] * (len(shown) > SHOWN)) if marks else ""
+
+
+def in_worker(work, op, args, ends=None, told=None):
     """`OPS[op]` in a new process that holds no token and, as root, runs as a user that owns only `work`.
     Output goes to files, not pipes: a daemon the PR left behind would hold a pipe open for ever. Past `ends` (a Unix
-    time) and WORKER_GRACE, it and its process group are killed and Slow names it with its last lines."""
+    time) and WORKER_GRACE, it and its process group are killed and Slow names it with its last lines; `told` takes its `steps`."""
     secs = max((ends or time.time() + PASS_SECS) - time.time(), 0) + WORKER_GRACE
     env, drop, python = {**scrubbed(), "TMPDIR": str(work / "tmp")}, {}, PYTHON
     if op == "fix":
@@ -2641,7 +2666,7 @@ def in_worker(work, op, args, ends=None):
         json.dump({"op": op, "args": {"work": str(work), **args}, "keys": keys, "dropped": bool(drop),
                    "pristine": str(work.parent / "yi-home") if drop else None}, asked)
         asked.seek(0)
-        hung = False
+        hung, began = False, time.time()
         try:
             # Incident: the worker's run had no deadline, so a hang was a silent pass with `autofix:working` left on.
             with subprocess.Popen([python, str(pathlib.Path(__file__).resolve()), "--worker"], cwd=work, env=env,
@@ -2659,6 +2684,8 @@ def in_worker(work, op, args, ends=None):
         out.seek(0)
         err.seek(0)
         said, died = out.read(), err.read()
+    if told is not None and (line := steps(died, began, time.time())):
+        told.append(line)
     if hung:
         raise Slow(f"the fixer's worker ({op}) was still running {secs:.0f} s in, past its pass's end, so it and its processes "
                    f"were killed; its last lines:\n{(died or said).strip()[-800:] or '(none)'}")
@@ -2809,7 +2836,7 @@ def push_head(root, ref, new, old=None):
 
 
 def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
-        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=(), wall=None):
+        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=(), wall=None, told=None):
     """One attempt on one PR, a model and the PR's code in a worker; root takes back a bundle, makes the description edits
     the worker asked for, which only it holds a token for, and pushes. `ask` stands in for the model, in-process, in the
     selfcheck. `ends` stops the attempt's model turns; the worker is killed only at `wall`, the pass's own end. Returns the ledger fields."""
@@ -2826,7 +2853,7 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
         try:
             # Incident: killed 60 s after its last turn could end, 16 working fixes in two days died in their own commit hook, so every kind
             # is killed at the pass's end alone. A worker that truly hangs holds its pass till then; each step inside keeps its own timeout.
-            fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, wall or job["ends"])
+            fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, wall or job["ends"], told)
         except Slow as err:
             if kind != "findings" or not bundle_in(work, "kept.bundle"):
                 raise
@@ -3022,8 +3049,10 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     message = lambda: account(subject, summary, signed, model, pr["number"])
     # A round answered by declines or the description alone is still answered by a commit, so the review reads it again.
     # Incident: #2666's fix was lost when its commit hook, which builds the workspace, outran git's 300 s under load.
-    commit = lambda text: sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", *(["--allow-empty"] if whole else []),
-                             "-F", "-", input=text, env={**scrubbed(), **BOT_ENV}, check=False, timeout=FIX_SECS)
+    def commit(text):
+        print(f"{time.strftime('%H:%M:%S')} autofix: the commit starts", file=sys.stderr)
+        return sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", *(["--allow-empty"] if whole else []),
+                  "-F", "-", input=text, env={**scrubbed(), **BOT_ENV}, check=False, timeout=FIX_SECS)
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
     books = answer.books
@@ -3746,7 +3775,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         forge_pr.set_label(repo, number, ids, "autofix:working", False)
         print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
         return "waiting"
-    fields, verdict, reason, meter, rerun, halt = {}, "failed", "", bot_meter.Meter(), False, False
+    fields, verdict, reason, meter, rerun, halt, told = {}, "failed", "", bot_meter.Meter(), False, False, []
+    foot = lambda what: "\n".join([*told, bot_meter.footer(repo, notes, meter, what)])
     rooms = {"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))}
     tape.launch(launched(pr, kind, rnd, misses(notes), restart_from(notes), lanes, split, rooms, trial, mode, bought(notes, sha), mode != "off" and kind == "gate" and person()))
     try:
@@ -3754,7 +3784,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
                      rooms=rooms, ends=attempt_ends, wall=ends or time.time() + PASS_SECS, decs=declined_before(notes) if kind == "findings" else None,
                      known=known_flakes(repo, number) if kind == "gate" else (),
                      reran=[d for row in autofix_rows(notes) for d in (row.get("flk") or "").split(",") if d],
-                     **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
+                     told=told, **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
         fields = {**{k: v for k, v in fields.items() if k not in ("ev", "shadow", "owed")}, **{k: v for k, v in saw(fields).items() if k != "tier"},
                   **({"owed": len(fields["declined"])} if fields.get("declined") else {})}
         verdict = "declined" if fields.get("answer") == "declined" else "pushed"
@@ -3769,11 +3799,11 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
             # Invariant: turns paid before the cap refused the next one are on the ledger, so a later cap counts them.
             if meter.cost:
                 post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", f"its turns spent ${meter.cost:.2f}, and the "
-                            f"next, priced at ${err.price:.2f}, would cross the ${CAP_DAY:.2f} day cap", bot_meter.footer(repo, notes, meter, "autofix"), meter))
+                            f"next, priced at ${err.price:.2f}, would cross the ${CAP_DAY:.2f} day cap", foot("autofix"), meter))
             return "day-capped"
         spent, reopens = cap_wait(notes, now, err.price) or (bot_meter.spent(window_rows(notes, now)), now + WINDOW)
         post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", cap_reason(spent, reopens, err.price),
-                    bot_meter.footer(repo, notes, meter, "autofix"), meter))
+                    foot("autofix"), meter))
         return "capped"
     except Alarm as err:
         return alarmed(repo, ids, number, err)
@@ -3829,7 +3859,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         print(f"#{number}: the push was refused, the branch moved: {err}")
         if meter.cost:
             post(render(number, {"kind": kind, "from": sha[:12], "stop": "moved"}, "moved", f"The branch moved while this fix ran, so it was "
-                        f"not pushed; the next pass reads the new head.", bot_meter.footer(repo, notes, meter, "autofix"), meter))
+                        f"not pushed; the next pass reads the new head.", foot("autofix"), meter))
         return "moved"
     except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         fields, reason, verdict = {"from": sha[:12], **saw(getattr(err, "seen", None))}, str(err), verdict_of(err, notes)
@@ -3874,7 +3904,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     if verdict in ("handoff", "base-red", "failed") and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
         stuck(repo, ids, number)
     what = f"autofix ({fields.get('kind') or KINDS[said]})"
-    status = bot_meter.footer(repo, notes, meter, what)
+    status = foot(what)
     # Incident: #1732 and #1733 were labelled `autofix:failed` with no comment; the label means "its comment
     # says why", so it follows the comment. A high the fixer showed wrong is the owner's call, not another round's.
     fields = {**trial, **fields} if kind == "findings" else fields
@@ -4390,6 +4420,35 @@ def waits_selfcheck():
         said = attempt("o/r", pr, AREA)
         if said != "pushed" or [k for k, _ in calls] != ["gate"] or "merged `origin/main`" not in posted[-1]:
             errs.append(f"a head lacking the base's fix read {said} through {calls}")
+        # The comment carries the worker's step timings from its own marks, just above the status line, whatever the verdict,
+        # and leaves every other line as it was; a worker that printed no mark adds no line.
+        day, mark = time.mktime((2026, 12, 8, 10, 0, 0, 0, 0, -1)), lambda *rows: "".join(f"{at} autofix: {what}\n" for at, what in rows)
+        want = "steps: setup 0m42s · lanes guardrails 11m46s · turn 1 (low) 8m32s · lanes guardrails 11m38s · commit 0m04s"
+        timed = [steps(mark(("10:00:42", "lanes guardrails start"), ("10:12:28", f"model turn 1 starts on {TIERS[0][0]}"), ("10:21:00", "lanes guardrails start"),
+                            ("10:32:38", "the commit starts")), day, day + 1962),
+                 steps(mark(("10:01:00", f"model turn 1 starts on {TIERS[0][0]}"), ("10:05:00", "the commit hook starts"), ("10:11:10", "the commit hook passed"),
+                            ("10:11:40", f"model turn 2 starts on {TIERS[1][0]}"), ("10:20:00", "the commit starts")), day, day + 1500),
+                 steps(mark(("00:00:10", "the commit starts")), day + 50380, day + 50420), steps("autofix: no mark\n", day, day + 9)]
+        if timed != [want, "steps: setup 1m00s · turn 1 (low) 4m00s · hook 6m10s · other 0m30s · turn 2 (medium) 8m20s · commit 5m00s",
+                     "steps: setup 0m30s · commit 0m10s", ""]:
+            errs.append(f"a worker's marks read as {timed}")
+        errs += __import__("pr_autofix_cases").forged_marks_selfcheck(sys.modules[__name__], day, mark)
+        bodies = {}
+        for name, told, end in (("bare", "", None), ("pushed", want, None), ("handoff", want, Handoff("FAIL x")),
+                                ("slow", want, Slow("the fixer's worker (fix) was killed; its last lines:\n10:32:38 autofix: the commit starts"))):
+            def ran(pr, **kw):
+                kw.get("told", []).extend([told] if told else [])
+                if end:
+                    raise end
+                return dict(merged, kind="gate")
+            module.fix = ran
+            attempt("o/r", pr, AREA)
+            bodies[name] = posted[-1].splitlines()
+        bare = bodies["bare"]
+        if bodies["pushed"] != [*bare[:-1], want, bare[-1]] or not bare[-1].startswith("<sub>") or "steps:" in "\n".join(bare):
+            errs.append(f"a pushed gate fix's comment read {bodies['pushed'][-3:]} beside {bare[-2:]}")
+        if any(bodies[n][-2] != want for n in ("handoff", "slow")) or "its last lines:" not in "\n".join(bodies["slow"]):
+            errs.append(f"a hand-off's or a killed worker's comment lost its steps: {[bodies[n][-3:] for n in ('handoff', 'slow')]}")
         # A pushed fix takes `autofix` off; one the forge would not take off raises one alarm, and the label's next passes buy
         # fixes only until the PR's 24-hour cap: at $4 a fix, four, never a fifth, whatever the passes.
         keep, stuck, paid, said, labelled[:], forge["issues"] = (forge_pr.set_label, forge["issues"]), dict(pr, labels=[{"name": "autofix"}]), [], [], [], []

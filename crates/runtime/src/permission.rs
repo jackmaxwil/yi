@@ -299,9 +299,6 @@ impl PermissionBroker {
         let Some(command) = command.filter(|_| self.sandbox.is_some()) else {
             return Ok(outside(reason));
         };
-        if self.mode() == PermissionMode::Yolo {
-            return Ok(outside(reason));
-        }
         match leaves_sandbox(command, &self.context) {
             Some((why, _)) if self.kept_inside() => {
                 return Ok(CallOutcome {
@@ -556,6 +553,9 @@ impl PermissionBroker {
                     .map(|(why, _)| why);
                 match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
                     Ok(outcome) => return outcome,
+                    Err(reason) if self.mode() == PermissionMode::Yolo => {
+                        return self.denied(reason);
+                    }
                     Err(reason) => (
                         format!("{tool_name} requires permission"),
                         format!("{reason}: {display}"),
@@ -720,6 +720,21 @@ impl PermissionBroker {
         self.run_ask(ask, tool_call_id, rule_kind, canonical, display, late)
     }
 
+    pub fn ask_secret(&self, title: &str, description: &str) -> bool {
+        let ask = PermissionAsk {
+            stop: None,
+            agent: None,
+            title,
+            description,
+            patch: None,
+            changes: &[],
+            grants: &[],
+            tool_call_id: None,
+        };
+        self.asker
+            .as_ref()
+            .is_some_and(|asker| asker(&ask).allows())
+    }
     fn denied(&self, reason: String) -> CallOutcome {
         CallOutcome {
             allowed: false,

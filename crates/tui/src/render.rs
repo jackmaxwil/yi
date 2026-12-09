@@ -368,6 +368,7 @@ pub fn layout_chat(
             Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
             Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
+            Some(Bottom::Secret(view)) => Some(view.lines(width, &theme)),
             None => app.composer.assist_lines(width),
         }
     };

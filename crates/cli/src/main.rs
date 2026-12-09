@@ -9,6 +9,7 @@ mod commands;
 mod contain;
 mod debug;
 mod doctor;
+mod early;
 mod fetch;
 mod lanes;
 mod local;
@@ -18,6 +19,7 @@ mod plan;
 mod plugin;
 mod roles;
 mod rpc;
+mod secret_cmd;
 mod sessions;
 mod setup;
 mod stats;
@@ -815,11 +817,7 @@ fn mcp_fast_path() {
 }
 
 fn main() {
-    contain::early();
-    doctor::early();
-    update::early();
-    plugin::early();
-    local::early();
+    early::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
         std::process::exit(2);

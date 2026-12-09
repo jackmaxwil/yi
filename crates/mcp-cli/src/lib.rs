@@ -85,7 +85,7 @@ fn auth_for(spec: &McpServerSpec, profile_name: Option<&str>) -> Result<Option<S
     let Some(profile) = profiles.get(name, url) else {
         return Ok(None);
     };
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = yi_oauth::tls::agent().build();
     oauth::access_token(&agent, &profile, &token_store()).map(Some)
 }
 
