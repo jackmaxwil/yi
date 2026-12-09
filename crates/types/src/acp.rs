@@ -376,6 +376,67 @@ impl crate::entry::CustomRecord for PromptRequestRecord {
     const TYPE: &'static str = "prompt_request";
 }
 
+/// The `_yi/*` revisions this build speaks. A breaking change to a `_yi/*` verb appends the next
+/// number, and drops an old one only when no client or daemon still in use needs it.
+pub const REVISIONS: &[u32] = &[1];
+
+/// `initialize`'s `_meta.yi`, sent both ways: the sender's Yi version and the `_yi/*` revisions it
+/// speaks. An empty list is a peer from before revisions, which speaks revision 1.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHello {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<u32>,
+}
+
+/// The side whose newest `_yi/*` revision is older, when a client and a daemon share none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    Client,
+    Daemon,
+}
+
+impl AcpHello {
+    pub fn spoken(&self) -> Vec<u32> {
+        match self.revisions.is_empty() {
+            true => vec![1],
+            false => self.revisions.clone(),
+        }
+    }
+
+    /// `None` when the two share a revision; else the one refusal both sides print, naming both
+    /// versions and lists, with `fix(side)` naming the command for the side that is behind.
+    pub fn refusal(&self, daemon: &Self, fix: impl FnOnce(Behind) -> String) -> Option<String> {
+        let (client_speaks, daemon_speaks) = (self.spoken(), daemon.spoken());
+        if client_speaks
+            .iter()
+            .any(|revision| daemon_speaks.contains(revision))
+        {
+            return None;
+        }
+        let newest = |list: &[u32]| list.iter().copied().max().unwrap_or(1);
+        let behind = match newest(&client_speaks) < newest(&daemon_speaks) {
+            true => Behind::Client,
+            false => Behind::Daemon,
+        };
+        let named = |hello: &Self| {
+            hello
+                .version
+                .clone()
+                .unwrap_or_else(|| "unknown".to_owned())
+        };
+        Some(format!(
+            "the client's yi {} speaks _yi revisions {client_speaks:?}, the daemon's yi {} \
+             speaks {daemon_speaks:?}: {}",
+            named(self),
+            named(daemon),
+            fix(behind)
+        ))
+    }
+}
+
 /// `session/request_permission` request params.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

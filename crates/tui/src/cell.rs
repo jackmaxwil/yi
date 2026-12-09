@@ -485,7 +485,7 @@ impl ToolCell {
                 )));
             }
         }
-        body.extend(self.action_lines(theme));
+        body.extend(self.action_lines(inner, theme));
         let fold = (self.status, crate::section::head_rows(expanded));
         let mut rows = crate::card::card(Line::from(spans), &chips, body, width, theme, fold);
         for picture in self.pictures.iter().filter(|_| theme.run) {

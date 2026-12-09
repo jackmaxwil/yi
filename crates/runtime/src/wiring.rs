@@ -563,26 +563,6 @@ fn wire_kernel(
 
 /// A kernel `bash()` job's profile, built as it spawns: the kernel's own plus every write
 /// grant kept since, so a grant reaches a kernel that was running before it (#600).
-fn job_profile(
-    wiring: &RuntimeWiring,
-    session: &AgentSession,
-) -> impl Fn() -> Result<Option<yi_tools::Sandbox>, String> + Send + Sync + 'static {
-    let (profile, broker) = (wiring.exec_sandbox(), wiring.broker.clone());
-    let (own, state) = (wiring.own_paths(session), wiring.writable_kernel_dir());
-    let (cwd, wall) = (wiring.cwd.clone(), wiring.wall.clone());
-    move || {
-        let Some(profile) = profile.clone() else {
-            return Ok(None);
-        };
-        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile, &cwd)?;
-        wall.clone().everywhere(None).fence(&mut profile)?;
-        profile
-            .spared
-            .extend(own.iter().flat_map(|own| own(state.as_deref())));
-        Ok(Some(profile))
-    }
-}
-
 fn attach_kernel(
     session: &AgentSession,
     wiring: &RuntimeWiring,
@@ -595,7 +575,7 @@ fn attach_kernel(
     let (tools_now, root) = (session.tools_handle(), wiring.parent_link.is_none());
     crate::kernel_tools::register(&mut registry, tools_now, Arc::clone(&calls), root);
     crate::browser_host::register(&mut registry, wiring.home.clone());
-    crate::place::register(&mut registry, wiring);
+    crate::place::register(&mut registry, session, wiring);
     crate::wake::register_program(session, &mut registry);
     let service = wire_kernel(session, wiring, registry.with_wall(wiring.wall.clone()));
     service.attach_events(session.events_sender());
@@ -609,7 +589,7 @@ pub(crate) fn worker_ipython(
     wiring: &RuntimeWiring,
 ) -> Arc<dyn yi_tools::Tool> {
     let mut registry = crate::kernel::HostRegistry::default();
-    registry.register_exec(wiring.exec_home(), job_profile(wiring, session));
+    crate::kernel_state::register_exec(&mut registry, wiring, session);
     crate::kernel_state::register_host_stores(&mut registry, wiring);
     let agent = wiring.own_name();
     let plans_dir = crate::plan::resolve_plans_dir(wiring.plans_dir.clone(), &wiring.cwd);
@@ -657,7 +637,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     let checkpoint_show =
         crate::checkpoint::wire_turn_checkpoints(session, &wiring.home, &wiring.cwd);
     let mut registry = crate::kernel::HostRegistry::default();
-    registry.register_exec(wiring.exec_home(), job_profile(&wiring, session));
+    crate::kernel_state::register_exec(&mut registry, &wiring, session);
     crate::kernel_state::register_host_stores(&mut registry, &wiring);
     if let Some(compactor) = session.compactor() {
         // compact.run only schedules and returns — running inline would abort
