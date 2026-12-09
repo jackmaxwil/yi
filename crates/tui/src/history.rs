@@ -476,6 +476,12 @@ impl History {
             _ => None,
         }
     }
+    pub(crate) fn tool_cell(&self, index: usize) -> Option<&crate::cell::ToolCell> {
+        match self.cells.get(index)? {
+            Cell::Tool(tool) => Some(tool),
+            _ => None,
+        }
+    }
 
     pub fn lines(
         &self,

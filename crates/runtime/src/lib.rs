@@ -49,6 +49,7 @@ pub mod memory;
 pub mod node;
 mod packed;
 pub mod permission;
+pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod post;
@@ -70,6 +71,7 @@ mod scratch;
 pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_tools;
 pub mod settings;
 mod show;
 pub mod skills;
@@ -95,6 +97,7 @@ mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;
+pub mod workspace;
 
 pub use checkpoint::{
     RecordedCheckpoint, UndoOutcome, describe_undo, over_budget, recorded, snapshots_off_row,

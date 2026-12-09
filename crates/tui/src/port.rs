@@ -59,6 +59,10 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    Hosts {
+        note: Option<String>,
+        state: Box<yi_types::place_state::PlaceState>,
+    },
     /// A take-back the runtime refused: the box still holds the words of a message that stays queued.
     Untaken(String),
     SecretOutcome {
@@ -85,6 +89,17 @@ pub trait SessionPort {
     fn entries(&mut self) -> Answer;
     fn rewind(&mut self, entry_id: &str) -> Answer;
     fn new_session(&mut self, session_dir: &str, cwd: &str) -> Answer;
+    fn open_session(
+        &mut self,
+        _session_dir: &str,
+        _cwd: &str,
+        _id: &str,
+        _prompt: Option<String>,
+    ) -> Answer {
+        Answer::now(Reply::Notice(
+            "opening sessions is not supported in this view".to_owned(),
+        ))
+    }
     fn undo(&mut self, cwd: &str) -> Answer;
     fn slash(&mut self, line: &str, session_dir: &str, cwd: &str) -> Answer;
     fn select(&mut self, model: Model, effort: Effort) -> Answer;
@@ -222,6 +237,14 @@ pub(crate) fn slash_off_thread(
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
+        if command == "host"
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            let note = yi_runtime::place::switch(args);
+            let state = Box::new(yi_runtime::place::snapshot(std::path::Path::new(&home)));
+            let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Hosts { note, state }));
+            return;
+        }
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
         } else if matches!(command, "update" | "reload") {
@@ -366,6 +389,37 @@ impl SessionPort for Arc<AgentSession> {
             Ok(_) => Reply::Fresh { name },
             Err(error) => Reply::Notice(format!("/new failed: {error}")),
         })
+    }
+
+    fn open_session(
+        &mut self,
+        session_dir: &str,
+        cwd: &str,
+        id: &str,
+        prompt: Option<String>,
+    ) -> Answer {
+        let mut repo = JsonlRepo::new(std::path::PathBuf::from(session_dir), cwd.to_owned());
+        let store = match repo.open(id) {
+            Ok(store) => store,
+            Err(error) => return Answer::now(Reply::Notice(format!("open session: {error}"))),
+        };
+        let name = lock_session(&store)
+            .metadata()
+            .name
+            .clone()
+            .unwrap_or_else(|| id.to_owned());
+        let entries = lock_session(&store).entries().cloned().collect::<Vec<_>>();
+        self.reset();
+        if let Err(error) = self.attach_store(store) {
+            return Answer::now(Reply::Notice(format!("open session: {error}")));
+        }
+        if let Some(prompt) = prompt
+            && let Err(error) = self.prompt(&prompt)
+        {
+            return Answer::now(Reply::Notice(format!("open session: {error}")));
+        }
+        let _ = name;
+        Answer::now(Reply::History(entries))
     }
 
     fn undo(&mut self, cwd: &str) -> Answer {
@@ -707,6 +761,10 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Hosts { note, state } => {
+                self.commit_cell(&Cell::Hosts { state, note });
+                self.scheduler.request();
+            }
             Reply::Untaken(text) => {
                 if self.composer.text() == text {
                     self.composer.set_text("");
@@ -792,6 +850,10 @@ impl App {
         }
         if let Some((model, effort)) = self.selection.pending.take() {
             answers.push(port.select(model, effort));
+        }
+        if let Some(action) = self.pending_open_session.take() {
+            let cwd = action.cwd.clone().unwrap_or_else(|| cwd.clone());
+            answers.push(port.open_session(&session_dir, &cwd, &action.id, action.prompt));
         }
         if let Some(line) = self.pending_command.take() {
             answers.push(port.slash(&line, &session_dir, &cwd));

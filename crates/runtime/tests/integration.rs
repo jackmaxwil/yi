@@ -117,6 +117,7 @@ mod seatbelt_support;
 mod secret_capture;
 mod session_faux;
 mod session_mail;
+mod session_tools;
 mod skills_e2e;
 mod snapshot_e2e;
 mod spec_e2e;
@@ -154,6 +155,7 @@ mod web_search;
 #[path = "support/wiring.rs"]
 mod wiring;
 mod worker_prompt;
+mod workspace_binding;
 #[path = "support/worktree.rs"]
 mod worktree;
 mod write_scope;

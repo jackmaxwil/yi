@@ -18,6 +18,7 @@ pub mod design;
 pub mod files;
 pub mod findings;
 pub mod has;
+pub mod hosts;
 pub mod ipython;
 pub mod live_page;
 pub mod logs;

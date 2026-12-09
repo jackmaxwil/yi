@@ -739,7 +739,12 @@ impl App {
         }
     }
 
-    fn send_command(&mut self, outbound: &Outbound, session: &SessionId, command: Command) {
+    pub(super) fn send_command(
+        &mut self,
+        outbound: &Outbound,
+        session: &SessionId,
+        command: Command,
+    ) {
         let id = session.0.as_str();
         match command {
             Command::Prompt(text) => {

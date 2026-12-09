@@ -38,10 +38,12 @@ server-side terminal-frame streaming or blit
 encoding in the console (a terminal pane's PTY is the console's own, §17.4) · the console's
 Tape pane, a session's ledger over wall time (left when the terminal pane entered) · a keys overlay beside the settings page (the keys are its tab) · a scheduled job that puts its own text in front of the model or runs saved code
 (a tick creates a todo, §15.2) · a polling probe ladder (an `External` probe is an `exec`
-channel wait, D287) · channel consumer groups and a channel home on another machine · placement in a VM or a cloud, and a kernel or
-agent loop inside a container (a contained session's kernel stays on the host, D286; attaching to
-a daemon on another machine and placing a child there over SSH are in scope, #2764) · Claude Code
-tool hooks (left when another machine entered scope, #2764) · a local model server Yi starts or installs (the Laya classifier sidecar left when
+channel wait, D287) · channel consumer groups and a channel home on another machine · placement in a cloud, and a kernel or
+agent loop inside a container or a VM (a contained or boxed session's kernel stays on the host,
+D286; a microVM or a box on another machine is placed by the place broker, §9.2, and is not an agent
+loop; attaching to a daemon on another machine and placing a child there over SSH are in scope,
+#2764) · Claude Code tool hooks (left when another machine entered scope, #2764) · a local model
+server Yi starts or installs (the Laya classifier sidecar left when
 the classifier moved to Jev through OpenRouter) · a model that reviews an auto-mode ask before the
 user (`models.autoReview`, left for `desktop/`, #2257: the classifier settles what it can and the user
 answers the rest).
@@ -223,9 +225,13 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   `call` out of every cut, `discard` waives its age and size floors, and a `finding` (note ≤ 280
   chars) is listed whole under `[Findings]` in every compaction view.
 - Due when scheduled (`/compact`, `compact.run`) or when the whole request would leave less than
-  16,384 tokens of the window for the summary request (last usage + bytes/3 after it; D338), or
+  the reserve of the window for the summary request (last usage + bytes/3 after it; D338), or
   would pass `compaction.at` tokens when that comes first (a root session's ceiling, raised with a
-  warning to `keep_recent` plus twice the reserve, which a compaction can get under). A
+  warning to `keep_recent` plus twice the reserve, which a compaction can get under). The reserve
+  is `compaction.reserve`, 16,384 unset, and never below the model's own output ceiling capped at
+  20,000 plus the 13,000 the summary request needs. Three failed summaries in
+  a row, or three compactions refilled within three runs, pause auto-compaction with one notice
+  until `/compact`. The status a surface reads carries that level: ok, warn, compact, blocked. A
   usage the latest compaction kept in its tail is stale, and with none the messages count alone
   at bytes/3.
   The cut keeps 20,000 recent tokens, never at a tool result; up to 64,000 tokens of summarized
@@ -714,6 +720,7 @@ A persistent IPython process per session that reaches the host only through host
 | `subagent.rs` | `rlm.run` (returns at admission), `rlm.result/wait/status/list_subagents/delete_subagent/merge_worktree/discard_worktree/find_models`, `model.info`, parent-side `agent_message.send/request/list_agents` |
 | `mailbox.rs`, `lease.rs`, `subagent/service.rs` | child-side `agent_message.send/request/list_agents`, `rlm.receive`; `rlm.interrupt`, `rlm.revoke`; `rlm.service` |
 | `schedule/mod.rs`, `goal/mod.rs`, `plan/mod.rs`, `plan/request.rs` | `rlm_heartbeat.list/create/update/delete`; `goal.get/create/update`; `plan.op` |
+| `place.rs`, `place/` | `place.up/exec/put/get/net/logs/start/stop/restart/inspect/stats/top/kill/signal/down/list`: microVMs the host starts and owns outside the cell's sandbox, typed requests only, a person's yes before a box widens its access, removed with the session; `place/hosts.rs` holds the `hosts` config and the default host `/host` picks |
 | `kernel_tools.rs` | `tool.list` (the session's table, `ipython` and a root's `ask_user` named as excluded), `tool.call {name, args, cell}` |
 
 - `tool.call` runs the session's own adapter, found at call time, so rules, wall and broker judge
@@ -1224,7 +1231,8 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 |---|---|
 | `yi` / `yi <words>` | TTY: bare opens `console` (`tui` with `--solo`); words open `tui` with that prompt. No TTY: bare prints a verb banner; words run `ask`. A lone word one edit from a verb (four or five letters; two edits from six) is refused with the verb and `yi ask <word>`, and a verb that reads no words (`version`, `rpc`, `acp`, `doctor`, `gc`, `serve`, `console`; `undo` reads only `list`) refuses trailing ones; `console` and `serve` refuse `--thinking`, `--system`, `--schema` and `--deadline` (a headless console drive reads `--deadline`), which never reach their sessions |
 | `ask`, `rpc`, `acp`, `serve` | One headless run (plain text puts a blank line between one turn's text and the next; `--json` prints each event as a JSON line, and `--no-deltas` leaves out the `message_update` ones); `--allow-write DIR` and `permissions.allowWrite` make a directory writable to contained commands and write tools, `--scope GLOB` (repeatable) confines the run's writes in the tree to what a glob names (§8), and each `permissions.allow` entry (`TOOL PATTERN`, a glob over the call), or `--allow` entry on `ask` and `acp`, lets a matching call run unasked; `--name TITLE` stores a new root under that title and `--tokens N` stops the root at the reply whose fresh tokens pass N, a child's lease rule (`ask` and `acp` only); a JSON-lines loop on stdio; one ACP worker on stdio; the ACP daemon (§17.2) |
-| `console`, `tui` | The workspace shell (§17.4), starting a detached `serve` when none answers; the solo chat (§17.3) |
+| `console`, `tui` | The workspace shell (§17.4), starting a detached `serve` when none answers, or joining another host's with `--on <host> --cwd <path>` (§17.2); the solo chat (§17.3) |
+| `attach` | This machine's `serve` over stdin and stdout, for `ssh <host> yi attach` (§17.2) |
 | `sessions list\|show\|rm`, `stats [id]`, `undo` | The cwd's sessions; one session file replayed for per-tool latency, failures and tokens; restore the files the last turn changed. `stats --since <span> --by model\|upstream\|day [--top N]` folds every session, children and legacy `rlm-*/sub-*` files included, into requests, billed dollars, hit rate, reads per write, write share, reasoning share and prompt p50/p90; `stats --by prices` fits each (model, upstream) route's price per million tokens from the replies' billed totals (30 replies at least) and marks drift past 20% from the catalog; `stats --by plan` counts every applied plan-engine op by kind and actor class from the sessions' `plan_op` entries and the plans directory's `ops.jsonl` journals, with totals for delegations, acceptances, `done_refused` and retries |
 | `lanes [reap <slot>]`, `gc [--fix]`, `trust [list\|revoke]`, `gate <cmd>`, `fetch <url>` | Lane slots (§14); the retention sweep (§7.7); repository trust (§8); the permission decision for a command, exit 1 when refused (§8); one resolve through the wall (§10) |
 | `plan lint\|report\|fuse reset\|repair\|accept\|resolve\|<op>`, `why <file>:<line>\|<plan>/<todo>`, `todo [list]` | Plan ops as the owner; blame to commit to todo to goal; the newest todo list (§13) |
@@ -1326,6 +1334,11 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   from a hard link to the server's own file beside the socket, so a failed handover restarts them on
   the build that was working. Where no link can be made (the socket on another filesystem) workers
   start from the path instead, and the handover is refused by name, remembered as a failed probe is.
+- `yi attach` copies its stdin and stdout to the socket, starting the server if none answers, so
+  `ssh <host> yi attach` is a link to that host's server, which sees one more client. The console's
+  `--on <host> --cwd <path there>` runs that ssh (`BatchMode=yes`, keepalives every 15 s, three
+  missed, one OpenSSH connection kept per host for ten minutes) for each connect; a dropped link
+  redials and resumes, and the status line names ssh's exit and its last stderr line.
 - Owner: [`lib.rs`](../crates/acp/src/lib.rs), [`daemon.rs`](../crates/acp/src/daemon.rs)
 - State: `Input{Client, ClientLine, ClientClosed, WorkerLine, WorkerReply, WorkerClosed, Upgrade, Shutdown}`,
   `SessionEntry{root, attached, unseen, last_state, last_event_ms, name, provisional}` (daemon.rs)

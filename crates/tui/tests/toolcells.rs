@@ -1442,3 +1442,36 @@ fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_session_tool_card_shows_an_open_action_for_each_session() -> TestResult {
+    let mut cell = source("session_search", "needle");
+    cell.details = json!({"sessions": [
+        {"id": "s1", "title": "Fix the parser", "prompt": "fix it", "cwd": "/tmp"},
+        {"id": "s2", "title": "Investigate cache", "prompt": "look", "cwd": "/tmp"}
+    ]});
+    let actions = cell.session_actions();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let text = flat(&lines).join("\n");
+    assert!(text.contains("↗ Open session Fix the parser"), "{text}");
+    assert!(text.contains("↗ Open session Investigate cache"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn an_offer_card_shows_do_here_and_a_new_parent() -> TestResult {
+    let mut cell = source("offer", "next");
+    cell.details = json!({"offers": [
+        {"title": "Fix the flaky test", "prompt": "Fix it", "why": "It fails"}
+    ]});
+    assert_eq!(cell.offer_actions().len(), 2);
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let text = flat(&lines).join("\n");
+    assert!(text.contains("✓ Do Fix the flaky test here"), "{text}");
+    assert!(
+        text.contains("↗ Start Fix the flaky test in a new parent"),
+        "{text}"
+    );
+    Ok(())
+}

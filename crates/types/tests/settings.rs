@@ -58,6 +58,7 @@ fn leaves() -> Vec<String> {
         check,
         compaction,
         node,
+        hosts,
         skills,
         classifier,
         permissions,
@@ -175,7 +176,7 @@ fn leaves() -> Vec<String> {
                 day_alert_usd
             }),
         ),
-        ("compaction", fields!(CompactionConfig { at })),
+        ("compaction", fields!(CompactionConfig { at, reserve })),
         ("node", fields!(NodeConfig { slots, isolation })),
         ("skills", fields!(SkillsConfig { global, routing })),
         (
