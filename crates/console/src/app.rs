@@ -64,6 +64,8 @@ pub struct App {
     pub animate: bool,
     pub cmd_hints: bool,
     pub autostart: bool,
+    pub(crate) version: String,
+    pub(crate) update_daemon: String,
     next_disk_check: Instant,
     editor_drag: bool,
     pending_close: Option<PaneId>,
@@ -86,6 +88,7 @@ pub struct App {
     /// Invariant: a `replayedTo` offset is valid only while nothing later streamed for that
     /// session; any update clears it, keeping a skip-ahead resume equal to a full replay.
     resume_offsets: HashMap<SessionId, u64>,
+    pending_prompts: HashMap<SessionId, String>,
     /// The last `_yi/event` seen per session; `None` between a resume and its first event.
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
@@ -124,6 +127,8 @@ impl App {
             animations: Vec::new(),
             cmd_hints: false,
             autostart: false,
+            version: String::new(),
+            update_daemon: "yi update".to_owned(),
             next_disk_check: Instant::now(),
             editor_drag: false,
             pending_close: None,
@@ -141,6 +146,7 @@ impl App {
             accents: HashMap::new(),
             drag: None,
             resume_offsets: HashMap::new(),
+            pending_prompts: HashMap::new(),
             seq: HashMap::new(),
             replayed: std::collections::HashSet::new(),
             quit_at: None,
@@ -180,7 +186,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn note(&mut self, text: &str) {
+    pub(crate) fn note(&mut self, text: &str) {
         match self.focused_chat() {
             Some(chat) => chat.app.notice(text),
             None => self.state.banner = Some(text.to_owned()),
@@ -309,12 +315,12 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.banner = None;
-                self.pending.clear();
+                self.park_prompts();
                 self.send_request(
                     outbound,
                     RequestKind::Initialize,
                     "initialize",
-                    json!({"protocolVersion": 2, "clientInfo": {"name": "yi-console"}}),
+                    self.hello(),
                 );
             }
             ClientEvent::Disconnected { .. } if self.shutdown_at.is_some() => {
@@ -322,8 +328,8 @@ impl App {
             }
             ClientEvent::Disconnected { reason } => {
                 self.state.link = Link::Disconnected { reason };
-                // Cancel correctness: nothing in flight survives the socket.
-                self.pending.clear();
+                // Cancel correctness: nothing in flight survives the socket but a prompt.
+                self.park_prompts();
                 self.dirty = true;
             }
             ClientEvent::BadFrame => {
@@ -414,48 +420,14 @@ impl App {
         }
         let result = value.get("result").cloned().unwrap_or(Value::Null);
         match pending.kind {
-            RequestKind::Initialize => {
-                if std::mem::take(&mut self.autostart) {
-                    self.autostart_session(outbound);
-                }
-                let root = self.state.root.clone();
-                self.send_request(
-                    outbound,
-                    RequestKind::ListWorker,
-                    "session/list",
-                    json!({"cwd": root}),
-                );
-                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
-                // Invariant: one resume per session, not per pane. A replay update fans out
-                // to every bound pane, so a second resume renders the transcript twice.
-                let mut seen: Vec<SessionId> = Vec::new();
-                let visible: Vec<(PaneId, SessionId)> = self
-                    .state
-                    .panes
-                    .iter()
-                    .filter_map(|(pane_id, pane)| {
-                        pane.session().cloned().map(|session| (*pane_id, session))
-                    })
-                    .filter(|(_, session)| {
-                        !seen.contains(session) && {
-                            seen.push(session.clone());
-                            true
-                        }
-                    })
-                    .collect();
-                for (pane_id, session) in visible {
-                    self.resume_into(outbound, pane_id, &session);
-                }
-            }
+            RequestKind::Initialize => self.initialized(outbound, &result),
             RequestKind::ListWorker => {
                 self.merge_worker_list(&result);
                 if self.state.order.is_empty() {
                     self.note("no sessions for this root — alt+n starts one");
                 }
             }
-            RequestKind::ListDaemon => {
-                self.merge_daemon_list(&result);
-            }
+            RequestKind::ListDaemon => self.merge_daemon_list(&result),
             RequestKind::Tracked(session, paths, open) => {
                 self.absorb_tracked(&session, &paths, &result, open)
             }
@@ -465,7 +437,7 @@ impl App {
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
             | RequestKind::Fork(_)
-            | RequestKind::Steer
+            | RequestKind::Steer(..)
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
@@ -531,7 +503,7 @@ impl App {
                 }
             }
             RequestKind::Resume(session) => self.finish_resume(outbound, session, &result),
-            RequestKind::Prompt => {
+            RequestKind::Prompt(_) => {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
@@ -940,6 +912,7 @@ mod diffs;
 mod editor;
 mod files;
 mod handoff;
+mod hello;
 pub(crate) mod ids;
 mod menu;
 mod mouse;
@@ -949,6 +922,7 @@ pub mod port;
 mod review;
 mod rewrite;
 mod rows;
+mod session_open;
 mod settings;
 mod show;
 pub(crate) mod snap;

@@ -7,7 +7,7 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `rune` | the fork at the pinned revision (no `ogg-audio`, no `dbus`; `native-file-dialog` on) | yd-ui, yd-panes, yi-desktop | The UI framework: windows, layout, text, headless tooling. `native-file-dialog` gives `Tx::open_folder` and `Tx::open_file` the Mac's own panels, which a headless script answers with `file-dialog`. |
 | `rfd` | 0.17.2, through Rune's `native-file-dialog` | rune | The Mac's open and folder panels. Measured: one crate more in the macOS graph (its `objc2` 0.6 family is already there), the dist binary 41,442,768 to 41,500,464 bytes (+57,696), nine lock entries that build only for Linux (the feature also turns on Rune's `dbus`; `cargo audit` lists three of them as allowed unmaintained warnings). Considered: an `NSOpenPanel` in `yd-mac`, which cannot sit behind Rune's dialog seam without patching Rune, so the native path would be a second one no headless test reaches. |
 | `rune-kit` | the fork at the pinned revision (feature `markdown`) | yd-ui, yd-panes, yi-desktop | Rune's components: Markdown, `FileTree`, `DiffView`, syntax colour, tab strip, pop-ups. |
-| `rune-luau` | the fork at the pinned revision | yd-panes, yi-desktop | Script panes. |
+| `rune-psychoscript` | the fork at the pinned revision | yd-panes, yi-desktop | Script panes: upstream Rune's sandboxed JavaScript engine, pure Rust. It brings `psychoscript` (from git, pinned by Rune) and the `oxc` parser crates. |
 | `rune-notify` | the fork at the pinned revision | yi-desktop | System notifications. |
 | `yi-types` | `../crates/types` | yd-core, yd-sources | Yi's wire and session types; in yd-sources, the browser's mouse and key input (`cdp::MouseInput`, `KeyInput`) that `yi-browser` takes. |
 | `yi-browser` | `../crates/browser` | yd-sources | Yi's client-local browser crate: Chrome frames and input for the web pane. Adds no crate to the lock beyond itself. |
@@ -34,7 +34,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 | Source | Revision | What it is |
 |---|---|---|
-| the Rune fork | `1fab9bb198b9ae935b976c8c0a5d0bb516cb6841` | branch `yi-desktop`: upstream `dev@4a2e4379` (2026-11-18) and the four patches of `docs/rune-patches.md` |
+| the Rune fork | `039e60013a2e87d3e232ce238a9801d189f9d4df` | branch `yi-desktop`, rebased onto upstream `dev@f879114b5` (2026-12-08): the titlebar patch and the two pacing patches of `docs/rune-patches.md`. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
 
 ## What later waves use instead of a new dependency
 
@@ -48,4 +48,4 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 ## What `just supply` reports in Rune's tree
 
-`deny.toml` keeps every rule strict for this workspace and scopes the graph to the two macOS targets. Rune's own tree is excepted by name there: duplicate versions inside `rune`, `rune-kit`, `rune-luau` and `rune-notify` are skipped; Rune's path dependencies without a version are a warning; one git source is allowed (`mlua`, pinned to a revision by `rune-luau`). Turning off Rune's `ogg-audio` and `dbus` features keeps the MPL-2.0 audio codecs and the unmaintained `zbus` crates out of the graph. Upstream `4a2e4379` brought four crates through `rune-taffy`: `stacker` 0.1.25 (deep layouts continue on a grown stack), `psm` 0.1.32 (its build script compiles assembly), and `psm`'s build dependencies `ar_archive_writer` 0.5.5 and `object` 0.39.1; `ar_archive_writer`'s licence, `Apache-2.0 WITH LLVM-exception`, is allowed for that crate alone. The owner confirms these exceptions (see the plan's status file).
+`deny.toml` keeps every rule strict for this workspace and scopes the graph to the two macOS targets. Rune's own tree is excepted by name there: duplicate versions inside `rune`, `rune-kit`, `rune-psychoscript` and `rune-notify` are skipped; Rune's path dependencies without a version are a warning; one git source is allowed (`psychoscript`, pinned to a revision by Rune). Turning off Rune's `ogg-audio` and `dbus` features keeps the MPL-2.0 audio codecs and the unmaintained `zbus` crates out of the graph. Upstream `4a2e4379` brought four crates through `rune-taffy`: `stacker` 0.1.25 (deep layouts continue on a grown stack), `psm` 0.1.32 (its build script compiles assembly), and `psm`'s build dependencies `ar_archive_writer` 0.5.5 and `object` 0.39.1; `ar_archive_writer`'s licence, `Apache-2.0 WITH LLVM-exception`, is allowed for that crate alone. The owner confirms these exceptions (see the plan's status file).

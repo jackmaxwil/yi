@@ -71,7 +71,9 @@ pub(crate) fn restore_before(
         Ok(())
     };
     match yi_runtime::undo_to(&store, entry_id, &root(session, cwd), &home, rewind) {
-        yi_runtime::UndoOutcome::Restored { changes, scoped } => rewound
+        yi_runtime::UndoOutcome::Restored {
+            changes, scoped, ..
+        } => rewound
             .map(|rewound| (rewound, yi_runtime::describe_undo(&changes, scoped)))
             .ok_or((
                 INTERNAL_ERROR,

@@ -21,6 +21,11 @@ pub(super) fn assembled_prompt(
     }
 }
 
+pub(super) fn carries_image(prompt: &AgentMessage) -> bool {
+    matches!(prompt, AgentMessage::User { content: UserContent::Blocks(blocks), .. }
+        if yi_types::message::has_image(blocks))
+}
+
 pub(super) fn prompt_text(prompt: &AgentMessage) -> String {
     match prompt {
         AgentMessage::User {

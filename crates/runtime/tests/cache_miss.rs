@@ -644,7 +644,12 @@ fn a_host_that_writes_every_prompt_and_reads_none_back_is_skipped() -> Result<()
             && !usage.unknown
         {
             let advice = tracker.advice().ok_or("no advice after a request")?;
-            avoided.push(advice.avoid(*timestamp, &route).map(str::to_owned));
+            avoided.push(
+                advice
+                    .avoid(*timestamp, &route)
+                    .first()
+                    .map(|host| (*host).to_owned()),
+            );
         }
     }
     let bedrock = Some("Amazon Bedrock".to_owned());
@@ -681,7 +686,12 @@ fn a_second_host_that_never_reads_lifts_the_skip() -> Result<(), Box<dyn Error>>
         let at = u64::try_from(n)? * second;
         tracker.observe_entry(&request(KIMI, (7, 0, 40_000), at, upstream)?);
         let advice = tracker.advice().ok_or("no advice after a request")?;
-        avoided.push(advice.avoid(at, &route).map(str::to_owned));
+        avoided.push(
+            advice
+                .avoid(at, &route)
+                .first()
+                .map(|host| (*host).to_owned()),
+        );
     }
     let bedrock = Some("Amazon Bedrock".to_owned());
     assert_eq!(
@@ -854,5 +864,177 @@ fn a_read_lifts_a_live_suspension_at_once() -> Result<(), Box<dyn Error>> {
             .ok_or("no advice")?
             .tail(6 * second, &route)
     );
+    Ok(())
+}
+
+/// A sibling ledger whose three Kimi requests on Amazon Bedrock wrote and never read, at `at`,
+/// written to `dir/name` and dated `modified`.
+fn convicting_sibling(
+    dir: &std::path::Path,
+    name: &str,
+    at: u64,
+    modified: std::time::SystemTime,
+) -> Result<(), Box<dyn Error>> {
+    let mut lines = String::new();
+    for n in 0..3 {
+        let entry = request(KIMI, (7, 0, 40_000), at + n * 1000, "Amazon Bedrock")?;
+        lines.push_str(&serde_json::to_string(&entry)?);
+        lines.push('\n');
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, lines)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    Ok(())
+}
+
+/// Dies with a stale or far-down sibling seeding a skip: only ledgers written within the hour
+/// count, and only the newest twenty of them.
+#[test]
+fn only_the_newest_siblings_of_the_hour_seed_skips() -> Result<(), Box<dyn Error>> {
+    let hour = 3_600_000;
+    let at = 10 * hour;
+    let now = at + 3000;
+    let epoch = |ms: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+    let route = format!("{}/{}", KIMI.0, KIMI.1);
+    let skipped = |dir: &std::path::Path| {
+        let book = yi_runtime::cache_miss::seed_hosts(&dir.join("own.jsonl"), now);
+        book.skipped(now, &route)
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let scratch = crate::scratch::Scratch::new("yi-seed-age")?;
+    convicting_sibling(&scratch, "old.jsonl", at, epoch(at - 2 * hour))?;
+    assert!(
+        skipped(&scratch).is_empty(),
+        "a ledger untouched for two hours seeded a skip"
+    );
+    convicting_sibling(&scratch, "new.jsonl", at, epoch(at))?;
+    assert_eq!(skipped(&scratch), ["Amazon Bedrock"]);
+    let crowded = crate::scratch::Scratch::new("yi-seed-cap")?;
+    convicting_sibling(&crowded, "oldest.jsonl", at, epoch(at - 30 * 60_000))?;
+    for n in 0..20u64 {
+        let quiet = request(KIMI, (100, 40_000, 0), at, "Modal")?;
+        let path = crowded.join(format!("quiet-{n}.jsonl"));
+        std::fs::write(&path, serde_json::to_string(&quiet)?)?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(epoch(at - n * 1000))?;
+    }
+    assert!(
+        skipped(&crowded).is_empty(),
+        "the twenty-first newest ledger was read"
+    );
+    Ok(())
+}
+
+/// One error reply of `route` from `upstream` carrying `text`, at `at` ms.
+fn failed(
+    route: (&str, &str),
+    upstream: &str,
+    text: &str,
+    at: u64,
+) -> Result<Entry, Box<dyn Error>> {
+    let mut entry = request(route, (0, 0, 0), at, upstream)?;
+    if let Entry::Message {
+        message:
+            AgentMessage::Assistant {
+                stop_reason,
+                error_message,
+                ..
+            },
+        ..
+    } = &mut entry
+    {
+        *stop_reason = yi_types::message::StopReason::Error;
+        *error_message = Some(text.to_owned());
+    }
+    Ok(entry)
+}
+
+/// Dies with a host skipped for the request's own fault, or kept after two overloads: a 429 or
+/// a 5xx strikes the host that sent it, a 4xx such as a context overflow never does, and a reply
+/// that arrives whole starts the count over. The texts are ones live sessions recorded.
+#[test]
+fn only_overloads_and_gateway_errors_count_against_a_host() -> Result<(), Box<dyn Error>> {
+    let minute = 60_000;
+    let route = format!("{}/{}", KIMI.0, KIMI.1);
+    let overload = r#"HTTP 429: {"error":{"message":"Provider returned error","code":429,"metadata":{"provider_name":"BaseTen"}}}"#;
+    let overflow = r#"HTTP 400: {"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"context_length_exceeded","provider_name":"BaseTen"}}}"#;
+    let gateway = "Upstream error from Sail Research: no capacity available for this model right now (upstream Sail Research, code 502, provider_unavailable)";
+    let skipped = |entries: &[Entry]| -> Result<Vec<String>, Box<dyn Error>> {
+        let mut tracker = MissTracker::default();
+        entries.iter().for_each(|entry| {
+            tracker.observe_entry(entry);
+        });
+        Ok(tracker.advice().map_or_else(Vec::new, |advice| {
+            (advice.avoid(4 * minute, &route).iter())
+                .map(|host| (*host).to_owned())
+                .collect()
+        }))
+    };
+    assert_eq!(
+        skipped(&[
+            failed(KIMI, "BaseTen", overflow, 0)?,
+            failed(KIMI, "BaseTen", overflow, minute)?
+        ])?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        skipped(&[
+            failed(KIMI, "BaseTen", overload, 0)?,
+            request(KIMI, (100, 40_000, 0), minute, "BaseTen")?,
+            failed(KIMI, "BaseTen", overload, 2 * minute)?
+        ])?,
+        Vec::<String>::new(),
+        "a whole reply between two overloads starts the count over"
+    );
+    assert_eq!(
+        skipped(&[
+            failed(KIMI, "BaseTen", overload, 0)?,
+            failed(KIMI, "BaseTen", overload, minute)?
+        ])?,
+        ["BaseTen"]
+    );
+    assert_eq!(
+        skipped(&[
+            failed(KIMI, "Sail Research", gateway, 0)?,
+            failed(KIMI, "Sail Research", gateway, minute)?
+        ])?,
+        ["Sail Research"]
+    );
+    Ok(())
+}
+
+/// Session 01a24a96 (2026-12-04): Kimi on InferenceNet sent seven replies in a row whose every
+/// tool call failed validation. No other host served Kimi in that session, so the fold names the
+/// run and skips nothing: the model may be at fault.
+#[test]
+fn a_run_of_invalid_tool_calls_on_the_only_host_is_named_not_skipped() -> Result<(), Box<dyn Error>>
+{
+    let path = format!(
+        "{}/tests/fixtures/cache/kimi_inferencenet_bad_calls.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let route = format!("{}/{}", KIMI.0, KIMI.1);
+    let mut tracker = MissTracker::default();
+    let mut notices = Vec::new();
+    for line in std::fs::read_to_string(path)?.lines() {
+        tracker.observe_entry(&serde_json::from_str(line)?);
+        notices.extend(tracker.take_notice());
+    }
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .all(|n| n.contains("InferenceNet") && n.contains("not skipped")),
+        "{notices:?}"
+    );
+    let advice = tracker.advice().ok_or("no advice")?;
+    assert!(advice.avoid(u64::MAX / 2, &route).is_empty() && advice.avoid(0, &route).is_empty());
     Ok(())
 }

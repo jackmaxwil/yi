@@ -19,12 +19,12 @@ mod channel_e2e;
 mod check_probe;
 #[path = "support/checker.rs"]
 mod checker;
+mod checkpoint_turns;
 mod child_forks;
 mod child_trail;
 mod child_transcript;
 mod claims;
 mod classifier_e2e;
-mod claude_hooks;
 mod compaction_faux;
 mod documents;
 mod effort_session;
@@ -42,6 +42,8 @@ mod gate_battery;
 mod git_lane;
 mod goal_e2e;
 mod host_facts;
+mod hosts;
+mod image_update;
 mod injection_canary;
 mod ipython_faux;
 mod kept_rules;
@@ -116,6 +118,7 @@ mod seatbelt_support;
 mod secret_capture;
 mod session_faux;
 mod session_mail;
+mod session_tools;
 mod skills_e2e;
 mod snapshot_e2e;
 mod spec_e2e;
@@ -124,6 +127,7 @@ mod subagent_fuzz;
 mod supervisor;
 #[path = "support/family.rs"]
 mod support;
+mod tailnet;
 mod telemetry;
 mod title;
 mod todo_check;
@@ -152,6 +156,7 @@ mod web_search;
 #[path = "support/wiring.rs"]
 mod wiring;
 mod worker_prompt;
+mod workspace_binding;
 #[path = "support/worktree.rs"]
 mod worktree;
 mod write_scope;

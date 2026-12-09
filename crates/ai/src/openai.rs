@@ -29,8 +29,8 @@ pub struct OpenAiOptions {
     pub routing: Option<Value>,
     /// The upstream the session ledger pinned: a router is asked for that host first (#748).
     pub pin: Option<String>,
-    /// The upstream the session ledger saw write and never read: a router is asked to skip it.
-    pub avoid: Option<String>,
+    /// The upstreams the session ledger convicted: a router is asked to skip them.
+    pub avoid: Vec<String>,
     pub extra_headers: Vec<(String, String)>,
     /// A stored OAuth credential is on the wire (D191): a 401 names `yi login`.
     pub oauth: bool,
@@ -56,11 +56,10 @@ pub fn routing_params(model: &Model, options: &OpenAiOptions, schema: bool) -> O
         .as_deref()
         .and_then(slug)
         .filter(|_| !names("order"));
-    let avoid = options
-        .avoid
-        .as_deref()
-        .and_then(slug)
-        .filter(|_| !names("order") && !names("only"));
+    let avoid: Vec<String> = (options.avoid.iter())
+        .filter_map(|host| slug(host))
+        .filter(|_| !names("order") && !names("only"))
+        .collect();
     // Invariant: a schema only reaches a host that takes `response_format`; the rest ignore it.
     let schema = schema.then(|| ("require_parameters", json!(true)));
     for (key, value) in [schema, pin.map(|slug| ("order", json!([slug])))]
@@ -71,11 +70,14 @@ pub fn routing_params(model: &Model, options: &OpenAiOptions, schema: bool) -> O
             *slot = value;
         }
     }
-    if let Some(slug) = avoid
+    if !avoid.is_empty()
         && let Some(list) = field(&mut routing, "ignore", json!([])).and_then(Value::as_array_mut)
-        && !list.iter().any(|known| known == slug.as_str())
     {
-        list.push(json!(slug));
+        for slug in avoid {
+            if !list.iter().any(|known| known == slug.as_str()) {
+                list.push(json!(slug));
+            }
+        }
     }
     routing
 }
@@ -580,9 +582,51 @@ pub(crate) fn parse_chunk_usage(raw: &Value, model: &Model) -> Usage {
         && let Some(total) = serde_json::Number::from_f64(cost)
     {
         usage.cost.total = total;
+        split_charge(raw, cost, &mut usage);
     }
     usage.unknown = crate::request::nothing_reported(&usage);
     usage
+}
+
+/// Incident: Bedrock billed Kimi's cache writes while the catalog priced them at nothing, so the
+/// parts said $0 of a $1.69 charge; the host's own prompt and completion costs set the parts.
+fn split_charge(raw: &Value, charge: f64, usage: &mut Usage) {
+    let part = |number: &serde_json::Number| number.as_f64().unwrap_or(0.0);
+    let upstream = |key: &str| {
+        raw.get("cost_details")
+            .and_then(|details| details.get(key))
+            .and_then(Value::as_f64)
+    };
+    let (prompt, output) = match (
+        upstream("upstream_inference_prompt_cost"),
+        upstream("upstream_inference_completions_cost"),
+    ) {
+        (Some(prompt), Some(output)) => (prompt, output),
+        _ if usage.cache_write > 0 => {
+            let output = part(&usage.cost.output);
+            (charge - output, output)
+        }
+        _ => return,
+    };
+    let read = part(&usage.cost.cache_read).clamp(0.0, prompt.max(0.0));
+    let rest = (prompt - read).max(0.0);
+    // An unpriced write takes what input leaves; with no write, input is the whole rest.
+    let input = if usage.cache_write > 0 {
+        part(&usage.cost.input).min(rest)
+    } else {
+        rest
+    };
+    let cost = &mut usage.cost;
+    for (slot, value) in [
+        (&mut cost.input, input),
+        (&mut cost.output, output),
+        (&mut cost.cache_read, read),
+        (&mut cost.cache_write, rest - input),
+    ] {
+        if let Some(number) = serde_json::Number::from_f64(value.max(0.0)) {
+            *slot = number;
+        }
+    }
 }
 
 struct ToolSlot {

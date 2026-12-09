@@ -532,8 +532,7 @@ impl SubagentHost {
         let (trail, rows) =
             self.trail_admission(&session_name, &child_id, &child, &prompt, role, &standing);
 
-        let window = child.model().context_window;
-        let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, window);
+        let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, &model);
         reader::seed(&child, forked, seed);
         let session = Arc::new(child);
         self.options.family_live.enroll(&session);

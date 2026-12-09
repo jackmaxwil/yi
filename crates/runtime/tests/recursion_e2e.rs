@@ -3938,6 +3938,7 @@ pub(crate) fn root_wiring(
     (depth, max_depth): (u8, u8),
 ) -> yi_runtime::RuntimeWiring {
     yi_runtime::RuntimeWiring {
+        compact: Default::default(),
         provider,
         system_prompt: String::new(),
         tool_execution: ExecutionMode::Sequential,

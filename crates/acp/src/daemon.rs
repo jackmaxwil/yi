@@ -197,8 +197,7 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     if stopped_marker(socket).exists() {
         return None;
     }
-    let recorded = std::fs::read_to_string(invocation_marker(socket));
-    match recorded {
+    match std::fs::read_to_string(invocation_marker(socket)) {
         Ok(recorded) if flags.is_empty() => Some(recorded.lines().map(str::to_owned).collect()),
         _ => Some(flags.to_vec()),
     }
@@ -537,8 +536,9 @@ impl Supervisor {
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
-            "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" => self.pair_code(client, id),
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -866,6 +866,7 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -887,8 +888,7 @@ impl Supervisor {
 )]
 pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
+    std::process::Command::new(std::env::current_exe()?)
         .arg("serve")
         .arg("--socket")
         .arg(socket)
@@ -1333,7 +1333,7 @@ mod tests {
         supervisor.clients.insert(7, sink);
         let binary = std::env::current_exe().map_err(|error| error.to_string())?;
         let frame = json!({"params": {"cwd": "/repo/", "binary": binary.display().to_string()}});
-        supervisor.replace(7, Some(json!(1)), &frame).await;
+        supervisor.replace(7, Some(json!(1)), &frame, false).await;
         let reply = replies.try_recv().map_err(|error| error.to_string())?;
         assert!(reply.contains("no worker serves /repo/"), "{reply}");
         assert!(supervisor.workers.is_empty(), "a worker was spawned");

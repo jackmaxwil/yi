@@ -18,10 +18,11 @@ use yd_core::command::by_kind::{
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
-use yd_core::ids::{CommandId, PaneId, WindowId};
+use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::step::commands::PIN;
 use yd_core::tokens::Tokens;
 
 use crate::chrome::tabs;
@@ -182,6 +183,12 @@ fn attached(hub: &Hub, thing: &Thing) -> bool {
     things.iter().any(|kept| kept.address == thing.address)
 }
 
+fn pinned(hub: &Hub, thing: &Thing) -> bool {
+    let threads = &hub.model.wire.threads;
+    let thread = threads.get(&ThreadId::new(thing.address.id()));
+    thing.kind() == Kind::Thread && thread.is_some_and(|thread| thread.pinned.is_some())
+}
+
 /// The words at an item's right: its key, its own words, or the turn that wrote the thing.
 fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
     match item.hint {
@@ -280,8 +287,11 @@ fn icon(named: Named) -> &'static Icon {
         Named::Panel => &tabs::PANEL,
         Named::Out => &tabs::OUT,
         Named::X => &tabs::X,
+        Named::Pin => &PIN_ICON,
     }
 }
+
+static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
 
 static RELOAD: Icon = line_icon!(
     "reload",
@@ -311,6 +321,8 @@ impl Drawn<'_> {
         let thing = &self.open.thing;
         let label = if item.command == ATTACH && attached(self.hub, thing) {
             "Remove from chat"
+        } else if item.command == PIN && pinned(self.hub, thing) {
+            "Unpin"
         } else {
             item.label
         };

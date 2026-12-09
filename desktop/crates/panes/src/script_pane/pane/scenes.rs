@@ -12,9 +12,9 @@ use super::{library, settle};
 
 pub const MANIFEST: &str = include_str!("fixtures/plugin.json");
 /// Version 6 of the pane, before "Make retries stand out".
-pub const BEFORE: &str = include_str!("fixtures/pane.v6.luau");
-pub const SOURCE: &str = include_str!("fixtures/pane.luau");
-pub const BROKEN: &str = include_str!("fixtures/broken.luau");
+pub const BEFORE: &str = include_str!("fixtures/pane.v6.js");
+pub const SOURCE: &str = include_str!("fixtures/pane.js");
+pub const BROKEN: &str = include_str!("fixtures/broken.js");
 pub const ANSWER: &str = include_str!("fixtures/queue.json");
 pub const NAME: &str = "queue-depth";
 pub const URL: &str = "http://ci-ubuntu:9100/queue";

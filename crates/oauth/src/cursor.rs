@@ -30,23 +30,8 @@ impl Default for Pace {
 }
 
 fn uuid_v4() -> Result<String> {
-    let mut bytes = pkce::random_bytes(16).map_err(crate::Error::from)?;
-    if let Some(clock) = bytes.get_mut(6) {
-        *clock = (*clock & 0x0f) | 0x40;
-    }
-    if let Some(variant) = bytes.get_mut(8) {
-        *variant = (*variant & 0x3f) | 0x80;
-    }
-    let hex = pkce::hex(&bytes);
-    let take = |start: usize, len: usize| hex.chars().skip(start).take(len).collect::<String>();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        take(0, 8),
-        take(8, 4),
-        take(12, 4),
-        take(16, 4),
-        take(20, 12)
-    ))
+    let bytes = pkce::random_bytes(16).map_err(crate::Error::from)?;
+    Ok(crate::clients::uuid_from(&bytes))
 }
 
 pub fn login_url(challenge: &str, uuid: &str) -> String {

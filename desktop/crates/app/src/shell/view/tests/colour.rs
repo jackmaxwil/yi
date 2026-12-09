@@ -61,13 +61,16 @@ fn painted(runtime: &Runtime<Win>, kind: f32, key: &str) -> Result<Vec<[f32; 4]>
     Ok(of.filter(|i| inside(&i.rect)).map(|i| i.fill).collect())
 }
 
-/// Whether one of `fills` is `c`, as drawn straight or with its alpha multiplied in.
+/// Whether one of `fills` is `c`, as drawn straight, with its alpha multiplied in, or encoded
+/// for the gamma-space blending Rune draws a window with by default.
 fn holds(fills: &[[f32; 4]], c: Color) -> bool {
     let near = |a: f32, b: f32| (a - b).abs() < 0.004;
+    let srgb = c.premul_srgb(1.0);
     fills.iter().any(|f| {
         let straight = near(f[0], c.r) && near(f[1], c.g) && near(f[2], c.b);
         let premul = near(f[0], c.r * c.a) && near(f[1], c.g * c.a) && near(f[2], c.b * c.a);
-        near(f[3], c.a) && (straight || premul)
+        let encoded = near(f[0], srgb[0]) && near(f[1], srgb[1]) && near(f[2], srgb[2]);
+        near(f[3], c.a) && (straight || premul || encoded)
     })
 }
 

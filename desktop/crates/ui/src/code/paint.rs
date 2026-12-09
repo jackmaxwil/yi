@@ -290,8 +290,13 @@ impl Painted {
 
     /// The colour runs as spans, in the theme's code, diff and terminal colours.
     pub fn spans(&self, tokens: &Tokens) -> Vec<Span> {
+        // Incident: every tool row built both tables each view run, uncoloured or not.
+        if self.runs.is_empty() {
+            return Vec::new();
+        }
         let look = Look::of(tokens);
-        let palette = Palette::new(tokens);
+        let term = self.runs.iter().any(|(_, ink)| matches!(ink, Ink::Term(_)));
+        let palette = term.then(|| Palette::new(tokens));
         let run = |(range, ink): &(Range<usize>, Ink)| {
             let span = Span::new(range.start, range.end);
             let paint = |c: Color| Some(span.clone().color(c));
@@ -304,7 +309,7 @@ impl Painted {
                 Ink::File => paint(colour(tokens.string)),
                 Ink::Line => paint(colour(tokens.number)),
                 Ink::Error => paint(look.bad),
-                Ink::Term(c) => palette.rgb(*c).and_then(paint),
+                Ink::Term(c) => palette.as_ref().and_then(|p| p.rgb(*c)).and_then(paint),
             }
         };
         self.runs.iter().filter_map(run).collect()

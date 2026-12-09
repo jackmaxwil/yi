@@ -30,6 +30,12 @@ impl App {
             self.absorb_suggest(session, *ask, reply);
             return true;
         }
+        if let RequestKind::Steer(Some((session, text))) = kind {
+            if reply.get("error").is_some() {
+                self.fan_out(session, || UiEvent::Reply(Reply::Untaken(text.clone())));
+            }
+            return true;
+        }
         false
     }
 
