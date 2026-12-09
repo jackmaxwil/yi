@@ -739,7 +739,6 @@ fn yi_loop_default() -> yi_runtime::ExecutionMode {
 }
 
 mod login;
-mod mcp_hooks;
 mod shells;
 use shells::{run_console_command, run_serve_command, run_tui_command};
 
@@ -756,12 +755,8 @@ fn mcp_fast_path() {
         }
         let raw: Vec<String> = std::env::args().skip(2).collect();
         let token_store = mcp.and_then(|mcp| mcp.token_store.as_deref());
-        let hooks = mcp_hooks::McpHooks::load();
-        let hooks = hooks
-            .as_ref()
-            .map(|hooks| hooks as &dyn yi_mcp_cli::CallHooks);
         let version = env!("ARCHITECTURE_VERSION");
-        std::process::exit(yi_mcp_cli::run(&raw, token_store, hooks, version));
+        std::process::exit(yi_mcp_cli::run(&raw, token_store, version));
     }
 }
 
