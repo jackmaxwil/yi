@@ -37,8 +37,8 @@ const START_EVERY: Duration = Duration::from_secs(10);
 const PROTOCOL: u64 = 2;
 /// The id of the client's own `initialize`; the model's requests are numbers.
 const HELLO: &str = "hello";
-/// The `_yi/*` revisions this client speaks, sent in `initialize`'s `_meta.yi` as Yi's
-/// `AcpHello` (#2811, not yet on main) spells them.
+/// The `_yi/*` revisions this client speaks, sent in `initialize`'s `_meta.yi` as Yi's `AcpHello`
+/// (#2811) spells them; its optional Yi version is left out, as this app has none to give.
 const REVISIONS: &[u32] = &[1];
 
 /// The app's clock, read on the client's threads to stamp what arrives.
@@ -48,14 +48,16 @@ pub type Starter = Box<dyn FnMut(&Path) -> io::Result<()> + Send>;
 
 /// Opens a byte stream to the server; the client asks again after every loss.
 pub trait Link: Send {
-    /// One attempt. The error is what the app is told while there is no connection.
+    /// One attempt; it bounds its own time, since the client sets no limit on it.
+    /// The error is what the app is told while there is no connection.
     fn open(&mut self) -> Result<Stream, Down>;
 }
 
 /// One open connection, in halves.
 pub struct Stream {
     pub read: Box<dyn Read + Send>,
-    /// Each line is flushed once written, so a buffered stream may be handed over.
+    /// Each line is flushed once written. Writes must time out on a stalled peer: the
+    /// client has no limit of its own, and a write that never returns holds its thread.
     pub write: Box<dyn Write + Send>,
     /// Ends the connection both ways: a reader parked in `read` returns, and writes fail.
     pub close: Arc<dyn Fn() + Send + Sync>,
@@ -115,7 +117,6 @@ impl UnixLink {
 impl Link for UnixLink {
     fn open(&mut self) -> Result<Stream, Down> {
         let stream = UnixStream::connect(&self.socket).map_err(|_| self.start())?;
-        self.started = None;
         let failed = |error: io::Error| Down::Handshake(error.to_string());
         stream.set_write_timeout(Some(WRITE)).map_err(failed)?;
         let read = stream.try_clone().map_err(failed)?;
@@ -494,9 +495,8 @@ impl Supervisor {
 
 /// The `initialize` line: protocol 2, this client's name and version, and its `_yi/*` revisions.
 fn initialize(client: &str) -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    let info = json!({"name": client, "version": version});
-    let yi = json!({"version": version, "revisions": REVISIONS});
+    let info = json!({"name": client, "version": env!("CARGO_PKG_VERSION")});
+    let yi = json!({"revisions": REVISIONS});
     let params = json!({"protocolVersion": PROTOCOL, "clientInfo": info, "_meta": {"yi": yi}});
     json!({"jsonrpc": "2.0", "id": HELLO, "method": "initialize", "params": params}).to_string()
 }
