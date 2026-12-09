@@ -9,6 +9,7 @@ mod commands;
 mod contain;
 mod debug;
 mod doctor;
+mod early;
 mod fetch;
 mod host;
 mod lanes;
@@ -19,11 +20,13 @@ mod plan;
 mod plugin;
 mod roles;
 mod rpc;
+mod secret_cmd;
 mod sessions;
 mod setup;
 mod stats;
 mod todo;
 mod tool_import;
+mod trust;
 mod tty;
 mod update;
 mod user_config;
@@ -37,8 +40,8 @@ use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 use args::{Args, Resume, parse_args};
 use lanes::{SHUTDOWN_GRACE, claim_lane, configured_lanes, end_host, release_lane};
 use user_config::{
-    acp_session_kind, config, configured_auto_background, configured_roles, home, load_config,
-    refreshed, reload_config,
+    acp_session_kind, config, configured_auto_background, configured_roles, home, last_good_notice,
+    load_config, refreshed, reload_config,
 };
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
@@ -482,58 +485,6 @@ fn run_plan(args: &Args) -> i32 {
     plan::run(&args.prompt, &options)
 }
 
-fn run_trust(args: &Args) -> i32 {
-    let cwd = effective_cwd(args);
-    let root = yi_runtime::ext::git_root(&cwd).unwrap_or(cwd.clone());
-    let gate = yi_runtime::TrustGate::new(home());
-    match args.prompt.trim() {
-        "list" => {
-            for (root, count) in gate.grants() {
-                println!("{root}  ({count} sources)");
-            }
-            0
-        }
-        "revoke" => match gate.revoke(&root) {
-            Ok(()) => {
-                println!("revoked trust for {}", root.display());
-                0
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                1
-            }
-        },
-        "" => {
-            let sources = yi_runtime::ext::contributions(&root, home());
-            if sources.is_empty() {
-                println!("{} contributes no instructions or packs", root.display());
-                return 0;
-            }
-            for (source, _) in &sources {
-                println!("grant {source}");
-            }
-            match gate.grant(&root, &sources) {
-                Ok(()) => {
-                    println!(
-                        "{} is trusted; its text reads as configuration until it changes",
-                        root.display()
-                    );
-                    0
-                }
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    1
-                }
-            }
-        }
-        other => {
-            eprintln!("usage: yi trust [list|revoke] (no argument grants the current repository)");
-            eprintln!("error: unknown argument {other}");
-            2
-        }
-    }
-}
-
 /// Would this run, and why. The same `decide()` the tool seam calls, so the
 /// answer is the decision itself.
 fn run_gate(args: &Args) -> i32 {
@@ -787,9 +738,6 @@ fn yi_ai_key(provider: &str) -> Option<yi_runtime::auth::Secret> {
 fn yi_loop_default() -> yi_runtime::ExecutionMode {
     yi_runtime::ExecutionMode::Sequential
 }
-fn mcp_enabled() -> bool {
-    config().mcp.as_ref().and_then(|mcp| mcp.enabled) == Some(true)
-}
 
 mod login;
 mod mcp_hooks;
@@ -799,18 +747,16 @@ use shells::{run_console_command, run_serve_command, run_tui_command};
 /// `yi mcp` answers before argument parsing: it takes the raw argv the one-shot CLI owns.
 fn mcp_fast_path() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        if !mcp_enabled() {
+        let config = config();
+        let mcp = config.mcp.as_ref();
+        if mcp.and_then(|mcp| mcp.enabled) != Some(true) {
             eprintln!(
                 "error: mcp is disabled; set {{\"mcp\": {{\"enabled\": true}}}} in ~/.yi/config.json"
             );
             std::process::exit(2);
         }
         let raw: Vec<String> = std::env::args().skip(2).collect();
-        let config = config();
-        let token_store = config
-            .mcp
-            .as_ref()
-            .and_then(|mcp| mcp.token_store.as_deref());
+        let token_store = mcp.and_then(|mcp| mcp.token_store.as_deref());
         let hooks = mcp_hooks::McpHooks::load();
         let hooks = hooks
             .as_ref()
@@ -821,9 +767,7 @@ fn mcp_fast_path() {
 }
 
 fn main() {
-    let _ran = [contain::early, doctor::early, update::early, host::early].map(|early| early());
-    plugin::early();
-    local::early();
+    early::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
         std::process::exit(2);
@@ -969,6 +913,7 @@ fn run_acp(args: &Args) -> i32 {
                     mode: args.mode,
                 })
         }),
+        notice: std::sync::Arc::new(last_good_notice),
     };
     yi_acp::run_acp(options, runtime)
 }

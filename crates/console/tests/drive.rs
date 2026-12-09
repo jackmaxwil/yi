@@ -1266,6 +1266,56 @@ fn reconnect_wipes_and_replays() -> TestResult {
     )
 }
 
+/// The request id of the prompt the link lost, which its resend must carry again.
+static LOST_PROMPT: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+fn lose_prompt(frame: &Value) -> Vec<Value> {
+    let id = frame.pointer("/params/_meta/yi/requestId").cloned();
+    *LOST_PROMPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+    Vec::new()
+}
+
+fn resent_prompt(frame: &Value) -> Vec<Value> {
+    let lost = LOST_PROMPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = frame.pointer("/params/_meta/yi/requestId");
+    match id.is_some_and(|id| id.is_string() && Some(id) == lost.as_ref()) {
+        true => prompt_stream(frame),
+        false => vec![ok(frame, json!({}))],
+    }
+}
+
+/// Dies with a prompt lost with the link: one the daemon never answered is sent again on the next
+/// link, under the request id it was first sent with, so a worker that did insert it answers once.
+#[test]
+fn a_prompt_the_link_lost_is_resent_with_its_request_id() -> TestResult {
+    run(
+        "resend",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", lose_prompt),
+            Step::Close,
+            Step::Accept,
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/prompt", resent_prompt),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         type run the tests\n\
+         key enter\n\
+         wait-frame 8000 streamed answer\n\
+         quit\n",
+    )
+}
+
 /// The ledger's totals as the worker sends them on a root replay's last frame.
 fn priced(mut frames: Vec<Value>) -> Vec<Value> {
     if let Some(update) = frames
@@ -5125,8 +5175,8 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
-         type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
+         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 100▌\n\
+         key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",

@@ -146,6 +146,10 @@ fn choose(input: &mut dyn BufRead, out: &mut dyn Write, title: &str, options: &[
     }
 }
 
+pub(crate) fn hidden_line(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, String> {
+    ask_secret(input, out, "")
+}
+
 fn ask_secret(
     input: &mut dyn BufRead,
     out: &mut dyn Write,

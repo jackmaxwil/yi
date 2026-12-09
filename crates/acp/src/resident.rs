@@ -227,6 +227,7 @@ mod tests {
                 request: Some(json!({"id": "pending"})),
                 schema: None,
                 queued: false,
+                request_id: None,
             },
             crate::update::PendingPrompt {
                 text: "acknowledged".to_owned(),
@@ -234,6 +235,7 @@ mod tests {
                 request: None,
                 schema: None,
                 queued: false,
+                request_id: None,
             },
         ]));
         let sink: LineSink = std::sync::Arc::new(|_| {});
@@ -302,6 +304,7 @@ mod tests {
             lent: HashMap::new(),
             wake: sender.downgrade(),
             defaults: Arc::new(|| None),
+            notice: Arc::new(|| None),
             build: Arc::new(|_, _, _, _| Err("not built".to_owned())),
             admit: Arc::new(|_| Ok(crate::Admitted::default())),
             launched: HashMap::new(),

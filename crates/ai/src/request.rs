@@ -751,10 +751,29 @@ pub fn fail_message(output: &mut AgentMessage, text: &str) -> crate::EventOut {
         *stop_reason = StopReason::Error;
         *error_message = Some(text.to_owned());
     }
+    if let Some(upstream) = error_upstream(text) {
+        let named = matches!(output, AgentMessage::Assistant { diagnostics, .. }
+            if diagnostics.iter().flatten().any(|d| d.diagnostic_type == "upstream"));
+        if !named {
+            note_upstream(output, &upstream);
+        }
+    }
     crate::EventOut::Error {
         reason: StopReason::Error,
         error: output.clone(),
     }
+}
+
+/// The host OpenRouter names in an error body (`error.metadata.provider_name`), so a refusal
+/// before the stream still says whose it was.
+fn error_upstream(text: &str) -> Option<String> {
+    let body = text.get(text.find('{')?..)?;
+    let value: serde_json::Value = serde_json::Deserializer::from_str(body)
+        .into_iter()
+        .next()?
+        .ok()?;
+    let name = value.pointer("/error/metadata/provider_name")?.as_str()?;
+    Some(name.to_owned())
 }
 
 pub fn terminal_event(output: AgentMessage) -> crate::EventOut {
