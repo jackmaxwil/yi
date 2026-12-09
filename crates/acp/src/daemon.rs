@@ -18,6 +18,7 @@ mod host;
 mod lend;
 mod mail;
 mod manage;
+mod peer;
 mod pending;
 mod replay;
 use client::spawn_client;
@@ -42,6 +43,8 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
+    /// `serve --relay`: the relay this daemon dials and waits at, so paired laptops reach it.
+    pub relay: Option<String>,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a
@@ -289,6 +292,7 @@ pub(crate) struct Supervisor {
     pub(crate) input: mpsc::UnboundedSender<Input>,
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
+    peers: Option<peer::Peers>,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
@@ -532,6 +536,7 @@ impl Supervisor {
             "_yi/local" => self.local(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/pair_code" => self.pair_code(client, id),
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -927,6 +932,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             settings_tail: None,
             next_request: 0,
             swap: crate::swap::Swaps::default(),
+            peers: None,
             input: input_tx.clone(),
         };
         supervisor
@@ -934,6 +940,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .image
             .pin(&supervisor.options.socket, !adopt);
         let mut served = handover::Served::new(listener, ledger_writer);
+        supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
         handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
         mail::poll(&supervisor.options.session_dir, input_tx.clone());
         if let Err(error) = served.accept(input_tx.clone()) {
@@ -1046,6 +1053,7 @@ mod tests {
                 session_dir: PathBuf::new(),
                 adopt: false,
                 upgrade_when_stale: false,
+                relay: None,
             },
             ledger,
             workers: HashMap::new(),
@@ -1060,6 +1068,7 @@ mod tests {
             settings_tail: None,
             next_request: 0,
             swap: crate::swap::Swaps::default(),
+            peers: None,
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
@@ -1494,7 +1503,8 @@ mod tests {
             .expect("connect");
         let (server, _) = listener.accept().await.expect("accept");
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        spawn_client(server, 7, input_tx);
+        let (read, write) = server.into_split();
+        spawn_client(read, write, 7, input_tx);
         let Some(Input::Client(_, sink)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };

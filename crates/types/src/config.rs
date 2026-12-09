@@ -69,6 +69,9 @@ pub struct UserConfig {
     pub check: Option<CheckConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
+    /// `hosts`: other machines' daemons by name, each reached over ssh or paired through the relay.
+    pub hosts: Option<std::collections::BTreeMap<String, HostConfig>>,
+    pub relay: Option<RelayConfig>,
     pub skills: Option<SkillsConfig>,
     pub classifier: Option<ClassifierConfig>,
     pub permissions: Option<PermissionsConfig>,
@@ -625,6 +628,22 @@ pub enum ApprovalMode {
 pub struct NodeConfig {
     pub slots: Option<std::num::NonZeroU8>,
     pub isolation: Option<Vec<String>>,
+}
+
+/// One entry of `hosts`: `ssh` is the destination `ssh` takes; `noiseKey` is the public key a
+/// `yi host pair` pinned, which every later connection through the relay must prove.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostConfig {
+    pub ssh: Option<String>,
+    pub noise_key: Option<crate::pairing::NoiseKey>,
+}
+
+/// `relay.url`: the `host:port` of the `yi relay` both a paired host and its laptop dial.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelayConfig {
+    pub url: Option<String>,
 }
 
 /// `spend.alertTokens`, `spend.alertUsd` (a session and its children) and `spend.dayAlertUsd`

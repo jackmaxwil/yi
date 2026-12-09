@@ -867,3 +867,10 @@ daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::the_right_code_pins_each_sides_key_on_the_other`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_wrong_code_pins_nothing_on_either_side`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::an_expired_code_is_refused_with_its_reason`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_code_pairs_once_and_its_second_use_is_refused`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::an_unpaired_key_is_refused_before_any_acp_byte_and_a_paired_one_carries_bytes`
+daemon (ACP-router supervisor + worker/root) | `host_pair::after_forget_the_laptop_no_longer_connects_to_that_host`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code`

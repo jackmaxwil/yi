@@ -27,6 +27,8 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi sessions` | list, show, or remove stored sessions |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
+| `yi host` | pair with a host by its code, forget it, or connect to it |
+| `yi daemon` | show a pairing code on this host, or unpair a client |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
@@ -70,6 +72,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--accept-kernel-loss` | with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
+| `--relay` | with serve: wait at the relay so paired laptops reach this daemon |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
 | `--lanes` | claim a lane in a headless or cassette run |
 | `--solo` | bare yi opens the tui, not the console |

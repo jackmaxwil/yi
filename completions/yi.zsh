@@ -24,6 +24,8 @@ _yi() {
         'sessions:list, show, or remove stored sessions'
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
+        'host:pair with a host by its code, forget it, or connect to it'
+        'daemon:show a pairing code on this host, or unpair a client'
         'worker:swap a running worker for a fresh binary'
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
@@ -66,6 +68,7 @@ _yi() {
         '--if-running[with worker replace: no daemon is a success]'
         '--accept-kernel-loss[with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back]'
         '--socket[daemon socket path]:path:_files'
+        '--relay[with serve: wait at the relay so paired laptops reach this daemon]'
         '--headless[drive the tui or console without a terminal]'
         '--lanes[claim a lane in a headless or cassette run]'
         '--solo[bare yi opens the tui, not the console]'
@@ -93,6 +96,8 @@ _yi() {
         rest)
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
+                host) _values 'subcommand' pair forget connect ;;
+                daemon) _values 'subcommand' pair unpair ;;
                 worker) _values 'subcommand' replace ;;
             esac
             ;;

@@ -74,6 +74,8 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mail.hopLimit` | letters a chain between sessions may run before a send is refused; unset is 20. | daemon restart |
 | `node.slots` | cap on live kernels this machine holds at once; unset is unlimited. | daemon restart |
 | `node.isolation` | placements a spawn may ask for; edit in config.json. | daemon restart |
+| `hosts` | other machines' daemons by name, each reached over ssh or paired through the relay; yi host pair adds one; edit in config.json. | next session |
+| `relay.url` | host:port of the yi relay a paired host and its laptop dial; unset is the built-in relay. | daemon restart |
 | `lanes.enabled` | start each root session in its own worktree. | next session |
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |

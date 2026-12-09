@@ -19,6 +19,7 @@ mod json_salvage_prefix;
 mod lease;
 mod mail;
 mod oauth_files;
+mod pairing;
 mod plan_doc;
 mod plan_row;
 mod scratch_drop;

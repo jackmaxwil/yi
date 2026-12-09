@@ -2,18 +2,17 @@
 //! the parse below keeps one copy and the worker never sees the other.
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::{CLIENT_QUEUE, ClientId, Input, error_frame};
 
 pub(super) fn spawn_client(
-    stream: UnixStream,
+    read: impl AsyncRead + Unpin + Send + 'static,
+    mut write: impl AsyncWrite + Unpin + Send + 'static,
     client: ClientId,
     input: mpsc::UnboundedSender<Input>,
 ) {
-    let (read, mut write) = stream.into_split();
     let (sink, mut outgoing) = mpsc::channel::<String>(CLIENT_QUEUE);
     // Invariant: weak, so dropping the daemon's sink still closes this client's socket.
     let refuse = sink.downgrade();

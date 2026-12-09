@@ -1,0 +1,651 @@
+//! The laptop-to-host channel: pairing is Noise `XXpsk3` keyed by the typed code, every later
+//! connection Noise `KK` between pinned keys, over the stream the relay joined; ACP runs inside.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use snow::{Builder, HandshakeState, TransportState};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use yi_types::pairing::{KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode};
+
+const PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
+const KK: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
+pub const CODE_LIFE: Duration = Duration::from_secs(600);
+const HANDSHAKE: Duration = Duration::from_secs(30);
+const FRAME: usize = 65_535;
+const TAG: usize = 16;
+const OPEN_PAIR: u8 = 1;
+const OPEN_CONNECT: u8 = 2;
+const GO: u8 = 0;
+const REFUSED: u8 = 1;
+
+#[derive(Clone, Copy)]
+pub enum Side {
+    Daemon,
+    Client,
+}
+
+fn key_path(home: &Path, side: Side) -> PathBuf {
+    let name = match side {
+        Side::Daemon => "daemon.json",
+        Side::Client => "client.json",
+    };
+    home.join(".yi/keys").join(name)
+}
+
+fn paired_path(home: &Path) -> PathBuf {
+    home.join(".yi/paired.json")
+}
+
+/// This side's long-lived key pair, made on first use and kept owner-only.
+pub fn keys(home: &Path, side: Side) -> Result<KeyFile, String> {
+    let path = key_path(home, side);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        return serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()));
+    }
+    let made = noise(KK)?
+        .generate_keypair()
+        .map_err(|error| error.to_string())?;
+    let key = |bytes: &[u8]| <[u8; 32]>::try_from(bytes).map(NoiseKey);
+    let (Ok(public), Ok(private)) = (key(&made.public), key(&made.private)) else {
+        return Err("the Noise library made a key that is not 32 bytes".to_owned());
+    };
+    let file = KeyFile {
+        version: 1,
+        public,
+        private,
+        extra: Default::default(),
+    };
+    let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    write_private(&path, &text).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(file)
+}
+
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(dir)?;
+    let staging = dir.join(format!(".pair.{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&staging)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&staging, path)
+}
+
+pub fn paired(home: &Path) -> PairedClients {
+    let text = std::fs::read_to_string(paired_path(home)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(PairedClients {
+        version: 1,
+        ..Default::default()
+    })
+}
+
+fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
+    let path = paired_path(home);
+    write_private(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// `yi daemon unpair <name>`: false when no client of that name was paired.
+pub fn unpair(home: &Path, name: &str) -> Result<bool, String> {
+    let mut list = paired(home);
+    let gone = list.clients.remove(name).is_some();
+    if gone {
+        save_paired(home, &list)?;
+    }
+    Ok(gone)
+}
+
+fn noise<'a>(pattern: &str) -> Result<Builder<'a>, String> {
+    let params = pattern
+        .parse()
+        .map_err(|error| format!("{pattern}: {error:?}"))?;
+    Ok(Builder::new(params))
+}
+
+fn derive(code: &PairingCode, info: &'static [u8]) -> Result<[u8; 32], String> {
+    let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, b"yi pairing v1");
+    let mut out = [0u8; 32];
+    let info = [info];
+    salt.extract(code.as_str().as_bytes())
+        .expand(&info, ring::hkdf::HKDF_SHA256)
+        .and_then(|okm| okm.fill(&mut out))
+        .map_err(|_| "HKDF refused a 32-byte key".to_owned())?;
+    Ok(out)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The relay id a pairing waits under: only someone holding the code can name it.
+pub fn pairing_rendezvous(code: &PairingCode) -> Result<String, String> {
+    derive(code, b"rendezvous").map(|id| hex(&id))
+}
+
+/// The relay id a paired host waits under for every later connection.
+#[must_use]
+pub fn host_rendezvous(key: &NoiseKey) -> String {
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        &[b"yi host v1".as_slice(), &key.0].concat(),
+    );
+    hex(digest.as_ref())
+}
+
+pub fn mint() -> Result<PairingCode, String> {
+    let mut bytes = [0u8; 10];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .map_err(|_| "the system random source failed".to_owned())?;
+    Ok(PairingCode::from_random(bytes))
+}
+
+/// The host's one live code: it ends at its first use or after [`CODE_LIFE`], whichever is first.
+#[derive(Default)]
+pub struct Pairing(Mutex<Option<(PairingCode, Instant)>>);
+
+impl Pairing {
+    pub fn mint(&self) -> Result<PairingCode, String> {
+        let code = mint()?;
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((code.clone(), Instant::now()));
+        Ok(code)
+    }
+
+    fn take(&self) -> Result<PairingCode, String> {
+        let taken = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match taken {
+            Some((code, at)) if at.elapsed() < CODE_LIFE => Ok(code),
+            Some(_) => Err("the pairing code expired; run `yi daemon pair` on the host for a new one".to_owned()),
+            None => Err("no pairing code is open, or it was used; run `yi daemon pair` on the host for a new one".to_owned()),
+        }
+    }
+}
+
+async fn send<W: AsyncWrite + Unpin>(write: &mut W, bytes: &[u8]) -> Result<(), String> {
+    let len = u16::try_from(bytes.len())
+        .map_err(|_| format!("a frame of {} bytes is past 65535", bytes.len()))?;
+    let framed = [len.to_be_bytes().as_slice(), bytes].concat();
+    write
+        .write_all(&framed)
+        .await
+        .map_err(|error| error.to_string())?;
+    write.flush().await.map_err(|error| error.to_string())
+}
+
+async fn recv<R: AsyncRead + Unpin>(read: &mut R) -> Result<Vec<u8>, String> {
+    let mut len = [0u8; 2];
+    read.read_exact(&mut len)
+        .await
+        .map_err(|_| "the other side closed the connection".to_owned())?;
+    let mut frame = vec![0u8; usize::from(u16::from_be_bytes(len))];
+    read.read_exact(&mut frame)
+        .await
+        .map_err(|_| "the other side closed the connection mid-frame".to_owned())?;
+    Ok(frame)
+}
+
+async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    state: &mut HandshakeState,
+    stream: &mut S,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; FRAME];
+    while !state.is_handshake_finished() {
+        if state.is_my_turn() {
+            let len = state
+                .write_message(&[], &mut buf)
+                .map_err(|error| error.to_string())?;
+            send(stream, buf.get(..len).unwrap_or_default()).await?;
+        } else {
+            let frame = recv(stream).await?;
+            state.read_message(&frame, &mut buf).map_err(|_| {
+                "the handshake failed: the other side does not hold the same code or key".to_owned()
+            })?;
+        }
+    }
+    Ok(())
+}
+
+async fn say<S: AsyncRead + AsyncWrite + Unpin>(
+    transport: &mut TransportState,
+    stream: &mut S,
+    hello: &PairHello,
+) -> Result<(), String> {
+    let text = serde_json::to_vec(hello).map_err(|error| error.to_string())?;
+    let mut buf = vec![0u8; FRAME];
+    let len = transport
+        .write_message(&text, &mut buf)
+        .map_err(|error| error.to_string())?;
+    send(stream, buf.get(..len).unwrap_or_default()).await
+}
+
+async fn hear<S: AsyncRead + AsyncWrite + Unpin>(
+    transport: &mut TransportState,
+    stream: &mut S,
+) -> Result<PairHello, String> {
+    let frame = recv(stream).await?;
+    let mut buf = vec![0u8; FRAME];
+    let len = transport
+        .read_message(&frame, &mut buf)
+        .map_err(|_| "the pairing failed: the other side does not hold the same code".to_owned())?;
+    serde_json::from_slice(buf.get(..len).unwrap_or_default()).map_err(|error| error.to_string())
+}
+
+fn remote(state: &HandshakeState) -> Result<NoiseKey, String> {
+    let key = state
+        .get_remote_static()
+        .ok_or("the handshake named no key")?;
+    <[u8; 32]>::try_from(key)
+        .map(NoiseKey)
+        .map_err(|_| "the other side's key is not 32 bytes".to_owned())
+}
+
+/// What a host does with a connection the relay joined: a pairing pins the client and ends;
+/// a connection from a pinned key becomes a plaintext stream for the daemon.
+pub enum Served {
+    Paired(String),
+    Admitted(String, DuplexStream),
+}
+
+/// Invariant: a key not on the list is refused before the handshake, so no ACP byte is read.
+pub async fn host<S>(
+    mut stream: S,
+    home: &Path,
+    pairing: &Pairing,
+    me: &PairHello,
+) -> Result<Served, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let opener = tokio::time::timeout(HANDSHAKE, recv(&mut stream))
+        .await
+        .map_err(|_| format!("no opening frame in {} s", HANDSHAKE.as_secs()))??;
+    let keys = keys(home, Side::Daemon)?;
+    match opener.split_first() {
+        Some((&OPEN_PAIR, [])) => {
+            let code = match pairing.take() {
+                Ok(code) => code,
+                Err(why) => return refuse(&mut stream, why).await,
+            };
+            send(&mut stream, &[GO]).await?;
+            let mut state = noise(PAIR)?
+                .local_private_key(&keys.private.0)
+                .psk(3, &derive(&code, b"psk")?)
+                .prologue(b"yi pair v1")
+                .build_responder()
+                .map_err(|error| error.to_string())?;
+            tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
+                .await
+                .map_err(|_| "the pairing handshake took too long".to_owned())??;
+            let client = remote(&state)?;
+            let mut transport = state
+                .into_transport_mode()
+                .map_err(|error| error.to_string())?;
+            say(&mut transport, &mut stream, me).await?;
+            let them = hear(&mut transport, &mut stream).await?;
+            let mut list = paired(home);
+            let at = crate::daemon::now_ms();
+            let entry = PairedClient {
+                key: client,
+                paired_ms: at,
+                extra: Default::default(),
+            };
+            list.clients.insert(them.name.clone(), entry);
+            save_paired(home, &list)?;
+            Ok(Served::Paired(them.name))
+        }
+        Some((&OPEN_CONNECT, key)) => {
+            let Ok(key) = <[u8; 32]>::try_from(key).map(NoiseKey) else {
+                return refuse(&mut stream, "a malformed key".to_owned()).await;
+            };
+            let list = paired(home);
+            let Some((name, _)) = list.clients.iter().find(|(_, client)| client.key == key) else {
+                let why = format!(
+                    "this device is not paired with {}; run `yi host pair` with a fresh code from the host",
+                    me.name
+                );
+                return refuse(&mut stream, why).await;
+            };
+            let name = name.clone();
+            send(&mut stream, &[GO]).await?;
+            let mut state = noise(KK)?
+                .local_private_key(&keys.private.0)
+                .remote_public_key(&key.0)
+                .prologue(&[b"yi kk v1".as_slice(), &key.0].concat())
+                .build_responder()
+                .map_err(|error| error.to_string())?;
+            tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
+                .await
+                .map_err(|_| "the connection handshake took too long".to_owned())??;
+            let transport = state
+                .into_transport_mode()
+                .map_err(|error| error.to_string())?;
+            Ok(Served::Admitted(name, tunnel(transport, stream)))
+        }
+        _ => refuse(&mut stream, "an unknown opening frame".to_owned()).await,
+    }
+}
+
+async fn refuse<S: AsyncWrite + Unpin>(stream: &mut S, why: String) -> Result<Served, String> {
+    let _told = send(stream, &[[REFUSED].as_slice(), why.as_bytes()].concat()).await;
+    Err(why)
+}
+
+async fn verdict<S: AsyncRead + Unpin>(stream: &mut S) -> Result<(), String> {
+    let frame = recv(stream).await?;
+    match frame.split_first() {
+        Some((&GO, [])) => Ok(()),
+        Some((&REFUSED, why)) => Err(format!(
+            "the host refused: {}",
+            String::from_utf8_lossy(why)
+        )),
+        _ => Err("the host answered with an unknown frame".to_owned()),
+    }
+}
+
+/// The laptop's half of pairing: returns what the host said about itself and its key.
+pub async fn pair<S>(
+    mut stream: S,
+    home: &Path,
+    code: &PairingCode,
+    me: &PairHello,
+) -> Result<(PairHello, NoiseKey), String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let keys = keys(home, Side::Client)?;
+    send(&mut stream, &[OPEN_PAIR]).await?;
+    verdict(&mut stream).await?;
+    let mut state = noise(PAIR)?
+        .local_private_key(&keys.private.0)
+        .psk(3, &derive(code, b"psk")?)
+        .prologue(b"yi pair v1")
+        .build_initiator()
+        .map_err(|error| error.to_string())?;
+    tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
+        .await
+        .map_err(|_| "the pairing handshake took too long".to_owned())??;
+    let host = remote(&state)?;
+    let mut transport = state
+        .into_transport_mode()
+        .map_err(|error| error.to_string())?;
+    let them = hear(&mut transport, &mut stream).await?;
+    say(&mut transport, &mut stream, me).await?;
+    Ok((them, host))
+}
+
+/// The laptop's half of every later connection: a plaintext stream to the host's daemon.
+pub async fn connect<S>(mut stream: S, home: &Path, host: &NoiseKey) -> Result<DuplexStream, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let keys = keys(home, Side::Client)?;
+    send(
+        &mut stream,
+        &[[OPEN_CONNECT].as_slice(), &keys.public.0].concat(),
+    )
+    .await?;
+    verdict(&mut stream).await?;
+    let mut state = noise(KK)?
+        .local_private_key(&keys.private.0)
+        .remote_public_key(&host.0)
+        .prologue(&[b"yi kk v1".as_slice(), &keys.public.0].concat())
+        .build_initiator()
+        .map_err(|error| error.to_string())?;
+    tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
+        .await
+        .map_err(|_| "the connection handshake took too long".to_owned())??;
+    let transport = state
+        .into_transport_mode()
+        .map_err(|error| error.to_string())?;
+    Ok(tunnel(transport, stream))
+}
+
+/// Plaintext in, ciphertext frames out, and back: the returned end is an ordinary byte stream.
+fn tunnel<S>(transport: TransportState, stream: S) -> DuplexStream
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (ours, theirs) = tokio::io::duplex(FRAME);
+    let (mut plain_read, mut plain_write) = tokio::io::split(ours);
+    let (mut net_read, mut net_write) = tokio::io::split(stream);
+    let transport = Arc::new(Mutex::new(transport));
+    let sealer = Arc::clone(&transport);
+    tokio::spawn(async move {
+        let (mut chunk, mut sealed) = (vec![0u8; FRAME - TAG], vec![0u8; FRAME]);
+        while let Ok(read) = plain_read.read(&mut chunk).await {
+            let Some(plain) = chunk.get(..read).filter(|plain| !plain.is_empty()) else {
+                break;
+            };
+            let len = sealer
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .write_message(plain, &mut sealed);
+            let Ok(len) = len else { break };
+            if send(&mut net_write, sealed.get(..len).unwrap_or_default())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = net_write.shutdown().await;
+    });
+    tokio::spawn(async move {
+        let mut plain = vec![0u8; FRAME];
+        while let Ok(frame) = recv(&mut net_read).await {
+            let len = transport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .read_message(&frame, &mut plain);
+            let Ok(len) = len else { break };
+            if plain_write
+                .write_all(plain.get(..len).unwrap_or_default())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let _ = plain_write.shutdown().await;
+    });
+    theirs
+}
+
+/// The name, system and architecture this machine pairs under.
+pub async fn hello() -> PairHello {
+    let named = tokio::process::Command::new("hostname")
+        .arg("-s")
+        .output()
+        .await;
+    let name = named
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "host".to_owned());
+    PairHello {
+        name,
+        os: std::env::consts::OS.to_owned(),
+        arch: std::env::consts::ARCH.to_owned(),
+        extra: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn home(name: &str) -> Result<PathBuf, std::io::Error> {
+        let dir = std::env::temp_dir().join(format!("yi-pair-{name}-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    fn named(name: &str) -> PairHello {
+        PairHello {
+            name: name.to_owned(),
+            os: "linux".to_owned(),
+            arch: "aarch64".to_owned(),
+            extra: Default::default(),
+        }
+    }
+
+    /// Both halves of one pairing over an in-memory pipe, as the relay would join them.
+    async fn run_pairing(
+        host_home: &Path,
+        laptop_home: &Path,
+        pairing: &Pairing,
+        typed: &PairingCode,
+    ) -> (
+        Result<Served, String>,
+        Result<(PairHello, NoiseKey), String>,
+    ) {
+        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
+        let (forge, laptop) = (named("forge"), named("laptop"));
+        tokio::join!(
+            host(host_end, host_home, pairing, &forge),
+            pair(laptop_end, laptop_home, typed, &laptop),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_right_code_pins_each_sides_key_on_the_other() -> TestResult {
+        let (host_home, laptop_home) = (home("right-host")?, home("right-laptop")?);
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(matches!(served, Ok(Served::Paired(ref name)) if name == "laptop"));
+        let (host_said, host_key) = paired_with?;
+        assert_eq!(host_said.name, "forge");
+        assert_eq!(host_key, keys(&host_home, Side::Daemon)?.public);
+        let pinned = paired(&host_home)
+            .clients
+            .get("laptop")
+            .map(|client| client.key);
+        assert_eq!(pinned, Some(keys(&laptop_home, Side::Client)?.public));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_wrong_code_pins_nothing_on_either_side() -> TestResult {
+        let (host_home, laptop_home) = (home("wrong-host")?, home("wrong-laptop")?);
+        let pairing = Pairing::default();
+        let _shown = pairing.mint()?;
+        let typed = PairingCode::parse("000-000-000-000-000")?;
+        let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &typed).await;
+        assert!(served.is_err(), "the host accepted a wrong code");
+        assert!(
+            paired_with.is_err(),
+            "the laptop believed a wrong code paired"
+        );
+        assert!(paired(&host_home).clients.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_expired_code_is_refused_with_its_reason() -> TestResult {
+        let (host_home, laptop_home) = (home("expired-host")?, home("expired-laptop")?);
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let stale = Instant::now()
+            .checked_sub(CODE_LIFE + Duration::from_secs(1))
+            .ok_or("clock too young")?;
+        *pairing.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((code.clone(), stale));
+        let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(matches!(served, Err(ref why) if why.contains("expired")));
+        assert!(
+            matches!(paired_with, Err(ref why) if why.contains("the pairing code expired")),
+            "{paired_with:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_code_pairs_once_and_its_second_use_is_refused() -> TestResult {
+        let (host_home, laptop_home) = (home("twice-host")?, home("twice-laptop")?);
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (first, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(first.is_ok(), "{:?}", first.err());
+        let (second, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(second.is_err(), "the same code paired twice");
+        assert!(
+            matches!(paired_with, Err(ref why) if why.contains("was used")),
+            "{paired_with:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unpaired_key_is_refused_before_any_acp_byte_and_a_paired_one_carries_bytes()
+    -> TestResult {
+        let (host_home, laptop_home) = (home("kk-host")?, home("kk-laptop")?);
+        let host_key = keys(&host_home, Side::Daemon)?.public;
+        let (pairing, forge) = (Pairing::default(), named("forge"));
+        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
+        let (served, joined) = tokio::join!(
+            host(host_end, &host_home, &pairing, &forge),
+            connect(laptop_end, &laptop_home, &host_key),
+        );
+        assert!(
+            matches!(served, Err(ref why) if why.contains("not paired")),
+            "a stranger's key was admitted"
+        );
+        assert!(matches!(joined, Err(ref why) if why.contains("not paired with forge")));
+
+        let code = pairing.mint()?;
+        let (paired_now, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(paired_now.is_ok());
+        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
+        let (served, joined) = tokio::join!(
+            host(host_end, &host_home, &pairing, &forge),
+            connect(laptop_end, &laptop_home, &host_key),
+        );
+        let (Ok(Served::Admitted(name, mut at_host)), Ok(mut at_laptop)) = (served, joined) else {
+            return Err("a paired key was refused".into());
+        };
+        assert_eq!(name, "laptop");
+        at_laptop.write_all(b"{\"jsonrpc\":\"2.0\"}\n").await?;
+        let mut line = [0u8; 18];
+        at_host.read_exact(&mut line).await?;
+        assert_eq!(&line, b"{\"jsonrpc\":\"2.0\"}\n");
+
+        assert!(unpair(&host_home, "laptop")?);
+        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
+        let (served, _) = tokio::join!(
+            host(host_end, &host_home, &pairing, &forge),
+            connect(laptop_end, &laptop_home, &host_key),
+        );
+        assert!(served.is_err(), "an unpaired client still connected");
+        Ok(())
+    }
+
+    #[test]
+    fn the_key_file_is_owner_only() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = home("mode")?;
+        let made = keys(&dir, Side::Client)?;
+        let path = key_path(&dir, Side::Client);
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            keys(&dir, Side::Client)?,
+            made,
+            "a second call made a new key"
+        );
+        Ok(())
+    }
+}
