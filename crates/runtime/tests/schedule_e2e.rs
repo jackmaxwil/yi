@@ -205,6 +205,8 @@ async fn a_heartbeat_due_mid_compaction_is_deferred() -> TestResult {
         enabled: true,
         reserve_tokens: yi_context::Tokens(1_000),
         keep_recent_tokens: yi_context::Tokens(10),
+        threshold_below: yi_context::Tokens(0),
+        ..yi_context::Settings::default()
     });
     session.prompt("please do the thing with sufficient text here")?;
     session.wait_idle().await;
@@ -1626,6 +1628,7 @@ fn wired_root(root: &std::path::Path, reply: &str) -> Result<AgentSession, Box<d
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             system_prompt: String::new(),
             cwd,
             home,

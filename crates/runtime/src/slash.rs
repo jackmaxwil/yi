@@ -503,6 +503,7 @@ mod tests {
             enabled: true,
             reserve_tokens: yi_context::Tokens(16_384),
             keep_recent_tokens: yi_context::Tokens(keep_recent_tokens),
+            ..yi_context::Settings::default()
         });
         session
     }

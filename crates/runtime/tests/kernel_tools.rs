@@ -543,6 +543,7 @@ async fn an_attached_session_answers_tool_calls_and_stores_their_rows() -> Resul
     let _host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: ExecutionMode::Sequential,
