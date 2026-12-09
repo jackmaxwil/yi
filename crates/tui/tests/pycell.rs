@@ -32,6 +32,7 @@ fn cell(details: serde_json::Value, status: ToolStatus) -> ToolCell {
         elapsed_ms: 0,
         calls: 1,
         details,
+        pictures: Vec::new(),
     }
 }
 

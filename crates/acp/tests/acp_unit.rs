@@ -1056,6 +1056,38 @@ fn show_bridge_writes_the_request_and_reads_the_clients_answer() -> TestResult {
     Ok(())
 }
 
+/// Dies with a hand-off the client never sees as `_yi/handoff`, a line it would type other than
+/// the one the runtime composed, or a pane's answer lost on the way back.
+#[test]
+fn handoff_bridge_writes_the_request_and_reads_the_clients_answer() -> TestResult {
+    use yi_types::acp::AcpHandoffResult;
+    let pending: Pending = std::sync::Arc::new(std::sync::Mutex::new(Some(
+        std::collections::HashMap::new(),
+    )));
+    let reply = json!({"result": {"opened": false, "note": "No terminal pane here."}});
+    let (sink, seen) = showing(&pending, Some(reply));
+    let passer = yi_acp::bridge_passer("s1".to_owned(), sink, pending.clone(), 20);
+    let ask = yi_runtime::HandoffAsk {
+        stop: None,
+        handoff: yi_runtime::HandoffId(7),
+        line: "gh auth login; exit",
+        cwd: std::path::Path::new("/repo"),
+    };
+    let want = AcpHandoffResult {
+        opened: false,
+        note: Some("No terminal pane here.".to_owned()),
+    };
+    assert_eq!(passer(&ask), Some(want));
+    let log = seen.lock().map_err(|error| error.to_string())?;
+    let request = log.first().ok_or("no request was written")?;
+    assert_eq!(request["method"], "_yi/handoff");
+    assert_eq!(
+        request["params"],
+        json!({"sessionId": "s1", "handoff": 7, "line": "gh auth login; exit", "cwd": "/repo"})
+    );
+    Ok(())
+}
+
 /// A show never holds a turn: with no answer it gives up after its polls, an error from a
 /// client that cannot show is no answer either, and a stopped session releases it at once.
 #[test]

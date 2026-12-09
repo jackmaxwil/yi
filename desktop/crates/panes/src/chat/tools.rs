@@ -496,9 +496,11 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
     });
     let lost = (call.state == ToolState::Lost).then(|| lost(&key, tokens));
     let opened = shown.then(|| opened(frame, &key, call));
+    let pictures = crate::chat::pictures::returned(&key, call);
     col()
         .w_full()
         .child(step)
+        .children(pictures)
         .children(measure)
         .children(receipt)
         .children(lost)

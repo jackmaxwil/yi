@@ -486,6 +486,9 @@ impl Running {
     /// only its feed instance, so the tab is found among the terminal panes' state.
     pub fn shell(&self, feed: FeedId) -> Option<(Screen, Spawn)> {
         let shared = self.hub.upgrade()?;
+        if let Ok(mut hub) = shared.try_borrow_mut() {
+            yd_ui::term::view::state::hand_off(&mut hub, feed);
+        }
         let (pane, screen, cwd, project) = {
             let hub = shared.try_borrow().ok()?;
             let panes = hub.model.grid.panes.iter();

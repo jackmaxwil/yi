@@ -183,6 +183,7 @@ fn cell(call: &PlanCall) -> Result<ToolCell, Box<dyn Error>> {
         elapsed_ms: 5,
         calls: 1,
         details: json!({ "plan": serde_json::to_value(call)? }),
+        pictures: Vec::new(),
     })
 }
 

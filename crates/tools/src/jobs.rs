@@ -327,10 +327,10 @@ impl Jobs {
             .map(|(id, job)| render(*id, job))
     }
 
-    pub(crate) fn report_for(&self, id: JobId, owner: Option<JobOwner>) -> Option<JobReport> {
+    pub fn report_for(&self, id: JobId, owner: Option<JobOwner>) -> Option<JobReport> {
         self.lock()
             .get(&id.0)
-            .filter(|job| owned_by(job, owner))
+            .filter(|job| !job.retired && owned_by(job, owner))
             .map(|job| render(id.0, job))
     }
 
@@ -340,6 +340,19 @@ impl Jobs {
         let jobs = self.lock();
         let job = jobs.get(&id.0).ok_or(JobError::UnknownJob(id))?;
         Ok(job.live.since(cursor))
+    }
+
+    pub fn output_since_for(
+        &self,
+        id: JobId,
+        owner: Option<JobOwner>,
+        cursor: u64,
+    ) -> Result<OutputChunk, JobError> {
+        let jobs = self.lock();
+        let job = jobs
+            .get(&id.0)
+            .filter(|job| !job.retired && owned_by(job, owner));
+        Ok(job.ok_or(JobError::UnknownJob(id))?.live.since(cursor))
     }
 
     /// Terminates the child and its group; a job that already settled is left

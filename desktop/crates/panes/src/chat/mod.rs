@@ -5,6 +5,7 @@ pub mod composer;
 pub mod messages;
 mod notices;
 pub mod pane;
+mod pictures;
 pub(crate) mod plan;
 pub mod states;
 pub mod tools;
