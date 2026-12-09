@@ -10,7 +10,7 @@ use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
-use crate::reduce::threads::{Run, Thread};
+use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
 use crate::wire::replay::Sync;
@@ -51,6 +51,12 @@ pub struct Wire {
     pub dropped: u64,
     /// The server has answered a thread list: an empty one now means it has none.
     pub listed: bool,
+    /// The options New chat picked, `(option, value)`: the next new thread is set to them.
+    pub starting: Vec<(String, String)>,
+    /// The option values the server's last `session/new` answered with, before any pick.
+    pub defaults: Vec<(String, String)>,
+    /// New chat's checkout, `(project, path)`: [`crate::reduce::step::commands::CHECKOUT`].
+    pub checkout: Option<(String, String)>,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -101,10 +107,12 @@ pub enum Link {
 pub enum Asked {
     /// The threads of one folder, or with none the server's live ones.
     Threads(Option<String>),
-    /// A new thread in `cwd`, and the prompt to send it once it exists.
+    /// A new thread in `cwd`, and the options it is set to and the prompt it is sent once
+    /// it exists.
     New {
         cwd: String,
         first: Vec<Value>,
+        set: Vec<(String, String)>,
     },
     Resume(ThreadId),
     Prompt {
@@ -117,6 +125,15 @@ pub enum Asked {
     Fork(ThreadId),
     Rewind(ThreadId),
     Slash(ThreadId),
+    /// The thread's plan ledger, for `/plantree`.
+    Plan(ThreadId),
+    /// A next prompt for the thread: `_yi/suggest`.
+    Suggest(ThreadId),
+    /// A draft rewritten before it is sent: `_yi/rewrite`.
+    Rewrite {
+        thread: ThreadId,
+        draft: String,
+    },
     /// A child agent's conversation, replayed into its thread's stream.
     Child {
         thread: ThreadId,
@@ -188,6 +205,7 @@ impl Asked {
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
+                set: Vec::new(),
             },
             (request::PROMPT, Some(thread)) => Self::Prompt {
                 thread,
@@ -200,6 +218,9 @@ impl Asked {
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::PLAN, Some(thread)) => Self::Plan(thread),
+            (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
+            (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
             (request::CHILD_REPLAY, Some(thread)) => Self::Child {
                 thread,
                 child: AgentId::new(text("/childId").unwrap_or_default()),
@@ -213,6 +234,13 @@ impl Asked {
 }
 
 impl Wire {
+    /// The value each option of the next new thread gets: New chat's pick, else the server's.
+    pub fn fresh(&self) -> Vec<(String, String)> {
+        let picked = |id: &String| self.starting.iter().any(|(option, _)| option == id);
+        let unpicked = self.defaults.iter().filter(|(id, _)| !picked(id));
+        self.starting.iter().chain(unpicked).cloned().collect()
+    }
+
     /// The wire's own clock: never earlier than the latest time an event carried.
     pub(crate) fn clock(&mut self, at: Millis) -> Millis {
         self.seen = self.seen.max(at);
@@ -232,6 +260,11 @@ impl Wire {
                     (thread.unseen_listed, thread.unseen_here) = (0, 0);
                 }
             }
+            Asked::Plan(thread) => {
+                if let Some(thread) = self.threads.get_mut(thread) {
+                    thread.ledger = Some(Ledger::Asked);
+                }
+            }
             Asked::Threads(_)
             | Asked::Settings
             | Asked::Manage
@@ -245,6 +278,8 @@ impl Wire {
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Slash(_)
+            | Asked::Suggest(_)
+            | Asked::Rewrite { .. }
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }

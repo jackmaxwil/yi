@@ -70,10 +70,6 @@ fn system_prompt(length: RewriteLength, guidance: Option<&str>) -> String {
     }
 }
 
-fn body(source: &str) -> &str {
-    crate::plan::import::split_frontmatter(source).map_or(source, |(_, body)| body)
-}
-
 pub(crate) fn clip_message(text: &str, cap: usize, role: &str, suffix: &str) -> String {
     let total = text.chars().count();
     if total <= cap {
@@ -171,9 +167,9 @@ impl Rewriter {
         let skill = (crate::skills::discover(&self.cwd, &self.home).into_iter())
             .find(|skill| &skill.name == name)
             .ok_or_else(|| format!("rewrite.skill names `{name}`, which no skill root holds"))?;
-        let source = std::fs::read_to_string(&skill.path)
-            .map_err(|error| format!("rewrite.skill `{name}` cannot be read: {error}"))?;
-        Ok(Some(body(&source).to_owned()))
+        crate::skills::authorized_body(&self.cwd, &self.home, &skill)
+            .map(Some)
+            .map_err(|error| format!("rewrite.skill `{name}` cannot be used: {error}"))
     }
 
     pub async fn rewrite(
@@ -270,7 +266,8 @@ impl crate::session::AgentSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{MESSAGE_CHARS, body, excerpt, request, system_prompt, with_original};
+    use super::{MESSAGE_CHARS, excerpt, request, system_prompt, with_original};
+    use crate::skills::body;
     use yi_types::config::RewriteLength;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
