@@ -1,4 +1,6 @@
 ---
+version: 0.1382.0
+decisions: D830
 issue: Refs #1908
 decision: skill selection is local only and never calls the remote classifier; command approval and injection screening keep their configured classifier (amends D297, D497 and D518) | the owner selected local-only skill routing, and the deployed skill consumer fired 14 times while erroring 2,978 times | restore SkillClassifier, its RuleEngine slot and its attach branch
 ledger-: skill classifier

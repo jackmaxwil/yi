@@ -1,4 +1,6 @@
 ---
+version: 0.1400.0
+decisions: D850, D851, D852
 issue: Refs #2682
 shares: #2705 rewind turns build on the session-tools branch; this PR does not rework its lines
 shares: #2724 rewind turns add a checkpoint wire case beside this PR's changes
