@@ -97,7 +97,7 @@ _yi() {
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
                 worker) _values 'subcommand' replace ;;
-                daemon) _values 'subcommand' send status upgrade remove ;;
+                daemon) _values 'subcommand' send status upgrade remove checkout ;;
             esac
             ;;
     esac
