@@ -57,7 +57,12 @@ echo $! > "$HOME/.yi/toolchain.pid""#;
 
 pub(crate) fn early() {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    if words.first().map(String::as_str) != Some("daemon") {
+    let verbs = ["send", "status"];
+    if words.first().map(String::as_str) != Some("daemon")
+        || !words
+            .get(1)
+            .is_some_and(|verb| verbs.contains(&verb.as_str()))
+    {
         return;
     }
     let code = match run(&words[1..]) {
