@@ -24,6 +24,7 @@ pub mod fetch;
 mod file_cache;
 pub mod gate;
 pub mod goal;
+pub mod handoff;
 pub mod history;
 pub mod host;
 pub mod journal;
@@ -103,6 +104,7 @@ pub use compaction::{CompactStatus, Compactor};
 pub type Deliver = std::sync::Arc<dyn Fn(yi_types::message::AgentMessage) + Send + Sync>;
 pub use client_tool::{ClientAnswer, ClientCall, ClientCaller, check_lent};
 pub use ext::{ExtOptions, Host as ExtensionHost, Trust, TrustGate};
+pub use handoff::{HandoffAsk, HandoffId, Passer};
 pub use kernel::{
     HostRegistry, KernelService, KernelServiceOptions, compaction_notice, restore_notice_text,
 };
@@ -138,6 +140,7 @@ pub use yi_ai::roots;
 pub use yi_ai::search;
 pub use yi_kernel::bootstrap::{python_root, unpack_embedded_python};
 pub use yi_kernel::tarball;
+pub use yi_session::replace_file;
 
 /// Stops shell jobs whose reaper would otherwise end with this process.
 pub fn kill_running_jobs() {

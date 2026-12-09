@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::yi_bin::yi_command;
-
 /// Incident: a daemon on the real HOME started the owner's real classifier sidecar.
 pub fn spawn_daemon(dir: &Path) -> Result<(Child, PathBuf), Box<dyn Error>> {
     let home = dir.join("home");
@@ -22,8 +20,18 @@ pub fn spawn_daemon_with(
     home: &Path,
     flags: &[&str],
 ) -> Result<(Child, PathBuf), Box<dyn Error>> {
+    spawn_daemon_from(crate::yi_bin::yi_command(home), dir, home, flags)
+}
+
+/// A server started by `command`, which may name a copy of the binary where an install puts it.
+pub fn spawn_daemon_from(
+    mut command: std::process::Command,
+    dir: &Path,
+    home: &Path,
+    flags: &[&str],
+) -> Result<(Child, PathBuf), Box<dyn Error>> {
     let socket = dir.join("yi.sock");
-    let child = yi_command(home)
+    let child = command
         .args([
             "serve",
             "--socket",

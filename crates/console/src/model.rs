@@ -9,6 +9,7 @@ use yi_types::status_mark::StatusMark;
 
 use crate::app::port::RemotePort;
 use crate::layout::{PaneId, PaneIds, TileLayout};
+pub use crate::primes::Primes;
 
 pub use yi_types::wire::SessionId;
 
@@ -178,6 +179,7 @@ pub enum Link {
 /// Solo's chat bound to one pane: the same `App`, fed over the daemon link.
 pub struct Chat {
     pub app: yi_tui::app::App,
+    pub(crate) pages: crate::app::browser::LinkedCache,
     pub port: RemotePort,
     pub orb: yi_tui::orb::Tick,
     pub phase: usize,
@@ -272,53 +274,7 @@ pub enum PaneContent {
     Browser(Box<crate::browser::BrowserPane>),
 }
 
-pub struct Editor {
-    pub path: String,
-    pub text: Box<tui_textarea::TextArea<'static>>,
-    pub dirty: bool,
-    pub mtime: Option<std::time::SystemTime>,
-    pub stale: bool,
-    pub scroll_top: usize,
-    /// Drawn columns scrolled off the left edge; a long line is reached by sliding, not wrapping.
-    pub scroll_left: usize,
-    pub widest: Option<usize>,
-    pub lang: Option<String>,
-    pub primed: Option<(usize, yi_tui::highlight::Lang)>,
-    pub last_cursor: (usize, usize),
-    pub crlf: bool,
-    pub final_newline: bool,
-    pub workdir: String,
-}
-
-impl Editor {
-    pub fn primed_lang(&mut self) -> Option<yi_tui::highlight::Lang> {
-        let fresh = || self.lang.as_deref().and_then(yi_tui::highlight::lang_for);
-        let (from, mut lang) = match self.primed.take() {
-            Some((at, lang)) if at <= self.scroll_top => (at, lang),
-            _ => (0, fresh()?),
-        };
-        for line in self
-            .text
-            .lines()
-            .get(from..self.scroll_top)
-            .unwrap_or_default()
-        {
-            yi_tui::highlight::tokens(line, &mut lang);
-        }
-        self.primed = Some((self.scroll_top, lang.clone()));
-        Some(lang)
-    }
-
-    pub fn gutter(&self) -> usize {
-        self.text
-            .lines()
-            .len()
-            .max(1)
-            .to_string()
-            .len()
-            .saturating_add(1)
-    }
-}
+pub use crate::editor_model::{Editor, RowsKey};
 
 pub struct FileDiff {
     pub patch: String,
@@ -518,6 +474,7 @@ pub struct ConsoleState {
     /// reply's running flag is older than what the pane already knows.
     pub edged: std::collections::BTreeSet<SessionId>,
     pub auto_side: bool,
+    pub auto_watch: bool,
     pub title: Option<yi_tui::title::Scene>,
     pub title_start: std::time::Instant,
     pub title_frame: Option<std::time::Instant>,
@@ -586,6 +543,7 @@ impl ConsoleState {
             side_opened: std::collections::BTreeSet::new(),
             edged: std::collections::BTreeSet::new(),
             auto_side: true,
+            auto_watch: false,
             title: None,
             title_start: std::time::Instant::now(),
             title_frame: None,

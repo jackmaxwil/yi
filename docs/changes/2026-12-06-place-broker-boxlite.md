@@ -25,7 +25,7 @@ shares: #2656 both add arms or rows to config.md, settings.json, settings.rs; bo
 ledger=: place broker | 9.2 | optional | M | M | a cell starts, runs commands in, copies files to and from, limits the network of and removes a microVM with `yi.boxlite`; the host starts it, asks the person before a box gets the open internet, a published port, more than 4 cpus or 4096 MiB or another machine (yolo skips the ask), and removes every box when the session ends or a later session finds its owner dead (`place::tests`, T1; `a_real_microvm_runs_a_command_moves_a_file_through_tmp_and_goes_away`, T2 when boxlite answers)
 ledger=: isolation boxlite | 9.2 | optional | M | M | `--isolation boxlite:<image>` and `rlm.run(isolation="boxlite:<image>")` run a root's or a child's bash, checks and cells in a microVM over its lane, merged like a worktree, the box gone with the child (`node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`, T2 when boxlite answers)
 ledger=: hosts | 9.2 | optional | L | M | `hosts` in config names machines a box may start on over ssh (`yi.boxlite.run(on="build1")`, `yi.place.open("run://build1/boxlite/<image>")`); the key never reaches an ssh command line (`place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`, T1 over a fake ssh)
-raise: crate runtime +2471, crate tools +78, crate types +96, crate tui +469, tests +880, comments +42
+raise: crate runtime +2471, crate tools +83, crate types +96, crate tui +469, tests +880, comments +42
 ---
 Yi can now run work in a microVM. A new `yi.boxlite` in the kernel starts a box from any image
 (a Kali box works), runs commands in it, copies files in and out, limits its network and removes it,

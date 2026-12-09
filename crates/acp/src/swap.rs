@@ -16,9 +16,9 @@ use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_fra
 
 pub(crate) const BUSY: i64 = -32000;
 const INVALID_PARAMS: i64 = -32602;
-const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
-const RESTORE_TIMEOUT: Duration = Duration::from_secs(60);
-const SWAP_ID: &str = "swap_";
+pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const RESTORE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const SWAP_ID: &str = "swap_";
 const RESTORE_ID: &str = "restore_";
 
 /// Per-root replacement state: the binary a root was last replaced with is what later spawns of
@@ -29,6 +29,25 @@ pub(crate) struct Swaps {
     pub(crate) next_generation: u64,
     next_id: u64,
     active: HashMap<String, Swap>,
+    pub(crate) image: crate::daemon::handover::Image,
+    /// The file a handover onto failed; a connect does not try that same file again.
+    pub(crate) upgrade_failed: Option<crate::daemon::handover::Stamp>,
+    pub(crate) pending: Option<crate::daemon::handover::Pending>,
+    /// The file the last probe passed, so a held upgrade's retries do not start it again.
+    pub(crate) probed: Option<crate::daemon::handover::Stamp>,
+    /// Set from the accept's pause until it resumes: client requests are refused, not served.
+    pub(crate) retiring: bool,
+}
+
+impl Swaps {
+    pub(crate) fn active_root(&self) -> Option<&str> {
+        self.active.keys().next().map(String::as_str)
+    }
+
+    pub(crate) fn fresh_id(&mut self) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id
+    }
 }
 
 struct Swap {
@@ -88,24 +107,26 @@ fn executable(path: &str) -> Result<PathBuf, String> {
 }
 
 /// Worker stderr lands here, owner-only beside the socket; /dev/null kept a worker's dying words.
-fn worker_log(socket: &std::path::Path) -> Stdio {
+pub(crate) fn open_log(socket: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let path = socket.with_extension("worker.log");
-    let log = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(path);
-    log.map_or_else(|_| Stdio::null(), Stdio::from)
+        .open(socket.with_extension("worker.log"))
+}
+
+pub(crate) fn worker_log(socket: &std::path::Path) -> Stdio {
+    open_log(socket).map_or_else(|_| Stdio::null(), Stdio::from)
 }
 impl Supervisor {
-    /// Invariant: the binary a root was last replaced with outranks `current_exe`, which is
-    /// the daemon's own build and would bring the superseded worker back.
+    /// Invariant: the binary a root was last replaced with outranks the server's own image path,
+    /// which would bring the superseded worker back.
     pub(crate) fn spawn_worker(&mut self, root: &str) -> Result<(), String> {
         let _span = yi_types::trace::span("daemon.spawn_worker").arg("root", root);
         let exe = match self.swap.binaries.get(root) {
             Some(binary) => binary.clone(),
-            None => std::env::current_exe().map_err(|error| error.to_string())?,
+            None => self.swap.image.spawned().to_path_buf(),
         };
         let mut command = tokio::process::Command::new(exe);
         command
@@ -204,13 +225,27 @@ impl Supervisor {
             .is_some_and(|swap| swap.stage == Stage::Exiting && swap.generation == generation)
     }
 
-    /// `_yi/worker_replace {cwd, binary}`: the developer verb's one request.
+    /// `_yi/worker_replace {cwd, binary}` replaces one root's worker; `{}` the whole server.
     pub(crate) async fn replace(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let asked: AcpWorkerReplaceParams = crate::method::parse(crate::method::params_of(frame));
-        let (Some(root), Some(binary)) = (asked.cwd, asked.binary) else {
-            let refused = "_yi/worker_replace takes a cwd and a binary";
-            return self.send_client(client, error_frame(id, INVALID_PARAMS, refused));
+        let (root, binary) = match (asked.cwd, asked.binary) {
+            (Some(root), Some(binary)) => (root, binary),
+            (None, None) if self.swap.image.stale().is_none() => {
+                let path = self.swap.image.path.display();
+                let refused = format!("already serving {path}; nothing was replaced");
+                return self.send_client(client, error_frame(id, BUSY, &refused));
+            }
+            (None, None) => {
+                let accept = asked.accept_kernel_loss;
+                let whole = crate::daemon::handover::Trigger::Asked(client, id, accept);
+                let _queued = self.input.send(Input::Upgrade(whole));
+                return;
+            }
+            _ => {
+                let refused = "_yi/worker_replace takes a cwd and a binary";
+                return self.send_client(client, error_frame(id, INVALID_PARAMS, refused));
+            }
         };
         if let Some(swap) = self.swap.active.get(&root) {
             let busy = format!(
@@ -234,8 +269,7 @@ impl Supervisor {
             );
             return self.send_client(client, error_frame(id, INVALID_PARAMS, &refused));
         };
-        self.swap.next_id = self.swap.next_id.wrapping_add(1);
-        let replacement = self.swap.next_id;
+        let replacement = self.swap.fresh_id();
         self.swap.active.insert(
             root.clone(),
             Swap {
@@ -467,7 +501,7 @@ impl Supervisor {
 
     /// Tells every attached client its session must resume from the ledger, and answers the
     /// session ids the new generation holds.
-    fn notify_replaced(
+    pub(crate) fn notify_replaced(
         &mut self,
         root: &str,
         generation: u64,
@@ -496,7 +530,7 @@ impl Supervisor {
 
 impl AcpState {
     /// Every reason this worker may not be replaced, named; empty means it may.
-    pub(crate) fn replace_blockers(&self) -> Vec<String> {
+    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool) -> Vec<String> {
         let mut blockers: Vec<String> = self
             .building
             .keys()
@@ -517,7 +551,7 @@ impl AcpState {
                 if kernel.user_cell_running() {
                     blockers.push(format!("session {id} is running a kernel cell"));
                 }
-                if kernel.lossy() {
+                if kernel.lossy() && !accept_kernel_loss {
                     blockers.push(format!(
                         "session {id} has a kernel variable its snapshot cannot hold"
                     ));
@@ -549,12 +583,13 @@ impl AcpState {
         blockers
     }
 
-    /// `_yi/prepare_replace`: the inventory first, then a checked flush of every kernel so the
-    /// next worker boots the same variables. An idle session writes nothing to the ledger.
-    pub(crate) async fn prepare_replace(&mut self) -> Value {
-        let blockers = self.replace_blockers();
-        if !blockers.is_empty() {
-            return json!({"prepared": false, "blockers": blockers, "sessions": []});
+    /// `_yi/prepare_replace`: the inventory, then a checked flush of every kernel so the next worker
+    /// boots the same variables; `inventory` stops before the flush, so no root flushes alone.
+    pub(crate) async fn prepare_replace(&mut self, inventory: bool, accept_loss: bool) -> Value {
+        let blockers = self.replace_blockers(accept_loss);
+        if !blockers.is_empty() || inventory {
+            let prepared = blockers.is_empty();
+            return json!({"prepared": prepared, "blockers": blockers, "sessions": []});
         }
         let sessions: Vec<String> = self.sessions.keys().cloned().collect();
         for handle in self.sessions.values() {
@@ -563,7 +598,7 @@ impl AcpState {
             }
         }
         // A scheduler wake can start a turn while the disposes are awaited, so ask again.
-        let blockers = self.replace_blockers();
+        let blockers = self.replace_blockers(accept_loss);
         if !blockers.is_empty() {
             return json!({"prepared": false, "blockers": blockers, "sessions": []});
         }

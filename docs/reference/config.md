@@ -12,6 +12,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `model` | provider/id a new session starts on; unset, models.primary decides. | next session |
 | `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `models.primary` | the main role; wins over model when both are set. | next session |
+| `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
 | `models.summarizer` | compaction and session titles; unset, the primary. | next session |
 | `models.advisor` | naming one turns the advisor on; unset, it is off. | next session |
 | `models.classifier` | naming one (english) runs the local permission classifier. | daemon restart |
@@ -109,10 +110,11 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `theme.dark` | a shipped theme or ~/.yi/themes/<name>.json for a dark terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.light` | a shipped theme or ~/.yi/themes/<name>.json for a light terminal; on one, moving through the list previews it and Enter saves; elsewhere Enter only saves; pane chrome keeps its session colour. | at once |
 | `theme.callColor` | colour the code a tool call ran, a shell command or a notebook cell; off draws it in one tone. | console restart |
-| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off draws it in one grey tone with no colour at all. | console restart |
-| `theme.toolColor` | the older single switch: sets the call and the result together wherever the two rows above are unset. | console restart |
+| `theme.resultColor` | colour a tool call's result: code by language, search hits, failing words and paths; off, the default, draws it in one grey tone with no colour at all. | console restart |
+| `theme.toolColor` | the older single switch: on colours the call and the result; off leaves the call its own colour and the result grey, the defaults above. | console restart |
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
+| `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
 
 ## Local
 
@@ -120,8 +122,17 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 |---|---|---|
 | `local.autoStart` | start a local engine when a session picks one of its models and nothing answers; unset is on. | at once |
 | `local.splash` | model, port and extra flags `yi local start splash` serves; set from /local or yi local. | at once |
+| `local.splash.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.splash.port` | the loopback port splash listens on, unset a free one. | daemon restart |
+| `local.splash.args` | flags passed to splash after Yi's own. | daemon restart |
 | `local.llamaCpp` | model, port and extra flags `yi local start llama-cpp` serves; set from /local or yi local. | at once |
+| `local.llamaCpp.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.llamaCpp.port` | the loopback port llama.cpp listens on, unset a free one. | daemon restart |
+| `local.llamaCpp.args` | flags passed to llama.cpp after Yi's own. | daemon restart |
 | `local.mlx` | model, port and extra flags `yi local start mlx` serves; set from /local or yi local. | at once |
+| `local.mlx.model` | owner/repo[:variant] or a local path. | daemon restart |
+| `local.mlx.port` | the loopback port MLX listens on, unset a free one. | daemon restart |
+| `local.mlx.args` | flags passed to MLX after Yi's own. | daemon restart |
 
 ## Keys
 

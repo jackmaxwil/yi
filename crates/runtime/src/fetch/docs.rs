@@ -6,7 +6,7 @@ type Guide = fn() -> String;
 
 /// Invariant: every tool whose description names `yi://tools/<name>` has a row here; the
 /// request-budget test reads each pointer back through the session's own `read`.
-const TOOL_GUIDES: [(&str, Guide); 7] = [
+const TOOL_GUIDES: [(&str, Guide); 8] = [
     ("annotate", || crate::annotate::GUIDE.to_owned()),
     ("edit", || yi_tools::hashline::tool::EDIT_GUIDE.to_owned()),
     ("get_context", || yi_tools::GET_CONTEXT_GUIDE.to_owned()),
@@ -14,6 +14,7 @@ const TOOL_GUIDES: [(&str, Guide); 7] = [
     ("todo", || crate::todo::tool::GUIDE.to_owned()),
     ("ask_user", || crate::ask_user::ASK_USER_GUIDE.to_owned()),
     ("answer", || crate::answer::GUIDE.to_owned()),
+    ("show", crate::show::guide),
 ];
 
 fn plan_guide() -> String {

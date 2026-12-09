@@ -4,9 +4,49 @@ use serde_json::{Map, Value, json};
 use yi_tools::{Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
 use yi_types::acp::{AcpShowOutcome, AcpShowResult, AcpShowStrength};
 
+use crate::MAX_FENCE;
+
 /// Invariant: an address names a thing and is never the thing's text, so a longer one is a
 /// mistake, refused with this cap named before it reaches the client.
 const ADDRESS_MAX_BYTES: usize = 1024;
+
+pub(crate) fn guide() -> String {
+    format!(
+        "# show\n\n\
+A sentence about a page the user cannot see asks them to imagine it. Show them instead.\n\n\
+## Picture or show\n\n\
+- A fence draws live under the reply, and a press opens it in the browser pane. A fence that \
+throws or draws nothing comes back to you once before the turn ends.\n\
+- A file worth reading (the line you changed, the failing test, the setting that decides): `show` \
+it at that line, and say in the reply what they are looking at.\n\
+- A picture you saved under the project (a `yi.browser` shot written to `out/shot.png`): link it \
+in the reply as `![what it shows](out/shot.png)`; a `.png`, `.jpg` or `.svg` link draws \
+under your words and a press opens it. An absolute path or one outside the project draws nothing. \
+A PNG, JPEG, GIF or WebP a tool returned to you (an image you `read`, a screenshot a tool hands \
+back) already draws under that call for them; say what to look at in it rather than showing it again.\n\
+- A page you serve (a dev server's address): `show` it; it opens in the browser pane beside them. Work in the notebook: `show` a \
+`kernel://` address and the notebook opens.\n\
+- A command you moved to the background (a build, a test run, a server): `show` `job://<id>`, the \
+job id its result gave, and its output streams in a pane beside them until it exits; \
+`read(\"job://<id>\")` gives you the same output. With \
+`console.autoWatch` on, every backgrounded command opens that pane by itself.\n\
+- Both, when the reply is about a change to something visible: the picture of the result, the \
+file at the line that made it.\n\n\
+## Fences that draw\n\n\
+- Self-contained: inline styles and scripts. A script from a CDN loads; a file beside the reply \
+does not, since the page is served alone.\n\
+- SVG over canvas: canvas charts (Chart.js) draw blank in the page engine; SVG ones (d3) draw.\n\
+- At most {MAX_FENCE} characters; a longer fence is not drawn. Write it to a `.html` \
+file and `show` that file.\n\n\
+## When it is not shown\n\n\
+- `That session is not on screen.`: the user is looking at another session. Name the file in the \
+reply instead.\n\
+- `... this address is none.`: the display shows files, pages, the notebook and background commands. Draw anything \
+else as a fence, or give its address in the reply.\n\
+- `No such file`: the page or picture is not on disk yet; write it, then show it.\n\
+- `No display answered`: carry on; the reply names the file."
+    )
+}
 
 /// One thing the model points at for the attached client to show.
 pub struct ShowAsk<'a> {
@@ -29,6 +69,7 @@ pub(crate) struct FrontEnd {
     pub(crate) suggester: std::sync::Mutex<Option<Arc<crate::suggest::Suggester>>>,
     pub(crate) shower: std::sync::Mutex<Option<Shower>>,
     pub(crate) lent: std::sync::Mutex<Vec<String>>,
+    pub(crate) handoff: Arc<crate::handoff::Seat>,
 }
 
 struct ShowTool {
@@ -52,7 +93,7 @@ fn strength(input: &Map<String, Value>) -> Result<AcpShowStrength, String> {
 fn address(input: &Map<String, Value>) -> Result<&str, String> {
     let address = input.get("address").and_then(Value::as_str).map(str::trim);
     match address.filter(|address| !address.is_empty()) {
-        None => Err("`address` is a path, `path:LINE` or `yi://file/PATH#LLINE`.".to_owned()),
+        None => Err("`address` is a path, `path:LINE`, `yi://file/PATH#LLINE`, an http or https address, a `kernel://` address, or `job://<id>`.".to_owned()),
         Some(address) if address.len() > ADDRESS_MAX_BYTES => Err(format!(
             "`address` is {} bytes; ADDRESS_MAX_BYTES is {ADDRESS_MAX_BYTES}. Pass the path, not its text.",
             address.len()
@@ -86,14 +127,14 @@ impl Tool for ShowTool {
     }
 
     fn description(&self) -> &str {
-        "Put a file in front of the user on their display, optionally at a line. `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch."
+        "The user watches this session on a display: bring them along. When your work has something to see (a page, a UI, a chart, a diagram), draw it in your reply as an `html` or `svg` fenced block, or link a picture you saved under the project as `![what](path.png)`. This tool puts a thing in front of them: a file (optionally at a line), a page (an http or https address, or an html, svg, png or jpg file), the notebook (any kernel:// address) or a background command's output as it runs (job://<id>). `peek` and `tab` never interrupt them; `front` comes forward only if they are idle, else it waits as a tab. The result says which happened. Point at what you want read; do not show every file you touch. Guide: read(\"yi://tools/show\")."
     }
 
     fn schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "address": {"type": "string", "description": "A path, `path:LINE`, or `yi://file/PATH#LLINE`."},
+                "address": {"type": "string", "description": "A path, `path:LINE`, `yi://file/PATH#LLINE`, an http or https address, a `kernel://` address, or `job://<id>`."},
                 "strength": {"type": "string", "enum": ["peek", "tab", "front"], "description": "Default `tab`."}
             },
             "required": ["address"]
@@ -232,5 +273,14 @@ mod tests {
         );
         assert_eq!(asked.lock().map_err(|error| error.to_string())?.len(), 1);
         Ok(())
+    }
+
+    /// The picture rule is taught in the description the model reads every turn and in the
+    /// guide it reads on demand, and a picture is a fence in both.
+    #[test]
+    fn the_description_and_guide_teach_a_picture_as_a_fence() {
+        let (shown, _) = display(None);
+        assert!(shown.description().contains("`html` or `svg` fenced block"));
+        assert!(guide().contains("A fence draws live under the reply"));
     }
 }
