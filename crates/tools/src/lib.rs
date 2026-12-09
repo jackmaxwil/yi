@@ -48,7 +48,7 @@ pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, edit_file, git_root, host_command,
     keyless_command, quoted, run_captured, run_captured_until, spill_path,
 };
-pub use redact::Redactor;
+pub use redact::{Redactor, SecretHit, find_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use sandbox::{
     Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, kernel_cell_note,
