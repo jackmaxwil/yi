@@ -59,6 +59,10 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    SecretOutcome {
+        ok: bool,
+        text: String,
+    },
     Rewriter(yi_types::config::RewriteLength),
     Rewritten {
         ask: u64,
@@ -678,6 +682,7 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();

@@ -36,36 +36,8 @@ struct Anim {
     start: Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestKind {
-    Initialize,
-    ListWorker,
-    ListDaemon,
-    NewSession(PaneId, String),
-    Pin(SessionId),
-    Resume(SessionId),
-    Prompt,
-    Cancel,
-    Seen,
-    Tracked(SessionId, Vec<String>, bool),
-    BranchDiff(SessionId),
-    Why(SessionId),
-    Slash(SessionId),
-    Rewind(SessionId),
-    Plan(SessionId),
-    SetConfig(SessionId),
-    Settings(PaneId, settings::Ask),
-    Manage(PaneId),
-    Sidebar,
-    Fork(PaneId),
-    Open(String),
-    Steer,
-    Shutdown,
-    Rewrite(SessionId, u64),
-    Suggest(SessionId, u64),
-    Watch(PaneId),
-    Handoff,
-}
+mod kind;
+pub use kind::RequestKind;
 
 struct Pending {
     kind: RequestKind,
@@ -505,6 +477,20 @@ impl App {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+            }
+            RequestKind::Secret(session) => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let text = result
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.fan_out(&session, || {
+                    UiEvent::Reply(Reply::SecretOutcome {
+                        ok,
+                        text: text.clone(),
+                    })
+                });
             }
             RequestKind::Rewind(session) => self.absorb_rewind(&session, &result),
             RequestKind::Plan(session) => {
