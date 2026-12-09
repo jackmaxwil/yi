@@ -78,3 +78,31 @@ pub struct Bindings(pub BTreeMap<WorkspaceId, Home>);
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Workspaces(pub BTreeMap<WorkspaceId, String>);
+
+/// `_yi/workspaces`: a client asks a home which checkouts it holds, before it opens a session there.
+pub const WORKSPACES_METHOD: &str = "_yi/workspaces";
+
+/// One checkout a home holds: its id, its absolute path there, and its `origin` URL if it has one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRow {
+    pub workspace: WorkspaceId,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// `_yi/workspaces` params: `record` first maps a workspace id to a checkout on the home.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<WorkspaceRow>,
+}
+
+/// `_yi/workspaces` result: every checkout the home holds, after any `record`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacesResult {
+    pub workspaces: Vec<WorkspaceRow>,
+}

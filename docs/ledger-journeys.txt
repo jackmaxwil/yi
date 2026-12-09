@@ -874,3 +874,5 @@ ACP v2 server | `acp_protocol::a_resent_prompt_is_answered_once_across_a_worker_
 ACP v2 server | `remote_attach::two_attached_clients_see_the_same_twelve_messages` (T2)
 ACP v2 server | `remote_attach::a_client_a_revision_away_is_refused_by_name_at_initialize` (T2)
 workspace binding | `bind_home::a_console_in_a_checkout_bound_elsewhere_refuses_and_an_unbound_one_opens` (T2)
+workspace binding | `bind_remote::bare_yi_in_a_bound_checkout_joins_its_home_in_the_homes_checkout` (T2)
+workspace binding | `bind_remote::a_matching_origin_proposes_once_and_binds_only_on_yes` (T2)
