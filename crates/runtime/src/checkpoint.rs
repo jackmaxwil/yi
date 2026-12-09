@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use yi_tools::{Change, ChangeKind, Checkpoints, TreeId};
 use yi_types::checkpoint::{CHECKPOINT_ENTRY_TYPE, CheckpointAt, CheckpointData, TreeSnapshot};
 use yi_types::entry::Entry;
+use yi_types::message::AgentMessage;
 
 use crate::session::AgentSession;
 
@@ -284,28 +285,116 @@ fn row(last: Duration) -> String {
     )
 }
 
+/// Invariant: the anchor is read inside the one lock the append takes. A second `lock_session`
+/// here would deadlock, since the turn hook that calls this already runs under the store's lock.
 fn append_checkpoint(
     store: &yi_session::SharedSession,
     tree: &TreeId,
     at: CheckpointAt,
     after: Option<&TreeId>,
 ) -> Result<(), String> {
+    let mut session = yi_session::lock_session(store);
+    let leaf = session.leaf_id("main").ok().flatten();
     let data = CheckpointData {
         tree: tree.as_str().to_owned(),
         at,
         after: after.map(|tree| tree.as_str().to_owned()),
+        leaf,
     };
-    yi_session::lock_session(store)
+    session
         .append_custom_record(&data)
         .map(|_id| ())
         .map_err(|error| error.to_string())
+}
+
+/// What a rewind moves, spelled the way the picker spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Conversation,
+    Files,
+    Both,
+}
+
+/// One turn as a picker reads it: the capture that opened it, the end that closes it, and the
+/// user message it opened on. `end: None` is an open turn: listed, never previewed.
+pub struct Turn {
+    pub index: usize,
+    pub start: CheckpointData,
+    pub end: Option<CheckpointData>,
+    pub leaf: Option<String>,
+    pub prompt: Option<String>,
+    pub timestamp: u64,
+    pub entry_id: String,
+}
+
+/// The `main` lane's turns, oldest first and 1-based: each `TurnStart` paired with the nearest
+/// `TurnEnd` recorded before the next start. An `Undo` record is not a turn; it is a redo.
+#[must_use]
+pub fn turns(store: &yi_session::SharedSession) -> Vec<Turn> {
+    let entries = branch_entries(store);
+    let mut turns: Vec<Turn> = Vec::new();
+    let mut open: Option<Turn> = None;
+    for (at, entry) in entries.iter().enumerate() {
+        let Entry::Custom {
+            id,
+            custom_type,
+            data: Some(data),
+            timestamp,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        if custom_type != CHECKPOINT_ENTRY_TYPE {
+            continue;
+        }
+        let Ok(data) = serde_json::from_value::<CheckpointData>(data.clone()) else {
+            continue;
+        };
+        match data.at {
+            CheckpointAt::TurnStart => {
+                if let Some(previous) = open.take() {
+                    turns.push(previous);
+                }
+                let (entry_id, prompt) = opened_on(&entries, at, id);
+                open = Some(Turn {
+                    index: 0,
+                    leaf: data.leaf.clone(),
+                    start: data,
+                    end: None,
+                    prompt,
+                    timestamp: *timestamp,
+                    entry_id,
+                });
+            }
+            CheckpointAt::TurnEnd => {
+                if let Some(previous) = open.take() {
+                    turns.push(Turn {
+                        end: Some(data),
+                        ..previous
+                    });
+                }
+            }
+            CheckpointAt::Undo | CheckpointAt::Other(_) => {}
+        }
+    }
+    if let Some(open) = open {
+        turns.push(open);
+    }
+    for (n, turn) in turns.iter_mut().enumerate() {
+        turn.index = n.saturating_add(1);
+        if turn.leaf.is_none() {
+            turn.leaf = turn.end.as_ref().and_then(|end| end.leaf.clone());
+        }
+    }
+    turns
 }
 
 pub fn undo(store: &yi_session::SharedSession, project: &Path, home: &Path) -> UndoOutcome {
     let Some((data, since)) = undo_target(store) else {
         return UndoOutcome::NoCheckpoint;
     };
-    restore_tree(store, project, home, &data, since, || Ok(()))
+    restore_tree(store, project, home, &data, since, Scope::Both, || Ok(()))
 }
 
 /// Invariant: the replaced tree is recorded after `rewind` moves the lane, on the branch it lands
@@ -317,7 +406,143 @@ pub fn undo_to(
     home: &Path,
     rewind: impl FnOnce() -> Result<(), String>,
 ) -> UndoOutcome {
-    let entries = yi_session::lock_session(store)
+    restore_scoped(store, entry_id, project, home, Scope::Both, rewind)
+}
+
+/// The one restore path every surface calls: the entry names the turn, the scope names what moves.
+pub fn restore_scoped(
+    store: &yi_session::SharedSession,
+    entry_id: &str,
+    project: &Path,
+    home: &Path,
+    scope: Scope,
+    rewind: impl FnOnce() -> Result<(), String>,
+) -> UndoOutcome {
+    match scope {
+        Scope::Conversation => conversation_only(rewind),
+        Scope::Files | Scope::Both => match target(store, entry_id) {
+            Some((data, since)) => restore_tree(store, project, home, &data, since, scope, rewind),
+            None => UndoOutcome::NoCheckpoint,
+        },
+    }
+}
+
+/// Files only, the conversation left where it is: the deliberate exception to the turn's pair,
+/// recorded as an `Undo` with `after` so the next undo reverses exactly what this one moved.
+pub fn restore_files(
+    store: &yi_session::SharedSession,
+    entry_id: &str,
+    project: &Path,
+    home: &Path,
+) -> UndoOutcome {
+    restore_scoped(store, entry_id, project, home, Scope::Files, || Ok(()))
+}
+
+/// The change list the restore behind `entry_id` would apply, with nothing written: a picker's
+/// preview, so it can never name a path the act leaves alone. An open turn is refused.
+pub fn preview(
+    store: &yi_session::SharedSession,
+    project: &Path,
+    home: &Path,
+    entry_id: &str,
+) -> Result<Vec<Change>, String> {
+    let Some(turn) = turns(store)
+        .into_iter()
+        .find(|turn| turn.entry_id == entry_id)
+    else {
+        return Err(NO_TURN.to_owned());
+    };
+    let (Some(_end), Some(since)) = (turn.end, newest_end(store)) else {
+        return Err(NO_END.to_owned());
+    };
+    let tree = TreeId::new(turn.start.tree);
+    let checkpoints = Checkpoints::open_holding(&checkpoint_root(home), project, &tree)
+        .map_err(|error| error.to_string())?;
+    let since = TreeId::new(since);
+    if !checkpoints.holds(&since) {
+        return Err(END_ELSEWHERE.to_owned());
+    }
+    checkpoints
+        .plan(&tree, Some(&since))
+        .map_err(|error| error.to_string())
+}
+
+/// The tree a restore pairs with: the session's newest turn end, or what an `Undo` replaced.
+/// Incident: a conversation-only rewind leaves later turns' files on disk; the newest wins.
+fn newest_end(store: &yi_session::SharedSession) -> Option<String> {
+    let session = yi_session::lock_session(store)
+        .find_entries(&checkpoint_query())
+        .unwrap_or_default();
+    parse(session)
+        .into_iter()
+        .find_map(|recorded| match recorded.data.at {
+            CheckpointAt::TurnEnd => Some(recorded.data.tree),
+            CheckpointAt::Undo => recorded.data.after,
+            CheckpointAt::TurnStart | CheckpointAt::Other(_) => None,
+        })
+}
+
+/// The turn start a chosen entry belongs to, and the tree to pair it with: the walk the act uses,
+/// so a preview and the restore behind it resolve the same pair.
+fn target(
+    store: &yi_session::SharedSession,
+    entry_id: &str,
+) -> Option<(CheckpointData, Option<String>)> {
+    let entries = branch_entries(store);
+    let at = entries.iter().position(|entry| entry.id() == entry_id)?;
+    let after = entries.get(at..).unwrap_or_default().iter();
+    let before = entries.get(..at).unwrap_or_default().iter().rev();
+    let found = after
+        .take_while(|entry| !is_tool_result(entry))
+        .find_map(turn_start);
+    let start = found.or_else(|| {
+        before
+            .take_while(|entry| !is_tool_result(entry))
+            .find_map(turn_start)
+    })?;
+    Some((start, newest_end(store)))
+}
+
+/// The user message a turn opened on, and its text. The start capture runs beside the first
+/// request, so it lands on either side of the prompt; a tool result ends the search on both sides.
+fn opened_on(entries: &[Entry], at: usize, own: &str) -> (String, Option<String>) {
+    let user = |entry: &Entry| match entry {
+        Entry::Message {
+            id,
+            message: AgentMessage::User { content, .. },
+            ..
+        } => Some((id.clone(), Some(crate::rewind::user_text(content)))),
+        _ => None,
+    };
+    let after = entries
+        .get(at..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|entry| !is_tool_result(entry));
+    let before = entries
+        .get(..at)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .take_while(|entry| !is_tool_result(entry));
+    after
+        .chain(before)
+        .find_map(user)
+        .unwrap_or_else(|| (own.to_owned(), None))
+}
+
+fn is_tool_result(entry: &Entry) -> bool {
+    matches!(
+        entry,
+        Entry::Message {
+            message: AgentMessage::ToolResult { .. },
+            ..
+        }
+    )
+}
+
+fn branch_entries(store: &yi_session::SharedSession) -> Vec<Entry> {
+    yi_session::lock_session(store)
         .find_entries_on_branch(
             "main",
             &yi_session::EntryQuery {
@@ -326,46 +551,18 @@ pub fn undo_to(
             },
             &yi_session::BranchBounds::default(),
         )
-        .unwrap_or_default();
-    let Some(at) = entries.iter().position(|entry| entry.id() == entry_id) else {
-        return UndoOutcome::NoCheckpoint;
-    };
-    // The turn-start capture runs beside the first request, so it may land on either side of
-    // the prompt; tools wait for it, so any one with no tool result between saw the same files.
-    let tool_result = |entry: &&Entry| {
-        matches!(
-            entry,
-            Entry::Message {
-                message: yi_types::message::AgentMessage::ToolResult { .. },
-                ..
-            }
-        )
-    };
-    let after = entries.get(at..).unwrap_or_default().iter();
-    let before = entries.get(..at).unwrap_or_default().iter().rev();
-    let found = after
-        .take_while(|entry| !tool_result(entry))
-        .find_map(turn_start);
-    let Some(start) = found.or_else(|| {
-        before
-            .take_while(|entry| !tool_result(entry))
-            .find_map(turn_start)
-    }) else {
-        return UndoOutcome::NoCheckpoint;
-    };
-    // Incident: a conversation-only rewind leaves later turns' files on disk; paired with its
-    // branch's turn end they read as the user's edits and stayed. The session's newest wins.
-    let session = yi_session::lock_session(store)
-        .find_entries(&checkpoint_query())
-        .unwrap_or_default();
-    let since = parse(session)
-        .into_iter()
-        .find_map(|recorded| match recorded.data.at {
-            CheckpointAt::TurnEnd => Some(recorded.data.tree),
-            CheckpointAt::Undo => recorded.data.after,
-            CheckpointAt::TurnStart | CheckpointAt::Other(_) => None,
-        });
-    restore_tree(store, project, home, &start, since, rewind)
+        .unwrap_or_default()
+}
+
+fn conversation_only(rewind: impl FnOnce() -> Result<(), String>) -> UndoOutcome {
+    match rewind() {
+        Ok(()) => UndoOutcome::Restored {
+            changes: Vec::new(),
+            scoped: false,
+            scope: Scope::Conversation,
+        },
+        Err(error) => UndoOutcome::Failed(format!("the conversation did not rewind: {error}")),
+    }
 }
 
 fn restore_tree(
@@ -374,6 +571,7 @@ fn restore_tree(
     home: &Path,
     data: &CheckpointData,
     since: Option<String>,
+    scope: Scope,
     rewind: impl FnOnce() -> Result<(), String>,
 ) -> UndoOutcome {
     let tree = TreeId::new(data.tree.clone());
@@ -388,9 +586,7 @@ fn restore_tree(
         .as_ref()
         .is_some_and(|since| !checkpoints.holds(since))
     {
-        return UndoOutcome::Failed(
-            "this turn's end is not in the checkpoint store (a session from before the upgrade has it in an older checkpoint store, or git could not read it); nothing was restored, so nothing moved".to_owned(),
-        );
+        return UndoOutcome::Failed(END_ELSEWHERE.to_owned());
     }
     let replaced = match checkpoints.capture() {
         Ok(tree) => tree,
@@ -404,7 +600,13 @@ fn restore_tree(
         Ok(tree) => tree,
         Err(error) => return UndoOutcome::Failed(error.to_string()),
     };
-    let rewound = rewind();
+    let rewound = match scope {
+        // The deliberate exception: a files-only restore leaves the conversation where it is.
+        Scope::Files => Ok(()),
+        // Not reached: a conversation-only rewind is answered before any checkpoint is read, and
+        // the arm keeps the match exhaustive without a wildcard.
+        Scope::Both | Scope::Conversation => rewind(),
+    };
     if let Err(error) = append_checkpoint(store, &replaced, CheckpointAt::Undo, Some(&after)) {
         return UndoOutcome::Failed(error);
     }
@@ -417,13 +619,31 @@ fn restore_tree(
     UndoOutcome::Restored {
         changes: restored,
         scoped: since.is_some(),
+        scope,
     }
 }
 
+const NO_TURN: &str = "no checkpoint holds the files from before that message";
+const NO_END: &str =
+    "this turn's end is not in the checkpoint store; nothing was restored, so nothing moved";
+const END_ELSEWHERE: &str = "this turn's end is not in the checkpoint store (a session from before the upgrade has it in an older checkpoint store, or git could not read it); nothing was restored, so nothing moved";
+
 pub enum UndoOutcome {
-    Restored { changes: Vec<Change>, scoped: bool },
+    Restored {
+        changes: Vec<Change>,
+        scoped: bool,
+        scope: Scope,
+    },
     NoCheckpoint,
     Failed(String),
+}
+
+impl UndoOutcome {
+    /// Whether the restore paired with a turn end: without one, every changed path moved.
+    #[must_use]
+    pub fn scoped(&self) -> bool {
+        matches!(self, UndoOutcome::Restored { scoped: true, .. })
+    }
 }
 
 /// Every surface names each kept path: a file the restore skipped is invisible otherwise.

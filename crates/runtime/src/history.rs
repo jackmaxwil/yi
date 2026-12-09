@@ -79,7 +79,7 @@ fn repo_of(cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()))
 }
 
-fn session_dirs(sessions_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn session_dirs(sessions_dir: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(sessions_dir)
         .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
         .unwrap_or_default();

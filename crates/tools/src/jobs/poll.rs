@@ -43,6 +43,9 @@ pub(crate) fn poll_job(input: &Map<String, Value>, context: &ToolContext) -> Too
             return error_output("no background job to check on");
         };
         if report.finished {
+            if let Some(sink) = &context.task_sink {
+                sink.settle_job(&report);
+            }
             jobs.mark_delivered(id);
             let exit_code = report.exit_code.unwrap_or(-1);
             let text = format!("{}\n{}", report.headline(), report.view());

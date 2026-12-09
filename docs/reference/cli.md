@@ -10,7 +10,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi rpc` | speak the Pi JSON-RPC protocol on stdio |
 | `yi acp` | speak ACP v2 on stdio |
 | `yi undo` | restore the files the last turn changed |
-| `yi lanes` | list the lane slots, or reap one |
+| `yi lanes` | list the lane slots, reap one, or unlock this work tree's git index |
 | `yi trust` | trust this repository, or list or revoke |
 | `yi gate` | say whether a command would run, and why |
 | `yi fetch` | resolve one URL through the wall |
@@ -30,9 +30,11 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi serve` | run the session daemon |
 | `yi attach` | carry stdin and stdout to the daemon on this machine, for ssh |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
+| `yi bind` | bind this checkout to the machine its sessions live on |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
+| `yi daemon` | put a daemon on a machine over ssh, or show its state |
 | `yi update` | replace this install from the latest release |
 | `yi plugin` | list, add, remove or sync pinned programs |
 | `yi local` | install, start, stop or remove a local inference engine |
@@ -95,4 +97,5 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--since <span>` | after stats: fold the sessions of this window |
 | `--by <axis>` | after stats: group by model, upstream, day, prices, plan or skills |
 | `--top <n>` | after stats: list the n costliest sessions |
+| `--show` | with bind: print the workspace id and home of this checkout |
 | `--role <role>` | after models recommend: only this role |

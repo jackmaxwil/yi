@@ -58,7 +58,7 @@ impl Spec {
     }
 }
 
-pub(super) fn spec_of(payload: &Map<String, Value>) -> Result<Spec, String> {
+pub(super) fn spec_of(payload: &Map<String, Value>, default_host: &str) -> Result<Spec, String> {
     let image = Image::new(payload.str_of("image").unwrap_or_default()).map_err(|why| {
         why.replace("isolation \"container:", "place image \"")
             .replace('"', "")
@@ -138,8 +138,6 @@ pub(super) fn spec_of(payload: &Map<String, Value>) -> Result<Spec, String> {
         env,
         ports,
         egress,
-        host: payload
-            .str_of("on")
-            .map_or_else(super::hosts::default_host, str::to_owned),
+        host: payload.str_of("on").unwrap_or(default_host).to_owned(),
     })
 }

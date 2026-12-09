@@ -5,6 +5,9 @@ use crate::{
     watch, worker,
 };
 
+#[path = "bind.rs"]
+pub(crate) mod bind;
+
 pub(crate) enum Route {
     Run(fn(&Args) -> i32),
     /// Invariant: answered in `main` before the shared flags parse, so it lands here only when
@@ -38,7 +41,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "rpc", route: Run(run_rpc), words: Only(&[]), summary: "speak the Pi JSON-RPC protocol on stdio" },
     Verb { name: "acp", route: Run(run_acp), words: Only(&[]), summary: "speak ACP v2 on stdio" },
     Verb { name: "undo", route: Run(run_undo), words: Only(&["list"]), summary: "restore the files the last turn changed" },
-    Verb { name: "lanes", route: Run(lanes::run_lanes), words: Any, summary: "list the lane slots, or reap one" },
+    Verb { name: "lanes", route: Run(lanes::run_lanes), words: Any, summary: "list the lane slots, reap one, or unlock this work tree's git index" },
     Verb { name: "trust", route: Run(trust::run), words: Any, summary: "trust this repository, or list or revoke" },
     Verb { name: "gate", route: Run(run_gate), words: Any, summary: "say whether a command would run, and why" },
     Verb { name: "fetch", route: Run(fetch::run), words: Any, summary: "resolve one URL through the wall" },
@@ -58,9 +61,11 @@ const VERBS: &[Verb] = &[
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
     Verb { name: "attach", route: Run(run_attach), words: Only(&[]), summary: "carry stdin and stdout to the daemon on this machine, for ssh" },
     Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },
+    Verb { name: "bind", route: Run(bind::run), words: Any, summary: "bind this checkout to the machine its sessions live on" },
     Verb { name: "console", route: Run(run_console_command), words: Only(&[]), summary: "open the workspace shell" },
     Verb { name: "tui", route: Run(run_tui), words: Any, summary: "open the solo terminal UI" },
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },
+    Verb { name: "daemon", route: Early, words: Any, summary: "put a daemon on a machine over ssh, or show its state" },
     Verb { name: "update", route: Early, words: Any, summary: "replace this install from the latest release" },
     Verb { name: "plugin", route: Early, words: Any, summary: "list, add, remove or sync pinned programs" },
     Verb { name: "local", route: Early, words: Any, summary: "install, start, stop or remove a local inference engine" },
@@ -124,6 +129,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "since", value: Some("span"), summary: "after stats: fold the sessions of this window" },
     Flag { name: "by", value: Some("axis"), summary: "after stats: group by model, upstream, day, prices, plan or skills" },
     Flag { name: "top", value: Some("n"), summary: "after stats: list the n costliest sessions" },
+    Flag { name: "show", value: None, summary: "with bind: print the workspace id and home of this checkout" },
     Flag { name: "role", value: Some("role"), summary: "after models recommend: only this role" },
 ];
 
@@ -258,7 +264,11 @@ mod tests {
                 _ => "x",
             };
             let flag = format!("--{name}");
-            let verb = if *name == "role" { "models" } else { "stats" };
+            let verb = match *name {
+                "role" => "models",
+                "show" => "bind",
+                _ => "stats",
+            };
             let argv = ["yi", verb, flag.as_str()];
             let parsed = crate::args::parse_from(argv.into_iter().chain(value.map(|_| sample)));
             if let Err(error) = parsed {

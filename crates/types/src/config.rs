@@ -632,11 +632,13 @@ pub struct NodeConfig {
 }
 
 /// One entry of `hosts`: `ssh` is the destination `ssh` takes (`user@machine` or a name from
-/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH.
+/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH; `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostConfig {
     pub ssh: Option<String>,
+    pub host_key: Option<String>,
+    pub remote_user: Option<String>,
 }
 
 /// `spend.alertTokens`, `spend.alertUsd` (a session and its children) and `spend.dayAlertUsd`

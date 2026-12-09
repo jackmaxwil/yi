@@ -692,6 +692,7 @@ pub(super) fn parse_from(
                 prompt_parts.extend(debug_flag(flag.to_owned(), parser.value()?.string()?))
             }
             Long("role") if command == "models" => role = Some(parser.value()?.string()?),
+            Long("show") if command == "bind" => {}
             Value(value) => prompt_value(&mut command, &mut prompt_parts, value.string()?),
             _ => return Err(argument.unexpected()),
         }
@@ -815,17 +816,12 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             format!("{flag} needs --headless").into(),
         ));
     }
-    if let Some(host) = args.on.as_deref().filter(|host| *host != "local") {
+    if args.on.as_deref().is_some_and(|host| host != "local") {
         let console = args.command == "console" || (args.command.is_empty() && !args.solo);
         if !console {
             return Err(lexopt::Error::Custom(
                 "--on joins a daemon from the console; the solo tui and other verbs run here"
                     .into(),
-            ));
-        }
-        if args.cwd.is_none() {
-            return Err(lexopt::Error::Custom(
-                format!("--on {host} needs --cwd <the checkout's path on {host}>").into(),
             ));
         }
     }
