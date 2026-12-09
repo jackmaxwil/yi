@@ -1,0 +1,36 @@
+use crate::layout::PaneId;
+use crate::model::SessionId;
+
+use super::settings::Ask;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestKind {
+    Initialize,
+    ListWorker,
+    ListDaemon,
+    NewSession(PaneId, String),
+    Pin(SessionId),
+    Resume(SessionId),
+    Prompt(super::chat::Resend),
+    Cancel,
+    Seen,
+    Tracked(SessionId, Vec<String>, bool),
+    BranchDiff(SessionId),
+    Why(SessionId),
+    Slash(SessionId),
+    Secret(SessionId),
+    Rewind(SessionId),
+    Plan(SessionId),
+    SetConfig(SessionId),
+    Settings(PaneId, Ask),
+    Manage(PaneId),
+    Sidebar,
+    Fork(PaneId),
+    Open(String),
+    Steer,
+    Shutdown,
+    Rewrite(SessionId, u64),
+    Suggest(SessionId, u64),
+    Watch(PaneId),
+    Handoff,
+}

@@ -47,6 +47,9 @@ skip = [
   { crate = "hashbrown" },
   { crate = "foldhash" },
   { crate = "unicode-width" },
+  # serde_json 1.0.157 (RUSTSEC-2026-0649/0650) pulls hashbrown 0.16's
+  # foldhash 0.2; ratatui 0.29's lru pins hashbrown 0.15 / foldhash 0.1.
+  { crate = "foldhash" },
 ]
 
 [advisories]
