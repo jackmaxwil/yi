@@ -1,4 +1,5 @@
 ---
+version: 0.1384.0
 issue: #1908
 ledger~: skills: catalog ladder, `$name`, Yi's triggered skills | a child's catalog one pointer to it | discovery reads skills from the project Ruler source
 ledger~: skills: catalog ladder, `$name`, Yi's triggered skills | a skill saying `within: <path>` is listed, triggered, classified and read only in a repository holding that path | applicability filtering happens before project shadowing

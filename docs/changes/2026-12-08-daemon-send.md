@@ -1,4 +1,6 @@
 ---
+version: 0.1404.0
+decisions: D855
 issue: Closes #2769
 cut: none crates/cli/src/update.rs
 shares: #2806 both add the `hosts` key and a `daemon` verb: HostConfig merges as the union of fields (`tailnet` there, `hostKey` and `remoteUser` here), and the one `daemon` row routes send/status/upgrade/remove here and `adopt` there
