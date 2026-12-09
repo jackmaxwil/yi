@@ -8,15 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-# The pages a browser runs: html and svg fences, a picture opened as a page. Off, a fence
-# shows its source; the phone app leaves it off, since an iPhone app starts no process.
-pages = ["dep:yi-browser"]
-
 [dependencies]
 rune = { workspace = true }
 rune-kit = { workspace = true }
 rune-psychoscript = { workspace = true }
 yd-core = { workspace = true }
 yd-ui = { workspace = true }
-yi-browser = { workspace = true, optional = true }
+yi-browser = { workspace = true }
