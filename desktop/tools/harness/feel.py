@@ -2,7 +2,7 @@
 """How the real window feels: the long conversation driven on the wall clock, every frame logged.
 
 Usage: feel.py [--material synced|unsynced|off]. Run by `just feel-live`. It builds the
-`feel_live` example with Rune's frame log, opens a real window for about twelve seconds (it
+`feel_live` example with Rune's frame log, opens a real window for about twenty seconds (it
 takes the keyboard: a covered window draws nothing), and prints a row a phase: frames a second,
 the share of frames that came more than half a refresh late, and the 95th percentile of the gap
 between frames, of the wait for a drawable, and of the frame's own work. `--material` is Rune's

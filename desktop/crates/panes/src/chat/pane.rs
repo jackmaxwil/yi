@@ -4,9 +4,11 @@ pub mod agents;
 pub mod child;
 pub mod environment;
 mod finder;
-mod scenes;
+pub mod moves;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tree;
 
 use std::cell::RefCell;
 
@@ -52,6 +54,12 @@ pub struct Chat {
     /// The thread whose waiting card last had the keyboard handed to it; a layout that moves
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
+    /// The session tree over the composer, while it is open.
+    pub tree: Option<tree::Open>,
+    /// When Esc was last pressed in the empty composer: a second soon after opens the tree.
+    pub esc: Option<std::time::Instant>,
+    /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
+    pub answers: Vec<(CallId, String)>,
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -167,9 +175,79 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::agents::swarm_128,
         },
         Scene {
+            name: "chat/asked",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::asked,
+        },
+        Scene {
+            name: "chat/answered",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::answered,
+        },
+        Scene {
             name: "chat/empty",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::empty,
+        },
+        Scene {
+            name: "chat/thought",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::thought,
+        },
+        Scene {
+            name: "chat/thought-open",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::thought_open,
+        },
+        Scene {
+            name: "chat/esc-once",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::esc_once,
+        },
+        Scene {
+            name: "chat/slash-menu",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::slash_menu,
+        },
+        Scene {
+            name: "chat/tree",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: tree::scene,
+        },
+        Scene {
+            name: "chat/plantree",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: tree::plan_scene,
+        },
+        Scene {
+            name: "chat/emoji-list",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::emoji_list,
+        },
+        Scene {
+            name: "chat/suggestion",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::suggested,
+        },
+        Scene {
+            name: "chat/rewrite",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::rewrite,
+        },
+        Scene {
+            name: "chat/history-search",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::history_search,
+        },
+        Scene {
+            name: "chat/paste-folded",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::paste_folded,
+        },
+        Scene {
+            name: "chat/image-pasted",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::image_pasted,
         },
         Scene {
             name: "context-tray/mockup",
@@ -180,7 +258,14 @@ pub const DEF: PaneDef = PaneDef {
             },
         },
     ],
-    commands: &[child::COMMAND, environment::COMMAND],
+    commands: &[
+        child::COMMAND,
+        environment::COMMAND,
+        moves::COMMANDS[0],
+        moves::COMMANDS[1],
+        moves::COMMANDS[2],
+        moves::COMMANDS[3],
+    ],
     settings: &[environment::ROW],
     tabs: Some(tab),
     on_tab: None,
@@ -226,6 +311,18 @@ pub(crate) fn chat_mut(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Cha
     {
         change(chat);
     }
+}
+
+/// Opens the step, run of notices or thought `id` in place, or folds it again.
+pub(crate) fn toggle(win: &mut Win, pane: PaneId, id: &CallId) {
+    chat_mut(win, pane, |chat| {
+        match chat.steps.iter().position(|step| step == id) {
+            Some(at) => {
+                chat.steps.remove(at);
+            }
+            None => chat.steps.push(id.clone()),
+        }
+    });
 }
 
 /// The way back to the newest line once the reader scrolled away from it: a chip that
@@ -365,7 +462,19 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     });
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
+    let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
+    let answered = chat.map(|chat| chat.answers.as_slice()).unwrap_or_default();
+    let question = pinned.and_then(|thread| {
+        let asked = crate::chat::question::waiting(thread);
+        crate::chat::question::card(tokens, &key, id, asked, answered)
+    });
     let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
+    let opened = chat
+        .and_then(|chat| chat.tree.as_ref())
+        .filter(|_| bound.is_none());
+    let tree = thread
+        .zip(opened)
+        .map(|(thread, open)| tree::view(tokens, &key, id, thread, open));
     let foot = match bound {
         Some(bound) => child::foot(pane, &key, bound, agent),
         None => composer(pane, &key, thread),
@@ -399,7 +508,10 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                         .flatten(),
                 )
                 .children(card)
+                .children(question)
+                .children(goal)
                 .children(pinned)
+                .children(tree)
                 .child(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));
@@ -414,6 +526,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         pane: pane.pane,
         tokens: pane.tokens(),
         thread,
+        starting: &[],
         draft: drawn(pane),
         queued: thread
             .map(|t| model.wire.queued(&t.id).collect())
@@ -425,6 +538,9 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         } else {
             "Ask about what you attached"
         },
+        stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
+        rewrite: pane.state(),
+        search: crate::chat::composer::history::line(pane),
         form: Form::Pane,
         send: Send::Prompt,
     }
