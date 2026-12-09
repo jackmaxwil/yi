@@ -351,12 +351,11 @@ struct SkillRouter {
 }
 
 impl SkillRouter {
-    fn observe(&self, text: &str) -> (Vec<AgentMessage>, Vec<String>) {
+    fn observe(&self, text: &str, seen: &mut BTreeSet<String>) -> Vec<AgentMessage> {
         let mut messages = Vec::new();
-        let mut loaded = Vec::new();
         let mut suggestions = 0_usize;
         let Ok(mut slot) = self.matcher.lock() else {
-            return (messages, loaded);
+            return messages;
         };
         let matcher = slot.get_or_insert_with(|| {
             let skills = crate::skills::discover(&self.cwd, &self.home);
@@ -367,6 +366,9 @@ impl SkillRouter {
             )
         });
         for proposal in matcher.proposals(text) {
+            if seen.contains(&proposal.skill.name) {
+                continue;
+            }
             let skill = &proposal.skill;
             let manual = skill
                 .frontmatter
@@ -386,7 +388,7 @@ impl SkillRouter {
             {
                 let envelope = format!("Loaded skill: {}\n\n{}", skill.name, body);
                 if envelope.len() <= 8192 {
-                    loaded.push(skill.name.clone());
+                    seen.insert(skill.name.clone());
                     messages.push(AgentMessage::host_note(
                         "skill",
                         envelope,
@@ -397,7 +399,6 @@ impl SkillRouter {
             }
             if proposal.decision == crate::skills::matching::Decision::Silent
                 || suggestions >= POINTER_CAP
-                || loaded.contains(&skill.name)
             {
                 continue;
             }
@@ -407,7 +408,7 @@ impl SkillRouter {
                 skill.name
             )));
         }
-        (messages, loaded)
+        messages
     }
 }
 
@@ -764,12 +765,11 @@ impl RuleEngine {
             && let Some(router) = slot.as_ref()
             && router.routing != yi_types::config::SkillRouting::Pointers
         {
-            let (messages, loaded) = router.observe(&text);
-            drop(slot);
-            if let Ok(mut state) = self.state.lock() {
-                state.loaded.extend(loaded);
-            }
-            return messages;
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return router.observe(&text, &mut state.loaded);
         }
         let folded = text.to_ascii_lowercase();
         let rules = self.snapshot();
