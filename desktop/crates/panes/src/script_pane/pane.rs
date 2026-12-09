@@ -1,4 +1,4 @@
-//! Script pane: a Luau script drawing with host pieces, reloaded live.
+//! Script pane: a JavaScript script drawing with host pieces, reloaded live.
 
 pub mod draw;
 pub mod library;

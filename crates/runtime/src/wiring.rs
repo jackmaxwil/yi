@@ -702,8 +702,7 @@ pub(crate) fn worker_ipython(
         resolver = resolver.with_checkpoint_show(show);
     }
     resolver = resolver.with_mcp_read(wiring.mcp_read.clone());
-    let resolver = Arc::new(resolver);
-    register_fetch(session, wiring, &mut registry, &resolver);
+    register_fetch(session, wiring, &mut registry, &Arc::new(resolver));
     let (service, calls) = attach_kernel(session, wiring, registry);
     crate::kernel_tools::ipython_tool(service, Some(calls))
 }
@@ -825,7 +824,12 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     }
     // Attached even with zero rules: the adapters capture this Arc when tools
     // are installed, so a rule promoted mid-session (§16) arms immediately.
-    let engine = Arc::new(crate::rules::RuleEngine::new(rule_set.rules));
+    let engine = Arc::new(crate::rules::RuleEngine::new_with_skills(
+        rule_set.rules,
+        &wiring.cwd,
+        &wiring.home,
+        wiring.wall.deny_read.clone(),
+    ));
     engine.set_fetch(fetch_log);
     if wiring.depth == 0 {
         engine.count_repeats();

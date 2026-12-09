@@ -149,8 +149,11 @@ impl AcpState {
         frame
     }
 
-    /// A session request's `mcpServers` are not attached; the session's first notice says so.
-    pub(crate) fn emit_servers_notice(&self, session_id: &str, params: &Value) {
+    /// A session opens with the worker's own notice, then one for any `mcpServers` it does not attach.
+    pub(crate) fn emit_start_notices(&self, session_id: &str, params: &Value) {
+        if let Some(text) = (self.notice)() {
+            (self.sink)(&update_notification(session_id, notice(text)));
+        }
         let asked = params
             .get("mcpServers")
             .and_then(Value::as_array)
