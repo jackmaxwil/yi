@@ -8,7 +8,6 @@ use yi_loop::{AgentTool, ToolOutcome};
 use yi_tools::{CancelFlag, Tool, ToolContext};
 use yi_types::model::ToolDef;
 
-use crate::claude_hooks::{Event, Verdict};
 use crate::permission::{Containment, PermissionBroker};
 use crate::rules::RuleEngine;
 
@@ -28,7 +27,6 @@ pub struct ToolAdapter {
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     notices: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
-    hooks: Option<crate::claude_hooks::Attached>,
     secret: Option<Arc<crate::secret::SecretBroker>>,
     handoff: Option<Arc<crate::handoff::Seat>>,
 }
@@ -332,7 +330,6 @@ impl ToolAdapter {
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             notices: std::sync::Mutex::new(std::collections::BTreeSet::new()),
-            hooks: None,
             secret: None,
             handoff: None,
         }
@@ -434,32 +431,18 @@ impl ToolAdapter {
         program: bool,
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
-        let args = unsent_empties(&tool.schema(), args);
+        let mut args = unsent_empties(&tool.schema(), args);
         let wall = self.wall.clone().everywhere(None);
         let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
         let store = (self.transcript.as_ref()).and_then(|store| store());
         let (selector, ledger, spills_dir) =
             (self.selector.clone(), store.clone(), self.spills.clone());
-        let (session_id, child, transcript) = store.map_or((None, false, None), |store| {
+        let (session_id, transcript) = store.map_or((None, None), |store| {
             let session = yi_session::lock_session(&store);
-            let child = session.metadata().parent_session_id.is_some();
             let id = Some(session.metadata().id.clone());
-            (id, child, session.file_path().cloned())
+            (id, session.file_path().cloned())
         });
-        let template = crate::claude_hooks::Call {
-            tool: self.tool.name().to_owned(),
-            tool_use_id: tool_call_id.to_owned(),
-            cwd: self.cwd.clone(),
-            agent_id: session_id.clone().filter(|_| child),
-            session_id,
-            transcript_path: transcript.clone(),
-            permission_mode: (self.permission.as_deref())
-                .map(|broker| crate::claude_hooks::mode_name(broker.mode())),
-            spills: spills_dir.clone(),
-            ..crate::claude_hooks::Call::default()
-        };
-        let hooks = self.hooks.clone();
         let spared: Vec<PathBuf> = (spills.iter().chain(&transcript))
             .filter(|dir| !walled_roots.is_empty() && unwalled(&wall, dir))
             .cloned()
@@ -507,38 +490,7 @@ impl ToolAdapter {
                     None,
                 );
             }
-            let cancel = Arc::clone(&context.cancelled);
-            let mut template = template;
-            if hooks.as_ref().is_some_and(|hooks| {
-                template.args.clone_from(&args);
-                [
-                    Event::PreToolUse,
-                    Event::PostToolUse,
-                    Event::PostToolUseFailure,
-                ]
-                .into_iter()
-                .any(|event| hooks.needs_changes(event, &template))
-            }) {
-                let (tool, args, cwd) = (Arc::clone(&tool), args.clone(), context.cwd.clone());
-                let edits = tokio::task::spawn_blocking(move || tool.changes(&args, &cwd));
-                template.edits = edits.await.unwrap_or_default();
-            }
-            let pre = match &hooks {
-                Some(hooks) => {
-                    let call = crate::claude_hooks::Call {
-                        args: args.clone(),
-                        ..template.clone()
-                    };
-                    hooks
-                        .run(Event::PreToolUse, call, Arc::clone(&cancel))
-                        .await
-                }
-                None => crate::claude_hooks::Outcome::default(),
-            };
-            let refuse = |mut result: yi_types::event::ToolResult| {
-                for row in &pre.rows {
-                    crate::affordance::append(&mut result, row);
-                }
+            let refuse = |result: yi_types::event::ToolResult| {
                 let outcome = ToolOutcome {
                     result,
                     is_error: true,
@@ -546,52 +498,11 @@ impl ToolAdapter {
                 (outcome, None)
             };
             let denied = |reason: &str| {
-                let reason = format!("Claude Code PreToolUse hook: {reason}");
                 yi_loop::tool::error_tool_result_kind(
-                    &reason,
+                    reason,
                     yi_types::event::ToolErrorKind::Denied,
                 )
             };
-            if hooks.is_some() && cancel() {
-                let aborted = yi_types::event::ToolErrorKind::Aborted;
-                return refuse(yi_loop::tool::error_tool_result_kind(
-                    "Operation aborted",
-                    aborted,
-                ));
-            }
-            if let Some(reason) =
-                crate::claude_hooks::refusal_unless_answerable(&pre, permission.is_some())
-            {
-                let mut result = denied(&reason);
-                if pre.stop.is_some() {
-                    result.terminate = Some(true);
-                }
-                return refuse(result);
-            }
-            let mut args = args;
-            if let Some(updated) = pre.updated_input.clone() {
-                let sent = crate::claude_hooks::Call {
-                    args: args.clone(),
-                    ..template.clone()
-                };
-                let shaped = crate::claude_hooks::updated_args(&sent, updated)
-                    .map(|updated| unsent_empties(&tool.schema(), updated))
-                    .and_then(|updated| tool.validate(&updated).map(|()| updated));
-                match shaped {
-                    Ok(updated) => args = updated,
-                    Err(why) => return refuse(denied(&why)),
-                }
-            }
-            if pre.updated_input.is_some()
-                && hooks.as_ref().is_some_and(|hooks| {
-                    hooks.needs_changes(Event::PostToolUse, &template)
-                        || hooks.needs_changes(Event::PostToolUseFailure, &template)
-                })
-            {
-                let (tool, args, cwd) = (Arc::clone(&tool), args.clone(), context.cwd.clone());
-                let edits = tokio::task::spawn_blocking(move || tool.changes(&args, &cwd));
-                template.edits = edits.await.unwrap_or_default();
-            }
             if let Some(ext) = &ext {
                 ext(crate::ext::Event::ToolCall {
                     name: tool.name().to_owned(),
@@ -657,7 +568,7 @@ impl ToolAdapter {
                 }
             }
             if crate::handoff::asked(tool.name(), &args) {
-                let session = template.session_id.clone().unwrap_or_default();
+                let session = session_id.clone().unwrap_or_default();
                 let handed = tokio::task::spawn_blocking(move || {
                     crate::handoff::hand(handoff.as_deref(), &args, &context, session)
                 });
@@ -680,8 +591,6 @@ impl ToolAdapter {
                 let gate_args = args.clone();
                 let gate_cwd = context.cwd.clone();
                 let gate_call_id = call_id.clone();
-                let hook = pre.verdict.clone();
-                let allowed_by_hook = hook == Verdict::Allow;
                 let outcome = tokio::task::spawn_blocking(move || {
                     let span = yi_types::trace::span("tool.preview").arg("tool", gate_tool.name());
                     let preview = gate_tool.preview(&gate_args, &gate_cwd);
@@ -691,40 +600,9 @@ impl ToolAdapter {
                     let irreversible = gate_tool.irreversible(&gate_args);
                     let lent = gate_tool.lent();
                     let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
-                    broker.decide_hooked(call, &gate_args, preview.as_deref(), &hook)
+                    broker.judge_call(call, &gate_args, preview.as_deref())
                 })
                 .await;
-                // A hook's allow never widens what the sandbox lets an in-process write reach.
-                let ran = outcome.as_ref().is_ok_and(|outcome| outcome.allowed);
-                let writes = tool.kind_for(&args) == yi_tools::ToolKind::Write;
-                let judged = ran && allowed_by_hook && writes && tool.name() != "bash";
-                let kept = reporter.kept_writes();
-                let profile = judged.then(|| reporter.sandbox_for(&context.cwd, &wall, &kept));
-                let profile = match profile.transpose() {
-                    Ok(profile) => profile.flatten(),
-                    Err(why) => return refuse(denied(&why)),
-                };
-                // The gate judged this write against the scope's globs, finer than its folders.
-                let profile = profile.map(|profile| yi_tools::Sandbox {
-                    scope: None,
-                    ..profile
-                });
-                let escapes = (profile.as_ref()).and_then(|profile| {
-                    let written = writes.then(|| {
-                        crate::permission::extract_targets(tool.name(), &args, &context.cwd)
-                    });
-                    written
-                        .into_iter()
-                        .flatten()
-                        .find(|path| profile.denies_write(path))
-                });
-                if let Some(path) = escapes {
-                    let why = format!(
-                        "its allow does not widen the sandbox, which denies writing {}",
-                        path.display()
-                    );
-                    return refuse(denied(&why));
-                }
                 match outcome {
                     Ok(outcome) if outcome.allowed => {
                         if let Containment::Contained { widen, .. } = &outcome.containment {
@@ -782,7 +660,7 @@ impl ToolAdapter {
             {
                 return result;
             }
-            let (cwd, hook_args) = (context.cwd.clone(), args.clone());
+            let cwd = context.cwd.clone();
             let mutating = !matches!(kind, yi_tools::ToolKind::Read | yi_tools::ToolKind::Ledger);
             let output = tokio::task::spawn_blocking(move || {
                 let _span = yi_types::trace::span("tool.execute").arg("tool", tool.name());
@@ -819,16 +697,6 @@ impl ToolAdapter {
                             Some(output.result.details.clone()),
                         )
                         .ok();
-                    }
-                    let failed =
-                        yi_types::event::shown_failed(output.is_error, &output.result.details);
-                    if let Some(hooks) = hooks.as_ref().filter(|_| failed || !cancel()) {
-                        let call = crate::claude_hooks::Call {
-                            args: hook_args,
-                            ..template
-                        };
-                        let (result, cancel) = (&mut output.result, Arc::clone(&cancel));
-                        hooks.after(call, result, failed, &pre.rows, cancel).await;
                     }
                     if let (Some(selector), Some(spills)) = (
                         selector.as_deref().filter(|_| name == "bash" && !program),
@@ -912,17 +780,7 @@ impl ToolAdapter {
                     )
                 }
                 Err(join_error) => {
-                    let mut result =
-                        error_tool_result(&format!("tool execution failed: {join_error}"));
-                    if let Some(hooks) = hooks.as_ref() {
-                        let call = crate::claude_hooks::Call {
-                            args: hook_args,
-                            ..template
-                        };
-                        hooks
-                            .after(call, &mut result, true, &pre.rows, cancel)
-                            .await;
-                    }
+                    let result = error_tool_result(&format!("tool execution failed: {join_error}"));
                     (
                         ToolOutcome {
                             result,

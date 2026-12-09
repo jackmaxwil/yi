@@ -688,7 +688,7 @@ fn run_console(
     let frames = frames.unwrap_or_else(|| dir.join("frames"));
     let code = run_headless(
         &ConsoleOptions {
-            socket,
+            link: yi_console::client::Dial::Socket(socket),
             root: "/tmp/demo-root".to_owned(),
             autostart,
             auto_side: true,
@@ -706,6 +706,7 @@ fn run_console(
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -738,7 +739,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
     let started = Instant::now();
     let code = run_headless(
         &ConsoleOptions {
-            socket,
+            link: yi_console::client::Dial::Socket(socket),
             root: "/tmp/demo-root".to_owned(),
             autostart: false,
             auto_side: true,
@@ -756,6 +757,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,

@@ -13,7 +13,7 @@ pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
-pub mod claude_hooks;
+
 mod client_tool;
 pub mod compaction;
 pub mod egress;
@@ -28,6 +28,7 @@ pub mod handoff;
 pub mod history;
 pub mod host;
 pub mod hosts;
+pub mod image;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;

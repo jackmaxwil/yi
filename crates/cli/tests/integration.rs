@@ -61,6 +61,7 @@ mod monkey;
 mod plan_cli;
 mod plan_ops;
 mod python_sdk;
+mod remote_attach;
 mod remote_login;
 mod rewrite_drive;
 mod root_words;

@@ -31,7 +31,6 @@ pub enum Effect {
     LaneRemote,
     McpServer,
     Browser,
-    Hook,
     Checkpoint,
     Egress,
     /// A launcher's check command: `yi ask --check`, a prompt's `_meta.yi.check`.
@@ -39,13 +38,12 @@ pub enum Effect {
 }
 
 impl Effect {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Fork,
         Self::Container,
         Self::LaneRemote,
         Self::McpServer,
         Self::Browser,
-        Self::Hook,
         Self::Checkpoint,
         Self::Egress,
         Self::Check,
@@ -58,7 +56,6 @@ impl Effect {
             Self::LaneRemote => "effect:lane.remote",
             Self::McpServer => "effect:mcp.server",
             Self::Browser => "effect:browser",
-            Self::Hook => "effect:hook",
             Self::Checkpoint => "effect:checkpoint",
             Self::Egress => "effect:egress",
             Self::Check => "effect:check",
@@ -387,7 +384,6 @@ pub static ROWS: &[Row] = &[
     row(Effect::LaneRemote.name(), Inert("moves only the lane's own refs; it opens no file of the checkout"), Inert("writes only the lane's refs on its remote"), Checked),
     all(Effect::McpServer.name(), MCP),
     all(Effect::Browser.name(), BROWSER),
-    all(Effect::Hook.name(), Inert("the person's own hook command, run on their event; the model names no target")),
     row(Effect::Checkpoint.name(), Checked, Inert("commits the turn's tree to Yi's checkpoint store, never the project"), NOTHING),
     row(Effect::Egress.name(), Inert("the proxy forwards network bytes and opens no file"), NOTHING, Checked),
     all(Effect::Check.name(), Confined),

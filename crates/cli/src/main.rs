@@ -740,9 +740,8 @@ fn yi_loop_default() -> yi_runtime::ExecutionMode {
 }
 
 mod login;
-mod mcp_hooks;
 mod shells;
-use shells::{run_console_command, run_serve_command, run_tui_command};
+use shells::{run_attach, run_console_command, run_serve_command, run_tui_command};
 
 /// `yi mcp` answers before argument parsing: it takes the raw argv the one-shot CLI owns.
 fn mcp_fast_path() {
@@ -757,16 +756,13 @@ fn mcp_fast_path() {
         }
         let raw: Vec<String> = std::env::args().skip(2).collect();
         let token_store = mcp.and_then(|mcp| mcp.token_store.as_deref());
-        let hooks = mcp_hooks::McpHooks::load();
-        let hooks = hooks
-            .as_ref()
-            .map(|hooks| hooks as &dyn yi_mcp_cli::CallHooks);
         let version = env!("ARCHITECTURE_VERSION");
-        std::process::exit(yi_mcp_cli::run(&raw, token_store, hooks, version));
+        std::process::exit(yi_mcp_cli::run(&raw, token_store, version));
     }
 }
 
 fn main() {
+    yi_runtime::image::boot();
     early::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
@@ -774,13 +770,10 @@ fn main() {
     }
     login::fast_path();
     mcp_fast_path();
-    let args = match parse_args() {
-        Ok(args) => args,
-        Err(error) => {
-            eprintln!("error: {error}");
-            std::process::exit(2);
-        }
-    };
+    let args = parse_args().unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        std::process::exit(2);
+    });
     let code = dispatch(args);
     yi_runtime::kill_running_jobs();
     std::process::exit(code);
