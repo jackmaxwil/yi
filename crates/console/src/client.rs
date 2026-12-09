@@ -24,6 +24,7 @@ const STDERR_CAP: u64 = 1024 * 1024;
 
 pub enum ClientEvent {
     Connected,
+    Route(String),
     Frame(Value),
     BadFrame,
     Disconnected { reason: String },
@@ -72,27 +73,39 @@ pub fn events() -> (SyncSender<ClientEvent>, Receiver<ClientEvent>) {
 
 pub type RespawnDaemon = Arc<dyn Fn() + Send + Sync>;
 
+/// What a link to another machine knows beyond its program's bytes; the console cannot read a
+/// network itself, so the binary that built the link answers for it.
+pub trait Remote: Send + Sync {
+    /// The path the link takes, shown while it is up.
+    fn route(&self) -> Option<String>;
+    /// What to run about a failure the link program printed to stderr.
+    fn explain(&self, stderr: &str) -> Option<String>;
+}
+
 /// Where the daemon's lines come from: its socket on this machine, or a program whose stdin and
 /// stdout carry them, such as `ssh <host> yi attach`; each reconnect runs the program again.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Dial {
     Socket(PathBuf),
-    Program(Vec<OsString>),
+    Program(Vec<OsString>, Option<Arc<dyn Remote>>),
 }
 
 /// One dialed link; `said` holds why a program's link ended, set before its stream closes.
 struct Linked {
     stream: UnixStream,
     said: Option<Arc<Mutex<Option<String>>>>,
+    route: Option<String>,
 }
 
 impl Dial {
     fn connect(&self) -> std::io::Result<Linked> {
         match self {
-            Self::Socket(socket) => {
-                UnixStream::connect(socket).map(|stream| Linked { stream, said: None })
-            }
-            Self::Program(argv) => bridge(argv),
+            Self::Socket(socket) => UnixStream::connect(socket).map(|stream| Linked {
+                stream,
+                said: None,
+                route: None,
+            }),
+            Self::Program(argv, remote) => bridge(argv, remote.clone()),
         }
     }
 }
@@ -103,7 +116,7 @@ impl Dial {
     clippy::disallowed_methods,
     reason = "the link to another machine's daemon is the ssh program the user's own config drives"
 )]
-fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
+fn bridge(argv: &[OsString], remote: Option<Arc<dyn Remote>>) -> std::io::Result<Linked> {
     let missing = || std::io::Error::other("the link program has no argv");
     let (program, rest) = argv.split_first().ok_or_else(missing)?;
     let mut child = Command::new(program)
@@ -122,16 +135,18 @@ fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
     let (near, far) = UnixStream::pair()?;
     let mut up = far.try_clone()?;
     std::thread::spawn(move || relay(&mut up, &mut stdin));
-    let last = Arc::new(Mutex::new(None::<String>));
-    let heard = Arc::clone(&last);
+    let text = Arc::new(Mutex::new(String::new()));
+    let heard = Arc::clone(&text);
     let errors = std::thread::spawn(move || {
         let stderr = std::io::BufReader::new(stderr.take(STDERR_CAP));
         for line in std::io::BufRead::lines(stderr).map_while(Result::ok) {
-            if let (false, Ok(mut slot)) = (line.trim().is_empty(), heard.lock()) {
-                *slot = Some(line.trim().to_owned());
+            if let (false, Ok(mut text)) = (line.trim().is_empty(), heard.lock()) {
+                text.push_str(line.trim());
+                text.push('\n');
             }
         }
     });
+    let route = remote.as_ref().and_then(|remote| remote.route());
     let said = Arc::new(Mutex::new(None));
     let tell = Arc::clone(&said);
     std::thread::spawn(move || {
@@ -143,11 +158,17 @@ fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
         while !errors.is_finished() && since.elapsed() < STDERR_GRACE {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let line = last.lock().ok().and_then(|mut slot| slot.take());
-        let reason = match (status, line) {
+        let text = text.lock().map(|text| text.clone()).unwrap_or_default();
+        let reason = match (status, text.lines().last()) {
             (Ok(status), Some(line)) => format!("{line} (link {status})"),
             (Ok(status), None) => format!("link {status}"),
             (Err(error), _) => format!("link: {error}"),
+        };
+        // Incident: a tailnet policy refusal prints its sentence above ssh's `Connection closed`,
+        // so the hint reads all of stderr and leads, ahead of the banner's cut.
+        let reason = match remote.and_then(|remote| remote.explain(&text)) {
+            Some(hint) => format!("{hint} · {reason}"),
+            None => reason,
         };
         if let Ok(mut slot) = tell.lock() {
             *slot = Some(reason);
@@ -157,6 +178,7 @@ fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
     Ok(Linked {
         stream: near,
         said: Some(said),
+        route,
     })
 }
 
@@ -269,7 +291,11 @@ fn reader_loop(
             }
             Err(error)
         });
-        let Linked { stream, said } = match linked {
+        let Linked {
+            stream,
+            said,
+            route,
+        } = match linked {
             Ok(linked) => linked,
             Err(error) => {
                 if events
@@ -298,6 +324,11 @@ fn reader_loop(
         };
         yi_types::trace::instant("console.socket_connected", serde_json::Map::new());
         if streams.send(write_half).is_err() || events.send(ClientEvent::Connected).is_err() {
+            return;
+        }
+        if let Some(route) = route
+            && events.send(ClientEvent::Route(route)).is_err()
+        {
             return;
         }
         let connected_at = Instant::now();
@@ -469,7 +500,7 @@ mod tests {
     }
 
     fn program(argv: &[&str]) -> Dial {
-        Dial::Program(argv.iter().map(Into::into).collect())
+        Dial::Program(argv.iter().map(Into::into).collect(), None)
     }
 
     /// Dies with `--on HOST` mute: a frame sent into the link program must come back out of it.
@@ -514,6 +545,49 @@ mod tests {
                 return Ok(());
             }
         }
+    }
+
+    struct Policy;
+
+    impl Remote for Policy {
+        fn route(&self) -> Option<String> {
+            Some("forge · direct".to_owned())
+        }
+
+        fn explain(&self, stderr: &str) -> Option<String> {
+            stderr
+                .contains("tailscale: tailnet policy")
+                .then(|| "add an ssh rule for this login".to_owned())
+        }
+    }
+
+    /// Dies with a tailnet refusal shown as ssh's `Connection closed` alone, or no path while up:
+    /// the remote's route follows the connect, and its hint, read from every stderr line, leads.
+    #[test]
+    fn a_remote_link_shows_its_route_and_leads_its_refusal_with_the_hint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let script = "echo 'tailscale: tailnet policy does not permit you to SSH to this node' >&2; \
+            echo 'Connection closed by 192.0.2.2 port 22' >&2; exit 255";
+        let argv = ["sh", "-c", script].map(Into::into).to_vec();
+        let (event_tx, events) = events();
+        let link = Dial::Program(argv, Some(Arc::new(Policy)));
+        let (outbound, _threads) = spawn_restarting(link, event_tx, None);
+        let mut seen = Vec::new();
+        let reason = loop {
+            match events.recv_timeout(Duration::from_secs(10))? {
+                ClientEvent::Connected => seen.push("connected".to_owned()),
+                ClientEvent::Route(route) => seen.push(route),
+                ClientEvent::Disconnected { reason } => break reason,
+                _ => {}
+            }
+        };
+        outbound.shutdown();
+        assert_eq!(seen, ["connected", "forge · direct"]);
+        assert!(
+            reason.starts_with("add an ssh rule for this login · Connection closed by"),
+            "{reason}"
+        );
+        Ok(())
     }
 
     /// Only a link that outlived the backoff cap re-arms the respawn and resets the backoff.

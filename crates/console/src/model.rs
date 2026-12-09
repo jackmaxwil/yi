@@ -444,6 +444,8 @@ pub enum Mode {
 pub struct ConsoleState {
     pub root: String,
     pub link: Link,
+    /// The network path a link to another machine takes, as its dialer read it on connect.
+    pub route: Option<String>,
     pub sessions: BTreeMap<SessionId, SessionRow>,
     pub order: Vec<SessionId>,
     pub selected: usize,
@@ -528,6 +530,7 @@ impl ConsoleState {
             zone: Zone::Sidebar,
             mode: Mode::Normal,
             banner: None,
+            route: None,
             orphan_asks: Vec::new(),
             rewriters: BTreeMap::new(),
             suggesters: std::collections::BTreeSet::new(),

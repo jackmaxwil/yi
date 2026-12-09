@@ -370,6 +370,7 @@ impl App {
         match event {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
+                self.state.route = None;
                 self.state.banner = None;
                 self.park_prompts();
                 self.send_request(
@@ -398,6 +399,10 @@ impl App {
                 self.handle_event(outbound, event);
             }
             ClientEvent::InputClosed(_) => self.state.quit = true,
+            ClientEvent::Route(route) => {
+                self.state.route = Some(route);
+                self.dirty = true;
+            }
             ClientEvent::Wake => {}
         }
     }
