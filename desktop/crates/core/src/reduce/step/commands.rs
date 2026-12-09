@@ -178,7 +178,7 @@ impl Wire {
                         Some((_, checkout)) => request::new_here(&checkout),
                         None => request::new_thread(cwd),
                     };
-                    if self.far {
+                    if self.far.is_some() {
                         params["_meta"]["yi"]["workspace"] = json!(cwd);
                     }
                     let id = self.call(request::NEW, params, at, out);

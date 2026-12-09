@@ -219,7 +219,7 @@ fn card(tokens: &Tokens, waiting: &Waiting) -> El {
 /// The folders a new thread may start in, newest first, at most [`MAX_RECENT`]: known, then
 /// listed. A missing folder is dropped on this machine only; a far host's are never here.
 pub fn recent(hub: &Hub) -> Vec<String> {
-    let far = hub.model.wire.far;
+    let far = hub.model.wire.far.is_some();
     let known = hub.model.settings.projects().into_iter();
     let listed = hub.model.wire.listed();
     let mut listed: Vec<&Thread> = listed.into_iter().collect();
@@ -251,7 +251,11 @@ pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
     let shown = || yd_ui::shown::thread(hub, window).map(|t| t.cwd.clone());
     let started = || hub.panes.get::<StartedIn>(None).and_then(|s| s.0.clone());
     let recent = || recent(hub).into_iter().next();
-    let home = || std::env::var("HOME").ok().filter(|_| !hub.model.wire.far);
+    let home = || {
+        std::env::var("HOME")
+            .ok()
+            .filter(|_| hub.model.wire.far.is_none())
+    };
     chosen
         .or_else(shown)
         .or_else(started)
@@ -289,7 +293,7 @@ pub fn forget_gone(win: &Win, now: f64) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
-    if hub.model.wire.far {
+    if hub.model.wire.far.is_some() {
         return;
     }
     let projects = hub.model.settings.projects();

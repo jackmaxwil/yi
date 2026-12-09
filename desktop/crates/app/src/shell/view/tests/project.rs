@@ -122,7 +122,7 @@ fn the_project_chip_lists_recent_folders_and_a_pick_moves_new_chat_there() -> Ch
 #[test]
 fn on_a_far_link_the_hosts_folders_stay_listed_and_a_thread_starts_in_one() -> Check {
     let mut runtime = empty(None)?;
-    runtime.state.hub.try_borrow_mut()?.model.wire.far = true;
+    runtime.state.hub.try_borrow_mut()?.model.wire.far = Some("studio".to_owned());
     rest(&mut runtime);
     assert!(
         by_key(&runtime.elements(), PROJECT).is_none(),
