@@ -11,5 +11,7 @@ a folder that is not a directory here as gone.
   and as `_meta.yi.workspace`, which no daemon reads yet.
 - The folders come from the saved projects and the host's `session/list`; `_yi/workspaces` is not
   on main, so it is not asked for.
+- The phone's "New" row now opens New chat, in the row's project, under the "Threads" way back;
+  before, it asked for New chat while the window already showed the list in its place.
 - A local link, the Mac app's, is unchanged: `UnixLink` reports local unless the phone marks its
   link with `apart()`.

@@ -290,6 +290,35 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
     Ok(())
 }
 
+/// Dies with the list's New row doing nothing: the window shows New chat and the list stays.
+#[test]
+fn the_new_row_opens_new_chat_under_a_way_back_to_the_list() -> Check {
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
+    phone.frame();
+    assert!(phone.rect("phone.back").is_err(), "the list shows first");
+    phone.press("shell.new")?;
+    phone.frame();
+    phone.rect("new-chat.composer.input")?;
+    phone.rect("phone.back")?;
+    assert!(
+        phone.rect("phone.list").is_err(),
+        "New chat took the list's place"
+    );
+    phone.press("phone.back")?;
+    phone.rect("phone.list")?;
+    assert!(
+        phone.rect("new-chat.composer.input").is_err(),
+        "back is the list"
+    );
+    Ok(())
+}
+
 #[test]
 fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let mut runtime = Runtime::new(init(), view, (720.0, 1000.0), Env::new(true, 2.0));
