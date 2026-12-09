@@ -112,8 +112,11 @@ pub fn card(tokens: &Tokens, key: &str, card: &Card<'_>) -> El {
                     .min_w(0.0),
             )
     });
-    let said = (!card.markdown.trim().is_empty())
-        .then(|| Markdown::new(card.markdown).render(&prose(tokens)));
+    let said = (!card.markdown.trim().is_empty()).then(|| {
+        Markdown::new(card.markdown)
+            .wrap_anywhere(true)
+            .render(&prose(tokens))
+    });
     let links = (!card.links.is_empty() || card.origin.is_some()).then(|| {
         row()
             .gap(11.0)

@@ -1,7 +1,7 @@
 //! `yi stats --since 7d --by model|upstream|day|prices|plan|skills [--top N]`: the sessions directory
 //! folded into one table, the per-route prices it implies, the plan engine's ops, or skill uptake.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -107,6 +107,9 @@ struct Group {
     tokens: Tokens,
     reasoning: i64,
     prompts: Vec<u64>,
+    failed: u64,
+    /// Replies served by another host than the session's previous reply on the same model.
+    switches: u64,
 }
 
 impl Group {
@@ -117,6 +120,16 @@ impl Group {
             .saturating_add(request.usage.reasoning.unwrap_or(0));
         self.prompts
             .push(u64::try_from(request.prompt()).unwrap_or(0));
+        self.failed = self.failed.saturating_add(u64::from(request.failed));
+    }
+
+    /// Dollars per million prompt tokens, cache reads and writes included: what a host costs.
+    fn per_million(&self) -> Option<f64> {
+        let prompt = self
+            .prompts
+            .iter()
+            .fold(0u64, |sum, n| sum.saturating_add(*n));
+        (prompt > 0).then(|| self.tokens.cost / prompt as f64 * 1e6)
     }
 
     fn reads_per_write(&self) -> Option<f64> {
@@ -144,14 +157,21 @@ impl Group {
             "reasoningShare": self.reasoning_share(),
             "promptP50": percentile(&self.prompts, 0.5),
             "promptP90": percentile(&self.prompts, 0.9),
+            "errors": self.failed,
+            "perMillionPrompt": self.per_million(),
+            "switches": self.switches,
         })
     }
 
     fn row(&self, key: &str) -> String {
         format!(
-            "{key:<44} {:>6} {:>9} {:>5.0}% {:>6} {:>5.0}% {:>5.0}% {:>7} {:>7}",
+            "{key:<44} {:>6} {:>5} {:>4} {:>9} {:>7} {:>5.0}% {:>6} {:>5.0}% {:>5.0}% {:>7} {:>7}",
             self.tokens.turns,
+            self.failed,
+            self.switches,
             yi_types::message::fmt_cost(self.tokens.cost, self.tokens.lower_bound),
+            self.per_million()
+                .map_or_else(|| "-".to_owned(), |cost| format!("{cost:.3}")),
             self.tokens.hit_rate() * 100.0,
             self.reads_per_write()
                 .map_or_else(|| "-".to_owned(), |ratio| format!("{ratio:.1}")),
@@ -175,14 +195,24 @@ fn route(request: &Request) -> (String, String) {
 
 fn grouped(scan: &Scan, by: By, zone: &Zone) -> Vec<(String, Group)> {
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    let mut last: HashMap<(&str, String), &str> = HashMap::new();
     for request in &scan.requests {
+        let host = request.upstream.as_deref();
+        let before = host.and_then(|host| last.insert((&request.session, route(request).0), host));
+        let switched = before.is_some_and(|before| Some(before) != host);
         let key = match by {
             By::Model | By::Prices | By::Plan => route(request).0,
-            By::Upstream => route(request).1,
+            // A host's caching and failures are per model: Bedrock reads Claude and not Kimi.
+            By::Upstream => {
+                let (route, host) = route(request);
+                format!("{host} {route}")
+            }
             By::Day => day_label(zone, request.at_ms),
             By::Skills => continue,
         };
-        groups.entry(key).or_default().add(request);
+        let group = groups.entry(key).or_default();
+        group.add(request);
+        group.switches = group.switches.saturating_add(u64::from(switched));
     }
     let mut rows: Vec<(String, Group)> = groups.into_iter().collect();
     for (_, group) in &mut rows {
@@ -616,8 +646,8 @@ pub fn run(query: &Query, dir: &Path, plans: &Path, json_out: bool) -> i32 {
         scanned.files
     );
     println!(
-        "{:<44} {:>6} {:>9} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7}",
-        "key", "reqs", "billed", "hit", "r/w", "write", "reason", "p50", "p90"
+        "{:<44} {:>6} {:>5} {:>4} {:>9} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7}",
+        "key", "reqs", "errs", "sw", "billed", "$/M", "hit", "r/w", "write", "reason", "p50", "p90"
     );
     for (key, group) in rows.iter().take(ROW_CAP) {
         println!("{}", group.row(key));

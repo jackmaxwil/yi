@@ -227,7 +227,10 @@ impl Drawn<'_> {
             Output::Display { mime, body } => self.display(key, n, mime, body, false),
             Output::Value(Mime::Markdown, said) => {
                 let style = MarkdownStyle::neutral(true).body_font(BODY);
-                let body = Markdown::new(*said).selectable(true).render(&style);
+                let body = Markdown::new(*said)
+                    .selectable(true)
+                    .wrap_anywhere(true)
+                    .render(&style);
                 let value = col().key(format!("{key}.value")).w_full().child(body);
                 self.beside("Out", value)
             }
@@ -376,7 +379,7 @@ thread_local! {
 
 /// The picture decoded, found again while its key names the same body; its length and last
 /// characters tell two bodies apart, since a faux model's call ids repeat across threads.
-fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32))> {
+pub(crate) fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32))> {
     let tail: String = picture.data.chars().rev().take(64).collect();
     let body = (picture.data.len(), tail);
     SHOWN.with(|kept| {

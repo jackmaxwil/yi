@@ -551,7 +551,7 @@ pub struct HeartbeatService {
     /// The machine's channel buffers, `<sessions>/channels/`.
     channels: Option<std::path::PathBuf>,
     gate: Option<std::sync::Arc<GateFn>>,
-    /// The session's hooks, sandbox and wall, so a manual watcher probe runs where a tick would.
+    /// The session's sandbox and wall, so a manual watcher probe runs where a tick would.
     checker: crate::goal::Checker,
     /// Bound to a store every session of this process shares, so a halt reaches them all.
     interned: bool,
@@ -775,7 +775,7 @@ pub fn reset_label(iso: &str, now_ms: u64) -> String {
     format!("in {span} · {}", local_time(reset))
 }
 
-fn local_time(utc_ms: u64) -> String {
+pub fn local_time(utc_ms: u64) -> String {
     let zone = Zone::local();
     let wall = zone.wall_ms(utc_ms);
     let (year, month, day) = civil_from_days(wall / 86_400_000);
@@ -947,21 +947,6 @@ impl HeartbeatService {
     pub fn run(&self, line: &str) -> Result<String, String> {
         parse_heartbeat_command(line).and_then(|command| self.apply(&command, yi_session::now_ms()))
     }
-}
-
-#[cfg(test)]
-pub(crate) fn hooked_checker(
-    dir: &std::path::Path,
-    command: &str,
-) -> std::io::Result<crate::goal::Checker> {
-    let home = dir.join("hook-home");
-    std::fs::create_dir_all(home.join(".claude"))?;
-    let settings = serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-        {"type": "command", "command": command}
-    ]}]}});
-    std::fs::write(home.join(".claude/settings.json"), settings.to_string())?;
-    let hooks = crate::claude_hooks::Hooks::load_from(dir, Some(&home), &dir.join("managed"));
-    Ok(crate::goal::Checker::from_hooks(Some(hooks)))
 }
 
 #[cfg(test)]

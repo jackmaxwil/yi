@@ -43,10 +43,7 @@ pub(crate) fn claim_lane(
     let pool = match Pool::open(home, &effective_cwd(args), lane_slots()) {
         Ok(pool) => pool,
         Err(LaneError::NotARepo(dir)) if args.worktree => {
-            let image = args
-                .container
-                .as_ref()
-                .map(|image| format!("container:{image}"));
+            let image = args.container.as_ref().map(yi_runtime::node::Image::tag);
             return Err(format!(
                 "--isolation {}: {} is in no git repository, so there is no worktree to claim",
                 image.as_deref().unwrap_or("worktree"),
