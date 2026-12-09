@@ -13,7 +13,10 @@ const SIGNERS: &str = include_str!("../../../allowed_signers");
 
 static TICK: AtomicU64 = AtomicU64::new(0);
 
+mod host;
+
 pub(crate) fn early() {
+    host::early();
     if std::env::args().nth(1).as_deref() != Some("update") {
         return;
     }

@@ -5,6 +5,15 @@ description: >
   `yi daemon pair` on the host, `yi host pair` on the laptop. No SSH and no Tailscale needed.
 ---
 
+A new host with no SSH: `yi host file --for <target>` on the laptop writes `./yi-host` (the
+release executable for that target triple, e.g. `x86_64-unknown-linux-musl`, checked against its
+digest and the release key; an unknown target lists the ones the release has). Run `./yi-host` on
+the new machine: it installs to `~/.local/bin/yi`, starts `yi serve --relay` as a launchd agent or
+systemd user unit (detached, with a notice, when neither works), and prints the relay row and a
+pairing code. Getting the file there: email services often refuse executables (zip it, or use
+AirDrop, USB or a download); a copy that lost its executable bit needs `chmod +x yi-host`; macOS
+quarantines a downloaded or AirDropped copy until releases are notarized (Control-click, Open, or
+`xattr -d com.apple.quarantine yi-host`).
 Usage on the host: `yi serve --relay` (yi-host starts it so), `yi daemon pair` prints
 `Pairing code:  7K4-M2P-9QX-RB2-T6H     (expires in 10 minutes)`, `yi daemon unpair <name>`,
 `yi daemon status` prints one row: `relay: waiting at <address> for paired laptops`, or the last

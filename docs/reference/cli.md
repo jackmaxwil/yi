@@ -27,7 +27,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi sessions` | list, show, or remove stored sessions |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
-| `yi host` | pair with a host by its code, forget it, or connect to it |
+| `yi host` | pair with a host by its code, forget it, connect to it, or write its yi-host file |
 | `yi daemon` | show a pairing code or the relay status on this host, or unpair a client |
 | `yi relay` | join paired hosts and laptops by rendezvous id; holds no keys |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |

@@ -16,7 +16,7 @@ _yi() {
             ;;
         host)
             if [[ $COMP_CWORD == 2 ]]; then
-                COMPREPLY=($(compgen -W 'pair forget connect' -- "$word"))
+                COMPREPLY=($(compgen -W 'pair forget connect file' -- "$word"))
                 return
             fi
             ;;

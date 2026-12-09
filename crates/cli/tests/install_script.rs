@@ -338,3 +338,30 @@ fn the_installer_trusts_the_key_yi_update_compiles_in() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn the_host_file_is_the_archives_own_executable_with_its_digest_and_signature() -> TestResult {
+    let scratch = Scratch::new("yi-install-host-file")?;
+    let release_key = key(&scratch.join("keys"), "test-release")?;
+    let packed = package(&scratch, "9.9.8", "yi 9.9.8", &release_key)?;
+    let host = PathBuf::from(format!("{ROOT}/target/package/yi-host-9.9.8-{}", triple()?));
+    let [file, digest, sig] = ["", ".sha256", ".sig"].map(|suffix| {
+        let taken = std::fs::read(beside(&host, suffix)).ok();
+        let _ = std::fs::remove_file(beside(&host, suffix));
+        taken
+    });
+    let [archive, ..] = unpackage("9.9.8")?;
+    assert!(packed.status.success(), "{}", text(&packed));
+    assert!(archive.is_some(), "package.sh wrote no archive");
+    let built = std::fs::read(scratch.join("yi"))?;
+    assert_eq!(
+        file.as_deref(),
+        Some(built.as_slice()),
+        "yi-host is not the built executable"
+    );
+    let digest = String::from_utf8(digest.ok_or("no yi-host .sha256")?)?;
+    let name = format!("  yi-host-9.9.8-{}\n", triple()?);
+    assert!(digest.ends_with(&name), "{digest}");
+    assert!(sig.is_some(), "yi-host carries no release-key signature");
+    Ok(())
+}

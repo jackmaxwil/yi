@@ -21,7 +21,7 @@ complete -c yi -n __fish_use_subcommand -a memory -d 'list, search, import or fo
 complete -c yi -n __fish_use_subcommand -a sessions -d 'list, show, or remove stored sessions'
 complete -c yi -n __fish_use_subcommand -a stats -d 'tools and tokens of a session, or a rollup'
 complete -c yi -n __fish_use_subcommand -a serve -d 'run the session daemon'
-complete -c yi -n __fish_use_subcommand -a host -d 'pair with a host by its code, forget it, or connect to it'
+complete -c yi -n __fish_use_subcommand -a host -d 'pair with a host by its code, forget it, connect to it, or write its yi-host file'
 complete -c yi -n __fish_use_subcommand -a daemon -d 'show a pairing code or the relay status on this host, or unpair a client'
 complete -c yi -n __fish_use_subcommand -a relay -d 'join paired hosts and laptops by rendezvous id; holds no keys'
 complete -c yi -n __fish_use_subcommand -a worker -d 'swap a running worker for a fresh binary'

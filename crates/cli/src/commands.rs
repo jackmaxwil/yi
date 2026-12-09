@@ -55,7 +55,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
-    Verb { name: "host", route: Run(crate::shells::hosts::run_host), words: Any, summary: "pair with a host by its code, forget it, or connect to it" },
+    Verb { name: "host", route: Run(crate::shells::hosts::run_host), words: Any, summary: "pair with a host by its code, forget it, connect to it, or write its yi-host file" },
     Verb { name: "daemon", route: Run(crate::shells::hosts::run_daemon), words: Any, summary: "show a pairing code or the relay status on this host, or unpair a client" },
     Verb { name: "relay", route: Run(crate::shells::hosts::run_relay), words: Any, summary: "join paired hosts and laptops by rendezvous id; holds no keys" },
     Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },

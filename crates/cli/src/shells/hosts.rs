@@ -52,7 +52,7 @@ pub fn run_host(args: &Args) -> i32 {
         ["connect", name] => report(connect(name)),
         _ => {
             eprintln!(
-                "usage: yi host pair [code] | yi host forget <name> | yi host connect <name>"
+                "usage: yi host pair [code] | yi host forget <name> | yi host connect <name> | yi host file --for <target>"
             );
             2
         }
@@ -62,10 +62,9 @@ pub fn run_host(args: &Args) -> i32 {
 pub fn run_daemon(args: &Args) -> i32 {
     match words(args).as_slice() {
         ["pair"] => report(show_code(args)),
-        ["status"] => report(
-            crate::worker::ask(&super::daemon_socket(args), STATUS, Duration::from_secs(5))
-                .map(|row| format!("relay: {}", row.as_str().unwrap_or_default())),
-        ),
+        ["status"] => {
+            report(relay_row(&super::daemon_socket(args)).map(|row| format!("relay: {row}")))
+        }
         ["unpair", name] => report(match pair::unpair(crate::home(), name) {
             Ok(true) => Ok(format!(
                 "unpaired {name}; it can no longer connect to this daemon"
@@ -214,9 +213,19 @@ async fn pump(
 }
 
 fn show_code(args: &Args) -> Result<String, String> {
-    let socket = super::daemon_socket(args);
+    code_at(&super::daemon_socket(args))
+}
+
+/// The daemon's one-line relay state, as `yi daemon status` prints it after `relay: `.
+pub(crate) fn relay_row(socket: &std::path::Path) -> Result<String, String> {
+    let row = crate::worker::ask(socket, STATUS, Duration::from_secs(5))?;
+    Ok(row.as_str().unwrap_or_default().to_owned())
+}
+
+/// A fresh pairing code from the daemon at `socket`, with the line to run on the laptop.
+pub(crate) fn code_at(socket: &std::path::Path) -> Result<String, String> {
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"_yi/pair_code"}"#;
-    let answer = crate::worker::ask(&socket, request, Duration::from_secs(20))?;
+    let answer = crate::worker::ask(socket, request, Duration::from_secs(20))?;
     let minted: PairCodeResult =
         serde_json::from_value(answer).map_err(|error| error.to_string())?;
     let minutes = minted.expires_in_secs / 60;

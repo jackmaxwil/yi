@@ -24,7 +24,7 @@ _yi() {
         'sessions:list, show, or remove stored sessions'
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
-        'host:pair with a host by its code, forget it, or connect to it'
+        'host:pair with a host by its code, forget it, connect to it, or write its yi-host file'
         'daemon:show a pairing code or the relay status on this host, or unpair a client'
         'relay:join paired hosts and laptops by rendezvous id; holds no keys'
         'worker:swap a running worker for a fresh binary'
@@ -97,7 +97,7 @@ _yi() {
         rest)
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
-                host) _values 'subcommand' pair forget connect ;;
+                host) _values 'subcommand' pair forget connect file ;;
                 daemon) _values 'subcommand' pair status unpair ;;
                 worker) _values 'subcommand' replace ;;
             esac

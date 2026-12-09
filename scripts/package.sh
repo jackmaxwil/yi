@@ -39,4 +39,14 @@ if ! scripts/sign.sh "target/package/${name}.tar.gz"; then
   rm -f "target/package/${name}.tar.gz" "target/package/${name}.tar.gz.sha256"
   exit 1
 fi
+# Invariant: the host file is the archive's own executable byte for byte; appending to a signed
+# Mac binary breaks its signature, and a secret in it would leak with every copy.
+host="yi-host-${version}-${target}"
+cp "$stage/bin/yi" "target/package/$host"
+cmp "$stage/bin/yi" "target/package/$host"
+( cd target/package && shasum -a 256 "$host" > "$host.sha256" )
+if ! scripts/sign.sh "target/package/$host"; then
+  rm -f "target/package/$host" "target/package/$host.sha256"
+  exit 1
+fi
 echo "target/package/${name}.tar.gz"
