@@ -63,6 +63,10 @@ pub enum Reply {
         note: Option<String>,
         state: Box<yi_types::place_state::PlaceState>,
     },
+    SecretOutcome {
+        ok: bool,
+        text: String,
+    },
     Rewriter(yi_types::config::RewriteLength),
     Rewritten {
         ask: u64,
@@ -640,6 +644,7 @@ impl App {
                 self.commit_cell(&Cell::Hosts { state, note });
                 self.scheduler.request();
             }
+            Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();

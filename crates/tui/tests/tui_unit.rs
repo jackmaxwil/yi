@@ -1859,6 +1859,7 @@ fn antecedent(cell: &Cell) -> Option<&'static str> {
         | Cell::Advisory { .. }
         | Cell::Notice { .. }
         | Cell::Hosts { .. }
+        | Cell::SecretOutcome { .. }
         | Cell::Footer { .. }
         | Cell::Rule { .. }
         | Cell::Divider => None,
