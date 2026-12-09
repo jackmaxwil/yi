@@ -791,8 +791,13 @@ def yi_bin():
         if not _REFRESHED:
             # Incident: the bundled catalog lags OpenRouter, so a fresh runner refused the reviewer's model as unknown. A pinned
             # YI_BIN is left alone: the fixer's host refreshed with the key before it pinned one for a worker that has none.
-            _REFRESHED.append(given or subprocess.run([found, "catalog", "refresh", "openrouter"], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
-            code = getattr(_REFRESHED[-1], "returncode", 0)
+            providers = ["antigravity"] if antigravity_token_path().is_file() and (os.environ.get("YI_REVIEW_MODEL") or "").startswith("antigravity/") else []
+            if os.environ.get("OPENROUTER_API_KEY") or not providers:
+                providers.append("openrouter")
+            for provider in [] if given else providers:
+                _REFRESHED.append(subprocess.run([found, "catalog", "refresh", provider], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+            code = max([getattr(done, "returncode", 0) for done in _REFRESHED] or [0])
+            _REFRESHED.append(given) if given else None
             print("yi: catalog not refreshed here: YI_BIN pins this yi" if given else
                   f"yi: catalog refresh {f'exited {code}; the bundled catalog stands' if code else 'done'}")
         return found
@@ -822,6 +827,67 @@ OWN_FAILURE = re.compile(r'Traceback \(most recent|^\s*File "[^"]+", line \d+|\b
 def throttled(text):
     """Whether `text` says a provider is busy, never the run itself."""
     return bool(THROTTLED.search(text)) and not OWN_FAILURE.search(text)
+
+
+FALLBACK_TRIPPED = threading.Event()
+QUOTA_5H_MAX = float(os.environ.get("ANTIGRAVITY_QUOTA_5H_MAX") or 0.80)
+QUOTA_WK_MAX = float(os.environ.get("ANTIGRAVITY_QUOTA_WK_MAX") or 0.85)
+QUOTA_FALLBACK = re.compile(
+    r'RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|UNSUPPORTED_CLIENT|quota exhausted|HTTP 401|HTTP 403|"kind"\s*:\s*"quota"',
+    re.I,
+)
+
+
+def antigravity_token_path():
+    return pathlib.Path.home() / ".yi/providers/tokens/antigravity.json"
+
+
+def quota_within_headroom(payload, max_5h=QUOTA_5H_MAX, max_wk=QUOTA_WK_MAX):
+    for provider in payload.get("providers") or []:
+        if provider.get("provider") != "antigravity":
+            continue
+        for group in provider.get("groups") or []:
+            for window in group.get("windows") or []:
+                used = float(window.get("used") or 0.0)
+                short = (window.get("short") or "").lower()
+                label = (window.get("label") or "").lower()
+                if (short == "5h" or "5-hour" in label) and used >= max_5h:
+                    return False, f"antigravity 5h quota {used * 100:.0f}% >= {max_5h * 100:.0f}%"
+                if (short == "wk" or "week" in label) and used >= max_wk:
+                    return False, f"antigravity weekly quota {used * 100:.0f}% >= {max_wk * 100:.0f}%"
+    return True, ""
+
+
+_READY = []
+
+
+def antigravity_ready(yi=None, env=None):
+    """Whether this process may still call Antigravity: a token, no trip, quota under its headroom; a pass is read once."""
+    if FALLBACK_TRIPPED.is_set() or not antigravity_token_path().is_file():
+        return False
+    if _READY:
+        return True
+    try:
+        proc = subprocess.run(
+            [yi or yi_bin(), "catalog", "usage", "antigravity", "--json"],
+            capture_output=True, text=True, check=False, timeout=forge_pr.FORGE_SECS,
+            env=env if env is not None else token_free(),
+        )  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+        if proc.returncode != 0:
+            FALLBACK_TRIPPED.set()
+            print(f"review: antigravity quota check failed (rc={proc.returncode}), falling back to openrouter", flush=True)
+            return False
+        ok, why = quota_within_headroom(json.loads(proc.stdout or "{}"))
+        if not ok:
+            FALLBACK_TRIPPED.set()
+            print(f"review: {why}, falling back to openrouter", flush=True)
+            return False
+        _READY.append(True)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError) as err:
+        FALLBACK_TRIPPED.set()
+        print(f"review: antigravity quota check error ({err}), falling back to openrouter", flush=True)
+        return False
 
 
 # Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. Both markers
@@ -949,19 +1015,27 @@ LAUNCH = threading.local()
 
 
 def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=None, env=None, sessions=None, meter=None,
-        until=None, flags=(), attempts=None):
+        until=None, flags=(), attempts=None, fallback_model=None, fallback_thinking=None):
     """One `yi ask` answering `schema`; raises forge.Unanswered, and appends each attempt's (exit, error) to `attempts`. A reader runs under --confirm
     with no terminal, so every write and command that would ask is refused; the fixer runs
     --yolo (owner, 2026-10-04): --auto asked about a network or install command, which a
     runner with no terminal refused."""
-    # Every round's calls land in one session directory, so the ledger of what each lens and
-    # refuter read and answered is found in one place rather than under a temp checkout's name.
-    # One directory per call, so `--continue` below resumes this call's session and no parallel one.
+    model = model or os.environ.get("YI_REVIEW_MODEL")
+    if thinking is None:
+        thinking = os.environ.get("REVIEW_THINKING") or ("medium" if (model or "").startswith("antigravity/") else None)
+    if fallback_model is None and (model or "").startswith("antigravity/"):
+        fallback_model = os.environ.get("REVIEW_FALLBACK_MODEL")
+    can_fallback = bool(
+        (model or "").startswith("antigravity/")
+        and fallback_model
+        and (env if env is not None else os.environ).get("OPENROUTER_API_KEY")
+    )
+    if can_fallback and not antigravity_ready():
+        model, thinking, can_fallback = fallback_model, fallback_thinking, False
     sessions = pathlib.Path(sessions or pathlib.Path.home() / ".yi/sessions/pr-rounds") / os.urandom(6).hex()
     command = [yi_bin(), "ask", "--here", "--cwd", str(cwd), "--session-dir", str(sessions), "--schema", json.dumps(schema)]
     command += ["--yolo"] if write else ["--confirm"]
     command += list(flags)
-    model = model or os.environ.get("YI_REVIEW_MODEL")
     if model:
         command += ["--model", model]
     if thinking:
@@ -1035,10 +1109,17 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
             break
         # A rate limit or an overload is waited out before the next attempt; the loss is recorded
         # only once the retries are spent. A writer's attempts already share one budget.
+        if can_fallback and QUOTA_FALLBACK.search(out.stderr or ""):
+            break
         if (not write and tries < THROTTLE_RETRIES and throttled(out.stderr or "")
                 and time.monotonic() + THROTTLE_DELAY <= ends):
             time.sleep(THROTTLE_DELAY)
     (meter or METER).add_sessions(sessions)
+    if can_fallback and (QUOTA_FALLBACK.search(out.stderr or "") or throttled(out.stderr or "")):
+        FALLBACK_TRIPPED.set()
+        print(f"review: antigravity call failed ({(out.stderr or '').strip()[-160:]}); retrying on {fallback_model}", flush=True)
+        return ask(prompt, schema, cwd, write=write, deadline=deadline, model=fallback_model, thinking=fallback_thinking,
+                   env=env, sessions=sessions.parent, meter=meter, until=until, flags=flags, fallback_model=None)
     raise forge.Unanswered(f"yi ask exited {out.returncode}: {out.stderr.strip()[-600:]}")
 
 
@@ -1080,7 +1161,11 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
 
     # Incident: refuters shared the lens pool and waited for the slowest lens, so a round ran in waves
     # of one worker per lens (113 minutes on #1279); each finding's refuters now start when its lens answers.
-    with ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool, ThreadPoolExecutor(max_workers=REFUTERS) as seats_pool:
+    use_ag = (review_model() or "").startswith("antigravity/") and not FALLBACK_TRIPPED.is_set()
+    max_par = int(os.environ.get("REVIEW_MAX_PARALLEL") or 2) if use_ag else 0
+    lens_workers = min(max(1, len(chosen)), max_par) if max_par else max(1, len(chosen))
+    refute_workers = min(REFUTERS, max_par) if max_par else REFUTERS
+    with ThreadPoolExecutor(max_workers=lens_workers) as pool, ThreadPoolExecutor(max_workers=refute_workers) as seats_pool:
         held = [(f, refute(f)) for f in carry]
         block = check_intent.intent_block(records)
         asked = {pool.submit(tried, f"{probe['id']} lens", lens_prompt(probe, pr, diff, base, sha, full_read, memory, block), LENS_SCHEMA, tree): i
@@ -1407,7 +1492,7 @@ def cmd_review(args):
 
 # Incident: #1694 ran 23 rounds for $14.92 with no cap; on the 10-20..11-24 record $8 stops 7 of 428 PRs (#1694 #1800
 # #1829 #1832 #1951 #2048 #2167). Rounds cost about $0.19 since 11-16, so it is a backstop beside the fixer's CAP_PR.
-CAP_REVIEW, CAPPED = 8.0, "<!-- yi-review-capped -->"
+CAP_REVIEW, CAP_REVIEW_ROUNDS, CAPPED = 8.0, 6, "<!-- yi-review-capped -->"
 
 
 def finish_round(repo, number, finish, merged, own):
@@ -1456,13 +1541,18 @@ def cap_note(why):
 def review_cap(notes):
     """Why this PR's next round does not run: its rounds and voids so far, plus one more at their mean price, pass
     CAP_REVIEW. None while under it, or while the REVIEW_CAP switch is not `on`, which the log then says."""
-    costs = [bot_meter.cost(r) for r in bot_meter.rows(notes) if r["kind"] in ("yi-round", "yi-round-void") and bot_meter.cost(r) > 0]
+    rows = [r for r in bot_meter.rows(notes) if r["kind"] in ("yi-round", "yi-round-void")]
+    costs = [bot_meter.cost(r) for r in rows if bot_meter.cost(r) > 0]
     spent = sum(costs)
     mean = spent / len(costs) if costs else 0.0
-    if spent + mean <= CAP_REVIEW:
+    if spent + mean > CAP_REVIEW:
+        why = (f"this PR's review rounds spent ${spent:.2f}, and one more at their mean ${mean:.2f} passes the ${CAP_REVIEW:.2f} cap "
+               "(CAP_REVIEW); a person reads it, runs `just pr review --again`, or closes it")
+    elif len(rows) - len(costs) >= CAP_REVIEW_ROUNDS:
+        why = (f"this PR already ran {len(rows) - len(costs)} unpriced review rounds (CAP_REVIEW_ROUNDS={CAP_REVIEW_ROUNDS}); "
+               "a person reads it, runs `just pr review --again`, or closes it")
+    else:
         return None
-    why = (f"this PR's review rounds spent ${spent:.2f}, and one more at their mean ${mean:.2f} passes the ${CAP_REVIEW:.2f} cap "
-           "(CAP_REVIEW); a person reads it, runs `just pr review --again`, or closes it")
     if os.environ.get("REVIEW_CAP") != "on":
         print(f"review: REVIEW_CAP={os.environ.get('REVIEW_CAP', '')!r} is not on, so the round runs; on, {why}")
         return None
@@ -3348,6 +3438,12 @@ def selfcheck():
     assert '{"refuted": true or false' in refute_prompt(finding), "a refuter is shown the JSON it must answer with"
     for row in recorded_errors():
         assert throttled(row["text"]) == (row["reads"] == "provider"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+    assert quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.5}, {"short": "wk", "used": 0.4}]}]}]})[0]
+    assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.85}]}]}]})[0]
+    assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "wk", "used": 0.90}]}]}]})[0]
+    with mock.patch.dict(os.environ, {"REVIEW_CAP": "on"}):
+        free_rounds = [{"user": {"login": BOT}, "body": f"<!-- yi-round {i} -->\n<!-- yi-round-meta pr=1 sha=a cost=0.0000 -->"} for i in range(CAP_REVIEW_ROUNDS)]
+        assert review_cap(free_rounds), "unpriced Antigravity rounds must trip CAP_REVIEW_ROUNDS"
     # The intake's three forge reads, which no case above reaches, run once for the recorder to judge their limits.
     read = lambda method, path, payload=None, timeout=None: [] if "/pulls" in path else {"number": 5, "state": "open", "labels": []}
     with mock.patch.object(forge_pr, "fgj_api", read), mock.patch.object(forge_pr, "repo", lambda: "o/r"), \

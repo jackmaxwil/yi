@@ -1,0 +1,5 @@
+{
+ "boxlite": "0.16.2",
+ "source": "boxlite --help, Commands section",
+ "verbs": ["api", "app", "ci", "context", "run", "exec", "top", "attach", "kill", "signal", "create", "checkpoint", "import", "list", "rm", "start", "stop", "restart", "pull", "images", "inspect", "cp", "info", "logs", "stats", "network", "ssh", "agent", "serve", "auth", "volume", "domain", "help"]
+}

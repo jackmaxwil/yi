@@ -232,7 +232,12 @@ impl App {
         Ok(url)
     }
 
-    fn show_job(&mut self, session: &SessionId, job: u64, front: bool) -> Result<(), String> {
+    pub(super) fn show_job(
+        &mut self,
+        session: &SessionId,
+        job: u64,
+        front: bool,
+    ) -> Result<(), String> {
         let open = self.tab_pane(|content| {
             matches!(content, PaneContent::Terminal(pty)
                 if pty.watching().is_some_and(|watch| watch.session == *session && watch.job == job))

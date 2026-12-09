@@ -32,6 +32,108 @@ fn undo_restores_and_removes_non_ascii_paths() -> TestResult {
     Ok(())
 }
 
+mod preview {
+    use super::*;
+    use yi_tools::{Change, ChangeKind, Checkpoints, TreeId};
+
+    struct Fixture {
+        _root: Scratch,
+        project: std::path::PathBuf,
+        checkpoints: Checkpoints,
+        start: TreeId,
+        end: TreeId,
+    }
+
+    /// One turn that changed a file, added one and deleted one, then a hand edit after it ended.
+    fn fixture() -> TestResult2<Fixture> {
+        let root = Scratch::new("yi-checkpoint-preview")?;
+        let project = root.join("project");
+        fs::create_dir_all(&project)?;
+        for (name, body) in [
+            ("restored.txt", "v1\n"),
+            ("gone.txt", "g1\n"),
+            ("kept.txt", "k1\n"),
+        ] {
+            fs::write(project.join(name), body)?;
+        }
+        let checkpoints = Checkpoints::open(&root.join("store"), &project)?;
+        let start = checkpoints.capture()?;
+        fs::write(project.join("restored.txt"), "v2\n")?;
+        fs::write(project.join("added.txt"), "a1\n")?;
+        fs::remove_file(project.join("gone.txt"))?;
+        fs::write(project.join("kept.txt"), "k2\n")?;
+        let end = checkpoints.capture()?;
+        fs::write(project.join("kept.txt"), "k3\n")?;
+        Ok(Fixture {
+            _root: root,
+            project,
+            checkpoints,
+            start,
+            end,
+        })
+    }
+
+    type TestResult2<T> = Result<T, Box<dyn std::error::Error>>;
+
+    fn named(changes: &[Change]) -> Vec<(String, ChangeKind)> {
+        let mut named: Vec<(String, ChangeKind)> = changes
+            .iter()
+            .map(|change| (change.path.display().to_string(), change.kind))
+            .collect();
+        named.sort_by(|left, right| left.0.cmp(&right.0));
+        named
+    }
+
+    fn read(fixture: &Fixture, file: &str) -> Option<String> {
+        fs::read_to_string(fixture.project.join(file)).ok()
+    }
+
+    /// Dies with a preview that promises a path the act leaves alone, or writes one: the picker's
+    /// whole promise is that the two are the same list.
+    #[test]
+    fn a_preview_names_exactly_what_a_restore_moves() -> TestResult {
+        let fixture = fixture()?;
+        let preview = fixture
+            .checkpoints
+            .plan(&fixture.start, Some(&fixture.end))?;
+        assert_eq!(
+            read(&fixture, "restored.txt").as_deref(),
+            Some("v2\n"),
+            "the preview wrote the work tree"
+        );
+        assert!(fixture.project.join("added.txt").exists());
+        assert!(!fixture.project.join("gone.txt").exists());
+        let acted = fixture
+            .checkpoints
+            .restore(&fixture.start, Some(&fixture.end))?;
+        assert_eq!(named(&preview), named(&acted));
+        Ok(())
+    }
+
+    /// Dies with a preview that reports a hand-edited path as moved: the act would then be read as
+    /// safe for a file it keeps, which is D248's rule seen from the preview side.
+    #[test]
+    fn a_path_changed_after_the_turn_is_previewed_as_kept_and_the_file_is_left_alone() -> TestResult
+    {
+        let fixture = fixture()?;
+        let preview = fixture
+            .checkpoints
+            .plan(&fixture.start, Some(&fixture.end))?;
+        assert!(
+            named(&preview).contains(&("kept.txt".to_owned(), ChangeKind::Kept)),
+            "{preview:?}"
+        );
+        fixture
+            .checkpoints
+            .restore(&fixture.start, Some(&fixture.end))?;
+        assert_eq!(read(&fixture, "kept.txt").as_deref(), Some("k3\n"));
+        assert_eq!(read(&fixture, "restored.txt").as_deref(), Some("v1\n"));
+        assert_eq!(read(&fixture, "gone.txt").as_deref(), Some("g1\n"));
+        assert!(!fixture.project.join("added.txt").exists());
+        Ok(())
+    }
+}
+
 #[test]
 fn a_capture_leaves_the_callers_git_index_untouched() -> TestResult {
     let foreign = std::env::var_os("GIT_INDEX_FILE")

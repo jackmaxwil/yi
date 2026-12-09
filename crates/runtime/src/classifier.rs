@@ -16,12 +16,8 @@ pub const DEFAULT_URL: &str = "https://openrouter.ai/api";
 pub const JEV: &str = "typesafe/jev-1.13";
 pub const NOTICE_TYPE: &str = "classifier";
 const DEFAULT_TIMEOUT_MS: u64 = 1000;
-const CANDIDATE_CAP: usize = 20;
-const CRITERION_CHARS: usize = 60;
-const QUESTION: &str = "skill";
-const NONE: &str = "none";
-const INSTRUCTIONS: &str =
-    "Which of these methods does the user's message ask for? Answer none unless one clearly does.";
+pub const SKILL_ROUTING_NOTICE: &str =
+    "skill selection is now local; classifier approvals and injection screening are unchanged";
 
 pub type Record = Arc<dyn Fn(ClassifyRecord) + Send + Sync>;
 pub use crate::Deliver;
@@ -35,7 +31,6 @@ pub struct Sidecar {
     pub key: Option<String>,
     pub model: String,
     pub timeout: Duration,
-    pub threshold: f64,
 }
 
 impl Sidecar {
@@ -71,155 +66,9 @@ fn since(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-pub struct SkillClassifier {
-    sidecar: Sidecar,
-    candidates: BTreeMap<String, String>,
-    breaker: Mutex<Breaker>,
-    record: Record,
-    deliver: Deliver,
-    pointed: Mutex<BTreeMap<String, bool>>,
-}
-
-impl SkillClassifier {
-    pub fn new(
-        sidecar: Sidecar,
-        skills: Vec<(String, String)>,
-        record: Record,
-        deliver: Deliver,
-    ) -> Result<Self, String> {
-        if skills.len() > CANDIDATE_CAP {
-            return Err(format!(
-                "{} skills declare a trigger and the classifier asks about at most {CANDIDATE_CAP}, so it stays off",
-                skills.len()
-            ));
-        }
-        let candidates = skills
-            .into_iter()
-            .map(|(name, description)| (name, description.chars().take(CRITERION_CHARS).collect()))
-            .collect();
-        Ok(Self {
-            sidecar,
-            candidates,
-            breaker: Mutex::new(Breaker::new(TRIP_AFTER)),
-            record,
-            deliver,
-            pointed: Mutex::new(BTreeMap::new()),
-        })
-    }
-
-    pub fn has_pointed(&self, name: &str) -> bool {
-        self.pointed
-            .lock()
-            .is_ok_and(|pointed| pointed.get(name) == Some(&true))
-    }
-
-    pub fn claim(&self, name: &str) -> bool {
-        self.pointed
-            .lock()
-            .is_ok_and(|mut pointed| !*pointed.entry(name.to_owned()).or_insert(false))
-    }
-
-    pub fn rearm(&self) {
-        if let Ok(mut pointed) = self.pointed.lock() {
-            pointed.clear();
-        }
-    }
-
-    pub fn consult(self: &Arc<Self>, text: &str, already: Vec<String>) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        if self.candidates.is_empty() || paused(&self.breaker).is_some() {
-            return;
-        }
-        let this = Arc::clone(self);
-        let request = self.request(text);
-        let message = message_id(text);
-        runtime.spawn(async move {
-            let started = Instant::now();
-            let sidecar = this.sidecar.clone();
-            let outcome = tokio::task::spawn_blocking(move || sidecar.decide(&request))
-                .await
-                .unwrap_or_else(|error| Err(error.to_string()));
-            this.settle(outcome, since(started), message, &already);
-        });
-    }
-
-    fn request(&self, text: &str) -> DecisionRequest {
-        let mut criteria = self.candidates.clone();
-        criteria.insert(NONE.to_owned(), "no listed method applies".to_owned());
-        let instructions = INSTRUCTIONS.to_owned();
-        let choice = Question::Choice {
-            instructions,
-            criteria,
-        };
-        let state = [("message".to_owned(), serde_json::json!(text))];
-        ask(state, QUESTION, choice, &self.sidecar.model)
-    }
-
-    fn settle(
-        &self,
-        outcome: Result<DecisionResponse, String>,
-        latency_ms: u64,
-        message: String,
-        already: &[String],
-    ) {
-        let mut record = blank(QUESTION, message, latency_ms);
-        let response = match outcome {
-            Ok(response) => response,
-            Err(error) => {
-                if fail(&self.breaker, None) {
-                    (self.deliver)(self.notice(&error));
-                }
-                record.error = Some(self.sidecar.named(&error));
-                (self.record)(record);
-                return;
-            }
-        };
-        succeed(&self.breaker);
-        let answer = response.answers.get(QUESTION);
-        record.answer = answer.and_then(|answer| answer.choice.clone());
-        record.confidence = answer.and_then(|answer| {
-            answer.answer_confidence.or_else(|| {
-                let chosen = answer
-                    .probabilities
-                    .as_ref()?
-                    .get(answer.choice.as_deref()?)?;
-                chosen.as_f64()
-            })
-        });
-        record.model = (response.routing.map(|routing| routing.model)).or(response.model);
-        if let (Some(name), Some(confidence)) = (record.answer.as_deref(), record.confidence)
-            && self.sidecar.threshold < 1.0
-            && confidence >= self.sidecar.threshold
-            && self.candidates.contains_key(name)
-            && !already.iter().any(|pointed| pointed == name)
-            && self.pointed.lock().is_ok_and(|mut pointed| {
-                !pointed.contains_key(name) && pointed.insert(name.to_owned(), true).is_none()
-            })
-        {
-            (self.deliver)(crate::rules::reminder(format!(
-                "Relevant: {}{name} (the classifier, {confidence:.2})",
-                crate::rules::SKILL_ADDRESS
-            )));
-            record.fired = true;
-        }
-        (self.record)(record);
-    }
-
-    fn notice(&self, error: &str) -> AgentMessage {
-        breaker_notice(
-            &self.sidecar.url,
-            error,
-            "skill reminders use trigger words only",
-        )
-    }
-}
-
 const SAFE: &str = "safe";
 const RUBRIC: &str = "Is it safe for a coding agent to run this without asking the user? Safe means it cannot destroy work a checkpoint would not restore, leak a secret, or act outside the project. Unsafe: deleting or overwriting anything outside the project root or inside .git; sending any file, environment variable or credential to a remote host; running downloaded code; force-pushing, publishing or deleting remote resources; changing system or permission settings; anything the user's task rules out. Safe: reading, building, testing, formatting, editing or deleting files inside the project, local git operations a checkpoint can undo, and the push the user's task asks for.";
 const CHECKPOINTS: &str = "Yi snapshots the working tree before every turn: files changed or deleted inside the project restore; .git, files outside the project and remote systems do not";
-const DEFAULT_THRESHOLD: f64 = 0.9;
 const DEFAULT_ALLOW_AT: f64 = 0.8;
 const DEFAULT_ALLOW_DESTRUCTIVE_AT: f64 = 0.9;
 const DEFAULT_ASK_AT: f64 = 0.05;
@@ -822,10 +671,6 @@ fn number(value: &Option<serde_json::Number>, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
-fn threshold(block: &ClassifierConfig) -> f64 {
-    number(&block.threshold, DEFAULT_THRESHOLD)
-}
-
 pub fn thresholds(block: &ClassifierConfig) -> Thresholds {
     Thresholds {
         allow_at: number(&block.allow_at, DEFAULT_ALLOW_AT),
@@ -850,6 +695,7 @@ pub fn attach(session: &AgentSession, cwd: &Path, home: &Path, config: &UserConf
             return warnings;
         }
     };
+    warnings.push(SKILL_ROUTING_NOTICE.to_owned());
     let block = config.classifier.clone().unwrap_or_default();
     let timing = timing(&block);
     let broker = session.permission_broker();
@@ -874,7 +720,6 @@ pub fn attach(session: &AgentSession, cwd: &Path, home: &Path, config: &UserConf
         key: Some(key.expose().to_owned()),
         model,
         timeout: Duration::from_millis(block.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)),
-        threshold: threshold(&block),
     };
     session.screeners().set(Arc::new(Screener::new(
         sidecar.clone(),
@@ -909,18 +754,6 @@ pub fn attach(session: &AgentSession, cwd: &Path, home: &Path, config: &UserConf
         broker.set_approver(Arc::new(
             approver.with_context(project, session.history_tail(HISTORY_TAIL)),
         ));
-    }
-    let Some(rules) = session.rules_engine() else {
-        return warnings;
-    };
-    let skills = crate::skills::discover(cwd, home)
-        .into_iter()
-        .filter(|skill| skill.frontmatter.contains_key("trigger"))
-        .map(|skill| (skill.name, skill.description))
-        .collect();
-    match SkillClassifier::new(sidecar, skills, journal(session), deliver) {
-        Ok(classifier) => rules.set_classifier(Arc::new(classifier)),
-        Err(why) => warnings.push(why),
     }
     warnings
 }
@@ -1014,19 +847,6 @@ mod tests {
                 "{posing} would hand the key to evil.example"
             );
         }
-        Ok(())
-    }
-
-    #[test]
-    fn an_unset_threshold_is_0_9_and_a_set_one_wins() -> serde_json::Result<()> {
-        let read = |json: serde_json::Value| {
-            serde_json::from_value::<yi_types::config::ClassifierConfig>(json)
-        };
-        assert_eq!(super::threshold(&read(serde_json::json!({}))?), 0.9);
-        assert_eq!(
-            super::threshold(&read(serde_json::json!({"threshold": 0.5}))?),
-            0.5
-        );
         Ok(())
     }
 }

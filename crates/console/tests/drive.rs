@@ -348,6 +348,36 @@ fn init_reply(frame: &Value) -> Vec<Value> {
     )]
 }
 
+/// A daemon a `_yi/*` revision ahead of this console.
+fn newer_daemon_reply(frame: &Value) -> Vec<Value> {
+    let mut reply = init_reply(frame);
+    if let Some(result) = reply.first_mut().and_then(|frame| frame.get_mut("result")) {
+        result["_meta"] = json!({"yi": {"version": "9.0.0", "revisions": [2]}});
+    }
+    reply
+}
+
+/// Dies with a console that goes on to list and resume sessions on a daemon it cannot speak: the
+/// status row refuses it by both versions and names the command that updates this console.
+#[test]
+fn a_daemon_a_revision_ahead_is_refused_by_name() -> TestResult {
+    let frame = run_frames_sized(
+        "revision",
+        vec![Step::Expect("initialize", newer_daemon_reply)],
+        "wait-frame 5000 run `yi update` here\nquit\n",
+        SidebarMode::Full,
+        (160, 30),
+    )?;
+    let row = frame
+        .lines()
+        .find(|row| row.contains("refused:"))
+        .unwrap_or_default();
+    let said = "refused: the client's yi 0.1.0 speaks _yi revisions [1], the daemon's yi 9.0.0 \
+                speaks [2]: run `yi update` here";
+    assert!(row.contains(said), "{frame}");
+    Ok(())
+}
+
 pub(crate) fn run(name: &str, fixture: Vec<Step>, script: &str) -> TestResult {
     run_with(name, fixture, script, false)
 }
@@ -688,7 +718,9 @@ fn run_console(
     let frames = frames.unwrap_or_else(|| dir.join("frames"));
     let code = run_headless(
         &ConsoleOptions {
-            socket,
+            link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart,
             auto_side: true,
@@ -706,6 +738,7 @@ fn run_console(
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -738,7 +771,9 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
     let started = Instant::now();
     let code = run_headless(
         &ConsoleOptions {
-            socket,
+            link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart: false,
             auto_side: true,
@@ -756,6 +791,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -1262,6 +1298,56 @@ fn reconnect_wipes_and_replays() -> TestResult {
          wait-frame 5000 replayed world\n\
          wait-frame 8000 replayed again\n\
          wait-frame 1000 !replayed world\n\
+         quit\n",
+    )
+}
+
+/// The request id of the prompt the link lost, which its resend must carry again.
+static LOST_PROMPT: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+fn lose_prompt(frame: &Value) -> Vec<Value> {
+    let id = frame.pointer("/params/_meta/yi/requestId").cloned();
+    *LOST_PROMPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+    Vec::new()
+}
+
+fn resent_prompt(frame: &Value) -> Vec<Value> {
+    let lost = LOST_PROMPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = frame.pointer("/params/_meta/yi/requestId");
+    match id.is_some_and(|id| id.is_string() && Some(id) == lost.as_ref()) {
+        true => prompt_stream(frame),
+        false => vec![ok(frame, json!({}))],
+    }
+}
+
+/// Dies with a prompt lost with the link: one the daemon never answered is sent again on the next
+/// link, under the request id it was first sent with, so a worker that did insert it answers once.
+#[test]
+fn a_prompt_the_link_lost_is_resent_with_its_request_id() -> TestResult {
+    run(
+        "resend",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", lose_prompt),
+            Step::Close,
+            Step::Accept,
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/prompt", resent_prompt),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         type run the tests\n\
+         key enter\n\
+         wait-frame 8000 streamed answer\n\
          quit\n",
     )
 }
@@ -5125,8 +5211,8 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
-         type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
+         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 100▌\n\
+         key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",
