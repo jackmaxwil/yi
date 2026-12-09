@@ -7,13 +7,16 @@
 pub mod antigravity;
 pub mod claude;
 pub mod cli;
+pub mod clients;
 pub mod cursor;
 pub mod device;
 pub mod flow;
 pub mod loopback;
+pub mod mirror;
 pub mod pkce;
 pub mod registry;
 pub mod relay;
+pub mod roots;
 pub mod store;
 pub mod tls;
 pub mod url;

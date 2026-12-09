@@ -24,7 +24,7 @@ pub mod recommend;
 pub mod refresh;
 pub mod request;
 pub mod retry;
-pub mod roots;
+pub use yi_oauth::roots;
 pub mod search;
 
 pub mod schema;

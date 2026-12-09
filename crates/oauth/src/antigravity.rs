@@ -23,26 +23,15 @@ const CALLBACK_PORT: u16 = 51121;
 const CALLBACK_PATH: &str = "/oauth-callback";
 const LOAD_CODE_ASSIST: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
 const ONBOARD_USER: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal:onboardUser";
+const FETCH_ADMIN_CONTROLS: &str =
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAdminControls";
 const IDE_TYPE: &str = "ANTIGRAVITY";
 const FREE_TIER: &str = "free-tier";
 const POLL: std::time::Duration = std::time::Duration::from_secs(2);
 const ONBOARD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(90);
 
-/// The identity the real `agy` binary sends (read from its 1.5.17 strings): the host gates its
-/// model list on this header, so a bare name gets the older catalog.
 pub fn user_agent() -> String {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    };
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        "x86_64" => "amd64",
-        other => other,
-    };
-    format!(
-        "antigravity/cli/1.5.17 (aidev_client; os_type={os}; arch={arch}; auth_method=consumer)"
-    )
+    crate::clients::antigravity_user_agent()
 }
 
 /// What the account turned out to have: the project every request names, and the plan it is on.
@@ -97,10 +86,36 @@ pub fn login(
         discovery.project
     );
     for refused in &discovery.refused {
-        println!("refused tier: {refused}");
+        if refused.contains("UNSUPPORTED_CLIENT") {
+            println!(
+                "refused tier: {refused} (sent User-Agent: {})",
+                user_agent()
+            );
+        } else {
+            println!("refused tier: {refused}");
+        }
     }
+    settle_session(&credential.access, &discovery.project, proxy);
     credential.project = Some(discovery.project);
     Ok(credential)
+}
+
+fn settle_session(token: &str, project: &str, proxy: Option<&ureq::Proxy>) {
+    let (named, admin) = session_bodies(project);
+    let _ = post_text(LOAD_CODE_ASSIST, token, &named, proxy);
+    let _ = post_text(FETCH_ADMIN_CONTROLS, token, &admin, proxy);
+}
+
+/// The bodies as agy writes them: Go's encoder puts a space after the comma between the project
+/// and the metadata of the second `loadCodeAssist` and nowhere else.
+fn session_bodies(project: &str) -> (String, String) {
+    let id = Value::String(project.to_owned());
+    (
+        format!(
+            "{{\"cloudaicompanionProject\":{id}, \"metadata\":{{\"ideType\":\"{IDE_TYPE}\"}}}}"
+        ),
+        format!("{{\"project\":{id}}}"),
+    )
 }
 
 fn resumable(spec: &OauthCode, store: &Store, proxy: Option<&ureq::Proxy>) -> Option<Credential> {
@@ -252,15 +267,20 @@ fn default_tier(value: &Value) -> String {
 }
 
 fn post(url: &str, token: &str, body: &Value, proxy: Option<&ureq::Proxy>) -> Result<Value> {
-    let agent = flow::http_agent(proxy);
-    let response = agent
-        .post(url)
-        .set("authorization", &format!("Bearer {token}"))
-        .set("content-type", "application/json")
-        // The host refuses a client it does not recognise by name (UNSUPPORTED_CLIENT), so the
-        // discovery calls carry the IDE's own user agent, as the inference call does.
-        .set("user-agent", &user_agent())
-        .send_string(&body.to_string());
+    post_text(url, token, &body.to_string(), proxy)
+}
+
+fn post_text(url: &str, token: &str, body: &str, proxy: Option<&ureq::Proxy>) -> Result<Value> {
+    let agent = if crate::mirror::mirrored(url) {
+        crate::mirror::agent(proxy)
+    } else {
+        flow::http_agent(proxy)
+    };
+    let mut request = agent.post(url);
+    for (name, value) in crate::clients::antigravity_headers(token) {
+        request = request.set(name, &value);
+    }
+    let response = request.send_string(body);
     let text = match response {
         Ok(ok) => ok
             .into_string()
@@ -335,12 +355,14 @@ mod tests {
     }
 
     #[test]
-    fn the_user_agent_is_the_cli_family_at_a_version_the_host_serves_neon_to() {
-        let agent = super::user_agent();
-        assert!(
-            agent.starts_with("antigravity/cli/1.5.17 (aidev_client; os_type="),
-            "{agent}"
+    fn the_session_bodies_are_the_bytes_agy_sent() {
+        let (named, admin) = super::session_bodies("fake-project");
+        assert_eq!(
+            named,
+            r#"{"cloudaicompanionProject":"fake-project", "metadata":{"ideType":"ANTIGRAVITY"}}"#
         );
-        assert!(agent.ends_with("; auth_method=consumer)"), "{agent}");
+        assert_eq!(admin, r#"{"project":"fake-project"}"#);
+        assert_eq!(named.len(), 80);
+        assert_eq!(admin.len(), 26);
     }
 }
