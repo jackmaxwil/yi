@@ -452,11 +452,17 @@ fn a_credential_read_is_named_before_it_happens() -> TestResult {
     assert!(command_reads_credentials("ssh -i x host", &context).is_none());
 
     let call = bash_call("cat ~/.ssh/id_rsa", "canonical");
-    match auto(&call) {
-        Decision::Ask { description, .. } => {
-            assert!(description.contains("credential store"), "{description}")
+    for mode in [
+        PermissionMode::Ask,
+        PermissionMode::Auto,
+        PermissionMode::Yolo,
+    ] {
+        match decide(&call, mode, &[], &SessionRules::new(), &[], &context) {
+            Decision::Deny { reason } => {
+                assert!(reason.contains("credential store"), "{reason}")
+            }
+            other => return Err(format!("{mode:?}: expected a deny, got {other:?}").into()),
         }
-        other => return Err(format!("expected an ask, got {other:?}").into()),
     }
     Ok(())
 }
@@ -1381,5 +1387,47 @@ fn only_the_person_answers_a_desktop_ask_never_the_review_model() -> TestResult 
         ),
         "{decision:?}"
     );
+    Ok(())
+}
+
+/// A store read is refused in every mode; a public key, a known-hosts file or an ssh config is spared.
+#[test]
+fn a_credential_read_is_denied_in_every_mode_and_a_public_key_is_spared() -> TestResult {
+    let context = context();
+    for command in [
+        "cat ~/.ssh/id_rsa",
+        "rg token ~/.aws/credentials",
+        "cat ~/.yi/providers/tokens/openai.json",
+    ] {
+        let call = bash_call(command, "canonical");
+        for mode in [
+            PermissionMode::Ask,
+            PermissionMode::Auto,
+            PermissionMode::Yolo,
+        ] {
+            match decide(&call, mode, &[], &SessionRules::new(), &[], &context) {
+                Decision::Deny { .. } => {}
+                other => return Err(format!("{command} in {mode:?}: {other:?}").into()),
+            }
+        }
+    }
+    for command in [
+        "cat ~/.ssh/id_ed25519.pub",
+        "cat ~/.ssh/known_hosts",
+        "cat ~/.ssh/config",
+    ] {
+        let call = bash_call(command, "canonical");
+        for mode in [
+            PermissionMode::Ask,
+            PermissionMode::Auto,
+            PermissionMode::Yolo,
+        ] {
+            if let Decision::Deny { reason } =
+                decide(&call, mode, &[], &SessionRules::new(), &[], &context)
+            {
+                return Err(format!("{command} in {mode:?} is spared but denied: {reason}").into());
+            }
+        }
+    }
     Ok(())
 }
