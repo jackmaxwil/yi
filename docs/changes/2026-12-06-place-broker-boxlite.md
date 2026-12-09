@@ -1,4 +1,6 @@
 ---
+version: 0.1399.0
+decisions: D848, D849
 issue: Closes #2739
 growth: +3109 the place broker, the Hosts card (TUI hostcard.rs, the shared place_state shape, Desktop hosts pane and source), (place.rs and its spec, serve and lane modules, about 1,315 new lines), the runtime tag on `Image` and the `run://` address in node.rs, the routing of a placed command in jobs.rs, the `hosts` config key. Weighed and left out: a boxlite crate or SDK (a `*-sys` dependency the deny list bans), a trait object per runtime (a field on `Image` and one branch in `Container::up` is smaller), reusing the browser plugin's judge-the-argv path (see the decision)
 decision: microVMs are started and owned by a broker in the host, reached by typed `place.*` verbs, never by a cell running `boxlite` or a model's shell text being judged | the owner, 2026-12-06, on the first design that copied the agent-browser plugin: "dont do the same way as browser plugin. proposer a stronger architecture"; `boxlite info` fails under Seatbelt (`sysctl kern.hv_support` is denied), and a yes on a program name covers every flag, mount and port the table did not foresee | delete `place.rs`, `place/`, the `place.*` rows in `wall/table.rs` and the `register` call in `wiring.rs`; `boxlite:` tags then parse to nothing

@@ -1,4 +1,5 @@
 ---
+version: 0.1360.0
 issue: Closes #2812
 shares: #2780 it adds an arm64 Linux release lane; this adds sccache to the runner tool list and slots to heavy recipes, different lines
 shares: #2660 it names the selfcheck temp files in forge_pr; this only skips the Linux clippy when no Rust changed

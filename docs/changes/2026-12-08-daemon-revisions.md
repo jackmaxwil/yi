@@ -1,4 +1,6 @@
 ---
+version: 0.1403.0
+decisions: D854
 issue: Closes #2765
 shares: #2810 both edit integration.rs; this branch adds the _yi revision check at initialize in hunks of its own (a hello shape, the daemon and console checks, new tests), and carries #2781 and #2764 beneath it
 shares: #2809 both edit YI_DESIGN.md, acp_protocol.rs, args.rs, cli.md, commands.rs, handover.rs, integration.rs, lib.rs, shells.rs, yi.bash, yi.fish, yi.zsh; this branch adds the _yi revision check at initialize in hunks of its own (a hello shape, the daemon and console checks, new tests), and carries #2781 and #2764 beneath it

@@ -1,4 +1,6 @@
 ---
+version: 0.1359.0
+decisions: D826
 issue: #2686
 decision: a secret is entered into its own card, not the chat composer | the composer flag left the value in prompt history and in scope of the rewriter, spelling assist and the external editor, while a dim notice line was the only sign that the field existed, and an invalid name could reach the placeholder and keychain | delete the card, restore `Composer::set_masked` and the `/secret` notice line, and keep only the CLI verbs
 ledger=: secret store | 7, 8 | core | H | M | the model writes `{{secret:name}}` while the value stays in a `yi __broker` process, filled into a loopback route's header or a contained command after a consent row, and kept in the keychain with no read-back; `/secret <name>` and `yi secret add` share one `SecretName` grammar, the TUI and `yi console` draw the same card with its destination before Enter, grouped dots, a Tab peek and a typed green or red outcome, and a cancelled value never leaves the card (`secret_field::a_secret_is_kept_once_and_never_sent_as_text`, `secret_field::a_secret_never_comes_back_from_prompt_history`, T0)
