@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yi_types::pairing::{PairCodeResult, PairHello};
 
-use super::Input;
 use super::client::spawn_client;
+use super::{Input, Origin};
 use crate::pair::{self, Pairing, Served, Side};
 use crate::relay::{self, Purpose, Role};
 
@@ -111,10 +111,10 @@ impl Peers {
     async fn serve(self, stream: TcpStream, me: PairHello) {
         match pair::host(stream, &self.home, &self.pairing, &me).await {
             Ok(Served::Paired(name)) => eprintln!("relay: paired with {name}"),
-            Ok(Served::Admitted(_, plain)) => {
+            Ok(Served::Admitted(name, plain)) => {
                 let client = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                 let (read, write) = tokio::io::split(plain);
-                spawn_client(read, write, client, self.input);
+                spawn_client(read, write, client, Origin::Peer(name), self.input);
             }
             Err(why) => eprintln!("relay: refused a connection: {why}"),
         }
@@ -154,6 +154,44 @@ impl super::Supervisor {
             client,
             super::result_frame(id, serde_json::Value::String(row)),
         );
+    }
+
+    /// `_yi/unpair`: closes every live connection of the named device; the CLI has already
+    /// dropped its key, so the next connect is refused at the handshake.
+    pub(super) fn unpair(
+        &mut self,
+        client: super::ClientId,
+        id: Option<serde_json::Value>,
+        frame: &serde_json::Value,
+    ) {
+        let Some(id) = id else { return };
+        if let Some(refused) = self.refuse_peer(client, "_yi/unpair") {
+            return self.send_client(client, super::error_frame(id, -32002, &refused));
+        }
+        let name = frame
+            .pointer("/params/name")
+            .and_then(serde_json::Value::as_str);
+        let doomed: Vec<super::ClientId> = self
+            .origins
+            .iter()
+            .filter(|(_, origin)| matches!((origin, name), (Origin::Peer(peer), Some(name)) if peer == name))
+            .map(|(client, _)| *client)
+            .collect();
+        for gone in &doomed {
+            let _ = self.input.send(Input::ClientClosed(*gone));
+        }
+        let closed = serde_json::json!({"closed": doomed.len()});
+        self.send_client(client, super::result_frame(id, closed));
+    }
+
+    /// The sentence a paired device is told when it asks for a verb that acts on the host itself.
+    pub(super) fn refuse_peer(&self, client: super::ClientId, method: &str) -> Option<String> {
+        let Origin::Peer(name) = self.origin(client) else {
+            return None;
+        };
+        Some(format!(
+            "{method} acts on this host's own screen, so it is refused for {name}, a paired device; run it from the host itself"
+        ))
     }
 
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.

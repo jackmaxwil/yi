@@ -68,7 +68,8 @@ pub fn run_daemon(args: &Args) -> i32 {
         ),
         ["unpair", name] => report(match pair::unpair(crate::home(), name) {
             Ok(true) => Ok(format!(
-                "unpaired {name}; it can no longer connect to this daemon"
+                "unpaired {name}; it can no longer connect to this daemon{}",
+                close_live(args, name)
             )),
             Ok(false) => Err(format!("no client named {name} is paired with this daemon")),
             Err(error) => Err(error),
@@ -77,6 +78,22 @@ pub fn run_daemon(args: &Args) -> i32 {
             eprintln!("usage: yi daemon pair | yi daemon status | yi daemon unpair <name>");
             2
         }
+    }
+}
+
+/// Asks a running daemon to cut the device's open connections; no daemon means none are open.
+fn close_live(args: &Args, name: &str) -> String {
+    let line = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": {"name": name}});
+    let socket = super::daemon_socket(args);
+    match crate::worker::ask(&socket, &line.to_string(), Duration::from_secs(5)) {
+        Ok(answer) => format!(
+            "; closed {} open connection(s)",
+            answer
+                .get("closed")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        ),
+        Err(why) => format!("; no daemon answered ({why}), so no live connection was cut"),
     }
 }
 

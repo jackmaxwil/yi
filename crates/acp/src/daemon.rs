@@ -21,7 +21,7 @@ mod manage;
 mod peer;
 mod pending;
 mod replay;
-use client::spawn_client;
+use client::{Origin, spawn_client};
 mod settings;
 mod show;
 mod turns;
@@ -59,7 +59,7 @@ pub(crate) type ClientId = u64;
 const CLIENT_QUEUE: usize = 4096;
 
 pub(crate) enum Input {
-    Client(ClientId, mpsc::Sender<String>),
+    Client(ClientId, mpsc::Sender<String>, Origin),
     ClientLine(ClientId, Value),
     ClientClosed(ClientId),
     WorkerLine(String, u64, Value, String),
@@ -279,6 +279,7 @@ pub(crate) struct Supervisor {
     ledger: std::sync::mpsc::Sender<DaemonLedger>,
     pub(crate) workers: HashMap<String, Worker>,
     clients: HashMap<ClientId, mpsc::Sender<String>>,
+    origins: HashMap<ClientId, Origin>,
     pub(crate) sessions: HashMap<String, SessionEntry>,
     woken: HashSet<(String, String)>,
     requests: HashMap<u64, ClientRequest>,
@@ -303,16 +304,6 @@ pub(crate) fn result_frame(id: Value, result: Value) -> String {
 }
 
 impl Supervisor {
-    /// A client that cannot keep up is dropped, never queued without bound; it heals on reconnect.
-    pub(crate) fn send_client(&self, client: ClientId, line: String) {
-        let Some(sink) = self.clients.get(&client) else {
-            return;
-        };
-        if let Err(mpsc::error::TrySendError::Full(_)) = sink.try_send(line) {
-            let _ = self.input.send(Input::ClientClosed(client));
-        }
-    }
-
     fn persist(&self) {
         let ledger = DaemonLedger {
             sessions: self
@@ -539,6 +530,7 @@ impl Supervisor {
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
+            "_yi/unpair" => self.unpair(client, id, &frame),
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -550,8 +542,9 @@ impl Supervisor {
     /// One event of the main loop; a handover pumps the same events through here.
     pub(crate) async fn step(&mut self, event: Input) {
         match event {
-            Input::Client(client, sink) => {
+            Input::Client(client, sink, origin) => {
                 self.clients.insert(client, sink);
+                self.origins.insert(client, origin);
             }
             Input::ClientLine(client, frame) => {
                 let _span = yi_types::trace::span(format!(
@@ -866,6 +859,7 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.origins.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -927,6 +921,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             ledger,
             workers: HashMap::new(),
             clients: HashMap::new(),
+            origins: HashMap::new(),
             requests: HashMap::new(),
             worker_requests: HashMap::new(),
             lenders: HashMap::new(),
@@ -1060,6 +1055,7 @@ mod tests {
             ledger,
             workers: HashMap::new(),
             clients: HashMap::new(),
+            origins: HashMap::new(),
             sessions: HashMap::new(),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
@@ -1261,6 +1257,57 @@ mod tests {
             let want = if own { frame.to_string() } else { bare };
             assert_eq!(seen.try_recv().ok(), Some(want), "{ids:?}");
         }
+        Ok(())
+    }
+
+    /// Dies when a paired device can start an app on the host's screen: a phone in another city
+    /// asking `_yi/open` is told why, while a client of the host's own socket is not refused.
+    #[tokio::test]
+    async fn a_peers_open_is_refused_by_name_and_a_local_clients_is_not() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let ((far, mut far_seen), (near, mut near_seen)) = (mpsc::channel(4), mpsc::channel(4));
+        supervisor.clients.extend([(7, far), (8, near)]);
+        supervisor
+            .origins
+            .insert(7, Origin::Peer("phone".to_owned()));
+        supervisor.origins.insert(8, Origin::Local);
+        let open = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/open", "params": {"name": "nope", "text": ""}});
+        supervisor.handle_client_line(7, open.clone()).await;
+        supervisor.handle_client_line(8, open).await;
+        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
+        assert!(
+            refused.contains("refused for phone, a paired device"),
+            "{refused}"
+        );
+        assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        Ok(())
+    }
+
+    /// Dies when `unpair` leaves the device's open connection alive: it closes every connection
+    /// of that name and no other client's.
+    #[tokio::test]
+    async fn unpair_closes_every_connection_of_that_name_only() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (input, mut closed) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let (host, mut told) = mpsc::channel(4);
+        supervisor.clients.insert(1, host);
+        supervisor.origins.insert(1, Origin::Local);
+        for (client, name) in [(7, "phone"), (8, "phone"), (9, "tablet")] {
+            let origin = Origin::Peer(name.to_owned());
+            supervisor.origins.insert(client, origin);
+        }
+        let line =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": {"name": "phone"}});
+        supervisor.handle_client_line(1, line).await;
+        let mut gone = Vec::new();
+        while let Ok(Input::ClientClosed(client)) = closed.try_recv() {
+            gone.push(client);
+        }
+        gone.sort_unstable();
+        assert_eq!(gone, [7, 8]);
+        let said = told.try_recv().map_err(|error| error.to_string())?;
+        assert!(said.contains(r#""closed":2"#), "{said}");
         Ok(())
     }
 
@@ -1494,6 +1541,26 @@ mod tests {
         Ok(())
     }
 
+    /// Dies when a dropped client's far end is never told: a relay tunnel is a duplex pipe that
+    /// closes only on shutdown, so the paired device would hold a dead connection open.
+    #[tokio::test]
+    async fn dropping_a_clients_sink_shuts_its_stream_for_the_far_end() -> Result<(), String> {
+        let (server, mut far) = tokio::io::duplex(1024);
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
+        let (read, write) = tokio::io::split(server);
+        spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
+        let Some(Input::Client(_, sink, origin)) = input_rx.recv().await else {
+            return Err("the client must register its sink".to_owned());
+        };
+        assert_eq!(origin, Origin::Peer("phone".to_owned()));
+        drop(sink);
+        let mut rest = Vec::new();
+        let wait = std::time::Duration::from_secs(5);
+        let eof = tokio::time::timeout(wait, far.read_to_end(&mut rest)).await;
+        assert!(eof.is_ok(), "the far end was never closed");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_client_that_stops_reading_is_dropped_at_the_queue_cap() -> Result<(), String> {
         let path =
@@ -1506,8 +1573,8 @@ mod tests {
         let (server, _) = listener.accept().await.expect("accept");
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (read, write) = server.into_split();
-        spawn_client(read, write, 7, input_tx);
-        let Some(Input::Client(_, sink)) = input_rx.recv().await else {
+        spawn_client(read, write, 7, Origin::Local, input_tx);
+        let Some(Input::Client(_, sink, _)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };
         let line = "x".repeat(1024);

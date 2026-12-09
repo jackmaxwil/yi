@@ -172,7 +172,7 @@ impl Served {
             while let Ok((stream, _addr)) = listener.accept().await {
                 let client = next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                 let (read, write) = stream.into_split();
-                super::spawn_client(read, write, client, input.clone());
+                super::spawn_client(read, write, client, super::Origin::Local, input.clone());
             }
         }));
         Ok(())
