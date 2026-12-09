@@ -24,6 +24,7 @@ pub mod fetch;
 mod file_cache;
 pub mod gate;
 pub mod goal;
+pub mod handoff;
 pub mod history;
 pub mod host;
 pub mod journal;
@@ -90,6 +91,7 @@ mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;
+pub mod workspace;
 
 pub use checkpoint::{
     RecordedCheckpoint, UndoOutcome, describe_undo, over_budget, recorded, snapshots_off_row,
@@ -102,6 +104,7 @@ pub use compaction::{CompactStatus, Compactor};
 pub type Deliver = std::sync::Arc<dyn Fn(yi_types::message::AgentMessage) + Send + Sync>;
 pub use client_tool::{ClientAnswer, ClientCall, ClientCaller, check_lent};
 pub use ext::{ExtOptions, Host as ExtensionHost, Trust, TrustGate};
+pub use handoff::{HandoffAsk, HandoffId, Passer};
 pub use kernel::{
     HostRegistry, KernelService, KernelServiceOptions, compaction_notice, restore_notice_text,
 };

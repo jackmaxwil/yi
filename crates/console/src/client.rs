@@ -49,6 +49,18 @@ impl Outbound {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn capture() -> (Self, std::sync::mpsc::Receiver<String>) {
+        let (lines, sent) = std::sync::mpsc::sync_channel(64);
+        let flag = || Arc::new(AtomicBool::new(false));
+        let outbound = Self {
+            lines,
+            shutdown: flag(),
+            no_restart: flag(),
+        };
+        (outbound, sent)
+    }
+
     pub fn stop_restarting(&self) {
         self.no_restart.store(true, Ordering::SeqCst);
     }
