@@ -121,7 +121,7 @@ fn the_project_chip_lists_recent_folders_and_a_pick_moves_new_chat_there() -> Ch
 /// folders here, and a thread started in this machine's home or without the host's path.
 #[test]
 fn on_a_far_link_the_hosts_folders_stay_listed_and_a_thread_starts_in_one() -> Check {
-    let mut runtime = empty(None)?;
+    let mut runtime = empty(Some("/Users/me/launch".to_owned()))?;
     runtime.state.hub.try_borrow_mut()?.model.wire.far = Some("studio".to_owned());
     rest(&mut runtime);
     assert!(
@@ -148,7 +148,6 @@ fn on_a_far_link_the_hosts_folders_stay_listed_and_a_thread_starts_in_one() -> C
         .cloned();
     let new = new.ok_or("no session/new")?;
     assert!(new.contains(r#""cwd":"/srv/tally""#), "{new}");
-    assert!(new.contains(r#""workspace":"/srv/tally""#), "{new}");
     let hub = runtime.state.hub.try_borrow()?;
     assert_eq!(
         hub.model.settings.projects(),

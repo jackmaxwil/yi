@@ -37,32 +37,37 @@ pub fn init() -> Win {
     if let Ok(mut hub) = hub.try_borrow_mut() {
         let declared = yd_panes::registry::settings().cloned();
         hub.model.settings.rows.extend(declared);
+        // Incident: undeclared, the saved projects were never kept, so a phone that had started
+        // sessions still listed no folder to start the next in.
+        let projects = yd_core::settings::store::PROJECTS_ROW;
+        hub.model.settings.rows.push(projects);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;
         step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));
         // The app opens on the thread list: no thread shows until one is picked.
         shown::start_in(&mut hub, MAIN);
+        list_is(&mut hub, true);
     }
     Win::new(hub, MAIN)
 }
 
-/// The list's New row was pressed: the window shows New chat where it would show the list.
-/// Both are `shown::fresh`, so this tells them apart; going back clears it.
+/// Whether a fresh window draws the list, not New chat. Invariant: the poll clears it whenever
+/// a conversation shows, so New chat by any road (New row, `/new`) is New chat.
 #[derive(Default)]
-struct Composing(bool);
+struct Listing(bool);
 
-fn compose(win: &mut Win, on: bool) {
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(composing) = hub.panes.get_mut::<Composing>(None)
-    {
-        composing.0 = on;
+fn list_is(hub: &mut Hub, on: bool) {
+    if let Some(listing) = hub.panes.get_mut::<Listing>(None) {
+        listing.0 = on;
     }
 }
 
 /// Back to the thread list from New chat or a conversation.
 fn home(win: &mut Win) {
-    compose(win, false);
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        list_is(&mut hub, true);
+    }
     shown::start(win);
 }
 
@@ -76,7 +81,9 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
             }
             _ => shown::start(win),
         }
-        compose(win, true);
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            list_is(&mut hub, false);
+        }
         tx.focus_when_shown("new-chat.composer.input", false);
         return true;
     }
@@ -144,8 +151,8 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let narrow = cx.window_size().0 < MIN_WINDOW.w;
-    let composing = hub.panes.get::<Composing>(None).is_some_and(|c| c.0);
-    let body = if shown::fresh(&hub, win.window) && composing {
+    let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
+    let body = if shown::fresh(&hub, win.window) && !listing {
         let under = col().w_full().grow(1.0).min_h(0.0);
         let page = under.child(new_chat::view::body(win, &hub, cx));
         col().w_full().h_full().child(back(&hub)).child(page)
@@ -179,6 +186,11 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && !shown::fresh(&hub, win.window)
+    {
+        list_is(&mut hub, false);
+    }
     let settled = start::settle(win);
     let drained = drain(win);
     let shown = shown::sync(win);

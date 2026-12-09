@@ -174,13 +174,10 @@ impl Wire {
             NEW => {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
                     let picked = self.checkout.take().filter(|(project, _)| project == cwd);
-                    let mut params = match picked {
+                    let params = match picked {
                         Some((_, checkout)) => request::new_here(&checkout),
                         None => request::new_thread(cwd),
                     };
-                    if self.far.is_some() {
-                        params["_meta"]["yi"]["workspace"] = json!(cwd);
-                    }
                     let id = self.call(request::NEW, params, at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
                     let set = std::mem::take(&mut self.starting);

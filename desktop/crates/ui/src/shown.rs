@@ -18,6 +18,7 @@ use yd_core::reduce::state::{Link, Wire};
 use yd_core::reduce::step::commands::{CLOSE, OPEN};
 use yd_core::reduce::threads::{Thread, listed_order};
 use yd_core::row::{Rows, Value};
+use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 
 use crate::term::view::state::Shells;
@@ -57,6 +58,8 @@ pub struct Shown {
     fresh: BTreeMap<WindowId, Fresh>,
     /// The folder each window's New chat was pointed at, while it shows.
     chosen: BTreeMap<WindowId, String>,
+    /// Why New chat did not start a thread, in the server's words, until New chat changes.
+    refused: BTreeMap<WindowId, String>,
     /// The checkout git named for a thread the server never said worked in one. Kept, since
     /// the git source drops its rows each time it is pointed at another folder.
     lanes: BTreeMap<ThreadId, String>,
@@ -88,6 +91,7 @@ fn set_fresh(win: &mut Win, to: impl FnOnce(&Wire) -> Option<Fresh>) -> bool {
     let Some(shown) = hub.panes.get_mut::<Shown>(None) else {
         return false;
     };
+    shown.refused.remove(&window);
     match to {
         Some(fresh) => shown.fresh.insert(window, fresh).is_some(),
         None => {
@@ -119,6 +123,21 @@ pub fn choose(win: &mut Win, folder: String) {
     {
         shown.chosen.insert(win.window, folder);
     }
+}
+
+/// Says in New chat why a send did nothing; the next change of New chat takes it away.
+pub fn refuse(win: &mut Win, said: String) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(shown) = hub.panes.get_mut::<Shown>(None)
+    {
+        shown.refused.insert(win.window, said);
+    }
+}
+
+/// What New chat in `window` says of the send that did nothing, if one did not.
+pub fn refusal(hub: &Hub, window: WindowId) -> Option<&str> {
+    let shown = hub.panes.get::<Shown>(None)?;
+    shown.refused.get(&window).map(String::as_str)
 }
 
 /// The folder New chat in `window` was pointed at, if one was chosen.
@@ -163,9 +182,14 @@ fn made(win: &mut Win) {
         shown.picked.insert(window, born.id.clone());
         shown.fresh.remove(&window);
         shown.chosen.remove(&window);
-    } else if model.wire.failed(ticket).is_some()
+    } else if let Some(failure) = model.wire.failed(ticket)
         && let Some(Fresh::Sent { pane, words, .. }) = shown.fresh.insert(window, Fresh::Open)
     {
+        let said = match &failure.why {
+            Refusal::Server { message, .. } => message.clone(),
+            other => other.to_string(),
+        };
+        shown.refused.insert(window, said);
         drop(hub);
         win.edits.insert(field(pane, DRAFT), TextEdit::new(&words));
     }
@@ -825,6 +849,12 @@ mod tests {
             shown,
             Some(Some(Fresh::Open)),
             "a second send is not waited on as the first"
+        );
+        let hub = win.hub.try_borrow()?;
+        assert_eq!(
+            refusal(&hub, WINDOW),
+            Some("no model"),
+            "the server's words"
         );
         Ok(())
     }

@@ -23,6 +23,7 @@ use yd_ui::win::dispatch;
 
 use super::*;
 
+mod far;
 mod saved;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -43,6 +44,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct Recorded {
     rows: Vec<(bool, Value)>,
     heard: Sender<Value>,
+    /// The host's name when the recording plays a machine other than this one.
+    far: Option<&'static str>,
 }
 
 impl Link for Recorded {
@@ -62,9 +65,8 @@ impl Link for Recorded {
         })
     }
 
-    /// Played over a socket pair on this machine, as the simulator joins the Mac's daemon.
     fn far(&self) -> Option<String> {
-        None
+        self.far.map(str::to_owned)
     }
 }
 
@@ -109,6 +111,11 @@ struct Phone {
 
 impl Phone {
     fn start(recording: &str) -> Result<Self, Box<dyn Error>> {
+        Self::start_on(recording, None)
+    }
+
+    /// The recording played by a host named `far`, another machine, or this one.
+    fn start_on(recording: &str, far: Option<&'static str>) -> Result<Self, Box<dyn Error>> {
         let rows = recording.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
             Ok((row["dir"] == "recv", row["frame"].clone()))
@@ -118,7 +125,7 @@ impl Phone {
         let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
         runtime.poll = Some(poll);
         runtime.set_safe_area(INSETS);
-        let link = Box::new(Recorded { rows, heard });
+        let link = Box::new(Recorded { rows, heard, far });
         start::connect(&mut runtime.state, link, Arc::new(|| {}));
         Ok(Self {
             runtime,
@@ -187,8 +194,8 @@ fn ended(model: &Model, thread: &str) -> bool {
     matches!(state(model, thread), Some(Run::Idle { stop: Some(_) }))
 }
 
-/// From the thread list to the ask: the session picked, a prompt typed and sent, the card up.
-fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
+/// From the thread list to the conversation: the session made, listed and picked.
+fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
     let mut phone = Phone::start(recording)?;
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
@@ -216,7 +223,12 @@ fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>>
     phone.frame();
     assert!(phone.rect(&row).is_err(), "the list gave way to the thread");
     phone.rect("phone.back")?;
+    Ok(phone)
+}
 
+/// From the thread list to the ask: the session picked, a prompt typed and sent, the card up.
+fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
+    let mut phone = opened(recording, thread)?;
     phone.press(".composer.input")?;
     let typed = KeyEvent::from(Key::Text("run the command".into()));
     phone.runtime.key(typed);

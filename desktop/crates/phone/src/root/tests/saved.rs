@@ -84,7 +84,12 @@ impl Link for Far {
         }
         let (heard, _) = channel();
         let rows = self.rows.clone();
-        let mut stream = Recorded { rows, heard }.open()?;
+        let mut stream = Recorded {
+            rows,
+            heard,
+            far: Some(HOST),
+        }
+        .open()?;
         let offered = Arc::clone(&self.offered);
         stream.write = Box::new(Kept {
             write: stream.write,
