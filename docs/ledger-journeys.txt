@@ -48,13 +48,6 @@ hashline edit (+ registers, instrumented) | `hashline_patcher::a_missing_path_na
 hashline edit (+ registers, instrumented) | `write_atomic::readers_polling_during_rewrites_never_read_a_short_file`
 first-run setup (`yi setup`) | `journeys::setup_saves_the_answered_steps_and_keeps_every_other_key`
 first-run setup (`yi setup`) | `journeys::setup_takes_the_key_of_the_provider_picked` (T2)
-Claude Code tool hooks | `claude_hooks::a_hook_allow_never_lifts_a_configured_deny_rule`
-Claude Code tool hooks | `claude_hooks::gates::a_hook_allow_never_answers_a_rule_a_hold_or_a_credential_read`
-Claude Code tool hooks | `claude_hooks::edits::an_edit_reaches_its_hooks_as_claude_codes_edit_input_per_file`
-Claude Code tool hooks | `claude_hooks::a_child_in_a_lane_runs_the_root_projects_hooks`
-Claude Code tool hooks | `claude_hooks::each_tool_reaches_its_hook_in_claude_codes_name_and_input_shape`
-Claude Code tool hooks | `claude_hooks::a_hook_allow_never_widens_an_in_process_write_past_the_sandbox` (T1)
-Claude Code tool hooks | `mcp_cli::a_cells_mcp_call_runs_claude_code_hooks_under_its_mcp_name` (T2)
 permission modes/rules/holds, deterministic auto | `gate_battery::the_battery_lands_where_the_table_says`
 permission modes/rules/holds, deterministic auto | `safety::an_unknown_command_is_contained_not_allowed`
 check probe | `ask_check::a_check_that_cannot_run_exits_2_before_any_request`
@@ -232,12 +225,11 @@ skills: catalog ladder, `$name`, Yi's triggered skills | `request_budget::every_
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::the_catalog_ladder_keeps_every_name_and_clips_descriptions_first`
 skills: catalog ladder, `$name`, Yi's triggered skills | `journeys::a_typed_dollar_name_points_at_the_skill_before_the_first_reply`
 skills: catalog ladder, `$name`, Yi's triggered skills | `journeys::the_agents_own_words_fire_no_skill` (T2)
-skill classifier | `classifier_e2e::below_the_threshold_a_decision_is_recorded_and_nothing_fires`
-skill classifier | `session_faux::an_unset_classifier_threshold_points_at_0_9_through_attach`
-skill classifier | `classifier_e2e::a_dead_sidecar_trips_the_breaker_and_says_so_once` (T1)
-skill classifier | `classifier_e2e::a_page_at_the_cut_is_flagged_and_a_clean_one_journals_nothing` (T1)
-skill classifier | `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line` (T1)
-skill classifier | `web_search::a_child_spawned_by_a_screened_root_marks_and_journals_its_own_page` (T1)
+classifier approvals and injection screening | `session_faux::an_armed_classifier_never_selects_a_skill` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_dead_sidecar_trips_the_breaker_and_says_so_once` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_page_at_the_cut_is_flagged_and_a_clean_one_journals_nothing` (T1)
+classifier approvals and injection screening | `classifier_e2e::a_flagged_page_reaches_the_prompt_marked_and_keeps_its_line` (T1)
+classifier approvals and injection screening | `web_search::a_child_spawned_by_a_screened_root_marks_and_journals_its_own_page` (T1)
 runtime facts on the tools: bash contract, chain-stop note, reducer ranges, `ask_user` where someone answers | `tools::a_stopped_chain_says_so_beside_the_exit_code`
 runtime facts on the tools: bash contract, chain-stop note, reducer ranges, `ask_user` where someone answers | `ask_user::a_question_ends_the_turn_and_lists_its_options` (T0)
 session mining: deterministic signals + the prompt drift gate | `extract.py --selfcheck` (run by `check_guardrails.sh`)
@@ -667,7 +659,7 @@ todo tool + loop coupling | `todo_coupling::an_impossibility_is_a_phrase_of_its_
 todo tool + loop coupling | `todo_e2e::a_done_with_no_target_keeps_blocked_rows_and_names_them` (T0)
 permission modes/rules/holds, deterministic auto | `gate::tests::a_headless_refusal_names_the_model_remedies_and_never_a_persons_flag`
 permission modes/rules/holds, deterministic auto | `cli_surfaces::a_headless_denial_names_the_call_exits_4_and_prints_an_entry_that_runs_it`
-skill classifier | `session_faux::three_approval_failures_deliver_one_breaker_notice`
+classifier approvals and injection screening | `session_faux::three_approval_failures_deliver_one_breaker_notice`
 kernel + ipython + rlm() subagents | `kernel_bootstrap::tests::the_note_points_at_help_on_one_name`
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::every_skill_file_the_binary_ships_is_under_a_skill_root`
 custom providers | `custom_providers::a_declared_provider_streams_through_its_own_base_url_and_key` (T2)
@@ -852,6 +844,14 @@ TUI | `plan_rows::two_refusals_of_one_move_on_one_step_are_one_block` (T0)
 TUI | `plan_panel::eight_groups_keep_their_shape_in_six_rows` (T0)
 TUI | `plan_panel::a_list_mirroring_a_plan_counts_only_the_plans_rows` (T0)
 plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries_each_check_and_a_drifted_contract_says_its_checks_changed` (T0)
+local skill matching | `skills::matching::tests::rare_anchors_respect_token_boundaries`
+skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
+skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`
+skill routing diagnostics | `cli_surfaces::the_shipped_completions_offer_every_verb_and_flag_help_names`
+skill revision trust | `skills_e2e::a_project_override_does_not_inherit_a_home_skill_grant`
+gate and staging tool notices | `tools::command_notices_fire_only_for_their_real_shapes`
+permission modes/rules/holds, deterministic auto | `sandbox_seam::yolo_runs_contained_and_refuses_a_write_outside` (T1)
+secret store | `secret_field::a_secret_is_kept_once_and_never_sent_as_text` (T0)
 model show tool | `request_budget::every_deferred_guide_is_one_read_away` (T0)
 model show tool | `drive::a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered` (T0)
 chat picture links | `run_chip::an_image_link_to_a_page_or_picture_gets_a_view_chip_and_its_rows` (T0)
@@ -871,3 +871,12 @@ fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_th
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
 workspace binding | `bind_home::a_console_in_a_checkout_bound_elsewhere_refuses_and_an_unbound_one_opens` (T2)
+ACP v2 server | `acp_protocol::a_resent_prompt_is_answered_once_across_a_worker_restart` (T2)
+ACP v2 server | `remote_attach::two_attached_clients_see_the_same_twelve_messages` (T2)
+provider login on a host | `remote_login::a_loopback_login_on_a_host_takes_the_callback_here_and_stores_the_token_there` (T2)
+provider login on a host | `remote_login::an_api_key_typed_here_is_stored_on_the_host_and_never_on_a_command_line` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_sigterm_mid_turn_settles_the_daemon_and_exits_0` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_stops_a_settling_daemon_at_once` (T2)
+daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
+daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
+daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`

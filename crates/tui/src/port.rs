@@ -59,6 +59,12 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    /// A take-back the runtime refused: the box still holds the words of a message that stays queued.
+    Untaken(String),
+    SecretOutcome {
+        ok: bool,
+        text: String,
+    },
     Rewriter(yi_types::config::RewriteLength),
     Rewritten {
         ask: u64,
@@ -69,6 +75,9 @@ pub enum Reply {
         ask: u64,
         outcome: Result<Option<String>, String>,
     },
+    /// The command that resumes this session, after `/update` installed a new build or a
+    /// `/reload` only a server runs; then why that command alone loses the session's system text.
+    Resume(&'static str, &'static str, Option<&'static str>),
 }
 
 pub trait SessionPort {
@@ -215,6 +224,12 @@ pub(crate) fn slash_off_thread(
         let (command, args) = yi_runtime::slash::split(&line);
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
+        } else if matches!(command, "update" | "reload") {
+            let said = |reply: Reply| {
+                let _shown = reply_tx.send(crate::app::UiEvent::Reply(reply));
+            };
+            said(solo(command, args, session.reload_refused(), &said));
+            return;
         } else {
             let _entered = runtime.enter();
             yi_runtime::slash::run(&session, command, args)
@@ -222,6 +237,51 @@ pub(crate) fn slash_off_thread(
         .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
     });
+}
+
+/// `/update` and `/reload` with no server: `/update` runs this program's own `update` and shows
+/// each line it prints; neither restarts this process, since a restart would drop its flags.
+fn solo(command: &str, args: &str, kept: Option<&'static str>, said: &dyn Fn(Reply)) -> Reply {
+    let boot = yi_runtime::image::boot();
+    let reload = |word: &str| matches!(word, "project" | "all" | "--accept-kernel-loss");
+    let failed = |why: String, last: &[String]| {
+        Reply::Notice(format!("/update failed ({why}): {}", last.join(" / ")))
+    };
+    match (command, args) {
+        ("update", "status") => Reply::Notice(match boot.stale() {
+            Some(_) => format!(
+                "{} was replaced since this TUI started",
+                boot.path.display()
+            ),
+            None => format!(
+                "{} is still the file this TUI started from",
+                boot.path.display()
+            ),
+        }),
+        ("update", "") => {
+            let within = yi_runtime::image::UPDATE_MAX;
+            let shown = |line: String| said(Reply::Notice(line));
+            let ran = yi_runtime::image::update(&boot.path, false, within, shown);
+            match ran.status {
+                _ if boot.stale().is_some() => Reply::Resume(
+                    "/update installed a new build",
+                    "to continue this session on it",
+                    kept,
+                ),
+                Ok(status) if status.success() => Reply::Notice(
+                    "/update: nothing new was installed; this session keeps running".to_owned(),
+                ),
+                Ok(status) => failed(status.to_string(), &ran.last),
+                Err(why) => failed(why, &ran.last),
+            }
+        }
+        ("reload", words) if words.split_whitespace().all(reload) => Reply::Resume(
+            "/reload runs through the server (yi console), and this TUI has none",
+            "to load this session again from disk",
+            kept,
+        ),
+        _ => Reply::Notice(yi_runtime::image::USAGE.to_owned()),
+    }
 }
 
 /// The active branch only: the whole tree is for the tree view, and a transcript built
@@ -428,7 +488,28 @@ impl App {
             .nth(nth)
     }
 
-    /// Invariant: a replayed turn reads as it did live; both settle calls through `settle_tool`.
+    /// Every typed prompt of the branch, oldest first, so up arrow reaches past this process.
+    pub fn seed_history(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            let Entry::Message {
+                message:
+                    AgentMessage::User {
+                        content,
+                        attribution,
+                        ..
+                    },
+                timestamp,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            if attribution.reads_as_typed(*timestamp) {
+                self.composer.seed_history(&user_text(content));
+            }
+        }
+    }
+
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();
@@ -558,6 +639,7 @@ impl App {
         match reply {
             Reply::History(entries) => {
                 self.seed_context(&entries);
+                self.seed_history(&entries);
                 self.replay_entries(&entries);
             }
             Reply::Entries { entries, leaf } => {
@@ -581,6 +663,7 @@ impl App {
                 self.reset_transcript();
                 self.context_used = 0;
                 self.seed_context(&entries);
+                self.seed_history(&entries);
                 self.replay_entries(&entries);
                 if let Some(text) = unsent
                     && self.composer.is_empty()
@@ -624,6 +707,13 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Untaken(text) => {
+                if self.composer.text() == text {
+                    self.composer.set_text("");
+                }
+                self.notice("that message could not be taken back, so it stays as sent".to_owned());
+            }
+            Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();
@@ -637,6 +727,22 @@ impl App {
             }
             Reply::Suggester => self.composer.suggest.enable(),
             Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
+            Reply::Resume(lead, then, kept) => {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let default = home.map(|home| home.join(".yi/sessions"));
+                let dir = &self.options.session_dir;
+                let given = default.is_none_or(|default| default.as_os_str() != dir.as_str());
+                let dir = if given {
+                    format!(" --session-dir {dir}")
+                } else {
+                    String::new()
+                };
+                let name = &self.options.session_name;
+                let kept = kept.map(|why| format!("; {why}")).unwrap_or_default();
+                self.notice(format!(
+                    "{lead}; quit and run `yi tui --session {name}{dir}` {then}{kept}"
+                ));
+            }
         }
         self.scheduler.request();
     }

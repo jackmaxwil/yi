@@ -55,6 +55,8 @@ pub struct Grip {
     pub pinch: f32,
     /// How far the swipe along a bar has gone, in points, since the last tab it turned.
     pub swipe: f32,
+    /// The pane whose bar the swipe under way began on.
+    pub swiping: Option<PaneId>,
 }
 
 /// Every window's grip. It lives in the hub so that a scene can pose one; a window reads
@@ -188,14 +190,25 @@ const SWIPE: f32 = 48.0;
 /// A sideways scroll over a pane's bar turns its tabs, one for each [`SWIPE`] points: fingers
 /// going left bring the next. Coasting after they lift turns none; an up or down scroll is not taken.
 pub(crate) fn swipe(win: &mut Win, tx: &mut Tx, pane: PaneId, event: WheelEvent) -> bool {
-    if event.dx.abs() <= event.dy.abs() {
+    // Incident: Rune hands a gesture on when its handler declines one event, so the motionless
+    // lift was let go and the coast after it was no longer known as momentum and turned tabs.
+    let still = event.dx == 0.0 && event.dy == 0.0;
+    if event.dx.abs() <= event.dy.abs() && !still {
         return false;
     }
-    if event.momentum {
+    if event.momentum || still {
         return true;
     }
     let mut ways = Vec::new();
     grip(win, |grip| {
+        if event.phase == GesturePhase::Began {
+            grip.swiping = Some(pane);
+        }
+        // Invariant: among stacked panes a swipe turns one tab however long it is; the rest of
+        // it reaches the next pane's bar, which Rune now hands it to, and turns nothing there.
+        if grip.swiping != Some(pane) {
+            return;
+        }
         began(event.phase, &mut grip.swipe);
         grip.swipe += event.dx;
         while grip.swipe.abs() >= SWIPE {

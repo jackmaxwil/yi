@@ -170,6 +170,7 @@ impl App {
     /// A `/new` or a rewind drops every card with the transcript it belonged to.
     pub(crate) fn reset_transcript(&mut self) {
         self.history.clear();
+        self.composer.clear_history();
         self.pending_commit.clear();
         self.armed_wait = false;
         self.reset_live();

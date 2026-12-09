@@ -39,6 +39,7 @@ pub(crate) enum Bottom {
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
     Theme(Box<crate::theme_file::Picker>),
+    Secret(crate::secret::SecretView),
 }
 pub type CommandSender = tokio::sync::mpsc::UnboundedSender<Command>;
 pub type CommandReceiver = tokio::sync::mpsc::UnboundedReceiver<Command>;
@@ -802,8 +803,15 @@ pub fn run_tui(
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
     crate::highlight::prewarm();
-    let (ui_rx, cmd_tx, runtime_thread) =
-        spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_millis(300));
+    let notice = options.start_notice.clone();
+    let (ui_rx, cmd_tx, runtime_thread) = spawn_runtime_bridge(
+        runtime,
+        &session,
+        &host,
+        ask_rx,
+        Duration::from_millis(300),
+        notice,
+    );
     let mut port = Arc::clone(&session);
 
     let mut writer = match term::terminal_writer() {

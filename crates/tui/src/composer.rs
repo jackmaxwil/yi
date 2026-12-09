@@ -22,9 +22,9 @@ pub struct Composer {
     pastes: BTreeMap<u32, String>,
     paste_counter: u32,
     images: BTreeMap<u32, crate::clipboard::ClipImage>,
-    history: Vec<String>,
-    history_index: Option<usize>,
-    draft: Option<String>,
+    pub(crate) history: Vec<String>,
+    pub(crate) history_index: Option<usize>,
+    pub(crate) draft: Option<String>,
     search: Option<HistorySearch>,
     wrap_width: usize,
     top: usize,
@@ -72,11 +72,7 @@ impl Default for Composer {
     }
 }
 
-/// Invariant: a paste reaches the model as typed, tabs and escapes included, so only line
-/// endings change here; the box draws the rest through [`show_controls`].
-pub fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
+pub use crate::compose_text::normalize_newlines;
 
 const MARKER_LINES: usize = 10;
 const MARKER_CHARS: usize = 1000;
@@ -443,14 +439,15 @@ impl Composer {
             } else if !self.textarea.is_selecting() {
                 self.textarea.start_selection();
             }
-            self.move_visual(up);
+            let _ = self.move_row(up);
         } else {
             edit_key(&mut self.textarea, event);
         }
     }
 
-    /// Up and Down walk wrapped rows at the same display column, not logical lines.
-    fn move_visual(&mut self, up: bool) {
+    /// Up and Down walk wrapped rows at the same display column, not logical lines; false when
+    /// the cursor already sits on the edge row, so the caller may recall a prompt instead.
+    pub(crate) fn move_row(&mut self, up: bool) -> bool {
         let rows = wrap(self.textarea.lines(), self.wrap_width);
         let (line, col) = self.textarea.cursor();
         let at = cursor_row(&rows, line, col);
@@ -462,7 +459,7 @@ impl Composer {
         let (Some(&(from_line, from, _)), Some(&(to_line, start, end))) =
             (rows.get(at), target.and_then(|t| rows.get(t)))
         else {
-            return;
+            return false;
         };
         let lines = self.textarea.lines();
         let x = width_of(lines.get(from_line), from, col);
@@ -489,6 +486,7 @@ impl Composer {
         if let (Ok(row), Ok(col)) = (u16::try_from(to_line), u16::try_from(to)) {
             self.textarea.move_cursor(CursorMove::Jump(row, col));
         }
+        true
     }
 
     pub fn insert_newline(&mut self) {
