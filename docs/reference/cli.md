@@ -31,7 +31,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
-| `yi daemon` | put a daemon on a machine over ssh, or show its state |
+| `yi daemon` | put a daemon on a machine over ssh, upgrade it, show its state, or remove it |
 | `yi update` | replace this install from the latest release |
 | `yi plugin` | list, add, remove or sync pinned programs |
 | `yi local` | install, start, stop or remove a local inference engine |

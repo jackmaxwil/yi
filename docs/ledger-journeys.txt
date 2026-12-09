@@ -871,3 +871,5 @@ fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_th
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
 daemon on another host | `daemon_send::a_send_installs_starts_and_records_and_a_rerun_changes_nothing` (T2)
+daemon on another host | `daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build` (T2)
+daemon on another host | `daemon_send::remove_stops_the_service_forgets_the_host_and_names_every_file_it_leaves` (T2)
