@@ -64,3 +64,85 @@ fn a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code()
     assert!(!said.contains("Pairing code"), "{said}");
     Ok(())
 }
+
+fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
+    let out = yi_command(home).args(words).output()?;
+    let said = text(&out);
+    if !out.status.success() {
+        return Err(format!("yi {}: {said}", words.join(" ")).into());
+    }
+    Ok(said)
+}
+
+/// Dies when a host and a laptop, two processes on this machine, cannot pair and speak ACP
+/// through a local `yi relay`, which is the road a host made from yi-host has to the laptop.
+#[test]
+fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<(), Box<dyn Error>>
+{
+    use std::io::{BufRead, Write};
+    let short = Scratch::new("yh-p")?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let url = format!("127.0.0.1:{port}");
+    let (host, laptop) = (short.join("host"), short.join("laptop"));
+    for home in [&host, &laptop] {
+        std::fs::create_dir_all(home.join(".yi"))?;
+        let config = format!(r#"{{"relay": {{"url": "{url}"}}}}"#);
+        std::fs::write(home.join(".yi/config.json"), config)?;
+    }
+    let quiet = std::process::Stdio::null;
+    let relay = yi_command(&host)
+        .args(["relay", &url])
+        .stdout(quiet())
+        .stderr(quiet())
+        .spawn()?;
+    let _relay = crate::reaped::Reaped(relay);
+    let flags = ["--model", "faux/faux-1", "--relay"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &host, &flags)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let socket = socket.display().to_string();
+    let status = ["daemon", "status", "--socket", &socket];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !run(&host, &status)?.contains("relay: waiting at") {
+        if std::time::Instant::now() > deadline {
+            return Err(format!(
+                "the daemon never reached the relay: {}",
+                run(&host, &status)?
+            )
+            .into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let shown = run(&host, &["daemon", "pair", "--socket", &socket])?;
+    let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
+    let paired = run(&laptop, &["host", "pair", code])?;
+    let name = paired
+        .strip_prefix("Paired with ")
+        .and_then(|rest| rest.split(" (").next())
+        .ok_or(format!("not paired: {paired}"))?;
+    let mut connect = yi_command(&laptop)
+        .args(["host", "connect", name])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdin = connect.stdin.take().ok_or("no stdin")?;
+    let stdout = connect.stdout.take().ok_or("no stdout")?;
+    let _connect = crate::reaped::Reaped(connect);
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":2}}}}"#
+    )?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(std::time::Duration::from_secs(20))?;
+    assert!(
+        line.contains(r#""id":1"#) && line.contains(r#""result""#),
+        "{line}"
+    );
+    Ok(())
+}

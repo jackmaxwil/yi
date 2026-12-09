@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use yi_acp::pair::{self, Side};
-use yi_acp::relay::{self, Role};
+use yi_acp::relay::{self, Purpose, Role};
 use yi_types::pairing::{NoiseKey, PairCodeResult, PairingCode};
 
 use crate::Args;
@@ -62,6 +62,10 @@ pub fn run_host(args: &Args) -> i32 {
 pub fn run_daemon(args: &Args) -> i32 {
     match words(args).as_slice() {
         ["pair"] => report(show_code(args)),
+        ["status"] => report(
+            crate::worker::ask(&super::daemon_socket(args), STATUS, Duration::from_secs(5))
+                .map(|row| format!("relay: {}", row.as_str().unwrap_or_default())),
+        ),
         ["unpair", name] => report(match pair::unpair(crate::home(), name) {
             Ok(true) => Ok(format!(
                 "unpaired {name}; it can no longer connect to this daemon"
@@ -70,10 +74,40 @@ pub fn run_daemon(args: &Args) -> i32 {
             Err(error) => Err(error),
         }),
         _ => {
-            eprintln!("usage: yi daemon pair | yi daemon unpair <name>");
+            eprintln!("usage: yi daemon pair | yi daemon status | yi daemon unpair <name>");
             2
         }
     }
+}
+
+const STATUS: &str = r#"{"jsonrpc":"2.0","id":1,"method":"_yi/relay_status"}"#;
+
+pub fn run_relay(args: &Args) -> i32 {
+    let address = match words(args).as_slice() {
+        [] => relay::LISTEN,
+        [address] => *address,
+        _ => {
+            eprintln!("usage: yi relay [address:port]");
+            return 2;
+        }
+    };
+    report(block_on(async {
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|error| format!("cannot listen on {address}: {error}"))?;
+        let at = listener.local_addr().map_err(|error| error.to_string())?;
+        let limits = relay::LIMITS;
+        eprintln!(
+            "relay: listening on {at}; limits per_address {}, idle {} s, pairing_bytes {}",
+            limits.per_address,
+            limits.idle.as_secs(),
+            limits.pairing_bytes
+        );
+        relay::serve(listener, limits)
+            .await
+            .map(|()| String::new())
+            .map_err(|error| format!("the relay stopped: {error}"))
+    }))
 }
 
 fn typed_code() -> Result<PairingCode, String> {
@@ -91,7 +125,7 @@ fn pair_with(code: &PairingCode) -> Result<String, String> {
     let url = relay_url();
     let (host, key) = block_on(async {
         let id = pair::pairing_rendezvous(code)?;
-        let stream = relay::join(&url, Role::Peer, &id, Some(FIND))
+        let stream = relay::join(&url, (Role::Peer, Purpose::Pair), &id, Some(FIND))
             .await
             .map_err(|error| {
                 format!(
@@ -140,9 +174,14 @@ fn connect(name: &str) -> Result<String, String> {
     let key = host_key(name)?;
     let url = relay_url();
     block_on(async {
-        let stream = relay::join(&url, Role::Peer, &pair::host_rendezvous(&key), Some(FIND))
-            .await
-            .map_err(|error| format!("{error}; is the daemon on {name} running with --relay?"))?;
+        let stream = relay::join(
+            &url,
+            (Role::Peer, Purpose::Connect),
+            &pair::host_rendezvous(&key),
+            Some(FIND),
+        )
+        .await
+        .map_err(|error| format!("{error}; is the daemon on {name} running with --relay?"))?;
         let plain = pair::connect(stream, crate::home(), &key).await?;
         let (mut from_host, mut to_host) = tokio::io::split(plain);
         let up = tokio::spawn(async move {

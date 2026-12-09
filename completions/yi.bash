@@ -1,6 +1,6 @@
 # yi(1) bash completion. Static: lexopt has no generator (X10).
 _yi() {
-    local commands='ask rpc acp undo lanes trust gate fetch catalog models doctor gc debug why plan todo watch memory sessions stats serve host daemon worker console tui version update plugin local login logout setup mcp tool'
+    local commands='ask rpc acp undo lanes trust gate fetch catalog models doctor gc debug why plan todo watch memory sessions stats serve host daemon relay worker console tui version update plugin local login logout setup mcp tool'
     local flags='--help --version --model --system --thinking --json --no-deltas --no-tools --yolo --auto --confirm --allow-write --scope --deny-write --deny-read --deny-url --allow --name --tokens --session-dir --cwd --here --isolation --fix --binary --if-running --accept-kernel-loss --socket --relay --headless --lanes --solo --keys --control --frames --faux --record --snap --size --eval --deadline --continue --session --schema --check --since --by --top --role'
     local word=${COMP_WORDS[COMP_CWORD]}
     if [[ $word == -* ]]; then
@@ -22,7 +22,7 @@ _yi() {
             ;;
         daemon)
             if [[ $COMP_CWORD == 2 ]]; then
-                COMPREPLY=($(compgen -W 'pair unpair' -- "$word"))
+                COMPREPLY=($(compgen -W 'pair status unpair' -- "$word"))
                 return
             fi
             ;;

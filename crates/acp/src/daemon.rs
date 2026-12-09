@@ -537,6 +537,7 @@ impl Supervisor {
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame).await,
             "_yi/pair_code" => self.pair_code(client, id),
+            "_yi/relay_status" => self.relay_status(client, id),
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}

@@ -25,7 +25,8 @@ _yi() {
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
         'host:pair with a host by its code, forget it, or connect to it'
-        'daemon:show a pairing code on this host, or unpair a client'
+        'daemon:show a pairing code or the relay status on this host, or unpair a client'
+        'relay:join paired hosts and laptops by rendezvous id; holds no keys'
         'worker:swap a running worker for a fresh binary'
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
@@ -97,7 +98,7 @@ _yi() {
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
                 host) _values 'subcommand' pair forget connect ;;
-                daemon) _values 'subcommand' pair unpair ;;
+                daemon) _values 'subcommand' pair status unpair ;;
                 worker) _values 'subcommand' replace ;;
             esac
             ;;

@@ -2,8 +2,8 @@
 //! nothing listens on the host, and each joined connection is a pairing or a pinned client.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::net::TcpStream;
@@ -14,9 +14,10 @@ use yi_types::pairing::{PairCodeResult, PairHello};
 use super::Input;
 use super::client::spawn_client;
 use crate::pair::{self, Pairing, Served, Side};
-use crate::relay::{self, Role};
+use crate::relay::{self, Purpose, Role};
 
-const RETRY: Duration = Duration::from_secs(2);
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub(crate) struct Peers {
@@ -25,6 +26,7 @@ pub(crate) struct Peers {
     pub(crate) pairing: Arc<Pairing>,
     pub(crate) next: Arc<AtomicU64>,
     pub(crate) input: mpsc::UnboundedSender<Input>,
+    pub(crate) row: Arc<Mutex<String>>,
 }
 
 impl Peers {
@@ -33,8 +35,10 @@ impl Peers {
         next: &Arc<AtomicU64>,
         input: &mpsc::UnboundedSender<Input>,
     ) -> Option<Self> {
+        let url = options.relay.clone()?;
         let peers = Self {
-            url: options.relay.clone()?,
+            row: Arc::new(Mutex::new(format!("connecting to {url}"))),
+            url,
             home: options.home.clone(),
             pairing: Arc::default(),
             next: Arc::clone(next),
@@ -52,22 +56,36 @@ impl Peers {
                 Ok(keys) => pair::host_rendezvous(&keys.public),
                 Err(error) => return eprintln!("relay: no daemon key: {error}"),
             };
-            let mut told = false;
+            let (mut retry, mut told) = (RETRY_FIRST, String::new());
             loop {
-                match relay::join(&self.url, Role::Host, &id, None).await {
+                let joined = match relay::connect(&self.url).await {
                     Ok(stream) => {
-                        told = false;
-                        tokio::spawn(self.clone().serve(stream, me.clone()));
+                        retry = RETRY_FIRST;
+                        self.say(format!("waiting at {} for paired laptops", self.url));
+                        let joined = (Role::Host, Purpose::Connect);
+                        relay::enter(stream, &self.url, joined, &id, None).await
                     }
-                    Err(error) if !told => {
-                        eprintln!("relay: {error}; retrying every {} s", RETRY.as_secs());
-                        told = true;
-                        tokio::time::sleep(RETRY).await;
+                    Err(error) => Err(error),
+                };
+                match joined {
+                    Ok(stream) => drop(tokio::spawn(self.clone().serve(stream, me.clone()))),
+                    Err(error) => {
+                        let row = format!("{error}; trying again in {} s", retry.as_secs());
+                        if error != told {
+                            eprintln!("relay: {row}");
+                            told = error;
+                        }
+                        self.say(row);
+                        tokio::time::sleep(retry).await;
+                        retry = retry.saturating_mul(2).min(RETRY_MAX);
                     }
-                    Err(_) => tokio::time::sleep(RETRY).await,
                 }
             }
         })
+    }
+
+    fn say(&self, row: String) {
+        *self.row.lock().unwrap_or_else(PoisonError::into_inner) = row;
     }
 
     /// A fresh code once the relay answers, and a wait under its id until it is used or expires.
@@ -78,7 +96,7 @@ impl Peers {
         tokio::spawn(async move {
             let me = pair::hello().await;
             let wait = Some(pair::CODE_LIFE);
-            match relay::enter(stream, &self.url, Role::Host, &id, wait).await {
+            match relay::enter(stream, &self.url, (Role::Host, Purpose::Pair), &id, wait).await {
                 Ok(stream) => self.serve(stream, me).await,
                 Err(error) => eprintln!("relay: pairing ended: {error}"),
             }
@@ -104,6 +122,28 @@ impl Peers {
 }
 
 impl super::Supervisor {
+    /// `_yi/relay_status`: the one-line state of this daemon's road through the relay.
+    pub(super) fn relay_status(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
+        let Some(id) = id else { return };
+        let row = self.peers.as_ref().map_or_else(
+            || {
+                "off; start the daemon with `yi serve --relay` to reach it from paired laptops"
+                    .to_owned()
+            },
+            |peers| {
+                peers
+                    .row
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            },
+        );
+        self.send_client(
+            client,
+            super::result_frame(id, serde_json::Value::String(row)),
+        );
+    }
+
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.
     pub(super) fn pair_code(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };

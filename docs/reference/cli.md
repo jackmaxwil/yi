@@ -28,7 +28,8 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
 | `yi host` | pair with a host by its code, forget it, or connect to it |
-| `yi daemon` | show a pairing code on this host, or unpair a client |
+| `yi daemon` | show a pairing code or the relay status on this host, or unpair a client |
+| `yi relay` | join paired hosts and laptops by rendezvous id; holds no keys |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |

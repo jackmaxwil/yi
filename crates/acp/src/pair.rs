@@ -18,6 +18,7 @@ const TAG: usize = 16;
 const OPEN_PAIR: u8 = 1;
 const OPEN_CONNECT: u8 = 2;
 const GO: u8 = 0;
+pub(crate) const RELAY_CUT: &str = "the relay cut the connection: ";
 const REFUSED: u8 = 1;
 
 #[derive(Clone, Copy)]
@@ -180,15 +181,24 @@ async fn send<W: AsyncWrite + Unpin>(write: &mut W, bytes: &[u8]) -> Result<(), 
     write.flush().await.map_err(|error| error.to_string())
 }
 
-async fn recv<R: AsyncRead + Unpin>(read: &mut R) -> Result<Vec<u8>, String> {
+pub(crate) async fn recv<R: AsyncRead + Unpin>(read: &mut R) -> Result<Vec<u8>, String> {
     let mut len = [0u8; 2];
     read.read_exact(&mut len)
         .await
         .map_err(|_| "the other side closed the connection".to_owned())?;
+    let empty = len == [0, 0];
+    if empty {
+        read.read_exact(&mut len)
+            .await
+            .map_err(|_| "the relay closed the connection".to_owned())?;
+    }
     let mut frame = vec![0u8; usize::from(u16::from_be_bytes(len))];
     read.read_exact(&mut frame)
         .await
         .map_err(|_| "the other side closed the connection mid-frame".to_owned())?;
+    if empty {
+        return Err(format!("{RELAY_CUT}{}", String::from_utf8_lossy(&frame)));
+    }
     Ok(frame)
 }
 
@@ -440,7 +450,12 @@ where
     });
     tokio::spawn(async move {
         let mut plain = vec![0u8; FRAME];
-        while let Ok(frame) = recv(&mut net_read).await {
+        loop {
+            let frame = match recv(&mut net_read).await {
+                Ok(frame) => frame,
+                Err(why) if why.starts_with(RELAY_CUT) => break eprintln!("{why}"),
+                Err(_) => break,
+            };
             let len = transport
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

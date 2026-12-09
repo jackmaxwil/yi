@@ -3,19 +3,30 @@
 
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+mod serve;
+pub use serve::{LIMITS, Limits, serve};
 
 /// Incident: a fresh host made from yi-host has no config, so the relay it dials is built in;
 /// the public name waits on the the infra repository deployment, and moving to it changes this line only.
 pub const DEFAULT: &str = "relay.example.invalid:7421";
+pub const LISTEN: &str = "0.0.0.0:7421";
 const CONNECT: Duration = Duration::from_secs(10);
 const LINE: usize = 512;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Host,
     Peer,
+}
+
+/// A pairing join is held to the pairing byte cap; a connect join between pinned keys is not.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Purpose {
+    Pair,
+    Connect,
 }
 
 impl Role {
@@ -27,14 +38,23 @@ impl Role {
     }
 }
 
+impl Purpose {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Pair => "pair",
+            Self::Connect => "connect",
+        }
+    }
+}
+
 /// Joins `id` at the relay and returns the stream once the other end is there; `wait` bounds that.
 pub async fn join(
     url: &str,
-    role: Role,
+    (role, purpose): (Role, Purpose),
     id: &str,
     wait: Option<Duration>,
 ) -> Result<TcpStream, String> {
-    enter(connect(url).await?, url, role, id, wait).await
+    enter(connect(url).await?, url, (role, purpose), id, wait).await
 }
 
 /// Invariant: a code is shown only once this succeeds, so an unreachable relay is said, not hidden.
@@ -57,11 +77,11 @@ pub async fn connect(url: &str) -> Result<TcpStream, String> {
 pub async fn enter(
     mut stream: TcpStream,
     url: &str,
-    role: Role,
+    (role, purpose): (Role, Purpose),
     id: &str,
     wait: Option<Duration>,
 ) -> Result<TcpStream, String> {
-    let line = format!("YI-RELAY 1 {} {id}\n", role.word());
+    let line = format!("YI-RELAY 1 {} {} {id}\n", role.word(), purpose.word());
     stream
         .write_all(line.as_bytes())
         .await
@@ -80,7 +100,7 @@ pub async fn enter(
 }
 
 /// Invariant: read a byte at a time, since the other end's first frame follows the line at once.
-async fn read_line(stream: &mut TcpStream) -> Result<String, String> {
+async fn read_line(stream: &mut (impl AsyncRead + Unpin)) -> Result<String, String> {
     let mut line = Vec::new();
     loop {
         let byte = stream
