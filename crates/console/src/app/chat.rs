@@ -96,6 +96,7 @@ impl App {
             pace: self.state.chat_pace,
             follow: self.state.chat_follow,
             assist: self.state.chat_assist.clone(),
+            start_notice: None,
         };
         let theme = yi_tui::colors::Theme {
             run: true,
@@ -751,8 +752,14 @@ impl App {
             }
             Command::Steer(text) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
+                json!({"sessionId": id, "text": text}),
+            ),
+            Command::Unsteer(text) => self.send_request(
+                outbound,
+                RequestKind::Steer(Some((session.clone(), text.clone()))),
+                "_yi/unsteer",
                 json!({"sessionId": id, "text": text}),
             ),
             Command::PromptImages(text, images) => self.send_request(
@@ -763,7 +770,7 @@ impl App {
             ),
             Command::SteerImages(text, images) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
                 steer_images_params(id, &text, &images),
             ),
@@ -775,13 +782,13 @@ impl App {
             ),
             Command::StopChild(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_abort",
                 json!({"sessionId": id, "childId": child}),
             ),
             Command::ChildHistory(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_replay",
                 json!({"sessionId": id, "childId": child}),
             ),

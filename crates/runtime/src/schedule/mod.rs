@@ -775,7 +775,7 @@ pub fn reset_label(iso: &str, now_ms: u64) -> String {
     format!("in {span} · {}", local_time(reset))
 }
 
-fn local_time(utc_ms: u64) -> String {
+pub fn local_time(utc_ms: u64) -> String {
     let zone = Zone::local();
     let wall = zone.wall_ms(utc_ms);
     let (year, month, day) = civil_from_days(wall / 86_400_000);

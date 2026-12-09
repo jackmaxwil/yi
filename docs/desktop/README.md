@@ -24,11 +24,11 @@ signed yet. What follows is the record as of 2026-11-16, before the import.
 |---|---|
 | The conversation | Chat with streamed answers, every turn open under a line that folds it, tool steps, an approval card with a queue ("1 of N"), Return to allow once, ⌘Return for Yi's narrowest standing yes; a composer with `@` files, attachments, model and effort; prompts typed mid-turn held and sent when the turn ends; Stop; full-screen Just chat; New chat on a chosen project (chip, ⌘O, or a dropped folder) |
 | The code | Files, Changes (a diff against the branch the agent's checkout came from, revert and comment per hunk, "Merge into main" as a local merge that is never pushed), a code viewer with rust-analyzer hover, definitions, references and errors, a debugger over LLDB or GDB |
-| Running things | A real terminal per thread (shells survive a thread switch), the agent's commands in a read-only tab, a Web app pane on Chrome with pick mode and a design mode, a Report pane for pages the agent writes |
+| Running things | A real terminal per thread (shells survive a thread switch), the agent's commands in a read-only tab, a Browser pane on Chrome with pick mode and a design mode, a Report pane for pages the agent writes |
 | Watching the work | Agents, Trace, Logs, Findings (a view over what Yi records, with local triage) |
 | This Mac | Containers (Docker), Daemons (launchd), VMs, Assets and a remote screen behind one machines adapter; all read-only in tests |
 | The window | Five saved layouts and ⌥⌘1 to ⌥⌘5, panes pulled out to windows and docked back, a command box (⌘K) built from one command table, the keyboard help (⌘/), themes as JSON files with live reload, settings (the app's and Yi's through the server), a bell, a dock badge and a menu-bar item when a thread you are not looking at needs you |
-| Plugins | Panes written as Luau scripts, reloaded live |
+| Plugins | Panes written as JavaScript scripts, reloaded live |
 
 ## How it is built
 

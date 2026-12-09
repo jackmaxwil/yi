@@ -27,6 +27,7 @@ pub struct ToolAdapter {
     job_owner: Option<yi_tools::jobs::JobOwner>,
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
+    notices: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
     hooks: Option<crate::claude_hooks::Attached>,
     secret: Option<Arc<crate::secret::SecretBroker>>,
     handoff: Option<Arc<crate::handoff::Seat>>,
@@ -330,6 +331,7 @@ impl ToolAdapter {
             job_owner: None,
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            notices: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             hooks: None,
             secret: None,
             handoff: None,
@@ -872,6 +874,15 @@ impl ToolAdapter {
                     if mutating && let Some(row) = crate::checkpoint::take_snapshots_off_row(&cwd) {
                         crate::affordance::append(&mut output.result, &row);
                     }
+                    if name == "bash"
+                        && let Ok(mut seen) = self.notices.lock()
+                    {
+                        for notice in crate::affordance::command_notices(&command) {
+                            if seen.insert(notice) {
+                                crate::affordance::append(&mut output.result, notice);
+                            }
+                        }
+                    }
                     let text = result_text(&output.result);
                     if let Some(rules) = &rules {
                         let failed =
@@ -1004,5 +1015,25 @@ mod tests {
             .is_none(),
             "a command that merely names the program prints Yi's own listing"
         );
+    }
+
+    #[test]
+    fn command_notices_fire_only_for_their_real_shapes() {
+        assert_eq!(
+            crate::affordance::command_notices("just check | tail -5").len(),
+            1
+        );
+        assert!(
+            crate::affordance::command_notices("just check | tail -5")[0].contains("last command")
+        );
+        assert!(
+            crate::affordance::command_notices("set -o pipefail; just check | tail -5")[0]
+                .contains("pipefail")
+        );
+        assert!(crate::affordance::command_notices("just check").is_empty());
+        assert!(crate::affordance::command_notices("echo 'just check | tail -5'").is_empty());
+        assert_eq!(crate::affordance::command_notices("git add -A").len(), 1);
+        assert!(crate::affordance::command_notices("git add crates/").is_empty());
+        assert!(crate::affordance::command_notices("grep -r ~/.yi/sessions").is_empty());
     }
 }

@@ -803,8 +803,15 @@ pub fn run_tui(
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
     crate::highlight::prewarm();
-    let (ui_rx, cmd_tx, runtime_thread) =
-        spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_millis(300));
+    let notice = options.start_notice.clone();
+    let (ui_rx, cmd_tx, runtime_thread) = spawn_runtime_bridge(
+        runtime,
+        &session,
+        &host,
+        ask_rx,
+        Duration::from_millis(300),
+        notice,
+    );
     let mut port = Arc::clone(&session);
 
     let mut writer = match term::terminal_writer() {
