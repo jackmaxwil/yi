@@ -40,8 +40,8 @@ pub fn undo(session: &AgentSession, cwd: &std::path::Path) -> String {
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     match crate::undo(&store, cwd, &home) {
-        crate::UndoOutcome::Restored { changes, scoped } => {
-            format!("/undo: {}", crate::describe_undo(&changes, scoped))
+        ref outcome @ crate::UndoOutcome::Restored { ref changes, .. } => {
+            format!("/undo: {}", crate::describe_undo(changes, outcome.scoped()))
         }
         // Scoped to this session on purpose: undoing a turn the reader never saw is not what
         // the word means. An earlier session's turns stay reachable, just not from here.

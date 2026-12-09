@@ -19,6 +19,7 @@ mod channel_e2e;
 mod check_probe;
 #[path = "support/checker.rs"]
 mod checker;
+mod checkpoint_turns;
 mod child_forks;
 mod child_trail;
 mod child_transcript;
@@ -155,6 +156,7 @@ mod web_search;
 #[path = "support/wiring.rs"]
 mod wiring;
 mod worker_prompt;
+mod workspace_binding;
 #[path = "support/worktree.rs"]
 mod worktree;
 mod write_scope;

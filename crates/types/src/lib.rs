@@ -116,3 +116,4 @@ pub mod tool_value;
 pub mod trace;
 pub mod url;
 pub mod wire;
+pub mod workspace;
