@@ -2,7 +2,9 @@
 
 use rune::{Cursor, FileDialogKind};
 use yd_core::command::table::OPEN_FOLDER;
+use yd_core::ids::{Millis, ThreadId};
 use yd_core::reduce::step::commands::NEW;
+use yd_core::reduce::threads::Thread;
 use yd_ui::menu::command_box;
 
 use super::*;
@@ -115,6 +117,63 @@ fn new_chat_and_new_project_head_the_sidebar_with_their_keys() -> Check {
     assert!(
         live(&runtime, "shell.group.tally.sidebar-label"),
         "and the sidebar lists it as a project"
+    );
+    Ok(())
+}
+
+/// The owner's 306 threads in one project, after every thread the scene has: the oldest last.
+fn hundreds(runtime: &mut Runtime<Win>, count: u64) {
+    runtime.update(move |win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            for n in 0..count {
+                let mut thread = Thread::new(ThreadId::new(format!("many-{n:04}")));
+                thread.cwd = "/Users/owner/Development/many".to_owned();
+                thread.title = Some(format!("Thread {n}"));
+                thread.last_activity = Millis(1_000_000_u64.saturating_sub(n * 1000));
+                hub.model.wire.threads.insert(thread.id.clone(), thread);
+            }
+        }
+    });
+    rest(runtime);
+}
+
+fn drawn_rows(runtime: &Runtime<Win>) -> usize {
+    let shown = runtime.elements();
+    let rows = shown.iter().filter(|e| !e.exiting);
+    let keys = rows.filter_map(|e| e.key.as_deref());
+    keys.filter(|key| key.ends_with(".sidebar-row")).count()
+}
+
+/// Incident: every thread was built and drawn each view run, so with 306 a frame took more than
+/// half a refresh and the window drew at 60 frames a second on a 120 Hz display.
+#[test]
+fn a_long_thread_list_builds_only_the_rows_near_its_view_and_still_reaches_the_oldest() -> Check {
+    let mut runtime = runtime("shell/everything")?;
+    hundreds(&mut runtime, 306);
+    let rows = drawn_rows(&runtime);
+    assert!(
+        rows > 20,
+        "the first screen of the tree is drawn: {rows} rows"
+    );
+    assert!(rows < 200, "{rows} thread rows are built for 325 threads");
+    assert!(!live(&runtime, "shell.thread.many-0305.sidebar-row"));
+    let (x, y) = centre(&runtime, "shell.sidebar.scroll")?;
+    for _ in 0..120 {
+        runtime.wheel_xy(x, y, 0.0, -200.0);
+        runtime.frame(1.0 / 60.0);
+    }
+    rest(&mut runtime);
+    assert!(
+        live(&runtime, "shell.thread.many-0305.sidebar-row"),
+        "scrolled to its end, the tree shows the oldest thread"
+    );
+    tap(&mut runtime, "shell.thread.many-0305.sidebar-row")?;
+    let hub = runtime.state.hub.try_borrow()?;
+    let shown = view::current(&hub, runtime.state.window).map(|t| t.id.as_str().to_owned());
+    assert_eq!(
+        shown.as_deref(),
+        Some("many-0305"),
+        "and picking it shows it"
     );
     Ok(())
 }

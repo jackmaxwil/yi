@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use yi_types::entry::Entry;
-use yi_types::message::{AgentMessage, Usage};
+use yi_types::message::{AgentMessage, Attribution, Usage};
 use yi_types::model::{Effort, Model};
 use yi_types::wire::SessionStats;
 
@@ -266,6 +266,24 @@ impl AgentSession {
         let (steer, follow) = (&self.shared.steer, &self.shared.follow_up);
         steer.lock().is_ok_and(|queue| queue.iter().any(held))
             || follow.lock().is_ok_and(|queue| queue.iter().any(held))
+    }
+
+    /// Takes back the user's text-only steer `text` before any run reads it, so the queue does not
+    /// also deliver what the person is editing; a steer with a picture stays, the box cannot hold it.
+    pub fn unsteer(&self, text: &str) -> bool {
+        let Ok(mut queue) = self.shared.steer.lock() else {
+            return false;
+        };
+        let held = |queued: &Queued| {
+            queued.message.attribution() == Attribution::User
+                && !super::prompt::carries_image(&queued.message)
+                && super::prompt::prompt_text(&queued.message) == text
+        };
+        let Some(at) = queue.iter().position(held) else {
+            return false;
+        };
+        queue.remove(at);
+        true
     }
 
     /// True from an [`Self::abort`] until the next run starts: what stops work between runs.
