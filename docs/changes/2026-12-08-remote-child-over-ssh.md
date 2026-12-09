@@ -1,6 +1,7 @@
 ---
 issue: Closes #2776
 growth: +463 one new module, subagent/remote.rs: the ssh dial and the worker's launch words from the lease and wall, the ACP client loop that mirrors each committed entry into a local child session and relays asks and cancels, and the admission refusals, plus about twenty lines wiring it into admit, cast and run_child; weighed for deletion: a second child type beside the child record (cut: every family read, status and result path would fork in two), a model proxy and signed grant (cut by the design, the child calls its model with its own host's login), a hosts table (left to #2748) and the bundle transport (left to #2771)
+shares: #2807 both add a test module line to crates/cli/tests/integration.rs; this adds `mod remote_child` and touches nothing else there
 shares: #2806 both add a test module line to crates/cli/tests/integration.rs; this adds `mod remote_child` and touches nothing else there
 shares: #2804 both add a test module line to crates/cli/tests/integration.rs; this adds `mod remote_child` and touches nothing else there
 shares: #2802 both add a test module line to crates/cli/tests/integration.rs; this adds `mod remote_child` and touches nothing else there
