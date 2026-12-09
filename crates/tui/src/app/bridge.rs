@@ -173,6 +173,11 @@ pub(crate) fn spawn_runtime_bridge(
                         }
                     }
                     Command::Steer(text) => driver_session.steer_message(user_input(&text)),
+                    Command::Unsteer(text) => {
+                        if !driver_session.unsteer(&text) {
+                            let _ = reply_tx.send(UiEvent::Reply(Reply::Untaken(text)));
+                        }
+                    }
                     Command::PromptImages(text, images) => {
                         let message =
                             AgentMessage::user_input_with_images(&text, image_parts(images));
