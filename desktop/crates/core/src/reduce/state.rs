@@ -34,6 +34,8 @@ pub struct LocalEngine {
 pub struct Wire {
     /// Where the socket to the server stands.
     pub link: Link,
+    /// The server is on another machine: no folder it names exists here. Set once at connect.
+    pub far: bool,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
     /// Permission asks waiting on the user, oldest first.

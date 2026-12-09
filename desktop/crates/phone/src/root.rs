@@ -7,10 +7,11 @@ use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{CommandId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
-use yd_panes::thread_list;
+use yd_panes::{new_chat, thread_list};
 use yd_ui::grid_view::view::{alone, grid};
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
@@ -46,11 +47,37 @@ pub fn init() -> Win {
     Win::new(hub, MAIN)
 }
 
-/// What only the window does: the list's New row comes back to the list, and the chat's own
-/// buttons. Starting a session from the phone is not built yet.
+/// The list's New row was pressed: the window shows New chat where it would show the list.
+/// Both are `shown::fresh`, so this tells them apart; going back clears it.
+#[derive(Default)]
+struct Composing(bool);
+
+fn compose(win: &mut Win, on: bool) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(composing) = hub.panes.get_mut::<Composing>(None)
+    {
+        composing.0 = on;
+    }
+}
+
+/// Back to the thread list from New chat or a conversation.
+fn home(win: &mut Win) {
+    compose(win, false);
+    shown::start(win);
+}
+
+/// What only the window does: the list's New row opens New chat, in the row's project when it
+/// names one, and the chat's own buttons.
 fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == NEW {
-        shown::start(win);
+        match target {
+            Target::Thing(place) if place.kind() == Kind::Place => {
+                shown::choose(win, place.id().to_owned());
+            }
+            _ => shown::start(win),
+        }
+        compose(win, true);
+        tx.focus_when_shown("new-chat.composer.input", false);
         return true;
     }
     yd_panes::chat::pane::child::carry(win, tx, command, target)
@@ -77,7 +104,7 @@ fn back(hub: &Hub) -> El {
         .px(12.0)
         .center_y()
         .cursor(Cursor::Pointer)
-        .on_press(|win: &mut Win| shown::start(win))
+        .on_press(home)
         .child(text("‹ Threads").font(BODY).color(colour(tokens.dim)))
 }
 
@@ -100,7 +127,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let narrow = cx.window_size().0 < MIN_WINDOW.w;
-    let body = if shown::fresh(&hub, win.window) {
+    let composing = hub.panes.get::<Composing>(None).is_some_and(|c| c.0);
+    let body = if shown::fresh(&hub, win.window) && composing {
+        let under = col().w_full().grow(1.0).min_h(0.0);
+        let page = under.child(new_chat::view::body(win, &hub, cx));
+        col().w_full().h_full().child(back(&hub)).child(page)
+    } else if shown::fresh(&hub, win.window) {
         list(win, &hub).w_full()
     } else if narrow {
         compact(win, &hub, cx)

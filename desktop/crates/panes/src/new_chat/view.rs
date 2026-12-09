@@ -216,9 +216,10 @@ fn card(tokens: &Tokens, waiting: &Waiting) -> El {
         )
 }
 
-/// The folders a new thread may start in, newest first: the ones the app knows, then those
-/// of the threads the server lists; only folders that still exist, at most [`MAX_RECENT`].
+/// The folders a new thread may start in, newest first, at most [`MAX_RECENT`]: known, then
+/// listed. A missing folder is dropped on this machine only; a far host's are never here.
 pub fn recent(hub: &Hub) -> Vec<String> {
+    let far = hub.model.wire.far;
     let known = hub.model.settings.projects().into_iter();
     let listed = hub.model.wire.listed();
     let mut listed: Vec<&Thread> = listed.into_iter().collect();
@@ -232,21 +233,25 @@ pub fn recent(hub: &Hub) -> Vec<String> {
         }
         // Incident: a checkout of Yi's, named "0", was offered as a project and a thread ran in it.
         let lane = folder.contains("/.yi/lanes/");
-        if !folder.is_empty() && !lane && !out.contains(&folder) && Path::new(&folder).is_dir() {
+        if !folder.is_empty()
+            && !lane
+            && !out.contains(&folder)
+            && (far || Path::new(&folder).is_dir())
+        {
             out.push(folder);
         }
     }
     out
 }
 
-/// The folder a new thread starts in: the one chosen for it, else the project the window's thread
-/// belongs to, else where the app was started, else the most recent project, else home.
+/// The folder a new thread starts in: chosen, else the shown thread's project, else where the
+/// app started, else the newest project, else home (not for a far host: it is this machine's).
 pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
     let chosen = yd_ui::shown::chosen(hub, window).map(str::to_owned);
     let shown = || yd_ui::shown::thread(hub, window).map(|t| t.cwd.clone());
     let started = || hub.panes.get::<StartedIn>(None).and_then(|s| s.0.clone());
     let recent = || recent(hub).into_iter().next();
-    let home = || std::env::var("HOME").ok();
+    let home = || std::env::var("HOME").ok().filter(|_| !hub.model.wire.far);
     chosen
         .or_else(shown)
         .or_else(started)
@@ -284,6 +289,9 @@ pub fn forget_gone(win: &Win, now: f64) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
+    if hub.model.wire.far {
+        return;
+    }
     let projects = hub.model.settings.projects();
     let Some(looked) = hub.panes.get_mut::<Looked>(None) else {
         return;

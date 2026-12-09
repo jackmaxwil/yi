@@ -117,6 +117,47 @@ fn the_project_chip_lists_recent_folders_and_a_pick_moves_new_chat_there() -> Ch
     Ok(())
 }
 
+/// Dies with a far server's projects dropped from the menu and the saved setting for not being
+/// folders here, and a thread started in this machine's home or without the host's path.
+#[test]
+fn on_a_far_link_the_hosts_folders_stay_listed_and_a_thread_starts_in_one() -> Check {
+    let mut runtime = empty(None)?;
+    runtime.state.hub.try_borrow_mut()?.model.wire.far = true;
+    rest(&mut runtime);
+    assert!(
+        by_key(&runtime.elements(), PROJECT).is_none(),
+        "no project to offer is no chip, not this machine's home"
+    );
+    let lines = sent(&runtime)?;
+    known(
+        &mut runtime,
+        &[Path::new("/srv/atlas"), Path::new("/srv/tally")],
+    )?;
+    assert_eq!(chip(&runtime)?, "Project: atlas");
+    tap(&mut runtime, PROJECT)?;
+    let menu = runtime.popup_menu().ok_or("the chip opened no menu")?;
+    assert!(menu.find("/srv/atlas").is_some() && menu.find("/srv/tally").is_some());
+    runtime.resolve_popup(Some("/srv/tally"))?;
+    rest(&mut runtime);
+    strike(&mut runtime, Key::Text("make it".into()), Mods::default());
+    strike(&mut runtime, Key::Enter, Mods::default());
+    let new = lines
+        .borrow()
+        .iter()
+        .find(|l| l.contains("session/new"))
+        .cloned();
+    let new = new.ok_or("no session/new")?;
+    assert!(new.contains(r#""cwd":"/srv/tally""#), "{new}");
+    assert!(new.contains(r#""workspace":"/srv/tally""#), "{new}");
+    let hub = runtime.state.hub.try_borrow()?;
+    assert_eq!(
+        hub.model.settings.projects(),
+        ["/srv/tally", "/srv/atlas"],
+        "the saved projects are the host's, kept"
+    );
+    Ok(())
+}
+
 #[test]
 fn choose_a_folder_opens_the_chooser_and_the_thread_starts_in_the_folder_chosen() -> Check {
     let mut runtime = empty(None)?;

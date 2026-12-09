@@ -52,7 +52,7 @@ pub fn setup(win: &mut Win, wake: Waker) {
     let home = std::env::var_os("SIMULATOR_HOST_HOME").map(PathBuf::from);
     if let Some(socket) = socket(rune::extra_args(), home) {
         // An iPhone app starts no process: a host with no daemon running says so.
-        connect(win, Box::new(UnixLink::new(socket, None)), wake);
+        connect(win, Box::new(UnixLink::new(socket, None).apart()), wake);
     }
 }
 
@@ -61,6 +61,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
+    hub.model.wire.far = link.far();
     let (sender, inbox) = inbox(move || wake());
     hub.set_inbox(inbox);
     let clock: Clock = yd_sources::server::clock();

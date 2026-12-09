@@ -51,6 +51,11 @@ pub trait Link: Send {
     /// One attempt; it bounds its own time, since the client sets no limit on it.
     /// The error is what the app is told while there is no connection.
     fn open(&mut self) -> Result<Stream, Down>;
+
+    /// Whether the server is on another machine, so that no folder it names exists here.
+    fn far(&self) -> bool {
+        false
+    }
 }
 
 /// One open connection, in halves.
@@ -86,6 +91,7 @@ pub struct UnixLink {
     /// Called when nothing listens on the socket, never while the stop marker is there.
     start: Option<Starter>,
     started: Option<Instant>,
+    far: bool,
 }
 
 impl UnixLink {
@@ -94,7 +100,14 @@ impl UnixLink {
             socket,
             start,
             started: None,
+            far: false,
         }
+    }
+
+    /// Says the server's folders are not this machine's: a phone's socket reaches a host.
+    pub fn apart(mut self) -> Self {
+        self.far = true;
+        self
     }
 
     /// Asks the app to start the server, unless it was stopped on purpose or just asked.
@@ -115,6 +128,10 @@ impl UnixLink {
 }
 
 impl Link for UnixLink {
+    fn far(&self) -> bool {
+        self.far
+    }
+
     fn open(&mut self) -> Result<Stream, Down> {
         let stream = UnixStream::connect(&self.socket).map_err(|_| self.start())?;
         let failed = |error: io::Error| Down::Handshake(error.to_string());
