@@ -31,6 +31,7 @@ _yi() {
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
         'version:print the version'
+        'daemon:put a daemon on a machine over ssh, or show its state'
         'update:replace this install from the latest release'
         'plugin:list, add, remove or sync pinned programs'
         'local:install, start, stop or remove a local inference engine'
@@ -102,6 +103,7 @@ _yi() {
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
                 worker) _values 'subcommand' replace ;;
+                daemon) _values 'subcommand' send status ;;
             esac
             ;;
     esac
