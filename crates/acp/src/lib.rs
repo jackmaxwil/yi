@@ -152,6 +152,8 @@ struct AcpState {
     failed: HashMap<String, String>,
     /// Incident: [`Self::ensure_loaded`] opened disk sessions after close, so cancel put them back.
     closed: HashSet<String>,
+    /// What a session loaded again says after its next resume's replay, which wipes the pane.
+    reloaded: HashMap<String, String>,
     /// The sessions a client opened saying it can show things: built with the `show` tool.
     shows: HashSet<String>,
     opened: crate::turn::Opened,
@@ -527,6 +529,7 @@ impl AcpState {
                 self.drop_session(&id);
                 self.opened.forget(&id);
                 self.lent.remove(&id);
+                self.reloaded.remove(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
             }
@@ -882,6 +885,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         building: HashMap::new(),
         failed: HashMap::new(),
         closed: HashSet::new(),
+        reloaded: HashMap::new(),
         shows: HashSet::new(),
         opened: crate::turn::Opened::default(),
         lent: HashMap::new(),
@@ -958,7 +962,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
-                        "_yi/slash" => state.slash(id.clone(), &params),
+                        "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         "session/resume" => Some(state.resume_for(&id, &params)),

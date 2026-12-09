@@ -40,6 +40,7 @@ pub struct AnthropicOptions {
     /// Bearer instead of `x-api-key`: a stored OAuth credential, not a key.
     pub oauth: bool,
     pub claude_code: bool,
+    pub session_id: Option<String>,
     pub extra_headers: Vec<(String, String)>,
 }
 
@@ -57,6 +58,10 @@ fn system_blocks(system: &str) -> Vec<Value> {
         }
     }
     texts.iter().map(|text| text_block(text)).collect()
+}
+
+fn claude_session(options: &AnthropicOptions) -> String {
+    yi_oauth::clients::uuid_of(options.session_id.as_deref().unwrap_or_default())
 }
 
 fn text_block(text: &str) -> Value {
@@ -277,6 +282,15 @@ fn convert_tool_choice(choice: &ToolChoice) -> Value {
 }
 
 pub fn build_params(model: &Model, context: &LlmContext, options: &AnthropicOptions) -> Encoded {
+    build_prompted(model, context, options, None)
+}
+
+fn build_prompted(
+    model: &Model,
+    context: &LlmContext,
+    options: &AnthropicOptions,
+    prompt_id: Option<&str>,
+) -> Encoded {
     let _span = yi_types::trace::span("ai.build_params")
         .arg("api", "anthropic")
         .arg("messages", context.messages.len());
@@ -311,11 +325,24 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &AnthropicOpti
         ("stream", json!(true)),
     ]);
     if options.claude_code {
-        let mut blocks = vec![text_block(yi_oauth::claude::IDENTITY_LINE)];
+        let first = crate::transform::first_user_text(&context.messages);
+        let (prompt_index, turn_index) = crate::transform::claude_indices(&context.messages);
+        let mut blocks = vec![
+            text_block(&yi_oauth::clients::claude_code_billing_block(
+                &first,
+                prompt_id,
+                prompt_index,
+                turn_index,
+            )),
+            text_block(yi_oauth::claude::IDENTITY_LINE),
+        ];
         if !context.system_prompt.is_empty() {
             blocks.extend(system_blocks(&context.system_prompt));
         }
         params["system"] = Value::Array(blocks);
+        params["metadata"] = json!({
+            "user_id": yi_oauth::clients::claude_code_user_id(&claude_session(options)),
+        });
     } else if !context.system_prompt.is_empty() {
         params["system"] = Value::Array(system_blocks(&context.system_prompt));
     }
@@ -818,6 +845,8 @@ fn run_request(
     model: &Model,
     body: &Encoded,
     wire: crate::request::Wire<'_>,
+    claude_session: Option<&str>,
+    claude_prompt: Option<&str>,
     sender: &Sender<AssistantMessageEvent>,
 ) -> Result<(), String> {
     let crate::request::Wire {
@@ -828,13 +857,31 @@ fn run_request(
         oauth,
         settle: _,
     } = wire;
-    let beta = if crate::compat::moonshot(model) {
+    let beta = if crate::compat::moonshot(model) || claude_session.is_some() {
         "?beta=true"
     } else {
         ""
     };
     let url = format!("{}/v1/messages{beta}", model.base_url);
-    let base = if oauth || crate::compat::compat_bool(model, "bearerAuth", false) {
+    let claude_headers = claude_session.map(|session| {
+        let authority = crate::request::authority_of(&model.base_url);
+        let prompt =
+            claude_prompt.map_or_else(|| yi_oauth::clients::random_uuid(session), str::to_owned);
+        yi_oauth::clients::claude_code_headers(&yi_oauth::clients::ClaudeCodeRequest {
+            token: api_key,
+            first_party: authority == "api.anthropic.com",
+            host: &authority,
+            session,
+            prompt: &prompt,
+            request: &yi_oauth::clients::random_uuid(session),
+        })
+    });
+    let base = if let Some(owned) = &claude_headers {
+        owned
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.clone()))
+            .collect()
+    } else if oauth || crate::compat::compat_bool(model, "bearerAuth", false) {
         vec![
             ("authorization", format!("Bearer {api_key}")),
             ("anthropic-version", ANTHROPIC_VERSION.to_owned()),
@@ -845,8 +892,14 @@ fn run_request(
             ("anthropic-version", ANTHROPIC_VERSION.to_owned()),
         ]
     };
-    let headers =
-        crate::request::merge_headers(crate::request::headers_for(model, base), extra.to_vec());
+    let extra: Vec<(String, String)> = extra
+        .iter()
+        .filter(|(name, _)| {
+            claude_session.is_none() || !name.eq_ignore_ascii_case("anthropic-beta")
+        })
+        .cloned()
+        .collect();
+    let headers = crate::request::merge_headers(crate::request::headers_for(model, base), extra);
     let mut mapper = Mapper::new(model);
     let _ = sender.blocking_send(mapper.start_event());
     let retried = crate::request::waiting(sender);
@@ -896,13 +949,17 @@ pub fn stream(
     api_key: &str,
 ) -> Receiver<AssistantMessageEvent> {
     let (sender, receiver) = tokio::sync::mpsc::channel(256);
-    let body = build_params(model, context, options);
+    let claude_prompt = options
+        .claude_code
+        .then(|| yi_oauth::clients::random_uuid(&claude_session(options)));
+    let body = build_prompted(model, context, options, claude_prompt.as_deref());
     let model = model.clone();
     let api_key = api_key.to_owned();
     let proxy = options.proxy.clone();
     let stop = options.stop.clone();
     let oauth = options.oauth;
     let extra_headers = options.extra_headers.clone();
+    let claude_session = options.claude_code.then(|| claude_session(options));
     tokio::task::spawn_blocking(move || {
         let Err(message) = run_request(
             &model,
@@ -915,6 +972,8 @@ pub fn stream(
                 oauth,
                 settle: None,
             },
+            claude_session.as_deref(),
+            claude_prompt.as_deref(),
             &sender,
         ) else {
             return;

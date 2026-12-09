@@ -190,7 +190,7 @@ fn watch(session: &AgentSession, args: &str) -> String {
         }
         "check" if !rest.is_empty() => {
             let todos = session.todos();
-            let checker = session.checker(std::path::Path::new(&service.cwd));
+            let checker = session.checker();
             service
                 .check_watcher_now(rest, todos.as_deref(), &checker, now_ms)
                 .unwrap_or_else(|error| format!("/watch: {error}"))

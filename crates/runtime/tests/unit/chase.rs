@@ -21,7 +21,7 @@ fn a_launch_walled_check_with_no_sandbox_is_refused_naming_it()
             None,
             events,
         );
-        Checker::new(None, Some(Arc::new(broker.with_sandbox(sandbox))), wall)
+        Checker::new(Some(Arc::new(broker.with_sandbox(sandbox))), wall)
     };
     let wall = Wall {
         deny_write: vec![PathBuf::from("/work/secrets")],

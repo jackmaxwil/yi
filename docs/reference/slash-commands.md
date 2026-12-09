@@ -32,4 +32,6 @@ Type `/` in a chat to open the list, Tab to fill the highlighted command and Ent
 | `/learn` | read a skill |
 | `/queue` | run a message after this turn |
 | `/quota` | show subscription quota and when it resets |
+| `/update` | install the latest release and restart onto it |
+| `/reload` | load this session, project or all of Yi again |
 | `/local` | install, start, stop or remove a local inference engine |

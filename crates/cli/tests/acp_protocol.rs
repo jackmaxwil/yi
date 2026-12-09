@@ -853,6 +853,30 @@ fn slash_compact_keeps_cancel_responsive() -> TestResult {
     client.finish()
 }
 
+/// A session started with its own system text refuses `/reload` and says why, since a load from
+/// disk would drop that text; a mistyped form gets the usage line, not a reload.
+#[test]
+fn reload_refuses_a_session_with_its_own_system_text() -> TestResult {
+    let dir = temp_dir("reload-system")?;
+    let flags = ["--model", "faux/faux-1", "--system", "be terse"];
+    let mut client = AcpClient::spawn_with(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mut slash = |id: &str, line: &str| -> Result<Option<String>, Box<dyn Error>> {
+        let frames =
+            client.request(id, "_yi/slash", json!({"sessionId": session, "line": line}))?;
+        Ok(frames
+            .last()
+            .and_then(|frame| frame["result"]["text"].as_str().map(str::to_owned)))
+    };
+    let refused = "/reload refused: this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead; nothing was reloaded";
+    assert_eq!(slash("r", "reload")?.as_deref(), Some(refused));
+    assert_eq!(
+        slash("m", "reload everything")?.as_deref(),
+        Some(yi_runtime::image::USAGE)
+    );
+    client.finish()
+}
+
 pub(crate) fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,

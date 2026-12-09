@@ -1440,6 +1440,11 @@ fn a_pinned_console_restarts_a_killed_daemon_under_its_own_flags() -> TestResult
     outcome
 }
 
+/// A recorded refusal a later decision made a request: `{cwd}` alone reloads that project on
+/// the server's own build (#2715), so it reaches the root lookup, which the fixture's root fails.
+const LIFTED: &str = r#"{"jsonrpc":"2.0","id":"r18","method":"_yi/worker_replace","params":{"cwd":"/scratch/run/daemon/repo"}}"#;
+const LIFTED_NOW: &str = r#"{"jsonrpc":"2.0","id":"r18","error":{"code":-32602,"message":"no worker serves /scratch/run/daemon/repo; nothing was replaced; served roots: [/scratch/run/daemon/repo]"}}"#;
+
 /// A malformed daemon request gets the refusal the pre-typing daemon wrote, byte for byte.
 #[test]
 fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
@@ -1464,6 +1469,11 @@ fn a_malformed_daemon_request_is_refused_as_it_was_recorded() -> TestResult {
                 if serde_json::from_str::<Value>(reply)?.get("error").is_none() {
                     continue;
                 }
+                let reply = if *request == LIFTED {
+                    LIFTED_NOW
+                } else {
+                    reply
+                };
                 let request = request
                     .replace("01a22be3-7783-70fa-9f66-085e8281de8d", &session_id)
                     .replace(
