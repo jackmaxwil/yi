@@ -178,9 +178,13 @@ fn redacted(url: &str) -> String {
     format!("{scheme}***@{host}")
 }
 
-pub fn host_of(url: &str) -> &str {
+fn netloc(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let rest = rest.split_once('/').map_or(rest, |(host, _)| host);
+    rest.split_once('/').map_or(rest, |(host, _)| host)
+}
+
+pub fn host_of(url: &str) -> &str {
+    let rest = netloc(url);
     rest.split_once(':').map_or(rest, |(host, _)| host)
 }
 
@@ -192,6 +196,11 @@ fn agent(url: &str, proxy: Option<&ProxyConfig>, read_timeout: std::time::Durati
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
         .timeout_write(read_timeout);
+    if yi_oauth::mirror::mirrored(url)
+        && let Ok(connector) = yi_oauth::mirror::connector()
+    {
+        builder = builder.tls_connector(connector);
+    }
     if let Some(proxy) = proxy.and_then(|config| config.proxy_for(host_of(url))) {
         builder = builder.proxy(proxy.clone());
     }
@@ -408,10 +417,15 @@ pub fn send_stripping_cache(
 ) -> Result<ureq::Response, String> {
     let policy = RetryPolicy::default();
     let started = std::time::Instant::now();
+    let proxy_config = proxy;
     let proxy = proxy.and_then(|config| config.proxy_for(host_of(url)));
-    let (agent, reused) = match stream_agent(proxy, retry.deadline, false) {
-        (_, true) if at_helper_cap() => (stream_agent(proxy, retry.deadline, true).0, false),
-        held => held,
+    let (agent, reused) = if yi_oauth::mirror::mirrored(url) {
+        (agent(url, proxy_config, retry.deadline), false)
+    } else {
+        match stream_agent(proxy, retry.deadline, false) {
+            (_, true) if at_helper_cap() => (stream_agent(proxy, retry.deadline, true).0, false),
+            held => held,
+        }
     };
     let mut bare: Option<crate::breakpoints::Encoded> = None;
     let mut serialized = {
@@ -420,10 +434,18 @@ pub fn send_stripping_cache(
     };
     let mut attempt: u32 = 0;
     loop {
-        let mut request = agent
-            .post(url)
-            .set("accept", "application/json")
-            .set("content-type", "application/json");
+        let carries = |wanted: &str| {
+            headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+        };
+        let mut request = agent.post(url);
+        if !carries("accept") {
+            request = request.set("accept", "application/json");
+        }
+        if !carries("content-type") {
+            request = request.set("content-type", "application/json");
+        }
         for (name, value) in headers {
             request = request.set(name, value);
         }
@@ -493,7 +515,8 @@ pub fn send_stripping_cache(
                 }
                 let delay = match wait_for(
                     attempt,
-                    server_wait(retry_after_ms, retry_after),
+                    server_wait(retry_after_ms, retry_after)
+                        .or_else(|| crate::retry::body_wait(&text)),
                     &policy,
                 ) {
                     Ok(delay) => delay,
@@ -922,6 +945,19 @@ pub(crate) fn transport_cause(transport: &ureq::Transport) -> String {
         .map(|source| format!(": {source}"))
         .unwrap_or_default();
     format!("{}{message}{source}", transport.kind())
+}
+
+pub(crate) fn authority_of(url: &str) -> String {
+    let host = netloc(url);
+    let default = url.starts_with("https://") && host.ends_with(":443")
+        || url.starts_with("http://") && host.ends_with(":80");
+    if default {
+        host.rsplit_once(':')
+            .map_or(host, |(name, _)| name)
+            .to_owned()
+    } else {
+        host.to_owned()
+    }
 }
 
 #[cfg(test)]

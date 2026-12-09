@@ -12,6 +12,10 @@ pub struct LoginOptions {
 }
 
 pub(crate) fn http_agent(proxy: Option<&ureq::Proxy>) -> ureq::Agent {
+    http_builder(proxy).build()
+}
+
+pub(crate) fn http_builder(proxy: Option<&ureq::Proxy>) -> ureq::AgentBuilder {
     let mut builder = crate::tls::agent()
         .user_agent(yi_types::USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(10))
@@ -19,7 +23,7 @@ pub(crate) fn http_agent(proxy: Option<&ureq::Proxy>) -> ureq::Agent {
     if let Some(proxy) = proxy {
         builder = builder.proxy(proxy.clone());
     }
-    builder.build()
+    builder
 }
 
 pub(crate) fn seconds(body: &Value, key: &str) -> Option<std::time::Duration> {

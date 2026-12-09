@@ -450,6 +450,7 @@ impl ProviderStream {
                     stop: Some(signal.cut_flag()),
                     oauth,
                     claude_code: oauth && model.provider == "anthropic",
+                    session_id: self.session_id.clone(),
                     extra_headers: credential.headers.clone(),
                     ..AnthropicOptions::default()
                 };
