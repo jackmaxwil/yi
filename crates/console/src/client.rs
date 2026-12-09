@@ -121,9 +121,7 @@ fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
     };
     let (near, far) = UnixStream::pair()?;
     let mut up = far.try_clone()?;
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut up, &mut stdin);
-    });
+    std::thread::spawn(move || relay(&mut up, &mut stdin));
     let last = Arc::new(Mutex::new(None::<String>));
     let heard = Arc::clone(&last);
     let errors = std::thread::spawn(move || {
@@ -137,8 +135,7 @@ fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
     let said = Arc::new(Mutex::new(None));
     let tell = Arc::clone(&said);
     std::thread::spawn(move || {
-        let mut down = &far;
-        let _ = std::io::copy(&mut stdout, &mut down);
+        relay(&mut stdout, &far);
         let status = child.wait();
         // An OpenSSH ControlPersist master can inherit stderr and hold it open, so the reason is
         // the last line read within a moment of the exit, never a read to EOF.
@@ -161,6 +158,27 @@ fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
         stream: near,
         said: Some(said),
     })
+}
+
+/// Each chunk is flushed as it arrives. Incident: `io::copy` between a pipe and a socket is
+/// `splice(2)` on Linux, and on the forge's runner it held a short reply back until more came.
+fn relay(mut from: impl Read, mut to: impl Write) {
+    let mut chunk = vec![0_u8; READ_CHUNK];
+    loop {
+        match from.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(read) => {
+                let sent = chunk
+                    .get(..read)
+                    .map(|bytes| to.write_all(bytes).and_then(|()| to.flush()));
+                if !matches!(sent, Some(Ok(()))) {
+                    return;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// Spawn the IO threads; the bounded event queue backpressures the
