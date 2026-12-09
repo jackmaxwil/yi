@@ -189,9 +189,6 @@ impl RuntimeWiring {
         let private = self.writable_kernel_dir();
         let mut sandbox = crate::workspace_sandbox(&self.cwd, &self.home, private.as_deref())?;
         sandbox.host_owned.extend(self.sessions_dir.clone());
-        sandbox
-            .deny_write
-            .extend(crate::permission::claude_dir(self.broker.as_deref()));
         if !self.wall.is_empty() {
             let roots = crate::tools::walled_roots(&self.wall, self.broker.as_deref());
             sandbox.deny_read.extend(roots);
@@ -283,7 +280,7 @@ fn wire_schedule(
             .with_lane(Arc::clone(&shared.hub), Arc::clone(&deliver))
             .with_stop(session.halt_hook())
             .with_notice(session.notice_hook(HostSource::Notice))
-            .with_checker(session.checker(&wiring.cwd))
+            .with_checker(session.checker())
             .with_words(session.store_handle())
             .with_channels(
                 wiring
@@ -395,7 +392,7 @@ fn wire_plan_request(
     // Invariant: a verification never outlives the run (D177): the verifier and every lane
     // settle read the session's deadline too.
     let mut verifier = crate::plan::verify::Verifier::new(crate::goal::DEFAULT_CHECK_TIMEOUT_MS)
-        .with_checker(session.checker(&cwd));
+        .with_checker(session.checker());
     if let Some(deadline) = session.deadline()
         && let Some(ends) = deadline.started.checked_add(deadline.total)
     {
@@ -462,8 +459,7 @@ fn wire_plan_engine(
         tool = tool.confirming(crate::plan::authority::Confirming { broker, store });
     }
     tools.push(Arc::new(tool));
-    let todo = crate::todo::tool::TodoTool::new(Arc::clone(&todos))
-        .with_checker(session.checker(&wiring.cwd));
+    let todo = crate::todo::tool::TodoTool::new(Arc::clone(&todos)).with_checker(session.checker());
     tools.push(Arc::new(todo));
     session.set_todos(Arc::clone(&todos));
     if let Some(clock) = session.heartbeat_service() {
@@ -827,7 +823,7 @@ fn subagent_host(
         plans_dir: plans_dir.to_path_buf(),
         family_live: Arc::clone(&wiring.kernels),
     }));
-    host.set_checker(session.checker(&wiring.cwd));
+    host.set_checker(session.checker());
     host.set_grant(wiring.wall.clone(), None);
     host.family.get_or_init(|| wiring.family_dir());
     let (handle, own) = (session.rules_handle(), wiring.own_paths(session));

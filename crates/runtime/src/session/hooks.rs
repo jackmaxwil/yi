@@ -1,6 +1,7 @@
 //! The session's handle vocabulary: every closure the runtime hands a subsystem so it can
 //! steer, notice or read this session without holding it. The run loop stays out.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use yi_types::entry::Entry;
@@ -14,7 +15,7 @@ use super::{
     dispatch_ext, host_text, record_store_error, store_of,
 };
 
-pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats) + Send;
+pub(super) type LedgerFold = dyn FnMut(&str, &[Entry], &SessionStats, Option<&Path>) + Send;
 
 pub(super) enum Choice {
     Restore(Model),
@@ -115,7 +116,7 @@ impl AgentSession {
     /// `fold` reads each store attached after this call (id, branch, totals) before a request.
     pub(crate) fn on_attach(
         &self,
-        fold: impl FnMut(&str, &[Entry], &SessionStats) + Send + 'static,
+        fold: impl FnMut(&str, &[Entry], &SessionStats, Option<&Path>) + Send + 'static,
     ) {
         let mut folds = self
             .on_attach
@@ -205,11 +206,12 @@ impl AgentSession {
         }
         let restored = self.model().clamp_effort(effort.unwrap_or(self.effort()));
         let _ = write_slot(&self.shared.effort, restored);
-        let (id, stats) = store_of(&self.shared).map_or_else(
-            || (String::new(), SessionStats::zero()),
+        let (id, stats, file) = store_of(&self.shared).map_or_else(
+            || (String::new(), SessionStats::zero(), None),
             |store| {
                 let session = yi_session::lock_session(&store);
-                (session.metadata().id.clone(), session.stats())
+                let file = session.file_path().cloned();
+                (session.metadata().id.clone(), session.stats(), file)
             },
         );
         let mut folds = self
@@ -217,7 +219,7 @@ impl AgentSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         for fold in folds.iter_mut() {
-            fold(&id, entries, &stats);
+            fold(&id, entries, &stats, file.as_deref());
         }
     }
 
@@ -584,24 +586,10 @@ impl AgentSession {
         self.set_wall(wall);
     }
 
-    /// Hooks, sandbox and wall for a check this session runs.
-    pub(crate) fn checker(&self, cwd: &std::path::Path) -> crate::goal::Checker {
+    /// Sandbox and wall for a check this session runs.
+    pub(crate) fn checker(&self) -> crate::goal::Checker {
         let broker = self.permission.lock().ok().and_then(|slot| slot.clone());
-        crate::goal::Checker::new(self.claude_hooks(cwd), broker, self.wall())
-    }
-
-    pub(crate) fn claude_hooks(
-        &self,
-        cwd: &std::path::Path,
-    ) -> Option<Arc<crate::claude_hooks::Hooks>> {
-        let broker = self.permission.lock().ok().and_then(|slot| slot.clone());
-        match broker {
-            Some(broker) => broker.claude_hooks(),
-            None => self
-                .claude_hooks
-                .get_or_init(|| crate::claude_hooks::Hooks::load(cwd))
-                .clone(),
-        }
+        crate::goal::Checker::new(broker, self.wall())
     }
 
     /// Invariant: an idle queue holds inboxed notices and held follow-ups waiting for another
@@ -609,8 +597,7 @@ impl AgentSession {
     pub fn heartbeat_deliverer(&self) -> Arc<crate::schedule::DeliverFn> {
         let shared = Arc::clone(&self.shared);
         let compactor = self.compactor.clone();
-        let cwd = self.tool_cwd.lock().ok().and_then(|slot| slot.clone());
-        let checker = self.checker(cwd.as_deref().unwrap_or_else(|| std::path::Path::new(".")));
+        let checker = self.checker();
         let (hook, quiet) = (self.heartbeat_hook(), self.deliver_hook());
         Arc::new(move |job, firing| {
             let is_streaming = shared

@@ -48,13 +48,6 @@ hashline edit (+ registers, instrumented) | `hashline_patcher::a_missing_path_na
 hashline edit (+ registers, instrumented) | `write_atomic::readers_polling_during_rewrites_never_read_a_short_file`
 first-run setup (`yi setup`) | `journeys::setup_saves_the_answered_steps_and_keeps_every_other_key`
 first-run setup (`yi setup`) | `journeys::setup_takes_the_key_of_the_provider_picked` (T2)
-Claude Code tool hooks | `claude_hooks::a_hook_allow_never_lifts_a_configured_deny_rule`
-Claude Code tool hooks | `claude_hooks::gates::a_hook_allow_never_answers_a_rule_a_hold_or_a_credential_read`
-Claude Code tool hooks | `claude_hooks::edits::an_edit_reaches_its_hooks_as_claude_codes_edit_input_per_file`
-Claude Code tool hooks | `claude_hooks::a_child_in_a_lane_runs_the_root_projects_hooks`
-Claude Code tool hooks | `claude_hooks::each_tool_reaches_its_hook_in_claude_codes_name_and_input_shape`
-Claude Code tool hooks | `claude_hooks::a_hook_allow_never_widens_an_in_process_write_past_the_sandbox` (T1)
-Claude Code tool hooks | `mcp_cli::a_cells_mcp_call_runs_claude_code_hooks_under_its_mcp_name` (T2)
 permission modes/rules/holds, deterministic auto | `gate_battery::the_battery_lands_where_the_table_says`
 permission modes/rules/holds, deterministic auto | `safety::an_unknown_command_is_contained_not_allowed`
 check probe | `ask_check::a_check_that_cannot_run_exits_2_before_any_request`
@@ -885,6 +878,9 @@ fireworks provider | `fireworks::the_generated_catalog_matches_the_bundled_floor
 fireworks provider | `fireworks::a_fireworks_turn_sends_max_tokens_effort_and_the_session_cache_key` (T0)
 fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_content_back` (T0)
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
+ACP v2 server | `acp_protocol::a_resent_prompt_is_answered_once_across_a_worker_restart` (T2)
+provider login on a host | `remote_login::a_loopback_login_on_a_host_takes_the_callback_here_and_stores_the_token_there` (T2)
+provider login on a host | `remote_login::an_api_key_typed_here_is_stored_on_the_host_and_never_on_a_command_line` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_sigterm_mid_turn_settles_the_daemon_and_exits_0` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
