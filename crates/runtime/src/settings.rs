@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
-use yi_types::settings::{SettingKind, SettingRow, lookup, pane_edits_list, refusal, rows};
+use yi_types::settings::{
+    SettingKind, SettingRow, lookup, pane_edits, primary_model_id, refusal, rows,
+};
 
 pub fn config_path(home: &Path) -> PathBuf {
     home.join(".yi/config.json")
@@ -36,16 +38,30 @@ pub fn current(home: &Path) -> Result<Vec<SettingRow>, String> {
         .into_iter()
         .map(|mut row| {
             row.value = shown(&row, lookup(&config, &row.id));
+            if row.value.is_null() {
+                row.value = inherited(&config, &row.id).unwrap_or(Value::Null);
+            }
             row
         })
         .collect())
 }
 
+/// The model an unset role row runs on: the primary role, then `model`.
+fn inherited(config: &Value, id: &str) -> Option<Value> {
+    if id != "models.summarizer" {
+        return None;
+    }
+    let primary = lookup(config, "models.primary").as_str().is_some();
+    lookup(config, primary_model_id(primary))
+        .as_str()
+        .map(|text| Value::String(text.to_owned()))
+}
+
 /// Incident: the owner once kept an API key under `keys`; a JSON value leaves this process as
-/// its entry count, and a list keeps it too unless the pane edits it (the routing rows).
+/// its entry count, and a list keeps it too unless the pane edits it.
 fn shown(row: &SettingRow, value: &Value) -> Value {
     match (&row.kind, value) {
-        (SettingKind::List, _) if pane_edits_list(&row.id) => value.clone(),
+        (SettingKind::List | SettingKind::Json, _) if pane_edits(&row.id) => value.clone(),
         (SettingKind::List | SettingKind::Json, Value::Array(items)) => Value::from(items.len()),
         (SettingKind::List | SettingKind::Json, Value::Object(fields)) => Value::from(fields.len()),
         (SettingKind::List | SettingKind::Json, Value::Null) => Value::Null,
@@ -241,22 +257,41 @@ mod tests {
     use crate::scratch::Scratch;
     use serde_json::json;
 
-    #[test]
-    fn a_refused_save_leaves_the_file_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {
-        let home = Scratch::new("yi-settings-refused")?;
+    fn with_config(name: &str, config: &str) -> Result<Scratch, Box<dyn std::error::Error>> {
+        let home = Scratch::new(name)?;
         let path = config_path(&home);
         std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+        std::fs::write(path, config)?;
+        Ok(home)
+    }
+
+    fn row<'a>(rows: &'a [SettingRow], id: &str) -> Result<&'a SettingRow, &'static str> {
+        rows.iter().find(|row| row.id == id).ok_or("no row")
+    }
+
+    #[test]
+    fn a_refused_save_leaves_the_file_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {
         let before = "{\"thinking\":\"high\",   \"gates\": {}}\n";
-        std::fs::write(&path, before)?;
-        let refused = save(&home, "rlm.maxDepth", json!(9));
-        assert_eq!(
-            refused.err().as_deref(),
-            Some("rlm.maxDepth takes at most 3")
-        );
+        let home = with_config("yi-settings-refused", before)?;
+        let path = config_path(&home);
+        let err = save(&home, "rlm.maxDepth", json!(9));
+        assert_eq!(err.err().as_deref(), Some("rlm.maxDepth takes at most 3"));
         assert_eq!(std::fs::read_to_string(&path)?, before);
         let unknown = save(&home, "nope.key", json!(true));
         assert_eq!(unknown.err().as_deref(), Some("no setting named nope.key"));
         assert_eq!(std::fs::read_to_string(&path)?, before);
+        Ok(())
+    }
+
+    /// A role row nobody set runs on the primary model, so the pane shows the model in effect
+    /// rather than a blank beside a row that works.
+    #[test]
+    fn a_role_row_nobody_set_carries_the_primary_model() -> Result<(), Box<dyn std::error::Error>> {
+        let config = "{\"models\":{\"primary\":\"anthropic/claude-sonnet-4.5\"}}\n";
+        let home = with_config("yi-settings-inherited", config)?;
+        let rows = current(&home)?;
+        let summarizer = row(&rows, "models.summarizer")?;
+        assert_eq!(summarizer.value, json!("anthropic/claude-sonnet-4.5"));
         Ok(())
     }
 
@@ -298,15 +333,11 @@ mod tests {
 
     #[test]
     fn a_save_keeps_a_removed_key_and_null_unsets() -> Result<(), Box<dyn std::error::Error>> {
-        let home = Scratch::new("yi-settings-keeps")?;
+        let config = "{\"gates\": {\"x\": 1}, \"thinking\": \"low\"}\n";
+        let home = with_config("yi-settings-keeps", config)?;
         let path = config_path(&home);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        std::fs::write(&path, "{\"gates\": {\"x\": 1}, \"thinking\": \"low\"}\n")?;
         let rows = save(&home, "thinking", Value::Null)?;
-        let thinking = rows
-            .iter()
-            .find(|row| row.id == "thinking")
-            .ok_or("no row")?;
+        let thinking = row(&rows, "thinking")?;
         assert_eq!(thinking.value, Value::Null);
         let config: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         assert_eq!(config, json!({"gates": {"x": 1}}));
@@ -317,25 +348,40 @@ mod tests {
     /// many entries a list or JSON row holds.
     #[test]
     fn a_secret_in_a_json_row_never_leaves_as_text() -> Result<(), Box<dyn std::error::Error>> {
-        let home = Scratch::new("yi-settings-redacts")?;
-        let path = config_path(&home);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        let config =
-            r#"{"keys": {"openrouter": "sk-or-v1-abc"}, "skills": {"global": ["a", "b"]}}"#;
-        std::fs::write(&path, config)?;
+        let config = r#"{"keys": {"openrouter": "sk-or-v1-abc"}}"#;
+        let home = with_config("yi-settings-redacts", config)?;
         let rows = current(&home)?;
         let wire = serde_json::to_string(&rows)?;
         assert!(!wire.contains("sk-or"), "the key reached the wire");
-        let keys = rows
-            .iter()
-            .find(|row| row.id == "keys")
-            .ok_or("no keys row")?;
+        let keys = row(&rows, "keys")?;
         assert_eq!(keys.value, json!(1));
-        let skills = rows
-            .iter()
-            .find(|row| row.id == "skills.global")
-            .ok_or("no skills row")?;
-        assert_eq!(skills.value, json!(2));
+        Ok(())
+    }
+
+    #[test]
+    fn a_provider_key_never_leaves_the_daemon() -> Result<(), Box<dyn std::error::Error>> {
+        let config = r#"{"providers":{"localgw":{"baseUrl":"http://127.0.0.1:9/v1","apiKey":"sk-provider-secret","models":[]}}}"#;
+        let home = with_config("yi-settings-provider-key", config)?;
+        for rows in [current(&home)?, save(&home, "thinking", json!("low"))?] {
+            assert!(!serde_json::to_string(&rows)?.contains("sk-provider-secret"));
+            assert_eq!(row(&rows, "providers")?.value, json!(1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unset_model_row_does_not_inherit_a_different_model_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let home = with_config("yi-settings-model-rows", "{}")?;
+        let path = config_path(&home);
+        for (config, unset) in [
+            (json!({"models": {"primary": "example/primary"}}), "model"),
+            (json!({"model": "example/model"}), "models.primary"),
+        ] {
+            std::fs::write(&path, config.to_string())?;
+            let rows = current(&home)?;
+            assert_eq!(row(&rows, unset)?.value, Value::Null, "{unset}");
+        }
         Ok(())
     }
 
@@ -345,20 +391,13 @@ mod tests {
     fn an_unset_json_row_shows_unset_not_a_count() -> Result<(), Box<dyn std::error::Error>> {
         let home = Scratch::new("yi-settings-unset")?;
         let rows = current(&home)?;
-        let keys = rows
-            .iter()
-            .find(|row| row.id == "keys")
-            .ok_or("no keys row")?;
+        let keys = row(&rows, "keys")?;
         assert_eq!(keys.value, Value::Null);
         Ok(())
     }
 
     fn with_apps(name: &str, apps: Value) -> Result<Scratch, Box<dyn std::error::Error>> {
-        let home = Scratch::new(name)?;
-        let path = config_path(&home);
-        std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        std::fs::write(&path, json!({"open": apps}).to_string())?;
-        Ok(home)
+        with_config(name, &json!({"open": apps}).to_string())
     }
 
     /// `{path}` may sit inside an argument; with none, the path is the last one. Two apps under
