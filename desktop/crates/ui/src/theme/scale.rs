@@ -58,6 +58,21 @@ pub fn phone(theme: Tokens, scale: f32) -> Tokens {
     phone
 }
 
+/// `theme` for a wide touch window, drawn unzoomed at the Mac's type size: [`Tokens::touch`]'s
+/// rows, bar and line and the same [`HIT`], and nothing else moved.
+pub fn wide(theme: Tokens, scale: f32) -> Tokens {
+    let touch = theme.clone().touch(scale);
+    let hit = ThemeValue::Number(f64::from(touch.row));
+    let mut wide = Tokens {
+        row: touch.row,
+        bar: touch.bar,
+        line: touch.line,
+        ..theme
+    };
+    wide.extra.insert(HIT.0.to_owned(), hit);
+    wide
+}
+
 pub const RADIUS_CARET: Num = Num("radius.caret", 1.0);
 pub const RADIUS_TRACK: Num = Num("radius.track", 2.0);
 pub const RADIUS_TRACE: Num = Num("radius.trace", 2.5);

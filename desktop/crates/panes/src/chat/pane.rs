@@ -10,9 +10,10 @@ pub(crate) mod scenes;
 mod tests;
 pub(crate) mod tree;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Tx, col, el, row, spacer};
 use yd_core::ids::{PaneId, ThreadId};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::{Run as State, Thread};
@@ -45,6 +46,9 @@ pub struct Chat {
     pub pick: usize,
     /// The reader scrolled up, so the conversation does not follow its tail.
     pub away: bool,
+    /// Where the reader last scrolled to, in points, set by their own input: what a pane that was
+    /// drawn again from nothing (a window crossing the grid's floor) is scrolled back to.
+    pub read: Rc<Cell<f32>>,
     /// Earlier turns the reader folded to their one line, by number.
     pub folded: Vec<u32>,
     /// Steps opened in place to show their whole command and what it printed.
@@ -310,6 +314,21 @@ pub fn meta(thread: &Thread) -> String {
     format!("turn {turns} · {used} · ${:.2}", thread.cost())
 }
 
+/// Scrolls every conversation its reader had scrolled up back to where they left it.
+// ponytail: the offset in points, clamped to the new content; a proportion if reflow moves it far.
+pub fn restore(win: &mut Win, tx: &mut Tx) {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return;
+    };
+    for pane in &hub.model.grid.panes {
+        let kept = hub.panes.get::<Chat>(Some(pane.id));
+        if let Some(chat) = kept.filter(|chat| chat.away && pane.kind == PaneKind::Chat) {
+            let place = format!("{}-{}.conversation", PaneKind::Chat.slug(), pane.id.0);
+            tx.scroll_to_y(place, chat.read.get());
+        }
+    }
+}
+
 pub(crate) fn chat_mut(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Chat)) {
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(chat) = hub.panes.get_mut::<Chat>(Some(pane))
@@ -431,6 +450,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     };
     let place = format!("{key}.conversation");
     let follow = place.clone();
+    let read = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.read));
     let conversation = col()
         .key(place.clone())
         .w_full()
@@ -441,6 +461,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
+        .on_scroll_offset(move |at: ScrollPos| {
+            if matches!(at.source, ScrollSource::Direct | ScrollSource::Momentum) {
+                read.set(at.offset[1]);
+            }
+        })
         // The framework's timeline: a row that grows glides, and the pinned tail follows it.
         .child(
             reading(col())

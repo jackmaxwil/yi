@@ -11,12 +11,13 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::theme::look::{BODY, colour};
-use yd_ui::theme::scale::{HOVER_QUIET, LINE_BAR, RADIUS_CHIP};
+use yd_ui::theme::scale::{HIT, HOVER_QUIET, LINE_BAR, RADIUS_CHIP};
 use yd_ui::win::{Hub, Win};
 
 use crate::shell::view::{self, Shell, base, change, current};
 
-/// A row of the heads and the list: fixed, whatever density the theme picks.
+/// A row of the heads and the list: fixed, whatever density the theme picks, and no shorter
+/// than a finger where the theme has one ([`HIT`]).
 const ROW_H: f32 = 20.0;
 /// The open tree's width (record 2.4), which a double-click on its edge gives back.
 pub const TREE_W: f32 = 196.0;
@@ -87,7 +88,7 @@ fn head(hub: &Hub, part: &str, icon: &'static Icon, said: &str, command: Command
         .key(["shell.sidebar.", part].concat())
         .label(said)
         .help(help)
-        .h(ROW_H)
+        .h(ROW_H.max(HIT.of(tokens)))
         .w_full()
         .px(5.0)
         .gap(6.0)
@@ -131,6 +132,11 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .h_full()
         .border_sides([0.0, 1.0, 0.0, 0.0], colour(LINE_BAR.of(tokens)))
         .child(heads)
-        .child(thread_list::view(win, hub, ROW_H, bases))
+        .child(thread_list::view(
+            win,
+            hub,
+            ROW_H.max(HIT.of(tokens)),
+            bases,
+        ))
         .child(edge(wide, across))
 }

@@ -110,6 +110,7 @@ impl Phone {
         let (heard, said) = channel();
         let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
         runtime.poll = Some(poll);
+        runtime.on_key = Some(on_key);
         runtime.set_safe_area(INSETS);
         let link = Box::new(Recorded { rows, heard });
         start::connect(&mut runtime.state, link, Arc::new(|| {}));
@@ -148,17 +149,18 @@ impl Phone {
         Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
     }
 
-    /// Draws until the composer is back inside the safe area: the card takes its room from the
+    /// Draws until the composer is back above the bar: the card takes its room from the
     /// conversation over the frames after it arrives, as on the Mac.
     fn settle(&mut self) -> Check {
         for _ in 0..240 {
             let [_, y, _, h] = self.rect(".composer")?;
-            if y + h <= SIZE.1 - INSETS[2] {
+            let [_, bar, _, _] = self.rect("narrow.bar")?;
+            if y + h <= bar + 0.5 {
                 return Ok(());
             }
             self.frame();
         }
-        Err("the composer never came back above the home bar".into())
+        Err("the composer never came back above the bar".into())
     }
 
     fn press(&mut self, end: &str) -> Check {
@@ -195,20 +197,21 @@ fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>>
     })?;
 
     let row = format!("shell.thread.{thread}.sidebar-row");
-    let [_, top, wide, _] = phone.rect("phone.list")?;
-    assert_eq!(
-        (top, wide),
-        (INSETS[0], SIZE.0),
-        "the list is under the notch"
+    // The narrow view is zoomed: its points are the window's over the zoom.
+    let k = phone.runtime.zoom();
+    let [_, top, wide, _] = phone.rect("narrow.threads")?;
+    assert!(
+        (top - INSETS[0] / k).abs() < 0.01 && (wide - SIZE.0 / k).abs() < 0.01,
+        "the list is under the notch and across the window: {top} {wide}"
     );
     assert!(
-        phone.rect("phone.back").is_err(),
+        phone.rect("narrow.back").is_err(),
         "no conversation shows yet"
     );
     phone.press(&row)?;
     phone.frame();
     assert!(phone.rect(&row).is_err(), "the list gave way to the thread");
-    phone.rect("phone.back")?;
+    phone.rect("narrow.back")?;
 
     phone.press(".composer.input")?;
     let typed = KeyEvent::from(Key::Text("run the command".into()));
@@ -228,7 +231,10 @@ fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
 
     let allow = format!(".{}", ALLOW.0);
     let [x, y, w, h] = phone.rect(&allow)?;
-    let inside = x >= 0.0 && x + w <= SIZE.0 && y >= INSETS[0] && y + h <= SIZE.1 - INSETS[2];
+    // The narrow view is zoomed: its points are the window's over the zoom.
+    let k = phone.runtime.zoom();
+    let (right, over, under) = (SIZE.0 / k, INSETS[0] / k, (SIZE.1 - INSETS[2]) / k);
+    let inside = x >= 0.0 && x + w <= right && y >= over && y + h <= under;
     assert!(
         inside,
         "Run is on screen inside the safe area: {x} {y} {w} {h}"
@@ -255,7 +261,7 @@ fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
     assert_eq!(answer["id"], recorded["frame"]["id"]);
     assert_eq!(answer["result"], recorded["frame"]["result"]);
 
-    phone.press("phone.back")?;
+    phone.press("narrow.back")?;
     phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
     Ok(())
 }
@@ -302,6 +308,178 @@ fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let keyed = |key: &str| shown.iter().find(|e| e.key.as_deref() == Some(key));
     let list = keyed("phone.list").ok_or("no list")?.rect;
     assert_eq!((list[0], list[2]), (0.0, LIST_W));
-    assert!(keyed("phone.back").is_none(), "the grid needs no way back");
+    assert!(keyed(compact::KEY).is_none(), "the grid needs no way back");
+    Ok(())
+}
+
+/// An iPad's window at its full width.
+const WIDE: (f32, f32) = (1024.0, 768.0);
+
+/// The panes, the session shown, the asks up and the composer's words.
+type Kept = (String, Option<ThreadId>, usize, Option<String>);
+
+impl Phone {
+    /// Resizes the window as Split View does, and draws what the new size asks for.
+    fn resize(&mut self, size: (f32, f32)) {
+        self.runtime.set_viewport(size, 3.0);
+        for _ in 0..4 {
+            self.frame();
+        }
+    }
+
+    /// What the window keeps across a resize: its panes, the session shown, the turn's ask and the
+    /// words typed in the composer.
+    fn kept(&self) -> Result<Kept, Box<dyn Error>> {
+        let hub = self.runtime.state.hub.try_borrow()?;
+        let panes = format!(
+            "{:?} new chat: {}",
+            hub.model.grid.panes,
+            shown::fresh(&hub, MAIN)
+        );
+        let thread = shown::thread(&hub, MAIN).map(|thread| thread.id.clone());
+        let shown = self.runtime.elements();
+        let input = shown.iter().find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.ends_with(".composer.input"))
+        });
+        let words = input.and_then(|input| input.text.clone());
+        Ok((panes, thread, hub.model.wire.asks.len(), words))
+    }
+}
+
+/// Either side of the grid's floor, drawn at the width alone: the narrow view's own root under
+/// it, the list beside the grid at it.
+#[test]
+fn a_window_draws_the_narrow_view_under_720_points_and_the_grid_at_720() -> Check {
+    for (width, wide) in [(719.0, false), (720.0, true), (1024.0, true)] {
+        let mut runtime = Runtime::new(init(), view, (width, 1000.0), Env::new(true, 2.0));
+        runtime.poll = Some(poll);
+        runtime.update(|win, _| {
+            shown::leave(win);
+        });
+        runtime.frame(1.0 / 60.0);
+        let shown = runtime.elements();
+        let keyed = |key: &str| shown.iter().any(|e| e.key.as_deref() == Some(key));
+        assert_eq!(
+            keyed("phone.list"),
+            wide,
+            "{width}: the list beside the grid"
+        );
+        assert_eq!(keyed(compact::KEY), !wide, "{width}: the narrow view");
+    }
+    Ok(())
+}
+
+/// Split View narrows the window mid-turn, the person's ask up: the session, ask, panes and
+/// half-typed answer are the ones it had, and widening it again gives the same.
+#[test]
+fn a_resize_across_the_floor_mid_turn_loses_nothing() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    phone.press(".composer.input")?;
+    phone
+        .runtime
+        .key(KeyEvent::from(Key::Text("and then".into())));
+    phone.frame();
+    let before = phone.kept()?;
+    let draft = before.3.as_deref().unwrap_or_default();
+    assert!(draft.ends_with("and then"), "the draft is typed: {draft:?}");
+    assert_eq!(before.2, 1, "the ask waits");
+
+    phone.resize(WIDE);
+    phone.rect("phone.list")?;
+    assert!(phone.rect(compact::KEY).is_err(), "the narrow view went");
+    assert_eq!(phone.kept()?, before, "widened");
+
+    phone.resize(SIZE);
+    phone.rect(compact::KEY)?;
+    assert!(phone.rect("phone.list").is_err(), "the list went");
+    assert_eq!(phone.kept()?, before, "narrowed again");
+    Ok(())
+}
+
+/// A hardware keyboard's ⌘N at the iPad's window runs New chat: the key arrives as Rune's iOS
+/// presses make it, `Key::Command` with ⌘ held, and nothing in the window has the focus.
+#[test]
+fn a_command_key_from_a_hardware_keyboard_runs_the_shortcut_map_command() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    phone.resize(WIDE);
+    assert!(!fresh(&phone)?, "a thread, not New chat, shows");
+    let mods = rune::Mods {
+        cmd: true,
+        ..rune::Mods::default()
+    };
+    phone.runtime.key(KeyEvent {
+        key: Key::Command('n'),
+        mods,
+    });
+    phone.frame();
+    assert!(fresh(&phone)?, "⌘N asked for New chat");
+    Ok(())
+}
+
+fn fresh(phone: &Phone) -> Result<bool, Box<dyn Error>> {
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    Ok(shown::fresh(&hub, MAIN))
+}
+
+/// A session of 207 recorded lines, many tool calls: the conversation is longer than a phone.
+const LONG: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
+
+/// The reader scrolled up a long conversation stays where they were when the window crosses the
+/// floor and back: the grid does not draw it from its newest line.
+#[test]
+fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Check {
+    let win = init();
+    {
+        let mut hub = win.hub.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, LONG)?;
+        let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
+        let id = LONG.get(at..at + 36).ok_or("short id")?;
+        shown::pick(&mut hub, MAIN, ThreadId::new(id));
+    }
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.on_key = Some(on_key);
+    let frames = |runtime: &mut Runtime<Win>, size: (f32, f32)| {
+        runtime.set_viewport(size, 3.0);
+        for _ in 0..6 {
+            runtime.update(|_, _| {});
+            runtime.frame(1.0 / 60.0);
+        }
+    };
+    frames(&mut runtime, SIZE);
+    let place = |runtime: &Runtime<Win>, end: &str| -> Result<[f32; 4], Box<dyn Error>> {
+        let shown = runtime.elements();
+        let mut found = shown.iter().filter(|e| !e.exiting);
+        let found = found.find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(end)));
+        Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
+    };
+    let [x, y, w, h] = place(&runtime, ".conversation")?;
+    let bottom = |runtime: &Runtime<Win>| runtime.scroll_at_bottom("chat-1.conversation");
+    assert_eq!(
+        bottom(&runtime),
+        Some(true),
+        "a conversation opens on its newest line"
+    );
+    runtime.wheel(x + w / 2.0, y + h / 2.0, 600.0);
+    frames(&mut runtime, SIZE);
+    assert_eq!(bottom(&runtime), Some(false), "scrolled up");
+    // Read from its first line: the timeline's top is the conversation's.
+    let top = |runtime: &Runtime<Win>| -> Result<f32, Box<dyn Error>> {
+        let conversation = place(runtime, ".conversation")?;
+        Ok((place(runtime, ".timeline")?[1] - conversation[1]).abs())
+    };
+    assert!(top(&runtime)? < 1.0, "scrolled to the first line");
+
+    for size in [WIDE, SIZE] {
+        frames(&mut runtime, size);
+        assert_eq!(
+            bottom(&runtime),
+            Some(false),
+            "{size:?}: left the newest line"
+        );
+        assert!(top(&runtime)? < 1.0, "{size:?}: still at the first line");
+    }
     Ok(())
 }
