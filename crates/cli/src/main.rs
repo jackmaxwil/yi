@@ -737,7 +737,7 @@ fn yi_loop_default() -> yi_runtime::ExecutionMode {
 
 mod login;
 mod shells;
-use shells::{run_console_command, run_serve_command, run_tui_command};
+use shells::{run_attach, run_console_command, run_serve_command, run_tui_command};
 
 /// `yi mcp` answers before argument parsing: it takes the raw argv the one-shot CLI owns.
 fn mcp_fast_path() {
