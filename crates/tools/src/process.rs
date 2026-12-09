@@ -284,8 +284,34 @@ fn stopped(child: &mut Child, pids: &[u32]) -> bool {
     }
 }
 
+/// Whether the group or any walked pid still runs. Incident: a container's pid 1 never reaps, so
+/// a dead process stays a zombie that still takes `kill -0`; a zombie is gone.
+#[cfg(target_os = "linux")]
+fn alive(pgid: u32, pids: &[u32]) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let mut after = stat
+            .rsplit(')')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace();
+        let (state, _ppid, group) = (after.next(), after.next(), after.next());
+        state != Some("Z") && (group == Some(&pgid.to_string()[..]) || pids.contains(&pid))
+    })
+}
+
 /// Whether the group or any walked pid still takes a signal.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn alive(pgid: u32, pids: &[u32]) -> bool {
     command("/bin/sh")
         .arg("-c")
