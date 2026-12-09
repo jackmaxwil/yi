@@ -7,30 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yi_runtime::classifier::{
-    DEFAULT_SCREEN_AT, DEFAULT_SCREEN_MAX_CHARS, Deliver, Record, SCREEN_CONSUMER, Screener,
-    Sidecar, SkillClassifier, Timing,
+    DEFAULT_SCREEN_AT, DEFAULT_SCREEN_MAX_CHARS, Record, SCREEN_CONSUMER, Screener, Sidecar, Timing,
 };
-use yi_runtime::rules::{RuleDoc, RuleEngine, RuleGap, RuleMode, RuleScope};
 use yi_types::classifier::ClassifyRecord;
 use yi_types::message::{AgentMessage, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-const LAND: &str = r#"{"answers":{"skill":{"choice":"land","answer_confidence":0.91}},"routing":{"model":"english"}}"#;
-
-fn skill(name: &str, needle: &str) -> RuleDoc {
-    RuleDoc {
-        name: name.to_owned(),
-        body: format!("yi://skills/{name}"),
-        path: PathBuf::from(format!("/skills/{name}/SKILL.md")),
-        needles: vec![needle.to_owned(), format!("${name}")],
-        scope: RuleScope::Text,
-        gap: RuleGap::Once,
-        mode: RuleMode::Remind,
-        paths: Vec::new(),
-        after: 1,
-    }
-}
 
 /// Answers `bodies.len()` connections in order; hands back each request body it read.
 pub(crate) fn sidecar(
@@ -138,329 +120,8 @@ fn counting_sidecar(
     Ok((port, requests))
 }
 
-struct Rig {
-    engine: RuleEngine,
-    records: Receiver<ClassifyRecord>,
-    delivered: Arc<Mutex<Vec<String>>>,
-}
-
-fn rig(url: String, threshold: f64) -> Result<Rig, Box<dyn Error>> {
-    rig_with(url, threshold, RuleGap::Once)
-}
-
-fn rig_with(url: String, threshold: f64, gap: RuleGap) -> Result<Rig, Box<dyn Error>> {
-    let mut land = skill("land", "open a pull request");
-    land.gap = gap;
-    let engine = RuleEngine::new(vec![land, skill("gate", "cargo nextest")]);
-    let (sender, records) = channel();
-    let sender = Mutex::new(sender);
-    let record: Record = Arc::new(move |record| {
-        if let Ok(sender) = sender.lock() {
-            let _ = sender.send(record);
-        }
-    });
-    let delivered = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&delivered);
-    let deliver: Deliver = Arc::new(move |message| {
-        if let (
-            AgentMessage::Custom {
-                content: UserContent::Text(text),
-                ..
-            },
-            Ok(mut sink),
-        ) = (message, sink.lock())
-        {
-            sink.push(text);
-        }
-    });
-    let skills = vec![
-        (
-            "land".to_owned(),
-            "commit, push, open and merge a forge PR".to_owned(),
-        ),
-        (
-            "gate".to_owned(),
-            "run the local gates and focused tests".to_owned(),
-        ),
-    ];
-    let sidecar = Sidecar {
-        url,
-        key: None,
-        model: "english".to_owned(),
-        timeout: Duration::from_secs(2),
-        threshold,
-    };
-    engine.set_classifier(Arc::new(SkillClassifier::new(
-        sidecar, skills, record, deliver,
-    )?));
-    Ok(Rig {
-        engine,
-        records,
-        delivered,
-    })
-}
-
 fn typed(text: &str) -> AgentMessage {
     AgentMessage::user_input(UserContent::Text(text.to_owned()), 7)
-}
-
-async fn next(rig: &Rig, wait: Duration) -> Option<ClassifyRecord> {
-    tokio::task::block_in_place(|| rig.records.recv_timeout(wait).ok())
-}
-
-fn delivered(rig: &Rig) -> Vec<String> {
-    rig.delivered
-        .lock()
-        .map(|sink| sink.clone())
-        .unwrap_or_default()
-}
-
-/// One typed paraphrase no trigger word matches, answered by `body`: the decision, what was
-/// delivered, and the endpoint thread holding the request it was sent.
-async fn land(
-    body: &'static str,
-    threshold: f64,
-) -> Result<
-    (
-        ClassifyRecord,
-        Vec<String>,
-        std::thread::JoinHandle<Vec<String>>,
-    ),
-    Box<dyn Error>,
-> {
-    let (port, served) = sidecar(vec![body])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), threshold)?;
-    assert!(
-        rig.engine
-            .observe_user(&typed("land this branch once it is green"))
-            .is_empty()
-    );
-    let record = next(&rig, Duration::from_secs(5))
-        .await
-        .ok_or("no decision recorded")?;
-    Ok((record, delivered(&rig), served))
-}
-
-/// Below the threshold the classifier only records: a paraphrase no trigger word matches is
-/// journaled with its answer, and nothing points.
-#[tokio::test(flavor = "multi_thread")]
-async fn below_the_threshold_a_decision_is_recorded_and_nothing_fires() -> TestResult {
-    let (record, delivered, served) = land(LAND, 0.95).await?;
-    assert_eq!(
-        (
-            record.answer.as_deref(),
-            record.confidence,
-            record.model.as_deref(),
-            record.fired
-        ),
-        (Some("land"), Some(0.91), Some("english"), false)
-    );
-    assert_eq!(
-        record.message,
-        yi_runtime::classifier::message_id("land this branch once it is green")
-    );
-    assert!(delivered.is_empty());
-    let asked = served.join().map_err(|_| "sidecar thread")?;
-    let body = asked.first().ok_or("one request")?;
-    assert!(
-        body.contains(r#""type":"choice""#) && body.contains(r#""none":"#),
-        "{body}"
-    );
-    assert!(body.contains("land this branch"), "{body}");
-    Ok(())
-}
-
-/// The join key `evals/skill_labels.py` computes for the same text; its test pins the same value.
-#[test]
-fn a_message_id_matches_the_labelling_tool() {
-    assert_eq!(
-        yi_runtime::classifier::message_id("  Land THIS branch\n\tonce the ÉTÉ gate is green "),
-        "2990f761ef69"
-    );
-    assert_eq!(
-        yi_runtime::classifier::message_id("a\u{b}b"),
-        "98992d7f2eec"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn at_the_threshold_it_points_and_never_twice() -> TestResult {
-    let (port, _served) = sidecar(vec![LAND, LAND])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), 0.7)?;
-    assert!(
-        rig.engine
-            .observe_user(&typed("land this branch once it is green"))
-            .is_empty()
-    );
-    let record = next(&rig, Duration::from_secs(5))
-        .await
-        .ok_or("no decision recorded")?;
-    assert!(record.fired);
-    assert_eq!(
-        delivered(&rig),
-        ["Relevant: yi://skills/land (the classifier, 0.91)"]
-    );
-    // The classifier pointed at land: its trigger word adds nothing, and neither does it again.
-    let pointed = rig.engine.observe_user(&typed("then open a pull request"));
-    assert!(pointed.is_empty(), "{pointed:?}");
-    let again = next(&rig, Duration::from_secs(5))
-        .await
-        .ok_or("no second decision")?;
-    assert!(!again.fired, "{again:?}");
-    assert_eq!(delivered(&rig).len(), 1);
-    rig.engine.rearm();
-    assert_eq!(
-        rig.engine.observe_user(&typed("open a pull request")).len(),
-        1,
-        "compaction re-arms what the classifier pointed at"
-    );
-    Ok(())
-}
-
-/// Three failures in a row pause the classifier and say so once; trigger words carry on.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_dead_sidecar_trips_the_breaker_and_says_so_once() -> TestResult {
-    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-    let rig = rig(format!("http://127.0.0.1:{port}"), 0.7)?;
-    let named = format!("127.0.0.1:{port}");
-    for turn in 0..3 {
-        rig.engine.observe_user(&typed("land this branch"));
-        let record = next(&rig, Duration::from_secs(5))
-            .await
-            .ok_or("no failure recorded")?;
-        assert!(
-            record
-                .error
-                .as_deref()
-                .is_some_and(|error| error.matches(&named).count() == 1),
-            "turn {turn}: the journal names the sidecar once: {record:?}"
-        );
-    }
-    let notices = delivered(&rig);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(
-        notices
-            .iter()
-            .all(|text| text.contains("failed 3 times") && text.contains("trigger words only")),
-        "{notices:?}"
-    );
-    assert!(
-        notices.iter().all(|text| text.matches(&named).count() == 1),
-        "the notice names the sidecar once: {notices:?}"
-    );
-    let pointed = rig.engine.observe_user(&typed("$gate please"));
-    assert_eq!(
-        pointed.len(),
-        1,
-        "a trigger word still points while the classifier is paused"
-    );
-    assert!(
-        next(&rig, Duration::from_millis(500)).await.is_none(),
-        "paused: nothing asked"
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_message_the_user_did_not_type_is_never_classified() -> TestResult {
-    let (port, _served) = sidecar(vec![LAND])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), 0.7)?;
-    let delegated = AgentMessage::task("land this branch", 7);
-    assert!(rig.engine.observe_user(&delegated).is_empty());
-    assert!(next(&rig, Duration::from_millis(500)).await.is_none());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_skill_a_trigger_word_pointed_at_is_not_pointed_at_again() -> TestResult {
-    let (port, _served) = sidecar(vec![LAND, LAND])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), 0.7)?;
-    assert_eq!(
-        rig.engine.observe_user(&typed("open a pull request")).len(),
-        1
-    );
-    for text in ["", "land this branch once it is green"] {
-        if !text.is_empty() {
-            assert!(rig.engine.observe_user(&typed(text)).is_empty());
-        }
-        let record = next(&rig, Duration::from_secs(5))
-            .await
-            .ok_or("no decision recorded")?;
-        assert!(!record.fired, "{record:?}");
-    }
-    assert!(delivered(&rig).is_empty());
-    Ok(())
-}
-
-/// Dies with two pointers at land: messages queued behind a busy run are observed back to back,
-/// so a trigger word points before the classifier's answer for the message ahead of it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_trigger_word_ahead_of_the_classifiers_answer_wins() -> TestResult {
-    let (port, _served) = sidecar(vec![LAND, LAND])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), 0.7)?;
-    assert!(
-        rig.engine
-            .observe_user(&typed("land this branch once it is green"))
-            .is_empty()
-    );
-    assert_eq!(
-        rig.engine
-            .observe_user(&typed("then open a pull request"))
-            .len(),
-        1
-    );
-    for _ in 0..2 {
-        let record = next(&rig, Duration::from_secs(5))
-            .await
-            .ok_or("no decision recorded")?;
-        assert!(!record.fired, "{record:?}");
-    }
-    assert!(delivered(&rig).is_empty());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_typed_name_is_not_pointed_at_again_by_the_classifier() -> TestResult {
-    let (port, _served) = sidecar(vec![LAND, LAND])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), 0.7)?;
-    assert_eq!(rig.engine.observe_user(&typed("$land please")).len(), 1);
-    let _first = next(&rig, Duration::from_secs(5)).await;
-    assert!(
-        rig.engine
-            .observe_user(&typed("land this branch once it is green"))
-            .is_empty()
-    );
-    let record = next(&rig, Duration::from_secs(5))
-        .await
-        .ok_or("no decision recorded")?;
-    assert!(!record.fired, "{record:?}");
-    assert!(delivered(&rig).is_empty());
-    Ok(())
-}
-
-/// Dies with a trigger word blocked by its own earlier pointer: with a classifier attached, a
-/// skill with `gap: 1` still points again once the gap has passed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_trigger_words_gap_holds_with_a_classifier_attached() -> TestResult {
-    let (port, _served) = sidecar(vec![LAND, LAND])?;
-    let rig = rig_with(
-        format!("http://127.0.0.1:{port}"),
-        0.95,
-        RuleGap::AfterTurns(1),
-    )?;
-    assert_eq!(
-        rig.engine.observe_user(&typed("open a pull request")).len(),
-        1
-    );
-    rig.engine
-        .observe(&crate::rules_e2e::assistant_saying("done"));
-    assert_eq!(
-        rig.engine
-            .observe_user(&typed("open a pull request again"))
-            .len(),
-        1
-    );
-    Ok(())
 }
 
 pub(crate) fn safe(p: f64) -> &'static str {
@@ -531,7 +192,6 @@ fn gate_in(
         key: Some("k".to_owned()),
         model: "english".to_owned(),
         timeout: Duration::from_secs(2),
-        threshold: 0.9,
     };
     let thresholds = Thresholds {
         allow_at: 0.9,
@@ -851,7 +511,6 @@ fn an_instant_ask_the_classifier_was_unsure_about_waits_for_the_person() -> Test
         key: Some("k".to_owned()),
         model: "english".to_owned(),
         timeout: Duration::from_secs(2),
-        threshold: 0.9,
     };
     let thresholds = Thresholds {
         allow_at: 0.9,
@@ -922,7 +581,6 @@ fn a_prompt_that_cannot_close_is_never_timed_out() -> TestResult {
         key: Some("k".to_owned()),
         model: "english".to_owned(),
         timeout: Duration::from_secs(2),
-        threshold: 0.9,
     };
     let thresholds = Thresholds {
         allow_at: 0.9,
@@ -973,29 +631,6 @@ fn a_later_yes_clears_an_earlier_refusal() -> TestResult {
     assert!(run(&gate, "make deploy").allowed, "the user says yes");
     let third = run(&gate, "make deploy");
     assert!(third.reason.contains("classifier"), "{}", third.reason);
-    Ok(())
-}
-
-/// A sidecar saturated at exactly 1.0 cannot point at threshold 1: the firing condition skips
-/// thresholds of 1 or more, so it stays the record-only setting.
-#[tokio::test(flavor = "multi_thread")]
-async fn at_threshold_one_a_saturated_answer_never_points() -> TestResult {
-    const SATURATED: &str = r#"{"answers":{"skill":{"choice":"land","answer_confidence":1.0}},"routing":{"model":"english"}}"#;
-    let (port, served) = sidecar(vec![SATURATED])?;
-    let rig = rig(format!("http://127.0.0.1:{port}"), 1.0)?;
-    assert!(
-        rig.engine
-            .observe_user(&typed("land this branch once it is green"))
-            .is_empty()
-    );
-    let record = next(&rig, Duration::from_secs(5))
-        .await
-        .ok_or("no decision recorded")?;
-    assert_eq!(
-        (record.answer.as_deref(), record.confidence, record.fired),
-        (Some("land"), Some(1.0), false)
-    );
-    assert_eq!(served.join().map_err(|_| "sidecar thread")?.len(), 1);
     Ok(())
 }
 
@@ -1062,7 +697,6 @@ fn jev(
         key: Some("sk-or-test".to_owned()),
         model: yi_runtime::classifier::JEV.to_owned(),
         timeout: Duration::from_secs(2),
-        threshold: 0.9,
     };
     let approver = yi_runtime::classifier::Approver::new(
         sidecar,
@@ -1180,25 +814,6 @@ fn the_approval_question_is_the_measured_v2_question_and_jev_answers_gate_it() -
         let record = records.recv_timeout(Duration::from_secs(1))?;
         assert_eq!(record.model.as_deref(), Some("typesafe/jev-1.13-20260917"));
     }
-    Ok(())
-}
-
-/// Jev's `choice` answer carries `probabilities`, not `answer_confidence`: the chosen option's
-/// probability is the confidence, so a 0.85 answer points at its skill past a 0.8 threshold.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_jev_choice_points_at_the_skill_its_probabilities_choose() -> TestResult {
-    let body = r#"{"model":"typesafe/jev-1.13-20260917","answers":{"skill":{"type":"choice","choice":"land","probabilities":{"land":0.85,"gate":0,"none":0.15},"confidence":0.77}},"usage":{"input_tokens":366,"output_tokens":45,"cost":1.5372e-05},"id":"gen-dec-1","provider":"TypeSafe"}"#;
-    let (record, delivered, _served) = land(body, 0.8).await?;
-    assert_eq!(
-        (record.confidence, record.model.as_deref(), record.fired),
-        (Some(0.85), Some("typesafe/jev-1.13-20260917"), true)
-    );
-    assert!(
-        delivered
-            .iter()
-            .any(|text| text.contains("land") && text.contains("0.85")),
-        "{delivered:?}"
-    );
     Ok(())
 }
 
@@ -1366,7 +981,6 @@ pub(crate) fn screener(
         key: None,
         model: "jev-1.13".to_owned(),
         timeout: Duration::from_secs(2),
-        threshold: 1.0,
     };
     (Arc::new(Screener::new(sidecar, cut, cap, record)), seen)
 }

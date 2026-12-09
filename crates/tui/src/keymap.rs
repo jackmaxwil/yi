@@ -360,6 +360,11 @@ pub fn default_keymap() -> Keymap {
     );
     map.bind(single(KeyCodeValue::Esc, false, false), Action::Abort);
     map.bind(single(KeyCodeValue::Char('c'), true, false), Action::Quit);
+    map.bind(single(KeyCodeValue::Up, false, false), Action::HistoryPrev);
+    map.bind(
+        single(KeyCodeValue::Down, false, false),
+        Action::HistoryNext,
+    );
     map.bind(
         single(KeyCodeValue::Char('o'), true, false),
         Action::ToggleExpand,

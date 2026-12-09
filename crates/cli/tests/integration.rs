@@ -45,6 +45,7 @@ mod ask_check;
 mod ask_drive;
 mod browser;
 mod cli_surfaces;
+mod config_shadow;
 mod console_drive;
 mod container_root;
 mod custom_providers;

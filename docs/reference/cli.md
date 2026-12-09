@@ -88,6 +88,8 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--session <id>` | resume this session |
 | `--schema <schema>` | answer JSON valid against this schema |
 | `--check <command>` | after ask: probe, then re-prompt until this command exits 0 |
+| `--match <text>` | with debug skills: explain local skill selection |
+| `--replay <file>` | with debug skills: replay distinct messages without loading bodies |
 | `--since <span>` | after stats: fold the sessions of this window |
 | `--by <axis>` | after stats: group by model, upstream, day, prices, plan or skills |
 | `--top <n>` | after stats: list the n costliest sessions |

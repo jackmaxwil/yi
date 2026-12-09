@@ -1,5 +1,5 @@
-//! The long conversation in a real window, driven on the wall clock: scroll, layout flips,
-//! then a streamed answer. Run by `tools/harness/feel.py`, which reads Rune's frame log.
+//! The long conversation beside 306 threads in a real window, driven on the wall clock: scroll,
+//! the sidebar, a pane opened and closed, layout flips, a streamed answer. Run by `feel.py`.
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
@@ -16,6 +16,7 @@ use yd_core::command::table::{FLIP_CHAT, Route, Run};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::wire::replay::play_line;
+use yd_ui::chrome::tabs::CLOSE;
 use yd_ui::win::{Win, dispatch};
 
 const TICK: Duration = Duration::from_millis(8);
@@ -53,6 +54,24 @@ fn drive(app: &AppHandle<Win>, seq: usize, marks: &mut Vec<(String, f64)>) {
             }
         });
         sleep(TICK);
+    }
+    mark("sidebar");
+    for step in 0..360u16 {
+        let down = f32::from(if step < 180 {
+            step
+        } else {
+            360u16.saturating_sub(step)
+        });
+        app.update(move |_, tx| tx.scroll_to_instant("shell.sidebar.scroll", 0.0, down * 20.0));
+        sleep(TICK);
+    }
+    mark("pane");
+    let files = yd_ui::grid_view::picker::show(PaneKind::Files);
+    for step in [files, Some(CLOSE)].into_iter().cycle().take(8).flatten() {
+        app.update(move |win, tx| {
+            yd_ui::grid_view::view::run(win, tx, step);
+        });
+        sleep(Duration::from_millis(500));
     }
     mark("flip");
     for _ in 0..4 {
@@ -103,6 +122,7 @@ fn main() {
         .init(move || {
             let win = long::fresh().unwrap_or_else(|_| yi_desktop::root::init());
             let _ = long::feed(&win, &lines);
+            long::many_threads(&win, 306);
             win
         });
     let handle = app.handle();

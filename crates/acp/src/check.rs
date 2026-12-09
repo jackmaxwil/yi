@@ -215,6 +215,22 @@ pub(crate) fn steer(handle: &crate::SessionHandle, params: &Value) -> Result<Val
     Ok(crate::method::empty())
 }
 
+/// `_yi/unsteer`: takes a steer back before a run reads it, so the person editing it in the
+/// composer does not also have it answered.
+pub(crate) fn unsteer(
+    handle: &crate::SessionHandle,
+    params: &Value,
+) -> Result<Value, (i64, String)> {
+    let asked: yi_types::acp_method::AcpSteerParams = crate::method::parse(params);
+    if handle.session.unsteer(&asked.text) {
+        return Ok(crate::method::empty());
+    }
+    Err((
+        crate::swap::BUSY,
+        format!("{} already reached the model", asked.text),
+    ))
+}
+
 /// The run ends a checked prompt's loop has seen: their idle waits for the release, their log
 /// spans join into one.
 #[derive(Default)]

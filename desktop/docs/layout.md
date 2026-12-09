@@ -26,7 +26,7 @@ The intelligence is the table and the model's own requests. Nothing is learned a
 
 ## 2. The problem, with evidence
 
-1. **Layouts open empty panes.** The saved layout Everything opens eight panes (`crates/core/src/grid/saved.rs:140`). Three of them have nothing to show in a new session: Web app says "No page open", Report says "No page yet", Remote desktop needs a machine nobody named. Review, Screens and Code do the same on a smaller scale.
+1. **Layouts open empty panes.** The saved layout Everything opens eight panes (`crates/core/src/grid/saved.rs:140`). Three of them have nothing to show in a new session: Browser says "No page open", Report says "No page yet", Remote desktop needs a machine nobody named. Review, Screens and Code do the same on a smaller scale.
 2. **The owner closes them by hand.** The owner's kept window state on 2026-11-21 holds one pane, chat, and still carries Everything's three row sizes (226, 190 and the rest). The layout was opened and the other seven panes were closed one at a time.
 3. **The layout belongs to the window, not the session.** A window holds one layout (`crates/core/src/grid/windows.rs:48`) and shows one session (`crates/ui/src/shown.rs:55`). Switching sessions keeps every pane, whether or not the new session has anything for it.
 4. **Session linking was patched in twice, each time by hand.** Terminal shells are swapped per session by a parking table (`crates/ui/src/shown.rs:66` to `:70`). A chat pane that shows a child agent is bound by a side table kept beside the grid (`crates/panes/src/chat/pane/child.rs:41`, `crates/app/src/windows/places.rs:15`). Both are the same idea, a pane tied to a thing in a session, written separately.
@@ -63,7 +63,7 @@ pub struct Pane {
 }
 ```
 
-A pane with no thing cannot be made. Chat is the one kind whose thing always exists: the session itself. Files (the session's folder), Logs and Trace always have a thing too. Changes, Web app, Report, Remote desktop, IPython, Agents, Design and Debugger have one only sometimes, and so exist only sometimes.
+A pane with no thing cannot be made. Chat is the one kind whose thing always exists: the session itself. Files (the session's folder), Logs and Trace always have a thing too. Changes, Browser, Report, Remote desktop, IPython, Agents, Design and Debugger have one only sometimes, and so exist only sometimes.
 
 ### 4.2 Session scope ✚
 
@@ -80,7 +80,7 @@ Four places, each a stack, each kind with a default:
 | Place | Default kinds | Where |
 |---|---|---|
 | Chat | Chat | The side the owner chose (✓ `ChatSide`) |
-| Work | Code, Changes, Web app, Report, Design, Remote desktop, IPython, a child agent's chat, Debugger, plugin panes | Beside chat |
+| Work | Code, Changes, Browser, Report, Design, Remote desktop, IPython, a child agent's chat, Debugger, plugin panes | Beside chat |
 | Side | Files, Agents, Findings, Assets, Containers, VMs, Daemons, Plugins | A narrow column |
 | Shelf | Terminal, Logs, Trace, Language servers (its problem rows need the width) | A short row along the bottom |
 
@@ -114,7 +114,7 @@ A table the app reads. Each row: when, what to show, where, and when it ends.
 |---|---|---|---|
 | The agent's first file edit | Changes, the session's diff | Work | The diff is empty |
 | A child agent starts | Agents | Side | Every child has finished and been seen (as built: while the session has a child at all) |
-| A command prints a local web address | Web app, that address | Work | The page is closed or the server is gone |
+| A command prints a local web address | Browser, that address | Work | The page is closed or the server is gone |
 | A kernel cell returns a display | IPython, that kernel | Work | The kernel is gone (as built: a cell shows a picture, and the tab stays for the session) |
 
 Four rows to start, and this change builds three: the IPython row waits until its kind has a test for something to show (row 118). An untouched tab a rule opened closes when its thing ends. A tab the user clicked or kept stays. Everything that was ever shown stays listed in the Environment column (✓ DF16), one click to bring back.

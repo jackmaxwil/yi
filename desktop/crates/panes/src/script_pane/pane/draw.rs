@@ -63,12 +63,13 @@ fn stat(tokens: &Tokens, key: &str, label: &str, value: &str, role: Option<Tone>
         .py(6.0)
         .radius(6.0)
         .fill(colour(yd_ui::theme::scale::STAT.of(tokens)))
-        .child(text(value).font(NUMBER).color(colour(ink)))
+        .child(text(value).font(NUMBER).color(colour(ink)).truncate())
         .child(
             text(label)
                 .font(META.tracking(0.57))
                 .text_case(TextCase::Uppercase)
-                .color(colour(tokens.faint)),
+                .color(colour(tokens.faint))
+                .truncate(),
         );
     match role {
         Some(role) => tile.border(1.0, colour(tone(tokens, role).alpha(0.5))),
