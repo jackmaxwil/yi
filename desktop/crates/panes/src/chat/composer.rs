@@ -26,7 +26,9 @@ use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown::DRAFT;
 use yd_ui::theme::look::{BODY, META, READ_PROSE, colour};
-use yd_ui::theme::scale::{COMPOSER, COMPOSER_PANE, LINE_MENU, RADIUS_BUTTON, RADIUS_COMPOSER};
+use yd_ui::theme::scale::{
+    COMPOSER, COMPOSER_PANE, HIT, LINE_MENU, RADIUS_BUTTON, RADIUS_COMPOSER,
+};
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
@@ -567,6 +569,8 @@ impl Composer<'_> {
         let field = text_input(draft, style)
             .key(format!("{}.composer.input", self.key))
             .w_full()
+            // A finger's height comes as room over and under the first line, so it stays centred.
+            .py(((HIT.of(tokens) - style.line_height) / 2.0).max(0.0))
             .color(colour(tokens.fg))
             .placeholder(self.ghost(&draft.text), colour(tokens.faint))
             .label(self.hint)
@@ -753,7 +757,8 @@ impl Composer<'_> {
             Form::Pane => chip(self.tokens, Chip::Plain, &words, None, false),
             Form::Reading { .. } => self.reading_chip(words, None),
         };
-        face.key(anchor)
+        yd_ui::kit::button::finger(face, self.tokens)
+            .key(anchor)
             .cursor(Cursor::Pointer)
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
                 picker(win, tx, pane, ids, open.clone(), fresh)
@@ -786,6 +791,7 @@ impl Composer<'_> {
         };
         let to = self.send.clone();
         let key = self.key.to_owned();
+        let side = side.max(HIT.of(tokens));
         row()
             .key(format!("{}.composer.send", self.key))
             .size(side, side)
@@ -810,7 +816,7 @@ impl Composer<'_> {
         let mode = mode.map(|words| self.menu(words, "mode", &["mode"]));
         row()
             .w_full()
-            .h(22.0)
+            .h(HIT.of(self.tokens).max(22.0))
             .gap(8.0)
             .center_y()
             .children(model.map(|chip| chip.shrink().min_w(0.0)))

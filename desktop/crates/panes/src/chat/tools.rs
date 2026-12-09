@@ -19,7 +19,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HIT, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line};
@@ -432,7 +432,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         .key(key.clone())
         .label(said)
         .w_full()
-        .h(20.0)
+        .h(HIT.of(tokens).max(20.0))
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)

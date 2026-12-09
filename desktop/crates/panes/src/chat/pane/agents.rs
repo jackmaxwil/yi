@@ -347,7 +347,7 @@ impl Table<'_> {
         let time = self.cell(framed, 4, time).min_w(44.0).children(stop);
         let (thread, id) = (self.thread.id.clone(), agent.id.clone());
         let lead = row().h(16.1).center_y().child(mark(tokens, standing));
-        row()
+        yd_ui::kit::button::finger(row(), tokens)
             .key(key.clone())
             .label(format!("Open {name}'s chat"))
             .w_full()

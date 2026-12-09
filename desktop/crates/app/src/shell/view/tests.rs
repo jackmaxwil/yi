@@ -44,6 +44,7 @@ mod panes;
 mod paste;
 mod pasted_image;
 mod peek;
+mod phone;
 mod pinned;
 mod places;
 mod pointed;

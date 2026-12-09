@@ -16,6 +16,7 @@ use yd_core::reduce::threads::{Status, Thread};
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
+use yd_ui::grid_view::view::narrow;
 use yd_ui::kit::icons::glyph;
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
@@ -151,7 +152,10 @@ fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
-        .on_press(move |win: &mut Win| show(win, id.clone()));
+        .on_press(move |win: &mut Win| {
+            show(win, id.clone());
+            narrow::opened(win);
+        });
     if picked {
         base.fill(colour(tokens.selected))
             .border_sides([0.0, 0.0, 0.0, 2.0], colour(LINE_PICKED.of(tokens)))
@@ -189,12 +193,25 @@ fn gutter(tokens: &Tokens, place: Place, state: Dot) -> El {
         Place::Mid => Some(&MID),
         Place::Last => Some(&LAST),
     };
-    let lines =
-        lines.map(|drawing| glyph(drawing, width, LINE_BRANCH.of(tokens)).absolute(0.0, 0.0));
+    // Incident: the drawings are 22 points tall, and at a finger's 44 none met the next row's.
+    // In a taller row they sit about its middle, and plain lines carry them to its edges.
+    let drop = ((tokens.row - 22.0) / 2.0).max(0.0);
+    let branch = LINE_BRANCH.of(tokens);
+    let lines = lines.map(|drawing| glyph(drawing, width, branch).absolute(0.0, drop));
+    let reach = |top: f32| el().absolute(9.4, top).size(1.2, drop).fill(colour(branch));
+    let (over, under) = match place {
+        _ if drop == 0.0 => (false, false),
+        Place::Root => (false, false),
+        Place::Parent => (false, true),
+        Place::Mid => (true, true),
+        Place::Last => (true, false),
+    };
     el().w(width)
         .h(tokens.row)
         .clip_rounded(0.0)
         .children(lines)
+        .children(over.then(|| reach(0.0)))
+        .children(under.then(|| reach(drop + 22.0)))
         .child(mark)
 }
 
@@ -397,7 +414,7 @@ pub fn project(cwd: &str) -> &str {
 }
 
 /// A thread's dot: a held approval needs you, a question asked without one is a ring.
-fn dot(wire: &Wire, thread: &Thread) -> Dot {
+pub(crate) fn dot(wire: &Wire, thread: &Thread) -> Dot {
     match wire.status(&thread.id) {
         Status::NeedsYou if wire.asks.iter().any(|ask| ask.thread == thread.id) => Dot::Need,
         Status::NeedsYou => Dot::Ask,
