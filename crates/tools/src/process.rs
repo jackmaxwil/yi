@@ -305,8 +305,11 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
             .next()
             .unwrap_or_default()
             .split_whitespace();
-        let (state, _ppid, group) = (after.next(), after.next(), after.next());
-        state != Some("Z") && (group == Some(&pgid.to_string()[..]) || pids.contains(&pid))
+        let (state, group) = (
+            after.next(),
+            after.nth(1).and_then(|group| group.parse::<u32>().ok()),
+        );
+        state != Some("Z") && (group == Some(pgid) || pids.contains(&pid))
     })
 }
 
