@@ -6,7 +6,7 @@ use crate::{
 };
 
 #[path = "bind.rs"]
-mod bind;
+pub(crate) mod bind;
 
 pub(crate) enum Route {
     Run(fn(&Args) -> i32),

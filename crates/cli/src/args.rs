@@ -816,17 +816,12 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
             format!("{flag} needs --headless").into(),
         ));
     }
-    if let Some(host) = args.on.as_deref().filter(|host| *host != "local") {
+    if args.on.as_deref().is_some_and(|host| host != "local") {
         let console = args.command == "console" || (args.command.is_empty() && !args.solo);
         if !console {
             return Err(lexopt::Error::Custom(
                 "--on joins a daemon from the console; the solo tui and other verbs run here"
                     .into(),
-            ));
-        }
-        if args.cwd.is_none() {
-            return Err(lexopt::Error::Custom(
-                format!("--on {host} needs --cwd <the checkout's path on {host}>").into(),
             ));
         }
     }

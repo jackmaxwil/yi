@@ -586,22 +586,6 @@ fn native_assist(args: &Args) -> Option<(yi_tui::assist::AssistSettings, std::pa
     (!args.headless).then(|| (settings, default_session_dir(args)))
 }
 
-/// A checkout bound to another machine never opens on this one's daemon: a named home fails
-/// closed. `--socket` names the daemon outright and skips the binding.
-#[cfg(feature = "tui")]
-fn local_home(args: &Args) -> Result<(), String> {
-    use yi_types::workspace::Home;
-    if args.socket.is_some() {
-        return Ok(());
-    }
-    match yi_runtime::workspace::home(None, &effective_cwd(args), &crate::home().join(".yi"))? {
-        Home::Local => Ok(()),
-        Home::Host(name) => Err(format!(
-            "this checkout's home is {name} (~/.yi/bindings.json), and this yi cannot join another machine's daemon yet; `yi bind local` works here instead"
-        )),
-    }
-}
-
 /// `yi console` — the workspace shell, an ACP client over the serve daemon.
 #[cfg(feature = "tui")]
 pub fn run_console_command(args: &Args) -> i32 {
@@ -623,12 +607,18 @@ pub fn run_console_command(args: &Args) -> i32 {
     } else {
         None
     };
-    if let Err(why) = local_home(args) {
-        eprintln!("error: {why}");
-        return 2;
-    }
     let socket = daemon_socket(args);
-    let remote = args.on.as_deref().filter(|host| *host != "local");
+    let (remote, root) = match crate::commands::bind::remote(args, |host| {
+        yi_console::client::Dial::Program(ssh_link(host))
+    }) {
+        Ok(Some((host, path))) => (Some(host), path),
+        Ok(None) => (None, effective_cwd(args).display().to_string()),
+        Err(why) => {
+            eprintln!("error: {why}");
+            return 2;
+        }
+    };
+    let remote = remote.as_deref();
     let ensure = (!args.headless && remote.is_none()).then(|| {
         let args = args.clone();
         let socket = socket.clone();
@@ -650,7 +640,7 @@ pub fn run_console_command(args: &Args) -> i32 {
             || "yi update".to_owned(),
             |host| format!("ssh {host} yi update"),
         ),
-        root: effective_cwd(args).display().to_string(),
+        root,
         autostart: !args.headless,
         auto_side: config()
             .console
