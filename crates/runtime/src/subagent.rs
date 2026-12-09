@@ -25,6 +25,7 @@ use build::{parse_fork, parse_isolation};
 pub mod models;
 pub mod reader;
 mod record;
+mod remote;
 pub(crate) mod report;
 mod runs;
 pub(crate) mod service;
@@ -459,6 +460,7 @@ impl SubagentHost {
         }
         let requested_name = optional_string(&kwargs, "name")?;
         let fork = parse_fork(&kwargs)?;
+        let dest = remote::admits(&kwargs, role, fork != Fork::None)?;
         let isolation = build::under_image(parse_isolation(&kwargs)?, self.held_wall().image);
         let check = optional_string(&kwargs, "check")?;
         let context = crate::mailbox::context_block(&kwargs)?;
@@ -505,6 +507,7 @@ impl SubagentHost {
         let session_name =
             requested_name.unwrap_or_else(|| build::default_session_name(&prompt, &child_id));
         let (reserved, lease) = self.reserve(&session_name, &ask, &standing)?;
+        let placement = remote::place(self, dest, &kwargs, &session_name, &lease, &cast.2)?;
         let stagger = reader::share(self, &kwargs, seed.as_ref(), &mut cast);
         if let Isolation::Container(image) = &isolation {
             crate::node::placeable(&self.options.home, image)?;
@@ -606,7 +609,7 @@ impl SubagentHost {
                 prompt,
                 context,
                 session,
-                requested,
+                (requested, placement),
             )
             .await;
         });
