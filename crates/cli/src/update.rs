@@ -37,7 +37,8 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
         Ok((line, binary)) => {
             println!("{line}");
             let synced = sync(&binary);
-            if !line.starts_with("already ") {
+            // Invariant: run by a server's `/update`, the server moves itself once this exits.
+            if !line.starts_with("already ") && !yi_acp::daemon::served_worker() {
                 serve_from(&binary);
             }
             synced
@@ -365,13 +366,7 @@ fn local_agent() -> Result<ureq::Agent, String> {
     #[cfg(not(target_os = "macos"))]
     let pem = yi_runtime::roots::system_pem()?;
     let roots = yi_runtime::roots::root_store(&pem)?;
-    let config = ureq::rustls::ClientConfig::builder_with_provider(
-        ureq::rustls::crypto::ring::default_provider().into(),
-    )
-    .with_protocol_versions(&[&ureq::rustls::version::TLS12, &ureq::rustls::version::TLS13])
-    .map_err(|error| error.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = yi_runtime::tls::client_config(roots)?;
     Ok(tarball::agent()
         .tls_config(std::sync::Arc::new(config))
         .build())
@@ -573,25 +568,18 @@ fn publish(dest: &Path, release: &Unpacked, home: &Path, version: &str) -> Resul
 /// Invariant: the Mac binary is cross-linked on Linux and first runs here, so a release that
 /// cannot start stops before the swap instead of replacing a working yi.
 fn probe(new_bin: &Path, version: &str) -> Result<(), String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the new binary is a different program from this one"
-    )]
-    let output = std::process::Command::new(new_bin)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(io(new_bin))?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    if output.status.success() && said.trim() == format!("yi {version}") {
+    let want = format!("yi {version}");
+    let said = yi_runtime::image::version(new_bin).map_err(|why| {
+        format!(
+            "{} did not start: {why}; yi was left as it is",
+            new_bin.display()
+        )
+    })?;
+    if said == want {
         return Ok(());
     }
-    let error = String::from_utf8_lossy(&output.stderr);
     Err(format!(
-        "the release binary's --version ({}) said {:?}, not \"yi {version}\": {}; yi was left as it is",
-        output.status,
-        said.trim(),
-        error.trim()
+        "the release binary's --version said {said:?}, not \"{want}\"; yi was left as it is"
     ))
 }
 

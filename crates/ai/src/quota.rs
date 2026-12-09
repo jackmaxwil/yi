@@ -86,12 +86,16 @@ fn anthropic(ctx: &Ctx) -> Result<Quota, String> {
                 .to_owned(),
         );
     }
-    let (name, value) = yi_oauth::claude::BETA_HEADER;
+    let (name, _) = yi_oauth::claude::BETA_HEADER;
     let payload = crate::request::get_json(
         ANTHROPIC_URL,
         &[
             ("authorization", format!("Bearer {}", ctx.key)),
-            (name, value.to_owned()),
+            (name, yi_oauth::clients::claude_code_betas(true)),
+            (
+                "user-agent",
+                yi_oauth::clients::claude_code_service_user_agent(),
+            ),
         ],
         ctx.proxy,
         crate::refresh::CAP_BYTES,
@@ -102,10 +106,7 @@ fn anthropic(ctx: &Ctx) -> Result<Quota, String> {
 fn antigravity(ctx: &Ctx) -> Result<Quota, String> {
     let payload = crate::request::post_json(
         SUMMARY_URL,
-        &[
-            ("authorization", format!("Bearer {}", ctx.key)),
-            ("user-agent", yi_oauth::antigravity::user_agent()),
-        ],
+        &yi_oauth::clients::antigravity_headers(ctx.key),
         "{}",
         ctx.proxy,
         crate::refresh::CAP_BYTES,

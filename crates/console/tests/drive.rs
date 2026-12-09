@@ -747,6 +747,7 @@ fn run_console(
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -800,6 +801,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -5219,8 +5221,8 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
-         type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
+         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 100▌\n\
+         key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",

@@ -205,6 +205,7 @@ pub const PANES: &[(Command, PaneKind)] = &[
         PaneKind::Containers,
     ),
     (shows("pane.show-vms", "Show VMs"), PaneKind::Vms),
+    (shows("pane.show-hosts", "Show Hosts"), PaneKind::Hosts),
     (
         shows("pane.show-daemons", "Show Daemons"),
         PaneKind::Daemons,
@@ -218,7 +219,7 @@ pub const PANES: &[(Command, PaneKind)] = &[
         PaneKind::PluginKit,
     ),
     (shows("pane.show-design", "Show Design"), PaneKind::Design),
-    (shows("pane.show-web", "Show Web app"), PaneKind::Web),
+    (shows("pane.show-web", "Show Browser"), PaneKind::Web),
     (shows("pane.show-report", "Show Report"), PaneKind::Report),
     (shows("pane.show-script", "Show Script"), PaneKind::Script),
     (

@@ -96,6 +96,7 @@ impl App {
             pace: self.state.chat_pace,
             follow: self.state.chat_follow,
             assist: self.state.chat_assist.clone(),
+            start_notice: None,
         };
         let theme = yi_tui::colors::Theme {
             run: true,
@@ -739,7 +740,12 @@ impl App {
         }
     }
 
-    fn send_command(&mut self, outbound: &Outbound, session: &SessionId, command: Command) {
+    pub(super) fn send_command(
+        &mut self,
+        outbound: &Outbound,
+        session: &SessionId,
+        command: Command,
+    ) {
         let id = session.0.as_str();
         match command {
             Command::Prompt(text) => {
@@ -748,8 +754,14 @@ impl App {
             }
             Command::Steer(text) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
+                json!({"sessionId": id, "text": text}),
+            ),
+            Command::Unsteer(text) => self.send_request(
+                outbound,
+                RequestKind::Steer(Some((session.clone(), text.clone()))),
+                "_yi/unsteer",
                 json!({"sessionId": id, "text": text}),
             ),
             Command::PromptImages(text, images) => {
@@ -757,7 +769,7 @@ impl App {
             }
             Command::SteerImages(text, images) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
                 steer_images_params(id, &text, &images),
             ),
@@ -769,13 +781,13 @@ impl App {
             ),
             Command::StopChild(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_abort",
                 json!({"sessionId": id, "childId": child}),
             ),
             Command::ChildHistory(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_replay",
                 json!({"sessionId": id, "childId": child}),
             ),
@@ -799,7 +811,12 @@ impl App {
                 "_yi/child_answer",
                 json!({"sessionId": id, "childId": child_id, "questionId": question, "text": text}),
             ),
-            // The worker summarises what it rewound; shutdown is the console's own.
+            Command::KeepSecret { name, value } => self.send_request(
+                outbound,
+                RequestKind::Secret(session.clone()),
+                "_yi/secret",
+                json!({"sessionId": id, "name": name.as_str(), "value": value.expose()}),
+            ),
             Command::SummarizeBranch(_) | Command::Shutdown => {}
         }
     }

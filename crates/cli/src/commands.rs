@@ -1,9 +1,12 @@
 use crate::{
     Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask, run_attach,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
-    run_stats, run_trust, run_tui, run_undo, run_version, run_why, todo, tool_import, watch,
-    worker,
+    run_stats, run_tui, run_undo, run_version, run_why, secret_cmd, todo, tool_import, trust,
+    watch, worker,
 };
+
+#[path = "bind.rs"]
+mod bind;
 
 pub(crate) enum Route {
     Run(fn(&Args) -> i32),
@@ -39,7 +42,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "acp", route: Run(run_acp), words: Only(&[]), summary: "speak ACP v2 on stdio" },
     Verb { name: "undo", route: Run(run_undo), words: Only(&["list"]), summary: "restore the files the last turn changed" },
     Verb { name: "lanes", route: Run(lanes::run_lanes), words: Any, summary: "list the lane slots, or reap one" },
-    Verb { name: "trust", route: Run(run_trust), words: Any, summary: "trust this repository, or list or revoke" },
+    Verb { name: "trust", route: Run(trust::run), words: Any, summary: "trust this repository, or list or revoke" },
     Verb { name: "gate", route: Run(run_gate), words: Any, summary: "say whether a command would run, and why" },
     Verb { name: "fetch", route: Run(fetch::run), words: Any, summary: "resolve one URL through the wall" },
     Verb { name: "catalog", route: Run(catalog::run), words: Any, summary: "show or refresh the model catalog" },
@@ -52,11 +55,13 @@ const VERBS: &[Verb] = &[
     Verb { name: "todo", route: Run(todo::run), words: Any, summary: "print the newest todo list" },
     Verb { name: "watch", route: Run(watch::run), words: Any, summary: "list, inspect, probe, or cancel durable watchers" },
     Verb { name: "memory", route: Run(memory::run), words: Any, summary: "list, search, import or forget memories" },
+    Verb { name: "secret", route: Run(secret_cmd::run), words: Any, summary: "add, list or remove a stored secret" },
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
     Verb { name: "attach", route: Run(run_attach), words: Only(&[]), summary: "carry stdin and stdout to the daemon on this machine, for ssh" },
     Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },
+    Verb { name: "bind", route: Run(bind::run), words: Any, summary: "bind this checkout to the machine its sessions live on" },
     Verb { name: "console", route: Run(run_console_command), words: Only(&[]), summary: "open the workspace shell" },
     Verb { name: "tui", route: Run(run_tui), words: Any, summary: "open the solo terminal UI" },
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },
@@ -101,6 +106,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "fix", value: None, summary: "let doctor or gc change what it reports" },
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
     Flag { name: "on", value: Some("host"), summary: "console: join the daemon on this ssh host, or local; needs --cwd there" },
+    Flag { name: "tls-host", value: Some("host[:port]"), summary: "with doctor: probe the negotiated key-exchange group" },
     Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },
     Flag { name: "lanes", value: None, summary: "claim a lane in a headless or cassette run" },
     Flag { name: "solo", value: None, summary: "bare yi opens the tui, not the console" },
@@ -117,9 +123,12 @@ const FLAGS: &[Flag] = &[
     Flag { name: "session", value: Some("id"), summary: "resume this session" },
     Flag { name: "schema", value: Some("schema"), summary: "answer JSON valid against this schema" },
     Flag { name: "check", value: Some("command"), summary: "after ask: probe, then re-prompt until this command exits 0" },
+    Flag { name: "match", value: Some("text"), summary: "with debug skills: explain local skill selection" },
+    Flag { name: "replay", value: Some("file"), summary: "with debug skills: replay distinct messages without loading bodies" },
     Flag { name: "since", value: Some("span"), summary: "after stats: fold the sessions of this window" },
     Flag { name: "by", value: Some("axis"), summary: "after stats: group by model, upstream, day, prices, plan or skills" },
     Flag { name: "top", value: Some("n"), summary: "after stats: list the n costliest sessions" },
+    Flag { name: "show", value: None, summary: "with bind: print the workspace id and home of this checkout" },
     Flag { name: "role", value: Some("role"), summary: "after models recommend: only this role" },
 ];
 
@@ -254,7 +263,11 @@ mod tests {
                 _ => "x",
             };
             let flag = format!("--{name}");
-            let verb = if *name == "role" { "models" } else { "stats" };
+            let verb = match *name {
+                "role" => "models",
+                "show" => "bind",
+                _ => "stats",
+            };
             let argv = ["yi", verb, flag.as_str()];
             let parsed = crate::args::parse_from(argv.into_iter().chain(value.map(|_| sample)));
             if let Err(error) = parsed {

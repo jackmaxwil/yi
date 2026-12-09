@@ -50,6 +50,7 @@ colour-report path:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just test
     . scripts/suite_home.sh test
     {{py}} scripts/test_tmp_test.py
     {{py}} scripts/suite_home_test.py
@@ -66,6 +67,8 @@ test:
     # table guards see only what the binary ships when yi-cli's graph resolves the features alone.
     scripts/test_tmp.sh cargo test -p yi-cli -p yi-tui -p yi-tools --test integration linked_tables
 py := `scripts/py.sh`
+# Installs sccache where a package manager can; scripts/rustc_cached.sh is what uses it.
+_sccache := `[ ! -x scripts/sccache_setup.sh ] || scripts/sccache_setup.sh`
 
 # Does a test fail without this branch's change? Runs the nextest filterset on the fork point in a
 # throwaway worktree (a cold build in a temp dir, deleted after), then on HEAD, and prints both exits. It reports and never gates.
@@ -112,6 +115,9 @@ build-dist:
 # No build-dist dependency: the aggregator is the one place that knows whether
 # startup will run at all, so it owns the LTO build startup reads (D91).
 guardrails *flags:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just guardrails "$@"
     bash scripts/guardrails/check_guardrails.sh "$@"
 
 # The build-free subset, which is what keeps pre-commit under two seconds.
@@ -125,6 +131,7 @@ guardrails-fast:
 check *flags:
     #!/usr/bin/env bash
     set -uo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just check "$@"
     case "${1:-}" in
       "") just lint && just guardrails && just test; exit ;;
       --quiet) ;;
@@ -162,7 +169,17 @@ install-hooks:
 # Tier 1, every commit: source-only checks, no build and no suite. The three share nothing
 # but cargo's lock, so they overlap: 6-7s on an unchanged tree became 1.7s.
 [parallel]
-precommit: fmt-check clippy guardrails-fast
+precommit: rust-fast guardrails-fast
+
+# Incident: a script-only commit in a new worktree compiled the whole workspace for clippy, minutes for a change clippy never reads.
+rust-fast:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if base=$(git merge-base HEAD origin/main) && git diff --quiet "$base" -- crates Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml rustfmt.toml .cargo; then
+      echo "skip fmt-check and clippy (this branch changes no Rust since ${base:0:10}; the forge's lint lane runs both)"
+    else
+      just fmt-check && just clippy
+    fi
 
 # Tier 2, every push: the full gate, and nothing the gate itself regenerated.
 prepush: (lane "check")
@@ -218,6 +235,7 @@ prerelease version:
 journeys:
     #!/usr/bin/env bash
     set -euo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just journeys
     # Incident: cargo stops at the first failing test binary, so red terminal journeys hid the
     # ignored tests of every binary after them for as long as postmerge stayed red.
     scripts/test_tmp.sh cargo test --workspace --no-fail-fast -- --ignored
@@ -265,12 +283,21 @@ tui-see *args:
 
 # The term host `just tui-see run <scene> --host term` plays scenes on: real Ghostty in the
 # yi-term image, and a static Linux yi built through zig for it to run.
-yi-term:
+yi-term: linux-yi
+    docker build -t yi-term:dev -t "yi-term:$(shasum -a 256 scripts/yi-term/Dockerfile | cut -c1-12)" scripts/yi-term
+
+# The remote-hosts design's first stage (#2760): a daemon in a Linux container behind sshd, joined
+# over an OpenSSH socket forward, printing the transport numbers its §12 judges SSH by.
+second-machine: linux-yi
+    docker build -q -t yi-second-machine:dev scripts/second-machine
+    scripts/test_tmp.sh cargo test -p yi-cli --test integration second_machine -- --ignored --nocapture
+
+# A static Linux yi for this machine's architecture, built through zig, for a container to run.
+linux-yi:
     #!/usr/bin/env bash
     set -euo pipefail
     arch=$(uname -m | sed 's/arm64/aarch64/')
     var=$(echo "$arch" | tr 'a-z' 'A-Z')
-    docker build -t yi-term:dev -t "yi-term:$(shasum -a 256 scripts/yi-term/Dockerfile | cut -c1-12)" scripts/yi-term
     export "CARGO_TARGET_${var}_UNKNOWN_LINUX_MUSL_LINKER=$PWD/scripts/zigcc.sh"
     export "CC_${arch}_unknown_linux_musl=$PWD/scripts/zigcc.sh" "AR_${arch}_unknown_linux_musl=$PWD/scripts/zigar.sh"
     export ZIG_TARGET="$arch-linux-musl" RUSTFLAGS="${RUSTFLAGS:-} -C link-self-contained=no"
@@ -336,7 +363,7 @@ commit subject *args:
 linux-clippy:
     python3 scripts/forge_pr.py linux-clippy
 push:
-    python3 scripts/forge_pr.py push
+    scripts/gate_slot.py python3 scripts/forge_pr.py push
 
 pr *args:
     python3 scripts/forge_pr.py pr "$@"
@@ -411,20 +438,24 @@ package-musl version target='x86_64-unknown-linux-musl':
       echo "package-musl: rustup target '$target' not installed -- run: rustup target add $target"
       exit 1
     }
-    command -v zig >/dev/null || {
-      echo "package-musl: zig not found -- install zig, or use musl-cross gcc / cargo-zigbuild instead"
-      exit 1
-    }
-    cargo_var=CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER
-    cc_var=CC_$(echo "$target" | tr '-' '_')
-    ar_var=AR_$(echo "$target" | tr '-' '_')
-    export "$cargo_var=$(pwd)/scripts/zigcc.sh"
-    export "$cc_var=$(pwd)/scripts/zigcc.sh"
-    export "$ar_var=$(pwd)/scripts/zigar.sh"
-    export ZIG_TARGET="${target%-unknown*}-${target##*-unknown-}"
-    # Incident: rustc's self-contained musl crt (rcrt1.o) and zig's crt1.o both
-    # define _start_c; zig supplies the crt, so rustc must not.
-    export RUSTFLAGS="${RUSTFLAGS:-} -C link-self-contained=no"
+    # Off a Mac, build_dist.sh links through cargo-zigbuild, which finds its own zig; the release
+    # runner has only python-zig. The shims below are the Mac's linker.
+    if [ "$(uname -s)" = Darwin ]; then
+      command -v zig >/dev/null || {
+        echo "package-musl: zig not found -- install zig, or use musl-cross gcc / cargo-zigbuild instead"
+        exit 1
+      }
+      cargo_var=CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER
+      cc_var=CC_$(echo "$target" | tr '-' '_')
+      ar_var=AR_$(echo "$target" | tr '-' '_')
+      export "$cargo_var=$(pwd)/scripts/zigcc.sh"
+      export "$cc_var=$(pwd)/scripts/zigcc.sh"
+      export "$ar_var=$(pwd)/scripts/zigar.sh"
+      export ZIG_TARGET="${target%-unknown*}-${target##*-unknown-}"
+      # Incident: rustc's self-contained musl crt (rcrt1.o) and zig's crt1.o both
+      # define _start_c; zig supplies the crt, so rustc must not.
+      export RUSTFLAGS="${RUSTFLAGS:-} -C link-self-contained=no"
+    fi
     scripts/build_dist.sh --target "$target"
     python3 scripts/check_elf.py "target/$target/dist/yi" "$target"
     scripts/package.sh {{version}} "$target"

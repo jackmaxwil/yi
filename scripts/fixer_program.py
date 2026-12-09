@@ -423,7 +423,7 @@ def recorded_cases():
     return bad
 
 
-def worker_stand_in(work, op, args, ends=None):
+def worker_stand_in(work, op, args, ends=None, told=None):
     """The bench's worker: no process, no model; its outcome is the worker's and is not compared. #15's first misses, so
     the pass tries it again a tier up, reading the row its miss wrote."""
     if args["pr"]["number"] == 15 and not MISSED:

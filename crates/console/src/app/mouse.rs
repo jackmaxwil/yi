@@ -220,6 +220,18 @@ impl App {
                 return self.review_pick(pane, pick);
             }
             Some((_, crate::render::Hit::Search)) => return self.begin_search(),
+            Some((_, crate::render::Hit::SessionOpen(pane, action))) => {
+                self.pending_close = None;
+                self.open_session_action(outbound, pane, action);
+                self.dirty = true;
+                return;
+            }
+            Some((_, crate::render::Hit::Offer(pane, action))) => {
+                self.pending_close = None;
+                self.choose_offer(outbound, pane, action);
+                self.dirty = true;
+                return;
+            }
             Some((_, crate::render::Hit::Improve(pane, position))) => {
                 self.pending_close = None;
                 return self.pick_rewrite(pane, position);

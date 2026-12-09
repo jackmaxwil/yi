@@ -633,9 +633,10 @@ async fn a_refused_allowed_call_asks_the_next_time() -> TestResult {
     Ok(())
 }
 
-/// `--yolo` granted everything: evals and harbor run there, and nothing contains them.
+/// `--yolo` turns off prompts, never the sandbox: a write outside the working tree is refused, with no
+/// person asked and no rule to grant it.
 #[tokio::test]
-async fn yolo_still_runs_uncontained() -> TestResult {
+async fn yolo_runs_contained_and_refuses_a_write_outside() -> TestResult {
     seatbelt()?;
     let (_root, project, sandbox, probe) = workspace("yi-seam-yolo")?;
     let outside = Probe::new(&probe, "yolo")?;
@@ -646,7 +647,11 @@ async fn yolo_still_runs_uncontained() -> TestResult {
         ..BrokerSetup::default()
     };
     let results = run_held(&project, &project, sandbox, &[&command], gate).await?;
-    assert!(escape.exists(), "yolo runs outside: {}", results[0]);
+    assert!(
+        !escape.exists() && results[0].contains("sandbox refused"),
+        "yolo runs contained: {}",
+        results[0]
+    );
     Ok(())
 }
 

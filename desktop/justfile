@@ -74,7 +74,7 @@ feel:
     cargo test --release -p yi-desktop --features tooling --test feel -- --test-threads=1 --nocapture | grep '^feel '
 
 # The same conversation in a real window with every frame logged: frames a second and late
-# frames a phase. It takes the keyboard for about twelve seconds; a covered window draws nothing.
+# frames a phase. It takes the keyboard for about twenty seconds; a covered window draws nothing.
 feel-live *ARGS:
     {{py}} tools/harness/feel.py {{ARGS}}
 

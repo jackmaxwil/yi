@@ -10,10 +10,14 @@ const RESOURCE_DIRS: [&str; 4] = [".yi", ".agents", ".pi", ".claude"];
 
 pub fn resource_roots(cwd: &Path, home: &Path, kind: &str) -> Vec<PathBuf> {
     let mut roots = Vec::with_capacity(RESOURCE_DIRS.len().saturating_mul(2));
-    for base in [cwd, home] {
-        for dir in RESOURCE_DIRS {
-            roots.push(base.join(dir).join(kind));
+    for dir in RESOURCE_DIRS {
+        roots.push(cwd.join(dir).join(kind));
+        if kind == "skills" && dir == ".yi" {
+            roots.push(cwd.join(".ruler/skills"));
         }
+    }
+    for dir in RESOURCE_DIRS {
+        roots.push(home.join(dir).join(kind));
     }
     roots
 }
@@ -61,18 +65,73 @@ impl TrustGate {
     }
 
     pub fn grant(&self, root: &Path, sources: &[(String, String)]) -> Result<(), String> {
-        let mut table = self.table();
-        let mut entry = Map::new();
-        for (source, content) in sources {
-            entry.insert(source.clone(), Value::String(content_hash(content)));
-        }
-        table.insert(root.display().to_string(), Value::Object(entry));
-        write_table(&self.path, &table)
+        self.update(|table| {
+            let mut entry = Map::new();
+            let kept = table
+                .get(&root.display().to_string())
+                .and_then(Value::as_object);
+            for (source, hash) in kept
+                .into_iter()
+                .flatten()
+                .filter(|(source, _)| source.starts_with("skill:"))
+            {
+                entry.insert(source.clone(), hash.clone());
+            }
+            for (source, content) in sources {
+                entry.insert(source.clone(), Value::String(content_hash(content)));
+            }
+            table.insert(root.display().to_string(), Value::Object(entry));
+        })
     }
 
     pub fn revoke(&self, root: &Path) -> Result<(), String> {
+        self.update(|table| {
+            table.remove(&root.display().to_string());
+        })
+    }
+
+    pub fn grant_skill(&self, root: &Path, name: &str, source: &str) -> Result<(), String> {
+        let source_key = format!("skill:{name}");
+        let digest = content_hash(source);
+        self.update(|table| {
+            let entry = (table.entry(root.display().to_string()))
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(map) = entry.as_object_mut() {
+                map.insert(source_key.clone(), Value::String(digest.clone()));
+            }
+        })
+    }
+
+    pub fn revoke_skill(&self, root: &Path, name: &str) -> Result<(), String> {
+        self.update(|table| {
+            let root = root.display().to_string();
+            if let Some(map) = table.get_mut(&root).and_then(Value::as_object_mut) {
+                map.remove(&format!("skill:{name}"));
+                if map.is_empty() {
+                    table.remove(&root);
+                }
+            }
+        })
+    }
+
+    pub fn trust_skill(&self, root: &Path, name: &str, source: &str) -> Trust {
+        self.trust_of(root, &format!("skill:{name}"), source)
+    }
+
+    fn update(&self, mutate: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let lock = (std::fs::OpenOptions::new())
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.with_extension("lock"))
+            .map_err(|error| error.to_string())?;
+        lock.lock().map_err(|error| error.to_string())?;
         let mut table = self.table();
-        table.remove(&root.display().to_string());
+        mutate(&mut table);
         write_table(&self.path, &table)
     }
 
@@ -95,7 +154,10 @@ fn write_table(path: &Path, table: &Map<String, Value>) -> Result<(), String> {
     }
     let body = serde_json::to_string_pretty(&Value::Object(table.clone()))
         .map_err(|error| error.to_string())?;
-    std::fs::write(path, body).map_err(|error| error.to_string())
+    let nonce = yi_session::now_ms();
+    let temporary = path.with_extension(format!("tmp-{}-{nonce}", std::process::id()));
+    std::fs::write(&temporary, body).map_err(|error| error.to_string())?;
+    std::fs::rename(&temporary, path).map_err(|error| error.to_string())
 }
 
 pub use crate::fetch::content_hash;
@@ -275,12 +337,6 @@ pub fn contributions(cwd: &Path, home: &Path) -> Vec<(String, String)> {
     }
     for (name, body) in pack_files(cwd) {
         found.push((format!("extensions/{name}"), body));
-    }
-    for source in crate::claude_hooks::PROJECT_FILES {
-        let content = std::fs::read_to_string(root.join(source)).unwrap_or_default();
-        if crate::claude_hooks::carries_hooks(&content) {
-            found.push((source.to_owned(), content));
-        }
     }
     found
 }
