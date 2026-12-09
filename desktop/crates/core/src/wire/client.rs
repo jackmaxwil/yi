@@ -52,11 +52,9 @@ pub trait Link: Send {
     /// The error is what the app is told while there is no connection.
     fn open(&mut self) -> Result<Stream, Down>;
 
-    /// The host's name when the link reaches another machine; none for this machine's own
-    /// daemon, whose folders and offline behaviour are the Mac's. The app reads it once.
-    fn far(&self) -> Option<String> {
-        None
-    }
+    /// The host's name when the link reaches another machine, a Unix socket forwarded from one
+    /// included; none for this machine's own daemon. No default: far fails toward sending late.
+    fn far(&self) -> Option<String>;
 }
 
 /// One open connection, in halves.
@@ -134,6 +132,11 @@ impl Link for UnixLink {
                 shut.shutdown(Shutdown::Both).ok();
             }),
         })
+    }
+
+    /// The socket the daemon on this machine listens on.
+    fn far(&self) -> Option<String> {
+        None
     }
 }
 

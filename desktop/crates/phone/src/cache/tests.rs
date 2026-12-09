@@ -109,7 +109,7 @@ fn a_full_cache_drops_its_oldest_session_whole_and_says_so() -> Check {
         shared.0 = Some(Arc::new(Mutex::new(cache)));
         let said = line(&held);
         let want =
-            dropped.then(|| "1 saved sessions dropped whole, past the 0 MiB bound".to_owned());
+            dropped.then(|| "1 saved session dropped whole, past the 0 MiB bound".to_owned());
         assert_eq!(said, want);
         drop(held);
         fs::remove_dir_all(dir)?;
@@ -146,6 +146,30 @@ fn a_line_a_crash_cut_short_is_cut_off_and_the_next_append_plays() -> Check {
         3,
         "the replay's two and the commit's one"
     );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_far_host_not_yet_tried_is_connecting_and_one_that_failed_is_unreachable() -> Check {
+    let dir = folder("connecting")?;
+    let (mut cache, _) = Cache::open(dir.clone(), (u64::MAX, u64::MAX), ticking());
+    cache.take(frame(NEWER)?.as_bytes());
+    let hub = Hub::new(yd_panes::registry::PANES, Vec::new());
+    let mut held = hub.try_borrow_mut()?;
+    let shared = held.panes.get_mut::<Shared>(None).ok_or("no slot")?;
+    shared.0 = Some(Arc::new(Mutex::new(cache)));
+    held.model.wire.far = Some("studio".to_owned());
+    let connecting = "connecting to studio · saved just now";
+    assert_eq!(line(&held).as_deref(), Some(connecting));
+    let why = Down::Closed("no route to host".to_owned());
+    held.model.wire.link = state::Link::Down {
+        why,
+        since: Millis(1),
+    };
+    let gone = "studio is unreachable · read only, saved just now";
+    assert_eq!(line(&held).as_deref(), Some(gone));
+    drop(held);
     fs::remove_dir_all(dir)?;
     Ok(())
 }

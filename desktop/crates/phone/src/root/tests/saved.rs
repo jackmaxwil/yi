@@ -16,6 +16,7 @@ use crate::cache;
 /// resume from 0 and a second turn, a resume from that resume's `replayedTo`, a whole resume.
 const CURSOR: &str = include_str!("../../../../../fixtures/wire/resume-cursor.jsonl");
 const SESSION: &str = "01a25c88-55a7-7d41-ad8a-39f33a956b5d";
+const HOST: &str = "studio";
 
 fn rows(from: usize, to: usize) -> Result<Vec<(bool, Value)>, Box<dyn Error>> {
     let rows = CURSOR
@@ -29,8 +30,8 @@ fn rows(from: usize, to: usize) -> Result<Vec<(bool, Value)>, Box<dyn Error>> {
     Ok(rows.collect::<Result<Vec<_>, serde_json::Error>>()?)
 }
 
-/// A link that only reads: the second connection's frames as the host sent them.
-struct Heard(Vec<u8>);
+/// A link that only reads: the second connection's frames as host `.1` sent them.
+struct Heard(Vec<u8>, &'static str);
 
 impl Link for Heard {
     fn open(&mut self) -> Result<Stream, Down> {
@@ -41,6 +42,10 @@ impl Link for Heard {
             write: Box::new(std::io::sink()),
             close,
         })
+    }
+
+    fn far(&self) -> Option<String> {
+        Some(self.1.to_owned())
     }
 }
 
@@ -89,7 +94,7 @@ impl Link for Far {
     }
 
     fn far(&self) -> Option<String> {
-        Some("studio".to_owned())
+        Some(HOST.to_owned())
     }
 }
 
@@ -140,10 +145,25 @@ fn relaunched_with_no_route_the_last_state_shows_read_only_and_nothing_is_sent()
         .flat_map(|(_, frame)| format!("{frame}\n").into_bytes())
         .collect();
     let mut first = init();
-    let mut link = cache::keep(&mut first, dir.clone(), Box::new(Heard(heard)), later());
+    let mut link = cache::keep(
+        &mut first,
+        dir.clone(),
+        Box::new(Heard(heard, HOST)),
+        later(),
+    );
     let mut read = link.open().map_err(|why| why.to_string())?.read;
     let mut chunk = [0_u8; 777];
     while read.read(&mut chunk)? > 0 {}
+    // A second paired host has a folder of its own.
+    let mut other = init();
+    cache::keep(
+        &mut other,
+        dir.clone(),
+        Box::new(Heard(Vec::new(), "attic")),
+        later(),
+    );
+    let shown = other.hub.try_borrow()?.model.wire.threads.len();
+    assert_eq!(shown, 0, "another host's sessions show");
 
     // The second launch, offline.
     let up = Arc::new(AtomicBool::new(false));
