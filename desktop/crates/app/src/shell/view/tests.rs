@@ -26,23 +26,36 @@ mod colour;
 mod design;
 mod docking;
 mod dragged;
+mod editor;
 mod environment;
 mod fill;
 mod first_look;
+mod history;
+mod home;
 mod ipython;
 mod joined;
 mod kept;
+mod lists;
 mod narrow;
 mod opens;
+mod options;
 mod outside;
 mod panes;
+mod paste;
+mod pasted_image;
 mod peek;
+mod pinned;
 mod places;
 mod pointed;
 mod project;
 mod replay;
+mod rewrite;
 mod sidebar;
+mod slash;
+mod spelling;
 mod steps;
+mod stop;
+mod suggest;
 mod tabs;
 mod tools;
 
@@ -685,6 +698,16 @@ fn every_built_pane_of_everything_draws_its_own_mockup_state() -> Check {
         !e.exiting && key.ends_with(".pane-tab-bar")
     });
     assert_eq!(bars.count(), 8, "one tab bar a pane");
+    Ok(())
+}
+
+#[test]
+fn the_status_bar_counts_changed_paths_beside_the_branch_and_the_cache_share() -> Check {
+    let shown = runtime("shell/cached")?.elements();
+    let bar = row_text(&shown, "shell.status-bar")?;
+    assert!(bar.contains("rate-limit-uploads +2 ↑2 ↓0"), "{bar:?}");
+    // The five recorded requests held 24,400 tokens, 18,400 of them read from cache.
+    assert!(bar.contains("75% cached"), "{bar:?}");
     Ok(())
 }
 

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::user_config::read_config;
+use crate::user_config::{last_good, read_at, read_config};
 use crate::{Args, effective_cwd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ struct Site {
 type Check = fn(&Site) -> Finding;
 
 /// The rows, in the order a reader wants them: what the process is, then what it owns.
-const ROWS: [(&str, Check); 18] = [
+const ROWS: [(&str, Check); 19] = [
     ("host", host_environment),
     ("home", home_absolute),
     ("config", config_parses),
@@ -64,6 +64,7 @@ const ROWS: [(&str, Check); 18] = [
     ("plugins", plugins_pinned),
     ("tls", tls_negotiated),
     ("exec-tools", exec_tools),
+    ("last-good", config_last_good),
 ];
 
 fn claude_memory(site: &Site) -> Finding {
@@ -106,6 +107,19 @@ fn config_parses(site: &Site) -> Finding {
     }
 }
 
+fn config_last_good(site: &Site) -> Finding {
+    let shadow = yi_runtime::settings::last_good_path(&site.home);
+    match read_config(&site.home).map(|_| read_at(&shadow)) {
+        Ok(Ok((_, Some(_)))) => ok(format!("{} loads", shadow.display())),
+        Ok(Ok((_, None))) => ok("none kept yet; the next start that loads config.json keeps one"),
+        Ok(Err(error)) => fail(format!("{error}; this build has no copy to start on")),
+        Err(error) => match last_good(&site.home, error) {
+            Ok((_, text)) => fail(text),
+            Err(_) => fail("no copy loads, so Yi does not start until config.json does"),
+        },
+    }
+}
+
 fn classifier_answers(site: &Site) -> Finding {
     let Ok((config, _)) = read_config(&site.home) else {
         return ok("see config");
@@ -127,7 +141,7 @@ fn classifier_answers(site: &Site) -> Finding {
     };
     match yi_runtime::classifier::probe(&at, Some(key.expose())) {
         Ok(ms) => ok(format!(
-            "{} at {} answered in {ms} ms; typed messages, judged commands and the working directory leave the machine",
+            "{} at {} answered in {ms} ms; judged commands, the working directory and screened outside text leave the machine",
             at.model, at.url
         )),
         Err(error) => fail(format!(
