@@ -10,10 +10,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use yi_types::acp_method::{AcpWorkerReplaceParams, AcpWorkerReplaceResult};
+use yi_types::acp_method::{AcpWorkerReplaceParams, AcpWorkerReplaceResult, AcpWorkerWake};
 
 use crate::AcpState;
 use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_frame};
+
+mod trial;
 
 pub(crate) const BUSY: i64 = -32000;
 const INVALID_PARAMS: i64 = -32602;
@@ -27,6 +29,8 @@ const RESTORE_ID: &str = "restore_";
 #[derive(Default)]
 pub(crate) struct Swaps {
     pub(crate) binaries: HashMap<String, PathBuf>,
+    /// The roots whose override is a trial build; dropping one removes its pinned file.
+    pub(crate) trials: HashMap<String, trial::Trial>,
     pub(crate) next_generation: u64,
     next_id: u64,
     active: HashMap<String, Swap>,
@@ -46,7 +50,11 @@ pub(crate) struct Swaps {
 
 impl Swaps {
     pub(crate) fn active_root(&self) -> Option<&str> {
-        self.active.keys().next().map(String::as_str)
+        let busy = self
+            .active
+            .iter()
+            .find(|(_, swap)| swap.stage != Stage::Held);
+        busy.map(|(root, _)| root.as_str())
     }
 
     pub(crate) fn fresh_id(&mut self) -> u64 {
@@ -60,15 +68,24 @@ struct Swap {
     generation: u64,
     binary: PathBuf,
     client: ClientId,
-    request: Value,
+    /// Taken once a held replace is answered with what it waits on; later news is a notice.
+    request: Option<Value>,
     slash: bool,
     stage: Stage,
     sessions: Vec<String>,
     retiring: Option<tokio::process::Child>,
+    asked: AcpWorkerReplaceParams,
+    /// What the answer and `/update status` call the build: its path, or the trial's commit.
+    label: String,
+    trial: Option<trial::Trial>,
+    superseded: Option<u64>,
+    /// The sentence a replace that fell back to the installed build ends with.
+    fell_back: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
+    Held,
     Preparing,
     Exiting,
     Restoring,
@@ -213,7 +230,11 @@ impl Supervisor {
     }
 
     pub(crate) fn swap_refusal(&self, root: &str) -> Option<String> {
-        let swap = self.swap.active.get(root)?;
+        let swap = self
+            .swap
+            .active
+            .get(root)
+            .filter(|swap| swap.stage != Stage::Held)?;
         Some(format!(
             "worker replacement {} is in progress for {root} (generation {} -> {}); nothing was sent; retry after _yi/worker_replaced",
             swap.id,
@@ -244,7 +265,7 @@ impl Supervisor {
         let refuse = |code: i64, why: String| Err((code, why));
         let asked: AcpWorkerReplaceParams = crate::method::parse(crate::method::params_of(frame));
         let own = self.swap.image.spawned().display().to_string();
-        let (root, binary) = match (asked.cwd, asked.binary) {
+        let (root, binary) = match (asked.cwd.clone(), asked.binary.clone()) {
             (Some(root), binary) => (root, binary.unwrap_or(own)),
             (None, None) if self.swap.image.stale().is_none() => {
                 let path = self.swap.image.path().display();
@@ -262,18 +283,25 @@ impl Supervisor {
                 return self.told(client, id, slash, refuse(INVALID_PARAMS, refused));
             }
         };
-        if let Some(swap) = self.swap.active.get(&root) {
-            let busy = format!(
-                "worker replacement {} is already in progress for {root}",
-                swap.id
-            );
-            return self.told(client, id, slash, refuse(BUSY, busy));
-        }
+        let superseded = match self.swap.active.get(&root) {
+            Some(swap) if swap.stage == Stage::Held => Some(swap.id),
+            Some(swap) => {
+                let busy = format!(
+                    "worker replacement {} is already in progress for {root}",
+                    swap.id
+                );
+                return self.told(client, id, slash, refuse(BUSY, busy));
+            }
+            None => None,
+        };
         let binary = match executable(&binary) {
             Ok(binary) => binary,
             Err(refused) => return self.told(client, id, slash, refuse(INVALID_PARAMS, refused)),
         };
         let Some(generation) = self.workers.get(&root).map(|worker| worker.generation) else {
+            if slash {
+                return self.restart_dead(client, id, slash, &root);
+            }
             let mut served: Vec<&str> = self.workers.keys().map(String::as_str).collect();
             served.sort_unstable();
             let refused = format!(
@@ -283,6 +311,17 @@ impl Supervisor {
             return self.told(client, id, slash, refuse(INVALID_PARAMS, refused));
         };
         let replacement = self.swap.fresh_id();
+        let trial = match self.trial_of(&asked, &binary, replacement).await {
+            Ok(trial) => trial,
+            Err(why) => {
+                let refused = format!("{why}; nothing was replaced");
+                return self.told(client, id, slash, refuse(INVALID_PARAMS, refused));
+            }
+        };
+        let label = trial
+            .as_ref()
+            .map_or(binary.display().to_string(), trial::Trial::label);
+        let binary = trial.as_ref().map_or(binary, |trial| trial.pin.clone());
         self.swap.active.insert(
             root.clone(),
             Swap {
@@ -290,25 +329,40 @@ impl Supervisor {
                 generation,
                 binary,
                 client,
-                request: id,
+                request: Some(id),
                 slash,
                 stage: Stage::Preparing,
                 sessions: Vec::new(),
                 retiring: None,
+                asked,
+                label,
+                trial,
+                superseded,
+                fell_back: None,
             },
         );
+        self.prepare(&root).await;
+    }
+
+    /// Asks the old worker for its inventory; a held replace asks again on each retry.
+    async fn prepare(&mut self, root: &str) {
+        let Some(swap) = self.swap.active.get_mut(root) else {
+            return;
+        };
+        swap.stage = Stage::Preparing;
+        let (replacement, generation) = (swap.id, swap.generation);
         let prepare = json!({
             "jsonrpc": "2.0",
             "id": format!("{SWAP_ID}{replacement}"),
             "method": "_yi/prepare_replace",
             "params": {"replacementId": replacement, "generation": generation,
-                "acceptKernelLoss": asked.accept_kernel_loss},
+                "acceptKernelLoss": swap.asked.accept_kernel_loss},
         });
-        if !self.write_worker(&root, prepare.to_string()).await {
-            self.refuse_swap(&root, "the worker exited before it answered");
+        if !self.write_worker(root, prepare.to_string()).await {
+            self.refuse_swap(root, "the worker exited before it answered");
             return;
         }
-        self.schedule_timeout(&root, replacement, Stage::Preparing, PREPARE_TIMEOUT);
+        self.schedule_timeout(root, replacement, Stage::Preparing, PREPARE_TIMEOUT);
     }
 
     fn schedule_timeout(&self, root: &str, id: u64, stage: Stage, after: Duration) {
@@ -325,7 +379,7 @@ impl Supervisor {
         let Some(swap) = self.swap.active.get(root) else {
             return;
         };
-        let (id, stage) = (swap.id, swap.stage);
+        let (id, stage, held) = (swap.id, swap.stage, swap.asked.when_idle);
         let reply = frame.get("id").and_then(Value::as_str).unwrap_or("");
         match stage {
             Stage::Preparing if reply == format!("{SWAP_ID}{id}") => {
@@ -340,6 +394,9 @@ impl Supervisor {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    if held && !blockers.is_empty() {
+                        return self.hold(root, blockers);
+                    }
                     if blockers.is_empty() {
                         blockers.push(
                             frame
@@ -393,7 +450,7 @@ impl Supervisor {
                 let why = (!failed.is_empty()).then(|| failed.join("; "));
                 self.finish_swap(root, why);
             }
-            Stage::Preparing | Stage::Exiting | Stage::Restoring => {}
+            Stage::Held | Stage::Preparing | Stage::Exiting | Stage::Restoring => {}
         }
     }
 
@@ -404,53 +461,62 @@ impl Supervisor {
             return;
         };
         swap.stage = Stage::Restoring;
-        let (id, binary, sessions) = (swap.id, swap.binary.clone(), swap.sessions.clone());
+        let (binary, label) = (swap.binary.clone(), swap.label.clone());
         // Invariant: a slash line's answer lands before the panes resume, whose replay wipes it.
         let said = swap
             .slash
-            .then(|| format!("project {root} restarted on {}", binary.display()));
+            .then(|| format!("project {root} restarted on {label}"));
         if let Some(mut child) = swap.retiring.take() {
             let _reaped = child.start_kill();
         }
+        let trial = swap.trial.take();
         // Invariant: the server's own build is no override, since a successor never has this pin.
         if std::fs::canonicalize(self.swap.image.spawned()).is_ok_and(|own| own == binary) {
             self.swap.binaries.remove(root);
         } else {
             self.swap.binaries.insert(root.to_owned(), binary);
         }
-        if let Err(error) = self.spawn_worker(root) {
-            let why = format!("the requested binary could not serve {root}: {error}");
-            self.finish_swap(root, Some(why));
-            return;
+        match trial {
+            Some(trial) => drop(self.swap.trials.insert(root.to_owned(), trial)),
+            None => drop(self.swap.trials.remove(root)),
         }
-        if sessions.is_empty() {
-            self.finish_swap(root, None);
-            return;
-        }
+        let why = match self.spawn_worker(root) {
+            Ok(()) if self.restore_root(root, said).await => return,
+            Ok(()) => "the new worker exited before restoring".to_owned(),
+            Err(error) => error,
+        };
+        self.fall_back(root, why).await;
+    }
+
+    /// Asks the root's new worker to load the swap's sessions again, waking the one it names;
+    /// even none is asked, so a build that dies at once is caught before success is answered.
+    async fn restore_root(&mut self, root: &str, said: Option<String>) -> bool {
+        let Some(swap) = self.swap.active.get(root) else {
+            return true;
+        };
+        let id = swap.id;
         let restore = json!({
             "jsonrpc": "2.0",
             "id": format!("{RESTORE_ID}{id}"),
             "method": "_yi/restore",
-            "params": {"sessions": sessions, "said": said},
+            "params": {"sessions": swap.sessions, "said": said, "wake": swap.asked.wake},
         });
         if !self.write_worker(root, restore.to_string()).await {
-            self.finish_swap(
-                root,
-                Some("the new worker exited before restoring".to_owned()),
-            );
-            return;
+            return false;
         }
         self.schedule_timeout(root, id, Stage::Restoring, RESTORE_TIMEOUT);
+        true
     }
 
     /// Each timer is its own stage's deadline: one that fires after its stage passed is void.
-    pub(crate) fn swap_timeout(&mut self, root: &str, id: u64, stage: Stage) {
+    pub(crate) async fn swap_timeout(&mut self, root: &str, id: u64, stage: Stage) {
         let current =
             (self.swap.active.get(root)).is_some_and(|swap| swap.id == id && swap.stage == stage);
         if !current {
             return;
         }
         match stage {
+            Stage::Held => self.prepare(root).await,
             Stage::Preparing => {
                 let why = format!(
                     "the old worker did not answer within {} s",
@@ -473,7 +539,7 @@ impl Supervisor {
                     "the session restore did not answer within {} s",
                     RESTORE_TIMEOUT.as_secs()
                 );
-                self.finish_swap(root, Some(why));
+                self.fall_back(root, why).await;
             }
         }
     }
@@ -484,7 +550,7 @@ impl Supervisor {
             return;
         };
         let failed = format!("worker replacement failed for {root}: {why}");
-        self.told(swap.client, swap.request, swap.slash, Err((BUSY, failed)));
+        self.answer(root, swap, Err((BUSY, failed)));
     }
 
     /// A replacement that did not happen: the old worker keeps serving and its caller is told.
@@ -493,11 +559,11 @@ impl Supervisor {
             return;
         };
         let refused = format!("worker replacement refused for {root}: {why}; nothing was replaced");
-        self.told(swap.client, swap.request, swap.slash, Err((BUSY, refused)));
+        self.answer(root, swap, Err((BUSY, refused)));
     }
 
     /// A replacement that happened, with or without a restore failure: success is answered
-    /// only when every acknowledged session loaded again.
+    /// only when every acknowledged session loaded again on the build that was asked for.
     fn finish_swap(&mut self, root: &str, failed: Option<String>) {
         let Some(swap) = self.swap.active.remove(root) else {
             return;
@@ -506,26 +572,42 @@ impl Supervisor {
             .workers
             .get(root)
             .map_or(swap.generation, |worker| worker.generation);
-        let sessions = self.notify_replaced(root, to, &swap.binary);
-        if let Some(why) = failed {
+        let binary = self.swap.binaries.get(root).cloned();
+        let binary = binary.unwrap_or_else(|| self.swap.image.spawned().to_path_buf());
+        let sessions = self.notify_replaced(root, to, &binary);
+        if let Some(why) = failed.or_else(|| swap.fell_back.clone()) {
             let refused =
                 format!("worker replacement failed for {root}: {why}; generation {to} is serving");
-            return self.told(swap.client, swap.request, swap.slash, Err((BUSY, refused)));
+            return self.answer(root, swap, Err((BUSY, refused)));
         }
-        let (binary, loaded) = (swap.binary.display(), sessions.len());
-        let text = format!(
-            "project {root} restarted on {binary}, generation {} -> {to}; {loaded} session(s) loaded again",
+        let (label, loaded) = (&swap.label, sessions.len());
+        let mut text = format!(
+            "project {root} restarted on {label}, generation {} -> {to}; {loaded} session(s) loaded again",
             swap.generation
         );
+        if let Some(held) = swap.superseded {
+            text.push_str(&format!("; it replaced held replacement {held}"));
+        }
         let result = crate::method::worker_replace(AcpWorkerReplaceResult {
             replacement_id: swap.id,
             from: swap.generation,
             to,
-            binary: swap.binary.display().to_string(),
+            binary: binary.display().to_string(),
             sessions,
             extra: serde_json::Map::new(),
         });
-        self.told(swap.client, swap.request, swap.slash, Ok((result, text)));
+        self.answer(root, swap, Ok((result, text)));
+    }
+
+    /// The swap's request is answered; one already answered as held hears it as a notice.
+    fn answer(&self, root: &str, swap: Swap, answer: Result<(Value, String), (i64, String)>) {
+        match swap.request {
+            Some(id) => self.told(swap.client, id, swap.slash, answer),
+            None => {
+                let (Ok((_, text)) | Err((_, text))) = answer;
+                self.notice_root(root, &text);
+            }
+        }
     }
 
     /// A slash line is answered as `{text}`, which every client shows; a request, as its frame.
@@ -739,6 +821,19 @@ impl AcpState {
         if let Some(said) = said {
             let told = restored.iter().map(|id| (id.clone(), said.to_owned()));
             self.reloaded.extend(told);
+        }
+        let wake = params.get("wake").cloned().map(serde_json::from_value);
+        if let Some(Ok(AcpWorkerWake {
+            session_id, text, ..
+        })) = wake
+            && restored.contains(&session_id)
+        {
+            self.settle(&session_id);
+            if let Some(handle) = self.sessions.get(&session_id) {
+                let source = yi_types::message::HostSource::Restore;
+                let message = yi_types::message::AgentMessage::host_text(source, &text, 0);
+                let _delivery = handle.session.deliver(message, true);
+            }
         }
         json!({"sessions": restored, "failed": failed})
     }

@@ -23,6 +23,7 @@ pub mod settle;
 pub mod stage;
 pub mod toolchain;
 pub mod tree;
+pub mod trial;
 mod unlock;
 pub mod warm;
 

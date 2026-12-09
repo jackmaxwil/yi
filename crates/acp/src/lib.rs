@@ -21,6 +21,7 @@ mod rewrite;
 pub mod show;
 mod suggest;
 pub(crate) mod swap;
+mod trial;
 mod turn;
 pub mod update;
 
@@ -255,6 +256,7 @@ impl AcpState {
             lane.reattach();
         }
         self.relend(&session_id, &session);
+        (session.trial_slot()).set_swap(Some(self.swapper(&session_id)));
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);

@@ -10,6 +10,10 @@ impl Supervisor {
     /// Sends a worker's show to every client watching its session; with none, the worker is
     /// told at once. True when `frame` was a show and is dealt with.
     pub(super) fn worker_asked(&mut self, root: &str, frame: &Value, line: &str) -> bool {
+        if frame.get("method").and_then(Value::as_str) == Some("_yi/worker_replace") {
+            let _queued = (self.input).send(Input::WorkerReplace(root.to_owned(), frame.clone()));
+            return true;
+        }
         if frame.get("method").and_then(Value::as_str) != Some(SHOW_METHOD) {
             return self.ask_requester(root, frame) || self.ask_lender(root, frame, line);
         }
@@ -86,6 +90,31 @@ mod tests {
         assert!(reply.get("error").is_some(), "{reply}");
         assert!(sent.try_recv().is_err(), "and no client was sent it");
         assert!(supervisor.parked.is_empty() && supervisor.worker_requests.is_empty());
+        Ok(())
+    }
+
+    /// Dies with a session moving another project onto its build, or its worker left waiting:
+    /// a worker's replace moves its own root whatever it named, and is answered under its id.
+    #[tokio::test]
+    async fn a_workers_own_replace_names_only_its_root_and_is_answered_to_it() -> Result<(), String>
+    {
+        let mut supervisor = supervisor_with_rows();
+        let (input, mut inputs) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let params = json!({"cwd": "/elsewhere", "binary": "/bin/sh", "trial": "abc123"});
+        let frame = json!({"jsonrpc": "2.0", "id": "trial_s_0", "method": "_yi/worker_replace", "params": params});
+        supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+        let queued = inputs.try_recv().map_err(|_| "the replace was not taken")?;
+        supervisor.step(queued).await;
+        let wait = std::time::Duration::from_secs(10);
+        let Ok(Some(Input::WorkerReply(root, reply))) =
+            tokio::time::timeout(wait, inputs.recv()).await
+        else {
+            return Err("the worker was left waiting for its answer".to_owned());
+        };
+        assert_eq!((root.as_str(), &reply["id"]), ("/repo", &frame["id"]));
+        let refused = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(refused.starts_with("no worker serves /repo;"), "{reply}");
         Ok(())
     }
 

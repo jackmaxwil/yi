@@ -760,6 +760,34 @@ pub struct AcpWorkerReplaceParams {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub accept_kernel_loss: bool,
+    /// A per-root replace a blocker holds instead of refusing: it is answered at once with what
+    /// it waits on, and runs once the worker is idle.
+    #[serde(
+        rename = "whenIdle",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub when_idle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<AcpWorkerWake>,
+    /// The commit a trial build was made from: its file is pinned, and a server handover drops it.
+    #[serde(
+        default,
+        deserialize_with = "some_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trial: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The session a per-root replace starts a turn in once its sessions are loaded again, with the
+/// host message that turn reads; a replace that falls back says so in its place.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpWorkerWake {
+    pub session_id: String,
+    pub text: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

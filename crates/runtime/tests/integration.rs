@@ -144,6 +144,7 @@ mod todo_hint;
 mod todo_mirror;
 mod todo_ride;
 mod tree_verbs;
+mod trial;
 mod undo_to;
 mod wait_tool;
 mod wall_e2e;

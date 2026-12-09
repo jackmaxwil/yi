@@ -62,6 +62,7 @@ pub(crate) enum Input {
     WorkerLine(String, u64, Value, String),
     WorkerNotification(String, u64, String, Option<String>, String),
     WorkerReply(String, Value),
+    WorkerReplace(String, Value),
     WorkerClosed(String, u64),
     SwapTimeout(String, u64, crate::swap::Stage),
     Mail(Vec<Waiting>),
@@ -275,7 +276,7 @@ pub(crate) struct Supervisor {
     pub(crate) options: DaemonOptions,
     ledger: std::sync::mpsc::Sender<DaemonLedger>,
     pub(crate) workers: HashMap<String, Worker>,
-    clients: HashMap<ClientId, mpsc::Sender<String>>,
+    pub(crate) clients: HashMap<ClientId, mpsc::Sender<String>>,
     pub(crate) sessions: HashMap<String, SessionEntry>,
     woken: HashSet<(String, String)>,
     requests: HashMap<u64, ClientRequest>,
@@ -584,14 +585,18 @@ impl Supervisor {
             Input::WorkerReply(root, frame) => {
                 self.forward_response_to_worker(&root, frame).await;
             }
+            Input::WorkerReplace(root, frame) => self.replace_for_worker(&root, frame).await,
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;
+                } else if self.swap_restoring(&root, generation) {
+                    let why = "it exited before restoring the sessions".to_owned();
+                    self.fall_back(&root, why).await;
                 } else if self.serves(&root, generation) {
                     self.handle_worker_closed(root);
                 }
             }
-            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage),
+            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage).await,
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
             Input::Upgrade(_) | Input::Shutdown => {}

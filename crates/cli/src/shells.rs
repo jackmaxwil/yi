@@ -633,17 +633,20 @@ pub(crate) fn session_extensions(
             .and_then(|skills| skills.global.clone())
             .unwrap_or_default(),
         pointer: None,
-        source: (crate::config().yi.as_ref())
-            .and_then(|yi| yi.source.as_deref())
-            .and_then(|path| {
-                let path = path.strip_prefix("~/").map_or_else(
-                    || std::path::PathBuf::from(path),
-                    |rest| crate::home().join(rest),
-                );
-                yi_runtime::ext::source_line(&path, env!("ARCHITECTURE_VERSION"))
-            }),
+        source: yi_source()
+            .and_then(|path| yi_runtime::ext::source_line(&path, env!("ARCHITECTURE_VERSION"))),
         can_delegate: true,
     })
+}
+
+/// `yi.source` with a leading `~/` read as the home folder.
+pub(crate) fn yi_source() -> Option<std::path::PathBuf> {
+    let config = crate::config();
+    let path = config.yi.as_ref()?.source.as_deref()?;
+    Some(path.strip_prefix("~/").map_or_else(
+        || std::path::PathBuf::from(path),
+        |rest| crate::home().join(rest),
+    ))
 }
 
 #[cfg(all(test, feature = "tui"))]
