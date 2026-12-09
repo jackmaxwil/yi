@@ -45,7 +45,7 @@ fn disk(name: &str) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     std::fs::create_dir_all(panes.join(NAME))?;
     std::fs::create_dir_all(&trash)?;
     std::fs::write(panes.join(NAME).join("plugin.json"), MANIFEST)?;
-    std::fs::write(panes.join(NAME).join("pane.luau"), SOURCE)?;
+    std::fs::write(panes.join(NAME).join("pane.js"), SOURCE)?;
     Ok((panes, trash))
 }
 
@@ -94,7 +94,7 @@ fn remove_asks_first_then_moves_the_folder_to_the_trash() -> Check {
     assert!(row(&rt)?.is_some(), "the plugin on disk is listed");
     assert!(press(&mut rt, REMOVE)?);
     assert!(
-        panes.join(NAME).join("pane.luau").is_file(),
+        panes.join(NAME).join("pane.js").is_file(),
         "one press only asks"
     );
     let asked = row(&rt)?.ok_or("no row")?;
@@ -104,7 +104,7 @@ fn remove_asks_first_then_moves_the_folder_to_the_trash() -> Check {
         !panes.join(NAME).exists(),
         "the folder left the panes folder"
     );
-    let kept = std::fs::read_to_string(trash.join(NAME).join("pane.luau"))?;
+    let kept = std::fs::read_to_string(trash.join(NAME).join("pane.js"))?;
     assert_eq!(kept, SOURCE, "moved whole, nothing deleted");
     assert!(row(&rt)?.is_none(), "and it is no longer listed");
     Ok(())
