@@ -64,6 +64,7 @@ mod remote_login;
 mod rewrite_drive;
 mod root_words;
 mod rpc_protocol;
+mod second_machine;
 mod secret_box;
 mod secret_broker;
 mod secret_keep;
