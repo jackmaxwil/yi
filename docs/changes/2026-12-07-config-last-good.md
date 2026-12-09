@@ -1,4 +1,6 @@
 ---
+version: 0.1386.0
+decisions: D832
 issue: Closes #2716
 growth: +158 the start fallback, its notice on every surface, the value elision and the allow-entry check sit in user_config.rs beside the strict load they extend; weighed for deletion: a copy per build (refused, the version moves on every change and copies would pile up in ~/.yi), a `serve --check` flag (cut, `--version` already loads strictly), a TUI notice static (cut for the `TuiOptions` field the TUI already takes its launch inputs through), and `mcp_enabled` in main.rs (folded into its one caller)
 raise: tests +397, comments +12, crate acp +8, crate cli +122, crate console +1, crate runtime +24, crate tui +15, crate types +4

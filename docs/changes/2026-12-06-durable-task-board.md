@@ -1,4 +1,5 @@
 ---
+version: 0.1405.0
 issue: Refs #2682
 shares: #2705 the task board builds on the session-tools branch; this PR does not rework its lines
 shares: #2726 the task board adds additive board types and one runtime seam beside the rewind changes

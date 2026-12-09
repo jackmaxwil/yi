@@ -1,4 +1,5 @@
 ---
+version: 0.1365.0
 issue: Refs #2789
 ledger+: desktop app | Esc in a chat's composer while its turn runs says "Esc again stops the turn" and a second Esc in the same turn stops it, any other key forgetting the first, as Esc Esc does in the terminal; with the box empty an Esc still answers a waiting ask's card first (`shell::view::tests::stop::one_esc_says_a_second_stops_the_turn_and_the_second_does`, the `chat/esc-once` scene, T0)
 ---

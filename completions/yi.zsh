@@ -33,7 +33,7 @@ _yi() {
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
         'version:print the version'
-        'daemon:put a daemon on a machine over ssh, or show its state'
+        'daemon:put a daemon on a machine over ssh, upgrade it, show its state, or remove it'
         'update:replace this install from the latest release'
         'plugin:list, add, remove or sync pinned programs'
         'local:install, start, stop or remove a local inference engine'
@@ -108,7 +108,7 @@ _yi() {
                 host) _values 'subcommand' pair forget connect ;;
                 daemon) _values 'subcommand' pair unpair ;;
                 worker) _values 'subcommand' replace ;;
-                daemon) _values 'subcommand' send status ;;
+                daemon) _values 'subcommand' send status upgrade remove ;;
             esac
             ;;
     esac
