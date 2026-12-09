@@ -58,10 +58,10 @@ fn capped(
         );
         return (shown, Some(next));
     }
-    let listing = matches!(served_by, "session-transcript" | "session-since");
-    if !listing || text.len() <= LISTING_BYTES {
+    if !history_listing(served_by) || text.len() <= LISTING_BYTES {
         return (text, None);
     }
+    let base = page(input).ok().flatten().map_or(0, |page| page.offset);
     let total = text.lines().count();
     let (mut kept, mut used) = (0usize, 0usize);
     for line in text.lines() {
@@ -80,18 +80,35 @@ fn capped(
     } else {
         ""
     };
-    let next = (kept < total).then(|| kept.saturating_add(1));
+    let next = (kept < total).then(|| base.saturating_add(kept).saturating_add(1));
     let tail = match next {
         Some(next) => format!("read {url} with offset={next} and limit to page on"),
         None => "the one entry alone exceeds the cap and cannot be paged smaller; its id names a \
                  whole entry read"
             .to_owned(),
     };
-    let shown = format!(
-        "{}\n[… {kept} of {total} entries shown{clipped} · unpaged history cap {LISTING_BYTES} bytes · {tail}]",
-        shown.get(..cut).unwrap_or_default(),
-    );
-    (shown, next)
+    let row = match offset_alone(input) {
+        Some(from) => format!(
+            "[… {kept} entries shown from offset {from}{clipped} · an offset with no limit reads at most {LISTING_BYTES} bytes · {tail}]"
+        ),
+        None => format!(
+            "[… {kept} of {total} entries shown{clipped} · unpaged history cap {LISTING_BYTES} bytes · {tail}]"
+        ),
+    };
+    (
+        format!("{}\n{row}", shown.get(..cut).unwrap_or_default()),
+        next,
+    )
+}
+
+fn history_listing(served_by: &str) -> bool {
+    matches!(served_by, "session-transcript" | "session-since")
+}
+
+/// The `offset` a read named with no `limit`, the one read whose window nobody asked for.
+fn offset_alone(input: &Map<String, Value>) -> Option<&Value> {
+    let named = |key| input.get(key).filter(|value| !value.is_null());
+    named("offset").filter(|_| named("limit").is_none())
 }
 
 fn shown(
@@ -100,10 +117,12 @@ fn shown(
     (text, next): (String, Option<usize>),
     input: &Map<String, Value>,
 ) -> (String, Option<usize>) {
-    if let Some(next) = next.map(|next| next.saturating_add(1)) {
+    let more = next.map(|next| next.saturating_add(1));
+    let cut_by_bytes = history_listing(served_by) && text.len() > LISTING_BYTES;
+    if let Some(next) = more.filter(|_| !cut_by_bytes) {
         let unit = unit(url);
-        let row = match (input.get("offset"), input.get("limit")) {
-            (Some(from), None | Some(Value::Null)) => format!(
+        let row = match offset_alone(input) {
+            Some(from) => format!(
                 "[… {} {unit} shown from offset {from} · an offset with no limit reads at most {LISTING_BYTES} {unit} · read {url} with offset={next} and limit to page on]",
                 next.saturating_sub(
                     from.as_u64()
@@ -111,12 +130,12 @@ fn shown(
                         .unwrap_or(0)
                 )
             ),
-            _ => format!("[more from offset {next}; offset and limit count {unit} here]"),
+            None => format!("[more from offset {next}; offset and limit count {unit} here]"),
         };
         return (format!("{text}\n{row}"), Some(next));
     }
     let (text, next) = capped(url, served_by, text, input);
-    (resolver.fenced(url, text), next)
+    (resolver.fenced(url, text), next.or(more))
 }
 
 /// A far client's `read`: the session's own wall and the model's own cut rows, but no fetch-log
@@ -135,16 +154,23 @@ pub fn read_for_client(
     }
     let url =
         (asked.address.parse::<Url>()).map_err(|error| format!("{}: {error}", asked.address))?;
-    if let Some(broker) = broker {
-        let path = match url.scheme() {
-            Scheme::Local => url.path(),
-            _ => asked.address.as_str(),
-        };
-        let args = Map::from_iter([("path".to_owned(), Value::from(path))]);
-        let outcome = broker.decide_call("read", ToolKind::Read, false, "_yi/read", &args, None);
-        if !outcome.allowed {
-            return Err(format!("Permission denied: {}", outcome.reason));
+    let broker = broker.ok_or(
+        "_yi/read: this session has no permission broker to judge the read, and no read goes unjudged",
+    )?;
+    let path = match url.scheme() {
+        Scheme::Local => {
+            let folder = resolver.workspace().join(url.path());
+            if let Some(why) = above_store(resolver.workspace(), &url, &folder) {
+                return Err(format!("Permission denied: {why}"));
+            }
+            url.path()
         }
+        _ => asked.address.as_str(),
+    };
+    let args = Map::from_iter([("path".to_owned(), Value::from(path))]);
+    let outcome = broker.decide_unasked("read", ToolKind::Read, &args);
+    if !outcome.allowed {
+        return Err(format!("Permission denied: {}", outcome.reason));
     }
     let served = resolver.resolve(&url, page);
     let (text, served_by, next) = served.map_err(|error| error.to_string())?;
@@ -166,6 +192,10 @@ pub(super) fn listing(
     url: &Url,
     dir: &Path,
 ) -> Result<String, FetchError> {
+    if let Some(refusal) = above_store(checkout, url, dir) {
+        let url = url.to_string();
+        return Err(FetchError::Denied { url, refusal });
+    }
     let gate = yi_permission::ReadGate::new(&yi_permission::CatastrophicContext::detect(checkout));
     let judged = gate
         .open(dir, &wall.deny_read)
@@ -210,6 +240,17 @@ pub(super) fn listing(
         ));
     }
     Ok(rows.join("\n"))
+}
+
+/// A folder the read gate refuses only for a key store below it (a HOME inside the workspace):
+/// the refusal says so and how to go on, where "a protected path" read as if the folder were one.
+fn above_store(checkout: &Path, url: &Url, dir: &Path) -> Option<String> {
+    let gate = yi_permission::ReadGate::new(&yi_permission::CatastrophicContext::detect(checkout));
+    (dir.is_dir() && gate.holds_store_below(dir)).then(|| {
+        let at = url.to_string();
+        let sub = format!("{}/<name>/", at.trim_end_matches('/'));
+        format!("{} holds a key store below it, so no read lists it whole; list its subfolders one at a time, as {sub}", dir.display())
+    })
 }
 
 pub(super) fn address(input: &Map<String, Value>) -> Option<&str> {

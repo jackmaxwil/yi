@@ -25,5 +25,5 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
 - A client that shares no disk with the host reads through the worker, never a path of its own:
   `_yi/read {sessionId, address, offset?, limit?}` answers `{text, next?}` for any address the
   model's `read` takes (`local://src/lib.rs`; `local://.` lists the workspace, folders first with a
-  `/`) under that session's wall and permission rules, which refuse by name. Past 51,200 bytes the text ends in the
+  `/`) under that session's wall and the same permission decision as the model's `read`, which never asks a far client: a read that would ask is refused, naming why. Past 51,200 bytes the text ends in the
   model's `[…]` cut row, and `next` is the `offset` that reads on.

@@ -213,7 +213,11 @@ pub fn decide(
                 };
             }
             ConfigRuleAction::Ask => {
-                return ask(call, "a configured rule requires confirmation");
+                let why = format!(
+                    "configured rule `{}` requires confirmation",
+                    rule.pattern.glob()
+                );
+                return ask(call, &why);
             }
             ConfigRuleAction::Deny => {}
         }

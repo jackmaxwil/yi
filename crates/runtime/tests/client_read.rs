@@ -12,12 +12,32 @@ use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn read(resolver: &Resolver, asked: Value) -> Result<AcpReadResult, String> {
-    read_for_client(resolver, &asked, None)
+/// A far client of one workspace: its resolver, and a broker with no rules judging each read.
+struct Client {
+    resolver: Arc<Resolver>,
+    broker: yi_runtime::PermissionBroker,
 }
 
-fn at(resolver: &Resolver, address: &str) -> Result<AcpReadResult, String> {
-    read(resolver, json!({ "address": address }))
+impl Client {
+    fn new(ws: &std::path::Path, wall: Wall) -> Self {
+        Self::of(Arc::new(Resolver::new(ws.to_path_buf(), wall)), ws)
+    }
+
+    fn of(resolver: Arc<Resolver>, ws: &std::path::Path) -> Self {
+        let (events, _events) = tokio::sync::broadcast::channel(8);
+        let mode = yi_runtime::PermissionMode::Auto;
+        let broker =
+            yi_runtime::PermissionBroker::new(mode, ws.to_path_buf(), Vec::new(), None, events);
+        Self { resolver, broker }
+    }
+
+    fn read(&self, asked: Value) -> Result<AcpReadResult, String> {
+        read_for_client(&self.resolver, &asked, Some(&self.broker))
+    }
+
+    fn at(&self, address: &str) -> Result<AcpReadResult, String> {
+        self.read(json!({ "address": address }))
+    }
 }
 
 /// A session wired as `yi` wires one; a child is linked to `parent`'s host as a spawn links it.
@@ -76,16 +96,12 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
         ("walled", wired(&root, walled, None)),
     ];
     for (role, host) in roles {
-        let resolver = host.resolver().ok_or("attach_runtime set no resolver")?;
-        assert_eq!(
-            at(&resolver, "local://notes.txt")?.text,
-            "notes\n",
-            "{role}"
+        let client = Client::of(
+            host.resolver().ok_or("attach_runtime set no resolver")?,
+            &ws,
         );
-        let (listed, secret) = (
-            at(&resolver, "local://.")?,
-            at(&resolver, "local://secret/key.txt"),
-        );
+        assert_eq!(client.at("local://notes.txt")?.text, "notes\n", "{role}");
+        let (listed, secret) = (client.at("local://.")?, client.at("local://secret/key.txt"));
         if role == "walled" {
             let refused = secret.err().ok_or("the walled read was served")?;
             assert!(refused.contains("deny_read"), "{role}: {refused}");
@@ -117,7 +133,7 @@ fn a_walled_path_is_refused_under_every_spelling() -> TestResult {
         deny_read: vec![ws.join("secret")],
         ..Wall::default()
     };
-    let resolver = Resolver::new(ws.to_path_buf(), wall);
+    let client = Client::new(&ws, wall);
     let absolute = format!("local://{}/secret/key.txt", ws.display());
     for spelling in [
         "local://secret/key.txt",
@@ -141,7 +157,8 @@ fn a_walled_path_is_refused_under_every_spelling() -> TestResult {
         "local://sub/../.git/",
         absolute.as_str(),
     ] {
-        let refused = at(&resolver, spelling)
+        let refused = client
+            .at(spelling)
             .err()
             .ok_or(format!("{spelling} was served"))?;
         let behind = ["hunter2", "objects/", "refs/", "\nkey.txt", "description"];
@@ -151,9 +168,10 @@ fn a_walled_path_is_refused_under_every_spelling() -> TestResult {
         );
     }
     let row = "[… 3 of 7 entries listed · 4 behind this session's deny_read or the read gate (a key store, the workspace .git, a device); no call lists them this run]";
-    let listed = at(&resolver, "local://.")?.text;
+    let listed = client.at("local://.")?.text;
     assert_eq!(listed, format!("alias/\npub/\nsub/\n{row}"));
-    let unnamed = read(&resolver, json!({ "address": 7 }))
+    let unnamed = client
+        .read(json!({ "address": 7 }))
         .err()
         .ok_or("no address was served")?;
     assert!(unnamed.contains("\"address\""), "{unnamed}");
@@ -169,14 +187,28 @@ fn a_named_pipe_is_refused_before_it_is_opened() -> TestResult {
         .arg(ws.join("pipe"))
         .status()?;
     assert!(made.success());
-    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let client = Client::new(&ws, Wall::default());
     let (answered, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || answered.send(at(&resolver, "local://pipe")));
+    std::thread::spawn(move || answered.send(client.at("local://pipe")));
     let waited = answer.recv_timeout(std::time::Duration::from_secs(10));
     let refused = (waited.map_err(|_| "the read of a pipe never answered")?)
         .err()
         .ok_or("the pipe was read")?;
     assert!(refused.contains("not a regular file"), "{refused}");
+    crate::git_lane::git(&ws, &["init", "-q"])?;
+    let made = yi_tools::keyless_command("mkfifo")
+        .arg(ws.join(".git/pipe"))
+        .status()?;
+    assert!(made.success());
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let guarded = resolver
+        .fetch(&"local://.git/pipe".parse()?)
+        .err()
+        .ok_or("a .git pipe was read")?;
+    assert!(
+        guarded.to_string().contains("protected path"),
+        "the gate speaks first: {guarded}"
+    );
     Ok(())
 }
 
@@ -186,10 +218,10 @@ fn a_named_pipe_is_refused_before_it_is_opened() -> TestResult {
 fn a_file_at_the_cap_is_whole_and_past_it_is_cut_and_pages_on() -> TestResult {
     const CAP: usize = 50 * 1024;
     let ws = Scratch::new("yi-client-read-cap")?;
-    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let client = Client::new(&ws, Wall::default());
     for body in ["x".repeat(CAP - 1), "x".repeat(CAP)] {
         std::fs::write(ws.join("whole.txt"), &body)?;
-        let whole = at(&resolver, "local://whole.txt")?;
+        let whole = client.at("local://whole.txt")?;
         assert_eq!((whole.text.len(), whole.next), (body.len(), None));
     }
     let trace = include_str!("../../tools/tests/fixtures/view/recursion-traceback.txt");
@@ -201,7 +233,7 @@ fn a_file_at_the_cap_is_whole_and_past_it_is_cut_and_pages_on() -> TestResult {
     ] {
         std::fs::write(ws.join(name), &body)?;
         let kept = body.floor_char_boundary(CAP);
-        let first = at(&resolver, &format!("local://{name}"))?;
+        let first = client.at(&format!("local://{name}"))?;
         let row = format!(
             "[\u{2026} {kept} of {} bytes shown \u{b7} unpaged local cap 51200 bytes \u{b7} read local://{name} with offset={} and limit to page on]",
             body.len(),
@@ -211,10 +243,7 @@ fn a_file_at_the_cap_is_whole_and_past_it_is_cut_and_pages_on() -> TestResult {
         assert_eq!(first.text, format!("{head}\n{row}"), "{name}");
         let next = first.next.ok_or(format!("{name}: no next"))?;
         assert_eq!(next, u64::try_from(kept + 1)?, "{name}");
-        let rest = read(
-            &resolver,
-            json!({ "address": format!("local://{name}"), "offset": next }),
-        )?;
+        let rest = client.read(json!({ "address": format!("local://{name}"), "offset": next }))?;
         assert_eq!((format!("{head}{}", rest.text), rest.next), (body, None));
     }
     Ok(())
@@ -226,13 +255,13 @@ fn a_file_at_the_cap_is_whole_and_past_it_is_cut_and_pages_on() -> TestResult {
 fn an_offset_with_no_limit_is_held_to_the_cap() -> TestResult {
     const CAP: usize = 50 * 1024;
     let ws = Scratch::new("yi-client-read-offset")?;
-    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let client = Client::new(&ws, Wall::default());
     let from = |name: &str| json!({ "address": format!("local://{name}"), "offset": 2 });
     std::fs::write(ws.join("at.txt"), "x".repeat(CAP + 1))?;
-    let whole = read(&resolver, from("at.txt"))?;
+    let whole = client.read(from("at.txt"))?;
     assert_eq!((whole.text.len(), whole.next), (CAP, None));
     std::fs::write(ws.join("past.txt"), "x".repeat(CAP + 2))?;
-    let cut = read(&resolver, from("past.txt"))?;
+    let cut = client.read(from("past.txt"))?;
     let row = "[… 51200 bytes shown from offset 2 · an offset with no limit reads at most 51200 bytes · read local://past.txt with offset=51202 and limit to page on]";
     assert_eq!(cut.text, format!("{}\n{row}", "x".repeat(CAP)));
     assert_eq!(cut.next, Some(51_202));
@@ -246,8 +275,8 @@ fn a_folder_past_the_cap_is_cut_between_names() -> TestResult {
     for n in 0..1000 {
         std::fs::write(ws.join(format!("{n:0>59}x")), "")?;
     }
-    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
-    let first = at(&resolver, "local://.")?;
+    let client = Client::new(&ws, Wall::default());
+    let first = client.at("local://.")?;
     let (names, row) = first.text.rsplit_once('\n').ok_or("no cut row")?;
     assert!(names.lines().all(|name| name.len() == 60), "{row}");
     assert!(
@@ -256,7 +285,7 @@ fn a_folder_past_the_cap_is_cut_between_names() -> TestResult {
     );
     let asked = json!({ "address": "local://.", "offset": first.next, "limit": 60 });
     assert_eq!(
-        read(&resolver, asked)?.text.lines().next().map(str::len),
+        client.read(asked)?.text.lines().next().map(str::len),
         Some(60)
     );
     Ok(())
@@ -267,17 +296,17 @@ fn a_folder_past_the_cap_is_cut_between_names() -> TestResult {
 #[test]
 fn sixty_reads_of_one_new_file_all_succeed_and_log_nothing() -> TestResult {
     let ws = Scratch::new("yi-client-read-threads")?;
-    let resolver = Arc::new(Resolver::new(ws.to_path_buf(), Wall::default()));
+    let client = Client::new(&ws, Wall::default());
     let body = "fresh\u{e9}\n".repeat(400);
     std::fs::write(ws.join("new.txt"), &body)?;
     let barrier = Arc::new(Barrier::new(60));
     let reads = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..60)
             .map(|_| {
-                let (resolver, barrier) = (Arc::clone(&resolver), Arc::clone(&barrier));
+                let (client, barrier) = (&client, Arc::clone(&barrier));
                 scope.spawn(move || {
                     barrier.wait();
-                    at(&resolver, "local://new.txt")
+                    client.at("local://new.txt")
                 })
             })
             .collect();
@@ -290,7 +319,7 @@ fn sixty_reads_of_one_new_file_all_succeed_and_log_nothing() -> TestResult {
         let read = read.map_err(|_| "a reader thread panicked")??;
         assert_eq!(read.text, body);
     }
-    assert!(resolver.log().records().is_empty());
+    assert!(client.resolver.log().records().is_empty());
     Ok(())
 }
 
@@ -315,5 +344,57 @@ fn a_users_deny_rule_binds_a_client_read() -> TestResult {
     let named = refused.contains("denied by configured rule `*.env`");
     assert!(named && !refused.contains("hunter2"), "{refused}");
     assert_eq!(ask("local://notes.txt")?.text, "notes\n");
+    Ok(())
+}
+
+/// A client read never asks: an ask rule refuses it by name, so no "always" a client gives can
+/// unlock the model's read, which still asks; it had asked the client and kept its "always".
+#[test]
+fn an_ask_rule_refuses_a_client_read_and_the_models_read_still_asks() -> TestResult {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use yi_runtime::{AskOutcome, Asker, ConfigRule, ConfigRuleAction, PermissionBroker};
+    let ws = Scratch::new("yi-client-read-ask")?;
+    std::fs::write(ws.join(".env"), "TOKEN=hunter2\n")?;
+    let asked = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&asked);
+    let asker: Asker = Arc::new(move |_: &yi_runtime::PermissionAsk<'_>| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        AskOutcome::AllowAlways(0)
+    });
+    let rule = ConfigRule::new("read", "*.env", ConfigRuleAction::Ask)?;
+    let (events, _events) = tokio::sync::broadcast::channel(8);
+    let mode = yi_runtime::PermissionMode::Auto;
+    let broker = PermissionBroker::new(mode, ws.to_path_buf(), vec![rule], Some(asker), events);
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let asked_for = json!({ "address": "local://.env" });
+    let refused = read_for_client(&resolver, &asked_for, Some(&broker));
+    let refused = refused.err().ok_or("the asked file was served")?;
+    assert!(
+        refused.contains("`*.env`") && refused.contains("never asks"),
+        "{refused}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the client read asked");
+    let args = serde_json::Map::from_iter([("path".to_owned(), Value::from(".env"))]);
+    let model = broker.decide_call("read", yi_tools::ToolKind::Read, false, "c1", &args, None);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the model's read did not ask: {}",
+        model.reason
+    );
+    Ok(())
+}
+
+/// A session with no permission broker serves nothing: a read nothing judged is refused by name.
+#[test]
+fn a_read_with_no_permission_broker_is_refused() -> TestResult {
+    let ws = Scratch::new("yi-client-read-unbrokered")?;
+    std::fs::write(ws.join("notes.txt"), "notes\n")?;
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let asked = json!({ "address": "local://notes.txt" });
+    let refused = read_for_client(&resolver, &asked, None)
+        .err()
+        .ok_or("an unjudged read was served")?;
+    assert!(refused.contains("permission broker"), "{refused}");
     Ok(())
 }

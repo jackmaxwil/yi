@@ -2742,9 +2742,14 @@ fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
     };
     let file = read("3", "local://notes.txt")?;
     assert_eq!(file["result"]["text"], "notes\n", "{file}");
-    // The harness HOME sits inside this workspace, so the read gate refuses listing its top.
     let folder = read("4", "local://src/")?;
     assert_eq!(folder["result"]["text"], "bin/\nlib.rs", "{folder}");
+    // The harness HOME sits inside this workspace, so the session's broker refuses its top.
+    let top = read("7", "local://.")?;
+    let refused = top["error"]["message"].as_str().unwrap_or_default();
+    let named =
+        refused.starts_with("Permission denied") && refused.contains("holds a key store below it");
+    assert!(named && refused.contains("one at a time"), "{top}");
     let escaped = read("5", "local://../notes.txt")?;
     let refused = escaped["error"]["message"].as_str().unwrap_or_default();
     assert!(refused.contains("outside the workspace"), "{escaped}");

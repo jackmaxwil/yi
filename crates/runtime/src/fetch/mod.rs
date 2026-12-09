@@ -901,9 +901,9 @@ fn read_text(
     checkout: &Path,
     walls: &[std::path::PathBuf],
 ) -> Result<String, FetchError> {
-    let context = yi_permission::CatastrophicContext::detect(checkout);
-    let opened =
-        regular(path).and_then(|()| yi_permission::ReadGate::new(&context).open(path, walls));
+    let gate = yi_permission::ReadGate::new(&yi_permission::CatastrophicContext::detect(checkout));
+    let judged = gate.judge_read(path, walls).and_then(|()| regular(path));
+    let opened = judged.and_then(|()| gate.open(path, walls));
     match opened.and_then(std::io::read_to_string) {
         Ok(raw) => Ok(yi_tools::hashline::normalize::normalize_to_lf(
             yi_tools::hashline::normalize::strip_bom(&raw).text,

@@ -443,8 +443,8 @@ pub struct ReadGate {
     context: CatastrophicContext,
     stores: Vec<PathBuf>,
     /// Guarded with all under them: the key stores, `/dev` and the workspace `.git`.
-    trees: Vec<PathBuf>,
-    tree_ids: Vec<FileId>,
+    pub(crate) trees: Vec<PathBuf>,
+    pub(crate) tree_ids: Vec<FileId>,
     /// The trees, the roots other users' homes sit under, and every directory above a store,
     /// each guarded as itself.
     ids: Vec<FileId>,
@@ -610,13 +610,13 @@ impl ReadGate {
         Ok(unlinkat(&dir, name, AtFlags::empty())?)
     }
 
-    fn guard_resolved(&self, real: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
+    pub(crate) fn guard_resolved(&self, at: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
         let denied = match act {
-            Act::Read => self.denies_canonical(real),
-            Act::Write => self.denies(real) || write_is_catastrophic(real, &self.context),
-            Act::Remove => self.denies(real) || is_catastrophic(real, &self.context),
-        } || (beneath(walls, real) && !beneath(&self.spared, real));
-        if denied { Err(refused(real)) } else { Ok(()) }
+            Act::Read => self.denies_canonical(at),
+            Act::Write => self.denies(at) || write_is_catastrophic(at, &self.context),
+            Act::Remove => self.denies(at) || is_catastrophic(at, &self.context),
+        } || (beneath(walls, at) && !beneath(&self.spared, at));
+        if denied { Err(refused(at)) } else { Ok(()) }
     }
 
     fn opened(
@@ -660,7 +660,7 @@ impl ReadGate {
 }
 
 #[derive(Clone, Copy)]
-enum Act {
+pub(crate) enum Act {
     Read,
     Write,
     Remove,
@@ -772,11 +772,11 @@ impl Roots {
 }
 
 /// As many links as the kernel follows before `ELOOP`.
-const LINK_HOPS: u8 = 40;
+pub(crate) const LINK_HOPS: u8 = 40;
 
 /// A missing tail is judged by its existing head, and a dangling link just past that head by
 /// where it points, so a refusal never tells a file behind a guard from a missing one.
-fn beneath_via(roots: &[PathBuf], ids: &[FileId], path: &Path, hops: u8) -> bool {
+pub(crate) fn beneath_via(roots: &[PathBuf], ids: &[FileId], path: &Path, hops: u8) -> bool {
     if lexically_under(roots, path) {
         return true;
     }
