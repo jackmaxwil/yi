@@ -5068,6 +5068,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yi-phone"
+version = "0.0.1"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde_json",
+ "yd-core",
+ "yd-panes",
+ "yd-sources",
+ "yd-ui",
+]
+
+[[package]]
 name = "yi-types"
 version = "0.2.0"
 dependencies = [

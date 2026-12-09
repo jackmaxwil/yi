@@ -11,6 +11,34 @@ use yd_ui::screen::input::Input;
 use yd_ui::screen::surface::{Screen, surface};
 use yd_ui::win::{Win, dispatch};
 
+/// The page engine's helpers: Yi's browser crate where a page can be run, else none, so a
+/// fence shows its source and a picture opens nothing (an iPhone app starts no process).
+#[cfg(feature = "pages")]
+pub(crate) use yi_browser as browser;
+#[cfg(not(feature = "pages"))]
+pub(crate) mod browser {
+    use std::io;
+    use std::path::PathBuf;
+
+    pub const MAX_FENCE: usize = 0;
+
+    pub fn visual_fences(_: &str) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+
+    pub fn page_html(_: &str, _: &str) -> String {
+        String::new()
+    }
+
+    pub fn picture_page(_: &str, _: &str) -> String {
+        String::new()
+    }
+
+    pub fn page_file(_: &str) -> io::Result<PathBuf> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Messages from the end a chat looks back through for the newest visual fence.
 const LOOK_BACK: usize = 20;
 
@@ -33,7 +61,7 @@ fn with(win: &mut Win, at: Option<PaneId>, edit: impl FnOnce(&mut Page)) {
 
 /// Asks the source for the body's page unless it is the one last asked.
 fn show(win: &mut Win, at: Option<PaneId>, feed: FeedId, mime: &str, body: &str) {
-    let Ok(file) = yi_browser::page_file(&yi_browser::page_html(mime, body)) else {
+    let Ok(file) = browser::page_file(&browser::page_html(mime, body)) else {
         return;
     };
     let url = format!("file://{}", file.display());
@@ -103,10 +131,10 @@ pub fn newest_fence(transcript: &Transcript) -> Option<(usize, &'static str, Str
     messages.find_map(|(at, message)| {
         let said = message.said().filter(|said| !said.user)?;
         let fences = said.blocks.iter().rev().find_map(|block| match block {
-            yd_core::reduce::said::Block::Text(words) => yi_browser::visual_fences(words).pop(),
+            yd_core::reduce::said::Block::Text(words) => browser::visual_fences(words).pop(),
             _ => None,
         });
         let (mime, body) = fences?;
-        (body.chars().count() <= yi_browser::MAX_FENCE).then_some((at, mime, body))
+        (body.chars().count() <= browser::MAX_FENCE).then_some((at, mime, body))
     })
 }
