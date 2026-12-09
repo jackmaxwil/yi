@@ -327,6 +327,19 @@ impl AgentSession {
         assembled_prompt(&self.shared, &self.config.system_prompt, Host::peek_prompt)
     }
 
+    /// Why loading this session again would change it: its own system text (`--system`) lives
+    /// in memory alone, so a load from disk drops it (#2469).
+    pub fn reload_refused(&self) -> Option<&'static str> {
+        let own = crate::ext::Slot::new(crate::ext::Rank::User, "system");
+        let host = self.extensions()?;
+        let held = host
+            .lock()
+            .is_ok_and(|host| host.state().slot_text(&own).is_some());
+        held.then_some(
+            "this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead",
+        )
+    }
+
     fn prompt_source(&self) -> PromptSource {
         let shared = Arc::clone(&self.shared);
         let fallback = self.config.system_prompt.clone();
