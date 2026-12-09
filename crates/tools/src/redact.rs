@@ -169,7 +169,7 @@ pub fn find_secrets(text: &str) -> Vec<SecretHit> {
             };
             if hits
                 .iter()
-                .any(|hit: &SecretHit| hit.start == range.start && hit.end == range.end)
+                .any(|hit: &SecretHit| range.start < hit.end && hit.start < range.end)
             {
                 continue;
             }

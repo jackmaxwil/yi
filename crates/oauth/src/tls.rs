@@ -28,7 +28,7 @@ pub fn negotiated_group(config: Arc<ClientConfig>, host: &str) -> Result<String,
     let (name, port) = host.rsplit_once(':').map_or((host, 443), |(name, port)| {
         (name, port.parse().unwrap_or(443))
     });
-    let address = format!("{host}:{port}");
+    let address = format!("{name}:{port}");
     let socket = std::net::ToSocketAddrs::to_socket_addrs(&address)
         .map_err(|error| error.to_string())?
         .next()
