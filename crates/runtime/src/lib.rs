@@ -65,6 +65,7 @@ pub mod schema;
 #[cfg(test)]
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+pub mod secret;
 pub mod select;
 pub mod session;
 pub mod session_tools;
@@ -138,6 +139,7 @@ pub use yi_ai::recommend;
 pub use yi_ai::request::ProxyConfig;
 pub use yi_ai::roots;
 pub use yi_ai::search;
+pub use yi_ai::tls;
 pub use yi_kernel::bootstrap::{python_root, unpack_embedded_python};
 pub use yi_kernel::tarball;
 pub use yi_session::replace_file;

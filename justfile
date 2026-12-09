@@ -50,6 +50,7 @@ colour-report path:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just test
     . scripts/suite_home.sh test
     {{py}} scripts/test_tmp_test.py
     {{py}} scripts/suite_home_test.py
@@ -66,6 +67,8 @@ test:
     # table guards see only what the binary ships when yi-cli's graph resolves the features alone.
     scripts/test_tmp.sh cargo test -p yi-cli -p yi-tui -p yi-tools --test integration linked_tables
 py := `scripts/py.sh`
+# Installs sccache where a package manager can; scripts/rustc_cached.sh is what uses it.
+_sccache := `[ ! -x scripts/sccache_setup.sh ] || scripts/sccache_setup.sh`
 
 # Does a test fail without this branch's change? Runs the nextest filterset on the fork point in a
 # throwaway worktree (a cold build in a temp dir, deleted after), then on HEAD, and prints both exits. It reports and never gates.
@@ -112,6 +115,9 @@ build-dist:
 # No build-dist dependency: the aggregator is the one place that knows whether
 # startup will run at all, so it owns the LTO build startup reads (D91).
 guardrails *flags:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just guardrails "$@"
     bash scripts/guardrails/check_guardrails.sh "$@"
 
 # The build-free subset, which is what keeps pre-commit under two seconds.
@@ -125,6 +131,7 @@ guardrails-fast:
 check *flags:
     #!/usr/bin/env bash
     set -uo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just check "$@"
     case "${1:-}" in
       "") just lint && just guardrails && just test; exit ;;
       --quiet) ;;
@@ -162,7 +169,17 @@ install-hooks:
 # Tier 1, every commit: source-only checks, no build and no suite. The three share nothing
 # but cargo's lock, so they overlap: 6-7s on an unchanged tree became 1.7s.
 [parallel]
-precommit: fmt-check clippy guardrails-fast
+precommit: rust-fast guardrails-fast
+
+# Incident: a script-only commit in a new worktree compiled the whole workspace for clippy, minutes for a change clippy never reads.
+rust-fast:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if base=$(git merge-base HEAD origin/main) && git diff --quiet "$base" -- crates Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml rustfmt.toml .cargo; then
+      echo "skip fmt-check and clippy (this branch changes no Rust since ${base:0:10}; the forge's lint lane runs both)"
+    else
+      just fmt-check && just clippy
+    fi
 
 # Tier 2, every push: the full gate, and nothing the gate itself regenerated.
 prepush: (lane "check")
@@ -218,6 +235,7 @@ prerelease version:
 journeys:
     #!/usr/bin/env bash
     set -euo pipefail
+    [ -n "${GATE_SLOT:-}" ] || exec scripts/gate_slot.py just journeys
     # Incident: cargo stops at the first failing test binary, so red terminal journeys hid the
     # ignored tests of every binary after them for as long as postmerge stayed red.
     scripts/test_tmp.sh cargo test --workspace --no-fail-fast -- --ignored
@@ -336,7 +354,7 @@ commit subject *args:
 linux-clippy:
     python3 scripts/forge_pr.py linux-clippy
 push:
-    python3 scripts/forge_pr.py push
+    scripts/gate_slot.py python3 scripts/forge_pr.py push
 
 pr *args:
     python3 scripts/forge_pr.py pr "$@"
