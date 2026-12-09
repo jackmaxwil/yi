@@ -1,5 +1,5 @@
-//! `yi daemon send|status`: a daemon placed on a machine over the user's own ssh, as a user
-//! service running `~/.local/bin/yi serve`; nothing but the Yi executable is copied.
+//! `yi daemon send|status|upgrade|remove`: a daemon placed on a machine over the user's own
+//! ssh, as a user service running `~/.local/bin/yi serve`; nothing but the executable is copied.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -9,8 +9,7 @@ use serde_json::json;
 use yi_types::config::HostConfig;
 
 const VERSION: &str = env!("ARCHITECTURE_VERSION");
-const USAGE: &str =
-    "usage: yi daemon send <user@host> --name <name> [--binary <path>] | yi daemon status <name>";
+const USAGE: &str = "usage: yi daemon send <user@host> --name <name> [--binary <path>] | yi daemon upgrade <name> [--binary <path>] | yi daemon status|remove <name>";
 
 /// The installed binary is written beside itself and renamed, so a reader never runs half a file.
 const INSTALL: &str = r#"set -e
@@ -55,6 +54,22 @@ const TOOLCHAIN: &str = r#"mkdir -p "$HOME/.yi"
 nohup "$HOME/.local/bin/yi" doctor --fix </dev/null >"$HOME/.yi/toolchain.log" 2>&1 &
 echo $! > "$HOME/.yi/toolchain.pid""#;
 
+/// The file the server runs was replaced by rename, so it is stale: `worker replace` hands it over
+/// now, or names the busy roots it waits on and moves by itself once they finish.
+const HANDOVER: &str = r#""$HOME/.local/bin/yi" worker replace --if-running"#;
+
+/// Session files and boxes are the user's work on that machine: listed, never touched.
+const REMOVE: &str = r#"case "$(uname -s)" in
+Linux) systemctl --user disable --now yi.service >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/systemd/user/yi.service"; systemctl --user daemon-reload || true ;;
+Darwin) launchctl bootout "gui/$(id -u)/yi.daemon" 2>/dev/null \
+    || launchctl bootout "user/$(id -u)/yi.daemon" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/yi.daemon.plist" ;;
+esac
+[ -d "$HOME/.yi/sessions" ] && find "$HOME/.yi/sessions" -type f -name '*.jsonl' | sed 's/^/session /'
+[ -d "$HOME/.yi/place" ] && ls -1 "$HOME/.yi/place" | sed 's/^/box /'
+exit 0"#;
+
 pub(crate) fn early() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words.first().map(String::as_str) != Some("daemon") {
@@ -85,6 +100,8 @@ fn run(words: &[String]) -> Result<i32, String> {
     match (rest.as_slice(), name) {
         (["send", dest], Some(name)) => send(dest, &name, binary.as_deref()),
         (["status", name], None) => status(name),
+        (["upgrade", name], None) => upgrade(name, binary.as_deref()),
+        (["remove", name], None) => remove(name),
         _ => {
             eprintln!("{USAGE}");
             Ok(2)
@@ -147,19 +164,7 @@ fn send(dest: &str, name: &str, binary: Option<&str>) -> Result<i32, String> {
             probe.user
         ));
     }
-    let bytes = match binary {
-        Some(path) => std::fs::read(path).map_err(|error| format!("--binary {path}: {error}"))?,
-        None if crate::update::runs_installed() => {
-            crate::update::release_binary(VERSION, probe.triple()?)?
-        }
-        None => {
-            return Err(
-                "this yi is a development build, not a release; `--binary <path>` sends a build explicitly"
-                    .to_owned(),
-            );
-        }
-    };
-    install(dest, &bytes, binary.is_none())?;
+    install(dest, &sendable(binary, &probe)?, binary.is_none())?;
     probe_service(dest, &probe)?;
     let value = json!({"ssh": dest, "hostKey": probe.host_key, "remoteUser": probe.user});
     let saved = yi_runtime::settings::write(home, &[(vec!["hosts", name], value)])?;
@@ -175,6 +180,19 @@ fn send(dest: &str, name: &str, binary: Option<&str>) -> Result<i32, String> {
         Err(error) => row("Python for cells", &format!("not started: {error}")),
     }
     Ok(0)
+}
+
+fn sendable(binary: Option<&str>, probe: &Probe) -> Result<Vec<u8>, String> {
+    match binary {
+        Some(path) => std::fs::read(path).map_err(|error| format!("--binary {path}: {error}")),
+        None if crate::update::runs_installed() => {
+            crate::update::release_binary(VERSION, probe.triple()?)
+        }
+        None => Err(
+            "this yi is a development build, not a release; `--binary <path>` sends a build explicitly"
+                .to_owned(),
+        ),
+    }
 }
 
 fn install(dest: &str, bytes: &[u8], release: bool) -> Result<(), String> {
@@ -208,6 +226,52 @@ fn probe_service(dest: &str, first: &Probe) -> Result<(), String> {
 }
 
 fn status(name: &str) -> Result<i32, String> {
+    let (_, probe) = placed(name)?;
+    report(name, &probe);
+    Ok(i32::from(!probe.service))
+}
+
+fn upgrade(name: &str, binary: Option<&str>) -> Result<i32, String> {
+    let (dest, probe) = placed(name)?;
+    if binary.is_none() && probe.service && probe.yi == Some(format!("yi {VERSION}")) {
+        report(name, &probe);
+        println!("{name} already runs yi {VERSION}; nothing changed");
+        return Ok(0);
+    }
+    install(&dest, &sendable(binary, &probe)?, binary.is_none())?;
+    if !probe.service {
+        probe_service(&dest, &probe)?;
+        return Ok(0);
+    }
+    let said = ssh(&dest, HANDOVER, None, false)?;
+    for (n, line) in said.lines().enumerate() {
+        row(if n == 0 { "Hand over" } else { "" }, line.trim());
+    }
+    Ok(0)
+}
+
+fn remove(name: &str) -> Result<i32, String> {
+    let (dest, _) = placed(name)?;
+    let left = ssh(&dest, REMOVE, None, false)?;
+    row("Stop the user service", "stopped and removed");
+    let forgot = yi_runtime::settings::write(crate::home(), &[(vec!["hosts", name], json!(null))])?;
+    row(
+        "Forget host",
+        &format!("{name} removed from {}", forgot.display()),
+    );
+    let left: Vec<&str> = left.lines().filter(|line| !line.is_empty()).collect();
+    println!(
+        "left on {dest}, none deleted: {} session file(s) and box(es)",
+        left.len()
+    );
+    for kept in left {
+        println!("  {kept}");
+    }
+    Ok(0)
+}
+
+/// The recorded host, asked nothing past the probe unless it is still the machine `send` placed.
+fn placed(name: &str) -> Result<(String, Probe), String> {
     let hosts = hosts(crate::home())?;
     let host = hosts.get(name).ok_or_else(|| {
         format!(
@@ -225,8 +289,7 @@ fn status(name: &str) -> Result<i32, String> {
             probe.host_key, probe.user
         ));
     }
-    report(name, &probe);
-    Ok(i32::from(!probe.service))
+    Ok((dest.to_owned(), probe))
 }
 
 fn report(name: &str, probe: &Probe) {

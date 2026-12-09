@@ -1,4 +1,5 @@
 ---
+version: 0.1388.0
 issue: Closes #2772
 raise: comments +15, crate cli +3, crate oauth +309, tests +306
 growth: +312 provider login on a host: relay.rs is the laptop half (the ssh spawn, the line pump to the host's stdin, the one-callback listener, about 150 lines) and its unit tests (about 55, on the shell-safe word, the loopback-only listen address and a closed channel), the host half is about 35 lines in flow.rs and loopback.rs (open and listen asked of the other machine, the callback read off stdin, the request-target parse split out of wait_for_callback), and about 35 in cli.rs; weighed for deletion: a pty passthrough with raw mode (not added: a terminal crate in yi-oauth and doubled echo), `ssh -L` forwarding of the callback port (not added: whether Tailscale SSH serves forwards is unconfirmed, and the design relies on none), and a provider table on the laptop (not added: the laptop takes the port from the host's own redirect, so a host-only profile works too)

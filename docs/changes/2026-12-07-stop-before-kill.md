@@ -1,4 +1,6 @@
 ---
+version: 0.1406.0
+decisions: D856, D857
 issue: Closes #2757
 growth: +223 a stop before the kill, a process scan on two platforms and one lane verb; weighed for deletion: the new kill tests inside `process.rs` (moved to `crates/tools/tests/stop.rs`, 112 source lines back), a kill notice naming a leftover lock (cut, the refusal the model already reads names the verb), an exception in the wall for lock files (cut, the wall cannot tell whose lock it is), a second signal helper (cut, one helper takes the signal's name)
 raise: tests +271, comments +24, crate cli +12, crate permission +7, crate runtime +93, crate tools +146

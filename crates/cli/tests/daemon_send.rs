@@ -5,9 +5,15 @@ use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{Duration, Instant};
 
+use serde_json::json;
+
+use crate::daemon::spawn_daemon_from;
+use crate::reaped::Reaped;
 use crate::scratch::Scratch;
-use crate::yi_bin::{bin, yi_command};
+use crate::serve_daemon::{DaemonClient, new_session, wait_until};
+use crate::yi_bin::{bin, yi_command, yi_command_at};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -32,7 +38,7 @@ wait""#,
         "systemctl",
         r#"f="$(cd "$(dirname "$0")/.." && pwd)"; case "$*" in
 *is-active*) [ -f "$f/active" ] && echo active && exit 0; echo inactive; exit 3 ;;
-*enable*--now*) touch "$f/active" ;; esac"#,
+*disable*) rm -f "$f/active" ;; *enable*--now*) touch "$f/active" ;; esac"#,
     ),
     (
         "loginctl",
@@ -212,5 +218,128 @@ fn a_send_installs_starts_and_records_and_a_rerun_changes_nothing() -> TestResul
         said(&dev)
     );
     assert!(rig.hosts()?.get("other").is_none());
+    Ok(())
+}
+
+/// Whichever server holds the socket when the test ends is killed: a successor is in its own
+/// process group and is not the child the test spawned.
+struct Stopped(PathBuf);
+
+impl Drop for Stopped {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a successor is no child of the test; only the process table names it"
+    )]
+    fn drop(&mut self) {
+        let serving = format!("serve --socket {}", self.0.display());
+        let _killed = std::process::Command::new("pkill")
+            .args(["-9", "-f", &serving])
+            .status();
+    }
+}
+
+/// The issue's done line: an upgrade during a running turn on the host waits, says what it waits
+/// on, and a server answers on the socket again once the turn ends and the old one exits.
+#[test]
+fn an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build() -> TestResult {
+    let rig = Rig::new()?;
+    let binary = bin().to_str().ok_or("binary path")?;
+    let sent = rig.yi(&[
+        "daemon",
+        "send",
+        "admin@forge.test",
+        "--name",
+        "forge",
+        "--binary",
+        binary,
+    ])?;
+    assert!(sent.status.success(), "{}", said(&sent));
+    let remote = rig.fake("remote");
+    // A provider that takes the request and never answers holds the turn open.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = silent.local_addr()?.port();
+    std::thread::spawn(move || {
+        let held: Vec<_> = silent.incoming().take(4).collect();
+        std::thread::sleep(Duration::from_secs(120));
+        drop(held);
+    });
+    let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"), "apiKey": "silent",
+        "models": [{"id": "m1", "contextWindow": 200_000, "maxTokens": 8000}]});
+    let config = json!({"kernel": {"prewarm": false}, "providers": {"silent": provider}});
+    std::fs::write(remote.join(".yi/config.json"), config.to_string())?;
+    let installed = remote.join(".local/bin/yi");
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&installed, &remote),
+        &remote.join(".yi"),
+        &remote,
+        &["--model", "silent/m1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    std::os::unix::fs::symlink(&socket, remote.join(".yi/daemon.sock"))?;
+    let root = rig.dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": "wait"}]});
+    client.send("p", "session/prompt", params)?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "running")?;
+
+    let upgrade = rig.yi(&["daemon", "upgrade", "forge", "--binary", binary])?;
+    let text = said(&upgrade);
+    assert!(upgrade.status.success(), "{text}");
+    assert!(
+        text.contains(&format!("session {session} is running a turn")),
+        "the upgrade does not say what it waits on: {text}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "the server exited under a running turn"
+    );
+
+    client.send("c", "session/cancel", json!({"sessionId": session}))?;
+    wait_until(Instant::now() + Duration::from_secs(60), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(DaemonClient::connect(&socket)
+            .and_then(|mut fresh| fresh.request("j", "initialize", json!({"protocolVersion": 2})))
+            .is_ok_and(|answer| answer.get("result").is_some()))
+    })?;
+    Ok(())
+}
+
+#[test]
+fn remove_stops_the_service_forgets_the_host_and_names_every_file_it_leaves() -> TestResult {
+    let rig = Rig::new()?;
+    let binary = bin().to_str().ok_or("binary path")?;
+    let sent = rig.yi(&[
+        "daemon",
+        "send",
+        "admin@forge.test",
+        "--name",
+        "forge",
+        "--binary",
+        binary,
+    ])?;
+    assert!(sent.status.success(), "{}", said(&sent));
+    let session = rig.fake("remote/.yi/sessions/--repo--/2026-12-08T10-00-00_a.jsonl");
+    std::fs::create_dir_all(session.parent().ok_or("session dir")?)?;
+    std::fs::write(&session, "{}\n")?;
+    std::fs::create_dir_all(rig.fake("remote/.yi/place/box-1"))?;
+
+    let removed = rig.yi(&["daemon", "remove", "forge"])?;
+    let text = said(&removed);
+    assert!(removed.status.success(), "{text}");
+    assert!(
+        text.contains(&session.display().to_string()),
+        "the session file is not named: {text}"
+    );
+    assert!(text.contains("box box-1"), "the box is not named: {text}");
+    assert!(session.exists() && rig.fake("remote/.yi/place/box-1").exists());
+    assert!(!rig.fake("active").exists(), "the service still runs");
+    assert!(!rig.fake("remote/.config/systemd/user/yi.service").exists());
+    assert!(rig.hosts()?.get("forge").is_none(), "the host entry stayed");
     Ok(())
 }

@@ -1,4 +1,5 @@
 ---
+version: 0.1407.0
 issue: Closes #2768
 growth: +313 the nine rows of the design's console inventory gated on one `remote` seam: about 95 production lines in app/remote.rs and 35 at the call sites, the rest are the five unit tests that live in src because they drive private App methods; weighed for deletion: a per-row `if remote` at each call site instead of one module (more lines, the notices scattered), a daemon-side `_yi/open` refusal (needs the attach client's identity, #2764), and a worker fetch for `_yi/show` (a new verb; the refusal note names the way round it)
 raise: crate console +303

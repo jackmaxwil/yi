@@ -1,4 +1,5 @@
 ---
+version: 0.1398.0
 issue: Closes #2682
 shares: #2697 additive session and offer rows touch the shared TUI and console card files; no rework of that PR's lines
 shares: #2692 one additive session row block in the shared runtime and console files
