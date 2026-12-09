@@ -1,5 +1,6 @@
 ---
 issue: Refs #2828
+cut: none desktop/crates/app/src/shell/sidebar.rs
 ---
 Yi Desktop's thread list moved from the Mac app's sidebar into `yd-panes` as `thread_list`, so a
 second app can draw the same list. The Mac sidebar keeps its heads, width and edge drag and draws
