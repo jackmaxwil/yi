@@ -12,7 +12,7 @@ use crate::scratch::Scratch;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Dies with a loader that drops the field: the entry is parsed by the same serde shape in the
-/// bundled, cached and custom catalogs, and a cache that loses it hands the model 60 s again.
+/// bundled, cached and custom catalogs, and a cache that loses it hands back the default again.
 #[test]
 fn a_catalog_entry_carries_its_read_deadline_through_the_loader() -> TestResult {
     let scratch = Scratch::new("catalog-read-timeout")?;

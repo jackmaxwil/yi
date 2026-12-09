@@ -303,12 +303,12 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   wall; `retry-after(-ms)` if ≤ 60 s, else 0.5 s·2ⁿ ≤ 8 s, no jitter. A
   server wait past 60 s or `x-should-retry: false` ends the turn stamped `retry refused:`, which
   the loop reads as final; `x-should-retry: true` retries any status.
-- A read timeout is the model's `readTimeoutSecs` (default 60 s) and bounds one read, so an idle
+- A read timeout is the model's `readTimeoutSecs` (default 900 s) and bounds one read, so an idle
   gap between chunks and not the whole body; a timeout is neither retried nor resent, and its
   refusal names the field, the default and the attempts that ran. A request on a pooled
   socket that has already carried a finished stream is bounded by the same wait on a helper thread
   (ureq clears the deadline on a pooled socket), ends the same way, drops the pooled agent, and is
-  never sent twice. A child's model keeps `readTimeoutSecs` or 300 s.
+  never sent twice. A child's model keeps `readTimeoutSecs` or 900 s.
 - `leak::recover_in` in both mappers' `finish` turns each well-formed text `<tool_call>` block
   outside a fence or inline span into a `ToolCall` (id `leak-{clock}-{message}-{n}`) and `Stop`
   into `ToolUse`.
