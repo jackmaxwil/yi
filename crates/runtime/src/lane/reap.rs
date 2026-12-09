@@ -436,14 +436,31 @@ impl Pool {
 
     /// Incident: a deleted lanes directory left its slots registered, and `worktree add` refused
     /// a branch no live tree holds.
-    pub(super) fn rebuild(&self, add: &[&str]) -> Result<(), LaneError> {
+    pub(super) fn rebuild(&self, slot: SlotIndex, add: &[&str]) -> Result<(), LaneError> {
         let listing = git(&self.repo, &["worktree", "list", "--porcelain"])?;
         let lanes = resolved(&self.dir);
         for tree in parse(&listing) {
-            if tree.path.starts_with(&lanes) && !tree.path.exists() {
+            let Some(other) = tree.path.strip_prefix(&lanes).ok().and_then(|path| {
+                let name = path.to_str()?;
+                let index = name.parse::<SlotIndex>().ok()?;
+                (name == index.to_string()).then_some(index)
+            }) else {
+                continue;
+            };
+            let guard = if other == slot {
+                None
+            } else {
+                let (guard, holder) = self.probe(other)?;
+                if holder.is_some() {
+                    continue;
+                }
+                Some(guard)
+            };
+            if !tree.path.exists() {
                 let text = tree.path.to_string_lossy();
                 git(&self.repo, &["worktree", "remove", "-f", "-f", &text])?;
             }
+            drop(guard);
         }
         git(&self.repo, add).map(|_| ())
     }

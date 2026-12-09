@@ -28,6 +28,8 @@ pub struct ToolAdapter {
     waits: bool,
     rejections: std::sync::Mutex<std::collections::BTreeMap<String, u32>>,
     hooks: Option<crate::claude_hooks::Attached>,
+    secret: Option<Arc<crate::secret::SecretBroker>>,
+    handoff: Option<Arc<crate::handoff::Seat>>,
 }
 
 fn files_matched(name: &str, result: &yi_types::event::ToolResult) -> u32 {
@@ -329,63 +331,9 @@ impl ToolAdapter {
             waits: false,
             rejections: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             hooks: None,
+            secret: None,
+            handoff: None,
         }
-    }
-
-    pub(crate) fn with_claude_hooks(
-        mut self,
-        hooks: Option<crate::claude_hooks::Attached>,
-    ) -> Self {
-        self.hooks = hooks;
-        self
-    }
-
-    pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
-        self.job_owner = Some(owner);
-        self
-    }
-
-    pub fn with_spills(mut self, dir: Option<PathBuf>) -> Self {
-        self.spills = dir;
-        self
-    }
-
-    pub fn with_selector(mut self, selector: Option<Arc<crate::select::Selector>>) -> Self {
-        self.selector = selector;
-        self
-    }
-
-    /// The store whose file is the session's own transcript, read per call like its spill key.
-    pub fn with_transcript(mut self, store: crate::goal::StoreHandle) -> Self {
-        self.transcript = Some(store);
-        self
-    }
-
-    pub fn with_extensions(mut self, ext: Option<crate::session::ExtHook>) -> Self {
-        self.ext = ext;
-        self
-    }
-
-    /// D13: default off — self-detaching is a surprise unless asked for.
-    pub fn with_auto_background(mut self, limit: Option<std::time::Duration>) -> Self {
-        self.auto_background = limit;
-        self
-    }
-
-    /// The session holds a `wait` tool, which a shell result may then name.
-    pub fn with_waits(mut self, waits: bool) -> Self {
-        self.waits = waits;
-        self
-    }
-
-    pub fn with_wall(mut self, wall: crate::wall::Wall) -> Self {
-        self.wall = wall;
-        self
-    }
-
-    pub fn with_rules(mut self, rules: Option<Arc<crate::rules::RuleEngine>>) -> Self {
-        self.rules = rules;
-        self
     }
 }
 
@@ -458,7 +406,7 @@ impl AgentTool for ToolAdapter {
         _signal: &'a InterruptSignal,
     ) -> ToolFuture<'a> {
         let ran = self.run(tool_call_id, args, false);
-        Box::pin(async move { ran.await.0 })
+        Box::pin(async move { self.mask_outcome(ran.await.0) })
     }
 
     fn execute_program<'a>(
@@ -467,7 +415,11 @@ impl AgentTool for ToolAdapter {
         args: Map<String, Value>,
         _signal: &'a InterruptSignal,
     ) -> yi_loop::ProgramFuture<'a> {
-        self.run(tool_call_id, args, true)
+        let ran = self.run(tool_call_id, args, true);
+        Box::pin(async move {
+            let (outcome, value) = ran.await;
+            (self.mask_outcome(outcome), value)
+        })
     }
 }
 
@@ -531,6 +483,7 @@ impl ToolAdapter {
         let permission = self.permission.clone();
         let rules = self.rules.clone();
         let ext = self.ext.clone();
+        let handoff = self.handoff.clone();
         let call_id = tool_call_id.to_owned();
         Box::pin(async move {
             // Incident: a cell's interrupt never reached a lent call, which held the kernel for
@@ -701,6 +654,23 @@ impl ToolAdapter {
                     ));
                 }
             }
+            if crate::handoff::asked(tool.name(), &args) {
+                let session = template.session_id.clone().unwrap_or_default();
+                let handed = tokio::task::spawn_blocking(move || {
+                    crate::handoff::hand(handoff.as_deref(), &args, &context, session)
+                });
+                let output = handed.await.unwrap_or_else(|error| {
+                    yi_tools::error_output(format!("hand-off failed: {error}"))
+                });
+                let is_error = output.is_error;
+                return (
+                    ToolOutcome {
+                        result: output.result,
+                        is_error,
+                    },
+                    None,
+                );
+            }
             let (mut contained, mut outside): (Option<Arc<PermissionBroker>>, _) = (None, None);
             if let Some(broker) = permission {
                 let reporter = Arc::clone(&broker);
@@ -804,6 +774,11 @@ impl ToolAdapter {
                     &denial,
                     yi_types::event::ToolErrorKind::Denied,
                 ));
+            }
+            if tool.name() == "bash"
+                && let Some(result) = self.handle_secret_bash(&mut args, &command, &context.cwd)
+            {
+                return result;
             }
             let (cwd, hook_args) = (context.cwd.clone(), args.clone());
             let mutating = !matches!(kind, yi_tools::ToolKind::Read | yi_tools::ToolKind::Ledger);
@@ -950,6 +925,8 @@ impl ToolAdapter {
     }
 }
 
+mod options;
+mod secret;
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

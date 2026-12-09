@@ -928,3 +928,70 @@ fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_lis
     );
     Ok(())
 }
+
+/// `crates/runtime/tests/fixtures/documents/checker.png`, the 64x64 PNG Yi's read tests open.
+const CHECKER: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABQklEQVR42u3XkbeDcBwF8EEQBMEgCIJBEAwGQRAMgsEgCAZBMAgGg8EgCILBYBAEgyAIgiAIgkEQBIPBIAiCIBgEnfPe+wd+NHz3y/d8z/nQPXf2QzhBEBaLhSiKkiQtl8vVaiXLsqIopLxpmpZl7fd727YPh8PxeDydTufzmZS/3+9hGEZRFMdxkiRpmmZZluc5Kd80Tdu2Xdf1fT8Mw+fzGcdxmqYZAAAAAAAAXwH+jqIomqYZhmFZdj6fcxzH8zzpkaqq6/Va07TNZrPdbnVdNwxjt9uR8o7juK7red7lcrler7fbzff9IAhI+aIoHo9HWZZVVdV1/Xw+X6/X+/0m5QEAAAAAAPgOgCYGAAAAAMAeQBMDAAAAAGAPoIkBAAAAALAH0MQAAAAAANgDaGIAAAAAAOwBNDEAAAAAwL8B/AL2QboOsbxd2QAAAABJRU5ErkJggg==";
+
+/// The recorded tools turn, its read of `src/lib.rs` (the text ending `67:}`) carrying that
+/// PNG beside its text, the block a read of a picture returns, in every frame that holds it.
+fn pictured(hub: &mut Hub) {
+    let image =
+        format!(r#"67:}}"}},{{"type":"image","data":"{CHECKER}","mimeType":"image/png"}}]"#);
+    for line in scenes::TOOLS.lines() {
+        let _ =
+            yd_core::wire::replay::play_line(&mut hub.model, &line.replace(r#"67:}"}]"#, &image));
+    }
+}
+
+/// Dies with a tool's picture Desktop drops: a read's 64x64 PNG draws under its step at its own
+/// size with a press that opens it; a kernel cell's chart stays in its notebook.
+#[test]
+fn a_tool_results_picture_draws_under_its_step() -> Result<(), Box<dyn Error>> {
+    let rt = draw(pictured, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let drawn = |e: &&ElementInfo| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".step.t2.picture.")
+    };
+    let picture = tree
+        .iter()
+        .find(drawn)
+        .ok_or("no picture under the read's step")?;
+    let [_, _, w, h] = picture.rect;
+    assert!(
+        (w - 64.0).abs() < 0.5 && (h - 64.0).abs() < 0.5,
+        "drawn {w}x{h}"
+    );
+    assert_eq!(
+        picture.label.as_deref(),
+        Some("Open the picture in the web pane")
+    );
+    let others = tree.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".picture.") && !key.contains(".step.t2.")
+    });
+    assert_eq!(
+        others.count(),
+        0,
+        "a step whose result has no picture drew one"
+    );
+
+    let kernel = draw(
+        |hub| {
+            let turn = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
+            let _ = yd_core::wire::replay::play(&mut hub.model, turn);
+        },
+        (336.0, 750.0),
+    )?;
+    let tree = kernel.elements();
+    let key = |e: &ElementInfo| e.key.clone().unwrap_or_default();
+    assert!(
+        tree.iter().any(|e| key(e).ends_with(".step.k4")),
+        "no step for the chart's cell"
+    );
+    assert!(
+        !tree.iter().any(|e| key(e).contains(".picture.")),
+        "the kernel's chart drew in the chat as well as its notebook"
+    );
+    Ok(())
+}

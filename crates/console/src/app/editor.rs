@@ -331,6 +331,7 @@ impl App {
 
     /// ⌥x on an editor with other tabs closes the showing tab; the pane goes with the last one.
     pub(super) fn close_tab_or_pane(&mut self) -> Option<crate::model::Pane> {
+        self.note_closed_side();
         if let Some(PaneContent::Editor(tabs)) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
             && tabs.take(tabs.shown_index()).is_some()

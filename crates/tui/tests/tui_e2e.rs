@@ -249,6 +249,7 @@ fn a_diff_body_lands_on_a_real_screen_below_a_viewport_offset() -> TestResult {
             "added": 1,
             "removed": 1,
         }),
+        pictures: Vec::new(),
     });
     yi_tui::term::commit_lines(
         &mut terminal,

@@ -1,9 +1,12 @@
 mod docs;
 mod grep;
+mod job;
 mod log;
 mod read;
 mod schemes;
 mod transcripts;
+
+pub use job::job_output;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -434,6 +437,7 @@ fn unsupported(url: &Url, missing: &'static str) -> FetchError {
 const FAMILY: &str = "family";
 const TREE: &str = "tree";
 const DOCS: &str = "yi";
+const JOB: &str = "job";
 /// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
 pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
 
@@ -447,6 +451,7 @@ pub struct Resolver {
     /// Every session store, which no file a walled reader fetches may lie under.
     session_stores: Vec<PathBuf>,
     session: Option<(String, crate::goal::StoreHandle)>,
+    job_owner: Option<yi_tools::jobs::JobOwner>,
     checkpoint_show: Option<Arc<dyn CheckpointShow>>,
     mcp_read: Option<Arc<dyn McpResourceRead>>,
     kernel_variables: Option<Arc<dyn KernelVariables>>,
@@ -468,6 +473,7 @@ impl Resolver {
             wall,
             session_stores: crate::tools::session_stores(None),
             session: None,
+            job_owner: None,
             checkpoint_show: None,
             mcp_read: None,
             kernel_variables: None,
@@ -520,6 +526,10 @@ impl Resolver {
 
     pub fn with_spill_dir(mut self, dir: PathBuf) -> Self {
         self.spill_dir = Some(dir);
+        self
+    }
+    pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
+        self.job_owner = Some(owner);
         self
     }
 
@@ -669,6 +679,7 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
+            Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),

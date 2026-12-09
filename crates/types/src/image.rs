@@ -219,6 +219,16 @@ pub fn is_strict_base64(data: &str) -> bool {
     !data.is_empty() && data.len().is_multiple_of(4) && body.bytes().all(|b| sextet(b).is_some())
 }
 
+/// Whether a tool's picture can go into a page as written: an image type a page draws, and
+/// strict base64, so neither breaks out of the `data:` address that carries it.
+#[must_use]
+pub fn is_page_picture(mime_type: &str, data: &str) -> bool {
+    matches!(
+        mime_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) && is_strict_base64(data)
+}
+
 /// The first 24 bytes `data` decodes to, or [`None`] when it is not strict base64.
 #[must_use]
 pub fn strict_base64_head(data: &str) -> Option<Vec<u8>> {

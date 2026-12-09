@@ -7,7 +7,8 @@
 //! | `siblings_carry_the_root_id_and_the_second_marks_the_shared_partition` | T1 | Two readers over one partition, spawned by the production wiring on an OpenRouter Claude route, both send `session_id` = the root id; the second one's partition message is the first one's, byte for byte, plus one `cache_control`. | `ProviderStream::for_child` keeps the family key; `Breakpoints` honours `shared_through`. | The key is `None` on every request and `shared_through` is read by no encoder: each sibling may land on another upstream and writes nothing a sibling reads. |
 //! | `a_fan_out_marks_the_partition_on_its_first_reader_too` | T1 | Two readers spawned as one fan-out (`readers: 2`, what `rlm.run` sends when gathered calls share a partition) both mark the partition, the first's byte for byte the second's. | `reader::share` gives `Some(0)` to every reader of a fan-out. | Only a repeat got `Some(0)`: nobody wrote the entry, and the second sibling paid the write. |
 //! | `a_child_of_an_hour_long_root_writes_five_minute_marks` | T1 | Under a root that holds its stable prefix for an hour, the root's request carries `"ttl":"1h"` and its reader child's carries none. | `for_child` clears the long cache. | The child shares the root's `ProviderStream` and writes its own prompt at the 1h price. |
-//! | `two_upstream_switches_put_the_reading_host_first_in_the_next_request` | T1 | Replies that show OpenRouter moving the conversation between hosts twice, folded by `cache_miss::attach`, make the root's next request send `provider.order` naming the host that last read the entry. | `attach` hands the pin to `ProviderStream::set_cache_advice`; `stream_raw` reads it into `OpenAiOptions::pin`; `routing_params` writes it. | The pin stops at the fold and the next request leaves host choice to the router, which moves it again. |
+//! | `one_upstream_switch_puts_the_reading_host_first_in_the_next_request` | T1 | Replies that show OpenRouter moving the conversation to another host once, folded by `cache_miss::attach`, make the root's next request send `provider.order` naming the host that last read the entry. | `attach` hands the pin to `ProviderStream::set_cache_advice`; `stream_raw` reads it into `OpenAiOptions::pin`; `routing_params` writes it. | The pin stops at the fold and the next request leaves host choice to the router, which moves it again. |
+//! | `a_host_that_never_reads_is_skipped_in_the_next_request` | T1 | Three replies of a real Kimi session, each writing the whole prompt on Amazon Bedrock and reading none back, folded by `cache_miss::attach`, make the root's next request send `provider.ignore` naming that host. | `attach` hands the skip to `ProviderStream::set_cache_advice`; `stream_raw` reads it into `OpenAiOptions::avoid`; `routing_params` writes it. | The skip stops at the fold and the router keeps the host, which bills a whole-prompt write on every request. |
 //! | `a_root_whose_ledger_shows_long_pauses_holds_its_history_an_hour_and_its_child_none` | T1 | Replies whose starts sit half an hour apart, folded by `cache_miss::attach` as in production, make the root's next OpenRouter request carry `"ttl":"1h"` on every `cache_control`, and its worker child's (a loop) on none. | `attach` hands `TtlEstimate` to `ProviderStream::set_cache_advice`; the loop asks `StreamFn::cache_ttl`; `for_child` has no estimate (D315). | `attach` never feeds the provider and every pause past five minutes rewrites the prompt; or a child inherits the root's estimate and writes its own prompt at the 1h price. |
 
 use crate::compaction_faux::{faux_model, sse_reply};
@@ -234,35 +235,74 @@ async fn a_root_whose_ledger_shows_long_pauses_holds_its_history_an_hour_and_its
     Ok(())
 }
 
-/// Through the production wiring: two upstream-switch misses folded from the root's replies put
+/// Through the production wiring: one upstream-switch miss folded from the root's replies puts
 /// the host that last read the entry first in the next OpenRouter request's `provider.order`.
 #[tokio::test(flavor = "multi_thread")]
-async fn two_upstream_switches_put_the_reading_host_first_in_the_next_request() -> TestResult {
-    let scratch = Scratch::new("yi-family-pin")?;
+async fn one_upstream_switch_puts_the_reading_host_first_in_the_next_request() -> TestResult {
+    let provider = provider_after(
+        "yi-family-pin",
+        openrouter_claude(),
+        &[
+            ((100, 40_000, 0), "Amazon Bedrock"),
+            ((40_100, 0, 0), "Google Vertex"),
+        ],
+    )
+    .await?;
+    assert_eq!(provider, json!({"order": ["amazon-bedrock"]}));
+    Ok(())
+}
+
+/// Through the production wiring: the replies of session 3d5104e7's first three Kimi requests,
+/// each writing the whole prompt on Amazon Bedrock and reading none, make the root's next
+/// OpenRouter request ask the router to skip that host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_never_reads_is_skipped_in_the_next_request() -> TestResult {
+    let kimi = route(
+        "moonshotai/kimi-k3.1-pro",
+        "openai-completions",
+        "openrouter",
+        "http://openrouter.ai.invalid/api/v1",
+    );
+    let provider = provider_after(
+        "yi-family-avoid",
+        kimi,
+        &[
+            ((7, 0, 99_091), "Amazon Bedrock"),
+            ((7, 0, 105_430), "Amazon Bedrock"),
+            ((7, 0, 113_711), "Amazon Bedrock"),
+        ],
+    )
+    .await?;
+    assert_eq!(provider, json!({"ignore": ["amazon-bedrock"]}));
+    Ok(())
+}
+
+/// The `provider` object of the root's next request, once `replies` ((input, read, write),
+/// upstream) were folded by `cache_miss::attach` and their notice was delivered.
+async fn provider_after(
+    name: &str,
+    model: Model,
+    replies: &[((u64, u64, u64), &str)],
+) -> Result<Value, Box<dyn Error>> {
+    let scratch = Scratch::new(name)?;
     let (port, from) = stand_in(sse_reply(&json!({"content": "blue sky"}), "stop"))?;
-    let model = openrouter_claude();
     let (session, _host) = root(&scratch, model.clone(), port, false)?;
     yi_runtime::cache_miss::attach(&session);
-    for ((input, read), upstream) in [
-        ((100, 40_000), "Amazon Bedrock"),
-        ((40_100, 0), "Google Vertex"),
-        ((100, 40_000), "Google Vertex"),
-        ((40_100, 0), "Amazon Bedrock"),
-    ] {
+    for ((input, read, write), upstream) in replies {
         let reply = serde_json::from_value(json!({
             "role": "assistant", "content": [], "api": model.api, "provider": model.provider,
             "model": model.id, "stopReason": "stop", "timestamp": 0,
             "diagnostics": [{"type": "upstream", "timestamp": 0,
                 "details": {"provider": upstream}}],
-            "usage": {"input": input, "output": 10, "cacheRead": read, "cacheWrite": 0,
-                "totalTokens": input + read + 10,
+            "usage": {"input": input, "output": 10, "cacheRead": read, "cacheWrite": write,
+                "totalTokens": input + read + write + 10,
                 "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
         }))?;
         session
             .events_sender()
             .send(yi_types::event::AgentEvent::MessageEnd { message: reply })?;
     }
-    // The pin's notice is delivered after the advice reaches the provider.
+    // The notice is delivered after the advice reaches the provider.
     let mut announced = false;
     for _ in 0..100 {
         announced = session.pending_count() > 0;
@@ -271,16 +311,13 @@ async fn two_upstream_switches_put_the_reading_host_first_in_the_next_request() 
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(announced, "two switches raised no pin notice");
-    session.prompt("pinned turn")?;
+    if !announced {
+        return Err("the replies raised no notice".into());
+    }
+    session.prompt("routed turn")?;
     let mut bodies = Vec::new();
-    let body = body_asking(&mut bodies, &from, "pinned turn").await?;
-    assert_eq!(
-        body["provider"],
-        json!({"order": ["google-vertex"]}),
-        "{body}"
-    );
-    Ok(())
+    let body = body_asking(&mut bodies, &from, "routed turn").await?;
+    Ok(body["provider"].clone())
 }
 
 /// Dies with a resumed session writing five-minute marks where its ledger had learned an hour:

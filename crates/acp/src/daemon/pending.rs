@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 use yi_types::acp::{
-    AcpPendingRequest, AcpPendingResult, AcpPermissionParams, SHOW_METHOD, TOOL_CALL_METHOD,
+    AcpPendingRequest, AcpPendingResult, AcpPermissionParams, HANDOFF_METHOD, SHOW_METHOD,
+    TOOL_CALL_METHOD,
 };
 use yi_types::acp_method::AcpPendingParams;
 
@@ -34,7 +35,7 @@ impl Held {
     /// again to a client that attaches later.
     fn shown(&self) -> bool {
         let method = self.frame.get("method").and_then(Value::as_str);
-        method == Some(SHOW_METHOD) || method == Some(TOOL_CALL_METHOD)
+        [SHOW_METHOD, HANDOFF_METHOD, TOOL_CALL_METHOD].contains(&method.unwrap_or_default())
     }
 
     pub(super) fn frame(&self) -> &Value {

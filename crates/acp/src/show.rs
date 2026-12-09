@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use yi_runtime::{ShowAsk, Shower};
-use yi_types::acp::{AcpShowParams, AcpShowResult, SHOW_METHOD};
+use yi_runtime::{HandoffAsk, Passer, ShowAsk, Shower};
+use yi_types::acp::{AcpHandoffParams, AcpShowParams, HANDOFF_METHOD, SHOW_METHOD};
 use yi_types::acp_method::AcpSessionParams;
 
 use crate::permission::{PendingAsks, PendingWait, with_pending_ask};
@@ -16,6 +16,17 @@ const SHOW_POLLS: u32 = 50;
 
 /// Written before blocking and answered by the stdin reader thread, as a permission ask is,
 /// so the executor never waits on itself. No answer, an error or an abort is `None`.
+fn ask_client(
+    (sink, pending, polls): (&LineSink, &PendingAsks, u32),
+    (id, method, params): (&str, &str, Value),
+    stopped: &dyn Fn() -> bool,
+) -> Option<Value> {
+    let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let wait = PendingWait::Attempts(polls);
+    let answer = with_pending_ask(pending, id, sink, &request, wait, stopped);
+    answer?.get("result").cloned()
+}
+
 pub fn bridge_shower(
     session_id: String,
     sink: LineSink,
@@ -25,25 +36,46 @@ pub fn bridge_shower(
     let counter = AtomicU64::new(0);
     Arc::new(move |ask: &ShowAsk<'_>| {
         let n = counter.fetch_add(1, Ordering::Relaxed);
-        let id = format!("show_{session_id}_{n}");
         let params = AcpShowParams {
             session_id: session_id.clone(),
             address: ask.address.to_owned(),
             cwd: ask.cwd.to_string_lossy().into_owned(),
             strength: ask.strength.clone(),
         };
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": SHOW_METHOD, "params": params});
+        let id = format!("show_{session_id}_{n}");
+        let params = serde_json::to_value(params).ok()?;
         let stopped = || ask.stop.is_some_and(|stop| stop());
-        let answer = with_pending_ask(
-            &pending,
-            &id,
-            &sink,
-            &request,
-            PendingWait::Attempts(polls),
+        let answer = ask_client(
+            (&sink, &pending, polls),
+            (&id, SHOW_METHOD, params),
             &stopped,
         );
-        let result = answer?.get("result").cloned()?;
-        serde_json::from_value::<AcpShowResult>(result).ok()
+        serde_json::from_value(answer?).ok()
+    })
+}
+
+pub fn bridge_passer(
+    session_id: String,
+    sink: LineSink,
+    pending: PendingAsks,
+    polls: u32,
+) -> Passer {
+    Arc::new(move |ask: &HandoffAsk<'_>| {
+        let params = AcpHandoffParams {
+            session_id: session_id.clone(),
+            handoff: ask.handoff.0,
+            line: ask.line.to_owned(),
+            cwd: ask.cwd.to_string_lossy().into_owned(),
+        };
+        let id = format!("handoff_{session_id}_{}", ask.handoff.0);
+        let params = serde_json::to_value(params).ok()?;
+        let stopped = || ask.stop.is_some_and(|stop| stop());
+        let answer = ask_client(
+            (&sink, &pending, polls),
+            (&id, HANDOFF_METHOD, params),
+            &stopped,
+        );
+        serde_json::from_value(answer?).ok()
     })
 }
 
@@ -72,5 +104,11 @@ impl AcpState {
         let (sink, pending) = (Arc::clone(&self.sink), Arc::clone(&self.pending));
         let known = self.shows.contains(session_id);
         known.then(|| bridge_shower(session_id.to_owned(), sink, pending, SHOW_POLLS))
+    }
+
+    pub(crate) fn passer(&self, session_id: &str) -> Option<Passer> {
+        let (sink, pending) = (Arc::clone(&self.sink), Arc::clone(&self.pending));
+        let known = self.shows.contains(session_id);
+        known.then(|| bridge_passer(session_id.to_owned(), sink, pending, SHOW_POLLS))
     }
 }

@@ -15,8 +15,8 @@ pub use cassette::cassette;
 pub use error::SessionError;
 pub use id::{IdGenerator, age_label, nonce, now_ms, session_title, validate_session_id};
 pub use jsonl::{
-    JsonlRepo, create_flat_session, load_session, lock_file, replace_file, session_directory_name,
-    try_lock_file,
+    JsonlRepo, create_flat_session, create_owner_only_dir, load_session, lock_file, replace_file,
+    session_directory_name, try_lock_file,
 };
 pub use listing::peek as list_dir;
 pub use query::{
