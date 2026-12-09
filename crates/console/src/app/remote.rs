@@ -14,20 +14,18 @@ impl App {
     }
 
     /// Invariant: a joined home starts the session in its own checkout of this workspace, so
-    /// this machine's path rides along only as a name and the workspace id picks the checkout.
-    pub(super) fn new_session_params(&self, root: &str) -> Result<Value, String> {
+    /// the workspace id rides along to pick it; an unbound checkout sends the path alone.
+    pub(super) fn new_session_params(&self, root: &str) -> Value {
         let mut yi = Map::from_iter([("shows".to_owned(), json!(true))]);
-        if let Some(remote) = &self.state.remote {
-            let host = &remote.host;
-            let workspace = remote.workspace.as_ref().ok_or_else(|| {
-                format!(
-                    "[no session started: this checkout has no workspace id, so {host} cannot \
-                     tell which of its checkouts to start in · `yi bind {host}` gives it one]"
-                )
-            })?;
+        if let Some(workspace) = self
+            .state
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.workspace.as_ref())
+        {
             yi.insert("workspace".to_owned(), json!(workspace));
         }
-        Ok(json!({"cwd": root, "_meta": {"yi": yi}}))
+        json!({"cwd": root, "_meta": {"yi": yi}})
     }
 
     pub(super) fn files_off(&self) -> Option<String> {
@@ -119,21 +117,17 @@ mod tests {
     }
 
     /// Dies with the client's own path as the only word on where to start: the home has no
-    /// `/Users/me/repo`, and a checkout with no id would start nowhere it can name.
+    /// `/Users/me/repo`, so the workspace id is what picks its checkout.
     #[test]
-    fn a_joined_console_starts_a_session_by_workspace_id_or_says_how_to_get_one() -> TestResult {
-        let params = joined(Some("ws-7f3a")).new_session_params("/Users/me/repo")?;
+    fn a_joined_console_starts_a_session_by_workspace_id() {
+        let params = joined(Some("ws-7f3a")).new_session_params("/Users/me/repo");
         assert_eq!(
             params.pointer("/_meta/yi/workspace"),
             Some(&json!("ws-7f3a"))
         );
         assert_eq!(params.pointer("/_meta/yi/shows"), Some(&json!(true)));
-        let refused = joined(None).new_session_params("/Users/me/repo");
-        let notice = refused
-            .err()
-            .ok_or("an unbound checkout must not start a session")?;
-        assert!(notice.contains("no workspace id") && notice.contains("`yi bind forge`"));
-        Ok(())
+        let unbound = joined(None).new_session_params("/Users/me/repo");
+        assert_eq!(unbound.pointer("/_meta/yi/workspace"), None);
     }
 
     /// Dies with the pane running this machine's shell, or with a directory holding a quote

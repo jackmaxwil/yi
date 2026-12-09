@@ -640,10 +640,7 @@ impl App {
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = match self.new_session_params(&root) {
-            Ok(params) => params,
-            Err(notice) => return self.note(&notice),
-        };
+        let params = self.new_session_params(&root);
         self.send_request(
             outbound,
             RequestKind::NewSession(pane_id, root),
