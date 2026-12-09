@@ -12,5 +12,5 @@ over any byte stream, not only the Mac's Unix socket. The Mac app behaves as bef
 - The `initialize` deadline no longer sets a read timeout on the socket: the reader starts first
   and hands the answer back over a channel, and the client waits on that with the same ten
   seconds. A peer that takes the connection and says nothing is closed and reported down.
-- `initialize` gives the name the app configures and sends `_meta.yi { version, revisions }` in
+- `initialize` gives the name the app configures and sends `_meta.yi { revisions }` in
   the shape of Yi's `AcpHello` (#2811); a daemon from before revisions ignores it.
