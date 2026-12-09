@@ -15,6 +15,7 @@ pub mod loopback;
 pub mod mirror;
 pub mod pkce;
 pub mod registry;
+pub mod relay;
 pub mod roots;
 pub mod store;
 pub mod tls;

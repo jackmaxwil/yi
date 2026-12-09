@@ -22,7 +22,7 @@ fn env_proxy() -> Result<Option<ureq::Proxy>, String> {
 
 fn usage() -> i32 {
     eprintln!(
-        "usage: yi login [--list] <provider> [--no-browser] [--key <secret>] [--refresh <seconds>]"
+        "usage: yi login [--list] <provider> [--no-browser] [--key <secret>] [--refresh <seconds>] [--on <host>]"
     );
     eprintln!("       yi logout [provider]");
     eprintln!(
@@ -41,6 +41,9 @@ fn usage() -> i32 {
         "          yi login antigravity      # Google account: Gemini on the Antigravity quota"
     );
     eprintln!("          yi login <provider-with-a-profile> --no-browser");
+    eprintln!(
+        "          yi login openai-codex --on forge   # log the host in over ssh; the token stays there"
+    );
     2
 }
 
@@ -106,11 +109,15 @@ fn login(args: &[String]) -> i32 {
     let mut claude = false;
     let mut key = None;
     let mut refresh = None;
+    let mut on = None;
+    let mut relay = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--list" => list = true,
             "--no-browser" => no_browser = true,
+            "--relay" => relay = true,
+            "--on" => on = Some(rest.next().cloned().unwrap_or_default()),
             "--help" | "-h" => return usage(),
             "--key" => {
                 let Some(value) = rest.next() else {
@@ -141,6 +148,16 @@ fn login(args: &[String]) -> i32 {
             }
             other => provider = Some(other.to_owned()),
         }
+    }
+    if let Some(host) = on.as_deref().filter(|host| *host != "local") {
+        let word = provider
+            .as_deref()
+            .map(|id| if claude { crate::claude::CLAUDE_ID } else { id });
+        let alone = !(list || relay || key.is_some() || refresh.is_some());
+        return crate::relay::login_on(host, word, alone, no_browser);
+    }
+    if relay {
+        crate::relay::enter();
     }
     if list {
         return print_list();
