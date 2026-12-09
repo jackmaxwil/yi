@@ -56,3 +56,17 @@ fn a_session_that_starts_waiting_after_the_list_was_drawn_heads_the_sidebar() ->
     assert_eq!(order.get(1), Some(&row), "{order:?}");
     Ok(())
 }
+
+#[test]
+fn a_session_that_needs_you_without_an_approval_waits_and_stays_under_its_project() -> Check {
+    let mut runtime = window(ASKED - 1)?;
+    // The server's requires_action line alone: no approval is queued for it.
+    feed(&mut runtime, RECORDED, ASKED + 1, ASKED + 2);
+    assert!(live(&runtime, GROUP), "the group heads the sidebar");
+    let order = sidebar(&runtime);
+    let row = format!("shell.waits.{THREAD}.sidebar-row");
+    assert_eq!(order.get(1), Some(&row), "{order:?}");
+    let listed = format!("shell.thread.{THREAD}.sidebar-row");
+    assert!(live(&runtime, &listed), "still listed under its project");
+    Ok(())
+}

@@ -276,7 +276,7 @@ fn waiting(win: &Win, hub: &Hub) -> Vec<El> {
     let listed = wire.listed();
     let waits: Vec<&Thread> = listed
         .into_iter()
-        .filter(|thread| needs_you(dot(wire, thread)))
+        .filter(|thread| dot(wire, thread).needs_you())
         .collect();
     group(win, hub, "Waits on you", "waits", waits)
 }
@@ -413,11 +413,6 @@ pub fn thing(kind: Kind, id: &str) -> Option<Target> {
 /// The project a thread belongs to: the last folder of where it runs.
 pub fn project(cwd: &str) -> &str {
     cwd.rsplit('/').find(|part| !part.is_empty()).unwrap_or(cwd)
-}
-
-/// The dots `dot_colour` paints in the need colour: a held approval, or a question asked without one.
-fn needs_you(dot: Dot) -> bool {
-    matches!(dot, Dot::Need | Dot::Ask)
 }
 
 /// A thread's dot: a held approval needs you, a question asked without one is a ring.
