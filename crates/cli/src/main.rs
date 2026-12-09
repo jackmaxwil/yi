@@ -10,6 +10,7 @@ mod contain;
 mod debug;
 mod doctor;
 mod fetch;
+mod host;
 mod lanes;
 mod local;
 mod memory;
@@ -820,9 +821,7 @@ fn mcp_fast_path() {
 }
 
 fn main() {
-    contain::early();
-    doctor::early();
-    update::early();
+    let _ran = [contain::early, doctor::early, update::early, host::early].map(|early| early());
     plugin::early();
     local::early();
     if let Err(error) = load_config() {

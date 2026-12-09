@@ -59,6 +59,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "console", route: Run(run_console_command), words: Only(&[]), summary: "open the workspace shell" },
     Verb { name: "tui", route: Run(run_tui), words: Any, summary: "open the solo terminal UI" },
     Verb { name: "version", route: Run(run_version), words: Only(&[]), summary: "print the version" },
+    Verb { name: "daemon", route: Early, words: Any, summary: "put a daemon on a machine over ssh, or show its state" },
     Verb { name: "update", route: Early, words: Any, summary: "replace this install from the latest release" },
     Verb { name: "plugin", route: Early, words: Any, summary: "list, add, remove or sync pinned programs" },
     Verb { name: "local", route: Early, words: Any, summary: "install, start, stop or remove a local inference engine" },

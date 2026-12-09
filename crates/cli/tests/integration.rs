@@ -48,6 +48,7 @@ mod cli_surfaces;
 mod console_drive;
 mod container_root;
 mod custom_providers;
+mod daemon_send;
 mod daemon_words;
 mod install_script;
 mod journeys;

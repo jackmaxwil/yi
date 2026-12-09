@@ -48,6 +48,7 @@
 {"id": "mail.hopLimit", "label": "Mail hop limit", "tab": "Agents", "help": "letters a chain between sessions may run before a send is refused; unset is 20", "kind": {"type": "number", "integer": true, "min": 1, "max": 1000}, "applies": "daemonRestart"},
 {"id": "node.slots", "label": "Kernel slots", "tab": "Agents", "help": "cap on live kernels this machine holds at once; unset is unlimited", "kind": {"type": "number", "integer": true, "min": 1, "max": 255}, "applies": "daemonRestart"},
 {"id": "node.isolation", "label": "Isolation", "tab": "Agents", "help": "placements a spawn may ask for; edit in config.json", "kind": {"type": "list"}, "applies": "daemonRestart"},
+{"id": "hosts", "label": "Hosts", "tab": "Agents", "help": "machines reached over ssh by name; `yi daemon send` records each; edit in config.json", "kind": {"type": "json"}, "applies": "nextSession"},
 {"id": "lanes.enabled", "label": "Worktree lanes", "tab": "Agents", "help": "start each root session in its own worktree", "kind": {"type": "toggle"}, "applies": "nextSession", "default": true},
 {"id": "lanes.slots", "label": "Lane slots", "tab": "Agents", "help": "worktrees kept per repository", "kind": {"type": "number", "integer": true, "min": 1, "max": 255}, "applies": "nextSession"},
 {"id": "lanes.land", "label": "Land command", "tab": "Agents", "help": "program and arguments that land a lane; edit in config.json", "kind": {"type": "list"}, "applies": "nextSession"},

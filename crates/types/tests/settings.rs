@@ -54,6 +54,7 @@ fn leaves() -> Vec<String> {
         check,
         compaction,
         node,
+        hosts,
         skills,
         classifier,
         permissions,
