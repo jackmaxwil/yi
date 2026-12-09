@@ -98,6 +98,7 @@ pub mod node;
 pub mod notice;
 pub mod oauth;
 pub mod pairing;
+pub mod pairing_wire;
 pub mod permission;
 pub mod plan;
 pub mod plan_row;

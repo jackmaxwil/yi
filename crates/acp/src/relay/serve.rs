@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+use yi_types::pairing_wire::{JOIN_ID_MAX, JOIN_MAGIC, JOIN_OK, JOIN_REFUSED_PREFIX, JOIN_VERSION};
 
 use super::{Purpose, Role, read_line};
 
@@ -115,7 +116,8 @@ async fn admit(relay: Arc<Relay>, mut stream: TcpStream, from: IpAddr) {
 }
 
 fn parse(line: &str) -> Option<(Role, Slot)> {
-    let ["YI-RELAY", "1", role, purpose, id] = line.split(' ').collect::<Vec<_>>()[..] else {
+    let [JOIN_MAGIC, JOIN_VERSION, role, purpose, id] = line.split(' ').collect::<Vec<_>>()[..]
+    else {
         return None;
     };
     let role = [Role::Host, Role::Peer]
@@ -124,7 +126,7 @@ fn parse(line: &str) -> Option<(Role, Slot)> {
     let purpose = [Purpose::Pair, Purpose::Connect]
         .into_iter()
         .find(|p| p.word() == purpose)?;
-    let sane = (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let sane = (1..=JOIN_ID_MAX).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
     sane.then(|| (role, (purpose, id.to_owned())))
 }
 
@@ -159,7 +161,7 @@ async fn wait(relay: Arc<Relay>, mut host: TcpStream, held: Held, slot: Slot) {
         }
     };
     for end in [&mut host, &mut peer] {
-        let _ = end.write_all(b"ok\n").await;
+        let _ = end.write_all(format!("{JOIN_OK}\n").as_bytes()).await;
     }
     if let Some(why) = pipe(host, peer, relay.limits, slot.0).await {
         eprintln!("relay: cut {from} and {}: {why}", peer_held.1);
@@ -169,7 +171,7 @@ async fn wait(relay: Arc<Relay>, mut host: TcpStream, held: Held, slot: Slot) {
 async fn refuse(stream: &mut TcpStream, from: IpAddr, why: &str) {
     eprintln!("relay: refused {from}: {why}");
     let _ = stream
-        .write_all(format!("refused {why}\n").as_bytes())
+        .write_all(format!("{JOIN_REFUSED_PREFIX}{why}\n").as_bytes())
         .await;
     let _ = stream.shutdown().await;
 }
