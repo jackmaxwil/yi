@@ -8,6 +8,23 @@ use crate::hits::{
     SessionAction,
 };
 
+/// What a click sends is what the card shows: control and bidi characters spelled out, so a
+/// prompt cannot read one way on screen and reach the model another.
+fn visible(text: &str) -> String {
+    text.chars()
+        .flat_map(|ch| {
+            let hidden = ch.is_control()
+                || yi_runtime::ext::bidi_control(ch)
+                || matches!(ch, '\u{200e}' | '\u{200f}');
+            if ch != '\n' && hidden {
+                ch.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![ch]
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn offer_label(action: &OfferAction, index: usize) -> String {
     let number = index / 2 + 1;
     match action.target {
@@ -67,11 +84,11 @@ impl ToolCell {
                 .and_then(Value::as_str)
                 .unwrap_or("untitled")
                 .to_owned();
-            let prompt = row
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+            let prompt = visible(
+                row.get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            );
             for target in [OfferTarget::Here, OfferTarget::NewParent] {
                 actions.push(OfferAction {
                     title: title.clone(),
@@ -91,21 +108,7 @@ impl ToolCell {
                     "Model proposal (control characters escaped):",
                     theme.muted_style(),
                 ));
-                let visible: String = action
-                    .prompt
-                    .chars()
-                    .flat_map(|ch| {
-                        if ch != '\n' && (ch.is_control() || yi_runtime::ext::bidi_control(ch)) {
-                            ch.escape_default()
-                                .collect::<String>()
-                                .chars()
-                                .collect::<Vec<_>>()
-                        } else {
-                            vec![ch]
-                        }
-                    })
-                    .collect();
-                for line in visible.split('\n') {
+                for line in action.prompt.split('\n') {
                     rows.extend(crate::wrap::hard_wrap(
                         &Line::raw(line.to_owned()),
                         width,

@@ -280,7 +280,7 @@ impl PromptState {
 pub fn bidi_control(ch: char) -> bool {
     matches!(
         ch,
-        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
 }
 

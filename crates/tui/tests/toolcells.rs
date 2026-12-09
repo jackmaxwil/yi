@@ -1459,6 +1459,26 @@ fn a_session_tool_card_shows_an_open_action_for_each_session() -> TestResult {
     Ok(())
 }
 
+/// Dies with a click that sends a bidi override the card spelled out: the user approves text
+/// that reads one way on screen and reaches the model another.
+#[test]
+fn an_offer_click_sends_the_prompt_as_the_card_shows_it() -> TestResult {
+    let mut cell = source("offer", "next");
+    cell.details = json!({"offers": [
+        {"title": "Fix it", "prompt": "run \u{202e}tset\u{1b}[2J", "why": "x"}
+    ]});
+    let sent = cell
+        .offer_actions()
+        .first()
+        .ok_or("no offer")?
+        .prompt
+        .clone();
+    assert_eq!(sent, "run \\u{202e}tset\\u{1b}[2J");
+    let shown = flat(&cell.lines(100, &theme(), TranscriptMode::Normal, 0)).join("\n");
+    assert!(shown.contains(&sent), "{shown}");
+    Ok(())
+}
+
 #[test]
 fn an_offer_card_shows_do_here_and_a_new_parent() -> TestResult {
     let mut cell = source("offer", "next");

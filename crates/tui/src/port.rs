@@ -331,11 +331,6 @@ impl SessionPort for Arc<AgentSession> {
             Ok(store) => store,
             Err(error) => return Answer::now(Reply::Notice(format!("open session: {error}"))),
         };
-        let name = lock_session(&store)
-            .metadata()
-            .name
-            .clone()
-            .unwrap_or_else(|| id.to_owned());
         let entries = lock_session(&store).entries().cloned().collect::<Vec<_>>();
         self.reset();
         if let Err(error) = self.attach_store(store) {
@@ -346,7 +341,6 @@ impl SessionPort for Arc<AgentSession> {
         {
             return Answer::now(Reply::Notice(format!("open session: {error}")));
         }
-        let _ = name;
         Answer::now(Reply::History(entries))
     }
 

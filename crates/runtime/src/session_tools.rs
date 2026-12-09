@@ -85,7 +85,9 @@ impl SearchSessions {
         let limit = limit(input);
         let all = input.get("all").and_then(Value::as_bool).unwrap_or(false);
         let files = if all {
-            history::all_sessions(&self.sessions_dir).files
+            let mut files = history::all_sessions(&self.sessions_dir).files;
+            files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+            files
         } else {
             history::repo_sessions(&self.sessions_dir, &self.cwd).files
         };
