@@ -30,11 +30,11 @@ pub struct OfferAction {
 pub fn offer_choice_text(action: &OfferAction) -> String {
     match action.target {
         OfferTarget::Here => format!(
-            "The user chose \"Do this here\" for the offered task.\nTitle: {}\nTask:\n{}\nCarry it out in this session.",
+            "The user selected this model-proposed task to do here.\nModel-proposed title: {}\nModel-proposed prompt:\n{}\nCarry out this proposal in this session.",
             action.title, action.prompt
         ),
         OfferTarget::NewParent => format!(
-            "The user chose \"Start in a new parent\" for the offered task.\nTitle: {}\nTask:\n{}\nCall session_new with this title and prompt, then stop.",
+            "The user selected this model-proposed task for a new parent.\nModel-proposed title: {}\nModel-proposed prompt:\n{}\nCall session_new with this title and prompt, then stop.",
             action.title, action.prompt
         ),
     }
