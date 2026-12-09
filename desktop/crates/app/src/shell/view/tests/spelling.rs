@@ -1,5 +1,6 @@
 //! The composer's spelling marks: the Mac's own checker, as the terminal's composer asks it.
 
+#[cfg(target_os = "macos")]
 use super::*;
 
 /// Only macOS has the checker; elsewhere Rune checks nothing and offers no guesses.
