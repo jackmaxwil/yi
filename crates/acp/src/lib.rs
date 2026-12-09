@@ -84,6 +84,8 @@ pub struct AcpOptions {
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
     pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    /// Asked as each session opens: what it must say first about how this worker started.
+    pub notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 pub struct SessionDefaults {
@@ -154,6 +156,7 @@ struct AcpState {
     lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     build: SessionBuilder,
     admit: Admit,
     /// Each session's launch words, held for this worker's life so every rebuild takes them.
@@ -468,6 +471,7 @@ impl AcpState {
             "session/resume" => {
                 let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
+                self.emit_start_notices(&id, params);
                 let store = match self.store_of(&id) {
                     Some(store) => store,
                     None => self
@@ -479,7 +483,6 @@ impl AcpState {
                     .map(|entry| crate::replay::branch_after(&store, entry))
                     .transpose()?;
                 self.lend_resumed(&id, lent)?;
-                self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
@@ -879,6 +882,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         lent: HashMap::new(),
         wake: line_tx.downgrade(),
         defaults: options.defaults,
+        notice: options.notice,
         build: options.build,
         admit: options.admit,
         launched: HashMap::new(),

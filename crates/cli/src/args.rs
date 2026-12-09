@@ -405,23 +405,10 @@ impl Args {
         &self,
         configured: &[String],
     ) -> Result<Vec<yi_runtime::ConfigRule>, crate::Refused> {
-        let rule = |source: &str, entry: &String| {
-            let (tool, pattern) = (entry.split_once(' '))
-                .ok_or_else(|| format!("{source}: {entry:?} is not `TOOL PATTERN`"))?;
-            // Invariant: a config file keeps what it always accepted; the flag takes no blank edge.
-            let blank = |part: &str| part.is_empty() || part.trim() != part;
-            if source == "--allow" && (blank(tool) || blank(pattern)) {
-                let said =
-                    "has a blank tool or pattern, or spaces around one, so it would match nothing";
-                return Err(format!("{source}: {entry:?} {said}"));
-            }
-            yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
-                .map_err(|reason| format!("{source}: {reason}"))
-        };
         (configured
             .iter()
-            .map(|entry| rule("permissions.allow", entry)))
-        .chain(self.allow.iter().map(|entry| rule("--allow", entry)))
+            .map(|entry| allow_rule("permissions.allow", entry)))
+        .chain(self.allow.iter().map(|entry| allow_rule("--allow", entry)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|reason| crate::Refused {
             code: 2,
@@ -543,6 +530,19 @@ fn place(dir: &std::path::Path) -> String {
 }
 
 /// What a reopen keeps from the session's journal, and the launch it reopens in.
+pub(crate) fn allow_rule(source: &str, entry: &str) -> Result<yi_runtime::ConfigRule, String> {
+    let (tool, pattern) = (entry.split_once(' '))
+        .ok_or_else(|| format!("{source}: {entry:?} is not `TOOL PATTERN`"))?;
+    // Invariant: a config file keeps what it always accepted; the flag takes no blank edge.
+    let blank = |part: &str| part.is_empty() || part.trim() != part;
+    if source == "--allow" && (blank(tool) || blank(pattern)) {
+        let said = "has a blank tool or pattern, or spaces around one, so it would match nothing";
+        return Err(format!("{source}: {entry:?} {said}"));
+    }
+    yi_runtime::ConfigRule::new(tool, pattern, yi_runtime::ConfigRuleAction::Allow)
+        .map_err(|reason| format!("{source}: {reason}"))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Reopen {
     /// Deny entries, one entry each, never read as a comma list.
