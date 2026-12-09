@@ -1,4 +1,5 @@
 ---
+version: 0.1373.0
 issue: Refs #2789
 ledger+: desktop app | the composer takes the terminal's input keys: Up in an empty box walks back through the thread's own prompts and Down forward, Ctrl-R searches them with the terminal's reverse-i-search line (Esc puts the draft back, Return takes the match), a paste over ten lines or a thousand characters folds to `[Paste #n, +N lines]` and goes out whole, a pasted image is kept in the app's folder and attached like a chosen file, Ctrl-P / Ctrl-Shift-P step through the models the app's threads answered with, Shift-Tab / Option-Tab raise and lower the effort, Option-M opens the model picker, and Ctrl-G opens the draft in `$VISUAL` or `$EDITOR` in a Terminal tab and takes the saved file back when the editor exits (`shell::view::tests::history`, `shell::view::tests::paste`, `shell::view::tests::pasted_image`, `shell::view::tests::options`, `shell::view::tests::editor`, the `chat/history-search`, `chat/paste-folded` and `chat/image-pasted` scenes, T0)
 ---

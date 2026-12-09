@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_console::model::SidebarMode;
+use yi_console::model::{RemoteHome, SidebarMode};
 use yi_console::{ConsoleOptions, DriveOptions, parse_script, run_headless};
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
 use yi_types::message::{AgentMessage, Content, StopReason, Usage, UserContent};
@@ -348,6 +348,36 @@ fn init_reply(frame: &Value) -> Vec<Value> {
     )]
 }
 
+/// A daemon a `_yi/*` revision ahead of this console.
+fn newer_daemon_reply(frame: &Value) -> Vec<Value> {
+    let mut reply = init_reply(frame);
+    if let Some(result) = reply.first_mut().and_then(|frame| frame.get_mut("result")) {
+        result["_meta"] = json!({"yi": {"version": "9.0.0", "revisions": [2]}});
+    }
+    reply
+}
+
+/// Dies with a console that goes on to list and resume sessions on a daemon it cannot speak: the
+/// status row refuses it by both versions and names the command that updates this console.
+#[test]
+fn a_daemon_a_revision_ahead_is_refused_by_name() -> TestResult {
+    let frame = run_frames_sized(
+        "revision",
+        vec![Step::Expect("initialize", newer_daemon_reply)],
+        "wait-frame 5000 run `yi update` here\nquit\n",
+        SidebarMode::Full,
+        (160, 30),
+    )?;
+    let row = frame
+        .lines()
+        .find(|row| row.contains("refused:"))
+        .unwrap_or_default();
+    let said = "refused: the client's yi 0.1.0 speaks _yi revisions [1], the daemon's yi 9.0.0 \
+                speaks [2]: run `yi update` here";
+    assert!(row.contains(said), "{frame}");
+    Ok(())
+}
+
 pub(crate) fn run(name: &str, fixture: Vec<Step>, script: &str) -> TestResult {
     run_with(name, fixture, script, false)
 }
@@ -409,7 +439,7 @@ fn run_frames_ordered(
             Vec::new(),
             yi_types::config::FollowMode::Page,
         ),
-        project_order,
+        (project_order, None),
         Some(dir.to_path_buf()),
         (100, 30),
     )?;
@@ -661,7 +691,15 @@ fn run_opts(
         Vec::new(),
         yi_types::config::FollowMode::Page,
     );
-    run_console(name, fixture, script, console, Vec::new(), frames, size)
+    run_console(
+        name,
+        fixture,
+        script,
+        console,
+        (Vec::new(), None),
+        frames,
+        size,
+    )
 }
 
 /// `console` is (autostart, sidebar, Open in apps, terminal-text follow mode).
@@ -675,7 +713,7 @@ fn run_console(
         Vec<String>,
         yi_types::config::FollowMode,
     ),
-    project_order: Vec<String>,
+    (project_order, remote): (Vec<String>, Option<RemoteHome>),
     frames: Option<PathBuf>,
     size: (u16, u16),
 ) -> TestResult {
@@ -689,6 +727,8 @@ fn run_console(
     let code = run_headless(
         &ConsoleOptions {
             link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart,
             auto_side: true,
@@ -703,6 +743,7 @@ fn run_console(
             chrome_pin: None,
             project_order,
             home: Some(drive_home().display().to_string()),
+            remote,
             theme: None,
             assist: None,
             ensure_daemon: None,
@@ -740,6 +781,8 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
     let code = run_headless(
         &ConsoleOptions {
             link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart: false,
             auto_side: true,
@@ -754,6 +797,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             chrome_pin: None,
             project_order: Vec::new(),
             home: Some(drive_home().display().to_string()),
+            remote: None,
             theme: None,
             assist: None,
             ensure_daemon: None,
@@ -4856,7 +4900,7 @@ fn still_page_down_and_submit_work_through_the_console_key_path() -> TestResult 
             Vec::new(),
             yi_types::config::FollowMode::Still,
         ),
-        Vec::new(),
+        (Vec::new(), None),
         None,
         (100, 30),
     )
@@ -5967,7 +6011,7 @@ fn open_in_sends_the_reply_to_the_app_picked() -> TestResult {
             apps,
             yi_types::config::FollowMode::Page,
         ),
-        Vec::new(),
+        (Vec::new(), None),
         None,
         (100, 30),
     )
@@ -7015,4 +7059,60 @@ fn a_press_on_a_tool_pictures_chip_opens_it_beside_the_chat() -> TestResult {
         "no page beside the chat after the press: {pressed}"
     );
     Ok(())
+}
+
+fn joined_new_session(frame: &Value) -> Vec<Value> {
+    if frame.pointer("/params/_meta/yi/workspace") != Some(&json!("ws-7f3a")) {
+        return vec![json!({"jsonrpc": "2.0", "id": id_of(frame),
+                    "error": {"code": -32602, "message": "no workspace id"}})];
+    }
+    vec![session_result(frame, "s-new", None, json!({}))]
+}
+
+fn joined_permission_request() -> Vec<Value> {
+    let mut frames = permission_request();
+    if let Some(ask) = frames.first_mut() {
+        ask["params"]["sessionId"] = json!("s-new");
+        ask["params"]["title"] = json!("edit /srv/repo/a.rs");
+    }
+    frames
+}
+
+/// Dies with a console joined to a second daemon reading this machine as the home: a session
+/// started at this machine's path, the tree walking this disk, and the settings page and an
+/// ask's paths unlabelled.
+#[test]
+fn a_console_joined_to_another_daemon_says_what_it_cannot_show() -> TestResult {
+    let joined = RemoteHome {
+        host: "forge".to_owned(),
+        ssh: "me@forge".to_owned(),
+        workspace: Some("ws-7f3a".to_owned()),
+    };
+    run_console(
+        "joined",
+        Some(vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/new", joined_new_session),
+            Step::Expect("_yi/settings", settings_rows),
+            Step::Push(joined_permission_request),
+        ]),
+        "wait-frame 5000 s-new\n\
+         key alt-e\n\
+         wait-frame 3000 [no tree: this console is joined t\n\
+         key r\n\
+         key esc\n\
+         key alt-,\n\
+         wait-frame 3000 Settings on forge\n\
+         wait-frame 5000 edit /srv/repo/a.rs · paths on forge\n\
+         quit\n",
+        (
+            true,
+            SidebarMode::Full,
+            Vec::new(),
+            yi_types::config::FollowMode::Page,
+        ),
+        (Vec::new(), Some(joined)),
+        None,
+        (140, 36),
+    )
 }

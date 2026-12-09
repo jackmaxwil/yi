@@ -64,6 +64,8 @@ pub struct App {
     pub animate: bool,
     pub cmd_hints: bool,
     pub autostart: bool,
+    pub(crate) version: String,
+    pub(crate) update_daemon: String,
     next_disk_check: Instant,
     editor_drag: bool,
     pending_close: Option<PaneId>,
@@ -125,6 +127,8 @@ impl App {
             animations: Vec::new(),
             cmd_hints: false,
             autostart: false,
+            version: String::new(),
+            update_daemon: "yi update".to_owned(),
             next_disk_check: Instant::now(),
             editor_drag: false,
             pending_close: None,
@@ -254,12 +258,11 @@ impl App {
             let Some(anim) = self.animations.get(index) else {
                 break;
             };
-            let elapsed = now.saturating_duration_since(anim.start);
-            let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
+            let t =
+                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
             let inverse = 1.0 - t.clamp(0.0, 1.0);
             let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
-            let tab = anim.tab;
-            let path = anim.path.clone();
+            let (tab, path) = (anim.tab, anim.path.clone());
             if let Some(tab) = self.state.tabs.get_mut(tab) {
                 tab.layout.set_ratio_at(&path, ratio);
             }
@@ -316,7 +319,7 @@ impl App {
                     outbound,
                     RequestKind::Initialize,
                     "initialize",
-                    json!({"protocolVersion": 2, "clientInfo": {"name": "yi-console"}}),
+                    self.hello(),
                 );
             }
             ClientEvent::Disconnected { .. } if self.shutdown_at.is_some() => {
@@ -416,40 +419,7 @@ impl App {
         }
         let result = value.get("result").cloned().unwrap_or(Value::Null);
         match pending.kind {
-            RequestKind::Initialize => {
-                if std::mem::take(&mut self.autostart) {
-                    self.autostart_session(outbound);
-                }
-                self.resend_prompts(outbound);
-                let root = self.state.root.clone();
-                self.send_request(
-                    outbound,
-                    RequestKind::ListWorker,
-                    "session/list",
-                    json!({"cwd": root}),
-                );
-                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
-                // Invariant: one resume per session, not per pane. A replay update fans out
-                // to every bound pane, so a second resume renders the transcript twice.
-                let mut seen: Vec<SessionId> = Vec::new();
-                let visible: Vec<(PaneId, SessionId)> = self
-                    .state
-                    .panes
-                    .iter()
-                    .filter_map(|(pane_id, pane)| {
-                        pane.session().cloned().map(|session| (*pane_id, session))
-                    })
-                    .filter(|(_, session)| {
-                        !seen.contains(session) && {
-                            seen.push(session.clone());
-                            true
-                        }
-                    })
-                    .collect();
-                for (pane_id, session) in visible {
-                    self.resume_into(outbound, pane_id, &session);
-                }
-            }
+            RequestKind::Initialize => self.initialized(outbound, &result),
             RequestKind::ListWorker => {
                 self.merge_worker_list(&result);
                 if self.state.order.is_empty() {
@@ -655,7 +625,7 @@ impl App {
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = json!({"cwd": root, "_meta": {"yi": {"shows": true}}});
+        let params = self.new_session_params(&root);
         self.send_request(
             outbound,
             RequestKind::NewSession(pane_id, root),
@@ -941,12 +911,14 @@ mod diffs;
 mod editor;
 mod files;
 mod handoff;
+mod hello;
 pub(crate) mod ids;
 mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
 pub mod port;
+mod remote;
 mod review;
 mod rewrite;
 mod rows;
@@ -960,3 +932,4 @@ mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
+pub(crate) use remote::settings_title;

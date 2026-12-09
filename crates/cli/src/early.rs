@@ -2,6 +2,7 @@ pub fn early() {
     crate::contain::early();
     crate::doctor::early();
     crate::update::early();
+    crate::host::early();
     crate::plugin::early();
     crate::local::early();
     if std::env::args_os()
