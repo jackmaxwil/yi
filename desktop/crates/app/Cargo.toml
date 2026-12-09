@@ -19,7 +19,7 @@ rune-psychoscript = { workspace = true }
 rune-notify = { workspace = true }
 yd-core = { workspace = true }
 yd-mac = { workspace = true }
-yd-panes = { workspace = true, features = ["pages"] }
+yd-panes = { workspace = true }
 yd-sources = { workspace = true }
 yi-browser = { workspace = true }
 yd-ui = { workspace = true }

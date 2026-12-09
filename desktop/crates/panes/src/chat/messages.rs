@@ -564,7 +564,7 @@ impl Frame<'_> {
         let (shown, total) = clean(words, MAX_CHARS);
         let fences = match streaming {
             true => Vec::new(),
-            false => crate::live_page::browser::visual_fences(&shown),
+            false => yi_browser::visual_fences(&shown),
         };
         let style = MarkdownStyle::neutral(true).body_font(BODY.lh(17.25));
         // Markdown sets inline code between direction isolates; the label is the plain words.
@@ -607,11 +607,11 @@ impl Frame<'_> {
     /// a fence past the cap names the cap instead.
     fn view_link(&self, key: &str, n: usize, mime: &'static str, body: String) -> El {
         let chars = body.chars().count();
-        if chars > crate::live_page::browser::MAX_FENCE {
+        if chars > yi_browser::MAX_FENCE {
             return self.notice(&format!(
                 "[…] page not drawn: the fence is {chars} characters, past the {} cap (MAX_FENCE); \
                  write it to a file and link it",
-                crate::live_page::browser::MAX_FENCE
+                yi_browser::MAX_FENCE
             ));
         }
         let words = if mime == "image/svg+xml" {
@@ -633,12 +633,10 @@ impl Frame<'_> {
     /// Writes an html or svg fence as a page file and shows it in the window's web pane, which runs
     /// it in the page engine; a fence past the cap opens nothing.
     fn open_page(win: &mut Win, tx: &mut rune::Tx, mime: &str, body: &str) {
-        if body.chars().count() > crate::live_page::browser::MAX_FENCE {
+        if body.chars().count() > yi_browser::MAX_FENCE {
             return;
         }
-        let Ok(file) =
-            crate::live_page::browser::page_file(&crate::live_page::browser::page_html(mime, body))
-        else {
+        let Ok(file) = yi_browser::page_file(&yi_browser::page_html(mime, body)) else {
             return;
         };
         open_file(win, tx, &file);

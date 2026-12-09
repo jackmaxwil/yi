@@ -10,7 +10,7 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `rune-psychoscript` | the fork at the pinned revision | yd-panes, yi-desktop | Script panes: upstream Rune's sandboxed JavaScript engine, pure Rust. It brings `psychoscript` (from git, pinned by Rune) and the `oxc` parser crates. |
 | `rune-notify` | the fork at the pinned revision | yi-desktop | System notifications. |
 | `yi-types` | `../crates/types` | yd-core, yd-sources | Yi's wire and session types; in yd-sources, the browser's mouse and key input (`cdp::MouseInput`, `KeyInput`) that `yi-browser` takes. |
-| `yi-browser` | `../crates/browser` | yd-sources, yi-desktop, yd-panes (feature `pages`) | Yi's client-local browser crate: Chrome frames and input for the web pane. Adds no crate to the lock beyond itself. In yd-panes it is optional behind `pages`, which yi-desktop turns on and yi-phone leaves off: an iPhone app starts no process, so there a page fence shows its source. |
+| `yi-browser` | `../crates/browser` | yd-sources, yd-panes, yi-desktop | Yi's client-local browser crate: Chrome frames and input for the web pane in yd-sources; in yd-panes the page file a fence or a picture is written as; in yi-desktop the trace sink. Adds no crate to the lock beyond itself. yi-phone links it through both and starts nothing with it: a page opens through the web feed, which the phone refuses. |
 | `serde` | 1.0.229 (`derive`, `std`) | yd-core, yd-sources | Wire shapes, rows, theme files. Same version Rune's lock uses. |
 | `serde_json` | 1.0.154 (`std`) | yd-core, yd-sources, yi-phone (tests) | The wire, fixtures, theme files, and the language-server and debug-adapter protocols, which are hand-written here instead of taken from a protocol crate. Yi turns on `preserve_order` through yi-types. |
 | `thiserror` | 2.0.21 (`std`) | yd-core, yd-sources, yd-mac | Typed errors at crate boundaries. Same version Rune's lock uses. |
@@ -23,11 +23,11 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `objc2-foundation` | 0.2.2 | yd-mac | Foundation types for the status items; Rune's version. |
 | `objc2-app-kit` | 0.2.2 | yd-mac | `NSStatusItem` and `NSMenu`; Rune's version. |
 | `yd-core` | `crates/core` | yd-sources, yd-ui, yd-panes, yi-desktop, yi-phone | Model, reducer, wire client; no pixels. |
-| `yd-sources` | `crates/sources` | yi-desktop | Feeds from outside the app; the only place a process is spawned. |
+| `yd-sources` | `crates/sources` | yi-desktop, yi-phone | Feeds from outside the app; the only place a process is spawned. yi-phone links it for the wall clock alone (`server::clock`, the one place the `har` gate allows it) and starts none of its sources. |
 | `yd-ui` | `crates/ui` | yd-panes, yi-desktop, yi-phone | The window state, the pane contract and the engines on Rune. |
 | `yd-panes` | `crates/panes` | yi-desktop, yi-phone | One module per pane. |
 | `yd-mac` | `crates/mac` | yi-desktop | The one crate allowed `unsafe` (menu-bar status items). |
-| `yi-phone` | `crates/phone` | none | The iPhone and iPad app: a library every gate builds and tests on a Mac and on Linux, and a binary of one line that `just ios-sim` bundles. It adds no crate to the lock; `just ios-check` compiles it, core, ui and panes for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. |
+| `yi-phone` | `crates/phone` | none | The iPhone and iPad app: a library every gate builds and tests on a Mac and on Linux, and a binary of one line that `just ios-sim` bundles. It adds no crate to the lock; `just ios-check` compiles it, core, ui, panes and the three Rune crates Rune's own checks never build for iOS (`rune-kit`, `rune-notify`, `rune-psychoscript`) for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. |
 
 ## The Rune pin
 
