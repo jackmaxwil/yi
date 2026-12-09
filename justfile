@@ -265,12 +265,21 @@ tui-see *args:
 
 # The term host `just tui-see run <scene> --host term` plays scenes on: real Ghostty in the
 # yi-term image, and a static Linux yi built through zig for it to run.
-yi-term:
+yi-term: linux-yi
+    docker build -t yi-term:dev -t "yi-term:$(shasum -a 256 scripts/yi-term/Dockerfile | cut -c1-12)" scripts/yi-term
+
+# The remote-hosts design's first stage (#2760): a daemon in a Linux container behind sshd, joined
+# over an OpenSSH socket forward, printing the transport numbers its §12 judges SSH by.
+second-machine: linux-yi
+    docker build -q -t yi-second-machine:dev scripts/second-machine
+    scripts/test_tmp.sh cargo test -p yi-cli --test integration second_machine -- --ignored --nocapture
+
+# A static Linux yi for this machine's architecture, built through zig, for a container to run.
+linux-yi:
     #!/usr/bin/env bash
     set -euo pipefail
     arch=$(uname -m | sed 's/arm64/aarch64/')
     var=$(echo "$arch" | tr 'a-z' 'A-Z')
-    docker build -t yi-term:dev -t "yi-term:$(shasum -a 256 scripts/yi-term/Dockerfile | cut -c1-12)" scripts/yi-term
     export "CARGO_TARGET_${var}_UNKNOWN_LINUX_MUSL_LINKER=$PWD/scripts/zigcc.sh"
     export "CC_${arch}_unknown_linux_musl=$PWD/scripts/zigcc.sh" "AR_${arch}_unknown_linux_musl=$PWD/scripts/zigar.sh"
     export ZIG_TARGET="$arch-linux-musl" RUSTFLAGS="${RUSTFLAGS:-} -C link-self-contained=no"

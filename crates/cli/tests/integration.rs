@@ -62,6 +62,7 @@ mod python_sdk;
 mod rewrite_drive;
 mod root_words;
 mod rpc_protocol;
+mod second_machine;
 mod serve_daemon;
 mod serve_handover;
 mod tool_import;
