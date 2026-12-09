@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use snow::{Builder, HandshakeState, TransportState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
-use yi_types::pairing::{KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode};
+use yi_types::pairing::{
+    KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode, PushDevices,
+};
 
 const PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 const KK: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
@@ -94,14 +96,38 @@ fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
     write_private(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// `yi daemon unpair <name>`: false when no client of that name was paired.
+/// `yi daemon unpair <name>`: false when no client of that name was paired. Its push handle
+/// goes too, so the host posts nothing more for it.
 pub fn unpair(home: &Path, name: &str) -> Result<bool, String> {
     let mut list = paired(home);
     let gone = list.clients.remove(name).is_some();
     if gone {
         save_paired(home, &list)?;
     }
+    let mut pushes = pushes(home);
+    if pushes.devices.remove(name).is_some() {
+        save_pushes(home, &pushes)?;
+    }
     Ok(gone)
+}
+
+fn push_path(home: &Path) -> PathBuf {
+    home.join(".yi/push.json")
+}
+
+pub fn pushes(home: &Path) -> PushDevices {
+    let text = std::fs::read_to_string(push_path(home)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(PushDevices {
+        version: 1,
+        ..Default::default()
+    })
+}
+
+/// Owner-only, since a token in it lets its holder push to the device.
+pub fn save_pushes(home: &Path, list: &PushDevices) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
+    let path = push_path(home);
+    write_private(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn noise<'a>(pattern: &str) -> Result<Builder<'a>, String> {

@@ -134,7 +134,8 @@ impl super::Supervisor {
         }
     }
 
-    /// `_yi/relay_status`: the one-line state of this daemon's road through the relay.
+    /// `_yi/relay_status`: the state of this daemon's road through the relay, and a second line
+    /// for the last push once one was posted.
     fn relay_status(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
         let row = self.peers.as_ref().map_or_else(
@@ -150,6 +151,10 @@ impl super::Supervisor {
                     .clone()
             },
         );
+        let row = match self.pushes.row() {
+            Some(push) => format!("{row}\npush: {push}"),
+            None => row,
+        };
         self.send_client(
             client,
             super::result_frame(id, serde_json::Value::String(row)),

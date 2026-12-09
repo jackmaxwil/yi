@@ -37,3 +37,22 @@ paired laptops is `~/.yi/paired.json`.
   client that came through the relay may not start an app on the host; nothing else is refused.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
   command.
+
+## Pushes to a paired phone
+
+Requests, from a paired device only: `_yi/push_register {gateway, token, environment}` and
+`_yi/push_forget {}`, both answering `{}`. Stored under the device's paired name in `~/.yi/push.json`
+(version 1, mode 0600); `yi daemon unpair <name>` drops it. `yi daemon status` adds a row once a post
+was tried: `push: the last post, to <name>, was delivered`, or `... at <gateway>, failed: <why>`.
+
+- When a session turns to an ask (`requires_action`) or from running to idle, the daemon waits 20 s
+  from that first turn; unless a client sends `_yi/seen` for it, it posts once to each paired device.
+  Turns inside the wait are the same post; a run a person cancelled posts nothing.
+- The body is `{token, environment, host, sessionId, sessionName, kind}`, kind `ask`, `done` or
+  `failed` (`question` is reserved). The gateway and Apple learn a session's name and its kind;
+  never a command, a diff, a path or a message.
+- "is for a paired device": a client of the host's own socket asked; it sees the session itself.
+- "a push gateway is an https:// URL ...": plain `http://` is taken only for this machine, so the
+  token never crosses a network in the clear.
+- A post waits 5 s and is tried once more on a timeout or a 5xx, on its own thread; a silent gateway
+  costs the daemon nothing, and its failure is the status row and a `push:` line in the log.
