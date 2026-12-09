@@ -1,11 +1,11 @@
 ---
 name: remote
 description: >
-  Join a daemon on another machine: `yi --on HOST --cwd PATH` runs the console over
-  `ssh HOST yi attach`. Use when the user wants their sessions to run on a remote host.
+  Join a daemon on another machine: `yi --on HOST` runs the console over `ssh HOST yi attach`.
+  Use when the user wants their sessions to run on a remote host.
 ---
 
-Usage: `yi --on <host> --cwd <the checkout's path on host>` (or `yi console --on …`); `yi attach`
+Usage: `yi --on <host> [--cwd <the checkout's path on host>]` (or `yi console --on …`); `yi attach`
 on the host is what ssh runs, and prints nothing of its own: its stdout is the daemon's ACP lines.
 
 - `<host>` is an ssh destination, so a `Host` alias in `~/.ssh/config` works; `local` is this
@@ -20,8 +20,9 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   same request id, any prompt the daemon had not answered.
 - The status line names why a link ended: ssh's exit and its last stderr line, such as
   `ssh: connect to host forge port 22: Connection refused (link exit status: 255)`.
-- `--cwd` is required with `--on`: the path is the host's, not this machine's, and nothing yet maps
-  one to the other. The solo TUI and other verbs run in this process and refuse `--on`.
+- The host's own `~/.yi/workspaces.json` names its checkout of this workspace, so `--cwd` is needed
+  only the first time: then the path is the host's, and a yes to "Bind this checkout to PATH on
+  HOST?" records it on both machines (the `bind` skill). The solo TUI and other verbs refuse `--on`.
 - A client that shares no disk with the host reads through the worker, never a path of its own:
   `_yi/read {sessionId, address, offset?, limit?}` answers `{text, next?}` for any address the
   model's `read` takes (`local://src/lib.rs`; `local://.` lists the workspace, folders first with a

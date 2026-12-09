@@ -270,15 +270,15 @@ impl Checkpoints {
         Ok(parse_changes(&diff))
     }
 
-    /// With `since` (the tree the turn left) only the paths that moved between the two trees
-    /// move back, and one changed again since is kept; without it, every path since `tree`.
-    pub fn restore(
+    /// The change list a restore of `tree` would apply, with the work tree untouched: a picker's
+    /// preview is this list, so it never promises a path the act will not move.
+    pub fn plan(
         &self,
         tree: &TreeId,
         since: Option<&TreeId>,
     ) -> Result<Vec<Change>, CheckpointError> {
-        let changes = match since {
-            None => self.changed(tree)?,
+        match since {
+            None => self.changed(tree),
             Some(since) => {
                 let drifted: HashSet<PathBuf> =
                     self.changed(since)?.into_iter().map(|c| c.path).collect();
@@ -290,7 +290,7 @@ impl Checkpoints {
                     tree.as_str(),
                     since.as_str(),
                 ])?;
-                parse_changes(&moved)
+                Ok(parse_changes(&moved)
                     .into_iter()
                     // ponytail: skip, not merge; `git merge-file` three-way if a user asks.
                     .map(|change| match drifted.contains(&change.path) {
@@ -300,9 +300,19 @@ impl Checkpoints {
                         },
                         false => change,
                     })
-                    .collect()
+                    .collect())
             }
-        };
+        }
+    }
+
+    /// With `since` (the tree the turn left) only the paths that moved between the two trees
+    /// move back, and one changed again since is kept; without it, every path since `tree`.
+    pub fn restore(
+        &self,
+        tree: &TreeId,
+        since: Option<&TreeId>,
+    ) -> Result<Vec<Change>, CheckpointError> {
+        let changes = self.plan(tree, since)?;
         let mut pathspecs = Vec::new();
         for change in &changes {
             match change.kind {

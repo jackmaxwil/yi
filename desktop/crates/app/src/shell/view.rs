@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 use rune::{Cx, El, Tx, col, el, row};
 use yd_core::address::attach::PICK;
-use yd_core::address::uri::Address;
 use yd_core::command::by_kind::VM_SCREEN;
 use yd_core::command::table::{
     ACTUAL_SIZE, CYCLE_WINDOWS, OPEN_FOLDER, Run, TOGGLE_NOTIFICATIONS, TOGGLE_SIDEBAR, Target,
@@ -16,13 +15,10 @@ use yd_core::command::table::{
 };
 use yd_core::command::tools::{container, plugin, service};
 use yd_core::ids::{CommandId, PaneId, WindowId};
-use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::state::Wire;
 use yd_core::reduce::step::commands::NEW;
-use yd_core::reduce::threads::{Status, Thread};
-use yd_core::row::{Dot, Row, Rows};
+use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_panes::chat_doc::view as chat_doc;
 use yd_panes::new_chat::view as new_chat;
@@ -167,26 +163,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::chat::pane::carry(win, tx, command, target)
 }
 
-pub fn thing(kind: Kind, id: &str) -> Option<Target> {
-    Address::new(kind, id).ok().map(Target::Thing)
-}
-
-/// The project a thread belongs to: the last folder of where it runs.
-pub fn project(cwd: &str) -> &str {
-    cwd.rsplit('/').find(|part| !part.is_empty()).unwrap_or(cwd)
-}
-
-/// A thread's dot: a held approval needs you, a question asked without one is a ring.
-pub fn dot(wire: &Wire, thread: &Thread) -> Dot {
-    match wire.status(&thread.id) {
-        Status::NeedsYou if wire.asks.iter().any(|ask| ask.thread == thread.id) => Dot::Need,
-        Status::NeedsYou => Dot::Ask,
-        Status::Working => Dot::Work,
-        Status::Failed => Dot::Fail,
-        Status::Done => Dot::Done,
-        Status::Idle => Dot::Idle,
-    }
-}
+pub use yd_panes::thread_list::{project, thing};
 
 fn git_rows(model: &Model) -> impl Iterator<Item = &Row> {
     let table = model.tables.get(yd_sources::git::FEED);

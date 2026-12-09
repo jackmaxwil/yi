@@ -135,9 +135,16 @@ pub fn decide(
     if let Some(command) = call.command
         && let Some(hit) = command_targets_catastrophic(command, catastrophic_context)
     {
+        // Incident: three sessions read this refusal of their own leftover lock and could only
+        // ask the user. The wall holds; the verb that can clear such a lock is named.
+        let unlock = if hit.ends_with("/index.lock") {
+            " `yi lanes unlock` removes a git index lock once no git holds it."
+        } else {
+            ""
+        };
         return Decision::Deny {
             reason: format!(
-                "command targets a protected path ({hit}); this is denied in every mode."
+                "command targets a protected path ({hit}); this is denied in every mode.{unlock}"
             ),
         };
     }
