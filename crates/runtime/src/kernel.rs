@@ -1196,7 +1196,7 @@ mod tests {
 
     fn exec_registry() -> HostRegistry {
         let mut registry = HostRegistry::default();
-        registry.register_exec((std::env::temp_dir(), None), || Ok(None));
+        registry.register_exec((std::env::temp_dir(), None), || Ok(None), None);
         registry
     }
 
