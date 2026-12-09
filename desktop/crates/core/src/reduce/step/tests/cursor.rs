@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
-    Check, address, entries, feed, head, played, recording, rows, run, said, sent, thread,
+    Check, address, entries, feed, head, played, recording, rows, run, said, sent, thread, update,
 };
 use crate::command::table::Target;
 use crate::ids::{Millis, ThreadId};
@@ -139,5 +139,32 @@ fn an_answer_a_far_link_lost_is_not_sent_again_when_it_returns() -> Check {
     // The daemon asks a client that attaches again; the old answer may meet a settled ask.
     let on_return = sent(&back(&mut model))?;
     assert!(on_return.is_empty(), "sent late: {on_return:?}");
+    Ok(())
+}
+
+#[test]
+fn a_prompt_queued_before_a_far_link_fell_goes_back_to_the_composer() -> Check {
+    // Rows 1 to 29 of `approval-allow.jsonl`: the turn waits on an ask, so a prompt queues.
+    let mut model = played(&head("approval-allow.jsonl", 29)?)?.0;
+    let thread_id = "01a1de97-c166-7d2e-9ca8-5dee496589e1";
+    model.wire.far = Some("studio".to_owned());
+    let aimed = address(Kind::Thread, thread_id)?;
+    assert!(run(&mut model, PROMPT, aimed, Some("then this")).is_empty());
+    let why = Down::Closed("no route to host".to_owned());
+    step(
+        &mut model,
+        Msg::Wire(WireEvent::Down { at: Millis(1), why }),
+    );
+    back(&mut model);
+    // The turn the gap hid ends: a queued prompt would go now, before the replay shows why.
+    let idle = json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"});
+    let after = sent(&feed(&mut model, LATER, &update(thread_id, idle)))?;
+    let prompts: Vec<&Value> = after
+        .iter()
+        .filter(|f| f["method"] == "session/prompt")
+        .collect();
+    assert!(prompts.is_empty(), "sent late: {prompts:?}");
+    let kept = thread(&model, thread_id)?.prefill.as_deref();
+    assert_eq!(kept, Some("then this"), "the words were lost");
     Ok(())
 }

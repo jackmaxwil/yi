@@ -61,6 +61,11 @@ impl Link for Recorded {
             }),
         })
     }
+
+    /// Played over a socket pair on this machine, as the simulator joins the Mac's daemon.
+    fn far(&self) -> Option<String> {
+        None
+    }
 }
 
 fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> Option<()> {

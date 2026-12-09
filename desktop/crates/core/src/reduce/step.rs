@@ -122,6 +122,14 @@ fn local_engine(row: &Value) -> crate::reduce::state::LocalEngine {
     }
 }
 
+/// Words the server never took, back in the composer under any already there, a line each.
+fn put_back(prefill: &mut Option<String>, text: &str) {
+    *prefill = Some(match prefill.take() {
+        Some(kept) => format!("{kept}\n{text}"),
+        None => text.to_owned(),
+    });
+}
+
 fn text(result: &Value, at: &str) -> Option<String> {
     result
         .pointer(at)
@@ -253,10 +261,14 @@ impl Wire {
         for thread in self.threads.values_mut() {
             thread.sync = Sync::Apart;
         }
-        // A far daemon asks again on attach; an answer carried across the gap could settle
-        // a question someone else answered or the run withdrew meanwhile.
+        // A far daemon asks again on attach; an answer or a queued prompt carried across the
+        // gap could act on a run that moved meanwhile. The prompt's words go back to the composer.
         if self.far.is_some() {
             self.asks.clear();
+            for later in std::mem::take(&mut self.later) {
+                put_back(&mut self.thread(&later.thread).prefill, &later.text);
+            }
+            self.stopped.clear();
         }
         let owed: Vec<RequestId> = self.pending.keys().cloned().collect();
         for id in owed {
@@ -448,11 +460,7 @@ impl Wire {
             }
             (Asked::Prompt { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
                 // Several prompts may be lost at once; none of the user's words are dropped.
-                let prefill = &mut self.thread(thread).prefill;
-                *prefill = Some(match prefill.take() {
-                    Some(kept) => format!("{kept}\n{text}"),
-                    None => text.clone(),
-                });
+                put_back(&mut self.thread(thread).prefill, text);
             }
             (Asked::Resume(thread), _) => {
                 // A refusal stands; anything else, the busy worker's code included, may pass.

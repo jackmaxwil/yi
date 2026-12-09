@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use yd_core::ids::Millis;
 use yd_core::model::Model;
+use yd_core::reduce::state;
 use yd_core::wire::client::{Clock, Link, Stream};
 use yd_core::wire::event::Down;
 use yd_core::wire::frame::{Frame, MAX_FRAME, Update};
@@ -19,10 +20,11 @@ use yd_ui::win::{Hub, Win};
 #[cfg(test)]
 mod tests;
 
-/// A session's recording past this is dropped whole: it is the most one resume replays.
-pub const SESSION_BOUND: u64 = 8 << 20;
 /// Past this the oldest sessions are dropped whole until the folder fits again.
 pub const TOTAL_BOUND: u64 = 32 << 20;
+/// A session's recording past this is dropped whole. The server caps a replay frame at 8 MiB
+/// but replays a long session in many, so one session may fill the folder.
+pub const SESSION_BOUND: u64 = TOTAL_BOUND;
 const MIB: u64 = 1 << 20;
 
 /// What the folder holds of one session.
@@ -173,8 +175,20 @@ impl Cache {
     }
 }
 
-/// Plays what `dir` saved into the window's model, and wraps `link` so what it brings is saved.
+/// Plays what `dir` saved of the link's host into the window's model, and wraps `link` so what
+/// it brings is saved. Each host has its own folder: a second host never shows the first's.
 pub fn keep(win: &mut Win, dir: PathBuf, link: Box<dyn Link>, clock: Clock) -> Box<dyn Link> {
+    let host = link.far().unwrap_or_else(|| "local".to_owned());
+    let host: String = (host.chars())
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = dir.join(host);
     let (mut cache, recordings) = Cache::open(dir, (SESSION_BOUND, TOTAL_BOUND), clock);
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return link;
@@ -200,8 +214,8 @@ fn play(model: &mut Model, cache: &mut Cache, recordings: Vec<(String, String)>)
     }
 }
 
-/// The line under the header: the far host that is not answering and how old the view is,
-/// and any session the cache dropped whole.
+/// The line under the header: the far host not yet answering, or not answering, and how old
+/// the view is; and any session the cache dropped whole.
 pub fn line(hub: &Hub) -> Option<String> {
     let wire = &hub.model.wire;
     let cache = hub
@@ -215,16 +229,23 @@ pub fn line(hub: &Hub) -> Option<String> {
             let last = cache.held.values().map(|held| held.last).max()?;
             Some((cache.clock)().age(last))
         });
-        said.push(match newest.as_deref() {
-            Some("now") => format!("{host} is unreachable · read only, saved just now"),
-            Some(age) => format!("{host} is unreachable · read only, saved {age} ago"),
-            None => format!("{host} is unreachable · read only, nothing saved"),
+        let saved = match newest.as_deref() {
+            Some("now") => "saved just now".to_owned(),
+            Some(age) => format!("saved {age} ago"),
+            None => "nothing saved".to_owned(),
+        };
+        // Before the first attempt the host is not known to be gone; the view is read only still.
+        said.push(match wire.link {
+            state::Link::Starting => format!("connecting to {host} · {saved}"),
+            state::Link::Down { .. } | state::Link::Up { .. } => {
+                format!("{host} is unreachable · read only, {saved}")
+            }
         });
     }
     if let Some((count, bound)) = cache.map(|cache| cache.dropped).filter(|(n, _)| *n > 0) {
-        let mib = bound / MIB;
+        let (mib, sessions) = (bound / MIB, if count == 1 { "session" } else { "sessions" });
         said.push(format!(
-            "{count} saved sessions dropped whole, past the {mib} MiB bound"
+            "{count} saved {sessions} dropped whole, past the {mib} MiB bound"
         ));
     }
     (!said.is_empty()).then(|| said.join(" · "))
