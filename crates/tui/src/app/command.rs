@@ -26,5 +26,10 @@ pub enum Command {
     },
     Abort,
     InterruptToSend,
+    /// A value from the secret card: the broker takes it and the keychain keeps it.
+    KeepSecret {
+        name: yi_types::secret::SecretName,
+        value: yi_types::secret::SecretValue,
+    },
     Shutdown,
 }
