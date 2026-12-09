@@ -13,15 +13,46 @@ use crate::scratch::Scratch;
 type TestResult = Result<(), Box<dyn Error>>;
 
 fn read(resolver: &Resolver, asked: Value) -> Result<AcpReadResult, String> {
-    read_for_client(resolver, &asked)
+    read_for_client(resolver, &asked, None)
 }
 
 fn at(resolver: &Resolver, address: &str) -> Result<AcpReadResult, String> {
     read(resolver, json!({ "address": address }))
 }
 
-/// The resolver `attach_runtime` hands each role reads the file, lists the folder, and refuses a
-/// walled path by its rule; a reader's write wall changes nothing a read can see.
+/// A session wired as `yi` wires one; a child is linked to `parent`'s host as a spawn links it.
+fn wired(
+    root: &Scratch,
+    wall: Wall,
+    parent: Option<&Arc<yi_runtime::SubagentHost>>,
+) -> Arc<yi_runtime::SubagentHost> {
+    let provider = Arc::new(yi_runtime::ProviderStream::new(None));
+    let mut session = yi_runtime::AgentSession::new(
+        yi_runtime::SessionConfig {
+            system_prompt: String::new(),
+            model: crate::faux_model::faux_model(128_000),
+            thinking_level: None,
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+        },
+        Arc::clone(&provider),
+    );
+    let link = parent.map(|host| yi_runtime::ParentLink {
+        child_name: "child".to_owned(),
+        host: Arc::downgrade(host),
+        supervises: false,
+    });
+    let wiring = yi_runtime::RuntimeWiring {
+        cwd: root.join("ws"),
+        depth: u8::from(link.is_some()),
+        parent_link: link,
+        wall,
+        ..crate::wiring::root_wiring(provider, root)
+    };
+    yi_runtime::attach_runtime(&mut session, wiring)
+}
+
+/// Each role's resolver, built by `attach_runtime` as `yi` builds it (a reader and a worker as
+/// children of the root's host), reads the file and folder or refuses a walled path by its rule.
 #[tokio::test]
 async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResult {
     let root = Scratch::new("yi-client-read-roles")?;
@@ -29,44 +60,22 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
     std::fs::create_dir_all(ws.join("secret"))?;
     std::fs::write(ws.join("notes.txt"), "notes\n")?;
     std::fs::write(ws.join("secret/key.txt"), "hunter2\n")?;
-    let walls = [
-        ("root", 0, Wall::default()),
-        (
-            "reader",
-            1,
-            Wall {
-                deny_write: vec![ws.clone()],
-                ..Wall::default()
-            },
-        ),
-        ("worker", 1, Wall::default()),
-        (
-            "walled",
-            0,
-            Wall {
-                deny_read: vec![ws.join("secret")],
-                ..Wall::default()
-            },
-        ),
+    let parent = wired(&root, Wall::default(), None);
+    let reader = Wall {
+        deny_write: vec![ws.clone()],
+        ..Wall::default()
+    };
+    let walled = Wall {
+        deny_read: vec![ws.join("secret")],
+        ..Wall::default()
+    };
+    let roles = [
+        ("root", Arc::clone(&parent)),
+        ("reader", wired(&root, reader, Some(&parent))),
+        ("worker", wired(&root, Wall::default(), Some(&parent))),
+        ("walled", wired(&root, walled, None)),
     ];
-    for (role, depth, wall) in walls {
-        let provider = Arc::new(yi_runtime::ProviderStream::new(None));
-        let mut session = yi_runtime::AgentSession::new(
-            yi_runtime::SessionConfig {
-                system_prompt: String::new(),
-                model: crate::faux_model::faux_model(128_000),
-                thinking_level: None,
-                tool_execution: yi_loop::ExecutionMode::Sequential,
-            },
-            Arc::clone(&provider),
-        );
-        let wiring = yi_runtime::RuntimeWiring {
-            cwd: ws.clone(),
-            depth,
-            wall,
-            ..crate::wiring::root_wiring(provider, &root)
-        };
-        let host = yi_runtime::attach_runtime(&mut session, wiring);
+    for (role, host) in roles {
         let resolver = host.resolver().ok_or("attach_runtime set no resolver")?;
         assert_eq!(
             at(&resolver, "local://notes.txt")?.text,
@@ -80,7 +89,7 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
         if role == "walled" {
             let refused = secret.err().ok_or("the walled read was served")?;
             assert!(refused.contains("deny_read"), "{role}: {refused}");
-            let row = "[… 1 of 2 entries listed · this session's deny_read covers the rest, and no call reaches them this run]";
+            let row = "[… 1 of 2 entries listed · 1 behind this session's deny_read or the read gate (a key store, the workspace .git, a device); no call lists them this run]";
             assert_eq!(listed.text, format!("notes.txt\n{row}"), "{role}");
         } else {
             assert_eq!(secret?.text, "hunter2\n", "{role}");
@@ -90,16 +99,20 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
     Ok(())
 }
 
-/// Every spelling of a read-walled file or folder is refused with its reason and never its bytes:
-/// dot segments, doubled slashes, a parent hop, an absolute path, case, and a link to it or above it.
+/// Every spelling of a walled file or folder, and of the workspace `.git`, is refused and names
+/// nothing behind it; the workspace listing counts both and names neither.
 #[test]
 fn a_walled_path_is_refused_under_every_spelling() -> TestResult {
     let ws = Scratch::new("yi-client-read-spellings")?;
-    std::fs::create_dir_all(ws.join("secret"))?;
-    std::fs::create_dir_all(ws.join("sub"))?;
+    crate::git_lane::git(&ws, &["init", "-q"])?;
+    for dir in ["secret", "sub", "pub"] {
+        std::fs::create_dir_all(ws.join(dir))?;
+    }
     std::fs::write(ws.join("secret/key.txt"), "hunter2\n")?;
     std::os::unix::fs::symlink(ws.join("secret/key.txt"), ws.join("link.txt"))?;
     std::os::unix::fs::symlink(ws.join("secret"), ws.join("door"))?;
+    std::os::unix::fs::symlink(ws.join("secret"), ws.join("pub/door"))?;
+    std::os::unix::fs::symlink(ws.join("sub"), ws.join("alias"))?;
     let wall = Wall {
         deny_read: vec![ws.join("secret")],
         ..Wall::default()
@@ -115,20 +128,55 @@ fn a_walled_path_is_refused_under_every_spelling() -> TestResult {
         "local://SECRET/key.txt",
         "local://link.txt",
         "local://door/key.txt",
+        "local://pub/door/key.txt",
         "local://secret/",
         "local://secret",
+        "local://SECRET/",
         "local://door/",
+        "local://pub/door/",
+        "local://.git/",
+        "local://.git",
+        "local://.GIT/",
+        "local://.git/HEAD",
+        "local://sub/../.git/",
         absolute.as_str(),
     ] {
         let refused = at(&resolver, spelling)
             .err()
             .ok_or(format!("{spelling} was served"))?;
-        let named = ["deny_read", "outside the workspace", "not found"];
+        let behind = ["hunter2", "objects/", "refs/", "\nkey.txt", "description"];
         assert!(
-            !refused.contains("hunter2") && named.iter().any(|why| refused.contains(why)),
+            !behind.iter().any(|name| refused.contains(name)),
             "{spelling}: {refused}"
         );
     }
+    let row = "[… 3 of 7 entries listed · 4 behind this session's deny_read or the read gate (a key store, the workspace .git, a device); no call lists them this run]";
+    let listed = at(&resolver, "local://.")?.text;
+    assert_eq!(listed, format!("alias/\npub/\nsub/\n{row}"));
+    let unnamed = read(&resolver, json!({ "address": 7 }))
+        .err()
+        .ok_or("no address was served")?;
+    assert!(unnamed.contains("\"address\""), "{unnamed}");
+    Ok(())
+}
+
+/// Opening a named pipe waits for a writer that never comes, so a read refuses one before it
+/// opens it and says why, where the open had held the request and its thread for good.
+#[test]
+fn a_named_pipe_is_refused_before_it_is_opened() -> TestResult {
+    let ws = Scratch::new("yi-client-read-pipe")?;
+    let made = yi_tools::keyless_command("mkfifo")
+        .arg(ws.join("pipe"))
+        .status()?;
+    assert!(made.success());
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || answered.send(at(&resolver, "local://pipe")));
+    let waited = answer.recv_timeout(std::time::Duration::from_secs(10));
+    let refused = (waited.map_err(|_| "the read of a pipe never answered")?)
+        .err()
+        .ok_or("the pipe was read")?;
+    assert!(refused.contains("not a regular file"), "{refused}");
     Ok(())
 }
 
@@ -172,6 +220,48 @@ fn a_file_at_the_cap_is_whole_and_past_it_is_cut_and_pages_on() -> TestResult {
     Ok(())
 }
 
+/// An offset with no limit reads at most the 51,200-byte cap, where a 33 MiB file came back whole:
+/// at the cap from offset 2 the rest is whole, one past it the read is cut and names the cap.
+#[test]
+fn an_offset_with_no_limit_is_held_to_the_cap() -> TestResult {
+    const CAP: usize = 50 * 1024;
+    let ws = Scratch::new("yi-client-read-offset")?;
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let from = |name: &str| json!({ "address": format!("local://{name}"), "offset": 2 });
+    std::fs::write(ws.join("at.txt"), "x".repeat(CAP + 1))?;
+    let whole = read(&resolver, from("at.txt"))?;
+    assert_eq!((whole.text.len(), whole.next), (CAP, None));
+    std::fs::write(ws.join("past.txt"), "x".repeat(CAP + 2))?;
+    let cut = read(&resolver, from("past.txt"))?;
+    let row = "[… 51200 bytes shown from offset 2 · an offset with no limit reads at most 51200 bytes · read local://past.txt with offset=51202 and limit to page on]";
+    assert_eq!(cut.text, format!("{}\n{row}", "x".repeat(CAP)));
+    assert_eq!(cut.next, Some(51_202));
+    Ok(())
+}
+
+/// A folder past the cap is cut at an entry, never inside a name, and its row's offset reads on.
+#[test]
+fn a_folder_past_the_cap_is_cut_between_names() -> TestResult {
+    let ws = Scratch::new("yi-client-read-folder-cap")?;
+    for n in 0..1000 {
+        std::fs::write(ws.join(format!("{n:0>59}x")), "")?;
+    }
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let first = at(&resolver, "local://.")?;
+    let (names, row) = first.text.rsplit_once('\n').ok_or("no cut row")?;
+    assert!(names.lines().all(|name| name.len() == 60), "{row}");
+    assert!(
+        row.starts_with("[… ") && row.contains("unpaged local cap 51200 bytes"),
+        "{row}"
+    );
+    let asked = json!({ "address": "local://.", "offset": first.next, "limit": 60 });
+    assert_eq!(
+        read(&resolver, asked)?.text.lines().next().map(str::len),
+        Some(60)
+    );
+    Ok(())
+}
+
 /// Sixty first reads of one new file at once each get the whole file, and none of them is a row
 /// in the fetch log, which records what the agent itself has read.
 #[test]
@@ -201,5 +291,29 @@ fn sixty_reads_of_one_new_file_all_succeed_and_log_nothing() -> TestResult {
         assert_eq!(read.text, body);
     }
     assert!(resolver.log().records().is_empty());
+    Ok(())
+}
+
+/// A user's deny rule binds a far client's read as it binds the model's `read` call: the client
+/// is refused by the rule's name, where `_yi/read` had gone straight to the resolver.
+#[test]
+fn a_users_deny_rule_binds_a_client_read() -> TestResult {
+    use yi_runtime::{ConfigRule, ConfigRuleAction, PermissionBroker, PermissionMode};
+    let ws = Scratch::new("yi-client-read-rules")?;
+    std::fs::write(ws.join(".env"), "TOKEN=hunter2\n")?;
+    std::fs::write(ws.join("notes.txt"), "notes\n")?;
+    let rule = ConfigRule::new("read", "*.env", ConfigRuleAction::Deny)?;
+    let (events, _events) = tokio::sync::broadcast::channel(8);
+    let cwd = ws.to_path_buf();
+    let broker = PermissionBroker::new(PermissionMode::Auto, cwd, vec![rule], None, events);
+    let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
+    let ask =
+        |address: &str| read_for_client(&resolver, &json!({ "address": address }), Some(&broker));
+    let refused = ask("local://.env")
+        .err()
+        .ok_or("the denied file was served")?;
+    let named = refused.contains("denied by configured rule `*.env`");
+    assert!(named && !refused.contains("hunter2"), "{refused}");
+    assert_eq!(ask("local://notes.txt")?.text, "notes\n");
     Ok(())
 }

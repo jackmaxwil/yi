@@ -144,10 +144,11 @@ impl Resolver {
             (normalized, "workspace-file", root)
         };
         let (path, wall) = (self.resolved(url, path, &root)?, self.wall());
-        let text = match path.is_dir() {
-            true => super::read::listing(&wall, url, &path)?,
-            false => super::read_text(url, &path, self.workspace(), &wall.deny_read)?,
-        };
+        if path.is_dir() {
+            let text = super::read::listing(&wall, self.workspace(), url, &path)?;
+            return Ok((apply_fragment(url, text)?, super::read::FOLDER.to_owned()));
+        }
+        let text = super::read_text(url, &path, self.workspace(), &wall.deny_read)?;
         Ok((apply_fragment(url, text)?, served_by.to_owned()))
     }
 

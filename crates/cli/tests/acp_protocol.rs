@@ -2730,7 +2730,8 @@ fn why_answers_for_a_committed_edit_and_an_unknown_extension_is_not_found() -> T
 #[test]
 fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
     let dir = temp_dir("read")?;
-    std::fs::create_dir_all(dir.join("src"))?;
+    std::fs::create_dir_all(dir.join("src/bin"))?;
+    std::fs::write(dir.join("src/lib.rs"), "")?;
     std::fs::write(dir.join("notes.txt"), "notes\n")?;
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
@@ -2741,12 +2742,9 @@ fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
     };
     let file = read("3", "local://notes.txt")?;
     assert_eq!(file["result"]["text"], "notes\n", "{file}");
-    let folder = read("4", "local://.")?;
-    let rows = folder["result"]["text"].as_str().ok_or("no listing")?;
-    assert!(
-        rows.lines().any(|row| row == "src/") && rows.lines().any(|row| row == "notes.txt"),
-        "{folder}"
-    );
+    // The harness HOME sits inside this workspace, so the read gate refuses listing its top.
+    let folder = read("4", "local://src/")?;
+    assert_eq!(folder["result"]["text"], "bin/\nlib.rs", "{folder}");
     let escaped = read("5", "local://../notes.txt")?;
     let refused = escaped["error"]["message"].as_str().unwrap_or_default();
     assert!(refused.contains("outside the workspace"), "{escaped}");

@@ -313,7 +313,11 @@ fn a_page_the_host_cannot_honour_is_refused_not_clamped() -> TestResult {
         page(serde_json::json!({"offset": 3, "limit": u64::MAX}))?,
         Some(rest)
     );
-    assert_eq!(page(serde_json::json!({"offset": 3}))?, Some(rest));
+    let capped = Page {
+        limit: 50 * 1024,
+        ..rest
+    };
+    assert_eq!(page(serde_json::json!({"offset": 3}))?, Some(capped));
     // Only a listing or a text has pages: one entry and a plan refuse the keys outright.
     let (_workspace, resolver, store) = paged_workspace()?;
     let id = yi_session::lock_session(&store).append_custom("main", "note", None)?;

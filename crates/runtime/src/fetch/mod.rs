@@ -353,8 +353,8 @@ pub struct Page {
 }
 
 impl Page {
-    /// Invariant: the host boundary refuses a negative, fractional or zero number; it never
-    /// clamps one into a read nobody asked for. A huge limit is the rest of the read.
+    /// Invariant: the host boundary refuses a negative, fractional or zero number, never clamps
+    /// it; an offset alone reads at most the unpaged cap (a 33 MiB reply never arrived).
     pub fn from_payload(
         payload: &serde_json::Map<String, Value>,
         tool: &str,
@@ -377,7 +377,10 @@ impl Page {
         }
         Ok((offset.is_some() || limit.is_some()).then(|| Self {
             offset: offset.unwrap_or(0),
-            limit: limit.unwrap_or(usize::MAX),
+            limit: limit.unwrap_or(match offset {
+                Some(_) => read::LISTING_BYTES,
+                None => usize::MAX,
+            }),
         }))
     }
 
@@ -899,25 +902,49 @@ fn read_text(
     walls: &[std::path::PathBuf],
 ) -> Result<String, FetchError> {
     let context = yi_permission::CatastrophicContext::detect(checkout);
-    let opened = yi_permission::ReadGate::new(&context).open(path, walls);
+    let opened =
+        regular(path).and_then(|()| yi_permission::ReadGate::new(&context).open(path, walls));
     match opened.and_then(std::io::read_to_string) {
         Ok(raw) => Ok(yi_tools::hashline::normalize::normalize_to_lf(
             yi_tools::hashline::normalize::strip_bom(&raw).text,
         )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(FetchError::NotFound {
+        Err(error) => Err(opened_error(url, path, error)),
+    }
+}
+
+/// Incident: opening a named pipe waits for a writer, so one `read` of it held its thread for good.
+fn regular(path: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is not a regular file (a pipe, socket, device or folder), and opening one can \
+                 wait forever; a read opens files and lists folders",
+                path.display()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn opened_error(url: &Url, path: &Path, error: std::io::Error) -> FetchError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => FetchError::NotFound {
             url: url.to_string(),
             what: path.display().to_string(),
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            Err(FetchError::Denied {
-                url: url.to_string(),
-                refusal: error.to_string(),
-            })
-        }
-        Err(error) => Err(FetchError::Backend {
+        },
+        std::io::ErrorKind::PermissionDenied => FetchError::Denied {
+            url: url.to_string(),
+            refusal: error.to_string(),
+        },
+        std::io::ErrorKind::InvalidInput => FetchError::BadAddress {
+            url: url.to_string(),
+            detail: error.to_string(),
+        },
+        _ => FetchError::Backend {
             url: url.to_string(),
             message: error.to_string(),
-        }),
+        },
     }
 }
 

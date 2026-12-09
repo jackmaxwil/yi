@@ -11,7 +11,7 @@ use crate::wall::Wall;
 
 /// Incident: an unpaged `read history://<id>` of a 5 MB session put 4.86 MB in one tool result.
 /// An unpaged `read local://<file>` is held to the same cap.
-const LISTING_BYTES: usize = 50 * 1024;
+pub(super) const LISTING_BYTES: usize = 50 * 1024;
 
 struct UrlRouted {
     inner: Arc<dyn Tool>,
@@ -45,11 +45,15 @@ fn capped(
 ) -> (String, Option<usize>) {
     let unpaged_local = matches!(url.scheme(), Scheme::Local) && matches!(page(input), Ok(None));
     if unpaged_local && text.len() > LISTING_BYTES {
-        let kept = text.floor_char_boundary(LISTING_BYTES);
+        let mut kept = text.floor_char_boundary(LISTING_BYTES);
+        if served_by == FOLDER {
+            let head = text.get(..kept).and_then(|head| head.rfind('\n'));
+            kept = head.map_or(kept, |at| at.saturating_add(1));
+        }
         let next = kept.saturating_add(1);
         let shown = format!(
             "{}\n[… {kept} of {} bytes shown · unpaged local cap {LISTING_BYTES} bytes · read {url} with offset={next} and limit to page on]",
-            text.get(..kept).unwrap_or_default(),
+            text.get(..kept).unwrap_or_default().trim_end_matches('\n'),
             text.len(),
         );
         return (shown, Some(next));
@@ -97,10 +101,18 @@ fn shown(
     input: &Map<String, Value>,
 ) -> (String, Option<usize>) {
     if let Some(next) = next.map(|next| next.saturating_add(1)) {
-        let row = format!(
-            "[more from offset {next}; offset and limit count {} here]",
-            unit(url)
-        );
+        let unit = unit(url);
+        let row = match (input.get("offset"), input.get("limit")) {
+            (Some(from), None | Some(Value::Null)) => format!(
+                "[… {} {unit} shown from offset {from} · an offset with no limit reads at most {LISTING_BYTES} {unit} · read {url} with offset={next} and limit to page on]",
+                next.saturating_sub(
+                    from.as_u64()
+                        .and_then(|from| usize::try_from(from).ok())
+                        .unwrap_or(0)
+                )
+            ),
+            _ => format!("[more from offset {next}; offset and limit count {unit} here]"),
+        };
         return (format!("{text}\n{row}"), Some(next));
     }
     let (text, next) = capped(url, served_by, text, input);
@@ -109,13 +121,31 @@ fn shown(
 
 /// A far client's `read`: the session's own wall and the model's own cut rows, but no fetch-log
 /// row, since that log is what the agent itself has seen.
-pub fn read_for_client(resolver: &Resolver, params: &Value) -> Result<AcpReadResult, String> {
+pub fn read_for_client(
+    resolver: &Resolver,
+    params: &Value,
+    broker: Option<&crate::permission::PermissionBroker>,
+) -> Result<AcpReadResult, String> {
     let (none, raw) = (Map::new(), params.as_object());
     let input = raw.unwrap_or(&none);
     let page = page(input)?;
     let asked: AcpReadParams = yi_types::acp_method::parse_params(params);
+    if asked.address.is_empty() {
+        return Err("_yi/read takes \"address\", a string such as local://src/lib.rs".to_owned());
+    }
     let url =
         (asked.address.parse::<Url>()).map_err(|error| format!("{}: {error}", asked.address))?;
+    if let Some(broker) = broker {
+        let path = match url.scheme() {
+            Scheme::Local => url.path(),
+            _ => asked.address.as_str(),
+        };
+        let args = Map::from_iter([("path".to_owned(), Value::from(path))]);
+        let outcome = broker.decide_call("read", ToolKind::Read, false, "_yi/read", &args, None);
+        if !outcome.allowed {
+            return Err(format!("Permission denied: {}", outcome.reason));
+        }
+    }
     let served = resolver.resolve(&url, page);
     let (text, served_by, next) = served.map_err(|error| error.to_string())?;
     let (text, next) = shown(resolver, (&url, &served_by), (text, next), input);
@@ -126,33 +156,57 @@ pub fn read_for_client(resolver: &Resolver, params: &Value) -> Result<AcpReadRes
     })
 }
 
-/// A folder's entries, folders first with a trailing `/`, each set in name order; an entry the
-/// wall's `deny_read` covers is counted in a row, never named.
-pub(super) fn listing(wall: &Wall, url: &Url, dir: &Path) -> Result<String, FetchError> {
-    let entries = std::fs::read_dir(dir).map_err(|error| FetchError::Backend {
-        url: url.to_string(),
-        message: error.to_string(),
-    })?;
-    let (mut rows, mut files, mut walled) = (Vec::new(), Vec::new(), 0_usize);
-    for entry in entries.flatten() {
-        if wall.check_read_path(&entry.path()).is_some() {
-            walled = walled.saturating_add(1);
+pub(super) const FOLDER: &str = "workspace-folder";
+
+/// A folder's entries, folders first with a trailing `/`, each set in name order; the folder is
+/// judged as a file read is, and an entry the wall or the read gate covers is counted, never named.
+pub(super) fn listing(
+    wall: &Wall,
+    checkout: &Path,
+    url: &Url,
+    dir: &Path,
+) -> Result<String, FetchError> {
+    let gate = yi_permission::ReadGate::new(&yi_permission::CatastrophicContext::detect(checkout));
+    let judged = gate
+        .open(dir, &wall.deny_read)
+        .and_then(|_| std::fs::read_dir(dir));
+    let entries = judged.map_err(|error| super::opened_error(url, dir, error))?;
+    let (mut rows, mut files, mut hidden, mut unread) = (Vec::new(), Vec::new(), 0_usize, 0_usize);
+    for entry in entries {
+        let Ok(entry) = entry else {
+            unread = unread.saturating_add(1);
+            continue;
+        };
+        let path = entry.path();
+        if wall.check_read_path(&path).is_some() || gate.denies(&path) {
+            hidden = hidden.saturating_add(1);
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => rows.push(format!("{name}/")),
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => rows.push(format!("{name}/")),
             _ => files.push(name),
         }
     }
     rows.sort();
     files.sort();
     rows.extend(files);
-    if walled > 0 {
-        let kept = rows.len();
+    let kept = rows.len();
+    let why = [
+        (
+            hidden,
+            "behind this session's deny_read or the read gate (a key store, the workspace .git, a device)",
+        ),
+        (unread, "unreadable"),
+    ];
+    let why: Vec<String> = (why.iter().filter(|(n, _)| *n > 0))
+        .map(|(n, why)| format!("{n} {why}"))
+        .collect();
+    if !why.is_empty() {
+        let total = kept.saturating_add(hidden).saturating_add(unread);
         rows.push(format!(
-            "[… {kept} of {} entries listed · this session's deny_read covers the rest, and no call reaches them this run]",
-            kept.saturating_add(walled)
+            "[… {kept} of {total} entries listed · {}; no call lists them this run]",
+            why.join(", ")
         ));
     }
     Ok(rows.join("\n"))

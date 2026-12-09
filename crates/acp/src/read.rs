@@ -5,8 +5,8 @@ use serde_json::Value;
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
 
 impl AcpState {
-    /// `_yi/read`: one address through the session's own resolver, so its wall refuses by name;
-    /// answered from a blocking task, since a resolve reads files and runs git.
+    /// `_yi/read`: one address through the session's own resolver and permission broker, judged
+    /// as the model's `read` is; answered from a blocking task, since an ask waits for its answer.
     pub(crate) fn read(
         &mut self,
         request: Value,
@@ -15,8 +15,8 @@ impl AcpState {
         if let Ok(id) = Self::session_id(params) {
             self.ensure_loaded(&id);
         }
-        let resolver = match self.session(params) {
-            Ok((handle, _)) => handle.host.resolver(),
+        let (resolver, broker) = match self.session(params) {
+            Ok((handle, _)) => (handle.host.resolver(), handle.session.permission_broker()),
             Err(error) => return Some(Err(error)),
         };
         let Some(resolver) = resolver else {
@@ -25,7 +25,8 @@ impl AcpState {
         let params = params.clone();
         let sink = Arc::clone(&self.sink);
         tokio::spawn(async move {
-            let read = move || yi_runtime::fetch::read_for_client(&resolver, &params);
+            let read =
+                move || yi_runtime::fetch::read_for_client(&resolver, &params, broker.as_deref());
             let answer = match tokio::task::spawn_blocking(read).await {
                 Ok(Ok(read)) => Ok(serde_json::to_value(read).unwrap_or(Value::Null)),
                 Ok(Err(refused)) => Err((INVALID_PARAMS, refused)),
