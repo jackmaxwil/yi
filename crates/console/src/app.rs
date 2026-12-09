@@ -625,7 +625,7 @@ impl App {
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = json!({"cwd": root, "_meta": {"yi": {"shows": true}}});
+        let params = self.new_session_params(&root);
         self.send_request(
             outbound,
             RequestKind::NewSession(pane_id, root),
@@ -918,6 +918,7 @@ mod mouse;
 mod navigator;
 mod notebook;
 pub mod port;
+mod remote;
 mod review;
 mod rewrite;
 mod rows;
@@ -931,3 +932,4 @@ mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
+pub(crate) use remote::settings_title;
