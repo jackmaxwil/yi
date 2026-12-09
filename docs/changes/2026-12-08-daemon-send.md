@@ -1,6 +1,7 @@
 ---
 issue: Closes #2769
 cut: none crates/cli/src/update.rs
+shares: #2806 both add the `hosts` key and a `daemon` verb: HostConfig merges as the union of fields (`tailnet` there, `hostKey` and `remoteUser` here), and the one `daemon` row routes send/status/upgrade/remove here and `adopt` there
 shares: #2804 it adds a login verb beside this daemon verb in the cli; neither touches the other's code
 shares: #2802 remote attach adds `yi attach` and `--on`; this adds `yi daemon`, a separate verb row, completion line and main.rs early hook
 shares: #2800 it frees main.rs lines; this one keeps main.rs at its cap by folding the early hooks into one line
