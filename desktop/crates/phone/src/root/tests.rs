@@ -1,5 +1,6 @@
 //! The app at phone size, in process, against a recorded `yi serve` on the faux model.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -29,6 +30,9 @@ type Check = Result<(), Box<dyn Error>>;
 /// A bash call asks and is answered `allow_once`, recorded from `yi serve` on `faux/faux-1`.
 const ALLOWED: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
 const THREAD: &str = "01a1de97-c166-7d2e-9ca8-5dee496589e1";
+/// The same ask, then the turn stopped while it waits: `tools/fixtures/stop.py` wrote it.
+const STOPPED: &str = include_str!("../../../../fixtures/wire/stop.jsonl");
+const STOPPED_THREAD: &str = "01a25c8d-ca02-7465-a860-1df04253cef1";
 /// An iPhone's points, and its notch and home bar.
 const SIZE: (f32, f32) = (390.0, 844.0);
 const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
@@ -62,6 +66,8 @@ impl Link for Recorded {
 fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> Option<()> {
     let mut to = stream.try_clone().ok()?;
     let mut at = 0;
+    // The recorded client's ids to this client's, for the answers the server sends later.
+    let mut ids: HashMap<String, Value> = HashMap::new();
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let asked: Value = serde_json::from_str(&line).ok()?;
         let method = asked["method"].as_str();
@@ -76,10 +82,13 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
         };
         heard.send(asked.clone()).ok();
         at = found.saturating_add(1);
+        ids.insert(recorded["id"].to_string(), asked["id"].clone());
         while let Some((true, frame)) = rows.get(at) {
             let mut frame = frame.clone();
-            if frame.get("method").is_none() && frame["id"] == recorded["id"] {
-                frame["id"] = asked["id"].clone();
+            if frame.get("method").is_none()
+                && let Some(id) = ids.get(&frame["id"].to_string())
+            {
+                frame["id"] = id.clone();
             }
             writeln!(to, "{frame}").ok()?;
             at = at.saturating_add(1);
@@ -141,6 +150,19 @@ impl Phone {
         Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
     }
 
+    /// Draws until the composer is back inside the safe area: the card takes its room from the
+    /// conversation over the frames after it arrives, as on the Mac.
+    fn settle(&mut self) -> Check {
+        for _ in 0..240 {
+            let [_, y, _, h] = self.rect(".composer")?;
+            if y + h <= SIZE.1 - INSETS[2] {
+                return Ok(());
+            }
+            self.frame();
+        }
+        Err("the composer never came back above the home bar".into())
+    }
+
     fn press(&mut self, end: &str) -> Check {
         let [x, y, w, h] = self.rect(end)?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
@@ -151,14 +173,18 @@ impl Phone {
     }
 }
 
-fn state(model: &Model) -> Option<&Run> {
-    let thread = model.wire.threads.get(&ThreadId::new(THREAD));
+fn state<'a>(model: &'a Model, thread: &str) -> Option<&'a Run> {
+    let thread = model.wire.threads.get(&ThreadId::new(thread));
     thread.map(|thread| &thread.state)
 }
 
-#[test]
-fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
-    let mut phone = Phone::start(ALLOWED)?;
+fn ended(model: &Model, thread: &str) -> bool {
+    matches!(state(model, thread), Some(Run::Idle { stop: Some(_) }))
+}
+
+/// From the thread list to the ask: the session picked, a prompt typed and sent, the card up.
+fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
+    let mut phone = Phone::start(recording)?;
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
@@ -166,9 +192,11 @@ fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
     let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
     let new = Ran::new(NEW).on(place);
     dispatch(&mut phone.runtime.state, Msg::Command(Route::Wire, new));
-    phone.until("the session is listed", |model| state(model).is_some())?;
+    phone.until("the session is listed", |model| {
+        state(model, thread).is_some()
+    })?;
 
-    let row = format!("shell.thread.{THREAD}.sidebar-row");
+    let row = format!("shell.thread.{thread}.sidebar-row");
     let [_, top, wide, _] = phone.rect("phone.list")?;
     assert_eq!(
         (top, wide),
@@ -190,8 +218,15 @@ fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
     phone.frame();
     phone.press(".composer.send")?;
     phone.until("the ask arrives", |model| {
-        model.wire.asks.len() == 1 && state(model) == Some(&Run::NeedsYou)
+        model.wire.asks.len() == 1 && state(model, thread) == Some(&Run::NeedsYou)
     })?;
+    phone.settle()?;
+    Ok(phone)
+}
+
+#[test]
+fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
 
     let allow = format!(".{}", ALLOW.0);
     let [x, y, w, h] = phone.rect(&allow)?;
@@ -201,9 +236,7 @@ fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
         "Run is on screen inside the safe area: {x} {y} {w} {h}"
     );
     phone.press(&allow)?;
-    phone.until("the turn ends", |model| {
-        matches!(state(model), Some(Run::Idle { stop: Some(_) }))
-    })?;
+    phone.until("the turn ends", |model| ended(model, THREAD))?;
 
     let heard: Vec<Value> = phone.heard.try_iter().collect();
     let methods: Vec<_> = heard.iter().map(|frame| frame["method"].as_str()).collect();
@@ -225,7 +258,37 @@ fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
     assert_eq!(answer["result"], recorded["frame"]["result"]);
 
     phone.press("phone.back")?;
-    phone.rect(&row)?;
+    phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    Ok(())
+}
+
+#[test]
+fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
+    let mut phone = asked(STOPPED, STOPPED_THREAD)?;
+    phone.press(".composer.send")?;
+    phone.until("the turn ends", |model| ended(model, STOPPED_THREAD))?;
+    let asks = phone.runtime.state.hub.try_borrow()?.model.wire.asks.len();
+    assert_eq!(asks, 0, "the stopped turn's ask went");
+    let heard: Vec<Value> = phone.heard.try_iter().collect();
+    let methods: Vec<_> = heard.iter().map(|frame| frame["method"].as_str()).collect();
+    let said = [
+        Some("initialize"),
+        Some("session/new"),
+        Some("session/prompt"),
+        Some("session/cancel"),
+        None,
+    ];
+    assert_eq!(methods, said);
+    // Rows 29 and 30 of the recording: the cancel and the answer the recorded client sent.
+    let row = |n: usize| -> Result<Value, Box<dyn Error>> {
+        let line = STOPPED.lines().nth(n).ok_or("the recording is short")?;
+        Ok(serde_json::from_str::<Value>(line)?["frame"].clone())
+    };
+    let cancel = heard.get(3).ok_or("no cancel")?;
+    assert_eq!(cancel["params"], row(29)?["params"]);
+    let answer = heard.get(4).ok_or("no answer")?;
+    assert_eq!(answer["id"], row(30)?["id"]);
+    assert_eq!(answer["result"], row(30)?["result"]);
     Ok(())
 }
 

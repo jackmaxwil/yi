@@ -57,7 +57,7 @@ pub fn returned(key: &str, call: &ToolCall) -> Vec<El> {
     let drawn = call.pictures().filter_map(|(at, picture)| {
         let key = format!("{key}.picture.{at}");
         let (image, (w, h)) = crate::ipython::pane::cell::load(&key, &picture)?;
-        let page = crate::live_page::browser::picture_page(picture.mime, picture.data);
+        let page = yi_browser::picture_page(picture.mime, picture.data);
         let face = el().key(key).aspect_ratio(w as f32 / h.max(1) as f32);
         let face = face.w_full().max_w((w as f32).min(SIDE_PT));
         let face = face.pixels_fit(image.pixels(), SurfaceFit::Fit);
@@ -66,7 +66,7 @@ pub fn returned(key: &str, call: &ToolCall) -> Vec<El> {
                 .cursor(Cursor::Pointer)
                 .label("Open the picture in the web pane"))
             .on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
-                if let Ok(file) = crate::live_page::browser::page_file(&page) {
+                if let Ok(file) = yi_browser::page_file(&page) {
                     super::messages::open_file(win, tx, &file);
                 }
             }),

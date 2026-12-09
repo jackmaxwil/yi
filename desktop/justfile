@@ -49,12 +49,13 @@ gate: static (test "--profile gate")
 
 check: static test tools scenes ios-check
 
-# Core, ui, panes and the phone app compile for an iPhone and for the simulator: the one proof
-# a cfg or a dependency holds there. A machine that is no Mac says so and passes.
+# Core, ui, panes, the phone app and the Rune crates Rune's own checks never build for iOS
+# compile for an iPhone and for the simulator. A machine that is no Mac says so and passes.
 ios-check:
     if [ "$(uname -s)" != Darwin ]; then echo "skip ios-check (not a Mac)"; exit 0; fi; \
     for target in aarch64-apple-ios aarch64-apple-ios-sim; do \
         cargo check --target "$target" -p yd-core -p yd-ui -p yd-panes -p yi-phone; \
+        cargo check --target "$target" -p rune-kit -p rune-notify -p rune-psychoscript; \
     done
 
 # Build the phone app and install and start it on the booted simulator, with the bundler of
