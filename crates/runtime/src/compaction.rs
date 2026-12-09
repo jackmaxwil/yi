@@ -1,11 +1,12 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use yi_context::Tokens;
 use yi_context::{
-    CompiledView, Preparation, Settings, compose_summary, drop_internal, estimate_context,
-    estimate_message, is_cut_point, keep_values, prepare_compaction, prompts, reply_tokens,
-    serialize_conversation, should_compact,
+    CompiledView, ContextUsage, Preparation, Settings, compose_summary, drop_internal,
+    estimate_context, estimate_message, is_cut_point, keep_values, prepare_compaction, prompts,
+    reply_tokens, serialize_conversation, should_compact, should_compact_with, usage_level,
 };
 
 use yi_loop::interrupt::InterruptSignal;
@@ -29,6 +30,8 @@ pub struct CompactReports {
     pub compacted: Arc<dyn Fn() + Send + Sync>,
     pub failed: Arc<dyn Fn(&CompactError) + Send + Sync>,
     pub elided: Arc<dyn Fn(&Elision) + Send + Sync>,
+    /// A line the session's model reads, for a pause that is not an error of this attempt.
+    pub notice: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 /// What a compaction puts in place of the history.
@@ -223,6 +226,7 @@ pub fn loop_hook(
     let hook = move |messages: &[AgentMessage], model: &Model, effort: Effort| -> CompactFuture {
         let _span = yi_types::trace::span("compact.hook");
         if gave_up.load(Ordering::Relaxed) || !compactor.wanted(messages, model) {
+            compactor.announce_pause(&reports);
             return Box::pin(std::future::ready(None));
         }
         let gave_up = Arc::clone(&gave_up);
@@ -236,6 +240,7 @@ pub fn loop_hook(
             compacted,
             failed,
             elided,
+            notice: _,
         } = reports.clone();
         let messages = messages.to_vec();
         Box::pin(async move {
@@ -282,8 +287,37 @@ pub struct CompactStatus {
     pub context_window: u64,
     pub percent: u64,
     pub scheduled: bool,
+    pub level: ContextUsage,
 }
 
+/// Invariant: three consecutive failed summaries stop auto-compaction; an explicit `/compact`
+/// clears them, so a session that cannot summarize does not spend a request per prompt.
+const MAX_FAILURES: u64 = 3;
+
+/// Invariant: the refill breaker needs the whole ring, and every gap in it, to be short.
+const MAX_REFILL_GAPS: usize = 3;
+const MAX_REFILL_RUNS: u64 = 3;
+
+/// Why auto-compaction is off until `/compact`: three summaries failed in a row.
+const PAUSED_AFTER_FAILURES: &str =
+    "[compaction paused: the last 3 summaries failed; /compact tries once more]";
+
+/// Why auto-compaction is off until `/compact`: the work was undone as fast as it was made.
+const PAUSED_AFTER_REFILLS: &str = "[compaction paused: the last 3 compactions were undone within 3 runs; /compact compacts anyway]";
+
+/// `compaction.at` is a root session's ceiling: a ceiling under the floor is raised and the user
+/// told, because a compaction that cannot get under it would summarize on every request.
+pub(crate) fn apply_ceiling(session: &crate::session::AgentSession, at: Option<u64>, depth: u8) {
+    if depth > 0 {
+        return;
+    }
+    if let Some(why) = session
+        .compactor()
+        .and_then(|c| c.set_ceiling(at, &session.model()))
+    {
+        eprintln!("warning: {why}");
+    }
+}
 #[derive(Default)]
 pub struct Compactor {
     pub settings: Settings,
@@ -310,6 +344,15 @@ pub struct Compactor {
     /// Invariant: the messages a compaction left, at bytes/3 without the prefix; 0 before the first.
     /// Incident: a kept tail over the ceiling made every request summarize again (#1757).
     settled: AtomicU64,
+    /// Invariant: consecutive summarizer failures, zeroed by an applied compaction and by
+    /// `/compact`; three in a row stop auto-compaction (see MAX_FAILURES).
+    failures: AtomicU64,
+    /// Runs started since the last applied compaction: the gap the refill breaker reads.
+    runs_since: AtomicU64,
+    /// The last three gaps between applied compactions, in runs (see MAX_REFILL_GAPS).
+    refills: Mutex<VecDeque<u64>>,
+    /// Invariant: set once a tripped breaker has told the model; cleared by `/compact`.
+    paused: AtomicBool,
 }
 
 struct Raised<'a>(&'a AtomicBool);
@@ -433,11 +476,11 @@ impl Compactor {
     }
 
     /// The reason when `tokens` is under what a compaction keeps and was raised to it.
-    pub fn set_ceiling(&self, tokens: Option<u64>) -> Option<String> {
+    pub fn set_ceiling(&self, tokens: Option<u64>, model: &Model) -> Option<String> {
         let tokens = tokens.unwrap_or(0);
         // Invariant: a compaction keeps `keep_recent` plus the prefix and summary, which a second
         // reserve covers; a ceiling under that would compact again on every request.
-        let reserve = self.settings.reserve_tokens.0;
+        let reserve = self.settings.reserve_for(model).0;
         let floor = self
             .settings
             .keep_recent_tokens
@@ -509,9 +552,20 @@ impl Compactor {
         if let Ok(mut slot) = self.opening.lock() {
             *slot = Some(prompt.clone());
         }
+        self.runs_since.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// An explicit `/compact` always tries: the breakers and their notice go with it.
+    fn clear_breakers(&self) {
+        self.failures.store(0, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+        if let Ok(mut gaps) = self.refills.lock() {
+            gaps.clear();
+        }
     }
 
     pub fn schedule(&self) {
+        self.clear_breakers();
         self.pending.store(true, Ordering::Relaxed);
     }
 
@@ -522,6 +576,7 @@ impl Compactor {
         {
             *slot = instructions;
         }
+        self.clear_breakers();
         self.pending.store(true, Ordering::Relaxed);
     }
 
@@ -531,6 +586,45 @@ impl Compactor {
 
     pub fn compacting(&self) -> bool {
         self.running.load(Ordering::Relaxed)
+    }
+
+    /// The request as the trigger charges it: the provider's count for the last reply plus bytes/3
+    /// for what follows, or bytes/3 throughout when that count is the stale one a compaction kept.
+    fn sent(&self, messages: &[AgentMessage]) -> Tokens {
+        let estimate = estimate_context(messages);
+        let stale = self.stale.lock().ok().and_then(|slot| slot.clone());
+        let counted = estimate
+            .last_usage_index
+            .is_some_and(|index| Some(&messages[index]) != stale.as_ref());
+        if counted {
+            estimate
+                .usage_tokens
+                .saturating_add(wide(estimate.trailing_tokens))
+        } else {
+            Tokens(left(messages))
+        }
+    }
+
+    /// Invariant: three applied compactions whose gaps were all three runs or fewer mean the
+    /// summarizer's work is undone as fast as it is made, so auto-compaction waits.
+    fn refilling(&self) -> bool {
+        self.refills.lock().is_ok_and(|gaps| {
+            gaps.len() >= MAX_REFILL_GAPS && gaps.iter().all(|gap| *gap <= MAX_REFILL_RUNS)
+        })
+    }
+
+    /// The one notice a tripped breaker owes the model: queued once, cleared by `/compact`.
+    pub fn announce_pause(&self, reports: &CompactReports) {
+        let text = if self.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
+            PAUSED_AFTER_FAILURES
+        } else if self.refilling() {
+            PAUSED_AFTER_REFILLS
+        } else {
+            return;
+        };
+        if !self.paused.swap(true, Ordering::Relaxed) {
+            (reports.notice)(text);
+        }
     }
 
     pub fn status(&self, messages: &[AgentMessage], model: &Model) -> CompactStatus {
@@ -545,6 +639,7 @@ impl Compactor {
                 tokens.0.saturating_mul(100) / context_window
             },
             scheduled: self.pending.load(Ordering::Relaxed),
+            level: usage_level(self.sent(messages), model, &self.settings),
         }
     }
 
@@ -559,36 +654,33 @@ impl Compactor {
         if self.unsaved.load(Ordering::Relaxed) {
             return false;
         }
-        // The whole request, prefix included, leaves the reserve for the summary request (#947):
-        // the provider's count, then bytes/3 as the rescue charges it.
-        let estimate = estimate_context(messages);
-        let stale = self.stale.lock().ok().and_then(|slot| slot.clone());
-        let counted = estimate
-            .last_usage_index
-            .is_some_and(|index| Some(&messages[index]) != stale.as_ref());
-        let sent = if counted {
-            estimate
-                .usage_tokens
-                .saturating_add(wide(estimate.trailing_tokens))
-        } else {
-            Tokens(left(messages))
-        };
+        if self.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
+            return false;
+        }
+        if self.refilling() {
+            return false;
+        }
+        let sent = self.sent(messages);
+        let reserve = self.settings.reserve_for(model);
         let window = match self.ceiling.load(Ordering::Relaxed) {
             0 => model.context_window,
             at => {
-                let capped = at.saturating_add(self.settings.reserve_tokens.0);
+                let capped = at.saturating_add(reserve.0);
                 match model.context_window {
                     0 => capped,
                     window => window.min(capped),
                 }
             }
         };
+        let windowed = Settings {
+            reserve_tokens: reserve,
+            ..self.settings
+        };
         let settled = self.settled.load(Ordering::Relaxed);
         let grown =
             settled == 0 || left(messages) > settled.saturating_add(self.settings.reserve_tokens.0);
-        (model.context_window != 0
-            && should_compact(sent, Tokens(model.context_window), &self.settings))
-            || (grown && should_compact(sent, Tokens(window), &self.settings))
+        (should_compact_with(sent, model, &self.settings))
+            || (grown && should_compact(sent, Tokens(window), &windowed))
     }
 
     /// No summary, no room (D337): keep the first user message, the work's opening and the earlier
@@ -634,7 +726,7 @@ impl Compactor {
             .map(|text| text_tokens(text))
             .chain(first.map(cost))
             .fold(
-                window.saturating_sub(self.settings.reserve_tokens),
+                window.saturating_sub(self.settings.reserve_for(model)),
                 Tokens::saturating_sub,
             );
         let floor = first.map_or(start, |first| first.saturating_add(1));
@@ -850,6 +942,7 @@ impl Compactor {
                     {
                         *slot = once;
                     }
+                    self.failures.fetch_add(1, Ordering::Relaxed);
                     return Err(CompactError::NoSummary(reason));
                 }
             },
@@ -881,6 +974,14 @@ impl Compactor {
         });
         replacement.extend(retained_tail);
         self.settled.store(left(&replacement), Ordering::Relaxed);
+        self.failures.store(0, Ordering::Relaxed);
+        let gap = self.runs_since.swap(0, Ordering::Relaxed);
+        if let Ok(mut gaps) = self.refills.lock() {
+            gaps.push_back(gap);
+            while gaps.len() > MAX_REFILL_GAPS {
+                gaps.pop_front();
+            }
+        }
         Ok(Compacted::Applied(Replacement {
             messages: replacement,
             elision,

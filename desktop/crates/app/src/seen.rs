@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use yd_core::command::table::Run;
 use yd_core::command::tools::{remote, web};
 use yd_core::feed::{
-    ASSETS, CHAT_PAGE, CONTAINERS, DAEMONS, NOTEBOOK, REMOTE, REPORT, SourceCmd, VMS, WEB,
+    ASSETS, CHAT_PAGE, CONTAINERS, DAEMONS, HOSTS, NOTEBOOK, REMOTE, REPORT, SourceCmd, VMS, WEB,
 };
 use yd_core::ids::{FeedId, PaneId};
 use yd_core::msg::Msg;
@@ -21,6 +21,7 @@ const POLLED: &[(FeedId, PaneKind)] = &[
     (CONTAINERS, PaneKind::Containers),
     (DAEMONS, PaneKind::Daemons),
     (VMS, PaneKind::Vms),
+    (HOSTS, PaneKind::Hosts),
     (ASSETS, PaneKind::Assets),
 ];
 /// The feeds the `machines` source fills, told which adapter answers whenever one is shown.

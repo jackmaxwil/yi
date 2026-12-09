@@ -38,10 +38,12 @@ server-side terminal-frame streaming or blit
 encoding in the console (a terminal pane's PTY is the console's own, §17.4) · the console's
 Tape pane, a session's ledger over wall time (left when the terminal pane entered) · a keys overlay beside the settings page (the keys are its tab) · a scheduled job that puts its own text in front of the model or runs saved code
 (a tick creates a todo, §15.2) · a polling probe ladder (an `External` probe is an `exec`
-channel wait, D287) · channel consumer groups and a channel home on another machine · placement in a VM or a cloud, and a kernel or
-agent loop inside a container (a contained session's kernel stays on the host, D286; attaching to
-a daemon on another machine and placing a child there over SSH are in scope, #2764) · Claude Code
-tool hooks (left when another machine entered scope, #2764) · a local model server Yi starts or installs (the Laya classifier sidecar left when
+channel wait, D287) · channel consumer groups and a channel home on another machine · placement in a cloud, and a kernel or
+agent loop inside a container or a VM (a contained or boxed session's kernel stays on the host,
+D286; a microVM or a box on another machine is placed by the place broker, §9.2, and is not an agent
+loop; attaching to a daemon on another machine and placing a child there over SSH are in scope,
+#2764) · Claude Code tool hooks (left when another machine entered scope, #2764) · a local model
+server Yi starts or installs (the Laya classifier sidecar left when
 the classifier moved to Jev through OpenRouter) · a model that reviews an auto-mode ask before the
 user (`models.autoReview`, left for `desktop/`, #2257: the classifier settles what it can and the user
 answers the rest).
@@ -223,9 +225,13 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   `call` out of every cut, `discard` waives its age and size floors, and a `finding` (note ≤ 280
   chars) is listed whole under `[Findings]` in every compaction view.
 - Due when scheduled (`/compact`, `compact.run`) or when the whole request would leave less than
-  16,384 tokens of the window for the summary request (last usage + bytes/3 after it; D338), or
+  the reserve of the window for the summary request (last usage + bytes/3 after it; D338), or
   would pass `compaction.at` tokens when that comes first (a root session's ceiling, raised with a
-  warning to `keep_recent` plus twice the reserve, which a compaction can get under). A
+  warning to `keep_recent` plus twice the reserve, which a compaction can get under). The reserve
+  is `compaction.reserve`, 16,384 unset, and never below the model's own output ceiling capped at
+  20,000 plus the 13,000 the summary request needs. Three failed summaries in
+  a row, or three compactions refilled within three runs, pause auto-compaction with one notice
+  until `/compact`. The status a surface reads carries that level: ok, warn, compact, blocked. A
   usage the latest compaction kept in its tail is stale, and with none the messages count alone
   at bytes/3.
   The cut keeps 20,000 recent tokens, never at a tool result; up to 64,000 tokens of summarized
@@ -714,6 +720,7 @@ A persistent IPython process per session that reaches the host only through host
 | `subagent.rs` | `rlm.run` (returns at admission), `rlm.result/wait/status/list_subagents/delete_subagent/merge_worktree/discard_worktree/find_models`, `model.info`, parent-side `agent_message.send/request/list_agents` |
 | `mailbox.rs`, `lease.rs`, `subagent/service.rs` | child-side `agent_message.send/request/list_agents`, `rlm.receive`; `rlm.interrupt`, `rlm.revoke`; `rlm.service` |
 | `schedule/mod.rs`, `goal/mod.rs`, `plan/mod.rs`, `plan/request.rs` | `rlm_heartbeat.list/create/update/delete`; `goal.get/create/update`; `plan.op` |
+| `place.rs`, `place/` | `place.up/exec/put/get/net/logs/start/stop/restart/inspect/stats/top/kill/signal/down/list`: microVMs the host starts and owns outside the cell's sandbox, typed requests only, a person's yes before a box widens its access, removed with the session; `place/hosts.rs` holds the `hosts` config and the default host `/host` picks |
 | `kernel_tools.rs` | `tool.list` (the session's table, `ipython` and a root's `ask_user` named as excluded), `tool.call {name, args, cell}` |
 
 - `tool.call` runs the session's own adapter, found at call time, so rules, wall and broker judge

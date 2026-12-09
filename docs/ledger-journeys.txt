@@ -823,6 +823,14 @@ todo tool + loop coupling | `todo_drive::an_edit_in_a_root_session_adds_one_driv
 todo tool + loop coupling | `todo_drive::a_drive_rows_done_is_held_until_printed_output_and_a_picture`
 todo tool + loop coupling | `todo_drive::the_stop_ladder_names_what_closes_a_running_drive_row`
 todo tool + loop coupling | `ask_drive::an_ask_that_edits_gets_a_drive_row_and_its_early_stop_is_sent_back`
+mail between sessions | `session_tools::session_new_creates_a_full_session_with_a_name` (T0)
+mail between sessions | `session_tools::session_search_finds_a_session_by_transcript_text` (T0)
+mail between sessions | `session_tools::session_search_excludes_the_session_that_called_it` (T0)
+TUI | `toolcells::a_session_tool_card_shows_an_open_action_for_each_session` (T0)
+console right-click menu and pane close mark | `toolcells::a_session_tool_card_shows_an_open_action_for_each_session` (T0)
+mail between sessions | `session_tools::offer_presents_do_here_and_new_parent` (T0)
+TUI | `toolcells::an_offer_card_shows_do_here_and_a_new_parent` (T0)
+console right-click menu and pane close mark | `toolcells::an_offer_card_shows_do_here_and_a_new_parent` (T0)
 `yi ask --check CMD` | `launch_wall::a_launch_walled_asks_check_reads_and_writes_nothing_its_flags_wall`
 ACP v2 server | `acp_check::a_check_red_once_reprompts_once_and_its_one_record_says_green`
 ACP v2 server | `acp_check::a_launch_walled_sessions_check_reaches_nothing_its_wall_names`
@@ -844,6 +852,9 @@ TUI | `plan_rows::two_refusals_of_one_move_on_one_step_are_one_block` (T0)
 TUI | `plan_panel::eight_groups_keep_their_shape_in_six_rows` (T0)
 TUI | `plan_panel::a_list_mirroring_a_plan_counts_only_the_plans_rows` (T0)
 plan ledger: op stream, `yi plan`, `yi why` | `plan_rows::a_refused_done_carries_each_check_and_a_drifted_contract_says_its_checks_changed` (T0)
+place broker | `place::tests::a_real_microvm_runs_a_command_moves_a_file_through_tmp_and_goes_away`
+isolation boxlite | `node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`
+hosts | `place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`
 local skill matching | `skills::matching::tests::rare_anchors_respect_token_boundaries`
 skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
 skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`

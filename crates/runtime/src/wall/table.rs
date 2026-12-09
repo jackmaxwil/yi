@@ -256,6 +256,9 @@ use Meet::{Checked, Confined, Inert, Refused};
 const BROWSER: Meet = Refused(
     "any web page, a local file the page loads and a download directory, through an engine started outside any sandbox",
 );
+const PLACE: Meet = Refused(
+    "a microVM the host starts outside any sandbox profile, whose network and mounted lane the wall cannot confine",
+);
 const MCP: Meet = Refused(
     "whatever a server from ~/.yi/mcp.json can, since that server runs on the host with no sandbox profile",
 );
@@ -310,6 +313,7 @@ pub static ROWS: &[Row] = &[
     all("answer", Inert("writes only its own draft under this session's spill directory; the model names no path")),
     all("annotate", Inert("records a note about an earlier call in this session's own ledger; it names no path")),
     all("ask_user", Inert("asks the person and reads back the answer; it reaches no file or address")),
+    all("offer", Inert("asks the user to place an offered task; it writes no file and names no path")),
     all("show", Inert("puts an address on the person's display; the model reads back the display's answer, never the file")),
     all("lent:*", LENT),
     all("exec:*", USER_PROGRAM),
@@ -323,12 +327,30 @@ pub static ROWS: &[Row] = &[
     row("fetch", Checked, READS, Checked),
     row("history.grep", Checked, READS, Checked),
     row("history.search", HISTORY, Inert("searches only; it writes nothing"), HISTORY),
+    row("session_search", HISTORY, Inert("searches only; it writes nothing"), HISTORY),
+    all("session_new", Inert("writes only a new session's own transcript in the session store; the model names no path")),
     all("browser.open", BROWSER),
     all("browser.cdp", BROWSER),
     all("browser.read", BROWSER),
     all("browser.events", BROWSER),
     all("browser.list", BROWSER),
     all("browser.close", BROWSER),
+    all("place.up", PLACE),
+    all("place.exec", PLACE),
+    all("place.put", PLACE),
+    all("place.get", PLACE),
+    all("place.net", PLACE),
+    all("place.logs", PLACE),
+    all("place.start", PLACE),
+    all("place.stop", PLACE),
+    all("place.down", PLACE),
+    all("place.list", PLACE),
+    all("place.restart", PLACE),
+    all("place.inspect", PLACE),
+    all("place.stats", PLACE),
+    all("place.top", PLACE),
+    all("place.kill", PLACE),
+    all("place.signal", PLACE),
     all("mcp.connect", MCP),
     all("rlm.run", Checked),
     all("rlm.service", Checked),

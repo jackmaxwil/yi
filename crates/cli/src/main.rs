@@ -119,7 +119,7 @@ fn build_session(
     reload_config();
     let args = &refreshed(args);
     drop(yi_runtime::retention::sweep_home_hourly(home()));
-    yi_runtime::node::configure(config().node.clone().unwrap_or_default());
+    yi_runtime::node::configure_from(&config());
     if args.model.is_empty() {
         return Err(Refused {
             code: 2,
@@ -343,6 +343,7 @@ fn build_session(
                     .as_ref()
                     .and_then(|kernel| kernel.prewarm)
                     .unwrap_or(true),
+            compact: config().compaction.clone().unwrap_or_default(),
             kernels: yi_runtime::fetch::KernelServiceMap::new(),
         },
     );
@@ -351,10 +352,6 @@ fn build_session(
         && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
     {
         host.gate_with(gate, check.gate_budget_s);
-    }
-    let at = config().compaction.as_ref().and_then(|at| at.at);
-    if let Some(why) = session.compactor().and_then(|c| c.set_ceiling(at)) {
-        eprintln!("warning: {why}");
     }
     if !faux {
         for why in yi_runtime::classifier::attach(&session, &work, &home, &config()) {

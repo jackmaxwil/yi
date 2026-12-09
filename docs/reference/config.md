@@ -74,11 +74,11 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mail.hopLimit` | letters a chain between sessions may run before a send is refused; unset is 20. | daemon restart |
 | `node.slots` | cap on live kernels this machine holds at once; unset is unlimited. | daemon restart |
 | `node.isolation` | placements a spawn may ask for; edit in config.json. | daemon restart |
-| `hosts` | machines reached over ssh by name; `yi daemon send` records each; edit in config.json. | next session |
 | `lanes.enabled` | start each root session in its own worktree. | next session |
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
 | `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
+| `hosts` | machines a box may run on, by name: {"build1": {"ssh": "me@build1"}}; each needs boxlite on its PATH; edit in config.json. | next session |
 
 ## Budget
 
@@ -90,6 +90,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
 | `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
 | `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
+| `compaction.reserve` | the window kept clear for the summary request; unset, the model's own output ceiling plus 13,000, never below 16,384. | next session |
 
 ## Interface
 

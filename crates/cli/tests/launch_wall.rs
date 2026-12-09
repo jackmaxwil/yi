@@ -783,7 +783,7 @@ fn a_root_isolation_the_launch_cannot_honour_is_refused_by_name() -> TestResult 
         ),
         (
             &["--isolation", "sandbox"],
-            "takes none, worktree or container:<image>",
+            "takes none, worktree, container:<image> or boxlite:<image>",
         ),
     ];
     for (place, said) in refused {

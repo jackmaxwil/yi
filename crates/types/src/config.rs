@@ -69,7 +69,7 @@ pub struct UserConfig {
     pub check: Option<CheckConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
-    /// `hosts`: machines reached over ssh, by name.
+    /// `hosts`: machines a box may be placed on, by name, each reached over ssh.
     pub hosts: Option<std::collections::BTreeMap<String, HostConfig>>,
     pub skills: Option<SkillsConfig>,
     pub classifier: Option<ClassifierConfig>,
@@ -632,7 +632,7 @@ pub struct NodeConfig {
 }
 
 /// One entry of `hosts`: `ssh` is the destination `ssh` takes (`user@machine` or a name from
-/// `~/.ssh/config`); `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on.
+/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH; `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostConfig {
@@ -660,12 +660,12 @@ pub struct CheckConfig {
     pub gate_budget_s: Option<u64>,
 }
 
-/// `compaction.at`: compact once a request passes this many tokens, when that comes before the
-/// window's reserve; absent or 0, only the reserve decides.
+/// `compaction.at` and `.reserve`: where the ceiling sits and the window kept clear for the summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompactionConfig {
     pub at: Option<u64>,
+    pub reserve: Option<u64>,
 }
 
 /// Keys an older Yi read that this one does not, each with why it went: D182 deleted the

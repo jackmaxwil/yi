@@ -783,6 +783,34 @@ pub fn paint_pane(
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
+    let mut session_rows = vec![None; shown.len()];
+    let mut ordinals: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for (at, (cell, _)) in cells.iter().enumerate() {
+        if !shown[at]
+            .spans
+            .iter()
+            .any(|span| span.content.contains(crate::hits::SESSION_ACTION_PREFIX))
+        {
+            continue;
+        }
+        let ordinal = ordinals.entry(*cell).or_insert(0);
+        session_rows[at] = Some((*cell, *ordinal));
+        *ordinal += 1;
+    }
+    let mut offer_rows = vec![None; shown.len()];
+    let mut offer_ordinals: std::collections::BTreeMap<usize, usize> =
+        std::collections::BTreeMap::new();
+    for (at, (cell, _)) in cells.iter().enumerate() {
+        if !shown[at].spans.iter().any(|span| {
+            span.content.contains(crate::hits::OFFER_HERE_PREFIX)
+                || span.content.contains(crate::hits::OFFER_NEW_PREFIX)
+        }) {
+            continue;
+        }
+        let ordinal = offer_ordinals.entry(*cell).or_insert(0);
+        offer_rows[at] = Some((*cell, *ordinal));
+        *ordinal += 1;
+    }
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {
@@ -790,6 +818,8 @@ pub fn paint_pane(
         left: area.left(),
         blank: shown.is_empty().then(|| u16::try_from(above).unwrap_or(0)),
         rows,
+        sessions: session_rows,
+        offers: offer_rows,
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {
