@@ -16,7 +16,10 @@ impl App {
         }
         if let Cell::Tool(tool) = cell {
             self.command_cache.remove(&tool.call_id);
-            if tool.status == ToolStatus::Done && crate::cell::explore_verb(&tool.name).is_some() {
+            if tool.status == ToolStatus::Done
+                && (tool.pictures.is_empty() || !self.theme.run)
+                && crate::cell::explore_verb(&tool.name).is_some()
+            {
                 self.flush_plan();
                 self.explored.push(tool.clone());
                 self.scheduler.request();

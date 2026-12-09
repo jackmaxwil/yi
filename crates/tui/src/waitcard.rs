@@ -91,6 +91,7 @@ pub(crate) fn arrival(history: &History, text: &str) -> Option<Cell> {
             "ranMs": ms(|times| times.ran), "afterMs": ms(|times| times.after),
             "timeoutSecs": ms(|times| times.limit / 1000),
         }),
+        pictures: Vec::new(),
     }))
 }
 
@@ -322,6 +323,7 @@ pub(crate) fn watched(details: Option<&Value>) -> Option<Cell> {
         elapsed_ms: 0,
         calls: 1,
         details: details?.clone(),
+        pictures: Vec::new(),
     }))
 }
 

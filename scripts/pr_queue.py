@@ -343,7 +343,11 @@ def report(every, held=None, mode="off"):
         except (Exception, SystemExit) as err:
             print(f"queue: no state for #{pr['number']}: {err}"[:300])
     if on:
-        print(f"queue: state written on {wrote} of {len(every)} open heads")
+        print(state_written(wrote, len(every)))
+
+
+def state_written(wrote, heads):
+    return f"queue: state written on {wrote} of {heads} open heads"
 
 
 def cmd_parked(args):
@@ -2489,17 +2493,22 @@ def selfcheck():
     return 0
 
 
+def switches():
+    """The job's switches as a tick reads them: MERGE_QUEUE as set, STATE_REPORT on, and QUEUE_ROWS by `rows_mode`."""
+    return os.environ.get("MERGE_QUEUE", "off"), os.environ.get("STATE_REPORT") == "on", rows_mode()
+
+
 def main(argv):
     if "--selfcheck" in argv:
         with forge.watched(), forge.sealed():
             return selfcheck()
-    mode, rows = os.environ.get("MERGE_QUEUE", "off"), rows_mode()
+    mode, reporting, rows = switches()
     try:
         if mode in ("shadow", "on"):
             return tick(mode, rows)
         print(f"queue: MERGE_QUEUE is {mode}; nothing to do but the state report and the rows")
         # Invariant: an off queue takes no queue action, so the report reads the listing itself.
-        if os.environ.get("STATE_REPORT") == "on" or rows != "off":
+        if reporting or rows != "off":
             report(listing(forge_pr.open_pulls(), "the open pull requests"), mode=rows)
         return 0
     finally:
