@@ -84,6 +84,8 @@ pub struct AcpOptions {
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
     pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    /// Asked as each session opens: what it must say first about how this worker started.
+    pub notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 pub struct SessionDefaults {
@@ -127,6 +129,8 @@ struct SessionHandle {
     last_active: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     checks: crate::check::Checks,
+    /// Each request id's first answer: the log's records at open, then this worker's own.
+    answered: HashMap<yi_types::acp::PromptRequestId, yi_types::acp::AcpPromptResult>,
 }
 
 impl Drop for SessionHandle {
@@ -148,12 +152,15 @@ struct AcpState {
     failed: HashMap<String, String>,
     /// Incident: [`Self::ensure_loaded`] opened disk sessions after close, so cancel put them back.
     closed: HashSet<String>,
+    /// What a session loaded again says after its next resume's replay, which wipes the pane.
+    reloaded: HashMap<String, String>,
     /// The sessions a client opened saying it can show things: built with the `show` tool.
     shows: HashSet<String>,
     opened: crate::turn::Opened,
     lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     build: SessionBuilder,
     admit: Admit,
     /// Each session's launch words, held for this worker's life so every rebuild takes them.
@@ -248,6 +255,7 @@ impl AcpState {
 
     fn adopt(&mut self, store: &SharedSession, built: attach::Built) -> Result<String, String> {
         let session_id = lock_session(store).metadata().id.clone();
+        let answered = crate::turn::answered_in(store);
         let (session, host) = built?;
         let _attaching = yi_types::trace::span("acp.attach_store");
         session
@@ -301,6 +309,7 @@ impl AcpState {
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
+                answered,
             },
         );
         self.evict_idle(&session_id);
@@ -468,6 +477,7 @@ impl AcpState {
             "session/resume" => {
                 let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
+                self.emit_start_notices(&id, params);
                 let store = match self.store_of(&id) {
                     Some(store) => store,
                     None => self
@@ -479,7 +489,6 @@ impl AcpState {
                     .map(|entry| crate::replay::branch_after(&store, entry))
                     .transpose()?;
                 self.lend_resumed(&id, lent)?;
-                self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
@@ -520,6 +529,7 @@ impl AcpState {
                 self.drop_session(&id);
                 self.opened.forget(&id);
                 self.lent.remove(&id);
+                self.reloaded.remove(&id);
                 self.closed.insert(id);
                 Ok(json!({}))
             }
@@ -548,7 +558,7 @@ impl AcpState {
                 self.unqueue(params, Some(&asked.message_id))
             }
             "_yi/fork" => self.fork(params),
-            "_yi/steer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
+            "_yi/steer" | "_yi/unsteer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
             | "_yi/child_replay" | "_yi/child_abort" | "_yi/child_answer" => {
                 self.handle_control(method, params)
             }
@@ -562,6 +572,7 @@ impl AcpState {
         let (handle, session_id) = self.session(params)?;
         match method {
             "_yi/steer" => crate::check::steer(handle, params),
+            "_yi/unsteer" => crate::check::unsteer(handle, params),
             "_yi/rewind" => {
                 let asked: AcpRewindParams = method::parse(params);
                 let (rewound, restored) = if asked.files {
@@ -874,11 +885,13 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         building: HashMap::new(),
         failed: HashMap::new(),
         closed: HashSet::new(),
+        reloaded: HashMap::new(),
         shows: HashSet::new(),
         opened: crate::turn::Opened::default(),
         lent: HashMap::new(),
         wake: line_tx.downgrade(),
         defaults: options.defaults,
+        notice: options.notice,
         build: options.build,
         admit: options.admit,
         launched: HashMap::new(),
@@ -949,7 +962,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
-                        "_yi/slash" => state.slash(id.clone(), &params),
+                        "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         "session/resume" => Some(state.resume_for(&id, &params)),

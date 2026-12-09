@@ -21,7 +21,7 @@ use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::keys::Action;
 use crate::layout::PaneId;
-use crate::model::{Chat, PaneContent, PendingAsk, SessionId, SessionRow, SessionStatus};
+use crate::model::{Chat, PaneContent, PendingAsk, SessionId};
 
 const CHILD_ROW_CAP: usize = 32;
 
@@ -96,6 +96,7 @@ impl App {
             pace: self.state.chat_pace,
             follow: self.state.chat_follow,
             assist: self.state.chat_assist.clone(),
+            start_notice: None,
         };
         let theme = yi_tui::colors::Theme {
             run: true,
@@ -611,35 +612,6 @@ impl App {
         self.deliver_orphan_asks(session);
     }
 
-    pub(crate) fn open_session_action(
-        &mut self,
-        outbound: &Outbound,
-        pane_id: PaneId,
-        action: yi_tui::hits::SessionAction,
-    ) {
-        let session = SessionId(action.id.clone());
-        if let Some(cwd) = action.cwd.clone() {
-            self.state
-                .sessions
-                .entry(session.clone())
-                .or_insert_with(|| SessionRow {
-                    id: session.clone(),
-                    root: cwd,
-                    status: SessionStatus::Idle,
-                    attached: false,
-                    name: Some(action.title.clone()),
-                    created_ms: 0,
-                    last_ms: 0,
-                    pinned: None,
-                });
-        }
-        if let Some(prompt) = action.prompt {
-            self.pending_prompts.insert(session.clone(), prompt);
-        }
-        self.resume_into(outbound, pane_id, &session);
-        self.dirty = true;
-    }
-
     pub(super) fn resume_into(
         &mut self,
         outbound: &Outbound,
@@ -767,41 +739,36 @@ impl App {
         }
     }
 
-    pub(super) fn send_prompt_text(
+    pub(super) fn send_command(
         &mut self,
         outbound: &Outbound,
         session: &SessionId,
-        text: String,
+        command: Command,
     ) {
-        self.send_command(outbound, session, Command::Prompt(text));
-    }
-
-    fn send_command(&mut self, outbound: &Outbound, session: &SessionId, command: Command) {
         let id = session.0.as_str();
         match command {
             Command::Prompt(text) => {
-                self.send_request(
-                    outbound,
-                    RequestKind::Prompt,
-                    "session/prompt",
-                    json!({"sessionId": id, "prompt": [{"type": "text", "text": text}]}),
-                );
+                let blocks = [json!({"type": "text", "text": text})];
+                self.send_prompt(outbound, json!({"sessionId": id, "prompt": blocks}));
             }
             Command::Steer(text) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
                 json!({"sessionId": id, "text": text}),
             ),
-            Command::PromptImages(text, images) => self.send_request(
+            Command::Unsteer(text) => self.send_request(
                 outbound,
-                RequestKind::Prompt,
-                "session/prompt",
-                prompt_images_params(id, &text, &images),
+                RequestKind::Steer(Some((session.clone(), text.clone()))),
+                "_yi/unsteer",
+                json!({"sessionId": id, "text": text}),
             ),
+            Command::PromptImages(text, images) => {
+                self.send_prompt(outbound, prompt_images_params(id, &text, &images));
+            }
             Command::SteerImages(text, images) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
                 steer_images_params(id, &text, &images),
             ),
@@ -813,13 +780,13 @@ impl App {
             ),
             Command::StopChild(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_abort",
                 json!({"sessionId": id, "childId": child}),
             ),
             Command::ChildHistory(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_replay",
                 json!({"sessionId": id, "childId": child}),
             ),
@@ -946,6 +913,45 @@ impl App {
                 self.note("no session in this pane — enter on a sidebar row first");
             } else {
                 self.note("not connected — prompt not sent");
+            }
+        }
+    }
+}
+
+/// A prompt's params, kept to send again on the next link: its `requestId` makes that safe.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Resend(Value);
+
+impl std::fmt::Debug for Resend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resend")
+    }
+}
+
+impl App {
+    fn send_prompt(&mut self, outbound: &Outbound, mut params: Value) {
+        if params.pointer("/_meta/yi/requestId").is_none() {
+            let (pid, now) = (std::process::id(), yi_types::trace::now_us());
+            let id = format!("console-{pid}-{now}-{}", self.next_request);
+            params["_meta"] = json!({"yi": {"requestId": id}});
+        }
+        let kind = RequestKind::Prompt(Resend(params.clone()));
+        self.send_request(outbound, kind, "session/prompt", params);
+    }
+
+    pub(super) fn park_prompts(&mut self) {
+        (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+    }
+
+    /// The prompts a lost link left unanswered, in send order, each under its first request id.
+    pub(super) fn resend_prompts(&mut self, outbound: &Outbound) {
+        let lost =
+            (self.pending).extract_if(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+        let mut lost: Vec<_> = lost.collect();
+        lost.sort_by_key(|(id, _)| id.0);
+        for (_, pending) in lost {
+            if let RequestKind::Prompt(Resend(params)) = pending.kind {
+                self.send_prompt(outbound, params);
             }
         }
     }

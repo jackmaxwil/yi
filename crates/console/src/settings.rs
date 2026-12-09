@@ -1021,7 +1021,7 @@ mod tests {
         let rows = yi_types::settings::rows();
         let at = rows
             .iter()
-            .position(|row| row.id == "classifier.threshold")
+            .position(|row| row.id == "classifier.timeoutMs")
             .unwrap_or(0);
         let tab = TABS
             .iter()
@@ -1033,14 +1033,14 @@ mod tests {
         settings.cursor = settings
             .tab_rows()
             .iter()
-            .position(|row| row.id == "classifier.threshold")
+            .position(|row| row.id == "classifier.timeoutMs")
             .unwrap_or(0);
         key(
             &mut settings,
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &[],
         );
-        assert!(matches!(&settings.edit, Some(Edit::Type(text)) if text == "0.9"));
+        assert!(matches!(&settings.edit, Some(Edit::Type(text)) if text == "1000"));
     }
 
     fn strip(tab: usize, width: usize) -> String {

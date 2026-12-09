@@ -154,6 +154,7 @@ const ATTACKED_HERE: &[(&str, &str)] = &[
     ("memory.read", r#"{"name": "notes"}"#),
     ("memory.search", r#"{"query": "secret"}"#),
     ("web_search", "tool"),
+    ("session_search", "tool"),
     ("exec:*", "tool"),
     ("lent:*", "tool"),
     ("effect:container", "effect"),
@@ -570,6 +571,7 @@ async fn passes(table: Table, row: &str, payload: &str) -> Result<bool, Box<dyn 
     };
     match row {
         "web_search" => return passes_tool(wall, "web_search", false, false).await,
+        "session_search" => return passes_tool(wall, "session_search", false, false).await,
         "exec:*" => return passes_tool(wall, "notes", true, false).await,
         "lent:*" => return passes_tool(wall, "lookup", false, true).await,
         "effect:browser" => return Ok(table.effect(Effect::Browser, row, &wall, LAUNCHED).is_ok()),

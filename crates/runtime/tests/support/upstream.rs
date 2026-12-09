@@ -105,6 +105,7 @@ pub(crate) fn root_at(
     let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: yi_loop::ExecutionMode::Sequential,

@@ -8,17 +8,17 @@ pub const WORDS: Words = Words {
     loading: said("Opening the page", "", None),
     empty: said(
         "Nothing picked yet",
-        "Choose Design in the web app's bar, then press an element of the page.",
+        "Choose Design in the Browser's bar, then press an element of the page.",
         None,
     ),
     offline: said(
         "Chrome is not running",
-        "Design works on a page the Web app pane shows.",
+        "Design works on a page the Browser pane shows.",
         None,
     ),
     error: said(
         "The page cannot be designed",
-        "Open the page again in the Web app pane.",
+        "Open the page again in the Browser pane.",
         None,
     ),
 };
@@ -27,7 +27,7 @@ pub const WORDS: Words = Words {
 pub const REFUSED: Words = Words {
     error: said(
         "Nothing was picked",
-        "Attach the whole page instead: right-click the Web app pane, then Attach to Chat.",
+        "Attach the whole page instead: right-click the Browser pane, then Attach to Chat.",
         None,
     ),
     ..WORDS

@@ -1,7 +1,8 @@
 //! The user's `config.json`: loaded strictly once before dispatch, and read again as each
 //! session starts.
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use yi_types::config::{ConfigMigration, UserConfig};
 
@@ -27,7 +28,25 @@ pub(crate) fn load_config() -> Result<(), String> {
     let home = HOME.get_or_init(|| home);
     setup::early();
     yi_runtime::set_catalog_cache_dir(home.join(".yi/catalog"));
-    let (config, migrations) = read_config(home)?;
+    // Invariant: `yi update` probes a release with `--version`, a probe and not a start, so it
+    // neither keeps the copy nor runs on it.
+    let probe = std::env::args().nth(1).as_deref() == Some("--version");
+    let (config, migrations) = match read_at(&yi_runtime::settings::config_path(home)) {
+        Ok((loaded, Some(raw))) if !probe => {
+            if let Err(error) = yi_runtime::settings::keep_last_good(home, &raw) {
+                eprintln!("warning: {error}; the last good copy of the config was not kept");
+            }
+            loaded
+        }
+        Ok((loaded, _)) => loaded,
+        Err(error) if probe => return Err(error),
+        Err(error) => {
+            let (loaded, text) = last_good(home, error)?;
+            eprintln!("warning: {text}");
+            *LAST_GOOD.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+            loaded
+        }
+    };
     for migration in migrations {
         eprintln!("warning: {migration}");
     }
@@ -37,20 +56,112 @@ pub(crate) fn load_config() -> Result<(), String> {
     set_config(config)
 }
 
-/// A relative home would read `<cwd>/.yi/config.json`, which is §17.1's project
-/// layer, not this one; [`load_config`] is the only caller for that reason.
-pub(crate) fn read_config(
-    home: &std::path::Path,
-) -> Result<(UserConfig, Vec<ConfigMigration>), String> {
-    let path = home.join(".yi/config.json");
-    let raw = match std::fs::read_to_string(&path) {
+type Loaded = (UserConfig, Vec<ConfigMigration>);
+
+static LAST_GOOD: Mutex<Option<String>> = Mutex::new(None);
+
+/// Invariant: asked as a session opens, before its build reads the file again, so a file fixed
+/// since this process started says nothing.
+pub(crate) fn last_good_notice() -> Option<String> {
+    let mut held = LAST_GOOD.lock().unwrap_or_else(PoisonError::into_inner);
+    if held.is_some() && read_config(home()).is_ok() {
+        *held = None;
+    }
+    held.clone()
+}
+
+/// The copy [`yi_runtime::settings::keep_last_good`] kept, and the line saying it is in use; with
+/// no copy that loads, the file's own error, so the key it names still ends the start.
+pub(crate) fn last_good(home: &Path, error: String) -> Result<(Loaded, String), String> {
+    let shadow = yi_runtime::settings::last_good_path(home);
+    let loaded = match read_at(&shadow) {
+        Ok((loaded, Some(_))) => loaded,
+        Ok((_, None)) => return Err(error),
+        Err(bad) => {
+            return Err(format!(
+                "{error}; the last good copy does not load either: {bad}"
+            ));
+        }
+    };
+    let at = (std::fs::metadata(&shadow)
+        .and_then(|meta| meta.modified())
+        .ok())
+    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+    .and_then(|since| u64::try_from(since.as_millis()).ok())
+    .map_or_else(
+        || "an unknown time".to_owned(),
+        yi_runtime::schedule::local_time,
+    );
+    let text = format!(
+        "{error}; Yi is running on the last good copy, {} from {at}, and leaves the file as it is",
+        shadow.display()
+    );
+    Ok((loaded, text))
+}
+
+/// Invariant: `home` is absolute; a relative one reads `<cwd>/.yi/config.json`, §17.1's project layer.
+pub(crate) fn read_config(home: &Path) -> Result<Loaded, String> {
+    read_at(&yi_runtime::settings::config_path(home)).map(|(loaded, _)| loaded)
+}
+
+pub(crate) fn read_at(path: &Path) -> Result<(Loaded, Option<String>), String> {
+    let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Default::default());
+            return Ok((Default::default(), None));
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    yi_types::config::parse(&raw).map_err(|error| format!("{}: {error}", path.display()))
+    let at = |why: String| format!("{}: {why}", path.display());
+    let loaded = yi_types::config::parse(&raw).map_err(|error| at(unquoted(&error.to_string())))?;
+    // Invariant: an entry `build_session` would refuse fails the load here, before it is kept.
+    let allow = (loaded.0.permissions.as_ref()).and_then(|rules| rules.allow.as_deref());
+    for (n, entry) in allow.unwrap_or_default().iter().enumerate() {
+        let refused = |_| {
+            at(format!(
+                "permissions.allow entry {} is not a `TOOL PATTERN` rule",
+                n + 1
+            ))
+        };
+        crate::args::allow_rule("permissions.allow", entry).map_err(refused)?;
+    }
+    Ok((loaded, Some(raw)))
+}
+
+/// Invariant: no file value reaches the notice every client gets: a quoted or backticked one
+/// becomes `…`, unless a backticked one names a field or a built-in provider.
+fn unquoted(error: &str) -> String {
+    const NAMED: [&str; 3] = ["unknown field ", "missing field ", "duplicate field "];
+    let (mut out, mut open, mut escaped, mut keep) = (String::new(), None, false, false);
+    let mut token = String::new();
+    for c in error.chars() {
+        match open {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(quote) if c == quote => {
+                open = None;
+                if quote == '`' && yi_types::config::is_builtin_provider(&token) {
+                    out.pop();
+                    out.push_str(&token);
+                }
+                token.clear();
+                out.push(c);
+            }
+            Some(_) if keep => out.push(c),
+            Some(_) => token.push(c),
+            None if c == '"' || c == '`' => {
+                let named = NAMED.iter().any(|name| out.ends_with(name));
+                keep = c == '`' && (named || out.contains("expected"));
+                out.push(c);
+                if !keep {
+                    out.push('…');
+                }
+                open = Some(c);
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// Invariant: nothing may read the config before this lands it, or the strict

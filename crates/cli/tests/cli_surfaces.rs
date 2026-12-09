@@ -2182,7 +2182,7 @@ fn a_headless_drive_claims_no_lane_unless_asked() -> TestResult {
 
 /// A python that cannot boot: the two kernel rows report it and `--fix` builds nothing,
 /// so the doctor tests never pay a venv build in a temp HOME.
-const NO_KERNEL: &[(&str, &str)] = &[("YI_KERNEL_PYTHON", "/nonexistent/python3")];
+pub(crate) const NO_KERNEL: &[(&str, &str)] = &[("YI_KERNEL_PYTHON", "/nonexistent/python3")];
 
 fn doctor_lines(output: &Output) -> Vec<String> {
     stdout(output).lines().map(str::to_owned).collect()
@@ -2351,7 +2351,8 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "sandbox-listeners",
             "plugins",
             "tls",
-            "exec-tools"
+            "exec-tools",
+            "last-good"
         ]
     );
     assert_eq!(rows[13]["detail"], "no session here", "{rows}");
@@ -2998,15 +2999,71 @@ fn stats_rolls_sessions_up_by_day_and_window() -> TestResult {
         reason = "the fixture is restamped to this instant so a `--since` window sees it"
     )]
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?);
+    // Two replies turned into errors, so the host's error count has something to count.
+    let fresh = restamped(TOGETHER, u64::try_from(now.as_millis())?).replacen(
+        "\"stopReason\":\"toolUse\"",
+        "\"stopReason\":\"error\"",
+        2,
+    );
     with_priced_sessions(&workspace, &fresh)?;
     let recent = rolled(
         &workspace,
         &["stats", "--since", "1d", "--by", "upstream", "--json"],
     )?;
+    let row = &recent["rows"][0];
     assert_eq!(recent["rows"].as_array().map(Vec::len), Some(1), "{recent}");
-    assert_eq!(recent["rows"][0]["key"], "Together", "{recent}");
-    assert_eq!(recent["rows"][0]["requests"], 30, "{recent}");
+    assert_eq!(
+        row["key"], "Together openrouter/z-ai/glm-5.3-flash",
+        "{recent}"
+    );
+    assert_eq!(row["requests"], 30, "{recent}");
+    assert_eq!(row["errors"], 2, "{recent}");
+    // $0.0653525 over 1,162,496 prompt tokens, summed from the fixture by Python.
+    let per_million = row["perMillionPrompt"].as_f64().ok_or("no $/M")?;
+    assert!((per_million - 0.056_217_4).abs() < 1e-6, "{recent}");
+    Ok(())
+}
+
+/// Dies when a host switch goes uncounted or is charged to the host it left: the session's last
+/// reply alone is rewritten to Wafer, so OpenRouter moved the route once, onto Wafer.
+#[test]
+fn stats_counts_each_host_switch_on_the_host_it_moved_to() -> TestResult {
+    let workspace = Workspace::new("rollup-switches")?;
+    let host = "\"details\":{\"provider\":\"Together\"}";
+    let mut replies = TOGETHER.split(host);
+    let head: Vec<&str> = replies.by_ref().take(30).collect();
+    let rest: Vec<&str> = replies.collect();
+    let moved = format!(
+        "{}{}{}",
+        head.join(host),
+        host.replace("Together", "Wafer"),
+        rest.join(host)
+    );
+    with_priced_sessions(&workspace, &moved)?;
+    let rows = rolled(&workspace, &["stats", "--by", "upstream", "--json"])?;
+    let switches = |key: &str| {
+        rows["rows"].as_array().and_then(|rows| {
+            rows.iter()
+                .find(|row| row["key"] == key)
+                .map(|row| (row["requests"].clone(), row["switches"].clone()))
+        })
+    };
+    let glm = "openrouter/z-ai/glm-5.3-flash";
+    assert_eq!(
+        switches(&format!("Wafer {glm}")),
+        Some((json!(1), json!(1))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Together {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
+    assert_eq!(
+        switches(&format!("Fireworks {glm}")),
+        Some((json!(29), json!(0))),
+        "{rows}"
+    );
     Ok(())
 }
 
@@ -4377,5 +4434,92 @@ fn stats_bills_a_sessions_usage_records_as_its_ledger_does() -> TestResult {
     let child = row_cost("records/child_usage_attributed")
         .ok_or_else(|| format!("no labelled record row: {text}"))?;
     assert!((model + child - 0.15).abs() < 1e-9, "{text}");
+    Ok(())
+}
+
+fn guided_skill(dir: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    let source =
+        "---\nname: guided\ndescription: Guide the rewrite\n---\nDo the work.\n".to_owned();
+    std::fs::create_dir_all(dir.join("guided"))?;
+    std::fs::write(dir.join("guided/SKILL.md"), &source)?;
+    Ok(source)
+}
+
+/// The command and the body check must agree on the trust root, or a grant lands where nothing reads it.
+#[test]
+fn yi_trust_skill_grants_what_the_body_check_reads_and_revoke_skill_withdraws_it() -> TestResult {
+    let workspace = Workspace::new("trust-skill")?;
+    let home = workspace.0.join("home");
+    for dir in [
+        workspace.project().join(".agents/skills"),
+        home.join(".agents/skills"),
+    ] {
+        let _ = std::fs::remove_dir_all(&dir);
+        guided_skill(&dir)?;
+        let skill = (yi_runtime::skills::discover(&workspace.project(), &home).into_iter())
+            .find(|skill| skill.name == "guided")
+            .ok_or("no guided skill")?;
+        let refused = yi_runtime::skills::authorized_body(&workspace.project(), &home, &skill);
+        assert!(refused.is_err(), "untrusted before the grant");
+        let granted = workspace.yi(&["trust", "skill", "guided"])?;
+        assert!(
+            granted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&granted.stderr)
+        );
+        let body = yi_runtime::skills::authorized_body(&workspace.project(), &home, &skill)?;
+        assert_eq!(body, "Do the work.\n");
+        let revoked = workspace.yi(&["trust", "revoke-skill", "guided"])?;
+        assert!(
+            revoked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&revoked.stderr)
+        );
+        let refused = yi_runtime::skills::authorized_body(&workspace.project(), &home, &skill);
+        assert!(refused.is_err(), "refused again after revoke-skill");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn revoke_skill_withdraws_the_grant_of_a_skill_deleted_since() -> TestResult {
+    let workspace = Workspace::new("trust-revoke-gone")?;
+    let skills = workspace.project().join(".agents/skills");
+    guided_skill(&skills)?;
+    assert!(
+        workspace
+            .yi(&["trust", "skill", "guided"])?
+            .status
+            .success()
+    );
+    std::fs::remove_dir_all(&skills)?;
+    let revoked = workspace.yi(&["trust", "revoke-skill", "guided"])?;
+    assert!(
+        revoked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&revoked.stderr)
+    );
+    let table = std::fs::read_to_string(workspace.0.join("home/.yi/trust.json"))?;
+    assert!(!table.contains("skill:guided"), "{table}");
+    Ok(())
+}
+
+#[test]
+fn debug_skills_match_and_replay_explain_selection_without_delivering_a_body() -> TestResult {
+    let workspace = Workspace::new("debug-skills-route")?;
+    guided_skill(&workspace.project().join(".agents/skills"))?;
+    let matched = workspace.yi(&["debug", "skills", "--match", "$guided", "--json"])?;
+    let json: Value = serde_json::from_slice(&matched.stdout)?;
+    assert_eq!(json["proposals"][0]["name"], "guided", "{json}");
+    assert_eq!(json["proposals"][0]["explicit"], true, "{json}");
+    let replay = workspace.0.join("messages.jsonl");
+    std::fs::write(&replay, "{\"text\":\"$guided\"}\nnothing relevant here\n")?;
+    let path = replay.to_string_lossy().into_owned();
+    let replayed = workspace.yi(&["debug", "skills", "--replay", &path])?;
+    let json: Value = serde_json::from_slice(&replayed.stdout)?;
+    assert_eq!(json["messages"], 2, "{json}");
+    assert_eq!(json["bodyDelivery"], false, "{json}");
+    assert_eq!(json["loads"][0]["skill"], "guided", "{json}");
     Ok(())
 }

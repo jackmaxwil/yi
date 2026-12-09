@@ -41,7 +41,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `sandbox.hostRecipes` | a call and the paths pinned to the trunk on origin, under which it runs outside the sandbox; edit in config.json. | next session |
 | `classifier.url` | the sidecar's address; unset, the daemon starts one. | daemon restart |
 | `classifier.timeoutMs` | one decision's deadline. | next session |
-| `classifier.threshold` | the confidence it acts on; unset is 0.9, 1 records without pointing. | next session |
 | `classifier.approve` | before approval existed: false waits for the user. | next session |
 | `classifier.approval` | when it answers an auto-mode ask; unset is instant. One of `instant`, `after-delay`, `wait-for-user`. | next session |
 | `classifier.allowAt` | confidence at which it allows a command. | next session |
@@ -61,6 +60,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
+| `skills.routing` | pointers, preview or auto; unset is pointers. One of `pointers`, `preview`, `auto`. | next session |
 | `plan.staleReminderTurns` | turns before an untouched plan is mentioned. | next session |
 | `plans.dir` | relative to the workspace; unset is .yi/plans. | next session |
 | `browser.engine` | the engine every page runs on: moli, fetched and verified on first use, or chrome, the optional plugin. One of `moli`, `chrome`. | console restart |
@@ -89,6 +89,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `check.gate` | the one command that judges this project; a tree check with no command runs it. | next session |
 | `check.gateBudgetS` | seconds the gate may run; unset is 600. | next session |
 | `compaction.at` | compact past this many tokens; unset or 0, the window decides. | next session |
+| `compaction.reserve` | the window kept clear for the summary request; unset, the model's own output ceiling plus 13,000, never below 16,384. | next session |
 
 ## Interface
 
@@ -135,6 +136,6 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 
 ## Keys
 
-`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. The actions:
+`keys` binds a keystroke in the chat composer to an action, such as `"keys": {"ctrl-j": "insert-newline"}`. A keystroke is `ctrl-`, `alt-` and `shift-` before a key. Up and down are bound to `history-prev` and `history-next` unless a config moves them: at the edge row of the box they recall the last prompt, and up takes back a message still waiting to be sent so it can be edited. The actions:
 
 `submit`, `insert-newline`, `abort`, `quit`, `history-prev`, `history-next`, `toggle-expand`, `toggle-hud`, `external-editor`, `focus-child`, `focus-parent`, `focus-next-sibling`, `focus-prev-sibling`, `raise-effort`, `lower-effort`, `cycle-model`, `cycle-model-back`, `open-model-picker`, `history-search`, `paste-image`, `cycle-rewrite`.

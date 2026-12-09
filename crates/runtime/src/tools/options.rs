@@ -1,13 +1,5 @@
 use super::{Arc, PathBuf, ToolAdapter};
 impl ToolAdapter {
-    pub(crate) fn with_claude_hooks(
-        mut self,
-        hooks: Option<crate::claude_hooks::Attached>,
-    ) -> Self {
-        self.hooks = hooks;
-        self
-    }
-
     pub fn with_job_owner(mut self, owner: yi_tools::jobs::JobOwner) -> Self {
         self.job_owner = Some(owner);
         self
