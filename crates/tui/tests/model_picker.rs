@@ -300,6 +300,100 @@ fn model_picker_hides_uncredentialed_providers() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// The picker opens on cached models; a provider that never answers must not hold the input
+/// thread, and its list lands in the same filtered picker when it arrives.
+#[test]
+fn a_slow_provider_does_not_hold_the_picker_open() -> Result<(), Box<dyn std::error::Error>> {
+    if common::isolated("model_picker::a_slow_provider_does_not_hold_the_picker_open")? {
+        return Ok(());
+    }
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let release = Arc::new(AtomicBool::new(false));
+    let server_release = Arc::clone(&release);
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = Vec::new();
+        let mut byte = [0_u8; 1];
+        while request.windows(4).last() != Some(b"\r\n\r\n") && request.len() < 4096 {
+            if stream.read(&mut byte).ok() != Some(1) {
+                break;
+            }
+            request.push(byte[0]);
+        }
+        while !server_release.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let body = r#"{"data":[{"id":"discovered"}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+    let watchdog_release = Arc::clone(&release);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        watchdog_release.store(true, Ordering::SeqCst);
+    });
+    let providers: yi_types::config::Providers = serde_json::from_value(json!({
+        "slowgw": {
+            "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+            "apiKey": "test-key",
+            "models": []
+        }
+    }))?;
+    yi_runtime::set_custom_providers(&providers);
+    let mut app = App::new(
+        TuiOptions {
+            session_name: "slow-discovery".to_owned(),
+            ..common::options()
+        },
+        Theme::new(ColorTier::TrueColor, true),
+        default_keymap(),
+        80,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+    drop(ui_tx);
+    let mut port = common::ListPort::default();
+    let started = Instant::now();
+    press(&mut app, &tx, "/model");
+    let opened_in = started.elapsed();
+    assert!(app.bottom_open(), "the picker did not open");
+    assert!(
+        opened_in < Duration::from_secs(1),
+        "the picker waited {opened_in:?} for model discovery"
+    );
+    for character in "discovered".chars() {
+        handle_terminal_event(
+            &mut app,
+            &tx,
+            Event::Key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)),
+        );
+    }
+    release.store(true, Ordering::SeqCst);
+    let mut shown = String::new();
+    for _ in 0..200 {
+        yi_tui::tick(&mut app, &mut port, &ui_rx, &tx);
+        shown = common::live_rows(&mut app)?.join("\n");
+        if shown.contains("slowgw/discovered") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(shown.contains("model discovered"), "{shown}");
+    assert!(shown.contains("slowgw/discovered"), "{shown}");
+    Ok(())
+}
+
 #[test]
 fn fuzzy_multi_token_search_and_display_name_matching() {
     let mut sonnet = routed("anthropic", "claude-sonnet-4");

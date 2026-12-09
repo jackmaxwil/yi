@@ -709,6 +709,7 @@ pub fn tick(
     app.poll_manage();
     app.poll_suggest(cmd_tx);
     app.poll_quota();
+    app.poll_model_picker();
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {
         // The end waits behind the reveal, and everything after it waits too, so a tool row

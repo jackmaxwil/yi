@@ -124,6 +124,18 @@ pub struct ModelPopup {
     pub chosen: Option<(Model, Effort)>,
 }
 
+fn sort_models(models: &mut [Model], mru: &[String]) {
+    models.sort_by_cached_key(|model| {
+        let key = selector(model);
+        (
+            mru.iter()
+                .position(|seen| *seen == key)
+                .unwrap_or(usize::MAX),
+            key,
+        )
+    });
+}
+
 impl ModelPopup {
     pub fn new(
         models: Vec<Model>,
@@ -133,15 +145,7 @@ impl ModelPopup {
         kitty: bool,
     ) -> Self {
         let mut models = models;
-        models.sort_by_cached_key(|model| {
-            let key = selector(model);
-            (
-                mru.iter()
-                    .position(|seen| *seen == key)
-                    .unwrap_or(usize::MAX),
-                key,
-            )
-        });
+        sort_models(&mut models, mru);
         let current = selector(current);
         let selected = models
             .iter()
@@ -173,6 +177,32 @@ impl ModelPopup {
         self.max_visible = rows.max(1);
         let total = self.rows();
         self.ensure_visible(total);
+    }
+
+    /// Invariant: a late discovery keeps the query and the row the user was on.
+    pub fn replace_models(&mut self, mut models: Vec<Model>) {
+        let selected = self
+            .stage
+            .is_none()
+            .then(|| self.selected_model())
+            .flatten()
+            .map(|model| selector(&model));
+        sort_models(&mut models, &self.mru);
+        self.models = models;
+        self.refresh_filtered();
+        if let Some(selected) = selected
+            && let Some(index) = self.filtered.iter().position(|hit| {
+                self.models
+                    .get(hit.model)
+                    .is_some_and(|model| selector(model) == selected)
+            })
+        {
+            self.selected = index;
+        }
+        if self.stage.is_none() {
+            let total = self.rows();
+            self.ensure_visible(total);
+        }
     }
 
     fn ensure_visible(&mut self, total: usize) {
@@ -777,16 +807,40 @@ pub fn model_or_stub(provider: &str, id: &str) -> Model {
 
 impl App {
     pub(crate) fn open_model_picker(&mut self) {
+        let current = self.selection.model.clone();
         let mut popup = ModelPopup::new(
-            yi_runtime::pickable_models(&self.selection.model),
-            &self.selection.model,
+            yi_runtime::pickable_models_cached(&current),
+            &current,
             self.selection.effort,
             &mru_order(&self.selection.mru),
             self.kitty,
         );
         popup.set_max_visible((self.rows / 2).clamp(4, 12));
         self.bottom = Some(Bottom::Model(Box::new(popup)));
+        if self.model_discovery.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(yi_runtime::pickable_models(&current));
+            });
+            self.model_discovery = Some(rx);
+        }
         self.scheduler.request();
+    }
+
+    pub(crate) fn poll_model_picker(&mut self) {
+        let Some(rx) = self.model_discovery.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(models) => {
+                if let Some(Bottom::Model(popup)) = &mut self.bottom {
+                    popup.replace_models(models);
+                    self.scheduler.request();
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.model_discovery = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
     }
 
     pub(crate) fn step_effort(&mut self, up: bool) {
