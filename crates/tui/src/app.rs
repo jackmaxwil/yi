@@ -39,6 +39,7 @@ pub(crate) enum Bottom {
     Quota(Box<crate::quota::QuotaPage>),
     Model(Box<crate::model::ModelPopup>),
     Theme(Box<crate::theme_file::Picker>),
+    Secret(crate::secret::SecretView),
 }
 pub type CommandSender = tokio::sync::mpsc::UnboundedSender<Command>;
 pub type CommandReceiver = tokio::sync::mpsc::UnboundedReceiver<Command>;

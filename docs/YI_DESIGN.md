@@ -1594,6 +1594,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `tokio` | `rt`, `sync`, `time`, `macros`, `process`, `io-util`, `net`; no `rt-multi-thread` | ai, kernel, loop, runtime, acp, tui, cli | provider streams, kernel sockets, scheduler timers | `smol`: `zeromq` is tokio-shaped |
 | `ureq` | `tls` | ai, oauth, mcp-cli, kernel, cli | blocking HTTP and SSE to providers, OAuth, MCP HTTP, the uv download, the release tarball; bundled webpki roots only, because `native-certs` linked CoreFoundation into every command's startup, a flat ~13.05M instructions per command: 33.8% of `--version`, 8.3% of `ask` | `reqwest` (hyper stack), `native-tls` (openssl on Linux), `native-certs` (keychain CAs, a corporate-proxy CA, at that startup cost) |
 | `h2` | — | ai | HTTP/2 Connect to Cursor's agent `Run` method; the server rejects HTTP/1.1 | `reqwest` / `hyper` (banned); `ureq` (HTTP/1.1) |
+| `rustls` | `std`, `tls12`, `aws_lc_rs` | oauth | post-quantum key exchange on every provider, OAuth, MCP and release-download leg, with the one shared config in `oauth::tls`; `aws-lc-sys` is the one `-sys` exception accepted by the owner | `ring` (no post-quantum algorithms; rustls deprecated it) |
 | `http` | `std` | ai | request type `h2`'s handshake takes | hand-rolling header frames |
 | `bytes` | — | ai | body buffers `h2` sends and reads | `Vec<u8>` copies at the crate boundary |
 | `zeromq` | `tokio-runtime`, `tcp-transport` | kernel | Jupyter DEALER/SUB channels | `zmq`: libzmq FFI |
@@ -1624,7 +1625,7 @@ Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep
 ### 18.5 Banned
 `deny.toml` `[bans].deny`: `reqwest`, `hyper`, `openssl-sys`, `native-tls`, `git2`,
 `libgit2-sys`, `gix`, `clap`, `anyhow`, `once_cell`, `rand`, `lazy_static`, `textwrap`, `toml`,
-`onig`, `onig_sys`, `tracing-subscriber`. Wrapper exceptions: `once_cell` through `rustls`,
+`onig`, `onig_sys`, `tracing-subscriber`. `aws-lc-sys` is excepted through `rustls` for that key exchange. Wrapper exceptions: `once_cell` through `rustls`, `once_cell` through `rustls`,
 `ureq`, `zeromq`, `syntect`, `tracing-core` (the `h2` client logs through `tracing`); `rand` through `zeromq`.
 
 ### 18.6 Budgets

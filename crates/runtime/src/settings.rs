@@ -1,7 +1,6 @@
 //! `config.json` as the settings page edits it: every row with the file's value, and one
 //! checked write that either lands whole or leaves the file as it was.
 
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -110,10 +109,7 @@ pub fn open(home: &Path, name: &str, text: &str) -> Result<Vec<String>, String> 
         return Err(format!("{name}'s command is empty"));
     }
     let dir = home.join(".yi/exports");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
+    yi_session::create_owner_only_dir(&dir)
         .map_err(|error| format!("{}: {error}", dir.display()))?;
     prune(&dir);
     let n = STAGED.fetch_add(1, Ordering::Relaxed);

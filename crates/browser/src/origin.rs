@@ -191,7 +191,7 @@ fn answer(mut stream: TcpStream, file: &Path, served: &str) -> std::io::Result<(
     Ok(())
 }
 
-fn mime(path: &Path) -> &'static str {
+pub fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("html" | "htm") => "text/html; charset=utf-8",
         Some("js" | "mjs") => "text/javascript; charset=utf-8",

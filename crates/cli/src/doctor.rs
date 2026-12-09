@@ -39,12 +39,13 @@ struct Site {
     fix: bool,
     lane_slots: Option<u8>,
     socket: PathBuf,
+    tls_host: Option<String>,
 }
 
 type Check = fn(&Site) -> Finding;
 
 /// The rows, in the order a reader wants them: what the process is, then what it owns.
-const ROWS: [(&str, Check); 18] = [
+const ROWS: [(&str, Check); 19] = [
     ("host", host_environment),
     ("home", home_absolute),
     ("config", config_parses),
@@ -61,6 +62,7 @@ const ROWS: [(&str, Check); 18] = [
     ("cache", cache_reads),
     ("sandbox-listeners", sandbox_listeners),
     ("plugins", plugins_pinned),
+    ("tls", tls_negotiated),
     ("exec-tools", exec_tools),
     ("last-good", config_last_good),
 ];
@@ -511,6 +513,22 @@ fn plugins_pinned(site: &Site) -> Finding {
     }
     ok(installed.join(", "))
 }
+
+fn tls_negotiated(site: &Site) -> Finding {
+    let Some(host) = site.tls_host.as_deref() else {
+        return ok("not probed; pass --tls-host <host> to check the negotiated group");
+    };
+    let result = (|| {
+        let pem = yi_runtime::roots::system_pem()?;
+        let roots = yi_runtime::roots::root_store(&pem)?;
+        let config = yi_runtime::tls::client_config(roots)?;
+        yi_runtime::tls::negotiated_group(std::sync::Arc::new(config), host)
+    })();
+    match result {
+        Ok(group) => ok(group),
+        Err(error) => fail(error),
+    }
+}
 fn exec_tools(site: &Site) -> Finding {
     let (tools, skipped) = yi_runtime::discover_exec_tools(&site.home.join(".yi/tools"));
     if skipped.is_empty() {
@@ -551,6 +569,7 @@ pub(crate) fn run(args: &Args) -> i32 {
         fix: args.fix,
         lane_slots: config.as_ref().map(crate::lanes::lane_slots_from),
         socket: crate::shells::daemon_socket(args),
+        tls_host: args.tls_host.clone(),
         home,
     };
     let findings: Vec<(&str, Finding)> = ROWS
