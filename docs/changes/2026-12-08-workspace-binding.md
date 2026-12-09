@@ -28,6 +28,7 @@ shares: #2807 it adds the `daemon send` verb and flags; this change adds `bind` 
 shares: #2808 it adds a test module line to the cli test registry; this change adds `bind_home`, on another line
 shares: #2809 it adds verbs, flags and a console change; this change adds `bind`, `--show` and the binding check, on other lines
 shares: #2810 it adds a test module line to the cli test registry; this change adds `bind_home`, on another line
+shares: #2811 version handshake: it adds verbs, flags and a console check; this change adds `bind`, `--show` and the binding check, on other lines
 ---
 A checkout now has a home, stored rather than guessed.
 
