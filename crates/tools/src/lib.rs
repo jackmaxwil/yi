@@ -28,6 +28,7 @@ pub mod spell;
 mod spill;
 mod steer;
 mod syntax;
+pub mod task;
 mod tool;
 mod values;
 
