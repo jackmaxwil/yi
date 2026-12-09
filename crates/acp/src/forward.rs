@@ -96,6 +96,9 @@ pub(crate) struct Parent {
     pub(crate) checks: crate::check::Checks,
     released: tokio::sync::mpsc::UnboundedReceiver<crate::check::Released>,
     held: crate::check::Hold,
+    /// Invariant: a record is written after its message is saved, whose end follows the claim;
+    /// written first, a crash between the two would answer a resend for a prompt never run.
+    unrecorded: Vec<yi_types::acp::PromptRequestRecord>,
 }
 
 impl Parent {
@@ -136,6 +139,7 @@ impl Parent {
             checks,
             released,
             held: crate::check::Hold::default(),
+            unrecorded: Vec::new(),
         }
     }
 
@@ -203,6 +207,17 @@ impl Parent {
             if let Some(update) = crate::update::committed_update(committed) {
                 self.forward.emit(update);
                 self.last_committed_id = Some(id);
+            }
+        }
+    }
+
+    fn record_requests(&mut self) {
+        let Some(store) = self.session.store() else {
+            return;
+        };
+        for record in self.unrecorded.drain(..) {
+            if let Err(error) = lock_session(&store).append_custom_record(&record) {
+                eprintln!("worker: a prompt's request id went unrecorded: {error}");
             }
         }
     }
@@ -340,6 +355,13 @@ impl Parent {
         }
         for prompt in self.ids.take_inserted() {
             self.turn.took(&prompt);
+            if let Some(request_id) = prompt.request_id {
+                let message_id = prompt.message_id.clone();
+                (self.unrecorded).push(yi_types::acp::PromptRequestRecord {
+                    request_id,
+                    message_id,
+                });
+            }
             let Some(request) = prompt.request else {
                 continue;
             };
@@ -356,6 +378,7 @@ impl Parent {
             )
         {
             self.committed(message);
+            self.record_requests();
         }
         match event {
             AgentEvent::ChildUpdate { .. } => self.adopt_children(),

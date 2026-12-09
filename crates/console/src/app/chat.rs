@@ -743,12 +743,8 @@ impl App {
         let id = session.0.as_str();
         match command {
             Command::Prompt(text) => {
-                self.send_request(
-                    outbound,
-                    RequestKind::Prompt,
-                    "session/prompt",
-                    json!({"sessionId": id, "prompt": [{"type": "text", "text": text}]}),
-                );
+                let blocks = [json!({"type": "text", "text": text})];
+                self.send_prompt(outbound, json!({"sessionId": id, "prompt": blocks}));
             }
             Command::Steer(text) => self.send_request(
                 outbound,
@@ -756,12 +752,9 @@ impl App {
                 "_yi/steer",
                 json!({"sessionId": id, "text": text}),
             ),
-            Command::PromptImages(text, images) => self.send_request(
-                outbound,
-                RequestKind::Prompt,
-                "session/prompt",
-                prompt_images_params(id, &text, &images),
-            ),
+            Command::PromptImages(text, images) => {
+                self.send_prompt(outbound, prompt_images_params(id, &text, &images));
+            }
             Command::SteerImages(text, images) => self.send_request(
                 outbound,
                 RequestKind::Steer,
@@ -904,6 +897,45 @@ impl App {
                 self.note("no session in this pane — enter on a sidebar row first");
             } else {
                 self.note("not connected — prompt not sent");
+            }
+        }
+    }
+}
+
+/// A prompt's params, kept to send again on the next link: its `requestId` makes that safe.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Resend(Value);
+
+impl std::fmt::Debug for Resend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resend")
+    }
+}
+
+impl App {
+    fn send_prompt(&mut self, outbound: &Outbound, mut params: Value) {
+        if params.pointer("/_meta/yi/requestId").is_none() {
+            let (pid, now) = (std::process::id(), yi_types::trace::now_us());
+            let id = format!("console-{pid}-{now}-{}", self.next_request);
+            params["_meta"] = json!({"yi": {"requestId": id}});
+        }
+        let kind = RequestKind::Prompt(Resend(params.clone()));
+        self.send_request(outbound, kind, "session/prompt", params);
+    }
+
+    pub(super) fn park_prompts(&mut self) {
+        (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+    }
+
+    /// The prompts a lost link left unanswered, in send order, each under its first request id.
+    pub(super) fn resend_prompts(&mut self, outbound: &Outbound) {
+        let lost =
+            (self.pending).extract_if(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+        let mut lost: Vec<_> = lost.collect();
+        lost.sort_by_key(|(id, _)| id.0);
+        for (_, pending) in lost {
+            if let RequestKind::Prompt(Resend(params)) = pending.kind {
+                self.send_prompt(outbound, params);
             }
         }
     }

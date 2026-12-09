@@ -4887,3 +4887,129 @@ fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
     assert_eq!(deploy, "kept: true\n", "the fork wrote the copy: {frames}");
     Ok(())
 }
+
+/// A `session/prompt` carrying `_meta.yi.requestId`, read until its own answer; that answer.
+fn prompt_once(
+    client: &mut AcpClient,
+    (id, session_id): (&str, &str),
+    request_id: &str,
+    text: &str,
+) -> Result<Value, Box<dyn Error>> {
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": id, "method": "session/prompt",
+        "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": text}],
+            "_meta": {"yi": {"requestId": request_id}}},
+    }))?;
+    let frames = read_allowing(client, |frame| {
+        frame["id"] == id && frame.get("method").is_none()
+    })?;
+    let answer = frames.last().cloned().ok_or("no answer")?;
+    match answer.get("result") {
+        Some(_) => Ok(answer),
+        None => Err(format!("{id} refused: {answer}").into()),
+    }
+}
+
+/// The `user` messages the session file holds whose text is `text`.
+fn saved_prompts(dir: &std::path::Path, text: &str) -> Result<usize, Box<dyn Error>> {
+    let saved = first_session_text(&dir.join("sessions"))?;
+    let entries = saved
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    Ok(entries
+        .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+        .filter(|entry| {
+            entry["message"]
+                .to_string()
+                .contains(&format!("\"{text}\""))
+        })
+        .count())
+}
+
+/// Dies with a resent prompt running twice, or a new request id read as a resend: the repeat is
+/// answered with the first answer's message id, and the same words under a new id run again.
+#[test]
+fn a_prompt_resent_with_its_request_id_is_answered_once() -> TestResult {
+    let dir = temp_dir("request-id")?;
+    let replies = [
+        json!({"text": "hi"}),
+        json!({"text": "hi"}),
+        json!({"text": "hi"}),
+    ];
+    let script = faux_script(&dir, &replies)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = strict_session(&mut client, &dir)?;
+    let first = prompt_once(&mut client, ("p1", &session_id), "r1", "say hello")?;
+    read_allowing(&mut client, is_idle)?;
+    let again = prompt_once(&mut client, ("p2", &session_id), "r1", "say hello")?;
+    assert_eq!(
+        again["result"], first["result"],
+        "the resend was not answered as the first"
+    );
+    let other = prompt_once(&mut client, ("p3", &session_id), "r2", "say hello")?;
+    let ids = (&other["result"]["messageId"], &first["result"]["messageId"]);
+    assert_ne!(ids.0, ids.1, "a new request id was answered as a resend");
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    assert_eq!(saved_prompts(&dir, "say hello")?, 2, "r1 once, r2 once");
+    Ok(())
+}
+
+/// Dies with a worker that forgot, on restart, which request ids it had inserted: the record the
+/// first worker wrote beside the message is what the second one answers the resend from.
+#[test]
+fn a_resent_prompt_is_answered_once_across_a_worker_restart() -> TestResult {
+    let dir = temp_dir("request-id-restart")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"}), json!({"text": "hi"})])?;
+    let faux = ["--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &faux)?;
+    let session_id = strict_session(&mut client, &dir)?;
+    let first = prompt_once(&mut client, ("p1", &session_id), "r1", "say hello")?;
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    let mut client = AcpClient::spawn_with(&dir, &faux)?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let resume = json!({"sessionId": session_id, "cwd": cwd});
+    client.request("resume", "session/resume", resume)?;
+    let again = prompt_once(&mut client, ("p2", &session_id), "r1", "say hello")?;
+    assert_eq!(
+        again["result"], first["result"],
+        "the resend was not answered as the first"
+    );
+    prompt_once(&mut client, ("p3", &session_id), "r2", "say bye")?;
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    assert_eq!(saved_prompts(&dir, "say hello")?, 1, "the resend ran again");
+    Ok(())
+}
+
+/// Dies with a resend of a prompt still queued behind a running turn queued a second time: it is
+/// answered with the first answer, place included, and the words run once.
+#[test]
+fn a_resent_prompt_still_queued_is_answered_with_its_first_place() -> TestResult {
+    let dir = temp_dir("request-id-queued")?;
+    let (script, go) = hold_script(&dir, &["one", "two", "three"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = strict_session(&mut client, &dir)?;
+    held_turn(&mut client, &session_id)?;
+    let first = prompt_once(&mut client, ("q1", &session_id), "r1", "after that")?;
+    assert_eq!(first["result"]["queuePlace"], 1, "not queued: {first}");
+    let again = prompt_once(&mut client, ("q2", &session_id), "r1", "after that")?;
+    assert_eq!(
+        again["result"], first["result"],
+        "the resend was not answered as the first"
+    );
+    std::fs::write(&go, "")?;
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    assert_eq!(
+        saved_prompts(&dir, "after that")?,
+        1,
+        "the resend queued again"
+    );
+    Ok(())
+}

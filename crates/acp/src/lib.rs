@@ -123,6 +123,8 @@ struct SessionHandle {
     last_active: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     checks: crate::check::Checks,
+    /// Each request id's first answer: the log's records at open, then this worker's own.
+    answered: HashMap<yi_types::acp::PromptRequestId, yi_types::acp::AcpPromptResult>,
 }
 
 impl Drop for SessionHandle {
@@ -244,6 +246,7 @@ impl AcpState {
 
     fn adopt(&mut self, store: &SharedSession, built: attach::Built) -> Result<String, String> {
         let session_id = lock_session(store).metadata().id.clone();
+        let answered = crate::turn::answered_in(store);
         let (session, host) = built?;
         let _attaching = yi_types::trace::span("acp.attach_store");
         session
@@ -297,6 +300,7 @@ impl AcpState {
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
+                answered,
             },
         );
         self.evict_idle(&session_id);
