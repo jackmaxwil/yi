@@ -1,8 +1,8 @@
 # The nightly release: main's version, built on the forge for the Mac (cross-linked through zig
-# against a trimmed macOS SDK) and for static x86_64 Linux, signed with the release key, published
-# on the forge, then built again from the public mirror's tree and published on GitHub. Each half
-# is skipped once its release is live; a release stays a draft until every asset is up, so a rerun
-# finishes whichever half failed.
+# against a trimmed macOS SDK) and for static x86_64 and arm64 Linux, signed with the release key,
+# published on the forge, then built again from the public mirror's tree and published on GitHub.
+# Each half is skipped once its release is live; a release stays a draft until every asset is up,
+# so a rerun finishes whichever half failed.
 # Forge v* releases past the newest seven are deleted; their tags stay, as does macos-sdk-15.4.
 name: release
 
@@ -79,7 +79,7 @@ jobs:
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/yi-release")
           echo "YI_SIGNING_KEY=$RUNNER_TEMP/yi-release" >> "$GITHUB_ENV"
           apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xz-utils >/dev/null
-          rustup target add x86_64-unknown-linux-musl aarch64-apple-darwin
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin
           uv tool install -q cargo-zigbuild==0.24.0
           uv tool install -q ziglang==0.17.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
