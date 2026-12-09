@@ -3,6 +3,7 @@ issue: Closes #2838
 cut: none crates/runtime/src/fetch/read.rs
 cut: none crates/types/tests/acp_methods.rs
 cut: none crates/runtime/src/fetch/mod.rs
+shares: #2861 both edit crates/acp/src/lib.rs, docs/YI_DESIGN.md; this branch adds a `mod read;` line, one route arm beside `_yi/suggest`, one method-table row, one clause of §10's `local` row and one of its paging line
 shares: #2824 both edit skills/yi/remote/SKILL.md; this branch appends one bullet on `_yi/read` at the end of the list
 shares: #2823 both edit crates/acp/src/lib.rs, docs/YI_DESIGN.md; this branch adds a `mod read;` line, one route arm beside `_yi/suggest`, one method-table row and one clause of §10's `local` row
 shares: #2822 both edit crates/acp/src/lib.rs, docs/YI_DESIGN.md; this branch adds a `mod read;` line, one route arm beside `_yi/suggest`, one method-table row and one clause of §10's `local` row
