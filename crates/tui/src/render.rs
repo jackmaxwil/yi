@@ -814,11 +814,35 @@ pub fn paint_pane(
     } else {
         theme.accent_style()
     };
-    let offer_rows = ordinal_rows(&shown, &cells, |span| {
-        span.style == offer_style
-            && (span.content.starts_with(crate::hits::OFFER_HERE_PREFIX)
-                || span.content.starts_with(crate::hits::OFFER_NEW_PREFIX))
-    });
+    // A scrolled window starts mid-card, so an offer's place is read from the number its own row
+    // carries ([n], two rows an offer), not counted from the first row shown.
+    let mut offer_rows: Vec<Option<(usize, usize)>> = shown
+        .iter()
+        .zip(&cells)
+        .map(|(line, (cell, _))| {
+            let span = line.spans.iter().find(|span| {
+                span.style == offer_style
+                    && (span.content.starts_with(crate::hits::OFFER_HERE_PREFIX)
+                        || span.content.starts_with(crate::hits::OFFER_NEW_PREFIX))
+            })?;
+            let number: usize = span
+                .content
+                .rsplit_once('[')?
+                .1
+                .strip_suffix(']')?
+                .parse()
+                .ok()?;
+            let new = span.content.starts_with(crate::hits::OFFER_NEW_PREFIX);
+            Some((
+                *cell,
+                number
+                    .saturating_sub(1)
+                    .saturating_mul(2)
+                    .saturating_add(usize::from(new)),
+            ))
+        })
+        .collect();
+    offer_rows.resize(shown.len(), None);
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {
