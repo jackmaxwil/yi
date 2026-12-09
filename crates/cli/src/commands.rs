@@ -41,7 +41,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "rpc", route: Run(run_rpc), words: Only(&[]), summary: "speak the Pi JSON-RPC protocol on stdio" },
     Verb { name: "acp", route: Run(run_acp), words: Only(&[]), summary: "speak ACP v2 on stdio" },
     Verb { name: "undo", route: Run(run_undo), words: Only(&["list"]), summary: "restore the files the last turn changed" },
-    Verb { name: "lanes", route: Run(lanes::run_lanes), words: Any, summary: "list the lane slots, or reap one" },
+    Verb { name: "lanes", route: Run(lanes::run_lanes), words: Any, summary: "list the lane slots, reap one, or unlock this work tree's git index" },
     Verb { name: "trust", route: Run(trust::run), words: Any, summary: "trust this repository, or list or revoke" },
     Verb { name: "gate", route: Run(run_gate), words: Any, summary: "say whether a command would run, and why" },
     Verb { name: "fetch", route: Run(fetch::run), words: Any, summary: "resolve one URL through the wall" },
