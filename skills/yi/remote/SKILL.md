@@ -1,0 +1,24 @@
+---
+name: remote
+description: >
+  Join a daemon on another machine: `yi --on HOST --cwd PATH` runs the console over
+  `ssh HOST yi attach`. Use when the user wants their sessions to run on a remote host.
+---
+
+Usage: `yi --on <host> --cwd <the checkout's path on host>` (or `yi console --on …`); `yi attach`
+on the host is what ssh runs, and prints nothing of its own: its stdout is the daemon's ACP lines.
+
+- `<host>` is an ssh destination, so a `Host` alias in `~/.ssh/config` works; `local` is this
+  machine's daemon. The host needs `yi` on its PATH or in `~/.local/bin`; `yi attach` there starts
+  that host's daemon if none answers.
+- ssh runs with `BatchMode=yes`: no password or host-key prompt can appear inside the console. Log
+  in once from a terminal (`ssh <host> true`) so the key is known and an agent or key file answers.
+- One connection per host is kept open for ten minutes (`~/.yi/ssh/`), so a reconnect is a new
+  channel, not a new handshake; a HOME too long for ssh's 104-byte socket path dials afresh each
+  time. A dead link is noticed within 45 s (`ServerAliveInterval=15`, three misses); the console
+  then redials and resumes each session from the last entry it saw, and sends again, under the
+  same request id, any prompt the daemon had not answered.
+- The status line names why a link ended: ssh's exit and its last stderr line, such as
+  `ssh: connect to host forge port 22: Connection refused (link exit status: 255)`.
+- `--cwd` is required with `--on`: the path is the host's, not this machine's, and nothing yet maps
+  one to the other. The solo TUI and other verbs run in this process and refuse `--on`.

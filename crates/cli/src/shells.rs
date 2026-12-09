@@ -224,7 +224,6 @@ pub fn serve_flags(args: &Args) -> Vec<String> {
     flags
 }
 
-#[cfg(feature = "tui")]
 fn ensure_daemon(flags: &[String], socket: &std::path::Path) {
     let _span = yi_types::trace::span("console.ensure_daemon");
     if std::os::unix::net::UnixStream::connect(socket).is_ok() {
@@ -249,6 +248,93 @@ pub fn daemon_socket(args: &Args) -> std::path::PathBuf {
         || crate::home().join(".yi/daemon.sock"),
         std::path::PathBuf::from,
     )
+}
+
+/// `yi attach`: this machine's daemon over stdin and stdout, so `ssh <host> yi attach` is a link to
+/// that host's daemon; the daemon sees one more client.
+pub fn run_attach(args: &Args) -> i32 {
+    let socket = daemon_socket(args);
+    let own = serve_flags(args);
+    let flags = yi_acp::daemon::restart_flags(&socket, &own).unwrap_or(own);
+    ensure_daemon(&flags, &socket);
+    let stream = match std::os::unix::net::UnixStream::connect(&socket) {
+        Ok(stream) => stream,
+        Err(error) => {
+            eprintln!(
+                "yi attach: no daemon answers at {}: {error}",
+                socket.display()
+            );
+            return 1;
+        }
+    };
+    let mut up = match stream.try_clone() {
+        Ok(up) => up,
+        Err(error) => {
+            eprintln!("yi attach: {error}");
+            return 1;
+        }
+    };
+    std::thread::spawn(move || {
+        let _ = pump(std::io::stdin().lock(), &mut up);
+        let _ = up.shutdown(std::net::Shutdown::Write);
+    });
+    match pump(&stream, std::io::stdout().lock()) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("yi attach: {error}");
+            1
+        }
+    }
+}
+
+/// Each chunk is written and flushed as it arrives. On Linux `io::copy` between a pipe and a
+/// socket becomes `splice(2)`, a path the macOS suite never runs, so the relay is plain reads.
+fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::Result<()> {
+    let mut chunk = vec![0_u8; 64 * 1024];
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        to.write_all(chunk.get(..read).unwrap_or_default())?;
+        to.flush()?;
+    }
+}
+
+/// The link `--on HOST` runs for each connect. OpenSSH keeps one connection per host open and
+/// reuses it, so a reconnect costs a channel, not a handshake; host keys are checked as configured.
+#[cfg(feature = "tui")]
+fn ssh_link(host: &str) -> Vec<std::ffi::OsString> {
+    let dir = crate::home().join(".yi/ssh");
+    let control = dir.join("%C");
+    let mut options = [
+        "BatchMode=yes",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mut owner_only = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(owner_only.recursive(true), 0o700);
+    // Incident: OpenSSH refuses a ControlPath of 104 bytes or more outright, and `%C` expands to
+    // 40; a HOME that long gets a connection per dial rather than no connection.
+    let expanded = control.as_os_str().len().saturating_add(38);
+    if expanded < 104 && owner_only.create(&dir).is_ok() {
+        let path = format!("ControlPath={}", control.display());
+        options.extend([
+            "ControlMaster=auto".to_owned(),
+            path,
+            "ControlPersist=10m".to_owned(),
+        ]);
+    }
+    let mut argv: Vec<std::ffi::OsString> = ["ssh", "-T"].map(Into::into).to_vec();
+    for option in options {
+        argv.extend(["-o".into(), option.into()]);
+    }
+    argv.extend(["--", host, "PATH=\"$HOME/.local/bin:$PATH\" exec yi attach"].map(Into::into));
+    argv
 }
 
 pub fn run_serve_command(args: &Args) -> i32 {
@@ -505,7 +591,8 @@ pub fn run_console_command(args: &Args) -> i32 {
         None
     };
     let socket = daemon_socket(args);
-    let ensure = (!args.headless).then(|| {
+    let remote = args.on.as_deref().filter(|host| *host != "local");
+    let ensure = (!args.headless && remote.is_none()).then(|| {
         let args = args.clone();
         let socket = socket.clone();
         std::sync::Arc::new(move || {
@@ -517,7 +604,10 @@ pub fn run_console_command(args: &Args) -> i32 {
     });
     let due = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let options = yi_console::ConsoleOptions {
-        socket,
+        link: remote.map_or_else(
+            || yi_console::client::Dial::Socket(socket.clone()),
+            |host| yi_console::client::Dial::Program(ssh_link(host)),
+        ),
         root: effective_cwd(args).display().to_string(),
         autostart: !args.headless,
         auto_side: config()
@@ -560,10 +650,10 @@ pub fn run_console_command(args: &Args) -> i32 {
         Ok(control) => control,
         Err(code) => return code,
     };
-    if !args.headless {
+    if !args.headless && remote.is_none() {
         let own = serve_flags(args);
-        let flags = yi_acp::daemon::restart_flags(&options.socket, &own).unwrap_or(own);
-        ensure_daemon(&flags, &options.socket);
+        let flags = yi_acp::daemon::restart_flags(&socket, &own).unwrap_or(own);
+        ensure_daemon(&flags, &socket);
     }
     if args.headless {
         let script = match load_drive_script(&args.keys, yi_console::parse_script) {

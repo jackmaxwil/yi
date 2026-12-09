@@ -51,6 +51,7 @@ pub(crate) struct Args {
     /// `serve --adopt`: take over the listening socket passed as stdin.
     pub(crate) adopt: bool,
     pub(crate) socket: Option<String>,
+    pub(crate) on: Option<String>,
     pub(crate) headless: bool,
     pub(crate) solo: bool,
     pub(crate) keys: Option<String>,
@@ -624,7 +625,7 @@ pub(super) fn parse_from(
         (false, None, false, false);
     let (mut schema, mut check) = (None, Vec::new());
     let mut stats_flags = stats::Flags::default();
-    let mut role = None;
+    let (mut role, mut on) = (None, None);
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
@@ -664,6 +665,7 @@ pub(super) fn parse_from(
             Long("accept-kernel-loss") => accept_kernel_loss = true,
             Long("adopt") => adopt = true,
             Long("socket") => socket = Some(parser.value()?.string()?),
+            Long("on") => on = Some(parser.value()?.string()?),
             Long("headless") => headless = true,
             Long("lanes") => lanes = true,
             Long("solo") => solo = true,
@@ -728,6 +730,7 @@ pub(super) fn parse_from(
         accept_kernel_loss,
         adopt,
         socket,
+        on,
         headless,
         solo,
         keys,
@@ -808,6 +811,20 @@ fn inert_flags(args: &Args) -> Result<(), lexopt::Error> {
         return Err(lexopt::Error::Custom(
             format!("{flag} needs --headless").into(),
         ));
+    }
+    if let Some(host) = args.on.as_deref().filter(|host| *host != "local") {
+        let console = args.command == "console" || (args.command.is_empty() && !args.solo);
+        if !console {
+            return Err(lexopt::Error::Custom(
+                "--on joins a daemon from the console; the solo tui and other verbs run here"
+                    .into(),
+            ));
+        }
+        if args.cwd.is_none() {
+            return Err(lexopt::Error::Custom(
+                format!("--on {host} needs --cwd <the checkout's path on {host}>").into(),
+            ));
+        }
     }
     if args.name.is_some() && args.resume != Resume::Fresh {
         return Err(lexopt::Error::Custom(
