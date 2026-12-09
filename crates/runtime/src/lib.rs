@@ -78,6 +78,7 @@ pub mod spend;
 pub mod subagent;
 pub use subagent::tree::discard_session_forks;
 pub mod suggest;
+pub mod tailnet;
 pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]

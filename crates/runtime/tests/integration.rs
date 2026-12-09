@@ -125,6 +125,7 @@ mod subagent_fuzz;
 mod supervisor;
 #[path = "support/family.rs"]
 mod support;
+mod tailnet;
 mod telemetry;
 mod title;
 mod todo_check;

@@ -14,6 +14,7 @@ pub struct TuiOptions {
     pub follow: yi_types::config::FollowMode,
     /// The native engines' settings and the sessions root the word list reads.
     pub assist: Option<(crate::assist::AssistSettings, std::path::PathBuf)>,
+    pub start_notice: Option<String>,
 }
 
 impl App {

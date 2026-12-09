@@ -827,7 +827,12 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     }
     // Attached even with zero rules: the adapters capture this Arc when tools
     // are installed, so a rule promoted mid-session (§16) arms immediately.
-    let engine = Arc::new(crate::rules::RuleEngine::new(rule_set.rules));
+    let engine = Arc::new(crate::rules::RuleEngine::new_with_skills(
+        rule_set.rules,
+        &wiring.cwd,
+        &wiring.home,
+        wiring.wall.deny_read.clone(),
+    ));
     engine.set_fetch(fetch_log);
     if wiring.depth == 0 {
         engine.count_repeats();

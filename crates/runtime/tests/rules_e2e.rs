@@ -2,7 +2,7 @@ use crate::scratch;
 use scratch::Scratch;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use yi_runtime::goal::DeliverFn;
@@ -972,5 +972,141 @@ fn a_typed_name_does_not_also_name_its_prefix() -> TestResult {
         pointer_texts(&engine.observe_user(&typed("`$ npm install` fails"))),
         ["Relevant: yi://skills/npm (matched \"$ npm i\")"]
     );
+    Ok(())
+}
+
+fn write_skill(root: &Path, name: &str, source: &str) -> std::io::Result<()> {
+    let directory = root.join(name);
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(directory.join("SKILL.md"), source)
+}
+
+fn skill_notes(messages: &[AgentMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::Custom {
+                custom_type,
+                content: UserContent::Text(text),
+                ..
+            } if custom_type == "skill" => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn preview_loads_an_explicit_bundled_skill_body() -> TestResult {
+    let (_root, home, cwd) = scratch("preview-explicit")?;
+    let manifest =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi/search/SKILL.md");
+    let source = std::fs::read_to_string(manifest)?;
+    write_skill(&home.join(".yi/skills/yi"), "search", &source)?;
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Preview,
+        Vec::new(),
+    );
+    let notes = skill_notes(&engine.observe_user(&typed("$search")));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("Loaded skill: search"));
+    assert!(notes[0].contains("# Search"));
+    Ok(())
+}
+
+#[test]
+fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
+    let (_root, home, cwd) = scratch("auto-reviewed")?;
+    let source = "---\nname: land\ndescription: Commit and push work as a pull request\nauto-load: true\n---\nNever publish without the user.\n";
+    write_skill(&home.join(".agents/skills"), "land", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", source)?;
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
+        1
+    );
+    let unreviewed = source.replace("auto-load: true\n", "");
+    write_skill(&home.join(".agents/skills"), "land", &unreviewed)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&home, "land", &unreviewed)?;
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("commit and pr"))).is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_inferred_phrase_needs_whole_words_and_a_named_skill_loads_once() -> TestResult {
+    let (_root, home, cwd) = scratch("whole-words")?;
+    let land = "---\nname: land\ndescription: Commit and push work as a pull request\nauto-load: true\n---\nShip.\n";
+    let debug = "---\nname: debug\ndescription: Diagnose a failing build\nauto-load: true\n---\nDiagnose.\n";
+    for (name, source) in [("land", land), ("debug", debug)] {
+        write_skill(&home.join(".agents/skills"), name, source)?;
+        yi_runtime::TrustGate::new(&home).grant_skill(&home, name, source)?;
+    }
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Auto,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("commit and property values"))).is_empty());
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("commit and pr"))).len(),
+        1
+    );
+    let named = engine.observe_user(&typed("use $debug: the build is failing, figure out why"));
+    assert_eq!(skill_notes(&named).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_untrusted_skill_does_not_load_even_when_named() -> TestResult {
+    let (_root, home, cwd) = scratch("untrusted-explicit")?;
+    write_skill(
+        &home.join(".agents/skills"),
+        "guided",
+        "---\nname: guided\ndescription: Guide the work\n---\nDo the work.\n",
+    )?;
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(
+        &cwd,
+        &home,
+        yi_types::config::SkillRouting::Preview,
+        Vec::new(),
+    );
+    assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_walled_skill_does_not_load_even_when_trusted_and_named() -> TestResult {
+    let (_root, home, cwd) = scratch("walled-explicit")?;
+    let source = "---\nname: guided\ndescription: Guide the work\n---\nDo the work.\n";
+    write_skill(&home.join(".agents/skills"), "guided", source)?;
+    yi_runtime::TrustGate::new(&home).grant_skill(&home, "guided", source)?;
+    let (engine, _) = engine_with_sink(Vec::new());
+    let preview = yi_types::config::SkillRouting::Preview;
+    engine.configure_skills(&cwd, &home, preview, Vec::new());
+    assert_eq!(
+        skill_notes(&engine.observe_user(&typed("$guided"))).len(),
+        1
+    );
+    let (engine, _) = engine_with_sink(Vec::new());
+    engine.configure_skills(&cwd, &home, preview, vec![home.join(".agents/skills")]);
+    assert!(skill_notes(&engine.observe_user(&typed("$guided"))).is_empty());
     Ok(())
 }

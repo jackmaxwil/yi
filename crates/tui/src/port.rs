@@ -59,6 +59,8 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    /// A take-back the runtime refused: the box still holds the words of a message that stays queued.
+    Untaken(String),
     SecretOutcome {
         ok: bool,
         text: String,
@@ -474,7 +476,28 @@ impl App {
             .nth(nth)
     }
 
-    /// Invariant: a replayed turn reads as it did live; both settle calls through `settle_tool`.
+    /// Every typed prompt of the branch, oldest first, so up arrow reaches past this process.
+    pub fn seed_history(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            let Entry::Message {
+                message:
+                    AgentMessage::User {
+                        content,
+                        attribution,
+                        ..
+                    },
+                timestamp,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            if attribution.reads_as_typed(*timestamp) {
+                self.composer.seed_history(&user_text(content));
+            }
+        }
+    }
+
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();
@@ -604,6 +627,7 @@ impl App {
         match reply {
             Reply::History(entries) => {
                 self.seed_context(&entries);
+                self.seed_history(&entries);
                 self.replay_entries(&entries);
             }
             Reply::Entries { entries, leaf } => {
@@ -627,6 +651,7 @@ impl App {
                 self.reset_transcript();
                 self.context_used = 0;
                 self.seed_context(&entries);
+                self.seed_history(&entries);
                 self.replay_entries(&entries);
                 if let Some(text) = unsent
                     && self.composer.is_empty()
@@ -670,6 +695,12 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Untaken(text) => {
+                if self.composer.text() == text {
+                    self.composer.set_text("");
+                }
+                self.notice("that message could not be taken back, so it stays as sent".to_owned());
+            }
             Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {

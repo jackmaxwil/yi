@@ -39,6 +39,8 @@ mod folder;
 
 /// The flag that points the app at another server; a journey's private one, say.
 pub const SOCKET_FLAG: &str = "--socket";
+/// A headless run's own folder of user files, as `--files <folder>`: a journey's, never the user's.
+pub const FILES_FLAG: &str = "--files";
 pub const SOCKET_KEY: &str = "app.socket";
 /// Where Yi's daemon listens unless the setting or the flag says otherwise.
 pub const SOCKET_DEFAULT: &str = "~/.yi/daemon.sock";
@@ -102,6 +104,13 @@ impl Files {
             settings: file::Disk::app(),
             ..Self::under(&folder)
         })
+    }
+
+    /// The folder a headless run was told with `--files <folder>`, if it was.
+    pub fn told(args: &[String]) -> Option<Self> {
+        let at = args.iter().position(|arg| arg == FILES_FLAG)?;
+        let folder = args.get(at.saturating_add(1))?;
+        Some(Self::under(Path::new(folder)))
     }
 
     /// All of them in `folder`: what a test keeps under the lane's `target/`.
@@ -489,7 +498,7 @@ impl Running {
         if let Ok(mut hub) = shared.try_borrow_mut() {
             yd_ui::term::view::state::hand_off(&mut hub, feed);
         }
-        let (pane, screen, cwd, project) = {
+        let (pane, screen, cwd, project, args) = {
             let hub = shared.try_borrow().ok()?;
             let panes = hub.model.grid.panes.iter();
             let terminals = panes.filter(|pane| pane.kind == PaneKind::Terminal);
@@ -508,7 +517,8 @@ impl Running {
                     cwd => Some(cwd.to_owned()),
                 };
                 let project = yd_ui::shown::of_pane(&hub, pane).map(|t| t.cwd.clone());
-                Some((pane, screen, cwd.unwrap_or_default(), project))
+                let args = shell.args.iter().map(Into::into).collect();
+                Some((pane, screen, cwd.unwrap_or_default(), project, args))
             })?
         };
         let cwd = folder::start_in(&screen, cwd, project);
@@ -521,7 +531,8 @@ impl Running {
         {
             shell.cwd.clone_from(&cwd);
         }
-        Some((screen, Spawn::installed(PathBuf::from(cwd))))
+        let spawn = Spawn::installed(PathBuf::from(cwd));
+        Some((screen, Spawn { args, ..spawn }))
     }
 }
 

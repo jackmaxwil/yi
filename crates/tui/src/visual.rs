@@ -342,6 +342,7 @@ mod tests {
             pace: 0,
             follow: yi_types::config::FollowMode::default(),
             assist: None,
+            start_notice: None,
         };
         let mut app = crate::app::App::new(options, theme, crate::keymap::default_keymap(), 80);
         let failure = (id_for(body), 10, (8, 16), key(body), None);
