@@ -132,6 +132,7 @@ mod spec_e2e;
 mod subagent;
 mod subagent_fuzz;
 mod supervisor;
+mod tailnet;
 mod telemetry;
 mod title;
 mod todo_check;
