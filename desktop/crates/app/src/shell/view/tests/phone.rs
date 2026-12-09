@@ -2,7 +2,7 @@
 //! last, and All, which says of each recorded session the panels its own lines call for.
 
 use yd_core::ids::AgentId;
-use yd_core::pane::PaneKind::{self, Agents, Changes, Chat, Code, Files, IPython, Terminal};
+use yd_core::pane::PaneKind::{self, Agents, Changes, Chat, Code, Files, IPython, Terminal, Trace};
 use yd_panes::chat::pane::child::open_spawned;
 use yd_ui::grid_view::view::{narrow, show_pane};
 use yd_ui::pane::Stage;
@@ -44,10 +44,15 @@ const RECORDED: [(&str, &str); 18] = recorded![
 /// A phone's window over a whole recording, the session it made shown, as the phone app
 /// sets one up: the chat alone, phone tokens, narrow.
 fn phone(recording: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
+    phone_to(recording, usize::MAX)
+}
+
+/// [`phone`] over the first `to` lines of the recording.
+fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
     let win = root::init();
     {
         let mut hub = win.hub.try_borrow_mut()?;
-        play(&mut hub.model, recording)?;
+        play(&mut hub.model, &lines(recording, 0, to))?;
         if let Ok(thread) = made(recording) {
             yd_ui::shown::pick(&mut hub, root::MAIN, thread);
         }
@@ -271,5 +276,96 @@ fn a_swipe_in_from_an_edge_goes_to_the_bars_next_panel_and_past_chat_to_the_list
         !live(&runtime, "narrow.bar"),
         "past Chat is the thread list"
     );
+    Ok(())
+}
+
+/// The pane the window is filled with.
+fn filling(runtime: &Runtime<Win>) -> Result<Option<yd_core::ids::PaneId>, Box<dyn Error>> {
+    Ok(runtime.state.hub.try_borrow()?.model.grid.fills(root::MAIN))
+}
+
+/// The dots drawn, by key. Chat's is the session waiting, not news, and is left out.
+fn dots(runtime: &Runtime<Win>) -> Vec<String> {
+    let shown = runtime.elements();
+    let live = shown.iter().filter(|e| !e.exiting);
+    let keys = live.filter_map(|e| e.key.clone());
+    let dot = |key: &String| key.ends_with(".dot") && key != "narrow.bar.chat.dot";
+    keys.filter(dot).collect()
+}
+
+/// The first line of `child-ask` that tells of its child agent is its 95th.
+const BEFORE_CHILD: usize = 90;
+
+/// Dies with no dot anywhere when nothing marks a panel that arrived behind the fill.
+#[test]
+fn a_panel_that_arrives_behind_the_fill_carries_a_dot_until_it_is_in_front() -> Check {
+    let (_, recording) = RECORDED[3];
+    let mut runtime = phone_to(recording, BEFORE_CHILD)?;
+    runtime.update(|win, tx| {
+        show_pane(win, tx, Trace);
+    });
+    rest(&mut runtime);
+    assert_eq!(dots(&runtime), [""; 0], "nothing has arrived");
+    feed(&mut runtime, recording, BEFORE_CHILD, usize::MAX);
+    assert_eq!(filled(&runtime)?, Some(Trace), "what arrives takes nothing");
+    assert_eq!(bar(&runtime), ["chat", "trace", "all"]);
+    assert_eq!(
+        dots(&runtime),
+        ["narrow.bar.all.dot"],
+        "Agents has no button"
+    );
+    tap(&mut runtime, "narrow.bar.all")?;
+    assert_eq!(
+        dots(&runtime),
+        ["narrow.all.agents.dot"],
+        "its tile says which"
+    );
+    tap(&mut runtime, "narrow.all.agents")?;
+    assert_eq!(filled(&runtime)?, Some(Agents));
+    assert_eq!(dots(&runtime), [""; 0], "in front, it is seen");
+    tap(&mut runtime, "narrow.bar.trace")?;
+    assert_eq!(dots(&runtime), [""; 0], "and stays seen behind");
+    Ok(())
+}
+
+/// Dies with "Back to the chat" on a file's code pane when any pane about a thing is taken for
+/// a child's conversation, and with another pane filling when the bar opens an empty viewer.
+#[test]
+fn a_code_pane_about_a_file_is_a_panel_and_its_bar_button_goes_back_to_it() -> Check {
+    use yd_core::address::uri::Address;
+    use yd_core::kind::Kind;
+    let mut runtime = unframed_at("shell/narrow-approval", SIZE)?;
+    rest(&mut runtime);
+    let file = Address::new(Kind::File, "src/main.rs")?;
+    runtime.update(move |win, tx| yd_ui::grid_view::beside::show(win, tx, &file, None, false));
+    rest(&mut runtime);
+    assert_eq!(filled(&runtime)?, Some(Code));
+    let about = filling(&runtime)?;
+    let shown = runtime.elements();
+    let back = by_key(&shown, "narrow.back").ok_or("no back")?;
+    assert_eq!(back.label.as_deref(), Some("All sessions"));
+    drop(shown);
+    assert_eq!(bar(&runtime), ["chat", "code", "all"]);
+    tap(&mut runtime, "narrow.bar.chat")?;
+    assert_eq!(filled(&runtime)?, Some(Chat));
+    tap(&mut runtime, "narrow.bar.code")?;
+    assert_eq!(
+        filling(&runtime)?,
+        about,
+        "the pane about the file, not a new one"
+    );
+    Ok(())
+}
+
+/// Dies with nothing filling the window when `Fill` is said of the pane that fills it: the
+/// key and the menu say it, and it toggles.
+#[test]
+fn fill_said_of_the_pane_that_fills_a_narrow_window_does_nothing() -> Check {
+    use yd_ui::grid_view::view::{Act, act};
+    let mut runtime = unframed_at("shell/narrow-approval", SIZE)?;
+    rest(&mut runtime);
+    let chat = filling(&runtime)?.ok_or("nothing fills")?;
+    runtime.update(move |win, tx| act(win, tx, Act::Fill(chat)));
+    assert_eq!(filling(&runtime)?, Some(chat));
     Ok(())
 }

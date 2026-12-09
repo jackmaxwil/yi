@@ -119,6 +119,11 @@ pub const SCENES: &[Scene] = &[
         setup: phone_threads,
     },
     Scene {
+        name: "shell/narrow",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone,
+    },
+    Scene {
         name: "shell/narrow-approval",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_approval,
@@ -209,7 +214,7 @@ fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
 
 /// The mockup's session in a phone's window: its chat, with the command it waits on.
 fn phone(hub: &mut Hub) {
-    on_phone(hub, "chat/four-answers");
+    on_phone(hub, "chat/mockup");
 }
 
 /// The thread list, a phone's home.
@@ -220,7 +225,7 @@ fn phone_threads(hub: &mut Hub) {
 
 /// The bar under the chat, whose approval card offers its four answers: Run, Always, Deny, Never.
 fn phone_approval(hub: &mut Hub) {
-    phone(hub);
+    on_phone(hub, "chat/four-answers");
 }
 
 fn phone_keyboard(hub: &mut Hub) {

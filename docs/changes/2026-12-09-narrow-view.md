@@ -1,5 +1,6 @@
 ---
 issue: Closes #2830
+shares: #2856 both add a paragraph to desktop/docs/architecture.md, in different sections; whichever lands second merges main
 ---
 Yi Desktop gains a view for a window too narrow for its grid, `yd_panes::compact::view`: a top row
 (back, the session's name, its state), the one pane the window is filled with, and a bottom bar of
@@ -17,5 +18,10 @@ A phone's tokens are `yd_ui::theme::scale::phone`: the touch sizes, with the vie
 size over the Mac's 11.5, so every pane's text is 16 points on the glass without a font being
 changed, and a new `space.hit` token of 44 points that buttons, Chat's turn and step rows, its
 agents' rows and its composer read. A Mac's theme has no `space.hit` and draws as before. The thread
-list's tree lines now meet at any row height. Five scenes draw the view at 390 by 844, and the
+list's tree lines now meet at any row height. Six scenes draw the view at 390 by 844, and the
 44-point test holds over all of them.
+
+The grid now counts a filled window's fill as its only drawn pane, and a pane that arrives by
+itself while a window is filled arrives unseen. So a pane behind a fill keeps its dot until it is in
+front, on the Mac as on a phone; before, any pane docked in front of its stack lost its dot though
+the fill hid it. The scene pool grows from 256 to 320 slots.

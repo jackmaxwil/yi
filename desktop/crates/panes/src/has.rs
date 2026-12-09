@@ -68,15 +68,23 @@ fn one(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     always || has(hub, window, kind)
 }
 
+/// The reasons [`lacks`] gives, in the order a list of every panel says them.
+pub const LACKS: [&str; 3] = [
+    "The host does not send these yet",
+    "These run beside the editor on a Mac",
+    "These are scripting on a Mac",
+];
+
 /// Why a client with no source of its own has nothing of `kind`, for the kinds whose data a
 /// host must send or that only run on a Mac. None for a kind the wire already feeds.
 pub fn lacks(kind: PaneKind) -> Option<&'static str> {
     use PaneKind::*;
+    let [host, editor, scripting] = LACKS;
     match kind {
         Files | Code | Changes | Terminal | Logs | Containers | Daemons | Web | Design | Report
-        | Remote | Vms | Assets => Some("The host does not send these yet"),
-        LanguageServers | Debugger => Some("These run beside the editor on a Mac"),
-        Plugins | PluginKit | Script => Some("These are scripting on a Mac"),
+        | Remote | Vms | Assets => Some(host),
+        LanguageServers | Debugger => Some(editor),
+        Plugins | PluginKit | Script => Some(scripting),
         Chat | Agents | Trace | Findings | IPython | Settings | Themes | Hosts => None,
     }
 }

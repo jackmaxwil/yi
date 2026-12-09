@@ -582,6 +582,7 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Across { pane, on }));
         }
+        Act::Fill(pane) if narrow::fills(win, pane) => {}
         Act::Fill(pane) => {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Fill(pane)));

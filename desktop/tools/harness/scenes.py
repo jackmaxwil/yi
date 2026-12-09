@@ -20,7 +20,7 @@ TIMEOUT = 120
 # A scene of a whole window is compared with the whole mockup frame it draws, bars and panes together.
 WHOLE = {"shell/everything": "1"}
 # The scenes drawn at a phone's size, not the default window's.
-PHONE = ["thread-list", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
+PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 
 
