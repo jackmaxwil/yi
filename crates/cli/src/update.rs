@@ -36,7 +36,11 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
     match installed {
         Ok((line, binary)) => {
             println!("{line}");
-            sync(&binary)
+            let synced = sync(&binary);
+            if !line.starts_with("already ") {
+                serve_from(&binary);
+            }
+            synced
         }
         Err(error) => {
             eprintln!("error: {error}");
@@ -81,6 +85,33 @@ fn sync(binary: &Path) -> i32 {
             1
         }
     }
+}
+
+/// The running server moves onto the installed binary now rather than at the next connect; a
+/// refusal is printed and the update still stands.
+fn serve_from(binary: &Path) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the new binary is a different program from this one"
+    )]
+    let status = std::process::Command::new(binary)
+        .args(["worker", "replace", "--if-running"])
+        .status();
+    if let Err(error) = status {
+        eprintln!("error: {}: {error}", binary.display());
+    }
+}
+
+/// Whether this process runs the installed binary: only that server replaces itself when its
+/// file changes, so a development build under a running test server changes nothing.
+pub(crate) fn runs_installed() -> bool {
+    let (Ok(home), Ok(exe)) = (absolute_home(), std::env::current_exe()) else {
+        return false;
+    };
+    let (Ok(prefix), Ok(receipt)) = (prefix_dir(&home), read_receipt(&home)) else {
+        return false;
+    };
+    same_file(&exe, &installed_binary(&prefix, receipt.as_ref()))
 }
 
 struct Apply<'a, F> {
@@ -699,8 +730,8 @@ mod tests {
         assert!(!on_forge("https://git.example.invalid"));
     }
 
-    /// A release that moved a plugin's pin is only half applied until the installed binary
-    /// syncs; its failure makes the update exit 1, and a failed update spawns nothing.
+    /// The new binary syncs plugins, then moves a running server unless nothing changed; a failed
+    /// sync exits 1, a refused move does not, and a failed update spawns nothing.
     #[cfg(unix)]
     #[test]
     fn the_installed_binary_is_asked_to_sync_its_plugins() -> Result<(), Box<dyn std::error::Error>>
@@ -711,12 +742,16 @@ mod tests {
         for (exit, code) in [(0, 0), (3, 1)] {
             let binary = tmp.join(format!("yi-{exit}"));
             let script = format!(
-                "#!/bin/sh\necho \"$@\" > '{}'\nexit {exit}\n",
+                "#!/bin/sh\necho \"$@\" >> '{}'\n[ \"$1\" = plugin ] && exit {exit}\nexit 4\n",
                 argv.display()
             );
             std::fs::write(&binary, script)?;
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))?;
-            assert_eq!(report(Ok(("installed".to_owned(), binary))), code);
+            assert_eq!(report(Ok(("installed".to_owned(), binary.clone()))), code);
+            let asked = std::fs::read_to_string(&argv)?;
+            assert_eq!(asked, "plugin sync\nworker replace --if-running\n");
+            std::fs::remove_file(&argv)?;
+            assert_eq!(report(Ok(("already 0.1".to_owned(), binary))), code);
             assert_eq!(std::fs::read_to_string(&argv)?, "plugin sync\n");
             std::fs::remove_file(&argv)?;
         }

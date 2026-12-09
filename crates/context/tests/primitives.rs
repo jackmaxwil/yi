@@ -1281,6 +1281,26 @@ fn both_summary_prompts_ask_for_values_and_what_was_dropped() {
 }
 
 #[test]
+fn both_summary_prompts_ask_for_grounding_and_references() {
+    for previous in [None, Some("## Goal\n- x")] {
+        let prompt = yi_context::prompts::build_summarization_prompt(None, previous);
+        for expected in [
+            "Errors encountered and how they were fixed",
+            "security-relevant instructions and prohibitions",
+            "Precisely what was in flight",
+            "tied to the most recent user request",
+            "path:line or path#TAG",
+            "user:// address and what it asked or changed",
+        ] {
+            assert!(
+                prompt.contains(expected),
+                "missing {expected:?} in {prompt}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_summary_with_nothing_to_carry_is_left_alone() {
     assert_eq!(keep_values(None, FIRST_SUMMARY), FIRST_SUMMARY);
     let none = "## Goal\n- user://1\n\n## Values\n- (none)";
