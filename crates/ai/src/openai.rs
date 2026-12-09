@@ -29,6 +29,8 @@ pub struct OpenAiOptions {
     pub routing: Option<Value>,
     /// The upstream the session ledger pinned: a router is asked for that host first (#748).
     pub pin: Option<String>,
+    /// The upstream the session ledger saw write and never read: a router is asked to skip it.
+    pub avoid: Option<String>,
     pub extra_headers: Vec<(String, String)>,
     /// A stored OAuth credential is on the wire (D191): a 401 names `yi login`.
     pub oauth: bool,
@@ -46,34 +48,60 @@ pub fn routing_params(model: &Model, options: &OpenAiOptions, schema: bool) -> O
         return None;
     }
     let mut routing = options.routing.clone();
-    // Invariant: a configured `order` is the owner's, so a pin only fills an absent one; the
-    // slug comes from a reply, so one that is not a plain slug is dropped.
+    let names = |key: &str| routing.as_ref().and_then(|r| r.get(key)).is_some();
+    // Invariant: hosts the config names are the owner's, so a pin only fills an absent order and
+    // a skip only joins a config that names none.
     let pin = options
         .pin
         .as_deref()
-        .map(|host| host.to_lowercase().replace(' ', "-"))
-        .filter(|slug| {
-            !slug.is_empty()
-                && slug
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-        })
-        .filter(|_| routing.as_ref().and_then(|r| r.get("order")).is_none());
+        .and_then(slug)
+        .filter(|_| !names("order"));
+    let avoid = options
+        .avoid
+        .as_deref()
+        .and_then(slug)
+        .filter(|_| !names("order") && !names("only"));
     // Invariant: a schema only reaches a host that takes `response_format`; the rest ignore it.
     let schema = schema.then(|| ("require_parameters", json!(true)));
     for (key, value) in [schema, pin.map(|slug| ("order", json!([slug])))]
         .into_iter()
         .flatten()
     {
-        let object = routing.get_or_insert_with(|| json!({}));
-        if !object.is_object() {
-            *object = json!({});
-        }
-        if let Some(object) = object.as_object_mut() {
-            object.insert(key.to_owned(), value);
+        if let Some(slot) = field(&mut routing, key, Value::Null) {
+            *slot = value;
         }
     }
+    if let Some(slug) = avoid
+        && let Some(list) = field(&mut routing, "ignore", json!([])).and_then(Value::as_array_mut)
+        && !list.iter().any(|known| known == slug.as_str())
+    {
+        list.push(json!(slug));
+    }
     routing
+}
+
+/// `key` in the provider object, made when absent or of another kind than `empty`.
+fn field<'a>(routing: &'a mut Option<Value>, key: &str, empty: Value) -> Option<&'a mut Value> {
+    let object = routing.get_or_insert_with(|| json!({}));
+    if !object.is_object() {
+        *object = json!({});
+    }
+    let value = object.as_object_mut()?.entry(key).or_insert(Value::Null);
+    if value.is_null() || (empty.is_array() && !value.is_array()) {
+        *value = empty;
+    }
+    Some(value)
+}
+
+/// A host name from a reply as OpenRouter's slug; one that is not a plain slug is dropped, since
+/// a reply supplies it.
+fn slug(host: &str) -> Option<String> {
+    let slug = host.to_lowercase().replace(' ', "-");
+    (!slug.is_empty()
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+    .then_some(slug)
 }
 
 fn fnv1a(input: &str) -> u64 {
