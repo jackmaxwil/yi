@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use yi_types::entry::Entry;
-use yi_types::message::{AgentMessage, Usage, UserContent};
+use yi_types::message::{AgentMessage, StopReason, Usage, UserContent};
 use yi_types::plan::canonical::sorted;
 use yi_types::plan::doc::OWNER_AGENT;
 use yi_types::plan::ledger::{PLAN_OP_ENTRY_TYPE, PlanOpRecord};
@@ -37,6 +37,8 @@ pub struct Request {
     /// The `upstream` diagnostic's `provider`, which OpenRouter reports per reply.
     pub upstream: Option<String>,
     pub usage: Usage,
+    /// The reply ended in an error.
+    pub failed: bool,
 }
 
 impl Request {
@@ -365,11 +367,9 @@ pub fn scan(dir: &Path, since_ms: u64) -> Scan {
                 if !cause.starts_with(crate::spend::TOOL_USAGE_PREFIX) {
                     continue;
                 }
-                let at_ms = if *timestamp > 0 {
-                    *timestamp
-                } else {
-                    header.created_at
-                };
+                let at_ms = Some(*timestamp)
+                    .filter(|at| *at > 0)
+                    .unwrap_or(header.created_at);
                 let key = format!("{}/{id}", header.id);
                 if at_ms >= since_ms && seen.insert(key) {
                     let text = |field: &str| {
@@ -387,6 +387,7 @@ pub fn scan(dir: &Path, since_ms: u64) -> Scan {
                         model: text("model").unwrap_or_default(),
                         upstream: text("upstream"),
                         usage: usage.clone(),
+                        failed: false,
                     });
                 }
                 continue;
@@ -422,6 +423,7 @@ pub fn scan(dir: &Path, since_ms: u64) -> Scan {
                                 response_id,
                                 diagnostics,
                                 usage,
+                                stop_reason,
                                 ..
                             },
                         timestamp,
@@ -432,24 +434,22 @@ pub fn scan(dir: &Path, since_ms: u64) -> Scan {
             else {
                 continue;
             };
-            let at_ms = if timestamp > 0 {
-                timestamp
-            } else {
-                header.created_at
-            };
+            let at_ms = Some(timestamp)
+                .filter(|at| *at > 0)
+                .unwrap_or(header.created_at);
             let key = response_id.unwrap_or_else(|| format!("{}/{id}", header.id));
             if at_ms < since_ms || !seen.insert(key) {
                 continue;
             }
-            let upstream = diagnostic_detail(diagnostics.as_deref(), "upstream", "provider");
             scan.requests.push(Request {
                 session: header.id.clone(),
                 child,
                 at_ms,
                 provider,
                 model,
-                upstream,
+                upstream: diagnostic_detail(diagnostics.as_deref(), "upstream", "provider"),
                 usage,
+                failed: stop_reason == StopReason::Error,
             });
         }
     }

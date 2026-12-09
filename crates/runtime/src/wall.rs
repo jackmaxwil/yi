@@ -603,9 +603,17 @@ pub fn unheld(
         missing.extend(record.scope.iter().map(|glob| ("scope", glob.clone())));
     }
     let image = record.container.as_ref().filter(|image| {
-        wall.image.as_ref().map(crate::node::Image::as_str) != Some(image.as_str())
+        wall.image
+            .as_ref()
+            .map(crate::node::Image::record)
+            .as_deref()
+            != Some(image.as_str())
     });
-    missing.extend(image.map(|image| ("isolation", format!("container:{image}"))));
+    missing.extend(image.map(|image| {
+        let tag = crate::node::Image::from_record(image)
+            .map_or_else(|_| image.clone(), |image| image.tag());
+        ("isolation", tag)
+    }));
     missing
 }
 
@@ -649,7 +657,7 @@ pub(crate) fn journal<'a>(
         deny_read: shown(read),
         deny_url: wall.deny_url.clone(),
         scope: scope.to_vec(),
-        container: wall.image.as_ref().map(ToString::to_string),
+        container: wall.image.as_ref().map(crate::node::Image::record),
         extra: held
             .as_ref()
             .map(|held| held.extra.clone())

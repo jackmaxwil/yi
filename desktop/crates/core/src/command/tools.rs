@@ -155,7 +155,7 @@ pub mod plugin {
     pub const BUILD: CommandId = CommandId("plugin.build");
     /// Reads a plugin's files again; aimed at the plugin, or at a number or row it drew.
     pub const RELOAD: CommandId = CommandId("plugins.reload");
-    /// Opens a plugin's `pane.luau` in the code viewer.
+    /// Opens a plugin's `pane.js` in the code viewer.
     pub const OPEN_SOURCE: CommandId = CommandId("plugins.open-source");
 }
 

@@ -1,5 +1,8 @@
+mod placed;
 mod poll;
 
+use placed::placed_box;
+pub use placed::{PlacedBox, register_placed_box, unregister_placed_box};
 pub(crate) use poll::poll_job;
 
 use std::collections::HashMap;
@@ -751,8 +754,8 @@ pub fn run_sweep(sweep: &str) {
     run_sweep_within(sweep, None);
 }
 
-/// `docker exec` of `command` under `sh -c` in `cwd` inside `container`, quoted for the host
-/// shell so the command arrives whole, and the sweep that kills what a killed call left in there.
+/// `docker exec` of `command` under `sh -c` in `cwd` inside `container`, quoted for the host shell,
+/// and the sweep that kills what a killed call left there; a [`register_placed_box`] name runs `boxlite exec`.
 pub fn in_container(container: &str, cwd: &Path, command: &str) -> (String, String) {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let quote = crate::process::quoted;
@@ -764,12 +767,27 @@ pub fn in_container(container: &str, cwd: &Path, command: &str) -> (String, Stri
         CALLS.fetch_add(1, Ordering::Relaxed)
     );
     let (cwd, name) = (quote(&cwd.to_string_lossy()), quote(container));
+    let sweep = format!(
+        "[ -d /proc/self ] || exit 1; for p in /proc/[0-9]*; do grep -qsF {mark} $p/environ || continue; kill -9 ${{p#/proc/}} || test ! -d \"$p\" || exit 1; done"
+    );
+    if let Some(placed) = placed_box(container) {
+        let prefix = format!(
+            "BOXLITE_API_KEY={} {} --url http://127.0.0.1:{} exec",
+            quote(&placed.key),
+            quote(&placed.program),
+            placed.port
+        );
+        return (
+            format!(
+                "{prefix} -e {mark} -w {cwd} {name} -- sh -c {}",
+                quote(command)
+            ),
+            format!("{prefix} {name} -- sh -c {}", quote(&sweep)),
+        );
+    }
     let run = format!(
         "docker exec -e {mark} -w {cwd} {name} sh -c {}",
         quote(command)
-    );
-    let sweep = format!(
-        "[ -d /proc/self ] || exit 1; for p in /proc/[0-9]*; do grep -qsF {mark} $p/environ || continue; kill -9 ${{p#/proc/}} || test ! -d \"$p\" || exit 1; done"
     );
     (run, format!("docker exec {name} sh -c {}", quote(&sweep)))
 }
@@ -1474,6 +1492,37 @@ mod tests {
             run_sweep_within(&format!("{fake}; {sweep}"), None),
             SweepOutcome::Completed
         ));
+    }
+
+    /// Dies with a registered microVM box still run through docker: its commands must go to that
+    /// box's `serve` with the key in the environment, and a docker name must not.
+    #[test]
+    fn a_registered_box_runs_through_its_serve_and_a_docker_name_through_docker() {
+        register_placed_box(
+            "yi-box-routing",
+            PlacedBox {
+                program: "/opt/boxlite".to_owned(),
+                port: 4242,
+                key: "k-secret".to_owned(),
+            },
+        );
+        let (run, sweep) = in_container("yi-box-routing", Path::new("/w d"), "echo hi");
+        assert!(
+            run.starts_with("BOXLITE_API_KEY='k-secret' '/opt/boxlite' --url http://127.0.0.1:4242 exec -e yi_call="),
+            "{run}"
+        );
+        assert!(
+            run.contains("-w '/w d' 'yi-box-routing' -- sh -c 'echo hi'"),
+            "{run}"
+        );
+        assert!(
+            sweep.contains("--url http://127.0.0.1:4242 exec 'yi-box-routing' -- sh -c"),
+            "{sweep}"
+        );
+        assert!(!run.contains("docker") && !sweep.contains("docker"));
+        unregister_placed_box("yi-box-routing");
+        let (run, _) = in_container("yi-box-routing", Path::new("/w"), "true");
+        assert!(run.starts_with("docker exec"), "{run}");
     }
 
     /// Dies with a sweep whose kill fails: the exit of the last grep must not hide that kill.

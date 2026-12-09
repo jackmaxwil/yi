@@ -207,6 +207,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let hover = yd_ui::code::state::tick(win, tx);
     let followed = yd_panes::lsp::marks::follow(win, tx);
     let pointed = yd_panes::code_view::refs::follow(win, tx);
+    let edited = yd_panes::chat::composer::editor::follow(win, tx);
     // Invariant: one window looks at the themes folder and asks for the next look's wake;
     // the main one, which polls even while it is closed.
     let themed = win.window == MAIN && yd_ui::theme::files::tick(win, seconds, tx);
@@ -221,7 +222,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     seen::poll(win);
     start::keep(win);
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
-    let heard = heard || pointed;
+    let heard = heard || pointed || edited;
     heard || themed || scripted || bound || asked || watched
 }
 
@@ -298,6 +299,9 @@ pub fn app() -> App<Win> {
 /// ready hook, which starts the live work once the window has drawn.
 pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = notify::install(app(), hub);
+    // The owner, 2026-12-07: closing the last window leaves the app, its agents and its status
+    // item running; the item, the Dock or ⌘Q brings it back or ends it.
+    let app = if native { app.keep_running() } else { app };
     let handle = app.handle();
     app.on_ready(move |window| {
         let (window, app) = (window.clone(), handle.clone());
@@ -344,9 +348,13 @@ pub fn run(native: bool) {
     {
         hub.hold();
     }
-    // Invariant: only the native app reads the user's own files; a scene or a test is
-    // given a folder of its own, or none.
-    if native && let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), start::Files::app()) {
+    // Invariant: only the native app reads the user's own files; a headless run is given a
+    // folder of its own with `--files`, or none.
+    let files = match native {
+        true => start::Files::app(),
+        false => start::Files::told(rune::extra_args()),
+    };
+    if let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), files) {
         // The Keys rows go in before the file is read, so a key the user set is found; a
         // scene's settings list would otherwise start with seventy of them.
         let keys = yd_core::command::keys::settings(&command_box::table(&hub));
