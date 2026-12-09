@@ -20,7 +20,7 @@ fn small_hits(name: &str) -> Result<(usize, Vec<String>), Box<dyn Error>> {
     let shown = runtime.elements();
     let hits: Vec<&ElementInfo> = shown
         .iter()
-        .filter(|e| !e.exiting && !e.inert && e.visible[2] > 0.0 && e.visible[3] > 0.0)
+        .filter(|e| !e.exiting && !e.inert)
         .filter(|e| e.focusable || PRESSED.contains(&e.role))
         .collect();
     let small = hits
