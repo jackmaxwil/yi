@@ -1,7 +1,7 @@
 ---
 name: hosts
 description: >
-  Put a Yi daemon on another machine over ssh with `yi daemon send`, and read its state. Use
+  Put a Yi daemon on another machine over ssh with `yi daemon send`, upgrade, read or remove it. Use
   when a person wants Yi to run on a server, a cloud box or a second computer they reach by
   ssh, or asks why a placed daemon stopped. Do NOT use for boxes inside a session (that is
   `isolation`).
@@ -9,7 +9,8 @@ description: >
 
 # Hosts
 
-Usage: `yi daemon send <user@host> --name <name> [--binary <path>]` and `yi daemon status <name>`.
+Usage: `yi daemon send <user@host> --name <name> [--binary <path>]`,
+`yi daemon upgrade <name> [--binary <path>]`, `yi daemon status <name>`, `yi daemon remove <name>`.
 Each prints one row per step, a label and what it found:
 
 ```
@@ -36,6 +37,13 @@ service (`yi.service`) on Linux and a LaunchAgent (`yi.daemon`) on macOS.
   `--binary <path>` sends a build that runs on the host.
 - A rerun against the same machine and user only reports state. A model provider login on the
   host is the host's own, made there.
+- `upgrade` sends this laptop's version and hands the running server over; a session mid-turn
+  holds it, and the rows name each one it waits on. The server moves by itself when they finish,
+  so the person does not rerun it. A refusal (a kernel variable that cannot be saved) is printed
+  as the host said it.
+- `remove` stops the service and forgets the host. It deletes nothing it finds there: it lists
+  every session file under `~/.yi/sessions` and every box under `~/.yi/place`, and leaves
+  `~/.local/bin/yi` in place.
 
 ## Failures and their fix
 

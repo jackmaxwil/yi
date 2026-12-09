@@ -28,7 +28,7 @@ complete -c yi -n __fish_use_subcommand -a bind -d 'bind this checkout to the ma
 complete -c yi -n __fish_use_subcommand -a console -d 'open the workspace shell'
 complete -c yi -n __fish_use_subcommand -a tui -d 'open the solo terminal UI'
 complete -c yi -n __fish_use_subcommand -a version -d 'print the version'
-complete -c yi -n __fish_use_subcommand -a daemon -d 'put a daemon on a machine over ssh, or show its state'
+complete -c yi -n __fish_use_subcommand -a daemon -d 'put a daemon on a machine over ssh, upgrade it, show its state, or remove it'
 complete -c yi -n __fish_use_subcommand -a update -d 'replace this install from the latest release'
 complete -c yi -n __fish_use_subcommand -a plugin -d 'list, add, remove or sync pinned programs'
 complete -c yi -n __fish_use_subcommand -a local -d 'install, start, stop or remove a local inference engine'
