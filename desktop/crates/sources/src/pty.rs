@@ -31,6 +31,8 @@ const PROBE: usize = 2 * PIECE;
 const SLICE: usize = 4096;
 const WRITE_QUEUE: usize = 64;
 const GRACE: Duration = Duration::from_secs(2);
+/// The widest a screen is sized: the terminal view's own cap on columns.
+const WIDEST: u16 = 500;
 
 /// What the reader thread and the terminal surface share; the app builds both from one handle.
 #[derive(Clone)]
@@ -67,6 +69,32 @@ impl Screen {
             let over = lines.len().saturating_sub(SCROLLBACK);
             lines.drain(..over);
         }
+    }
+}
+
+impl Screen {
+    /// The scrolled-off lines then the screen, as plain text a line a row, the blanks closing
+    /// each line and the blank lines closing the whole trimmed.
+    pub fn text(&self) -> String {
+        let shown: Vec<String> = {
+            let parser = lock(&self.parser);
+            let cols = parser.screen().size().1;
+            parser.screen().rows(0, cols).collect()
+        };
+        // A kept line is as wide as the screen was, at most the view's widest grid.
+        let mut row = vt100::Parser::new(1, WIDEST, 0);
+        let gone: Vec<String> = lock(&self.lines)
+            .iter()
+            .map(|line| {
+                row.process(b"\x1b[H\x1b[2K\x1b[0m");
+                row.process(line);
+                row.screen().contents()
+            })
+            .collect();
+        let lines: Vec<&str> = gone.iter().chain(&shown).map(|l| l.trim_end()).collect();
+        let kept = lines.iter().rposition(|line| !line.is_empty());
+        let lines = lines.get(..kept.map_or(0, |at| at.saturating_add(1)));
+        lines.unwrap_or_default().join("\n")
     }
 }
 
@@ -265,7 +293,8 @@ impl Shell {
                     .map_or_else(|| "signal".to_owned(), |c| c.to_string()),
                 Some(Err(_)) | None => "unknown".to_owned(),
             };
-            let _ = out.send(FeedEvent::Upsert(Row::new("shell").text("exit", exit)));
+            let row = Row::new("shell").text("exit", exit);
+            let _ = out.send(FeedEvent::Upsert(row.text("output", shared.text())));
             let _ = out.send(FeedEvent::Status(FeedStatus::Offline));
             let _ = finished.send(());
         });
@@ -533,6 +562,15 @@ mod tests {
             "the kept lines run on without a gap"
         );
         Ok(())
+    }
+
+    /// Dies with a hand-off's text that keeps colour codes, loses what scrolled off, joins two
+    /// rows, or carries the blanks after the last word.
+    #[test]
+    fn a_screen_reads_as_plain_lines_scrollback_first_blanks_trimmed() {
+        let screen = Screen::new(3, 20);
+        screen.take(b"\x1b[31mred\x1b[0m  word   \r\none\r\n\r\ntwo\r\n\x1b[1mthree\x1b[0m\r\n");
+        assert_eq!(screen.text(), "red  word\none\n\ntwo\nthree");
     }
 
     /// Dies with a shell left running after its tab closes.
