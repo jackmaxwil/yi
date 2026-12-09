@@ -186,7 +186,6 @@ pub struct AgentSession {
     schedule: Mutex<Option<Arc<crate::schedule::HeartbeatService>>>,
     advisor: Mutex<Option<Arc<crate::advisor::AdvisorRuntime>>>,
     permission: Mutex<Option<Arc<crate::permission::PermissionBroker>>>,
-    claude_hooks: OnceLock<Option<Arc<crate::claude_hooks::Hooks>>>,
     goal: Mutex<Option<Arc<crate::goal::GoalService>>>,
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
     memory: Mutex<Option<Arc<crate::memory::Activity>>>,
@@ -279,7 +278,6 @@ impl AgentSession {
             schedule: Mutex::new(None),
             advisor: Mutex::new(None),
             permission: Mutex::new(None),
-            claude_hooks: OnceLock::new(),
             goal: Mutex::new(None),
             plan: Mutex::new(None),
             memory: Mutex::new(None),
@@ -325,6 +323,19 @@ impl AgentSession {
 
     pub fn system_prompt(&self) -> String {
         assembled_prompt(&self.shared, &self.config.system_prompt, Host::peek_prompt)
+    }
+
+    /// Why loading this session again would change it: its own system text (`--system`) lives
+    /// in memory alone, so a load from disk drops it (#2469).
+    pub fn reload_refused(&self) -> Option<&'static str> {
+        let own = crate::ext::Slot::new(crate::ext::Rank::User, "system");
+        let host = self.extensions()?;
+        let held = host
+            .lock()
+            .is_ok_and(|host| host.state().slot_text(&own).is_some());
+        held.then_some(
+            "this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead",
+        )
     }
 
     fn prompt_source(&self) -> PromptSource {

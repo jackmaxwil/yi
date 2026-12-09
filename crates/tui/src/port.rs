@@ -79,6 +79,9 @@ pub enum Reply {
         ask: u64,
         outcome: Result<Option<String>, String>,
     },
+    /// The command that resumes this session, after `/update` installed a new build or a
+    /// `/reload` only a server runs; then why that command alone loses the session's system text.
+    Resume(&'static str, &'static str, Option<&'static str>),
 }
 
 pub trait SessionPort {
@@ -233,6 +236,12 @@ pub(crate) fn slash_off_thread(
         }
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
+        } else if matches!(command, "update" | "reload") {
+            let said = |reply: Reply| {
+                let _shown = reply_tx.send(crate::app::UiEvent::Reply(reply));
+            };
+            said(solo(command, args, session.reload_refused(), &said));
+            return;
         } else {
             let _entered = runtime.enter();
             yi_runtime::slash::run(&session, command, args)
@@ -240,6 +249,51 @@ pub(crate) fn slash_off_thread(
         .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
     });
+}
+
+/// `/update` and `/reload` with no server: `/update` runs this program's own `update` and shows
+/// each line it prints; neither restarts this process, since a restart would drop its flags.
+fn solo(command: &str, args: &str, kept: Option<&'static str>, said: &dyn Fn(Reply)) -> Reply {
+    let boot = yi_runtime::image::boot();
+    let reload = |word: &str| matches!(word, "project" | "all" | "--accept-kernel-loss");
+    let failed = |why: String, last: &[String]| {
+        Reply::Notice(format!("/update failed ({why}): {}", last.join(" / ")))
+    };
+    match (command, args) {
+        ("update", "status") => Reply::Notice(match boot.stale() {
+            Some(_) => format!(
+                "{} was replaced since this TUI started",
+                boot.path.display()
+            ),
+            None => format!(
+                "{} is still the file this TUI started from",
+                boot.path.display()
+            ),
+        }),
+        ("update", "") => {
+            let within = yi_runtime::image::UPDATE_MAX;
+            let shown = |line: String| said(Reply::Notice(line));
+            let ran = yi_runtime::image::update(&boot.path, false, within, shown);
+            match ran.status {
+                _ if boot.stale().is_some() => Reply::Resume(
+                    "/update installed a new build",
+                    "to continue this session on it",
+                    kept,
+                ),
+                Ok(status) if status.success() => Reply::Notice(
+                    "/update: nothing new was installed; this session keeps running".to_owned(),
+                ),
+                Ok(status) => failed(status.to_string(), &ran.last),
+                Err(why) => failed(why, &ran.last),
+            }
+        }
+        ("reload", words) if words.split_whitespace().all(reload) => Reply::Resume(
+            "/reload runs through the server (yi console), and this TUI has none",
+            "to load this session again from disk",
+            kept,
+        ),
+        _ => Reply::Notice(yi_runtime::image::USAGE.to_owned()),
+    }
 }
 
 /// The active branch only: the whole tree is for the tree view, and a transcript built
@@ -689,6 +743,22 @@ impl App {
             }
             Reply::Suggester => self.composer.suggest.enable(),
             Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
+            Reply::Resume(lead, then, kept) => {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let default = home.map(|home| home.join(".yi/sessions"));
+                let dir = &self.options.session_dir;
+                let given = default.is_none_or(|default| default.as_os_str() != dir.as_str());
+                let dir = if given {
+                    format!(" --session-dir {dir}")
+                } else {
+                    String::new()
+                };
+                let name = &self.options.session_name;
+                let kept = kept.map(|why| format!("; {why}")).unwrap_or_default();
+                self.notice(format!(
+                    "{lead}; quit and run `yi tui --session {name}{dir}` {then}{kept}"
+                ));
+            }
         }
         self.scheduler.request();
     }

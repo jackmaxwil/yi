@@ -28,6 +28,11 @@ pub fn keychain_pem(path: &str) -> Result<Vec<u8>, String> {
 /// System trust-store PEM for the cursor handshake and the update fetch: the macOS
 /// SystemRootCertificates keychain, or the Linux CA bundle file.
 pub fn system_pem() -> Result<Vec<u8>, String> {
+    if let Some(bundle) = std::env::var_os("SSL_CERT_FILE")
+        && let Ok(pem) = std::fs::read(bundle)
+    {
+        return Ok(pem);
+    }
     if cfg!(target_os = "macos") {
         return keychain_pem("/System/Library/Keychains/SystemRootCertificates.keychain");
     }

@@ -128,6 +128,23 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
     code
 }
 
+/// The console's [`yi_console::Restart`]: only an installed console restarts, as only an installed
+/// server hands over, and only onto a file that answers `--version`; `due` records the yes.
+#[cfg(feature = "tui")]
+fn restart_check(due: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> yi_console::Restart {
+    let (installed, due) = (crate::update::runs_installed(), std::sync::Arc::clone(due));
+    std::sync::Arc::new(move || {
+        let boot = yi_runtime::image::boot();
+        boot.stale().filter(|_| installed)?;
+        let path = boot.path.display();
+        let answered = yi_runtime::image::version(&boot.path).map(drop).map_err(|why| {
+            format!("{path} was replaced, but the new file does not start ({why}); this console keeps running")
+        });
+        due.store(answered.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        Some(answered)
+    })
+}
+
 #[cfg(feature = "tui")]
 fn control(args: &Args) -> Result<Option<yi_tui::drive::Control>, i32> {
     let Some(path) = &args.control else {
@@ -498,6 +515,7 @@ pub fn run_console_command(args: &Args) -> i32 {
             ensure_daemon(&flags, &socket);
         }) as yi_console::client::RespawnDaemon
     });
+    let due = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let options = yi_console::ConsoleOptions {
         socket,
         root: effective_cwd(args).display().to_string(),
@@ -536,6 +554,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         home: std::env::var("HOME").ok(),
         theme: config().theme.clone(),
         ensure_daemon: ensure,
+        restart: Some(restart_check(&due)),
     };
     let control = match control(args) {
         Ok(control) => control,
@@ -562,7 +581,16 @@ pub fn run_console_command(args: &Args) -> i32 {
         };
         return yi_console::run_headless(&options, drive);
     }
-    yi_console::run_console(&options, control)
+    let code = yi_console::run_console(&options, control);
+    if !due.load(std::sync::atomic::Ordering::SeqCst) {
+        return code;
+    }
+    // Invariant: the console has given the terminal back, so the file it becomes takes it over.
+    eprintln!(
+        "error: {}",
+        yi_runtime::image::exec(std::env::args_os().skip(1))
+    );
+    1
 }
 
 #[cfg(feature = "tui")]

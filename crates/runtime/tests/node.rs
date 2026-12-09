@@ -1083,11 +1083,9 @@ async fn contained_family_child() -> TestResult {
         ..yi_runtime::Wall::default()
     };
     family.host.set_grant(contained.clone(), None);
-    family.host.set_checker(yi_runtime::goal::Checker::new(
-        None,
-        None,
-        contained.clone(),
-    ));
+    family
+        .host
+        .set_checker(yi_runtime::goal::Checker::new(None, contained.clone()));
     for (name, isolation) in [
         ("plain", "none"),
         ("forked", "worktree"),
@@ -1213,7 +1211,7 @@ fn a_scoped_session_starts_no_container_child() -> TestResult {
         tokio::sync::broadcast::channel(8).0,
     );
     broker.grant_scope("docs/**")?;
-    let checker = yi_runtime::goal::Checker::new(None, Some(Arc::new(broker)), Default::default());
+    let checker = yi_runtime::goal::Checker::new(Some(Arc::new(broker)), Default::default());
     family.host.set_checker(checker);
     let words = [("name", "boxed"), ("isolation", "container:alpine:3.20")];
     let refused = (family.host.spawn("go".to_owned(), kwargs(&words)).err()).unwrap_or_default();

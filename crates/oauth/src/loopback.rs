@@ -11,6 +11,7 @@ pub struct Callback {
     pub state: String,
     /// RFC 9207 issuer, when the authorization server sends it (MCP discovery checks it).
     pub iss: Option<String>,
+    pub target: String,
 }
 
 pub fn bind(port: u16, fallback: bool) -> Result<TcpListener, String> {
@@ -62,6 +63,16 @@ pub fn wait_for_callback(listener: &TcpListener, expected_path: &str) -> Result<
         .next()
         .and_then(|row| row.split_whitespace().nth(1))
         .ok_or("malformed callback request")?;
+    let callback = parse_callback(target, expected_path)?;
+    let _ = conn.write_all(
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\r\n<html><body>Login complete. Return to the terminal.</body></html>",
+    );
+    Ok(callback)
+}
+
+/// The callback's request target (`/path?query`), read by the login that holds the verifier:
+/// on another host it arrives relayed instead of off a socket.
+pub fn parse_callback(target: &str, expected_path: &str) -> Result<Callback, String> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let expected = if expected_path.starts_with('/') {
         expected_path.to_owned()
@@ -80,8 +91,10 @@ pub fn wait_for_callback(listener: &TcpListener, expected_path: &str) -> Result<
     let code = query_param(query, "code").ok_or("callback missing code")?;
     let state = query_param(query, "state").ok_or("callback missing state")?;
     let iss = query_param(query, "iss");
-    let _ = conn.write_all(
-        b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\r\n<html><body>Login complete. Return to the terminal.</body></html>",
-    );
-    Ok(Callback { code, state, iss })
+    Ok(Callback {
+        code,
+        state,
+        iss,
+        target: target.to_owned(),
+    })
 }

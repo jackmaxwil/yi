@@ -8,7 +8,8 @@ use serde_json::Value;
 use yi_runtime::goal::chase::Chase;
 use yi_runtime::run_close::{RunClose, schema_failed};
 use yi_runtime::schema::Schema;
-use yi_runtime::session_store::{LogMark, SessionStore};
+use yi_runtime::session_store::{EntryOrder, LogMark, SessionStore, SharedSession, lock_session};
+use yi_types::acp::{AcpPromptResult, PromptRequestId, PromptRequestRecord};
 use yi_types::acp_method::{AcpRequestYiMeta, AcpSessionParams};
 use yi_types::acp_update::AcpTurn;
 use yi_types::event::AgentEvent;
@@ -181,6 +182,30 @@ pub(crate) fn leftovers(host: &yi_runtime::SubagentHost) -> Vec<yi_types::host_v
         .collect()
 }
 
+fn request_id(params: &Value) -> Result<Option<PromptRequestId>, String> {
+    match params.pointer("/_meta/yi/requestId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => PromptRequestId::new(id.clone()).map(Some),
+        Some(other) => Err(format!("_meta.yi.requestId is {other}, not a string")),
+    }
+}
+
+/// Each request id's first answer, read once from the log's records when a session opens.
+pub(crate) fn answered_in(store: &SharedSession) -> HashMap<PromptRequestId, AcpPromptResult> {
+    let records =
+        lock_session(store).custom_records::<PromptRequestRecord>(EntryOrder::OldestFirst, None);
+    let mut answered = HashMap::new();
+    for record in records {
+        answered
+            .entry(record.request_id)
+            .or_insert(AcpPromptResult {
+                message_id: record.message_id,
+                queue_place: None,
+            });
+    }
+    answered
+}
+
 impl crate::AcpState {
     /// Answered by the forwarder once the prompt is inserted; only a refusal answers here.
     /// `queue` is `_yi/queue`: the prompt takes a run of its own after every one ahead of it.
@@ -194,12 +219,19 @@ impl crate::AcpState {
             let id = id.to_owned();
             self.ensure_loaded(&id);
         }
+        let request_id = match request_id(params) {
+            Ok(id) => id,
+            Err(error) => return Some(Err((INVALID_PARAMS, error))),
+        };
         self.prompt_serial = self.prompt_serial.saturating_add(1);
         let message_id = format!("msg_p{}", self.prompt_serial);
-        let (handle, _) = match self.session(params) {
+        let (handle, session_id) = match self.session(params) {
             Ok(found) => found,
             Err(refused) => return Some(Err(refused)),
         };
+        if let Some(first) = request_id.as_ref().and_then(|id| handle.answered.get(id)) {
+            return Some(Ok(serde_json::json!(first)));
+        }
         (handle.last_active).store(now_ms(), Ordering::Relaxed);
         if let Some(refused) = handle.checks.refusal() {
             return Some(Err(refused));
@@ -237,6 +269,7 @@ impl crate::AcpState {
             request: Some(request),
             schema,
             queued: queue,
+            request_id: request_id.clone(),
         };
         crate::update::queued(&handle.prompts).push(pending);
         let prompt = yi_types::message::AgentMessage::user_input_with_images(&text, images);
@@ -263,21 +296,26 @@ impl crate::AcpState {
             _ if opened => handle.checks.finish(|| handle.session.pause_wakes(false)),
             _ => {}
         }
-        match submitted {
-            Ok(Some(place)) => {
-                // The forwarder may have inserted it first and answered with the request.
-                crate::update::queued(&handle.prompts)
-                    .iter_mut()
-                    .find(|held| held.message_id == message_id)
-                    .and_then(|held| held.request.take())?;
-                let answer = yi_types::acp::AcpPromptResult {
-                    message_id,
-                    queue_place: u64::try_from(place).ok(),
-                };
-                Some(Ok(serde_json::json!(answer)))
-            }
-            _ => None,
+        let Ok(place) = submitted else {
+            return None;
+        };
+        // The forwarder may have inserted it first and answered with the request.
+        let unanswered = place.is_some()
+            && (crate::update::queued(&handle.prompts).iter_mut())
+                .find(|held| held.message_id == message_id)
+                .and_then(|held| held.request.take())
+                .is_some();
+        let answer = yi_types::acp::AcpPromptResult {
+            message_id,
+            queue_place: place
+                .filter(|_| unanswered)
+                .and_then(|place| u64::try_from(place).ok()),
+        };
+        let handle = self.sessions.get_mut(&session_id);
+        if let (Some(id), Some(handle)) = (request_id, handle) {
+            handle.answered.insert(id, answer.clone());
         }
+        unanswered.then(|| Ok(serde_json::json!(answer)))
     }
 
     fn checked(
@@ -512,6 +550,7 @@ mod tests {
             request: None,
             schema: Some(Arc::new(schema)),
             queued: false,
+            request_id: None,
         };
         let mut turn = super::Turn::default();
         turn.observe(&AgentEvent::AgentStart);

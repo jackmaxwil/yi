@@ -1,5 +1,5 @@
 /// Invariant: the list offers what [`crate::input::handle_slash`] routes, plus `learn`, a prompt.
-pub(crate) const SLASH_COMMANDS: [(&str, &str); 28] = [
+pub(crate) const SLASH_COMMANDS: [(&str, &str); 30] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("quit", "leave the session"),
@@ -27,6 +27,8 @@ pub(crate) const SLASH_COMMANDS: [(&str, &str); 28] = [
     ("queue", "run a message after this turn"),
     ("quota", "show subscription quota and when it resets"),
     ("host", "list machines boxes can start on, or pick one"),
+    ("update", "install the latest release and restart onto it"),
+    ("reload", "load this session, project or all of Yi again"),
     (
         "local",
         "install, start, stop or remove a local inference engine",
