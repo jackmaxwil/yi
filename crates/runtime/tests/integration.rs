@@ -155,6 +155,7 @@ mod web_search;
 #[path = "support/wiring.rs"]
 mod wiring;
 mod worker_prompt;
+mod workspace_binding;
 #[path = "support/worktree.rs"]
 mod worktree;
 mod write_scope;
