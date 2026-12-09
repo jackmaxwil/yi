@@ -22,15 +22,22 @@ struct Attached {
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<String>,
+    stderr: std::path::PathBuf,
 }
 
 impl Attached {
     fn spawn(home: &Path, socket: &Path) -> Result<Self, Box<dyn Error>> {
+        let stderr = socket.with_extension(format!("attach-{}.err", std::process::id()));
         let mut child = yi_command(home)
             .args(["attach", "--socket", &socket.display().to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&stderr)?,
+            )
             .spawn()?;
         let stdin = child.stdin.take().ok_or("attach stdin")?;
         let stdout = child.stdout.take().ok_or("attach stdout")?;
@@ -46,6 +53,7 @@ impl Attached {
             child,
             stdin,
             lines,
+            stderr,
         };
         attached.request("init", "initialize", json!({"protocolVersion": 2}))?;
         Ok(attached)
@@ -65,7 +73,13 @@ impl Attached {
     fn until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
         let mut frames = Vec::new();
         loop {
-            let line = self.lines.recv_timeout(Duration::from_secs(30))?;
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(30))
+                .map_err(|error| {
+                    let said = std::fs::read_to_string(&self.stderr).unwrap_or_default();
+                    format!("{error}; attach stderr: {said:?}")
+                })?;
             let frame: Value = serde_json::from_str(&line)?;
             let done = stop(&frame);
             frames.push(frame);
@@ -257,15 +271,20 @@ fn the_console_on_a_host_works_through_ssh_yi_attach() -> TestResult {
         tools.display(),
         std::env::var("PATH").unwrap_or_default()
     );
+    let frames = dir.join("frames");
     let status = yi_command(&dir.join("home"))
         .args(["console", "--headless", "--on", "forge", "--cwd"])
         .arg(&root)
         .arg("--keys")
         .arg(&keys)
+        .arg("--frames")
+        .arg(&frames)
         .env("PATH", path)
         .stdin(Stdio::null())
         .status()?;
-    assert!(status.success(), "console exited {status}");
+    let last = crate::session_files::frames_text(&frames).unwrap_or_default();
+    let last = last.lines().rev().take(4).collect::<Vec<_>>();
+    assert!(status.success(), "console exited {status}: {last:?}");
     let options = std::fs::read_to_string(&argv)?;
     let options: Vec<&str> = options.lines().collect();
     for wanted in [

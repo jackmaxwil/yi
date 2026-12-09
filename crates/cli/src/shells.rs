@@ -235,7 +235,6 @@ pub fn daemon_socket(args: &Args) -> std::path::PathBuf {
 /// `yi attach`: this machine's daemon over stdin and stdout, so `ssh <host> yi attach` is a link to
 /// that host's daemon; the daemon sees one more client.
 pub fn run_attach(args: &Args) -> i32 {
-    use std::io::Write;
     let socket = daemon_socket(args);
     let own = serve_flags(args);
     let flags = yi_acp::daemon::restart_flags(&socket, &own).unwrap_or(own);
@@ -258,16 +257,31 @@ pub fn run_attach(args: &Args) -> i32 {
         }
     };
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut up);
+        let _ = pump(std::io::stdin().lock(), &mut up);
         let _ = up.shutdown(std::net::Shutdown::Write);
     });
-    let mut out = std::io::stdout().lock();
-    match std::io::copy(&mut &stream, &mut out).and_then(|_| out.flush()) {
+    match pump(&stream, std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("yi attach: {error}");
             1
         }
+    }
+}
+
+/// Each chunk is written and flushed as it arrives. On Linux `io::copy` between a pipe and a
+/// socket becomes `splice(2)`, a path the macOS suite never runs, so the relay is plain reads.
+fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::Result<()> {
+    let mut chunk = vec![0_u8; 64 * 1024];
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        to.write_all(chunk.get(..read).unwrap_or_default())?;
+        to.flush()?;
     }
 }
 
