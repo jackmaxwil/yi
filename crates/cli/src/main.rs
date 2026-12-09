@@ -638,8 +638,8 @@ fn run_undo(args: &Args) -> i32 {
         return list_checkpoints(&store, args.json);
     }
     match yi_runtime::undo(&store, &cwd, home()) {
-        yi_runtime::UndoOutcome::Restored { changes, scoped } => {
-            report_undo(&changes, scoped, args.json);
+        ref outcome @ yi_runtime::UndoOutcome::Restored { ref changes, .. } => {
+            report_undo(changes, outcome.scoped(), args.json);
             0
         }
         yi_runtime::UndoOutcome::NoCheckpoint => {

@@ -348,6 +348,36 @@ fn init_reply(frame: &Value) -> Vec<Value> {
     )]
 }
 
+/// A daemon a `_yi/*` revision ahead of this console.
+fn newer_daemon_reply(frame: &Value) -> Vec<Value> {
+    let mut reply = init_reply(frame);
+    if let Some(result) = reply.first_mut().and_then(|frame| frame.get_mut("result")) {
+        result["_meta"] = json!({"yi": {"version": "9.0.0", "revisions": [2]}});
+    }
+    reply
+}
+
+/// Dies with a console that goes on to list and resume sessions on a daemon it cannot speak: the
+/// status row refuses it by both versions and names the command that updates this console.
+#[test]
+fn a_daemon_a_revision_ahead_is_refused_by_name() -> TestResult {
+    let frame = run_frames_sized(
+        "revision",
+        vec![Step::Expect("initialize", newer_daemon_reply)],
+        "wait-frame 5000 run `yi update` here\nquit\n",
+        SidebarMode::Full,
+        (160, 30),
+    )?;
+    let row = frame
+        .lines()
+        .find(|row| row.contains("refused:"))
+        .unwrap_or_default();
+    let said = "refused: the client's yi 0.1.0 speaks _yi revisions [1], the daemon's yi 9.0.0 \
+                speaks [2]: run `yi update` here";
+    assert!(row.contains(said), "{frame}");
+    Ok(())
+}
+
 pub(crate) fn run(name: &str, fixture: Vec<Step>, script: &str) -> TestResult {
     run_with(name, fixture, script, false)
 }
@@ -689,6 +719,8 @@ fn run_console(
     let code = run_headless(
         &ConsoleOptions {
             link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart,
             auto_side: true,
@@ -740,6 +772,8 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
     let code = run_headless(
         &ConsoleOptions {
             link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart: false,
             auto_side: true,
