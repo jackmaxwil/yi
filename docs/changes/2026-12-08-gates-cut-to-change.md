@@ -2,6 +2,8 @@
 issue: Closes #2812
 shares: #2780 it adds an arm64 Linux release lane; this adds sccache to the runner tool list and slots to heavy recipes, different lines
 shares: #2660 it names the selfcheck temp files in forge_pr; this only skips the Linux clippy when no Rust changed
+shares: #2809 it adds a yi-host recipe to the justfile; this adds slots to the heavy recipes and a precommit split, different recipes
+shares: #2808 it adds a remote-measure recipe to the justfile; this adds slots to the heavy recipes and a precommit split, different recipes
 shares: #2363 it changes other guardrail checks; this only widens the bot-selfcheck skip to the commit hook and registers one selfcheck
 cut: none justfile
 cut: none scripts/forge_pr.py
