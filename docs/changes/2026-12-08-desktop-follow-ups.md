@@ -1,4 +1,5 @@
 ---
+version: 0.1374.0
 issue: Refs #2789
 shares: #2690 both change the chat's messages.rs and chat/mod.rs; #2690 already conflicts with main there, where its pictures have partly landed
 shares: #2691 both change the Desktop reducer, root.rs and the chat; #2691 already conflicts with main, which holds the job watching it adds

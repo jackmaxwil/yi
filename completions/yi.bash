@@ -22,7 +22,7 @@ _yi() {
             ;;
         daemon)
             if [[ $COMP_CWORD == 2 ]]; then
-                COMPREPLY=($(compgen -W 'send status' -- "$word"))
+                COMPREPLY=($(compgen -W 'send status upgrade remove' -- "$word"))
                 return
             fi
             ;;

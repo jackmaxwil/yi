@@ -1,4 +1,5 @@
 ---
+version: 0.1361.0
 issue: Closes #2763
 shares: #2363 adds a signing step and two env lines to release.yml; this branch changes the header comment and the rustup target line, and the two merge without conflict
 ledger~: `yi update` | a Mac archive linked through zig against a trimmed macOS SDK and a static x86_64 Linux one | a Mac archive linked through zig against a trimmed macOS SDK and static x86_64 and arm64 Linux ones
