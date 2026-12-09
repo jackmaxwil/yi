@@ -61,9 +61,10 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 xxhash-rust = { version = "0.8", default-features = false, features = ["xxh32", "xxh3"] }
 sha2 = { version = "0.10", default-features = false }
 hmac = { version = "0.12", default-features = false }
-tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros", "process", "io-util", "net"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "macros", "process", "io-util", "net", "signal"] }
 zeromq = { version = "0.6", default-features = false, features = ["tokio-runtime", "tcp-transport"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 h2 = { version = "0.4", default-features = false }
 http = { version = "1", default-features = false, features = ["std"] }
 bytes = { version = "1", default-features = false }
