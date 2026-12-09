@@ -1,5 +1,6 @@
 ---
 issue: Closes #2827
+shares: #2801 disjoint hunks: it hands a terminal feed off in Running and rewords the Time bullet; this moves the wire Config and the Client bullet
 cut: desktop/crates/core/src/wire/client.rs | .set_read_timeout(Some(left)) | the handshake deadline is a channel wait now, since a link's boxed reader has no socket to time out
 ---
 Yi Desktop's wire client now opens its connection through a `Link`, so the same client can run
