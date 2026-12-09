@@ -96,6 +96,7 @@ impl App {
             pace: self.state.chat_pace,
             follow: self.state.chat_follow,
             assist: self.state.chat_assist.clone(),
+            start_notice: None,
         };
         let theme = yi_tui::colors::Theme {
             run: true,
@@ -495,6 +496,7 @@ impl App {
             }
             return;
         };
+        let title = self.ask_title(&params.title);
         let Some(PaneContent::Session {
             chat: Some(chat), ..
         }) = self
@@ -513,7 +515,7 @@ impl App {
             options: params.options,
         });
         let _ = chat.events.0.send(UiEvent::Ask(AskRequest {
-            title: params.title.clone(),
+            title,
             description: params
                 .description
                 .clone()
@@ -738,32 +740,36 @@ impl App {
         }
     }
 
-    fn send_command(&mut self, outbound: &Outbound, session: &SessionId, command: Command) {
+    pub(super) fn send_command(
+        &mut self,
+        outbound: &Outbound,
+        session: &SessionId,
+        command: Command,
+    ) {
         let id = session.0.as_str();
         match command {
             Command::Prompt(text) => {
-                self.send_request(
-                    outbound,
-                    RequestKind::Prompt,
-                    "session/prompt",
-                    json!({"sessionId": id, "prompt": [{"type": "text", "text": text}]}),
-                );
+                let blocks = [json!({"type": "text", "text": text})];
+                self.send_prompt(outbound, json!({"sessionId": id, "prompt": blocks}));
             }
             Command::Steer(text) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
                 json!({"sessionId": id, "text": text}),
             ),
-            Command::PromptImages(text, images) => self.send_request(
+            Command::Unsteer(text) => self.send_request(
                 outbound,
-                RequestKind::Prompt,
-                "session/prompt",
-                prompt_images_params(id, &text, &images),
+                RequestKind::Steer(Some((session.clone(), text.clone()))),
+                "_yi/unsteer",
+                json!({"sessionId": id, "text": text}),
             ),
+            Command::PromptImages(text, images) => {
+                self.send_prompt(outbound, prompt_images_params(id, &text, &images));
+            }
             Command::SteerImages(text, images) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/steer",
                 steer_images_params(id, &text, &images),
             ),
@@ -775,13 +781,13 @@ impl App {
             ),
             Command::StopChild(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_abort",
                 json!({"sessionId": id, "childId": child}),
             ),
             Command::ChildHistory(child) => self.send_request(
                 outbound,
-                RequestKind::Steer,
+                RequestKind::Steer(None),
                 "_yi/child_replay",
                 json!({"sessionId": id, "childId": child}),
             ),
@@ -805,7 +811,12 @@ impl App {
                 "_yi/child_answer",
                 json!({"sessionId": id, "childId": child_id, "questionId": question, "text": text}),
             ),
-            // The worker summarises what it rewound; shutdown is the console's own.
+            Command::KeepSecret { name, value } => self.send_request(
+                outbound,
+                RequestKind::Secret(session.clone()),
+                "_yi/secret",
+                json!({"sessionId": id, "name": name.as_str(), "value": value.expose()}),
+            ),
             Command::SummarizeBranch(_) | Command::Shutdown => {}
         }
     }
@@ -903,6 +914,45 @@ impl App {
                 self.note("no session in this pane — enter on a sidebar row first");
             } else {
                 self.note("not connected — prompt not sent");
+            }
+        }
+    }
+}
+
+/// A prompt's params, kept to send again on the next link: its `requestId` makes that safe.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Resend(Value);
+
+impl std::fmt::Debug for Resend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resend")
+    }
+}
+
+impl App {
+    fn send_prompt(&mut self, outbound: &Outbound, mut params: Value) {
+        if params.pointer("/_meta/yi/requestId").is_none() {
+            let (pid, now) = (std::process::id(), yi_types::trace::now_us());
+            let id = format!("console-{pid}-{now}-{}", self.next_request);
+            params["_meta"] = json!({"yi": {"requestId": id}});
+        }
+        let kind = RequestKind::Prompt(Resend(params.clone()));
+        self.send_request(outbound, kind, "session/prompt", params);
+    }
+
+    pub(super) fn park_prompts(&mut self) {
+        (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+    }
+
+    /// The prompts a lost link left unanswered, in send order, each under its first request id.
+    pub(super) fn resend_prompts(&mut self, outbound: &Outbound) {
+        let lost =
+            (self.pending).extract_if(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+        let mut lost: Vec<_> = lost.collect();
+        lost.sort_by_key(|(id, _)| id.0);
+        for (_, pending) in lost {
+            if let RequestKind::Prompt(Resend(params)) = pending.kind {
+                self.send_prompt(outbound, params);
             }
         }
     }

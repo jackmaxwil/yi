@@ -48,7 +48,7 @@ macro_rules! panes {
                 match self {
                     Chat => Place::Chat,
                     Terminal | Logs | Trace | LanguageServers => Place::Shelf,
-                    Files | Agents | Findings | Assets | Containers | Vms | Daemons
+                    Files | Agents | Findings | Assets | Containers | Vms | Daemons | Hosts
                     | Plugins => Place::Side,
                     Changes | Code | Web | Remote | Report | Design | Debugger | Settings
                     | Themes | PluginKit | Script | IPython => Place::Work,
@@ -140,11 +140,12 @@ impl Opens {
 
 panes! {
     Chat "chat" "Chat" false, Files "files" "Files" false, Changes "changes" "Changes" false,
-    Code "code" "Code" false, Terminal "terminal" "Terminal" false, Web "web" "Web app" false,
+    Code "code" "Code" false, Terminal "terminal" "Terminal" false, Web "web" "Browser" false,
     Remote "remote" "Remote desktop" false, Report "report" "Report" false, Design "design" "Design" false,
     Agents "agents" "Agents" false, Trace "trace" "Trace" false, Logs "logs" "Logs" false,
     Findings "findings" "Findings" false, Assets "assets" "Assets" true,
     Containers "containers" "Containers" true, Vms "vms" "VMs" true, Daemons "daemons" "Daemons" true,
+    Hosts "hosts" "Hosts" true,
     Debugger "debugger" "Debugger" false, LanguageServers "lsp" "Language servers" true,
     Plugins "plugins" "Plugins" true, Settings "settings" "Settings" true, Themes "themes" "Themes" true,
     PluginKit "plugin-kit" "Plugin kit" false, Script "script" "Script" false, IPython "ipython" "IPython" false,

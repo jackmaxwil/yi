@@ -40,10 +40,29 @@ pub fn quota_exhausted(status: u16, body: &str, url: &str) -> bool {
             code.and_then(serde_json::Value::as_str)
                 .is_some_and(|code| CODES.contains(&code))
         });
+    let google = google_quota_exhausted(&parsed);
     let lower = body.to_lowercase();
     let worded =
         crate::compat::moonshot_url(url) && WORDING.iter().any(|words| lower.contains(words));
-    status == 429 && (coded || worded)
+    status == 429 && (coded || google || worded)
+}
+
+fn google_quota_exhausted(parsed: &serde_json::Value) -> bool {
+    if parsed
+        .pointer("/error/status")
+        .and_then(serde_json::Value::as_str)
+        != Some("RESOURCE_EXHAUSTED")
+    {
+        return false;
+    }
+    parsed
+        .pointer("/error/details")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|details| {
+            details.iter().any(|detail| {
+                detail.get("reason").and_then(serde_json::Value::as_str) == Some("QUOTA_EXHAUSTED")
+            })
+        })
 }
 
 pub fn is_retryable_status(status: u16) -> bool {
@@ -61,6 +80,80 @@ pub fn server_wait(retry_after_ms: Option<f64>, retry_after_secs: Option<f64>) -
     Some(Duration::from_micros(
         (whole * 1000.0).min(u64::MAX as f64) as u64
     ))
+}
+
+pub fn body_wait(body: &str) -> Option<Duration> {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let details = parsed
+        .pointer("/error/details")
+        .and_then(serde_json::Value::as_array)?;
+    for detail in details {
+        if let Some(delay) = detail
+            .get("retryDelay")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_google_duration)
+        {
+            return Some(delay);
+        }
+        if let Some(delay) = detail
+            .pointer("/metadata/quotaResetDelay")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_google_duration)
+        {
+            return Some(delay);
+        }
+    }
+    None
+}
+
+pub fn parse_google_duration(raw: &str) -> Option<Duration> {
+    let mut total_ms: f64 = 0.0;
+    let mut matched = false;
+    let mut number = String::new();
+    let mut unit = String::new();
+    let flush = |number: &mut String,
+                 unit: &mut String,
+                 total: &mut f64,
+                 matched: &mut bool|
+     -> Option<()> {
+        if number.is_empty() && unit.is_empty() {
+            return Some(());
+        }
+        let value = number.parse::<f64>().ok()?;
+        if !value.is_finite() || value < 0.0 {
+            return None;
+        }
+        let scale = match unit.as_str() {
+            "ms" => 1.0,
+            "s" => 1_000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            _ => return None,
+        };
+        *total += value * scale;
+        *matched = true;
+        number.clear();
+        unit.clear();
+        Some(())
+    };
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            if !unit.is_empty() {
+                flush(&mut number, &mut unit, &mut total_ms, &mut matched)?;
+            }
+            number.push(ch);
+        } else if ch.is_ascii_alphabetic() {
+            unit.push(ch.to_ascii_lowercase());
+        } else {
+            return None;
+        }
+    }
+    flush(&mut number, &mut unit, &mut total_ms, &mut matched)?;
+    if !matched || !total_ms.is_finite() || total_ms < 0.0 {
+        return None;
+    }
+    let micros = (total_ms.floor() * 1_000.0).min(u64::MAX as f64) as u64;
+    Some(Duration::from_micros(micros))
 }
 
 /// 0.5s * 2^attempt, capped at 8s: the wait when the provider named none.
@@ -112,5 +205,46 @@ mod tests {
             wait_for(1, server_wait(None, None), &policy),
             Ok(Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn google_duration_parses_seconds_minutes_hours_and_millis() {
+        assert_eq!(parse_google_duration("42s"), Some(Duration::from_secs(42)));
+        assert_eq!(
+            parse_google_duration("1.5s"),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(
+            parse_google_duration("2m30s"),
+            Some(Duration::from_secs(150))
+        );
+        assert_eq!(
+            parse_google_duration("1h5m10s"),
+            Some(Duration::from_secs(3910))
+        );
+        assert_eq!(
+            parse_google_duration("250ms"),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(parse_google_duration(""), None);
+        assert_eq!(parse_google_duration("10d"), None);
+    }
+
+    #[test]
+    fn body_wait_reads_google_retry_delay_and_quota_reset_delay() {
+        let retry_info = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"42s"}]}}"#;
+        assert_eq!(body_wait(retry_info), Some(Duration::from_secs(42)));
+        let reset_info = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetDelay":"2h15m"}}]}}"#;
+        assert_eq!(body_wait(reset_info), Some(Duration::from_secs(8100)));
+        assert_eq!(body_wait("not json"), None);
+    }
+
+    #[test]
+    fn google_resource_exhausted_with_quota_reason_is_quota_exhausted_not_rate_limit() {
+        let url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent";
+        let quota = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"reason":"QUOTA_EXHAUSTED"}]}}"#;
+        let burst = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}"#;
+        assert!(quota_exhausted(429, quota, url));
+        assert!(!quota_exhausted(429, burst, url));
     }
 }

@@ -134,6 +134,15 @@ pub enum Cell {
     Notice {
         text: String,
     },
+    /// The Hosts card: the snapshot `/host` took, and the note a switch left above it.
+    Hosts {
+        state: Box<yi_types::place_state::PlaceState>,
+        note: Option<String>,
+    },
+    SecretOutcome {
+        ok: bool,
+        text: String,
+    },
     Footer {
         text: String,
     },
@@ -476,6 +485,7 @@ impl ToolCell {
                 )));
             }
         }
+        body.extend(self.action_lines(inner, theme));
         let fold = (self.status, crate::section::head_rows(expanded));
         let mut rows = crate::card::card(Line::from(spans), &chips, body, width, theme, fold);
         for picture in self.pictures.iter().filter(|_| theme.run) {
@@ -765,6 +775,8 @@ impl Cell {
                 Cell::Agents(cells) => ("agents", cells.len()),
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
+                Cell::Hosts { state, .. } => ("hosts", state.hosts.len()),
+                Cell::SecretOutcome { text, .. } => ("outcome", text.len()),
                 Cell::Footer { text } => ("footer", text.len()),
                 Cell::Rule { .. } | Cell::Divider | Cell::Section(_) => ("rule", 0),
             };
@@ -805,6 +817,21 @@ impl Cell {
             Cell::Agents(cells) => crate::roster::cells(cells, width, theme),
             Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
             Cell::Notice { text } => callout(None, text, width, theme),
+            Cell::Hosts { state, note } => {
+                crate::hostcard::lines(state, note.as_deref(), width, theme)
+            }
+            Cell::SecretOutcome { ok, text } => {
+                let tone = if *ok { theme.success } else { theme.error };
+                let mark = if *ok { "✓" } else { "✕" };
+                wrap_line(
+                    &Line::from(Span::styled(
+                        format!("  {mark} {text}"),
+                        Style::default().fg(tone),
+                    )),
+                    width,
+                    "    ",
+                )
+            }
             Cell::Footer { text } => {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));
                 wrap_line(&line, width, "    ")

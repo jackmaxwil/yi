@@ -52,7 +52,14 @@ pub fn stamp(tokens: &Tokens) -> u64 {
 
 /// A token colour in Rune's linear light. Rune's own reader is the safe one: it never panics.
 pub fn colour(value: Rgba) -> Color {
-    rune::color::hex(&value.hex()).map_or(Color::TRANSPARENT, |colour| colour.alpha(value.a))
+    // Incident: a hex string written and parsed back per colour was a fifth of a view run.
+    let linear = |channel: u8| rune::color::srgb_decode(f32::from(channel) / 255.0);
+    Color {
+        r: linear(value.r),
+        g: linear(value.g),
+        b: linear(value.b),
+        a: value.a,
+    }
 }
 
 /// White at strength `a`: the record's tracks, fills and hairlines.
@@ -137,4 +144,21 @@ pub fn kit(tokens: &Tokens) -> Kit {
     );
     ty.mono = CODE_LINE;
     kit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::colour;
+    use yd_core::tokens::rgba;
+
+    /// A token draws the colour its `#rrggbb` names, read by Rune's own parser.
+    #[test]
+    fn a_token_colour_is_the_colour_its_hex_names() -> Result<(), String> {
+        for channel in 0..=255u8 {
+            let value = rgba(channel, 255 - channel, channel / 3, 0.4);
+            let named = rune::color::hex(&value.hex()).ok_or("no colour")?;
+            assert_eq!(colour(value), named.alpha(0.4), "{}", value.hex());
+        }
+        Ok(())
+    }
 }

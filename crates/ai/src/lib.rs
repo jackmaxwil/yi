@@ -13,6 +13,7 @@ mod delta;
 pub mod faux;
 pub mod kimi;
 pub use yi_oauth::flow::desktop_opener;
+pub use yi_oauth::tls;
 pub use yi_types::json_salvage;
 pub mod leak;
 pub mod openai;
@@ -23,7 +24,7 @@ pub mod recommend;
 pub mod refresh;
 pub mod request;
 pub mod retry;
-pub mod roots;
+pub use yi_oauth::roots;
 pub mod search;
 
 pub mod schema;

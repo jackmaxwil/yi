@@ -63,6 +63,7 @@ fn bind(
     let host = attach_runtime(
         &mut session,
         RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: ExecutionMode::Sequential,

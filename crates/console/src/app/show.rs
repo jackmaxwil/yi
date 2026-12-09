@@ -148,6 +148,11 @@ impl App {
             .is_none_or(|at| self.clock.since(at) >= IDLE);
         let front = params.strength == AcpShowStrength::Front && idle;
         let (zone, home) = (self.state.zone, self.state.focused_pane_id());
+        if let Shown::File(path, _) | Shown::PageFile(path) = &thing
+            && let Some(off) = self.show_off(path)
+        {
+            return refused(&off);
+        }
         let (done, waits) = match thing {
             Shown::File(path, line) => {
                 let Some(path) = path.to_str() else {
@@ -232,7 +237,12 @@ impl App {
         Ok(url)
     }
 
-    fn show_job(&mut self, session: &SessionId, job: u64, front: bool) -> Result<(), String> {
+    pub(super) fn show_job(
+        &mut self,
+        session: &SessionId,
+        job: u64,
+        front: bool,
+    ) -> Result<(), String> {
         let open = self.tab_pane(|content| {
             matches!(content, PaneContent::Terminal(pty)
                 if pty.watching().is_some_and(|watch| watch.session == *session && watch.job == job))

@@ -10,6 +10,10 @@ pub struct CheckpointData {
     /// On `Undo` only: the tree the restore left, so a redo moves only what the undo moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// The `main` lane's leaf when the capture ran, so a turn pairs with the conversation it
+    /// opened on even after a rewind moved the lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<String>,
 }
 
 /// `Undo` marks the state a restore replaced, which is what makes `yi undo`

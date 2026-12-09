@@ -1,12 +1,14 @@
 //! Socket IO threads for the daemon connection, deliberately dumb: every protocol decision
 //! lives in the synchronous app loop, where the drive harness exercises it deterministically.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -17,6 +19,8 @@ const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const READ_CHUNK: usize = 64 * 1024;
 const BACKOFF_START: Duration = Duration::from_millis(250);
 const BACKOFF_CAP: Duration = Duration::from_secs(2);
+const STDERR_GRACE: Duration = Duration::from_millis(200);
+const STDERR_CAP: u64 = 1024 * 1024;
 
 pub enum ClientEvent {
     Connected,
@@ -80,14 +84,123 @@ pub fn events() -> (SyncSender<ClientEvent>, Receiver<ClientEvent>) {
 
 pub type RespawnDaemon = Arc<dyn Fn() + Send + Sync>;
 
+/// Where the daemon's lines come from: its socket on this machine, or a program whose stdin and
+/// stdout carry them, such as `ssh <host> yi attach`; each reconnect runs the program again.
+#[derive(Debug, Clone)]
+pub enum Dial {
+    Socket(PathBuf),
+    Program(Vec<OsString>),
+}
+
+/// One dialed link; `said` holds why a program's link ended, set before its stream closes.
+struct Linked {
+    stream: UnixStream,
+    said: Option<Arc<Mutex<Option<String>>>>,
+}
+
+impl Dial {
+    fn connect(&self) -> std::io::Result<Linked> {
+        match self {
+            Self::Socket(socket) => {
+                UnixStream::connect(socket).map(|stream| Linked { stream, said: None })
+            }
+            Self::Program(argv) => bridge(argv),
+        }
+    }
+}
+
+/// A socket pair stands in for the daemon socket, so the IO threads stay one shape; the program's
+/// exit status and the tail of its stderr become the disconnect reason.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the link to another machine's daemon is the ssh program the user's own config drives"
+)]
+fn bridge(argv: &[OsString]) -> std::io::Result<Linked> {
+    let missing = || std::io::Error::other("the link program has no argv");
+    let (program, rest) = argv.split_first().ok_or_else(missing)?;
+    let mut child = Command::new(program)
+        .args(rest)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (Some(mut stdin), Some(mut stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(std::io::Error::other(
+            "the link program's pipes were not opened",
+        ));
+    };
+    let (near, far) = UnixStream::pair()?;
+    let mut up = far.try_clone()?;
+    std::thread::spawn(move || relay(&mut up, &mut stdin));
+    let last = Arc::new(Mutex::new(None::<String>));
+    let heard = Arc::clone(&last);
+    let errors = std::thread::spawn(move || {
+        let stderr = std::io::BufReader::new(stderr.take(STDERR_CAP));
+        for line in std::io::BufRead::lines(stderr).map_while(Result::ok) {
+            if let (false, Ok(mut slot)) = (line.trim().is_empty(), heard.lock()) {
+                *slot = Some(line.trim().to_owned());
+            }
+        }
+    });
+    let said = Arc::new(Mutex::new(None));
+    let tell = Arc::clone(&said);
+    std::thread::spawn(move || {
+        relay(&mut stdout, &far);
+        let status = child.wait();
+        // An OpenSSH ControlPersist master can inherit stderr and hold it open, so the reason is
+        // the last line read within a moment of the exit, never a read to EOF.
+        let since = Instant::now();
+        while !errors.is_finished() && since.elapsed() < STDERR_GRACE {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let line = last.lock().ok().and_then(|mut slot| slot.take());
+        let reason = match (status, line) {
+            (Ok(status), Some(line)) => format!("{line} (link {status})"),
+            (Ok(status), None) => format!("link {status}"),
+            (Err(error), _) => format!("link: {error}"),
+        };
+        if let Ok(mut slot) = tell.lock() {
+            *slot = Some(reason);
+        }
+        let _ = far.shutdown(std::net::Shutdown::Both);
+    });
+    Ok(Linked {
+        stream: near,
+        said: Some(said),
+    })
+}
+
+/// Each chunk is flushed as it arrives. Incident: `io::copy` between a pipe and a socket is
+/// `splice(2)` on Linux, and on the forge's runner it held a short reply back until more came.
+fn relay(mut from: impl Read, mut to: impl Write) {
+    let mut chunk = vec![0_u8; READ_CHUNK];
+    loop {
+        match from.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(read) => {
+                let sent = chunk
+                    .get(..read)
+                    .map(|bytes| to.write_all(bytes).and_then(|()| to.flush()));
+                if !matches!(sent, Some(Ok(()))) {
+                    return;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
 /// Spawn the IO threads; the bounded event queue backpressures the
 /// socket when the UI lags, never growing a queue.
 pub fn spawn(socket: PathBuf, event_tx: SyncSender<ClientEvent>) -> (Outbound, ClientThreads) {
-    spawn_restarting(socket, event_tx, None)
+    spawn_restarting(Dial::Socket(socket), event_tx, None)
 }
 
 pub fn spawn_restarting(
-    socket: PathBuf,
+    dial: Dial,
     event_tx: SyncSender<ClientEvent>,
     respawn: Option<RespawnDaemon>,
 ) -> (Outbound, ClientThreads) {
@@ -105,7 +218,7 @@ pub fn spawn_restarting(
     let reader_shutdown = Arc::clone(&shutdown);
     let reader = std::thread::spawn(move || {
         reader_loop(
-            &socket,
+            &dial,
             &event_tx,
             &stream_tx,
             &reader_shutdown,
@@ -146,7 +259,7 @@ pub fn spawn_input(
 }
 
 fn reader_loop(
-    socket: &PathBuf,
+    dial: &Dial,
     events: &SyncSender<ClientEvent>,
     streams: &std::sync::mpsc::Sender<UnixStream>,
     shutdown: &AtomicBool,
@@ -156,7 +269,7 @@ fn reader_loop(
     let mut backoff = BACKOFF_START;
     let mut spawn_attempted = false;
     while !shutdown.load(Ordering::SeqCst) {
-        let stream = UnixStream::connect(socket).or_else(|error| {
+        let linked = dial.connect().or_else(|error| {
             if let Some(respawn) = respawn
                 && !spawn_attempted
                 && !shutdown.load(Ordering::SeqCst)
@@ -164,12 +277,12 @@ fn reader_loop(
             {
                 spawn_attempted = true;
                 respawn();
-                return UnixStream::connect(socket);
+                return dial.connect();
             }
             Err(error)
         });
-        let stream = match stream {
-            Ok(stream) => stream,
+        let Linked { stream, said } = match linked {
+            Ok(linked) => linked,
             Err(error) => {
                 if events
                     .send(ClientEvent::Disconnected {
@@ -200,7 +313,10 @@ fn reader_loop(
             return;
         }
         let connected_at = Instant::now();
-        let reason = read_frames(&stream, events, shutdown);
+        let mut reason = read_frames(&stream, events, shutdown);
+        if let Some(told) = said.and_then(|said| said.lock().ok()?.take()) {
+            reason = told;
+        }
         // Incident: closing both halves here dropped a request queued just before quit; on
         // shutdown the writer closes the socket once its queue is flushed.
         if !shutdown.load(Ordering::SeqCst) {
@@ -333,6 +449,60 @@ fn sleep_interruptible(total: Duration, shutdown: &AtomicBool) {
     }
 }
 
+/// Why [`ask`] has no answer: the daemon answered with an error, or no daemon answered at all.
+#[derive(Debug)]
+pub enum Unanswered {
+    Refused(String),
+    Unreached(String),
+}
+
+/// One request over a fresh link and its answer, asked before the console opens. A link that ends
+/// first is named by why it ended.
+pub fn ask(dial: &Dial, method: &str, params: Value, wait: Duration) -> Result<Value, Unanswered> {
+    let unreached = Unanswered::Unreached;
+    let Linked { stream, said } = dial
+        .connect()
+        .map_err(|error| unreached(error.to_string()))?;
+    let frame =
+        serde_json::json!({"jsonrpc": "2.0", "id": "ask", "method": method, "params": params});
+    (stream.set_read_timeout(Some(wait)))
+        .and_then(|()| (&stream).write_all(format!("{frame}\n").as_bytes()))
+        .map_err(|error| unreached(error.to_string()))?;
+    let cap = u64::try_from(MAX_FRAME_BYTES).unwrap_or(u64::MAX);
+    let lines = std::io::BufReader::new(&stream).take(cap);
+    for line in std::io::BufRead::lines(lines) {
+        let Ok(line) = line else {
+            let silent = format!("no answer to {method} within {} s", wait.as_secs());
+            return Err(unreached(silent));
+        };
+        let Ok(answer) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if answer.get("id").and_then(Value::as_str) != Some("ask") {
+            continue;
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return match answer.get("error") {
+            Some(error) => Err(Unanswered::Refused(
+                error["message"].as_str().unwrap_or("an error").to_owned(),
+            )),
+            None => Ok(answer.get("result").cloned().unwrap_or_default()),
+        };
+    }
+    let since = Instant::now();
+    loop {
+        let reason = said.as_ref().and_then(|said| said.lock().ok()?.clone());
+        match reason {
+            Some(reason) => return Err(unreached(reason)),
+            None if since.elapsed() > STDERR_GRACE.saturating_mul(4) || said.is_none() => {
+                let closed = format!("the link closed before {method} was answered");
+                return Err(unreached(closed));
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,7 +519,8 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
         });
         let (event_tx, events) = events();
-        let (outbound, _threads) = spawn_restarting(socket.clone(), event_tx, Some(respawn));
+        let (outbound, _threads) =
+            spawn_restarting(Dial::Socket(socket.clone()), event_tx, Some(respawn));
         let mut failed = 0;
         while failed < 3 {
             if let ClientEvent::Disconnected { .. } =
@@ -361,6 +532,54 @@ mod tests {
         outbound.shutdown();
         assert_eq!(calls.load(Ordering::SeqCst), 1, "three failed connects");
         Ok(())
+    }
+
+    fn program(argv: &[&str]) -> Dial {
+        Dial::Program(argv.iter().map(Into::into).collect())
+    }
+
+    /// Dies with `--on HOST` mute: a frame sent into the link program must come back out of it.
+    #[test]
+    fn a_program_link_carries_frames_both_ways() -> Result<(), Box<dyn std::error::Error>> {
+        let (event_tx, events) = events();
+        let (outbound, _threads) = spawn_restarting(program(&["cat"]), event_tx, None);
+        let frame = serde_json::json!({"jsonrpc": "2.0", "id": "echo", "method": "initialize"});
+        let mut sent = false;
+        loop {
+            match events.recv_timeout(Duration::from_secs(10))? {
+                ClientEvent::Connected if !sent => sent = outbound.send(&frame),
+                ClientEvent::Frame(echoed) => {
+                    outbound.shutdown();
+                    assert_eq!(echoed, frame);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Dies with a refused ssh shown as "daemon closed the socket": the status line must carry the
+    /// link program's exit and its last stderr line, which is the only place ssh says why.
+    #[test]
+    fn a_link_program_that_exits_is_named_by_its_stderr() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let refused = "ssh: connect to host forge port 22: Connection refused";
+        let script = format!("echo '{refused}' >&2; exit 255");
+        let (event_tx, events) = events();
+        let (outbound, _threads) =
+            spawn_restarting(program(&["sh", "-c", &script]), event_tx, None);
+        loop {
+            if let ClientEvent::Disconnected { reason } =
+                events.recv_timeout(Duration::from_secs(10))?
+            {
+                outbound.shutdown();
+                assert!(
+                    reason.contains(refused) && reason.contains("255"),
+                    "{reason}"
+                );
+                return Ok(());
+            }
+        }
     }
 
     /// Only a link that outlived the backoff cap re-arms the respawn and resets the backoff.

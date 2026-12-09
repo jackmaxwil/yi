@@ -636,6 +636,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         let hook = on_compacted.clone();
         let failed = parts.clone();
         let elided = parts.clone();
+        let paused = parts.clone();
         let announce = Arc::clone(&shared);
         config.maybe_compact = Some(crate::compaction::loop_hook(
             compactor,
@@ -667,6 +668,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
                 elided: Arc::new(move |elision| {
                     queue_compaction_notice(&elided, &elision.to_string())
                 }),
+                notice: Arc::new(move |text| queue_compaction_notice(&paused, text)),
             },
         ));
     }
@@ -1067,6 +1069,88 @@ mod tests {
         settle(parts, true).await;
         assert_eq!(session.status(), Status::Idle);
         assert_eq!(shared.steer.lock().map_err(|_| "queue poisoned")?.len(), 1);
+        Ok(())
+    }
+
+    /// Dies with a steer the person took back still delivering: up arrow loads it into the box to
+    /// edit, so the queue must not also hand it to the run.
+    #[tokio::test]
+    async fn unsteer_takes_back_a_steer_no_run_has_read() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        assert!(session.unsteer("one more thing"));
+        assert_eq!(
+            parts
+                .shared
+                .steer
+                .lock()
+                .map_err(|_| "queue poisoned")?
+                .len(),
+            0,
+            "the queue still holds the message the person is editing"
+        );
+        assert!(
+            !session.unsteer("one more thing"),
+            "a second take-back found a message that was already gone"
+        );
+        Ok(())
+    }
+
+    /// Dies with a take-back reaching a steer the run already read: the person would edit and
+    /// resend a message the model already has.
+    #[tokio::test]
+    async fn unsteer_refuses_a_steer_the_run_already_read() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let taken = owed(&parts.shared, true, true);
+        assert!(taken.is_some(), "the run read nothing to test against");
+        assert!(!session.unsteer("one more thing"));
+        Ok(())
+    }
+
+    /// Dies with a take-back reaching a host note worded like a prompt: only the person's own
+    /// message is the one they can be editing.
+    #[tokio::test]
+    async fn unsteer_leaves_a_host_note_of_the_same_words() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let note =
+            AgentMessage::host_text(yi_types::message::HostSource::Notice, "one more thing", 0);
+        parts
+            .shared
+            .steer
+            .lock()
+            .map_err(|_| "queue poisoned")?
+            .push_back(Queued::new(note, false, None));
+        assert!(session.unsteer("one more thing"));
+        assert_eq!(
+            parts
+                .shared
+                .steer
+                .lock()
+                .map_err(|_| "queue poisoned")?
+                .len(),
+            1,
+            "a host note was taken back in place of the person's message"
+        );
+        Ok(())
+    }
+
+    /// Dies with a take-back dropping a queued message whose picture the box cannot hold: the
+    /// words come back and the picture is gone.
+    #[tokio::test]
+    async fn unsteer_leaves_a_steer_carrying_a_picture() -> TestResult {
+        let session = session(1);
+        let parts = running_with_a_steer(&session)?;
+        let picture = ("AAAA".to_owned(), "image/png".to_owned());
+        let with = AgentMessage::user_input_with_images("look at this", [picture]);
+        parts
+            .shared
+            .steer
+            .lock()
+            .map_err(|_| "queue poisoned")?
+            .push_back(Queued::new(with, false, None));
+        assert!(!session.unsteer("look at this"));
         Ok(())
     }
 
