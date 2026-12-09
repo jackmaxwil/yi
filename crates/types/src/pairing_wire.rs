@@ -15,6 +15,11 @@ pub const PAIR_PROLOGUE: &[u8] = b"yi pair v1";
 /// The connect prologue is this, then the client's 32-byte public key.
 pub const CONNECT_PROLOGUE: &[u8] = b"yi kk v1";
 
+/// The code is first stretched, PBKDF2-HMAC-SHA256 under this salt; HKDF takes the 32-byte output.
+pub const STRETCH_SALT: &[u8] = b"yi pairing code v2";
+/// One stretch took 0.29 s in the dist binary on an M4 Max core (6.95 M rounds/s), 2026-12-09.
+pub const STRETCH_ROUNDS: u32 = 2_000_000;
+
 pub const HKDF_SALT: &[u8] = b"yi pairing v1";
 pub const HKDF_INFO_PSK: &[u8] = b"psk";
 pub const HKDF_INFO_RENDEZVOUS: &[u8] = b"rendezvous";

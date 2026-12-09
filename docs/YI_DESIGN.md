@@ -1589,7 +1589,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `zeromq` | `tokio-runtime`, `tcp-transport` | kernel | Jupyter DEALER/SUB channels | `zmq`: libzmq FFI |
 | `hmac` | — | kernel | Jupyter message signing | — |
 | `snow` | `default-resolver` | acp | Noise `XXpsk3` pairing keyed by a typed code, then Noise `KK` between pinned keys, for a host reached through the relay (#2773); pulls RustCrypto's `chacha20poly1305`, `aes-gcm`, `blake2` and `curve25519-dalek` 4, and `rand_core` 0.6 beside zeromq's 0.9 (a `deny.toml` skip) | `rustls` with pinned raw public keys: a TLS stack and its certificate plumbing for a two-party exchange, with no pre-shared-key mode to bind the typed code |
-| `ring` | — | acp | HKDF-SHA256 from the typed code to the pre-shared key and the rendezvous id, SHA-256 of a host key, and the system random source for codes; already linked through `ureq`'s TLS | the `hkdf` crate: a new crate where `ring` already ships |
+| `ring` | — | acp | PBKDF2-HMAC-SHA256 (the slow step), then HKDF-SHA256, from the typed code to the pre-shared key and the rendezvous id, SHA-256 of a host key, and the system random source for codes; already linked through `ureq`'s TLS | the `hkdf` crate: a new crate where `ring` already ships |
 | `sha2` | — | types, oauth, permission, runtime, kernel | message signing, permission digests, PKCE, plan digests, the release digest | — |
 | `xxhash-rust` | `xxh32` | tools | hashline tags | — |
 | `globset` | — | permission, tools, runtime | permission patterns, file tools | `glob`: no brace sets |

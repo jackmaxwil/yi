@@ -6,7 +6,7 @@ description: >
 ---
 
 Usage on the host: `yi serve --relay` (yi-host starts it so), `yi daemon pair` prints
-`Pairing code:  7K4-M2P-9QX-RB2-T6H     (expires in 10 minutes)`, `yi daemon unpair <name>`,
+`Pairing code:  7K4M-2P9Q     (expires in 10 minutes)`, `yi daemon unpair <name>`,
 `yi daemon status` prints one row: `relay: waiting at <address> for paired laptops`, or the last
 error and when it tries again (1 s doubling to 60 s), or `relay: off`.
 On the laptop: `yi host pair [code]` (asks for the code when it is not given), `yi host forget
@@ -17,7 +17,7 @@ Config: `relay.url` (`host:port`, both sides), `hosts.<name>.noiseKey` (written 
 Keys: `~/.yi/keys/daemon.json` and `~/.yi/keys/client.json`, mode 0600; the host's list of
 paired laptops is `~/.yi/paired.json`.
 
-- The code is fifteen characters, lives ten minutes and works once: any attempt, right or wrong,
+- The code is eight characters, lives ten minutes and works once: any attempt, right or wrong,
   uses it up. Case, dashes and spaces do not matter; O reads as 0 and I or L as 1.
 - "no host is waiting under this id": the code is wrong, already used or expired, or the host's
   daemon is not running with `--relay`. Run `yi daemon pair` on the host for a new code.
@@ -30,7 +30,10 @@ paired laptops is `~/.yi/paired.json`.
   tripped and is named; the relay's own log says the same. Close stray connections, or reconnect.
 - "no host is named <name>" after `yi host forget`: the laptop dropped the host's key; pair again.
 - Trust: the typed code proves both ends the first time (Noise XXpsk3), then pinned keys do
-  (Noise KK). The relay sees only ciphertext and which keys talk when; it cannot read, change or
-  pair. Whoever reads the host's screen within the ten minutes can pair.
+  (Noise KK). The relay sees only ciphertext and which keys talk when; it cannot read or change
+  it. Whoever reads the host's screen within the ten minutes can pair. The code passes a slow step
+  (PBKDF2, about 0.3 s) before any key or id, so guessing it from the relay id costs that per guess;
+  but the relay, or anyone on its path, who once spends about 8 GPU-years tabling every code can
+  pair first.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
   command.

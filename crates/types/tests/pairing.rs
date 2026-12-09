@@ -22,35 +22,34 @@ fn the_key_and_paired_files_round_trip_byte_for_byte() -> TestResult {
     Ok(())
 }
 
+/// The fifteen-character answer of the first pairing release still parses; a code now shows as
+/// two groups of four.
 #[test]
-fn the_pair_code_answer_parses_and_shows_in_groups_of_three() -> TestResult {
+fn the_pair_code_answer_parses_and_a_code_shows_in_two_groups_of_four() -> TestResult {
     let answer: PairCodeResult =
         serde_json::from_str(include_str!("fixtures/pair-code-result-v1.json"))?;
     assert_eq!(answer.expires_in_secs, 600);
-    assert_eq!(answer.code.to_string(), "R1G-1VB-JR0-PCQ-GA2");
+    assert_eq!(answer.code.as_str(), "R1G1VBJR0PCQGA2");
+    assert_eq!(PairingCode::parse("7k4m2p9q")?.to_string(), "7K4M-2P9Q");
     Ok(())
 }
 
 #[test]
 fn a_typed_code_is_read_as_a_person_types_it() -> TestResult {
-    let shown = PairingCode::parse("R1G1VBJR0PCQGA2")?;
-    for typed in [
-        "r1g-1vb-jr0-pcq-ga2",
-        "R1G 1VB JR0 PCQ GA2",
-        "rIg-lvb-jrO-pcq-ga2",
-    ] {
+    let shown = PairingCode::parse("R1G10PCQ")?;
+    for typed in ["r1g1-0pcq", "R1G1 0PCQ", "rIgl-Opcq"] {
         assert_eq!(PairingCode::parse(typed)?, shown, "{typed}");
     }
     assert!(
-        PairingCode::parse("R1G-1VB-JR0-PCQ-GA").is_err(),
-        "fourteen characters were taken"
+        PairingCode::parse("R1G1-0PC").is_err(),
+        "seven characters were taken"
     );
     assert!(
-        PairingCode::parse("R1G-1VB-JR0-PCQ-GA2X").is_err(),
-        "sixteen characters were taken"
+        PairingCode::parse("R1G1-0PCQX").is_err(),
+        "nine characters were taken"
     );
     assert!(
-        PairingCode::parse("U1G-1VB-JR0-PCQ-GA2").is_err(),
+        PairingCode::parse("U1G1-0PCQ").is_err(),
         "U is not in the alphabet"
     );
     Ok(())
@@ -58,14 +57,10 @@ fn a_typed_code_is_read_as_a_person_types_it() -> TestResult {
 
 /// The expected codes come from a Python big-integer reading of the same bytes, not from this code.
 #[test]
-fn a_code_takes_the_first_75_random_bits_in_crockford_base32() {
-    let code =
-        PairingCode::from_random([0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab]);
-    assert_eq!(code.as_str(), "VTPVXVR14D2PF2D");
-    assert_eq!(
-        PairingCode::from_random([0xff; 10]).as_str(),
-        "ZZZZZZZZZZZZZZZ"
-    );
+fn a_code_takes_the_40_random_bits_in_crockford_base32() {
+    let code = PairingCode::from_random([0xde, 0xad, 0xbe, 0xef, 0x01]);
+    assert_eq!(code.as_str(), "VTPVXVR1");
+    assert_eq!(PairingCode::from_random([0xff; 5]).as_str(), "ZZZZZZZZ");
 }
 
 #[test]
@@ -81,31 +76,42 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
     use yi_types::pairing_wire::{
         CONNECT_PROLOGUE, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT, HOST_RENDEZVOUS_PREFIX,
         JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST, PAIR_PROLOGUE,
-        host_rendezvous, join_line,
+        STRETCH_ROUNDS, STRETCH_SALT, host_rendezvous, join_line,
     };
-    let doc: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/pairing-channel-v1.json"))?;
-    let host = NoiseKey::parse(doc["host"]["public"].as_str().unwrap_or_default())?;
-    let id = host_rendezvous(&host);
-    assert_eq!(Some(id.as_str()), doc["host"]["rendezvous"].as_str());
-    assert_eq!(
-        join_line(JOIN_ROLE_HOST, JOIN_PURPOSE_CONNECT, &id),
-        format!("YI-RELAY 1 host connect {id}\n")
-    );
-    let label = |name: &str| {
-        doc["labels"][name]
-            .as_str()
-            .unwrap_or_default()
-            .as_bytes()
-            .to_vec()
-    };
-    assert_eq!(PAIR_PROLOGUE, label("pairPrologue"));
-    assert_eq!(CONNECT_PROLOGUE, label("connectPrologue"));
-    assert_eq!(HKDF_SALT, label("hkdfSalt"));
-    assert_eq!(HKDF_INFO_PSK, label("hkdfInfoPsk"));
-    assert_eq!(HKDF_INFO_RENDEZVOUS, label("hkdfInfoRendezvous"));
-    assert_eq!(HOST_RENDEZVOUS_PREFIX, label("hostRendezvousPrefix"));
-    assert_eq!(JOIN_OK.as_bytes(), label("joinOk"));
-    assert_eq!(JOIN_REFUSED_PREFIX.as_bytes(), label("joinRefusedPrefix"));
+    for recorded in [
+        include_str!("fixtures/pairing-channel-v1.json"),
+        include_str!("fixtures/pairing-channel-v2.json"),
+    ] {
+        let doc: serde_json::Value = serde_json::from_str(recorded)?;
+        let host = NoiseKey::parse(doc["host"]["public"].as_str().unwrap_or_default())?;
+        let id = host_rendezvous(&host);
+        assert_eq!(Some(id.as_str()), doc["host"]["rendezvous"].as_str());
+        assert_eq!(
+            join_line(JOIN_ROLE_HOST, JOIN_PURPOSE_CONNECT, &id),
+            format!("YI-RELAY 1 host connect {id}\n")
+        );
+        let label = |name: &str| {
+            doc["labels"][name]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec()
+        };
+        assert_eq!(PAIR_PROLOGUE, label("pairPrologue"));
+        assert_eq!(CONNECT_PROLOGUE, label("connectPrologue"));
+        assert_eq!(HKDF_SALT, label("hkdfSalt"));
+        assert_eq!(HKDF_INFO_PSK, label("hkdfInfoPsk"));
+        assert_eq!(HKDF_INFO_RENDEZVOUS, label("hkdfInfoRendezvous"));
+        assert_eq!(HOST_RENDEZVOUS_PREFIX, label("hostRendezvousPrefix"));
+        assert_eq!(JOIN_OK.as_bytes(), label("joinOk"));
+        assert_eq!(JOIN_REFUSED_PREFIX.as_bytes(), label("joinRefusedPrefix"));
+        if doc["version"] == 2 {
+            assert_eq!(STRETCH_SALT, label("stretchSalt"));
+            assert_eq!(
+                Some(u64::from(STRETCH_ROUNDS)),
+                doc["labels"]["stretchRounds"].as_u64()
+            );
+        }
+    }
     Ok(())
 }

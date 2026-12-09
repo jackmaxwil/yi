@@ -114,6 +114,11 @@ debug = false
 # load and compile each grammar inside the frame that first showed it, so `just dev` read a
 # chat switch as a quarter second the shipped binary spends 8 ms on. Yi's own crates stay
 # unoptimized for debugging.
+# The pairing code's two-million-round PBKDF2 took 7 s or more a stretch unoptimized, against
+# 0.2 s optimized, so each pairing test spent most of a minute in it.
+[profile.dev.package.ring]
+opt-level = 3
+
 [profile.dev.package.syntect]
 opt-level = 3
 

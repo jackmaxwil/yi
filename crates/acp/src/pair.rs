@@ -1,6 +1,7 @@
 //! The laptop-to-host channel: pairing is Noise `XXpsk3` keyed by the typed code, every later
 //! connection Noise `KK` between pinned keys, over the stream the relay joined; ACP runs inside.
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,7 +13,8 @@ pub use yi_types::pairing_wire::host_rendezvous;
 use yi_types::pairing_wire::{
     CONNECT_PROLOGUE, FRAME_MAX as FRAME, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT,
     NOISE_CONNECT as KK, NOISE_PAIR as PAIR, OPEN_CONNECT, OPEN_PAIR, PAIR_PROLOGUE, PSK_POSITION,
-    RELAY_FRAME_MARK, TAG_LEN as TAG, VERDICT_GO as GO, VERDICT_REFUSED as REFUSED,
+    RELAY_FRAME_MARK, STRETCH_ROUNDS, STRETCH_SALT, TAG_LEN as TAG, VERDICT_GO as GO,
+    VERDICT_REFUSED as REFUSED,
 };
 pub const CODE_LIFE: Duration = Duration::from_secs(600);
 const HANDSHAKE: Duration = Duration::from_secs(30);
@@ -131,11 +133,26 @@ fn start(builder: Builder<'_>, initiator: bool) -> Result<HandshakeState, String
     built.map_err(|error| error.to_string())
 }
 
+/// Invariant: every value made from the code passes the slow stretch first, so a relay that sees
+/// the id pays one stretch per guessed code.
 fn derive(code: &PairingCode, info: &'static [u8]) -> Result<[u8; 32], String> {
+    let rounds = NonZeroU32::new(STRETCH_ROUNDS).ok_or("the stretch has no rounds")?;
+    let mut stretched = [0u8; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        rounds,
+        STRETCH_SALT,
+        code.as_str().as_bytes(),
+        &mut stretched,
+    );
+    expand(&stretched, info)
+}
+
+fn expand(secret: &[u8], info: &'static [u8]) -> Result<[u8; 32], String> {
     let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, HKDF_SALT);
     let mut out = [0u8; 32];
     let info = [info];
-    salt.extract(code.as_str().as_bytes())
+    salt.extract(secret)
         .expand(&info, ring::hkdf::HKDF_SHA256)
         .and_then(|okm| okm.fill(&mut out))
         .map_err(|_| "HKDF refused a 32-byte key".to_owned())?;
@@ -152,7 +169,7 @@ pub fn pairing_rendezvous(code: &PairingCode) -> Result<String, String> {
 }
 
 pub fn mint() -> Result<PairingCode, String> {
-    let mut bytes = [0u8; 10];
+    let mut bytes = [0u8; 5];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| "the system random source failed".to_owned())?;
     Ok(PairingCode::from_random(bytes))
@@ -574,7 +591,7 @@ mod tests {
         let (host_home, laptop_home) = (home("wrong-host")?, home("wrong-laptop")?);
         let pairing = Pairing::default();
         let _shown = pairing.mint()?;
-        let typed = PairingCode::parse("000-000-000-000-000")?;
+        let typed = PairingCode::parse("0000-0000")?;
         let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &typed).await;
         assert!(served.is_err(), "the host accepted a wrong code");
         assert!(
@@ -660,6 +677,17 @@ mod tests {
             connect(laptop_end, &laptop_home, &host_key),
         );
         assert!(served.is_err(), "an unpaired client still connected");
+        Ok(())
+    }
+
+    /// Dies when the relay id or the handshake key is the code's HKDF alone, which a relay that
+    /// sees the id can search through all eight-character codes in seconds.
+    #[test]
+    fn nothing_the_relay_sees_is_the_codes_hkdf_alone() -> TestResult {
+        let code = PairingCode::parse("7K4M-2P9Q")?;
+        let fast = |info| expand(code.as_str().as_bytes(), info).map(|id| hex(&id));
+        assert_ne!(pairing_rendezvous(&code)?, fast(HKDF_INFO_RENDEZVOUS)?);
+        assert_ne!(hex(&derive(&code, HKDF_INFO_PSK)?), fast(HKDF_INFO_PSK)?);
         Ok(())
     }
 
