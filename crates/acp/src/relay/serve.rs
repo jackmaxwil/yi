@@ -11,7 +11,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use yi_types::pairing_wire::{JOIN_ID_MAX, JOIN_MAGIC, JOIN_OK, JOIN_REFUSED_PREFIX, JOIN_VERSION};
+use yi_types::pairing_wire::{
+    JOIN_ID_MAX, JOIN_MAGIC, JOIN_OK, JOIN_REFUSED_PREFIX, JOIN_VERSION, RELAY_FRAME_MARK,
+};
 
 use super::{Purpose, Role, read_line};
 
@@ -226,7 +228,7 @@ async fn notice(write: &mut (impl AsyncWrite + Unpin), why: &str) -> std::io::Re
     let text = why.as_bytes();
     let len = u16::try_from(text.len()).unwrap_or(u16::MAX);
     let text = text.get(..usize::from(len)).unwrap_or_default();
-    write.write_all(&[0, 0]).await?;
+    write.write_all(&RELAY_FRAME_MARK).await?;
     write.write_all(&len.to_be_bytes()).await?;
     write.write_all(text).await?;
     write.shutdown().await
@@ -248,10 +250,10 @@ where
             let _ = write.shutdown().await;
             return Ok(());
         }
-        let size = u16::from_be_bytes(len);
-        if size == 0 {
+        if len == RELAY_FRAME_MARK {
             return Err("a client sent an empty frame, which only the relay sends".to_owned());
         }
+        let size = u16::from_be_bytes(len);
         let mut body = vec![0u8; usize::from(size)];
         if read.read_exact(&mut body).await.is_err() {
             let _ = write.shutdown().await;

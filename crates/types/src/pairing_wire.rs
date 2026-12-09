@@ -8,7 +8,7 @@ use crate::pairing::NoiseKey;
 pub const NOISE_PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 pub const NOISE_CONNECT: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
 
-/// Both patterns take the code's key at message 3 of the pairing handshake.
+/// The pairing pattern (XX) takes the code's key at message 3; the connect pattern (KK) takes none.
 pub const PSK_POSITION: u8 = 3;
 
 pub const PAIR_PROLOGUE: &[u8] = b"yi pair v1";
@@ -33,7 +33,8 @@ pub const OPEN_CONNECT: u8 = 2;
 pub const VERDICT_GO: u8 = 0;
 pub const VERDICT_REFUSED: u8 = 1;
 
-const HOST_RENDEZVOUS_PREFIX: &[u8] = b"yi host v1";
+/// The host rendezvous id is hex SHA-256 of this, then the host's 32-byte public key.
+pub const HOST_RENDEZVOUS_PREFIX: &[u8] = b"yi host v1";
 
 /// The join line is `YI-RELAY 1 <role> <purpose> <id>\n`; the relay answers `ok` or `refused <why>`.
 pub const JOIN_MAGIC: &str = "YI-RELAY";

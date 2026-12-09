@@ -79,7 +79,9 @@ fn a_key_that_is_not_64_hex_digits_is_refused() {
 fn the_recorded_channel_names_the_constants_a_second_client_reads()
 -> Result<(), Box<dyn std::error::Error>> {
     use yi_types::pairing_wire::{
-        JOIN_PURPOSE_CONNECT, JOIN_ROLE_HOST, host_rendezvous, join_line,
+        CONNECT_PROLOGUE, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT, HOST_RENDEZVOUS_PREFIX,
+        JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST, PAIR_PROLOGUE,
+        host_rendezvous, join_line,
     };
     let doc: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/pairing-channel-v1.json"))?;
@@ -90,5 +92,20 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
         join_line(JOIN_ROLE_HOST, JOIN_PURPOSE_CONNECT, &id),
         format!("YI-RELAY 1 host connect {id}\n")
     );
+    let label = |name: &str| {
+        doc["labels"][name]
+            .as_str()
+            .unwrap_or_default()
+            .as_bytes()
+            .to_vec()
+    };
+    assert_eq!(PAIR_PROLOGUE, label("pairPrologue"));
+    assert_eq!(CONNECT_PROLOGUE, label("connectPrologue"));
+    assert_eq!(HKDF_SALT, label("hkdfSalt"));
+    assert_eq!(HKDF_INFO_PSK, label("hkdfInfoPsk"));
+    assert_eq!(HKDF_INFO_RENDEZVOUS, label("hkdfInfoRendezvous"));
+    assert_eq!(HOST_RENDEZVOUS_PREFIX, label("hostRendezvousPrefix"));
+    assert_eq!(JOIN_OK.as_bytes(), label("joinOk"));
+    assert_eq!(JOIN_REFUSED_PREFIX.as_bytes(), label("joinRefusedPrefix"));
     Ok(())
 }

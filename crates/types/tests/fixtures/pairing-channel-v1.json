@@ -88,5 +88,15 @@
         "hex": "4a3c5637b4c952395a5b9070050d63493d70169ba90b91f69cd02aeb7d0ad5bfa8db7c29016b1d8b6c013dbb4049f31ba32136f1bf"
       }
     ]
+  },
+  "labels": {
+    "pairPrologue": "yi pair v1",
+    "connectPrologue": "yi kk v1",
+    "hkdfSalt": "yi pairing v1",
+    "hkdfInfoPsk": "psk",
+    "hkdfInfoRendezvous": "rendezvous",
+    "hostRendezvousPrefix": "yi host v1",
+    "joinOk": "ok",
+    "joinRefusedPrefix": "refused "
   }
 }
