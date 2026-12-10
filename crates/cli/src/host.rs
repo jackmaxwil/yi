@@ -72,11 +72,11 @@ exit 0"#;
 
 pub(crate) fn early() {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    let verbs = ["send", "status"];
+    let paired = ["pair", "unpair"];
     if words.first().map(String::as_str) != Some("daemon")
-        || !words
+        || words
             .get(1)
-            .is_some_and(|verb| verbs.contains(&verb.as_str()))
+            .is_none_or(|verb| paired.contains(&verb.as_str()))
     {
         return;
     }
