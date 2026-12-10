@@ -1,4 +1,6 @@
 ---
+version: 0.1421.0
+decisions: D861, D862
 issue: Closes #2876
 raise: tests +129, comments +3, crate ai +6
 shares: #2869 both edit docs/YI_DESIGN.md: #2869 adds lines near §18.6 around line 1540-1590, this branch edits the retry bullet near line 309, so git merges them unaided
