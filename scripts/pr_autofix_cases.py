@@ -1467,3 +1467,47 @@ def alike_selfcheck(m):
     if not all(want in said for want in ("1 test(s) fail in the fixer's worker at origin/main too", "t::x", "Error: row 79", "1 more lines cut at 80")) or "row 80" in said:
         errs.append(f"the box named a test red at the base without its rows, or past its cap silently: {said[-300:]!r}")
     return errs
+
+
+def spent_selfcheck(m, labelled):
+    """The provider's recorded refusals through attempt(): one of the key for spend (a 403 past its limit, a 402 out of
+    credits) defers, halts the pass and opens one alarm naming neither the key nor a link; a 402 for one request only defers."""
+    errs, opened, posted, pr_review, forge_pr = [], [], [], m.pr_review, m.forge_pr
+    pr = {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}], "head": {"sha": "abc", "repo": {"full_name": "o/r"}},
+          "base": {"ref": "main"}}
+    api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
+    for row in pr_review.recorded_errors():
+        if row["reads"] != "spent" and "HTTP 402" not in row["text"]:
+            continue
+        def broke(pr, text=row["text"], **kw):
+            raise m.forge.Unanswered(text)
+        m.fix, spent = broke, row["reads"] == "spent"
+        for have in (None, {"number": 62}):
+            labelled[:], opened[:], posted[:] = [], [], []
+            with m.mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, have=have, **k: have if title == pr_review.SPENT_TITLE else None), \
+                    m.mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))), \
+                    m.mock.patch.object(forge_pr, "fgj_api", api):
+                said = m.attempt("o/r", pr, {})
+            body = "".join(b for _, b in opened)
+            if said != ("halted" if spent else "deferred") or ("autofix:failed", True) in labelled or not any("verdict=deferred" in b for b in posted) \
+                    or len(opened) != (spent and not have) or "https://" in body or "0" * 64 in body \
+                    or bool(opened and "2026-12-14T00:00:00" in row["text"]) != ("2026-12-14T00:00:00" in body):
+                errs.append(f"a {row['reads']} refusal ({row['source']}), alarm {'open' if have else 'shut'}, read {said} with labels {labelled}, "
+                            f"{len(posted)} row(s) and alarms {opened}, not {'halted' if spent else 'deferred'}, deferred and "
+                            f"{'one clean alarm at most' if spent else 'no alarm'}")
+    # A miss whose lane output quotes Yi's own credit wording is the PR's: no alarm, no halt.
+    def lane(pr, **kw):
+        raise m.Missed('`just lane test` failed:\nerror[E0308]: mismatched types\n   |\n318 |         402 => "out of credits",\n'
+                       '   |                ^^^^^^^^^^^^^^^^ expected `u16`\nnote: REFUSED_402 holds Insufficient credits')
+    m.fix, opened[:], labelled[:] = lane, [], []
+    with m.mock.patch.object(forge_pr, "alarm_of", lambda *a, **k: None), m.mock.patch.object(forge_pr, "fgj_api", api), \
+            m.mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
+        said = m.attempt("o/r", pr, {})
+    if said not in ("missed", "failed") or opened:
+        errs.append(f"a miss quoting Yi's credit wording read {said} and opened {[t for t, _ in opened]}, not a plain miss")
+    for text in ("fatal: unable to access 'https://git.example/apex/yi.git/': The requested URL returned error: 403",
+                 "yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)",
+                 "the commit hook refused and printed nothing", "the fix changed nothing"):
+        if pr_review.key_refused_for_spend(text):
+            errs.append(f"a refusal that is no spent key read as one: {text!r}")
+    return errs
