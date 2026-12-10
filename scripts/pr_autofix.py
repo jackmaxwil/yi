@@ -173,7 +173,8 @@ def lane_secs(lane):
 # Incident: #1111's pass met a full /tmp, and #1779's was labelled for a git `index.lock` a dead
 # pass left behind: a disk or a lock that frees itself is a blip, never the PR's fault.
 DISK_FULL = re.compile(r"No space left|ENOSPC|Out of diskspace", re.I)
-TRANSIENT = re.compile(DISK_FULL.pattern + r"|Unable to create .*\.lock|is not in the fixer's clone|the forge did not answer the push", re.I)
+TRANSIENT = re.compile(DISK_FULL.pattern + r"|Unable to create .*\.lock|is not in the fixer's clone|the forge did not answer the push"
+                       r'|"reason":\s*"weight_exceeds_budget"', re.I)
 # Incident: 645 deferrals reran 14 PRs' sandboxes every 15 minutes for two days with no label. The
 # longest real provider loss on record is #1025's three passes, so eight passes (two hours) is a stop.
 DEFERS = 8
@@ -6532,7 +6533,7 @@ def checks():
     # Incident: 645 rows deferred 14 PRs for two days on "line 503" in a traceback and 512 in a test list.
     for row in pr_review.recorded_errors():
         said = verdict_of(forge.Unanswered(row["text"]), tried())
-        if (said == "deferred") != (row["reads"] in ("provider", "disk", "spent")):
+        if (said == "deferred") != (row["reads"] in ("provider", "disk", "spent", "budget")):
             errs.append(f"a recorded {row['reads']} error ({row['count']}x, {row['source']}) read {said}: {row['text'][-90:]!r}")
     table = [
         (({"autofix:hold", "autofix"}, ["a.rs"], 9e9), "hold"),
@@ -7081,40 +7082,7 @@ def checks():
                                "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
         if said != "deferred" or ("autofix:failed", True) in labelled:
             errs.append(f"a provider 429 read {said} with labels {labelled}, not deferred and unlabelled")
-        # A key the provider refuses for spend defers, halts the pass and opens one alarm that names neither the key nor a link.
-        spent = next(row["text"] for row in pr_review.recorded_errors() if row["reads"] == "spent")
-        def broke(pr, **kw):
-            raise forge.Unanswered(spent)
-        module.fix, opened, posted = broke, [], []
-        api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
-        for have in (None, {"number": 62}):
-            labelled[:], opened[:], posted[:] = [], [], []
-            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, have=have, **k: have if title == pr_review.SPENT_TITLE else None), \
-                    mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))), \
-                    mock.patch.object(forge_pr, "fgj_api", api):
-                said = attempt("o/r", {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
-                                       "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
-            body = "".join(b for _, b in opened)
-            if said != "halted" or ("autofix:failed", True) in labelled or not any("verdict=deferred" in b for b in posted) \
-                    or len(opened) != (0 if have else 1) or (opened and ("2026-12-14T00:00:00" not in body or "https://" in body or "0" * 64 in body)):
-                errs.append(f"a key refused for spend, alarm {'open' if have else 'shut'}, read {said} with labels {labelled}, "
-                            f"{len(posted)} row(s) and alarms {opened}, not halted, deferred and one clean alarm at most")
-        # A miss whose lane output quotes Yi's own credit wording is the PR's: no alarm, no halt.
-        def lane(pr, **kw):
-            raise Missed('`just lane test` failed:\nerror[E0308]: mismatched types\n   |\n318 |         402 => "out of credits",\n'
-                         '   |                ^^^^^^^^^^^^^^^^ expected `u16`\nnote: REFUSED_402 holds Insufficient credits')
-        module.fix, opened[:], labelled[:] = lane, [], []
-        with mock.patch.object(forge_pr, "alarm_of", lambda *a, **k: None), mock.patch.object(forge_pr, "fgj_api", api), \
-                mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
-            said = attempt("o/r", {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}],
-                                   "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
-        if said not in ("missed", "failed") or opened:
-            errs.append(f"a miss quoting Yi's credit wording read {said} and opened {[t for t, _ in opened]}, not a plain miss")
-        for text in ("fatal: unable to access 'https://git.example/apex/yi.git/': The requested URL returned error: 403",
-                     "yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)",
-                     "the commit hook refused and printed nothing", "the fix changed nothing"):
-            if pr_review.key_refused_for_spend(text):
-                errs.append(f"a refusal that is no spent key read as one: {text!r}")
+        errs += __import__("pr_autofix_cases").spent_selfcheck(module, labelled)
         # The label clears itself inside attempt(), where it runs: an aged failure row releases the PR
         # and an 11-hour one does not. Delete that branch and the first case reads stopped.
         module.conflicts = lambda pr, push=False: []

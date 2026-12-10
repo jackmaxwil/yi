@@ -812,12 +812,13 @@ JOB_ENDS = time.monotonic() + forge_pr.job_secs("review") - POST_SECS - JOB_SPEN
 
 # Incident: rounds lost a lens or refuter answer to a provider 429 or an overload and posted the
 # loss, leaving the head on a red check until a person ran `--again`. One classifier for a provider
-# limit, beside which the autofixer's TRANSIENT adds the disk and lock clauses a round never needs.
+# limit, beside which the autofixer's TRANSIENT adds the disk, lock and too-big clauses a round never needs.
 THROTTLE_RETRIES, THROTTLE_DELAY = 2, 20
 # Incident: a bare `\b5\d\d\b` read "line 503" of a traceback as busy 639 times; a status counts only
 # where it is one: yi's `HTTP 503:`, OpenRouter's `code 503`, or a reason phrase after it.
 THROTTLED = re.compile(r"overloaded|rate.?limit|too many requests|temporarily|" r'\b(?:HTTP|code|status)"?[ :]+"?(?:429|5\d\d)\b'
-                       r"|\b(?:429|5\d\d) (?:Too Many|Service Unavailable|Bad Gateway|Gateway Time)", re.I)
+                       r"|\b(?:429|5\d\d) (?:Too Many|Service Unavailable|Bad Gateway|Gateway Time)|"
+                       r'"reason":\s*"in_flight_budget_exhausted"', re.I)
 NEXTEST_FAIL = re.compile(r"\bFAIL \[[^\]]*\] \([^)]*\) (\S+) (\S+)\s*$")
 # Invariant: a traceback, a missing file or module, or a nextest FAIL row is the bot's own run failing.
 OWN_FAILURE = re.compile(r'Traceback \(most recent|^\s*File "[^"]+", line \d+|\b(?:FileNotFound|ModuleNotFound)Error\b|'
@@ -893,11 +894,16 @@ def antigravity_ready(yi=None, env=None):
 # Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. Both markers
 # of that recorded refusal are required, as `yi ask` echoes a prose answer's words to stderr too.
 SPENT = (re.compile(r'"code":\s*403\b'), re.compile(r'"scope":\s*"key_limit"'))
+# OpenRouter's 402 behind yi's own status line is the account out of credits, unless its metadata names one request's
+# limit: in_flight_budget_exhausted waits for other calls to settle, weight_exceeds_budget is one request too dear.
+CREDITS = re.compile(r'\bHTTP 402\b[^\n]*"code":\s*402\b')
+ONE_REQUEST = re.compile(r'"reason":\s*"(?:in_flight_budget_exhausted|weight_exceeds_budget)"')
 
 
 def key_refused_for_spend(text):
     """Whether `text` carries the provider's structured refusal of the bots' key for spend."""
-    return all(marker.search(text) for marker in SPENT) and not OWN_FAILURE.search(text)
+    spent = all(marker.search(text) for marker in SPENT) or CREDITS.search(text) and not ONE_REQUEST.search(text)
+    return bool(spent) and not OWN_FAILURE.search(text)
 
 
 SPENT_TITLE = "The model provider refuses the bots' key"
@@ -914,7 +920,7 @@ def spend_alarm(repo, ids, number, said):
         reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
         forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
                        + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
-                       f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
+                       f"A person raises the limit, adds credits or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
                        f"```\n{tape.scrub(said)}\n```")
     # Incident: two jobs that met the refusal at once could each open this alarm, and the one left open stopped both bots.
     # Every job here keeps the lowest number, opener or not, so a list or close the forge refused once is tried again.
@@ -1979,7 +1985,7 @@ def spent_cases():
                                 'case "$*" in *--continue*) echo \'{"findings": []}\'; exit 0;; esac\n'
                                 f"cat {tmp}/said >&2\nexit 3\n")
         (tmp / "yi").chmod(0o755)
-        for name, text, want in (("recorded", spent.split(": ", 1)[1], 1), ("prose", prose, 2)):
+        for name, text, want in [*(("recorded", row["text"].split(": ", 1)[1], 1) for row in recorded_errors() if row["reads"] == "spent"), ("prose", prose, 2)]:
             (tmp / "said").write_text(text)
             (tmp / "calls").write_text("")
             meter, metered = bot_meter.Meter(), []
@@ -1991,7 +1997,7 @@ def spent_cases():
                     said = str(err)
             calls = (tmp / "calls").read_text().splitlines()
             if len(calls) != want or ["--continue" in c for c in calls] != [False, True][:want] or len(metered) != 1 \
-                    or (name == "recorded") != ("resets 2026-12-14T00:00:00.000Z" in str(said)):
+                    or (name == "recorded") != (text.strip()[-60:] in str(said)):
                 bad.append(f"spent: a {name} refusal was sent {len(calls)} time(s), metered {len(metered)} time(s) and read {said!r:.200}")
     finally:
         shutil.rmtree(tmp)
@@ -3480,6 +3486,7 @@ def selfcheck():
     assert '{"refuted": true or false' in refute_prompt(finding), "a refuter is shown the JSON it must answer with"
     for row in recorded_errors():
         assert throttled(row["text"]) == (row["reads"] == "provider"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
+        assert key_refused_for_spend(row["text"]) == (row["reads"] == "spent"), f"a recorded {row['reads']} error read wrong: {row['text'][-90:]!r}"
     assert quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.5}, {"short": "wk", "used": 0.4}]}]}]})[0]
     assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "5h", "used": 0.85}]}]}]})[0]
     assert not quota_within_headroom({"providers": [{"provider": "antigravity", "groups": [{"windows": [{"short": "wk", "used": 0.90}]}]}]})[0]
