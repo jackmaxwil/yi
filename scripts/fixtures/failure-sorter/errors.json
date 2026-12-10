@@ -446,5 +446,23 @@
   "count": 1,
   "source": "OpenRouter API reference, retrieved 2026-12-10: the documented 402 body behind yi's `HTTP {status}: {text}` (crates/ai/src/request.rs) and ask.rs's `error: ` prefix; one request dearer than the whole in-flight budget, whose message and hint are written from the page's prose as it shows no example",
   "text": "yi ask exited 3: error: HTTP 402: {\"error\":{\"code\":402,\"message\":\"This request's estimated cost exceeds your whole in-flight budget.\",\"metadata\":{\"reason\":\"weight_exceeds_budget\",\"limit_source\":\"openrouter_credits\",\"remedy_hint\":\"Lower max_tokens or the prompt size, or add credits at https://openrouter.ai/settings/credits.\"}}}\nerror: answer contains no JSON value"
+ },
+ {
+  "reads": "provider",
+  "count": 1,
+  "source": "OpenRouter API reference, retrieved 2026-12-10: the documented mid-stream error chunk carrying the in-flight budget's example 402, as yi's mapper renders it (crates/ai/src/openai.rs) behind ask.rs's `error: ` prefix",
+  "text": "yi ask exited 3: error: This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits. (upstream OpenAI, code 402): {\"error\":{\"code\":402,\"message\":\"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.\",\"metadata\":{\"reason\":\"in_flight_budget_exhausted\",\"limit_source\":\"openrouter_in_flight_budget\",\"remedy_hint\":\"Retry after your in-flight requests settle (see the Retry-After header). Adding credits at https://openrouter.ai/settings/credits raises your in-flight budget, up to a capped ceiling.\"}}}\nerror: answer contains no JSON value"
+ },
+ {
+  "reads": "spent",
+  "count": 1,
+  "source": "OpenRouter API reference, retrieved 2026-12-10: the documented mid-stream error chunk carrying the documented 402 out of credits, as yi's mapper renders it (crates/ai/src/openai.rs) behind ask.rs's `error: ` prefix",
+  "text": "yi ask exited 3: error: Insufficient credits. Add more using https://openrouter.ai/credits (upstream OpenAI, code 402): {\"error\":{\"code\":402,\"message\":\"Insufficient credits. Add more using https://openrouter.ai/credits\"}}\nerror: answer contains no JSON value"
+ },
+ {
+  "reads": "budget",
+  "count": 1,
+  "source": "OpenRouter API reference, retrieved 2026-12-10: the documented mid-stream error chunk carrying the 402 for one request dearer than the whole budget, as yi's mapper renders it (crates/ai/src/openai.rs) behind ask.rs's `error: ` prefix",
+  "text": "yi ask exited 3: error: This request's estimated cost exceeds your whole in-flight budget. (upstream OpenAI, code 402): {\"error\":{\"code\":402,\"message\":\"This request's estimated cost exceeds your whole in-flight budget.\",\"metadata\":{\"reason\":\"weight_exceeds_budget\",\"limit_source\":\"openrouter_credits\",\"remedy_hint\":\"Lower max_tokens or the prompt size, or add credits at https://openrouter.ai/settings/credits.\"}}}\nerror: answer contains no JSON value"
  }
 ]

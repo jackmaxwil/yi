@@ -894,9 +894,9 @@ def antigravity_ready(yi=None, env=None):
 # Incident: on 2026-12-08 the bots' key passed its $1,000 limit and a fix read the provider's 403 as a miss. Both markers
 # of that recorded refusal are required, as `yi ask` echoes a prose answer's words to stderr too.
 SPENT = (re.compile(r'"code":\s*403\b'), re.compile(r'"scope":\s*"key_limit"'))
-# OpenRouter's 402 behind yi's own status line is the account out of credits, unless its metadata names one request's
-# limit: in_flight_budget_exhausted waits for other calls to settle, weight_exceeds_budget is one request too dear.
-CREDITS = re.compile(r'\bHTTP 402\b[^\n]*"code":\s*402\b')
+# OpenRouter's 402 behind yi's status line or mid-stream `code 402` is the account out of credits, unless its metadata names
+# one request's limit: in_flight_budget_exhausted waits for other calls to settle, weight_exceeds_budget is one request too dear.
+CREDITS = re.compile(r'\b(?:HTTP|code) 402\b[^\n]*"code":\s*402\b')
 ONE_REQUEST = re.compile(r'"reason":\s*"(?:in_flight_budget_exhausted|weight_exceeds_budget)"')
 
 
