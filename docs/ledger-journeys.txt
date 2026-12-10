@@ -889,6 +889,7 @@ daemon on another host | `daemon_send::a_send_installs_starts_and_records_and_a_
 daemon on another host | `daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build` (T2)
 daemon on another host | `daemon_send::remove_stops_the_service_forgets_the_host_and_names_every_file_it_leaves` (T2)
 workspace binding | `bind_home::a_console_in_a_checkout_bound_elsewhere_refuses_and_an_unbound_one_opens` (T2)
+daemon on another host | `daemon_send::a_host_gets_a_checkout_from_a_bundle_and_its_branch_comes_back_with_one_fetch` (T2)
 ACP v2 server | `acp_protocol::a_resent_prompt_is_answered_once_across_a_worker_restart` (T2)
 ACP v2 server | `remote_attach::two_attached_clients_see_the_same_twelve_messages` (T2)
 ACP v2 server | `remote_attach::a_client_a_revision_away_is_refused_by_name_at_initialize` (T2)

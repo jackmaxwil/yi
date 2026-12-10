@@ -27,7 +27,7 @@ const FAKES: [(&str, &str); 5] = [
         r#"f="$(cd "$(dirname "$0")/.." && pwd)"; printf '%s' "$*" | tr '\n' ' ' >> "$f/argv.log"; echo >> "$f/argv.log"; v=
 while [ $# -gt 0 ]; do case "$1" in -v) v=1 ;; -o) shift ;; -*) ;; *) break ;; esac; shift; done
 shift; [ -n "$v" ] && echo "debug1: Server host key: ssh-ed25519 $(cat "$f/hostkey")" >&2
-HOME="$f/remote" PATH="$f/bin:/usr/bin:/bin" exec /bin/sh -c "$*
+cd "$f/remote"; HOME="$f/remote" PATH="$f/bin:$PATH" exec /bin/sh -c "$*
 wait""#,
     ),
     (
@@ -81,16 +81,25 @@ impl Rig {
         self.dir.join("fake").join(name)
     }
 
+    fn path(&self) -> String {
+        let path = std::env::var("PATH").unwrap_or_default();
+        format!("{}:{path}", self.fake("bin").display())
+    }
+
     fn yi(&self, words: &[&str]) -> Result<Output, Box<dyn Error>> {
-        let path = format!(
-            "{}:{}",
-            self.fake("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
         Ok(yi_command(&self.home)
             .args(words)
-            .env("PATH", path)
+            .env("PATH", self.path())
             .output()?)
+    }
+
+    fn yi_in(&self, cwd: &Path, words: &[&str]) -> Result<Output, Box<dyn Error>> {
+        let mut command = yi_command(&self.home);
+        command
+            .args(words)
+            .env("PATH", self.path())
+            .current_dir(cwd);
+        Ok(command.output()?)
     }
 
     fn connections(&self) -> Result<usize, Box<dyn Error>> {
@@ -341,5 +350,110 @@ fn remove_stops_the_service_forgets_the_host_and_names_every_file_it_leaves() ->
     assert!(!rig.fake("active").exists(), "the service still runs");
     assert!(!rig.fake("remote/.config/systemd/user/yi.service").exists());
     assert!(rig.hosts()?.get("forge").is_none(), "the host entry stayed");
+    Ok(())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the fixture is a git repository the test builds with git"
+)]
+fn git(rig: &Rig, home: &Path, dir: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+        .arg(dir)
+        .args(args)
+        .env("HOME", home)
+        .env("PATH", rig.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The issue's done line: a host with no checkout gets one from a bundle, a lane claims on it,
+/// a branch made there comes back with one fetch, and a file changed here is named, not sent.
+#[test]
+fn a_host_gets_a_checkout_from_a_bundle_and_its_branch_comes_back_with_one_fetch() -> TestResult {
+    let rig = Rig::new()?;
+    let binary = bin().to_str().ok_or("binary path")?;
+    let sent = rig.yi(&[
+        "daemon",
+        "send",
+        "admin@forge.test",
+        "--name",
+        "forge",
+        "--binary",
+        binary,
+    ])?;
+    assert!(sent.status.success(), "{}", said(&sent));
+    let repo = rig.dir.join("work/proj");
+    std::fs::create_dir_all(&repo)?;
+    let here = |args: &[&str]| git(&rig, &rig.home, &repo, args);
+    here(&["init", "-q", "-b", "feature"])?;
+    std::fs::write(repo.join("lib.txt"), "one\n")?;
+    here(&["add", "lib.txt"])?;
+    here(&["commit", "-qm", "one"])?;
+    here(&["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    here(&[
+        "remote",
+        "add",
+        "origin",
+        "https://me:SECRET-TOKEN@forge.example/apex/proj.git",
+    ])?;
+    std::fs::write(repo.join("draft.txt"), "unsent\n")?;
+
+    let made = rig.yi_in(&repo, &["daemon", "checkout", "forge"])?;
+    let text = said(&made);
+    assert!(made.status.success(), "{text}");
+    assert!(
+        text.contains("draft.txt"),
+        "the uncommitted file is not named: {text}"
+    );
+    let clone = rig.fake("remote/yi-work/proj");
+    let there = |args: &[&str]| git(&rig, &rig.fake("remote"), &clone, args);
+    assert_eq!(there(&["symbolic-ref", "--short", "HEAD"])?, "feature");
+    assert_eq!(
+        there(&["rev-parse", "refs/remotes/origin/main"])?,
+        here(&["rev-parse", "HEAD"])?
+    );
+    assert_eq!(
+        there(&["remote", "get-url", "origin"])?,
+        "https://forge.example/apex/proj.git"
+    );
+    assert!(
+        !clone.join("draft.txt").exists(),
+        "an uncommitted file was sent"
+    );
+    let id = here(&["config", "--local", "yi.workspace"])?;
+    let workspaces: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(rig.fake("remote/.yi/workspaces.json"))?)?;
+    assert_eq!(
+        workspaces[&id],
+        json!(clone.display().to_string()),
+        "{workspaces}"
+    );
+
+    let asked = yi_command(&rig.fake("remote"))
+        .args(["ask", "--model", "faux/faux-1", "--lanes", "hi"])
+        .current_dir(&clone)
+        .output()?;
+    assert!(
+        asked.status.success(),
+        "no lane claimed on the clone: {}",
+        said(&asked)
+    );
+    let lanes = std::fs::read_dir(rig.fake("remote/.yi/lanes"))?.count();
+    assert!(lanes > 0, "the run on the clone claimed no lane");
+
+    there(&["switch", "-q", "-c", "yi/s1"])?;
+    std::fs::write(clone.join("lib.txt"), "two\n")?;
+    there(&["commit", "-qam", "two"])?;
+    here(&["fetch", "-q", "forge", "yi/s1"])?;
+    assert_eq!(
+        here(&["rev-parse", "FETCH_HEAD"])?,
+        there(&["rev-parse", "HEAD"])?
+    );
     Ok(())
 }

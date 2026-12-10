@@ -108,7 +108,7 @@ _yi() {
                 host) _values 'subcommand' pair forget connect ;;
                 daemon) _values 'subcommand' pair unpair ;;
                 worker) _values 'subcommand' replace ;;
-                daemon) _values 'subcommand' send status upgrade remove ;;
+                daemon) _values 'subcommand' send status upgrade remove checkout ;;
             esac
             ;;
     esac
