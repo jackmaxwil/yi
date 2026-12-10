@@ -910,15 +910,14 @@ def cut_links(text):
 
 def spend_alarm(repo, ids, number, said):
     """Open the one alarm for the provider refusing the bots' key for spend; `said` comes with its links cut, as they name the key."""
-    if forge_pr.alarm_of(repo, SPENT_TITLE) is not None:
-        return
-    reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
-    forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
-                   + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
-                   f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
-                   f"```\n{tape.scrub(said)}\n```")
+    if forge_pr.alarm_of(repo, SPENT_TITLE) is None:
+        reset = re.search(r"resets?(?:_at)?\W+(\d{4}-\d\d-\d\dT[\d:.]+Z)", said)
+        forge_pr.alarm(repo, ids, SPENT_TITLE, "The model provider refuses the bots' key: its spending limit is reached or its credits are spent"
+                       + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
+                       f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
+                       f"```\n{tape.scrub(said)}\n```")
     # Incident: two jobs that met the refusal at once could each open this alarm, and the one left open stopped both bots.
-    # Every opener keeps the lowest number, so the later one's list sees both and the two agree on which goes.
+    # Every job here keeps the lowest number, opener or not, so a list or close the forge refused once is tried again.
     for twin in sorted(i["number"] for i in forge_pr.alarms(repo) or [] if i.get("title") == SPENT_TITLE)[1:]:
         forge_pr.close_alarm(repo, twin, f"a second {SPENT_TITLE!r} alarm")
 
@@ -2034,15 +2033,30 @@ def spent_cases():
             bad.append(f"spent: a refused round that paid recorded {posts[0]!r:.400}")
         elif name == "silent" and "a lens or refuter did not answer" not in posts[0]:
             bad.append(f"spent: an ordinary silent round posted {posts[0]!r:.300}")
-    # Two jobs that met the refusal at once each opened the alarm: every opener closes all but the lowest, never the last one.
-    for listed, want in (([63, 62], [63]), ([62], [])):
-        closed = []
+    # Two jobs that met the refusal at once each opened the alarm: every job that meets it, opener or not, closes all but the lowest.
+    for listed, have, want in (([63, 62], None, [63]), ([62], None, []), ([63, 62], {"number": 62}, [63])):
+        closed, opened = [], []
         found = [{"number": n, "title": SPENT_TITLE} for n in listed] + [{"number": 9, "title": "other"}]
-        with mock.patch.multiple(forge_pr, alarm_of=lambda *a, **k: None, alarm=lambda *a, **k: listed[0], alarms=lambda *a, **k: found,
-                                 close_alarm=lambda repo, number, why, *a, **k: closed.append(number)):
+        with mock.patch.multiple(forge_pr, alarm_of=lambda *a, **k: have, alarm=lambda *a, **k: opened.append(1) or listed[0],
+                                 alarms=lambda *a, **k: found, close_alarm=lambda repo, number, why, *a, **k: closed.append(number)):
             spend_alarm("o/r", {}, 7, cut_links(spent))
-        if closed != want:
-            bad.append(f"spent: with alarms {listed} open the opener closed {closed}, not {want}")
+        if closed != want or len(opened) != (0 if have else 1):
+            bad.append(f"spent: with alarms {listed} open and {have} found first, {len(opened)} opened and {closed} closed, not {want}")
+    # One lens at a time queues the rest; once a call is refused for spend, no queued lens reaches the provider.
+    reached, tree, change = [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-serial-")), "+++ b/a.py\n@@ -0,0 +1 @@\n+x = 1\n"
+    (tree / "a.py").write_text("x = 1\n")
+    try:
+        with mock.patch.dict(os.environ, {"REVIEW_MAX_PARALLEL": "1"}), \
+                mock.patch.dict(globals(), review_model=lambda: "antigravity/x", FALLBACK_TRIPPED=threading.Event()):
+            read_round({"number": 1, "title": "t", "body": ""}, change, "a" * 8, "b" * 8, tree,
+                       lambda prompt, schema, cwd: reached.append(prompt) or refused(0.0)(prompt), load_probes())
+        said = "returned"
+    except forge.Unanswered as err:
+        said = "refused" if key_refused_for_spend(str(err)) else str(err)
+    finally:
+        shutil.rmtree(tree)
+    if said != "refused" or len(reached) != 1 or len(chosen_lenses(load_probes(), change, True)) < 2:
+        bad.append(f"spent: a serial round refused for spend {said} after {len(reached)} provider call(s)")
     return bad
 
 
