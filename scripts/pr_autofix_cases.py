@@ -1452,3 +1452,18 @@ def forged_marks_selfcheck(m, day, mark):
     if [words for _, words in m.CLASSES if words and m.re.search(words, every)] or every.count(" · ") != len(m.LANES) + len(m.TIERS) + 4:
         errs.append(f"a steps line can move the day report's class of a failure: {every}")
     return errs
+
+
+def alike_selfcheck(m):
+    """A test red at the base too, in nextest 0.9.143's own output run on 2026-12-09: shown by its returned error or its panic,
+    and the box says each one's rows, cut loud past 80. Incident: box task 74206 named five such tests and no line of why."""
+    named = {"secret_capture::a_pasted_token_is_masked_before_the_model_sees_it", "daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build"}
+    rows = "\n".join(m.failing_rows((m.STOPS / "lane-nextest.txt").read_text().splitlines(), named))
+    errs = [] if "Error: Os { code: 2" in rows and "does not say what it waits on" in rows and "remove_stops_the_service" not in rows \
+        and rows.count("Error: Os") == 1 else [f"a failing nextest test's rows read {rows!r}"]
+    red = lambda clone, lanes, base_ref="main", alike=None: (alike.extend(f"    Error: row {n}" for n in range(81)), ("", {("b", "t::x")}, set()))[1]
+    with m.mock.patch.object(m, "unready", lambda *a: ""), m.mock.patch.object(m, "lane_failures", red):
+        said = m.boxed(m.pathlib.Path("/nonexistent"), ["test"])["red"]
+    if not all(want in said for want in ("1 test(s) fail in the fixer's worker at origin/main too", "t::x", "Error: row 79", "1 more lines cut at 80")) or "row 80" in said:
+        errs.append(f"the box named a test red at the base without its rows, or past its cap silently: {said[-300:]!r}")
+    return errs

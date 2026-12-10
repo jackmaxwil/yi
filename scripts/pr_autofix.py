@@ -1734,12 +1734,12 @@ def boxed(work, lanes):
     lacking = unready(clone, lanes)
     if lacking:
         return {"red": WORKER.format(", ".join(lanes)) + lacking, "said": ""}
-    found, shared, flaked = [], set(), set()
+    found, shared, flaked, alike = [], set(), set(), []
     names = lambda tests: ", ".join(sorted(test for _, test in tests))
     # One lane at a time, so a lane that outlasts its limit is said and the lanes after it still run.
     for lane in ("desktop always" if lane == "desktop" else lane for lane in lanes):
         try:
-            refused, theirs, own = lane_failures(clone, [lane])
+            refused, theirs, own = lane_failures(clone, [lane], alike=alike)
             # Incident: two timing tests failed once in the worker on #2448's fourth run and had passed there the run before.
             if own and failing_in(clone, own) == (set(), 0):
                 refused, flaked = "", flaked | own
@@ -1747,7 +1747,10 @@ def boxed(work, lanes):
             refused, theirs = SLOW.format(lane, lane_secs(lane)), set()
         found.append(refused)
         shared |= theirs
-    return {"red": "\n\n".join(filter(None, (*found, shared and ALIKE.format(len(shared), names(shared))))),
+    # Incident: five tests red in the worker alone were named with no line of why, and no box run said it.
+    rows = alike[:80] + [cut_note(len(alike) - 80, "lines", 80, LANE_RUN)] * (len(alike) > 80)
+    shared = shared and "\n".join([ALIKE.format(len(shared), names(shared)), *rows])
+    return {"red": "\n\n".join(filter(None, (*found, shared))),
             "said": FLAKED.format(len(flaked), names(flaked)) if flaked else ""}
 
 
@@ -2067,11 +2070,26 @@ def at_base(clone, base_ref, failed):
         return failing_in(base, failed)[0]
 
 
-def lane_failures(clone, lanes, base_ref="main"):
+def failing_rows(lines, names):
+    """The FAIL rows of tests named in `names`, the lines after each one's panic, and the `Error:` a test returned, once each."""
+    rows, test = [], None
+    for i, line in enumerate(lines):
+        # nextest indents its FAIL rows and panics, which failures() reads as detail of nothing.
+        if m := pr_review.NEXTEST_FAIL.search(line):
+            test = m.group(2)
+            rows += [line] if test in names else []
+        elif "panicked at" in line and any(f"'{t}'" in line for t in names):
+            rows += lines[i:i + 8]
+        elif test in names and line.lstrip().startswith("Error: "):
+            rows.append(line if len(line) <= SCAN else f"{line[:SCAN]} {cut_note(len(line) - SCAN, 'characters', SCAN, LANE_RUN)}")
+    return list(dict.fromkeys(rows))
+
+
+def lane_failures(clone, lanes, base_ref="main", alike=None):
     """Each lane run in the clone the way CI runs it, by the host, not inside the model's sandbox:
     the model's own test runs met the wall and read eight passing tests as failures (#1110). A
     failing test that fails at the base too is left out, and the lane passes when nothing else fails.
-    Returns the refusal text, those (binary, test) pairs, and the ones only the head fails."""
+    Returns the refusal text, those (binary, test) pairs, and the ones only the head fails; `alike`, a list, gets their rows."""
     found, shared, own = [], set(), set()
     for lane in lanes:
         command = TEST_LANE if lane == "test" else ["just", "lane", lane]
@@ -2083,16 +2101,12 @@ def lane_failures(clone, lanes, base_ref="main"):
         theirs = at_base(clone, base_ref, failed) if failed else set()
         shared |= theirs
         own |= failed - theirs
+        lines = output.splitlines()
+        if alike is not None:
+            alike += failing_rows(lines, {t for _, t in theirs})
         if failed and failed == theirs:
             continue
-        mine = {t for _, t in failed - theirs}
-        lines = output.splitlines()
-        # nextest indents its FAIL rows and panics, which failures() reads as detail of nothing.
-        tests = [row for i, line in enumerate(lines)
-                 if (m := pr_review.NEXTEST_FAIL.search(line)) and m.group(2) in mine
-                 or "panicked at" in line and any(f"'{t}'" in line for t in mine)
-                 for row in (lines[i:i + 8] if "panicked at" in line else [line])]
-        rows = list(dict.fromkeys(tests))
+        rows = failing_rows(lines, {t for _, t in failed - theirs})
         text = "\n".join(rows[:80]) + ("\n" + cut_note(len(rows) - 80, "lines", 80, LANE_RUN) if len(rows) > 80 else "")
         skipped = f"\n[{len(theirs)} failing test(s) left out: they fail at origin/{base_ref} here too: {', '.join(sorted(t for _, t in theirs))}]" if theirs else ""
         found.append(f"`just lane {lane}` failed:\n" + (text if rows else failures(output)) + skipped)
@@ -5370,10 +5384,10 @@ def box_selfcheck(tmp):
         # A lane that outlasts its limit is said, and the lanes after it still run; the desktop lane's limit is its own.
         real_lanes = lane_failures
 
-        def slow(clone, lanes, base_ref="main"):
+        def slow(clone, lanes, base_ref="main", alike=None):
             if lanes == ["lint"]:
                 raise subprocess.TimeoutExpired("just", lane_secs("lint"))
-            return real_lanes(clone, lanes, base_ref)
+            return real_lanes(clone, lanes, base_ref, alike)
         globals()["lane_failures"] = slow
         try:
             with workspace(repo, git("rev-parse", "HEAD")) as work:
@@ -6437,7 +6451,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
+        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(sys.modules[__name__])
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
         errs += books_selfcheck()

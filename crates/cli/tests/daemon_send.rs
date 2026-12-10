@@ -57,7 +57,9 @@ struct Rig {
 
 impl Rig {
     fn new() -> Result<Self, Box<dyn Error>> {
-        let dir = Scratch::new("daemon-send")?;
+        // Incident: the fake host's sockets sit 28 bytes below this dir, which put them past the unix
+        // socket path limit under the fixer's worker's 62-byte TMPDIR and macOS's own.
+        let dir = Scratch::new_at(Path::new("/tmp"), "daemon-send")?;
         let home = dir.home()?;
         std::fs::write(
             home.join(".yi/auth.json"),
