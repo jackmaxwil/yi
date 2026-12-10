@@ -1,4 +1,5 @@
 ---
+version: 0.1409.0
 issue: Closes #2770
 shares: #2809 it adds `yi-host` beside `yi update` (its own `update::host` module) and the same `hosts` key and verb rows #2806 adds; this stack adds the `daemon` verb's words in crates/cli/src/host.rs, a different file
 shares: #2808 a different test module line in integration.rs
