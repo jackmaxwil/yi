@@ -917,6 +917,10 @@ def spend_alarm(repo, ids, number, said):
                    + (f", until the provider's reset at {reset[1]}" if reset else "") + ". No fix or review is paid while this issue is open. "
                    f"A person raises the limit or waits for the reset, then closes this issue.\n\nFirst met on #{number}; the provider said:\n\n"
                    f"```\n{tape.scrub(said)}\n```")
+    # Incident: two jobs that met the refusal at once could each open this alarm, and the one left open stopped both bots.
+    # Every opener keeps the lowest number, so the later one's list sees both and the two agree on which goes.
+    for twin in sorted(i["number"] for i in forge_pr.alarms(repo) or [] if i.get("title") == SPENT_TITLE)[1:]:
+        forge_pr.close_alarm(repo, twin, f"a second {SPENT_TITLE!r} alarm")
 
 
 def recorded_errors():
@@ -1135,8 +1139,8 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     checks and on to their refuters as it answers; `carry` (see `carried`) meets refuters from the start. `own` is
     the PR's own patch (fork to head) by added line, the read diff when absent. Returns (kept,
     dropped, outside, unanswered, cleared). A lens or refuter that stays silent is named in
-    `unanswered` and the round goes on; only every lens silent raises, no round. `intent` is (records, the PR's
-    whole diff, a list): a finding that undoes a recorded cut or keep is dropped and its reason appended."""
+    `unanswered` and the round goes on; only every lens silent, or one call refused for spend, raises, no round. `intent` is
+    (records, the PR's whole diff, a list): a finding that undoes a recorded cut or keep is dropped and its reason appended."""
     added = added_at(diff)
     own = added if own is None else own
     chosen = chosen_lenses(probes, diff, full_read, narrow)
@@ -1147,13 +1151,19 @@ def read_round(pr, diff, base, sha, tree, answer, probes, full_read=True, own=No
     def tried(what, *call):
         LAUNCH.row = {"pr": pr.get("number"), "head": sha, "what": what if what.endswith(" lens") else "refuter"}
         try:
+            if spent:
+                raise spent[0]
             return answer(*call)
         except forge.Unanswered as err:
+            # Incident: a lens refused mid-round was named as silent and the round posted with no alarm; the refusal ends it.
+            if key_refused_for_spend(str(err)):
+                spent.append(err)
+                raise
             unanswered.append(what)
             last[0] = err
             print(f"{what}: {err}", flush=True)
 
-    last = [None]
+    last, spent = [None], []
 
     def refute(f):
         return [seats_pool.submit(tried, f"refuter on {f['lens']} finding at {f['path']}:{f['line']}",
@@ -1996,25 +2006,43 @@ def spent_cases():
     def silent(prompt):
         raise forge.Unanswered("yi ask exited 3: error: answer contains no JSON value")
 
+    first = threading.Lock()
+
+    def midway(prompt):
+        METER.cost += 0.1
+        if first.acquire(blocking=False):
+            return {"findings": []}
+        raise forge.Unanswered(spent)
+
     for name, have, lens, want, voids in (("shut", None, refused(0.0), 1, 0), ("open before", None, refused(0.0), 1, 0),
-                                          ("open", {"number": 62}, None, 1, 0), ("paid", None, refused(0.1), 1, 1), ("silent", None, silent, 1, 1)):
+                                          ("open", {"number": 62}, None, 1, 0), ("paid", None, refused(0.1), 1, 1), ("silent", None, silent, 1, 1),
+                                          ("midway", None, midway, 1, 1)):
         opened, asked = [], []
         def alarm_of(repo, title, *a, **k):
             return (have or ({"number": 62} if name == "open before" and asked else None)) if title == SPENT_TITLE else None
         with mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
             code, writes, lenses, out = run_review([], "c" * 40, lens=lambda p: asked.append(p) or (lens or silent)(p), alarm_of=alarm_of)
         posts, body = [w[2] for w in writes if w[0] == "POST"], "".join(b for _, b in opened)
-        alarms = 1 if name in ("shut", "paid") else 0
+        alarms = 1 if name in ("shut", "paid", "midway") else 0
         if code != want or len(posts) != voids or (name == "open") != (not lenses) or len(opened) != alarms \
                 or (opened and (opened[0][0] != SPENT_TITLE or "2026-12-14T00:00:00" not in body or "https://" in body or "0" * 64 in body)):
             bad.append(f"spent: {name} exit {code}, {len(posts)} post(s), {len(lenses)} lens(es), alarms {opened!r:.300}")
         elif voids and not posts[0].startswith("<!-- yi-round-void -->"):
             bad.append(f"spent: {name} posted {posts[0]!r:.200}, not a void")
-        elif name == "paid" and (abs(bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": posts[0]}])) - 0.1 * len(lenses)) > 1e-6
-                                 or "https://" in posts[0] or "a lens or refuter did not answer" in posts[0]):
+        elif name in ("paid", "midway") and (abs(bot_meter.spent(bot_meter.rows([{"user": {"login": BOT}, "body": posts[0]}])) - 0.1 * len(lenses)) > 1e-6
+                                                 or "https://" in posts[0] or "a lens or refuter did not answer" in posts[0]):
             bad.append(f"spent: a refused round that paid recorded {posts[0]!r:.400}")
         elif name == "silent" and "a lens or refuter did not answer" not in posts[0]:
             bad.append(f"spent: an ordinary silent round posted {posts[0]!r:.300}")
+    # Two jobs that met the refusal at once each opened the alarm: every opener closes all but the lowest, never the last one.
+    for listed, want in (([63, 62], [63]), ([62], [])):
+        closed = []
+        found = [{"number": n, "title": SPENT_TITLE} for n in listed] + [{"number": 9, "title": "other"}]
+        with mock.patch.multiple(forge_pr, alarm_of=lambda *a, **k: None, alarm=lambda *a, **k: listed[0], alarms=lambda *a, **k: found,
+                                 close_alarm=lambda repo, number, why, *a, **k: closed.append(number)):
+            spend_alarm("o/r", {}, 7, cut_links(spent))
+        if closed != want:
+            bad.append(f"spent: with alarms {listed} open the opener closed {closed}, not {want}")
     return bad
 
 
