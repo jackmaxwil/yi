@@ -502,7 +502,10 @@ pub fn send_stripping_cache(
                 if quota_exhausted(status, &text, url) {
                     return Err(format!("HTTP {status} {QUOTA_STAMP} {text}"));
                 }
-                let retryable = asked.unwrap_or_else(|| is_retryable_status(status))
+                let server = server_wait(retry_after_ms, retry_after)
+                    .or_else(|| crate::retry::body_wait(&text));
+                let budget = server.is_some() && crate::retry::waits_for_budget(status, &text);
+                let retryable = asked.unwrap_or_else(|| is_retryable_status(status) || budget)
                     && attempt < policy.max_attempts
                     && started.elapsed() < policy.max_total_wall;
                 if asked == Some(false) {
@@ -513,12 +516,7 @@ pub fn send_stripping_cache(
                 if !retryable {
                     return Err(format!("HTTP {status}: {text}"));
                 }
-                let delay = match wait_for(
-                    attempt,
-                    server_wait(retry_after_ms, retry_after)
-                        .or_else(|| crate::retry::body_wait(&text)),
-                    &policy,
-                ) {
+                let delay = match wait_for(attempt, server, &policy) {
                     Ok(delay) => delay,
                     Err(wait) => {
                         return Err(format!(
