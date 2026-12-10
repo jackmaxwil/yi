@@ -265,23 +265,41 @@ fn new_row(tokens: &Tokens, place: Option<String>) -> El {
 /// The Pinned group over the projects: Yi's pins in the order they were made, gone with the
 /// last. A thread Yi no longer lists leaves the wire, and the group with it.
 fn pinned(win: &Win, hub: &Hub) -> Vec<El> {
-    let tokens = &hub.model.tokens;
+    let listed = hub.model.wire.listed();
+    let pins: Vec<&Thread> = listed.into_iter().filter(|t| t.pinned.is_some()).collect();
+    group(win, hub, "Pinned", "pinned", pins)
+}
+
+/// The Waits on you group: the threads the dot draws in the need colour, above the Pinned group.
+fn waiting(win: &Win, hub: &Hub) -> Vec<El> {
     let wire = &hub.model.wire;
     let listed = wire.listed();
-    let pins: Vec<&Thread> = listed.into_iter().filter(|t| t.pinned.is_some()).collect();
-    if pins.is_empty() {
+    let waits: Vec<&Thread> = listed
+        .into_iter()
+        .filter(|thread| dot(wire, thread).needs_you())
+        .collect();
+    group(win, hub, "Waits on you", "waits", waits)
+}
+
+/// A group heading and its rows, keyed `shell.<slug>.…`; no rows, no heading.
+fn group(win: &Win, hub: &Hub, title: &str, slug: &str, threads: Vec<&Thread>) -> Vec<El> {
+    if threads.is_empty() {
         return Vec::new();
     }
+    let tokens = &hub.model.tokens;
+    let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| &thread.id);
-    let head = label(tokens, "Pinned", pins.len(), None).key("shell.pinned.sidebar-label");
-    let rows = pins.into_iter().map(|thread| {
+    let head =
+        label(tokens, title, threads.len(), None).key(["shell.", slug, ".sidebar-label"].concat());
+    let rows = threads.into_iter().map(|thread| {
         let item = Item::of(
             wire,
             hub.model.now,
             picked == Some(&thread.id),
             (thread, Place::Root),
         );
-        tree_row(tokens, &item).key(["shell.pinned.", thread.id.as_str(), ".sidebar-row"].concat())
+        tree_row(tokens, &item)
+            .key(["shell.", slug, ".", thread.id.as_str(), ".sidebar-row"].concat())
     });
     std::iter::once(head).chain(rows).collect()
 }
@@ -373,6 +391,7 @@ pub fn view(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> El {
         .w_full()
         .px(2.0)
         .py(1.0)
+        .children(waiting(win, hub))
         .children(pinned(win, hub))
         .child(rows)
         .child(new_row(tokens, place));
