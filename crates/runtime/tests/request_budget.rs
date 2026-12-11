@@ -135,7 +135,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
         .get("openrouter", "deepseek/deepseek-v4-flash")
         .cloned()
         .and_then(|model| {
-            yi_ai::search::OpenRouterSearch::new(
+            yi_ai::search::SideSearch::new(
                 model,
                 Some(yi_ai::auth::Secret::new("x".to_owned())),
                 yi_ai::search::SearchEngine::default(),

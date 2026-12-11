@@ -279,9 +279,10 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   derived from the route. Any other api is faux. Catalog:
   deflated bundle overlaid by `~/.yi/catalog/<provider>.json`, then the `providers` the config
   declares. Model: `--model`, else `models.primary`, else `model`; none is built in.
-- Web search is a separate non-streaming completion: `models.webSearch`, else the built-in
-  `openrouter/deepseek/deepseek-v4-flash`, calls OpenRouter's server-side search with Exa by
-  default. This default does not select a primary model.
+- Web search is a separate non-streaming completion: `models.webSearch`, else the primary model
+  when its provider searches, calls that provider's own server search (OpenRouter's server tool
+  with Exa as the engine, Anthropic's `web_search`, OpenAI's Responses tool, Google's grounding).
+  It never selects a primary model.
 - Custom providers: `providers.<id>{baseUrl,api,apiKeyEnv,apiKey,models[{id,name,reasoning,input,
   contextWindow,maxTokens,cost,readTimeoutSecs}]}` in `~/.yi/config.json`, addressed `<id>/<model>`, each speaking
   `api`: `openai-completions` (unset), `openai-responses` or `anthropic-messages`, any other value
@@ -577,16 +578,22 @@ that would leave the skill's directory is refused.
 
 ### 7.9 Web search
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
-`OpenRouterSearch` makes one non-streaming chat completion with a 120 s read and write timeout,
-one `openrouter:web_search` server call and Exa as the default engine. A credential from
-`OPENROUTER_API_KEY` or the OpenRouter token store registers the tool; without one, its schema is
-absent. Root and full-child sessions inherit the provider; readers and workers keep their tool
-filters. `models.webSearch` defaults to `openrouter/deepseek/deepseek-v4-flash`. Credential and
-role resolution come first: no credential leaves search off, and an unknown role warns and leaves
-it off. Only then does an explicitly configured role outside OpenRouter or an empty
-`webSearch.engine` refuse session construction with exit 2, naming the setting and its fix.
-Proxy and `routing` config reaches the search request, with the provider object omitted on a
-custom base URL just as for a streaming request.
+`SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
+dialect follows the search model's provider, so no provider is the default and none is required:
+`openrouter` sends one `openrouter:web_search` server call with Exa as the engine, `anthropic`
+sends `web_search_20250305` and reads its `web_search_tool_result` blocks and text citations,
+`openai` sends the Responses API a `web_search` tool and reads its `output_text` annotations, and
+`google` sends `tools: [{google_search: {}}]` and reads its `groundingMetadata` chunks.
+Citations are also read from the markdown links in an answer, so a provider that searched through
+prose still cites rather than failing as malformed. `models.webSearch` names the model; unset, the
+primary model is used when its provider has a dialect, and otherwise search stays off with one
+warning naming the setting. A credential for that provider registers the tool; without one, its
+schema is absent. A provider with no dialect (`cursor`, `kimi`, `antigravity`, `fireworks`, `faux`) is refused by
+name when `models.webSearch` names it. Root and full-child sessions inherit the
+provider; readers and workers keep their tool filters. `webSearch.engine` and `mode` apply on the
+OpenRouter route, and on the other two the engine reads as the provider that searched. Proxy and
+`routing` config reaches the search request, with the provider object omitted on a custom base URL
+just as for a streaming request.
 
 Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist and `mode`
 (`instant|fast|auto|deep-lite|deep|deep-reasoning`, default `auto`). There is no `recency` argument.

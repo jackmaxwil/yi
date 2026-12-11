@@ -69,7 +69,11 @@ impl HashlineReadTool {
                 }
             }
             Err(error) => {
-                return error_output(format!("failed to read {}: {error}", path.display()));
+                let miss = (error.kind() == std::io::ErrorKind::NotFound)
+                    .then(|| near_miss(path))
+                    .flatten()
+                    .unwrap_or_default();
+                return error_output(format!("failed to read {}: {error}{miss}", path.display()));
             }
         };
         let mut hint: Option<String> = None;
@@ -529,5 +533,92 @@ mod tests {
             "{text}"
         );
         Ok(())
+    }
+}
+
+/// Incident: a session invented thirteen plausible paths and each answered only "No such file or
+/// directory", so every one cost a `ls` of the directory it should have named.
+const NEAR_NAMES: usize = 12;
+
+fn near_miss(path: &Path) -> Option<String> {
+    let mut dir = path.parent();
+    while let Some(here) = dir {
+        if here.as_os_str().is_empty() {
+            break;
+        }
+        if here.is_dir() {
+            let mut names: Vec<String> = std::fs::read_dir(here)
+                .ok()?
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            let total = names.len();
+            names.truncate(NEAR_NAMES);
+            let cut = if total > names.len() {
+                format!(
+                    " [showing {} of {total} names — read {} for all]",
+                    names.len(),
+                    here.display()
+                )
+            } else {
+                String::new()
+            };
+            let listing = if names.is_empty() {
+                "(empty)".to_owned()
+            } else {
+                names.join(", ")
+            };
+            return Some(format!(
+                "\n[no such path; nearest directory {} holds: {listing}{cut}]",
+                here.display()
+            ));
+        }
+        dir = here.parent();
+    }
+    None
+}
+
+#[cfg(test)]
+mod near_miss_tests {
+    use super::near_miss;
+    use std::path::Path;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yi-near-miss-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        std::fs::write(dir.join("alpha.txt"), "a").expect("alpha");
+        std::fs::write(dir.join("beta.txt"), "b").expect("beta");
+        dir
+    }
+
+    #[test]
+    fn a_missing_file_names_the_directory_and_its_entries() {
+        let dir = scratch("file");
+        let missing = dir.join("gamma.txt");
+        let row = near_miss(&missing).expect("a missing file has a nearest directory");
+        assert!(
+            row.contains("alpha.txt") && row.contains("beta.txt"),
+            "{row}"
+        );
+        assert!(!row.contains("gamma.txt"), "{row}");
+        assert!(row.contains(&dir.display().to_string()), "{row}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_directory_is_listed_from_its_nearest_existing_parent() {
+        let dir = scratch("dir");
+        let missing = dir.join("nope").join("gamma.txt");
+        let row = near_miss(&missing).expect("a missing path has a nearest ancestor");
+        assert!(row.contains(&dir.display().to_string()), "{row}");
+        assert!(row.contains("alpha.txt"), "{row}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_root_that_does_not_exist_has_no_hint() {
+        assert!(near_miss(Path::new("")).is_none());
     }
 }
