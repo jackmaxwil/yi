@@ -5063,3 +5063,77 @@ fn a_resent_prompt_still_queued_is_answered_with_its_first_place() -> TestResult
     );
     Ok(())
 }
+#[test]
+fn config_options_do_not_wait_on_a_dynamic_provider() -> TestResult {
+    let dir = temp_dir("config-options-cached")?;
+    let home = dir.home()?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let _ = listener.set_nonblocking(true);
+        while stop_rx.try_recv().is_err() {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut request = [0_u8; 4096];
+                    let _ = std::io::Read::read(&mut stream, &mut request);
+                    let body = r#"{"data":[]}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = seen_tx.send(());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let config = json!({
+        "kernel": {"prewarm": false},
+        "model": "fast/m1",
+        "providers": {
+            "fast": {
+                "baseUrl": "http://127.0.0.1:9/v1",
+                "apiKey": "fast",
+                "models": [{"id": "m1"}]
+            },
+            "slow": {
+                "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                "apiKey": "slow",
+                "models": []
+            }
+        }
+    });
+    std::fs::write(home.join(".yi/config.json"), config.to_string())?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "fast/m1"])?;
+    let cwd = dir.display().to_string();
+    let new = client.request("1", "session/new", json!({"cwd": cwd}))?;
+    let new = new.last().ok_or("no session/new response")?;
+    assert!(
+        new["result"]["configOptions"]
+            .as_array()
+            .is_some_and(|options| !options.is_empty()),
+        "{new}"
+    );
+    let listed = client.request("2", "session/list", json!({"cwd": cwd}))?;
+    assert!(
+        listed
+            .last()
+            .is_some_and(|frame| frame["result"]["sessions"].is_array()),
+        "{listed:?}"
+    );
+    assert!(
+        seen_rx.recv_timeout(Duration::from_millis(500)).is_err(),
+        "session/new triggered dynamic model discovery"
+    );
+    let _ = stop_tx.send(());
+    let _ = server.join();
+    client.finish()?;
+    Ok(())
+}

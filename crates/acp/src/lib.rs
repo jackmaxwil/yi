@@ -35,7 +35,9 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
-use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
+use yi_runtime::{
+    AgentSession, Asker, Shower, SubagentHost, pickable_models_offline, select_model,
+};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
@@ -194,7 +196,7 @@ fn options_for(
     mode: &str,
 ) -> Vec<acp::SessionConfigOption> {
     let choice = |value: String, name: String| acp::SessionConfigSelectOption::new(value, name);
-    let mut offered = pickable_models(model);
+    let mut offered = pickable_models_offline(model);
     if offered.is_empty() {
         offered.push(model.clone());
     }

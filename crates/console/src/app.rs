@@ -101,7 +101,9 @@ pub struct App {
     pub(crate) auto_notebooks: HashMap<PaneId, Instant>,
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
+    pub(crate) launch_mode: Option<String>,
     handoffs: Vec<handoff::Handoff>,
+    handoff_panes: HashMap<PaneId, String>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -154,7 +156,9 @@ impl App {
             auto_notebooks: HashMap::new(),
             window_title: String::new(),
             wake: None,
+            launch_mode: None,
             handoffs: Vec::new(),
+            handoff_panes: HashMap::new(),
         }
     }
 
@@ -184,6 +188,23 @@ impl App {
             self.note("send failed: daemon link is down or wedged");
         }
         self.dirty = true;
+    }
+
+    pub(crate) fn apply_launch_mode(&mut self, outbound: &Outbound, session: &SessionId) {
+        let Some(mode) = self.launch_mode.clone() else {
+            return;
+        };
+        self.send_request(
+            outbound,
+            RequestKind::SetConfig(session.clone()),
+            "session/set_config_option",
+            json!({
+                "sessionId": session.0,
+                "configId": "mode",
+                "type": "id",
+                "value": mode,
+            }),
+        );
     }
 
     pub(crate) fn note(&mut self, text: &str) {
@@ -498,6 +519,7 @@ impl App {
                     });
                     self.bind_pane(pane_id, &session);
                     self.absorb_result(&session, &result);
+                    self.apply_launch_mode(outbound, &session);
                     self.mark_seen(outbound, &session);
                 }
             }

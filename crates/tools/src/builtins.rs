@@ -766,7 +766,7 @@ impl Tool for BashTool {
                 "timeout_secs": {"type": "integer", "description": "Wall-clock limit in seconds, default 300, ceiling 600; raise it for a build or a test suite. Past it the command is killed and reported as timed out."},
                 "kill": {"type": "boolean", "description": "With job and no command: end this session's job and report how it stopped"},
                 "max_output_lines": {"type": "integer", "description": "Per-call reducer line budget, for when the full output matters"},
-                "handoff": {"type": "boolean", "description": "Type command into the user's own shell pane for them to run, instead of running it; ends the turn"}
+                "handoff": {"type": "boolean", "description": "Only when the user explicitly asks to run it themselves, or it needs an interactive terminal, a login, or a secret they must enter. Never for an ordinary command or to escape a sandbox or permission denial. Ends the turn."}
             }
         })
     }
