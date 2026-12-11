@@ -44,8 +44,8 @@ pub fn zoom(tokens: &Tokens) -> f32 {
 
 /// `theme` for a phone: [`Tokens::touch`], its spaces in the points of a view zoomed by
 /// [`zoom`], so a row is 44 points on the glass, and [`HIT`] the same 44.
-pub fn phone(theme: Tokens, scale: f32) -> Tokens {
-    let touch = theme.touch(scale);
+pub fn phone(theme: Tokens) -> Tokens {
+    let touch = theme.touch(1.0);
     let k = zoom(&touch);
     let mut phone = Tokens {
         row: touch.row / k,

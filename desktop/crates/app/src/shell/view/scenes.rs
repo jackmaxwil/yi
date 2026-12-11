@@ -207,7 +207,7 @@ fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
     if let Some(thread) = thread {
         yd_ui::shown::pick(hub, MAIN, thread);
     }
-    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone());
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, 0.0)));
 }
