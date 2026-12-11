@@ -58,6 +58,7 @@ mod stop;
 mod suggest;
 mod tabs;
 mod tools;
+mod waiting;
 
 type Check = Result<(), Box<dyn Error>>;
 

@@ -910,3 +910,6 @@ daemon (ACP-router supervisor + worker/root) | `pair::tests::a_code_pairs_once_a
 daemon (ACP-router supervisor + worker/root) | `pair::tests::an_unpaired_key_is_refused_before_any_acp_byte_and_a_paired_one_carries_bytes`
 daemon (ACP-router supervisor + worker/root) | `host_pair::after_forget_the_laptop_no_longer_connects_to_that_host`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code`
+ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
+pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
+pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`

@@ -25,6 +25,7 @@ mod child_trail;
 mod child_transcript;
 mod claims;
 mod classifier_e2e;
+mod client_read;
 mod compaction_faux;
 mod documents;
 mod effort_session;

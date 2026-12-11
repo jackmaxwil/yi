@@ -1,4 +1,5 @@
 ---
+version: 0.1413.0
 issue: Closes #2771
 raise: comments +6, crate cli +167, tests +114
 growth: +230 the stack's last two verbs on top of #2807 and #2813: `yi daemon upgrade` and `remove` (+63) and `yi daemon checkout` with send's two questions (+167: the host's clone script, the bundle, the credential cut from `origin`, the fetch-back remote and the uncommitted-file notice); weighed for deletion: a workspace writer of its own (not added: the host runs `yi bind local <id>` from #2813), scp or rsync of the tree (not added: a bundle carries exactly the branch and `origin/main`), and a verb to fetch work back (not added: a git remote named after the host makes it one `git fetch`)

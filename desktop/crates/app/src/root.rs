@@ -412,6 +412,17 @@ mod tests {
         // Holding the top bar moves the window: the title bar is the app's own.
         runtime.pointer_move(400.0, 12.0);
         runtime.pointer_down(400.0, 12.0);
+        // Invariant: on Linux Rune holds the drag until the pointer moves 8 points.
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        {
+            assert_eq!(runtime.take_titlebar_action(), None);
+            runtime.pointer_move(410.0, 12.0);
+        }
         runtime.frame(1.0 / 60.0);
         assert_eq!(
             runtime.take_titlebar_action(),

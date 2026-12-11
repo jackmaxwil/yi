@@ -15,6 +15,7 @@ pub use launch::{Admit, Admitted};
 pub mod method;
 pub mod pair;
 mod quota;
+mod read;
 pub mod relay;
 pub mod replay;
 mod resident;
@@ -964,6 +965,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
+                        yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
