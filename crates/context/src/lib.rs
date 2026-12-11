@@ -25,7 +25,10 @@ pub use convert::convert_to_llm;
 pub use cut::{Cut, is_cut_point, select_cut};
 pub use details::{FileOps, nested_calls};
 pub use floor::{RETENTION_FLOOR_BUDGET, retain_floor};
-pub use policy::{Settings, should_compact};
+pub use policy::{
+    BLOCK_BELOW, ContextUsage, MAX_OUTPUT_HEADROOM, Settings, THRESHOLD_BELOW, WARN_BELOW,
+    should_compact, should_compact_with, usage_level,
+};
 pub use prepare::{
     DROPPED_CARRIED_CAP, Preparation, VALUES_CARRIED_CAP, compose_summary, keep_values,
     prepare_compaction,

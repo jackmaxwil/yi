@@ -91,6 +91,7 @@ pub(crate) fn arrival(history: &History, text: &str) -> Option<Cell> {
             "ranMs": ms(|times| times.ran), "afterMs": ms(|times| times.after),
             "timeoutSecs": ms(|times| times.limit / 1000),
         }),
+        pictures: Vec::new(),
     }))
 }
 
@@ -165,6 +166,10 @@ fn count(details: &Value, key: &str) -> Option<u64> {
     details.get(key).and_then(Value::as_u64)
 }
 
+pub(crate) fn flag_set(details: &Value, key: &str) -> bool {
+    details.get(key).and_then(Value::as_bool) == Some(true)
+}
+
 /// A job call's card, or nothing for any other call: `elapsed` is the call's own time so far.
 pub(crate) fn lines(
     cell: &ToolCell,
@@ -174,7 +179,7 @@ pub(crate) fn lines(
     mode: TranscriptMode,
 ) -> Option<Vec<Line<'static>>> {
     let details = &cell.details;
-    let flag = |key: &str| details.get(key).and_then(Value::as_bool) == Some(true);
+    let flag = |key: &str| flag_set(details, key);
     if cell.name == WATCH || (cell.name == WAIT && !flag("jobCall")) {
         return other(cell, elapsed, width, theme, mode);
     }
@@ -318,6 +323,7 @@ pub(crate) fn watched(details: Option<&Value>) -> Option<Cell> {
         elapsed_ms: 0,
         calls: 1,
         details: details?.clone(),
+        pictures: Vec::new(),
     }))
 }
 
@@ -494,7 +500,7 @@ fn framed(
         TranscriptMode::Verbose => crate::cell::REVEAL_ROWS,
         _ => crate::cell::ELIDED_ROWS,
     };
-    for row in crate::result_paint::body("bash", "", tail, false, theme) {
+    for row in crate::result_paint::body("bash", "", tail, false, theme, None) {
         rows.extend(crate::wrap::capped(&row, inner, "", theme, fold));
     }
     let mut out = vec![head];

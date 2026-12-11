@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -61,10 +62,27 @@ MERGE_SECS = GIT_SECS
 HOOK_SECS = 2 * 3600
 
 
+def forge_env(remote, token=None):
+    """This process's environment with `token` (the bot's by default) as an Authorization header for `remote`'s host alone,
+    through git's environment config: never on an argv, never in a repository's config, where a pull request's code reads it."""
+    token = token or os.environ.get("FGJ_TOKEN")
+    if not token or not remote.startswith("http"):
+        return dict(os.environ)
+    parts = urllib.parse.urlsplit(remote)
+    key = f"http.{parts.scheme}://{parts.netloc}/.extraheader"
+    return {**os.environ, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": key, "GIT_CONFIG_VALUE_1": f"Authorization: token {token}"}
+
+
 def git(*args, check=False, timeout=None, quiet=False):
     """git in this checkout, its stdout stripped. A nonzero exit is SystemExit under `check` (a person's verb), the output
-    as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed."""
-    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout or GIT_SECS, text=True, errors="replace")
+    as it stands under `quiet` (the caller reads a failure as an answer and says why), else gitrun.Failed. A fetch alone
+    carries the token, for that one process, since the job's checkout keeps none (autofix.yml: persist-credentials)."""
+    env = None
+    if args[:1] == ("fetch",) and os.environ.get("FGJ_TOKEN"):
+        remote = gitrun.run(("git", "-C", str(ROOT), "remote", "get-url", "origin"), timeout=GIT_SECS, text=True, errors="replace").stdout.strip()
+        env = forge_env(remote)
+    out = gitrun.run(("git", "-C", str(ROOT)) + args, timeout=timeout or GIT_SECS, text=True, errors="replace", env=env)
     if check and out.returncode != 0:
         raise SystemExit(f"git {' '.join(args)}: {out.stderr.strip()}")
     if out.returncode and not quiet:
@@ -156,7 +174,7 @@ def head_lanes(jobs, lanes=GATE_LANES):
 
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
-             "scripts/queue_program.py", "scripts/queue_shadow.py", "scripts/review_program.py", "python/yi_sdk/src/yi_sdk/kit/", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
+             "scripts/queue_program.py", "scripts/queue_shadow.py", "scripts/review_program.py", "scripts/fixer_program.py", "python/yi_sdk/src/yi_sdk/kit/", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
              "scripts/lane_needs.sh")
 # What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
@@ -317,6 +335,10 @@ def cmd_commit(args):
     return 0
 
 
+# Incident: a push that changed one script compiled the whole workspace for Linux; these are the paths clippy reads (justfile rust-fast).
+RUST_PATHS = ("crates/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml", "rustfmt.toml", ".cargo/")
+
+
 def changed_crates(text):
     paths = (line.split("/") for line in text.splitlines())
     return sorted({f"yi-{parts[1]}" for parts in paths if len(parts) > 2 and parts[0] == "crates" and parts[1]})
@@ -382,6 +404,9 @@ def linux_clippy():
         diff = git("diff", "--name-only", base, check=True)
         if not diff:
             print("skip linux-clippy (no changes relative to main)")
+            return 0
+        if not any(path.startswith(RUST_PATHS) for path in diff.splitlines()):
+            print("skip linux-clippy (this branch changes no Rust; the forge's lint lane runs it)")
             return 0
         crates = changed_crates(diff)
         print(f"linux-clippy: {', '.join(crates) if crates else 'workspace'}")
@@ -1348,8 +1373,11 @@ def selfcheck():
         globals()["bots"] = real_bots
         globals().update(fgj_api=saved_forge[0], repo=saved_forge[1])
     real_measure, _ = fake_measure(([], [], 0, ([], [])))
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_body.md"
-    body_file.write_text("## Summary\n\nwords\n")
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="forge_pr_selfcheck_body-", suffix=".md", delete=False
+    ) as handle:
+        handle.write("## Summary\n\nwords\n")
+    body_file = pathlib.Path(handle.name)
     globals()["pull"] = lambda n: {"number": n, "title": "Keep the gate"}
     try:
         with contextlib.redirect_stdout(io.StringIO()) as seen:
@@ -1370,8 +1398,11 @@ def selfcheck():
     gate.measure = lambda: (([], [], 200, ([], [])), None)
     prefill = "## UI changes\n\nNone.\n"
     unlisted = "".join(f"## {title}\n\nwords\n\n" for title in gate.REQUIRED if title != "UI changes")
-    body_file = pathlib.Path(tempfile.gettempdir()) / "forge_pr_selfcheck_check.md"
-    body_file.write_text(unlisted)
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="forge_pr_selfcheck_check-", suffix=".md", delete=False
+    ) as handle:
+        handle.write(unlisted)
+    body_file = pathlib.Path(handle.name)
     issue_ok, judged, real_check, real_run = gate.issue_problems, [], check_problems, subprocess.run
     gate.issue_problems = lambda *a: []
     globals()["check_problems"] = lambda title, body: judged.append(body) or real_check(title, body)
@@ -1722,6 +1753,8 @@ def linux_clippy_selfcheck():
         code, calls, _ = drive("Cargo.lock\n")
         cargo = [call for call in calls if call[0] == "cargo"]
         assert code == 0 and cargo and "--workspace" in cargo[0], cargo
+        code, calls, said = drive("scripts/forge_pr.py\ndocs/FORGE.md\n")
+        assert code == 0 and not any(call[0] == "cargo" for call in calls) and "changes no Rust" in said, "a branch with no Rust change skips the Linux compile, and says so"
         code, calls, _ = drive("")
         assert code == 0 and not [call for call in calls if call[0] == "cargo"], calls
         code, calls, _ = drive("crates/cli/src/main.rs\n", installed="")

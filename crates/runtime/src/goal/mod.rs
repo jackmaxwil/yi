@@ -110,7 +110,7 @@ pub(crate) fn evidence_once(first: bool, evidence: String) -> String {
 /// failure is not the model's to fix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckFailure {
-    /// A Claude Code shell hook refused the command.
+    /// The probe refused the command before it ran: unparsable, or a first word is no program.
     Refused(String),
     Spawn(String),
     TimedOut(u64),
@@ -128,10 +128,9 @@ impl CheckFailure {
         }
     }
 }
-/// What a check runs under: the project's Claude Code hooks and the session's sandbox.
+/// What a check runs under: the session's sandbox and wall.
 #[derive(Clone, Default)]
 pub struct Checker {
-    hooks: Option<Arc<crate::claude_hooks::Hooks>>,
     broker: Option<Arc<crate::permission::PermissionBroker>>,
     wall: crate::wall::Wall,
 }
@@ -143,15 +142,10 @@ fn lease_env(lease: Option<&crate::egress::Lease>) -> impl Iterator<Item = (Stri
 
 impl Checker {
     pub fn new(
-        hooks: Option<Arc<crate::claude_hooks::Hooks>>,
         broker: Option<Arc<crate::permission::PermissionBroker>>,
         wall: crate::wall::Wall,
     ) -> Self {
-        Self {
-            hooks,
-            broker,
-            wall,
-        }
+        Self { broker, wall }
     }
 
     /// This checker's gates in `container` and its image: a child's result check runs in the
@@ -160,15 +154,6 @@ impl Checker {
         self.wall.container = Some(container.name().to_owned());
         self.wall.image = Some(container.image().clone());
         self
-    }
-
-    /// Hooks with no sandbox, as a session with no broker has.
-    pub fn from_hooks(hooks: Option<Arc<crate::claude_hooks::Hooks>>) -> Self {
-        Self::new(hooks, None, crate::wall::Wall::default())
-    }
-
-    pub(crate) fn guard(&self, command: &str, cwd: &std::path::Path) -> Result<(), String> {
-        crate::claude_hooks::guard_shell(self.hooks.as_deref(), command, cwd)
     }
 
     /// Invariant: a check placed in a container is judged there, so its first word is not on the
@@ -980,7 +965,7 @@ pub fn attach_goal(
     let service = Arc::new(
         GoalService::new(session.store_handle(), deliver, cwd.clone())
             .with_plans_dir(plans_dir)
-            .with_checker(session.checker(&cwd)),
+            .with_checker(session.checker()),
     );
     let mut events = session.subscribe();
     let observer = Arc::clone(&service);
@@ -1104,7 +1089,7 @@ mod checker_tests {
                 events,
             )
             .with_sandbox(Some(sandbox));
-            Checker::new(None, Some(std::sync::Arc::new(broker)), wall)
+            Checker::new(Some(std::sync::Arc::new(broker)), wall)
         };
         let work = std::path::Path::new("/work");
         let launched = checker(launch.clone().launched()?).shell("sh", "cargo test", work)?;
@@ -1129,7 +1114,7 @@ mod checker_tests {
             container: Some("yi-child".to_owned()),
             ..crate::wall::Wall::default()
         };
-        let checker = Checker::new(None, None, wall);
+        let checker = Checker::new(None, wall);
         let shell = checker.shell("sh", "cargo test", std::path::Path::new("/work"))?;
         assert!(shell.lease.is_none());
         assert!(shell.sweep.is_some(), "a killed check must be swept");
@@ -1167,7 +1152,7 @@ mod checker_tests {
             tokio::sync::broadcast::channel(8).0,
         )
         .with_sandbox(Some(yi_tools::Sandbox::for_workspace(&tree, &home, None)));
-        let checker = Checker::new(None, Some(Arc::new(broker)), crate::wall::Wall::default());
+        let checker = Checker::new(Some(Arc::new(broker)), crate::wall::Wall::default());
         let check = format!("touch {}", outside.display());
         let refused = run_check(&check, &tree, 30_000, &checker);
         let wrote = outside.exists();
@@ -1198,7 +1183,7 @@ mod checker_tests {
             tokio::sync::broadcast::channel(8).0,
         )
         .with_sandbox(Some(yi_tools::Sandbox::for_workspace(&tree, &home, None)));
-        let checker = Checker::new(None, Some(Arc::new(broker)), crate::wall::Wall::default());
+        let checker = Checker::new(Some(Arc::new(broker)), crate::wall::Wall::default());
         let script = "test -n \"$HTTPS_PROXY\"";
         run_check(script, &tree, 30_000, &checker).map_err(|error| error.to_string())?;
         let deadline = Instant::now()

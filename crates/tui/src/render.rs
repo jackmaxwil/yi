@@ -159,6 +159,9 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
     let content_width = app.content_width();
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
+    if let Some(held) = app.plan_rows.held() {
+        live_lines.extend(held.lines(content_width, theme, app.mode, spinner));
+    }
     if !app.explored.is_empty() {
         let live = crate::cell::explored_cell(app.explored.clone());
         live_lines.extend(live.lines(content_width, theme, app.mode, spinner));
@@ -204,7 +207,7 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     } else {
-        app.pen_command_cache = crate::cell::CommandCache::default();
+        app.pen_command_cache = crate::result_paint::CommandCache::default();
     }
     for tool in &app.live_tools {
         let since = app.tool_started.get(&tool.call_id);
@@ -221,21 +224,28 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         };
         live_lines.extend(rows);
     }
-    for id in &app.task_order {
-        if let Some(state) = app.tasks.get(id)
-            && !app.committed_tasks.contains(id)
-        {
-            let elapsed = match state.finished {
-                None => elapsed_ms(state.started, app.clock.now()),
-                Some(_) => state.cell.elapsed_ms,
-            };
-            let (mode, rows) = (app.mode, &state.rows);
-            let rows = state
-                .cell
-                .lines_at(elapsed, content_width, theme, mode, spinner, rows);
-            join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
-        }
+    // Invariant: the cursor is synced to the table drawn this frame, and a table with no child
+    // left ends the mode rather than leave a key line over nothing.
+    if let Some(Bottom::Pick(mut pick)) = app.bottom.take_if(|b| matches!(b, Bottom::Pick(_))) {
+        app.sync_pick(&mut pick);
+        app.bottom = (!pick.spent()).then_some(Bottom::Pick(pick));
     }
+    let children = app.roster();
+    let chain = app.todos.as_ref();
+    let chain = chain.and_then(|list| crate::chain::line(list, content_width, theme));
+    let mut over = crate::roster::Over {
+        pick: None,
+        chain: chain.filter(|_| children.len() > 1),
+        step: app.shared_step(),
+    };
+    if let Some(Bottom::Pick(pick)) = &app.bottom {
+        over.pick = Some(crate::roster::Pick {
+            at: pick.at(),
+            filter: pick.filter(),
+        });
+    }
+    let rows = crate::roster::lines_with(&children, content_width, theme, &over);
+    join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
     live_lines
 }
 
@@ -353,10 +363,12 @@ pub fn layout_chat(
             Some(Bottom::Approval(view, _)) => Some(view.lines(width, &theme)),
             Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
             Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
+            Some(Bottom::Pick(pick)) => Some(pick.lines(width, &theme)),
             Some(Bottom::Manage(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
             Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
+            Some(Bottom::Secret(view)) => Some(view.lines(width, &theme)),
             None => app.composer.assist_lines(width),
         }
     };
@@ -372,15 +384,15 @@ pub fn layout_chat(
         if let (Some(mid), Some(label)) =
             (rows.get_mut(usize::from(ORB_ROWS / 2)), app.working_label())
         {
-            let hint = if esc_armed {
-                "esc again to interrupt"
-            } else {
-                "[esc] interrupt"
+            let hint = match (app.running, esc_armed) {
+                (false, _) => "",
+                (true, true) => "  esc again to interrupt",
+                (true, false) => "  [esc] interrupt",
             };
             *mid = Line::from(vec![
                 Span::raw(" ".repeat(usize::from(ORB_COLS) + 2)),
                 Span::styled(label, ratatui::style::Style::default().fg(theme.text)),
-                Span::styled(format!("  {hint}"), theme.dim_style()),
+                Span::styled(hint, theme.dim_style()),
             ]);
         }
         rows
@@ -685,6 +697,29 @@ fn follow_column(app: &mut App, live: Vec<Line<'static>>, above: usize, height: 
     Followed { rows, cells, more }
 }
 
+fn ordinal_rows(
+    shown: &[Line<'_>],
+    cells: &[(usize, Chip)],
+    matches: impl Fn(&Span<'_>) -> bool,
+) -> Vec<Option<(usize, usize)>> {
+    let mut ordinals = std::collections::BTreeMap::<usize, usize>::new();
+    let mut rows: Vec<_> = shown
+        .iter()
+        .zip(cells)
+        .map(|(line, (cell, _))| {
+            if !line.spans.iter().any(&matches) {
+                return None;
+            }
+            let ordinal = ordinals.entry(*cell).or_insert(0);
+            let row = Some((*cell, *ordinal));
+            *ordinal = ordinal.saturating_add(1);
+            row
+        })
+        .collect();
+    rows.resize(shown.len(), None);
+    rows
+}
+
 /// Transcript and live frame scroll as one column; `scroll` zero follows the turn, above holds.
 pub fn paint_pane(
     app: &mut App,
@@ -771,6 +806,43 @@ pub fn paint_pane(
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
+    let session_rows = ordinal_rows(&shown, &cells, |span| {
+        span.content.contains(crate::hits::SESSION_ACTION_PREFIX)
+    });
+    let offer_style = if theme.result_color {
+        theme.user_style().patch(theme.accent_style())
+    } else {
+        theme.accent_style()
+    };
+    // A scrolled window starts mid-card, so an offer's place is read from the number its own row
+    // carries ([n], two rows an offer), not counted from the first row shown.
+    let mut offer_rows: Vec<Option<(usize, usize)>> = shown
+        .iter()
+        .zip(&cells)
+        .map(|(line, (cell, _))| {
+            let span = line.spans.iter().find(|span| {
+                span.style == offer_style
+                    && (span.content.starts_with(crate::hits::OFFER_HERE_PREFIX)
+                        || span.content.starts_with(crate::hits::OFFER_NEW_PREFIX))
+            })?;
+            let number: usize = span
+                .content
+                .rsplit_once('[')?
+                .1
+                .strip_suffix(']')?
+                .parse()
+                .ok()?;
+            let new = span.content.starts_with(crate::hits::OFFER_NEW_PREFIX);
+            Some((
+                *cell,
+                number
+                    .saturating_sub(1)
+                    .saturating_mul(2)
+                    .saturating_add(usize::from(new)),
+            ))
+        })
+        .collect();
+    offer_rows.resize(shown.len(), None);
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {
@@ -778,6 +850,8 @@ pub fn paint_pane(
         left: area.left(),
         blank: shown.is_empty().then(|| u16::try_from(above).unwrap_or(0)),
         rows,
+        sessions: session_rows,
+        offers: offer_rows,
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {

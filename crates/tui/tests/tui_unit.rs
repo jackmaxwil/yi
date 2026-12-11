@@ -1851,16 +1851,18 @@ fn thought_note(line: &str) -> Option<&str> {
 fn antecedent(cell: &Cell) -> Option<&'static str> {
     match cell {
         Cell::Assistant { .. } => Some("a_short_unterminated_thought_still_lands_above_the_answer"),
-        Cell::Task(_) => Some("a_child_that_finishes_inside_its_spawning_cell_lands_under_it"),
+        Cell::Agents(_) => Some("an_early_end_waits_for_the_cell_it_was_born_under"),
         Cell::User { .. }
         | Cell::Thought { .. }
         | Cell::Tool(_)
         | Cell::Explored(_)
         | Cell::Advisory { .. }
         | Cell::Notice { .. }
-        | Cell::Footer { .. } => None,
-        Cell::Rule { .. } => Some("an_early_end_waits_for_its_cell_then_follows_its_start"),
-        Cell::Divider => None,
+        | Cell::Hosts { .. }
+        | Cell::SecretOutcome { .. }
+        | Cell::Footer { .. }
+        | Cell::Rule { .. }
+        | Cell::Divider => None,
         Cell::Section(_) => Some("a_thought_before_a_step_lands_under_the_steps_own_line"),
     }
 }
@@ -2405,27 +2407,39 @@ fn typing_a_commands_whole_name_selects_it_over_a_longer_one()
 /// thread — `String::truncate` cuts at a byte index, not a char boundary.
 #[test]
 fn a_multibyte_error_never_panics_the_task_cell() -> TestResult {
+    use unicode_width::UnicodeWidthStr;
     use yi_tui::cell::{TaskCell, TaskStatus};
     let cell = TaskCell {
         child_id: "c1".to_owned(),
         description: "trace".to_owned(),
         status: TaskStatus::Failed,
         last_tool: None,
-        prev_tool: None,
         toolcalls: 0,
         tokens: 0,
         elapsed_ms: 0,
-        error: Some("€".repeat(100)),
+        // Two bytes, then three-byte characters: no cut by a byte count lands on a boundary.
+        error: Some(format!("é{}", "€".repeat(100))),
         spawn: None,
         answer: None,
-        answer_dropped: 0,
         activity: yi_types::subagent::ChildActivity::Waiting,
         flag: None,
+        outcome: None,
+        cost: None,
     };
-    let lines = cell.lines(120, &theme(), yi_tui::cell::TranscriptMode::Normal, 0);
-    let joined: String = lines.iter().map(flat).collect();
-    let kept = joined.chars().filter(|c| *c == '€').count();
-    assert_eq!(kept, 80, "80 chars should survive in the card: {joined:?}");
+    let drawn = yi_tui::roster::cells(std::slice::from_ref(&cell), 120, &theme());
+    let rows: Vec<String> = drawn.iter().map(flat).collect();
+    let row = rows
+        .iter()
+        .find(|row| row.contains("Trace"))
+        .ok_or_else(|| format!("no row for the child: {rows:?}"))?;
+    assert!(row.contains("Failed") && row.contains("é€"), "{row:?}");
+    let kept = row.chars().filter(|c| *c == '€').count();
+    assert!(
+        (1..100).contains(&kept),
+        "the error is cut to its cell: {row:?}"
+    );
+    assert!(row.contains("€…"), "and the cut is named: {row:?}");
+    assert!(UnicodeWidthStr::width(row.as_str()) <= 120, "{row:?}");
     Ok(())
 }
 
@@ -2670,10 +2684,7 @@ fn prose_marks_its_paths_and_urls() -> TestResult {
 /// Incident: the space after a call's name kept its subject from ever reading as a path.
 #[test]
 fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
-    let theme = Theme {
-        tool_color: true,
-        ..theme()
-    };
+    let theme = theme();
     let cell = ToolCell {
         name: "read".to_owned(),
         call_id: "t1".to_owned(),
@@ -2684,6 +2695,7 @@ fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
         elapsed_ms: 0,
         calls: 1,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     };
     let lines = cell.lines(80, &theme, TranscriptMode::Thinking, 0);
     let spans: Vec<&Span<'_>> = lines.iter().flat_map(|l| &l.spans).collect();

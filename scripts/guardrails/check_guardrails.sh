@@ -220,15 +220,28 @@ run env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMM
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true "$PY" scripts/intake/journey.py
 run "$PY" scripts/owners.py --selfcheck
 run "$PY" scripts/checkout_guard.py --selfcheck
+run env -u GATE_SLOT -u CI "$PY" scripts/gate_slot.py --selfcheck
 # Incident: FIXER_STOPS=shadow on the forge reached the fixer's commit hook and its selfcheck refused every fix for a day.
 # Each round sets every switch the forge can set to one documented value, the last misspells them all (forge.switched).
 KIT='import sys; sys.path.insert(0, "python/yi_sdk/src/yi_sdk/kit"); import forge'
-for ROUND in $(seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(forge.ROUNDS - 1)")))); do
+# Incident: the fixer's selfcheck alone took 388 s and stretched every pull request's guardrails lane from four minutes to ten.
+# A pull request that changes no script, workflow or kit cannot change a bot, so it skips their selfchecks; main and the candidate run them.
+# Baselines and proof drives sit under scripts/ but no bot reads them from the tree: 11 of 23 PR runs paid the rounds for a ratchet alone.
+BOTS=1
+# Incident: the commit hook ran them on every commit too, so a two-second check took six minutes on a Rust-only change.
+if { [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "$FAST" -eq 1 ]; } && base=$(git merge-base HEAD origin/main) \
+    && git diff --quiet "$base" -- scripts ':!scripts/guardrails/baselines' ':!scripts/proof' \
+      python/yi_sdk/src/yi_sdk/kit .forgejo justfile rust-toolchain.toml; then
+  BOTS=0
+  run echo "skip the bot programs' selfchecks (this branch changes no script, workflow or kit since ${base:0:10}; main and the candidate run them)"
+fi
+for ROUND in $([ "$BOTS" -eq 1 ] && seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(forge.ROUNDS - 1)")))); do
   SWITCHED=(env $("$PY" -c "$KIT; print(*forge.switched(int(sys.argv[1]), sys.argv[2]))" "$ROUND" "$OUT"))
   run "${SWITCHED[@]}" "$PY" scripts/pr_queue.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/queue_program.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/queue_shadow.py --selfcheck
   run "${SWITCHED[@]}" "$PY" scripts/review_program.py --selfcheck
+  run "${SWITCHED[@]}" "$PY" scripts/fixer_program.py --selfcheck
   # The landing verbs decide from the forge's answers — behind, failed, ready — and a
   # decision read wrong retries a refusal forever; only this flag walks the table.
   run "${SWITCHED[@]}" "$PY" scripts/forge_pr.py --selfcheck
@@ -293,7 +306,7 @@ fi
 drain
 
 if [ "$DIST" -gt 0 ]; then
-  # A stand-in binary, so the startup gate is proved able to fail on each entry before it judges.
+  # A stand-in binary, so the startup gate is proved able to flag each entry before it judges.
   [ -n "${CI:-}" ] || after "$PY" scripts/guardrails/check_startup.py --selfcheck || FAILED=$((FAILED + 1))
   if [ "$(cat "$OUT/$DIST.rc")" = 0 ]; then
     [ -n "${CI:-}" ] || after "$PY" scripts/guardrails/check_startup.py || FAILED=$((FAILED + 1))

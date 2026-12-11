@@ -26,6 +26,7 @@ pub(super) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 const LIST_POLL: Duration = Duration::from_secs(5);
 const FLASH: Duration = Duration::from_secs(2);
 const SPLIT_ANIM: Duration = Duration::from_millis(140);
+const SPLIT_FROM: f32 = 0.88;
 const QUIT_WINDOW: Duration = Duration::from_secs(1);
 
 struct Anim {
@@ -35,34 +36,8 @@ struct Anim {
     start: Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RequestKind {
-    Initialize,
-    ListWorker,
-    ListDaemon,
-    NewSession(PaneId, String),
-    Pin(SessionId),
-    Resume(SessionId),
-    Prompt,
-    Cancel,
-    Seen,
-    Tracked(SessionId, Vec<String>, bool),
-    BranchDiff(SessionId),
-    Why(SessionId),
-    Slash(SessionId),
-    Rewind(SessionId),
-    Plan(SessionId),
-    SetConfig(SessionId),
-    Settings(PaneId, settings::Ask),
-    Manage(PaneId),
-    Sidebar,
-    Fork(PaneId),
-    Open(String),
-    Steer,
-    Shutdown,
-    Rewrite(SessionId, u64),
-    Suggest(SessionId, u64),
-}
+mod kind;
+pub use kind::RequestKind;
 
 struct Pending {
     kind: RequestKind,
@@ -89,6 +64,8 @@ pub struct App {
     pub animate: bool,
     pub cmd_hints: bool,
     pub autostart: bool,
+    pub(crate) version: String,
+    pub(crate) update_daemon: String,
     next_disk_check: Instant,
     editor_drag: bool,
     pending_close: Option<PaneId>,
@@ -111,6 +88,7 @@ pub struct App {
     /// Invariant: a `replayedTo` offset is valid only while nothing later streamed for that
     /// session; any update clears it, keeping a skip-ahead resume equal to a full replay.
     resume_offsets: HashMap<SessionId, u64>,
+    pending_prompts: HashMap<SessionId, String>,
     /// The last `_yi/event` seen per session; `None` between a resume and its first event.
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
@@ -123,15 +101,7 @@ pub struct App {
     pub(crate) auto_notebooks: HashMap<PaneId, Instant>,
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
-}
-
-fn trace_answered(pending: &Pending) {
-    if yi_types::trace::enabled() {
-        let kind = format!("{:?}", pending.kind);
-        let label = kind.split('(').next().unwrap_or_default();
-        let name = format!("rpc {label}");
-        yi_types::trace::complete(&name, pending.sent_us, serde_json::Map::new());
-    }
+    handoffs: Vec<handoff::Handoff>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -157,6 +127,8 @@ impl App {
             animations: Vec::new(),
             cmd_hints: false,
             autostart: false,
+            version: String::new(),
+            update_daemon: "yi update".to_owned(),
             next_disk_check: Instant::now(),
             editor_drag: false,
             pending_close: None,
@@ -174,6 +146,7 @@ impl App {
             accents: HashMap::new(),
             drag: None,
             resume_offsets: HashMap::new(),
+            pending_prompts: HashMap::new(),
             seq: HashMap::new(),
             replayed: std::collections::HashSet::new(),
             quit_at: None,
@@ -181,6 +154,7 @@ impl App {
             auto_notebooks: HashMap::new(),
             window_title: String::new(),
             wake: None,
+            handoffs: Vec::new(),
         }
     }
 
@@ -212,39 +186,12 @@ impl App {
         self.dirty = true;
     }
 
-    fn note(&mut self, text: &str) {
+    pub(crate) fn note(&mut self, text: &str) {
         match self.focused_chat() {
             Some(chat) => chat.app.notice(text),
             None => self.state.banner = Some(text.to_owned()),
         }
         self.dirty = true;
-    }
-
-    pub fn accent_of(&self, key: &str, seed: &str) -> usize {
-        self.accents
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| yi_tui::colors::accent_index(seed))
-    }
-
-    pub fn assign_accents(&mut self) {
-        let mut keys: Vec<(String, String)> = Vec::new();
-        for index in self.state.visible_rows() {
-            let Some(id) = self.state.order.get(index) else {
-                continue;
-            };
-            let Some(row) = self.state.sessions.get(id) else {
-                continue;
-            };
-            keys.push((id.0.clone(), crate::avatar::hue_seed(row).to_owned()));
-        }
-        let seeds: Vec<&str> = keys.iter().map(|(_, seed)| seed.as_str()).collect();
-        let hues = crate::avatar::assign_accents(&seeds);
-        self.accents = keys
-            .into_iter()
-            .zip(hues)
-            .map(|((key, _), hue)| (key, hue))
-            .collect();
     }
 
     fn connected(&self) -> bool {
@@ -283,6 +230,8 @@ impl App {
         self.tick_notes(now);
         self.check_editors(now);
         self.poll_terminals();
+        self.pump_watches(outbound);
+        self.pump_handoffs(outbound);
         self.pump_chats(outbound);
         self.pump_panes();
         if self
@@ -309,12 +258,11 @@ impl App {
             let Some(anim) = self.animations.get(index) else {
                 break;
             };
-            let elapsed = now.saturating_duration_since(anim.start);
-            let t = elapsed.as_secs_f32() / SPLIT_ANIM.as_secs_f32();
+            let t =
+                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
             let inverse = 1.0 - t.clamp(0.0, 1.0);
-            let ratio = 0.12 + (anim.to - 0.12) * (1.0 - inverse * inverse * inverse);
-            let tab = anim.tab;
-            let path = anim.path.clone();
+            let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
+            let (tab, path) = (anim.tab, anim.path.clone());
             if let Some(tab) = self.state.tabs.get_mut(tab) {
                 tab.layout.set_ratio_at(&path, ratio);
             }
@@ -366,12 +314,12 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.banner = None;
-                self.pending.clear();
+                self.park_prompts();
                 self.send_request(
                     outbound,
                     RequestKind::Initialize,
                     "initialize",
-                    json!({"protocolVersion": 2, "clientInfo": {"name": "yi-console"}}),
+                    self.hello(),
                 );
             }
             ClientEvent::Disconnected { .. } if self.shutdown_at.is_some() => {
@@ -379,8 +327,8 @@ impl App {
             }
             ClientEvent::Disconnected { reason } => {
                 self.state.link = Link::Disconnected { reason };
-                // Cancel correctness: nothing in flight survives the socket.
-                self.pending.clear();
+                // Cancel correctness: nothing in flight survives the socket but a prompt.
+                self.park_prompts();
                 self.dirty = true;
             }
             ClientEvent::BadFrame => {
@@ -453,7 +401,7 @@ impl App {
         let Some(pending) = self.pending.remove(&RequestId(id)) else {
             return;
         };
-        trace_answered(&pending);
+        rewrite::trace_answered(&pending);
         if self.absorb_side(&pending.kind, value) {
             return;
         }
@@ -471,48 +419,14 @@ impl App {
         }
         let result = value.get("result").cloned().unwrap_or(Value::Null);
         match pending.kind {
-            RequestKind::Initialize => {
-                if std::mem::take(&mut self.autostart) {
-                    self.autostart_session(outbound);
-                }
-                let root = self.state.root.clone();
-                self.send_request(
-                    outbound,
-                    RequestKind::ListWorker,
-                    "session/list",
-                    json!({"cwd": root}),
-                );
-                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
-                // Invariant: one resume per session, not per pane. A replay update fans out
-                // to every bound pane, so a second resume renders the transcript twice.
-                let mut seen: Vec<SessionId> = Vec::new();
-                let visible: Vec<(PaneId, SessionId)> = self
-                    .state
-                    .panes
-                    .iter()
-                    .filter_map(|(pane_id, pane)| {
-                        pane.session().cloned().map(|session| (*pane_id, session))
-                    })
-                    .filter(|(_, session)| {
-                        !seen.contains(session) && {
-                            seen.push(session.clone());
-                            true
-                        }
-                    })
-                    .collect();
-                for (pane_id, session) in visible {
-                    self.resume_into(outbound, pane_id, &session);
-                }
-            }
+            RequestKind::Initialize => self.initialized(outbound, &result),
             RequestKind::ListWorker => {
                 self.merge_worker_list(&result);
                 if self.state.order.is_empty() {
                     self.note("no sessions for this root — alt+n starts one");
                 }
             }
-            RequestKind::ListDaemon => {
-                self.merge_daemon_list(&result);
-            }
+            RequestKind::ListDaemon => self.merge_daemon_list(&result),
             RequestKind::Tracked(session, paths, open) => {
                 self.absorb_tracked(&session, &paths, &result, open)
             }
@@ -522,16 +436,32 @@ impl App {
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
             | RequestKind::Fork(_)
-            | RequestKind::Steer
+            | RequestKind::Steer(..)
             | RequestKind::Shutdown
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
-            | RequestKind::Suggest(..) => {}
+            | RequestKind::Suggest(..)
+            | RequestKind::Watch(_)
+            | RequestKind::Handoff => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+            }
+            RequestKind::Secret(session) => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let text = result
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.fan_out(&session, || {
+                    UiEvent::Reply(Reply::SecretOutcome {
+                        ok,
+                        text: text.clone(),
+                    })
+                });
             }
             RequestKind::Rewind(session) => self.absorb_rewind(&session, &result),
             RequestKind::Plan(session) => {
@@ -572,7 +502,7 @@ impl App {
                 }
             }
             RequestKind::Resume(session) => self.finish_resume(outbound, session, &result),
-            RequestKind::Prompt => {
+            RequestKind::Prompt(_) => {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
@@ -628,6 +558,7 @@ impl App {
         }
         self.absorb_edit(outbound, &id, &update);
         self.absorb_kernel(&id, &update);
+        self.absorb_job(&id, &update);
         self.fill_notebook(&id, &update);
     }
 
@@ -694,7 +625,7 @@ impl App {
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = json!({"cwd": root, "_meta": {"yi": {"shows": true}}});
+        let params = self.new_session_params(&root);
         self.send_request(
             outbound,
             RequestKind::NewSession(pane_id, root),
@@ -811,7 +742,7 @@ impl App {
     }
 
     fn split_share(&mut self, direction: Direction, to: f32) {
-        let start = if self.animate { 0.12 } else { to };
+        let start = if self.animate { SPLIT_FROM } else { to };
         let Some(path) = self.state.split_focused_at(direction, start) else {
             return;
         };
@@ -974,25 +905,31 @@ impl App {
     }
 }
 
-mod browser;
+pub(crate) mod browser;
 mod chat;
 mod diffs;
 mod editor;
 mod files;
+mod handoff;
+mod hello;
 pub(crate) mod ids;
 mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
 pub mod port;
+mod remote;
 mod review;
 mod rewrite;
 mod rows;
+mod session_open;
 mod settings;
 mod show;
 pub(crate) mod snap;
 mod suggest;
 mod terminal;
+mod watch;
 
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
+pub(crate) use remote::settings_title;

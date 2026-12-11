@@ -21,7 +21,7 @@ pub(crate) const CLIENT_TOOL_WAIT_MAX_MS: u64 = 600_000;
 pub const CLIENT_TOOL_REPLY_MAX: usize = 65_536;
 /// Invariant: every name a tool of Yi's own goes by, wired in this session or not, so a rule or
 /// hook written for one never judges a lent tool; a test holds it to the tool-surface lock.
-const OFFERED: [&str; 16] = [
+const OFFERED: [&str; 19] = [
     "annotate",
     "answer",
     "ask_user",
@@ -30,8 +30,11 @@ const OFFERED: [&str; 16] = [
     "get_context",
     "grep",
     "ipython",
+    "offer",
     "plan",
     "read",
+    "session_new",
+    "session_search",
     "show",
     "spec",
     "todo",
@@ -56,6 +59,12 @@ pub enum ClientAnswer {
     Gone,
     Silent,
     Cancelled,
+}
+
+impl ClientAnswer {
+    pub const GONE: &'static str = "the client that lent it is gone; it may or may not have run";
+    pub const ABSENT: &'static str =
+        "the client that lent it is gone, so the call never reached it and did not run";
 }
 
 pub type ClientCaller = Arc<dyn Fn(&ClientCall<'_>) -> ClientAnswer + Send + Sync>;
@@ -144,8 +153,12 @@ fn lendable(
                 "tool `{name}` is one of the session's own tools; a lent tool never shadows one"
             ));
         }
-        if lent.iter().take(at).any(|seen| seen.name == *name) {
-            return Err(format!("tool `{name}` is lent twice"));
+        if let Some(seen) = (lent.iter().take(at)).find(|seen| seen.name.eq_ignore_ascii_case(name))
+        {
+            let first = &seen.name;
+            return Err(format!(
+                "tool `{name}` is lent twice, first as `{first}`; lent names differ ignoring case"
+            ));
         }
         tools.push(checked);
     }
@@ -205,9 +218,7 @@ impl ClientTool {
                 "The call to `{name}` got no result: {}",
                 capped(name, why)
             )),
-            ClientAnswer::Gone => error_output(format!(
-                "The client that lent `{name}` is gone, so no answer will come. Do not assume the call ran."
-            )),
+            ClientAnswer::Gone => self.said(ClientAnswer::Refused(ClientAnswer::GONE.to_owned())),
             ClientAnswer::Silent => error_output(format!(
                 "The client did not answer `{name}` within {ms} ms (its timeoutMs; CLIENT_TOOL_WAIT_MAX_MS is {CLIENT_TOOL_WAIT_MAX_MS}), so the call was abandoned. It may or may not have run."
             )),

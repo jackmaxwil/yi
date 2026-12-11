@@ -99,7 +99,7 @@ fn the_model_picker_offers_the_effort_first_and_the_used_models_next() -> Result
         .copied()
         .ok_or("no thread")?
         .clone();
-    let groups = crate::chat::composer::groups(&hub, &thread, &["thought_level", "model"]);
+    let groups = crate::chat::composer::groups(&hub, &thread, &["thought_level", "model"], None);
     let names: Vec<Vec<&str>> = groups
         .iter()
         .map(|g| g.iter().map(|i| i.1.as_str()).collect())
@@ -129,8 +129,7 @@ fn a_thread_whose_provider_sends_no_usage_says_so_and_not_zero() -> Result<(), B
         .ok_or("no thread")?;
     assert_eq!(super::super::meta(thread), "turn 2 · no usage reported");
     drop(hub);
-    let mut rt = draw(scenes::stopped, (336.0, 750.0))?;
-    press(&mut rt, "chat-0.turn.1")?;
+    let rt = draw(scenes::stopped, (336.0, 750.0))?;
     assert!(
         has(&rt.elements(), "no usage reported"),
         "{}",

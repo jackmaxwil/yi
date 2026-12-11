@@ -52,6 +52,7 @@ fn rig(answer: &'static str) -> Result<Rig, Box<dyn Error>> {
     let (cwd, home) = (ws.clone(), root.join("home"));
     yi_runtime::admission::fix_roomy_sample();
     let host = Arc::new(SubagentHost::new(SubagentHostOptions {
+        own_name: "main".to_owned(),
         depth: 0,
         max_depth: 1,
         max_children: 4,
@@ -358,6 +359,7 @@ fn wired(root: &Scratch) -> Result<(AgentSession, Arc<ProviderStream>), Box<dyn 
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             home: home.into(),
             ..crate::wiring::root_wiring(Arc::clone(&provider), root)
         },

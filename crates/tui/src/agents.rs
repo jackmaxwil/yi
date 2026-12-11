@@ -11,7 +11,7 @@ use yi_types::status_mark::StatusMark;
 
 /// In-row confirm window: long enough to be deliberate, short enough that a
 /// stray key does not stay armed while the reader looks away.
-const CONFIRM: Duration = Duration::from_secs(2);
+pub(crate) const CONFIRM: Duration = Duration::from_secs(2);
 const BAR_CELLS: u64 = 10;
 /// Finished cards kept once committed; older ones live on in the transcript.
 pub(crate) const FINISHED_CARDS: usize = 32;

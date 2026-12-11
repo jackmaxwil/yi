@@ -384,6 +384,35 @@ fn a_headless_drive_renders_at_the_size_it_is_given() -> TestResult {
     Ok(())
 }
 
+/// Dies with a solo start that says nothing about the helper roles left unset: the next-prompt
+/// suggester shipped and never appeared because `models.suggester` was unset and no row said so.
+#[test]
+fn a_solo_start_names_each_model_role_left_unset() -> TestResult {
+    let dir = Scratch::new("yi-tui-roles")?;
+    let keys = dir.join("keys");
+    std::fs::write(&keys, "wait-frame 5000 faux-1\nquit\n")?;
+    let frames = dir.join("frames");
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--size", "250x30"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entries = frame_entries(&frames)?;
+    let last = std::fs::read_to_string(entries.last().ok_or("no frames dumped")?.path())?;
+    let row = "· model roles not set: advisor (no review of the work), selector (cut bash output \
+               is not narrowed), rewriter (drafts are sent as typed), suggester (no next-prompt \
+               line) · set them in yi console under Settings > Models";
+    assert!(
+        last.lines()
+            .any(|line| line.trim_matches('"').trim() == row),
+        "{last}"
+    );
+    Ok(())
+}
+
 /// A scene names the moment it wants seen: each `snap` keeps the frame drawn at its own step, as
 /// text and as a still cast, not whatever the script ended on.
 #[test]
@@ -764,9 +793,9 @@ fn a_cassette_run_with_a_routed_model_stays_offline() -> TestResult {
 }
 
 /// Seen in the console: a blocked todo's row ran off the right edge mid-word. Through the real
-/// draw path at 60 columns it now ends in `…` on the screen's last column.
+/// draw path at 60 columns the panel wraps its title and its question whole: nothing is cut.
 #[test]
-fn a_todo_row_wider_than_the_screen_ends_in_an_ellipsis_at_the_edge() -> TestResult {
+fn a_todo_wider_than_the_screen_wraps_whole_above_the_composer() -> TestResult {
     let dir = Scratch::new("yi-tui-hud-fit")?;
     let label = "Put a check that cannot run here to the classifier via accepted_by_user";
     let cassette = dir.join("cassette.jsonl");
@@ -804,13 +833,28 @@ fn a_todo_row_wider_than_the_screen_ends_in_an_ellipsis_at_the_edge() -> TestRes
     let entries = frame_entries(&frames)?;
     let last = entries.last().ok_or("no frame")?;
     let screen = std::fs::read_to_string(last.path())?;
-    let row = screen
-        .lines()
-        .map(|line| line.trim_matches('"'))
-        .find(|row| row.contains("1. ! Put a check"))
-        .ok_or_else(|| format!("no blocked todo row:\n{screen}"))?;
-    assert_eq!(row.chars().count(), 60, "{row:?}");
-    assert!(row.ends_with('…'), "the cut is marked at the edge: {row:?}");
+    let rows: Vec<&str> = screen.lines().map(|line| line.trim_matches('"')).collect();
+    let top = (rows.iter().position(|row| row.starts_with(" Plan  ")))
+        .ok_or_else(|| format!("no panel:\n{screen}"))?;
+    let panel: Vec<&str> = (rows.iter().skip(top).copied())
+        .take_while(|row| !row.trim_start().starts_with('╭'))
+        .collect();
+    for row in &panel {
+        assert!(
+            row.chars().count() <= 60,
+            "a row runs past the edge: {row:?}"
+        );
+        assert!(!row.trim_end().ends_with('…'), "a row is cut: {row:?}");
+    }
+    let said = panel.join(" ");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    for whole in [
+        "? Needs you",
+        label,
+        "the forge is not reachable from this sandbox",
+    ] {
+        assert!(said.contains(whole), "{whole:?} is not whole in {panel:#?}");
+    }
     Ok(())
 }
 
@@ -1301,7 +1345,7 @@ fn a_pasted_control_character_is_dropped_behind_a_slash_command() -> TestResult 
 }
 
 /// A long bash call backgrounds at the unattended default in the drive: the turn ends
-/// while the command still runs, and the "still running after" announcement is on screen.
+/// while the command still runs, and its wait card says it became a job.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult {
@@ -1312,7 +1356,7 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     let keys = dir.join("keys");
     std::fs::write(
         &keys,
-        "wait-frame 5000 faux-1\ntype run a long command\nkey enter\nwait-frame 90000 still running\nquit\n",
+        "wait-frame 5000 faux-1\ntype run a long command\nkey enter\nwait-frame 90000 became a job\nquit\n",
     )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
@@ -1326,8 +1370,8 @@ fn a_long_bash_call_backgrounds_in_the_tui_drive_at_the_default() -> TestResult 
     );
     let all_frames = frames_text(&frames)?;
     assert!(
-        all_frames.contains("still running after"),
-        "no backgrounding announcement in any frame: the bash call ran in the turn instead"
+        all_frames.contains("1m 0s  became a job"),
+        "no frame says the call became a job at its minute: it ran in the turn instead"
     );
     Ok(())
 }
@@ -1533,5 +1577,99 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
         "Yi could not save this session: Storage error: Failed to append session {path}: Is a directory (os error 21). The run stopped: this session could not save an entry at {path}; reopen it to continue from what was saved."
     );
     assert_eq!(rows, [expected.as_str()], "{last}");
+    Ok(())
+}
+
+/// Dies with a colour regression no frame can see: a text dump cannot tell a coloured row apart.
+#[test]
+fn a_coloured_result_row_reaches_the_drive_frame() -> TestResult {
+    let dir = Scratch::new("yi-tui-colour")?;
+    let keys = dir.join("script.keys");
+    std::fs::write(
+        &keys,
+        "wait-frame 5000 faux-1\ntype show me the palette\nkey enter\nwait-idle 30000\nsnap done\nquit\n",
+    )?;
+    let frames = dir.join("frames");
+    let scene = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/proof/tui_see/tool-highlight.jsonl"
+    );
+    let output = drive(&dir, &keys, &frames)?
+        .args(["--faux", scene])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let styles = std::fs::read_to_string(
+        frames
+            .with_file_name("styles")
+            .join("snap-done.styles.jsonl"),
+    )?;
+    assert_eq!(
+        std::fs::read_dir(frames.with_file_name("styles"))?.count(),
+        2
+    );
+    let coloured = styles.lines().any(|row| {
+        row.contains("\"fg\":\"Cyan\"")
+            || row.contains("\"fg\":\"#")
+            || row.contains("\"fg\":\"idx")
+    });
+    assert!(coloured, "no coloured cell reached the frame: {styles}");
+    Ok(())
+}
+
+/// With no server the solo TUI's `/update` runs this program's own update and shows each line it
+/// prints and how it failed, `/reload` says it runs through the server and names the command that
+/// resumes this session, and why that command alone loses a session's own system text, and a
+/// mistyped form gets the usage line.
+#[test]
+fn solo_update_shows_its_lines_and_reload_names_the_resume_command() -> TestResult {
+    let lost = "; this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead";
+    for (system, kept) in [(None, ""), (Some("be terse"), lost)] {
+        let dir = Scratch::new("yi-tui-reload")?;
+        let keys = dir.join("script.keys");
+        std::fs::write(
+            &keys,
+            "wait-idle 10000\ntype /reload\nkey enter\nwait-frame 10000 /reload runs\n\
+             type /reload everything\nkey enter\nwait-frame 10000 usage: /update\n\
+             type /update\nkey enter\nwait-frame 30000 /update failed\nquit\n",
+        )?;
+        let frames = dir.join("frames");
+        let mut drive = drive(&dir, &keys, &frames)?;
+        drive.args(["--size", "600x40", "--cwd"]).arg(&dir);
+        if let Some(system) = system {
+            drive.args(["--system", system]);
+        }
+        let output = drive.arg("ping").output()?;
+        assert!(
+            output.status.success(),
+            "drive run must exit 0: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = frames_text(&frames)?;
+        let rows: Vec<&str> = (text.lines())
+            .map(|line| line.trim_matches('"').trim().trim_start_matches("· "))
+            .collect();
+        let lead = "/reload runs through the server (yi console), and this TUI has none; quit and run `yi tui --session ";
+        let tail = format!(
+            " --session-dir {}` to load this session again from disk{kept}",
+            dir.join("sessions").display()
+        );
+        let resume = rows
+            .iter()
+            .any(|row| row.starts_with(lead) && row.ends_with(&tail));
+        assert!(resume, "no row names the resume command: {rows:?}");
+        assert!(
+            rows.contains(&yi_runtime::image::USAGE),
+            "no usage row: {rows:?}"
+        );
+        let failed = rows.iter().any(|row| {
+            row.starts_with("/update failed (exit status: 1): error: ")
+                && row.ends_with("is not the installed binary")
+        });
+        assert!(failed, "the update's failure is not said: {rows:?}");
+    }
     Ok(())
 }

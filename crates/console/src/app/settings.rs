@@ -309,6 +309,10 @@ impl App {
             self.absorb_fork(outbound, *pane, reply);
             return true;
         }
+        if let RequestKind::Watch(pane) = kind {
+            self.absorb_watch(*pane, reply);
+            return true;
+        }
         false
     }
 
@@ -352,9 +356,16 @@ impl App {
         let rows = reply.pointer("/result/rows").cloned().and_then(|rows| {
             serde_json::from_value::<Vec<yi_types::settings::SettingRow>>(rows).ok()
         });
+        let models: Vec<String> = reply
+            .pointer("/result/models")
+            .cloned()
+            .and_then(|models| serde_json::from_value(models).ok())
+            .unwrap_or_default();
         if let Some(rows) = &rows {
             let side = rows.iter().find(|row| row.id == "console.autoSide");
             self.state.auto_side = side.and_then(|row| row.value.as_bool()).unwrap_or(true);
+            let watch = rows.iter().find(|row| row.id == "console.autoWatch");
+            self.state.auto_watch = watch.and_then(|row| row.value.as_bool()).unwrap_or(false);
         }
         let follow = rows.as_ref().and_then(|rows| {
             rows.iter()
@@ -377,6 +388,9 @@ impl App {
                     settings.status = Some("saved".to_owned());
                 }
                 settings.rows = Some(rows);
+                if !models.is_empty() {
+                    settings.models = models;
+                }
             }
             (None, None) => settings.status = Some("the daemon sent no settings".to_owned()),
         }
@@ -469,7 +483,7 @@ impl App {
 
     /// Every open chat and cached pane row repaints: their caches are keyed on the palette.
     fn install_theme(&mut self, mut theme: Theme) {
-        theme.tool_color = self.theme.tool_color;
+        theme.preserve_card_colours(&self.theme);
         self.theme = theme;
         for pane in self.state.panes.values_mut() {
             if let PaneContent::Session {
@@ -558,6 +572,23 @@ mod tests {
         let row = crate::settings::Target::Row(cursor.ok_or("no theme.dark row")?);
         app.settings_press(&outbound, pane, row);
         Ok((app, chat, pane, outbound))
+    }
+
+    #[test]
+    fn preview_preserves_both_card_colour_switches() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _chat, _pane, outbound) = listing()?;
+        app.theme.call_color = false;
+        app.theme.result_color = false;
+        let original = app.theme.accent;
+        app.settings_key(
+            &outbound,
+            KeyEvent::from(ratatui::crossterm::event::KeyCode::Down),
+        );
+        assert_ne!(app.theme.accent, original);
+        assert!(!app.theme.call_color);
+        assert!(!app.theme.result_color);
+        outbound.shutdown();
+        Ok(())
     }
 
     #[test]

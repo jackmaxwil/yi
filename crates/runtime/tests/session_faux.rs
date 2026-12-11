@@ -438,6 +438,7 @@ pub(crate) fn attach_like_yi_ask(
     yi_runtime::attach_runtime(
         session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             deadline,
             ..crate::wiring::root_wiring(provider, root)
         },
@@ -660,6 +661,7 @@ async fn journaled(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             broker: Some(broker),
             ..crate::wiring::root_wiring(provider, root)
         },
@@ -716,7 +718,11 @@ async fn a_headless_session_with_no_asker_fails_closed() -> Result<(), Box<dyn E
         let (port, _served) =
             crate::classifier_e2e::sidecar(vec![crate::classifier_e2e::safe(0.99)])?;
         let (broker, warnings) = brokered_with_classifier(name, None, false, extra, port)?;
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            warnings,
+            [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+            "{warnings:?}"
+        );
         let mut args = serde_json::Map::new();
         args.insert("command".to_owned(), serde_json::json!("make build"));
         let outcome =
@@ -739,7 +745,11 @@ async fn a_classifier_with_no_mode_set_approves_by_default() -> Result<(), Box<d
     let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
     let (broker, warnings) =
         brokered_with_classifier("approve-default-on", Some(asker), false, "", port)?;
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        warnings,
+        [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+        "{warnings:?}"
+    );
     let mut args = serde_json::Map::new();
     args.insert("command".to_owned(), serde_json::json!("make build"));
     let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &args, None);
@@ -815,6 +825,7 @@ fn brokered_session(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             home: home.clone(),
             broker: Some(Arc::clone(&broker)),
             ..crate::wiring::root_wiring(provider, &root)
@@ -981,6 +992,7 @@ async fn an_orchestrate_signal_on_turn_three_leaves_the_system_prompt_alone()
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     }));
     session.prompt("hi")?;
@@ -1075,6 +1087,8 @@ async fn a_mode_flip_and_the_protocol_survive_a_compaction() -> Result<(), Box<d
         enabled: true,
         reserve_tokens: Tokens(1_000),
         keep_recent_tokens: Tokens(3_000),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     });
     session.install_extensions(yi_runtime::ext::install(yi_runtime::ext::ExtOptions {
         cwd: dir.to_path_buf(),
@@ -1084,6 +1098,7 @@ async fn a_mode_flip_and_the_protocol_survive_a_compaction() -> Result<(), Box<d
         schema_instruction: None,
         context_window: 128_000,
         global_skills: Vec::new(),
+        source: None,
         pointer: None,
         can_delegate: true,
     }));
@@ -1899,17 +1914,13 @@ async fn a_cut_bash_output_carries_the_lines_the_selector_named() -> Result<(), 
     Ok(())
 }
 
-/// The PR's central change, driven where it is consumed: a config that names the classifier and
-/// no threshold points at 0.9 through `classifier::attach`, and an answer under it stays
-/// record-only.
+/// An armed classifier still serves approvals and screening, but five skill-shaped typed
+/// messages open no decision socket and journal no skill-choice record.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unset_classifier_threshold_points_at_0_9_through_attach() -> Result<(), Box<dyn Error>>
-{
+async fn an_armed_classifier_never_selects_a_skill() -> Result<(), Box<dyn Error>> {
     use yi_runtime::rules::RuleEngine;
     use yi_runtime::session::user_input;
-    const LAND: &str = r#"{"answers":{"skill":{"choice":"land","answer_confidence":0.91}},"routing":{"model":"english"}}"#;
-    const BELOW: &str = r#"{"answers":{"skill":{"choice":"land","answer_confidence":0.89}},"routing":{"model":"english"}}"#;
-    let root = Scratch::new("yi-unset-threshold")?;
+    let root = Scratch::new("yi-no-skill-classifier")?;
     let home = root.join("home");
     for base in [root.join("skills"), home.join(".yi").join("skills")] {
         let dir = base.join("land");
@@ -1919,68 +1930,66 @@ async fn an_unset_classifier_threshold_points_at_0_9_through_attach() -> Result<
             "---\nname: land\ndescription: how to open a pull request\ntrigger: pull request\n---\nbody\n",
         )?;
     }
-    let (port, served) = crate::classifier_e2e::sidecar(vec![LAND, BELOW])?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (connected, called) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            drop(stream);
+            let _ = connected.send(());
+        }
+    });
     let provider = Arc::new(ProviderStream::new(None));
     provider.queue_faux(
-        ["one", "two"]
-            .into_iter()
-            .map(|text| faux_assistant_message(vec![faux_text(text)], StopReason::Stop))
+        (0..5)
+            .map(|_| faux_assistant_message(vec![faux_text("done")], StopReason::Stop))
             .collect(),
     );
-    let session = AgentSession::new(
-        SessionConfig {
-            system_prompt: "sys".to_owned(),
-            model: faux_model(128_000),
-            thinking_level: None,
-            tool_execution: ExecutionMode::Sequential,
-        },
-        provider,
-    );
-    let mut repo = JsonlRepo::new(root.join("sessions"), "/tmp/yi-unset-threshold");
-    session.attach_store(Arc::clone(&repo.create(CreateOptions::default())?))?;
+    let session = session(provider);
+    let mut repo = JsonlRepo::new(root.join("sessions"), "/tmp/yi-no-skill-classifier");
+    let store = repo.create(CreateOptions::default())?;
+    session.attach_store(Arc::clone(&store))?;
     session.set_rules_engine(Arc::new(RuleEngine::new(Vec::new())));
     openrouter_key(&home)?;
     let raw = format!(
-        r#"{{"models":{{"classifier":"typesafe/jev-1.13"}},"classifier":{{"url":"http://127.0.0.1:{port}"}}}}"#
+        r#"{{"models":{{"classifier":"typesafe/jev-1.13"}},"classifier":{{"url":"http://127.0.0.1:{port}","threshold":0.9}}}}"#
     );
     let (config, _) = yi_types::config::parse(&raw)?;
     let warnings = yi_runtime::classifier::attach(&session, &root, &home, &config);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    session.prompt_message(user_input("tidy the widget code"))?;
-    session.wait_idle().await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let text = journal_text(&root).unwrap_or_default();
-        if text.contains(r#""fired":true"#) || std::time::Instant::now() > deadline {
-            assert!(text.contains(r#""fired":true"#), "{text}");
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        warnings,
+        [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+        "an already-armed user is told once that selection moved local"
+    );
+    for text in [
+        "tidy the widget code",
+        "then tidy the docs too",
+        "open a pull request",
+        "land this branch once it is green",
+        "please ship it",
+    ] {
+        session.prompt_message(user_input(text))?;
+        session.wait_idle().await;
     }
-    session.prompt_message(user_input("then tidy the docs too"))?;
-    session.wait_idle().await;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let text = journal_text(&root).unwrap_or_default();
-        if text.matches(r#""fired":"#).count() >= 2 || std::time::Instant::now() > deadline {
-            assert!(text.contains(r#""fired":false"#), "{text}");
-            let lines = transcript(&session);
-            assert!(
-                lines
-                    .iter()
-                    .any(|line| line
-                        == "reminder: Relevant: yi://skills/land (the classifier, 0.91)"),
-                "the 0.91 answer points at the 0.9 default: {lines:?}"
-            );
-            assert!(
-                lines.iter().all(|line| !line.contains("0.89")),
-                "the 0.89 answer stays record-only: {lines:?}"
-            );
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert_eq!(served.join().map_err(|_| "sidecar thread")?.len(), 2);
+    let unexpected =
+        tokio::task::block_in_place(|| called.recv_timeout(std::time::Duration::from_millis(500)));
+    assert!(
+        unexpected.is_err(),
+        "a typed message opened the skill-classifier socket"
+    );
+    let entries = yi_session::lock_session(&store).find_entries(&yi_session::EntryQuery {
+        order: yi_session::EntryOrder::OldestFirst,
+        ..yi_session::EntryQuery::default()
+    })?;
+    assert!(
+        entries.iter().all(|entry| !matches!(
+            entry,
+            yi_types::entry::Entry::Custom { custom_type, data, .. }
+                if custom_type == "classify"
+                    && data.as_ref().and_then(|data| data.get("consumer")).and_then(serde_json::Value::as_str) == Some("skill")
+        )),
+        "a typed message wrote a skill-choice record: {entries:?}"
+    );
     Ok(())
 }
 
@@ -1995,7 +2004,11 @@ async fn three_approval_failures_deliver_one_breaker_notice() -> Result<(), Box<
     let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
     let (broker, warnings, session) =
         brokered_session("yi-attach-breaker", Some(asker), false, "", port)?;
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        warnings,
+        [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+        "{warnings:?}"
+    );
     for turn in 0..3 {
         let mut args = serde_json::Map::new();
         args.insert("command".to_owned(), format!("make build run{turn}").into());
@@ -2036,7 +2049,11 @@ async fn attach_sends_the_sessions_project_task_and_answered_calls() -> Result<(
     let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
     let (broker, warnings, session) =
         brokered_session("yi-attach-question", Some(asker), false, "", port)?;
-    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        warnings,
+        [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
+        "{warnings:?}"
+    );
     session.seed_messages(crate::classifier_e2e::transcript(
         "tidy the widget code",
         &["echo one", "echo two"],
@@ -2124,27 +2141,6 @@ async fn attach_sends_the_sessions_project_task_and_answered_calls() -> Result<(
         "the measured V2 question's keys, in its order"
     );
     Ok(())
-}
-fn journal_text(root: &std::path::Path) -> Result<String, Box<dyn Error>> {
-    fn visit(
-        dir: &std::path::Path,
-        journal: &mut Option<std::path::PathBuf>,
-    ) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                visit(&path, journal)?;
-            } else if path.extension().is_some_and(|name| name == "jsonl") {
-                *journal = Some(path);
-            }
-        }
-        Ok(())
-    }
-    let mut journal = None;
-    visit(&root.join("sessions"), &mut journal)?;
-    Ok(std::fs::read_to_string(
-        journal.ok_or("no session journal was written")?,
-    )?)
 }
 
 /// Dies with `/learn` answering and starting nothing, or starting a turn that does not open the

@@ -22,33 +22,43 @@ fn is_path(word: &str) -> bool {
         || (word.starts_with('/') && word.get(1..).is_some_and(|rest| rest.contains('/')));
     let mut bare = word;
     for _ in 0..2 {
-        if let Some((head, number)) = bare.rsplit_once(':')
-            && !number.is_empty()
-            && number.bytes().all(|b| b.is_ascii_digit())
-        {
+        if let Some(head) = line_suffix(bare) {
             bare = head;
         }
     }
     let name = bare.rsplit('/').next().unwrap_or(bare);
-    let extension = name.rsplit_once('.').is_some_and(|(stem, ext)| {
+    let known = name.rsplit_once('.').is_some_and(|(stem, ext)| {
         let product = ext == "js" && RUNTIMES.contains(&stem);
         (stem.contains(char::is_alphabetic) || ext.len() > 1)
             && !product
             && stem
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            && KNOWN_EXTENSIONS.contains(&ext)
+            && (crate::highlight::names_grammar(ext) || ASSETS.contains(&ext))
     });
-    rooted || extension
+    rooted || known
+}
+
+fn line_suffix(word: &str) -> Option<&str> {
+    let (head, line) = word.rsplit_once(':')?;
+    (!line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())).then_some(head)
+}
+
+/// Incident: grep puts no space between a hit's location and a matched line with no indent,
+/// so `src/lib.rs:35:use` was one word and no path. The location is read off the word's head.
+fn located(word: &str) -> Option<&str> {
+    let numbered = |head: &&str| line_suffix(head).is_some() && is_path(head);
+    let mut heads = word
+        .rmatch_indices(':')
+        .filter_map(|(at, _)| word.get(..at));
+    heads.find(numbered)
 }
 
 const RUNTIMES: [&str; 6] = ["Node", "Next", "Nuxt", "React", "Vue", "Three"];
 
-const KNOWN_EXTENSIONS: [&str; 44] = [
-    "c", "cc", "cfg", "cpp", "css", "csv", "go", "h", "hpp", "html", "ini", "java", "jpg", "js",
-    "json", "jsonl", "jsx", "kt", "lock", "log", "lua", "md", "mjs", "patch", "pdf", "php", "png",
-    "py", "pyi", "rb", "rs", "scss", "sh", "sql", "svg", "swift", "toml", "ts", "tsx", "txt",
-    "xml", "yaml", "yml", "zsh",
+/// Files a reader names that no grammar draws: the hue says "this is a path", not "code".
+const ASSETS: [&str; 11] = [
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "txt", "csv", "lock", "log",
 ];
 
 pub(crate) fn marked_words(text: &str, style: Style, theme: &Theme) -> Vec<Span<'static>> {
@@ -65,14 +75,16 @@ pub(crate) fn marked_words(text: &str, style: Style, theme: &Theme) -> Vec<Span<
                 .unwrap_or(core)
                 .trim_end_matches(['.', ',', ';', ':']);
         }
-        let hue = if core.starts_with("https://") || core.starts_with("http://") {
-            Some(theme.blue5)
-        } else if is_path(core) {
-            Some(theme.cyan)
-        } else {
-            None
+        let link = core.starts_with("https://") || core.starts_with("http://");
+        let core = match link || is_path(core) {
+            true => core,
+            false => located(core).unwrap_or_default(),
         };
-        let (Some(hue), Some(at)) = (hue, word.find(core).filter(|_| !core.is_empty())) else {
+        let hue = match link {
+            true => theme.blue5,
+            false => theme.cyan,
+        };
+        let Some(at) = word.find(core).filter(|_| !core.is_empty()) else {
             plain.push_str(piece);
             continue;
         };

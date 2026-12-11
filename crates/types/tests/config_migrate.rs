@@ -90,6 +90,22 @@ fn a_config_naming_the_removed_auto_review_model_loads_without_it() -> TestResul
     Ok(())
 }
 
+#[test]
+fn a_config_naming_the_retired_skill_threshold_loads_without_it() -> TestResult {
+    let before = r#"{"classifier":{"url":"http://127.0.0.1:8000","threshold":0.9}}"#;
+    let after = r#"{"classifier":{"url":"http://127.0.0.1:8000"}}"#;
+    let (loaded, migrations) = parse(before)?;
+    assert_eq!(loaded, parse(after)?.0);
+    assert_eq!(migrations.len(), 1);
+    assert_eq!(
+        migrations[0].to_string(),
+        "the config's `classifier.threshold` key is ignored: skill selection is local and uses no remote threshold; delete it"
+    );
+    let mut config: Value = serde_json::from_str(after)?;
+    assert!(migrate(&mut config).is_empty());
+    Ok(())
+}
+
 /// A host the proxy could never match must fail at load, naming itself, not ask forever.
 #[test]
 fn a_sandbox_egress_entry_that_is_no_host_name_is_refused_by_name()
@@ -157,5 +173,18 @@ fn a_provider_typo_refuses_at_load_naming_the_key() -> TestResult {
             .contains("expected one of `openai-completions`"),
         "{refused}"
     );
+    Ok(())
+}
+
+/// Dies with `yi.source` refused as an unknown key, which fails the whole config at load.
+#[test]
+fn the_source_of_yi_itself_is_a_config_key() -> Result<(), Box<dyn std::error::Error>> {
+    let config: UserConfig = serde_json::from_str(r#"{"yi": {"source": "~/Development/yi"}}"#)?;
+    let source = config.yi.and_then(|yi| yi.source);
+    assert_eq!(source.as_deref(), Some("~/Development/yi"));
+    let refused = serde_json::from_str::<UserConfig>(r#"{"yi": {"sauce": "x"}}"#)
+        .err()
+        .ok_or("taken")?;
+    assert!(refused.to_string().contains("sauce"), "{refused}");
     Ok(())
 }

@@ -1,6 +1,6 @@
 ---
 ledger+: day-one safety: kill switch, spend and cache alerts | a route whose reply reports cache writes is billed as write-billed even where its catalog entry says the provider caches its own prefix, so an upstream that ignores the marks raises the zero-read notice and names the host that billed it (`cache_miss::an_implicit_route_that_bills_writes_raises_the_notice`, T0)
-raise: crate runtime +5, tests +16
+raise: crate runtime +4, tests +16
 ---
 
 A session's cache tripwire asked the catalog whether a route is write-billed, and the catalog answers by model name: `Engine::of_route` gives `Breakpoint` to ids starting `anthropic/`, `claude-`, `openai/` or containing `gemini`, and `Prefix` to everything else. A `Prefix` route was then treated as never billing a write. On 2026-12-04 one route, `amazon/ergo-1.0` served by Amazon Bedrock through OpenRouter, wrote 116,893,566 cache tokens over 300 requests and read back none of them. Folding that session gives misses [gap exceeded TTL 5, previous write not read 243, unexplained 54, upstream switch 1] and, before this change, no notice at all: the tripwire, its notice and the reuse alarm all gate on that one flag, and `MissCause::WriteNotRead` on 243 comparisons had no path to one.

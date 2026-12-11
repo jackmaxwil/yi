@@ -191,6 +191,7 @@ fn an_edit_cell_renders_its_diff_in_normal_mode() -> TestResult {
         elapsed_ms: 0,
         calls: 1,
         details: json!({ "patch": REPLACEMENT, "added": 1, "removed": 1 }),
+        pictures: Vec::new(),
     };
     let rendered = text(&Cell::Tool(cell).lines(80, &theme, TranscriptMode::Normal, 0));
     assert!(
@@ -209,6 +210,162 @@ fn an_edit_cell_renders_its_diff_in_normal_mode() -> TestResult {
     assert!(
         head.ends_with("+1  −1"),
         "the counts ride the head row: {head}"
+    );
+    Ok(())
+}
+
+/// The content of the row numbered `number` with sign `sign`, past the gutter and a card's rail.
+fn row(rows: &[String], sign: char, number: u64) -> Option<String> {
+    let head = format!("    {sign}{number:>3} │ ");
+    rows.iter()
+        .map(|row| row.strip_prefix("│ ").unwrap_or(row))
+        .find_map(|row| row.strip_prefix(&head).map(str::to_owned))
+}
+
+/// A recorded write, edit and print of a markdown file. Dies with markdown drawn raw where its rows
+/// are known, or drawn where one row alone misreads: fence, table, front matter, mid-file hunk.
+#[test]
+fn a_recorded_markdown_write_and_edit_draw_markdown_where_the_rows_are_known() -> TestResult {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sessions/01a2401e.jsonl"
+    );
+    let mut app = yi_tui::app::App::new(
+        crate::common::options(),
+        Theme::new(ColorTier::TrueColor, true),
+        yi_tui::keymap::default_keymap(),
+        100,
+    );
+    app.set_rows(80);
+    crate::common::replay_stream(&mut app, std::path::Path::new(path))?;
+    let rows = text(&app.take_commits());
+    let at = |sign, number| row(&rows, sign, number).ok_or(format!("no {sign}{number}: {rows:#?}"));
+    for (number, want) in [
+        (1, "---"),
+        (2, "title: Tide notes"),
+        (4, "---"),
+        (6, "Tide notes"),
+    ] {
+        assert_eq!(at('+', number)?, want);
+    }
+    assert_eq!(at('-', 2)?, "title: Tide notes");
+    assert_eq!(at('-', 6)?, "Tide notes");
+    assert_eq!(at(' ', 30)?, "## Readings");
+    let edited: Vec<&str> = (rows.iter())
+        .filter_map(|row| row.strip_prefix("│     +    │ "))
+        .collect();
+    let want = [
+        "title: Tide notes, autumn",
+        "Tide notes, autumn",
+        "Evening readings held **steady** until Friday.",
+    ];
+    assert_eq!(edited, want, "{rows:#?}");
+    let source = std::fs::read_to_string(path)?;
+    let written = (source.lines())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|entry| {
+            let message = entry.get("message")?;
+            (message.get("toolName")? == "write").then(|| {
+                message
+                    .pointer("/details/patch")?
+                    .as_str()
+                    .map(str::to_owned)
+            })?
+        })
+        .ok_or("no recorded write patch")?;
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let full = text(&render(&written, 100, &theme, DiffBudget::FULL));
+    let at = |sign, number| row(&full, sign, number).ok_or(format!("no {sign}{number}: {full:#?}"));
+    let link = at('+', 8)?;
+    assert!(
+        link.starts_with("Some bold words and code,") && !link.contains('`'),
+        "{link}"
+    );
+    for (number, want) in [
+        (12, "Setup"),
+        (13, "-----"),
+        (16, "  - the gauge reader"),
+        (20, "```sh"),
+        (21, "# install deps"),
+        (23, "```"),
+        (25, "| Station | Height |"),
+        (27, "| North | 2.4 |"),
+        (30, "Readings"),
+        (51, "<details>"),
+    ] {
+        assert_eq!(at('+', number)?, want);
+    }
+    assert!(!at('+', 15)?.contains("**") && at('+', 15)?.contains("Install the tools"));
+    assert!(!at('+', 35)?.starts_with('>') && at('+', 35)?.contains("the gauge drifts"));
+    let cut = text(&render(&written, 100, &theme, DiffBudget::NORMAL));
+    assert_eq!(
+        row(&cut, '+', 21).as_deref(),
+        Some("# install deps"),
+        "{cut:#?}"
+    );
+    assert_eq!(row(&cut, '+', 41), None, "{cut:#?}");
+    Ok(())
+}
+
+/// Dies with a hunk that starts inside a fence drawn as markdown: its closing fence is read as
+/// an opener, and the `#` comment above it as a heading.
+#[test]
+fn a_markdown_hunk_from_mid_file_is_drawn_as_source() -> TestResult {
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let patch = "--- a/NOTES.md\n+++ b/NOTES.md\n@@ -11,4 +11,4 @@\n # install deps\n-pip install x\n+pip install y\n ```\n after **bold**\n";
+    let rows = text(&render(patch, 80, &theme, DiffBudget::FULL));
+    assert_eq!(
+        row(&rows, ' ', 11).as_deref(),
+        Some("# install deps"),
+        "{rows:#?}"
+    );
+    assert_eq!(
+        row(&rows, ' ', 14).as_deref(),
+        Some("after **bold**"),
+        "{rows:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with a markdown replacement marked word by word or drawn in the text colour, which hides
+/// its polarity where no fill is drawn, or with a non-markdown file drawn as markdown.
+#[test]
+fn a_markdown_replacement_is_drawn_whole_and_other_files_stay_source() -> TestResult {
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let patch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Prefix **old** suffix\n+Prefix **new** suffix\n";
+    let lines = render(patch, 80, &theme, DiffBudget::FULL);
+    let added = lines.get(1).ok_or("no added row")?;
+    assert!(
+        !added
+            .spans
+            .iter()
+            .any(|span| span.style.add_modifier.contains(Modifier::REVERSED)),
+        "{added:?}"
+    );
+    let word = (added.spans.iter())
+        .find(|span| span.content.contains("new"))
+        .ok_or("no replaced word")?;
+    assert!(word.style.add_modifier.contains(Modifier::BOLD), "{word:?}");
+    let added_fg = theme
+        .diff_row(yi_tui::colors::DiffRowKind::Added)
+        .content
+        .fg;
+    assert_eq!(word.style.fg, added_fg, "{word:?}");
+    let removed = lines.first().ok_or("no removed row")?;
+    let old = (removed.spans.iter())
+        .find(|span| span.content.contains("old"))
+        .ok_or("no removed word")?;
+    assert!(old.style.add_modifier.contains(Modifier::DIM), "{old:?}");
+    let plain = text(&render(
+        &patch.replace("README.md", "a.txt"),
+        80,
+        &theme,
+        DiffBudget::FULL,
+    ));
+    assert_eq!(
+        row(&plain, '-', 1).as_deref(),
+        Some("Prefix **old** suffix"),
+        "{plain:#?}"
     );
     Ok(())
 }

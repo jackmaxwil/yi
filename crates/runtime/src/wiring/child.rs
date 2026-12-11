@@ -23,7 +23,7 @@ pub(crate) fn child_factory(
             parent_link: Some(build.link.clone()),
             wall: build.wall.clone(),
             deadline: build.deadline,
-            kernel_prewarm: false,
+            kernel_prewarm: wiring.kernel_prewarm && build.reader.is_none(),
             provider: Arc::clone(&provider),
             ..wiring.clone()
         };
@@ -67,6 +67,7 @@ pub(crate) fn child_factory(
             context_window: child.model().context_window,
             global_skills: Vec::new(),
             pointer: Some(crate::skills::child_pointer(&build.link)),
+            source: None,
             can_delegate: wiring.depth.saturating_add(1) < wiring.max_depth,
         }));
         screen.hand_down(&child.screeners(), crate::classifier::journal(&child));

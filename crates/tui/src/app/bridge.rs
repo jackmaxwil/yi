@@ -102,6 +102,7 @@ pub(crate) fn spawn_runtime_bridge(
     host: &Arc<SubagentHost>,
     ask_rx: Receiver<AskRequest>,
     roster_every: Duration,
+    start_notice: Option<String>,
 ) -> Bridge {
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
@@ -112,6 +113,15 @@ pub(crate) fn spawn_runtime_bridge(
     }
     if session.suggester().is_some() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Suggester));
+    }
+    if let Some(notice) = yi_types::settings::unset_roles_notice(&session.unset_roles()) {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
+    }
+    if let Some(notice) = start_notice {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
+    }
+    if let Some(notice) = crate::highlight::pack_notice() {
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Notice(notice)));
     }
 
     let ask_tx = ui_tx.clone();
@@ -163,6 +173,11 @@ pub(crate) fn spawn_runtime_bridge(
                         }
                     }
                     Command::Steer(text) => driver_session.steer_message(user_input(&text)),
+                    Command::Unsteer(text) => {
+                        if !driver_session.unsteer(&text) {
+                            let _ = reply_tx.send(UiEvent::Reply(Reply::Untaken(text)));
+                        }
+                    }
                     Command::PromptImages(text, images) => {
                         let message =
                             AgentMessage::user_input_with_images(&text, image_parts(images));
@@ -196,6 +211,17 @@ pub(crate) fn spawn_runtime_bridge(
                     Command::Slash(line) => {
                         crate::port::slash_off_thread(&driver_session, line, &reply_tx);
                     }
+                    Command::KeepSecret { name, value } => {
+                        let (ok, text) =
+                            match driver_session.keep_secret(name.as_str(), value.expose()) {
+                                Ok(note) => (true, note),
+                                Err(err) => (false, err),
+                            };
+                        let _ = reply_tx.send(UiEvent::Reply(crate::port::Reply::SecretOutcome {
+                            ok,
+                            text,
+                        }));
+                    }
                     Command::Answer {
                         child_id,
                         question,
@@ -218,6 +244,7 @@ pub(crate) fn spawn_runtime_bridge(
                         }
                     }
                     Command::Abort => driver_session.abort(),
+                    Command::InterruptToSend => driver_session.interrupt_to_send(),
                     Command::Shutdown => {
                         driver_session.abort();
                         let _ended = tokio::time::timeout(SHUTDOWN_GRACE, driver_host.end()).await;

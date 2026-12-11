@@ -80,6 +80,23 @@ impl super::Shared {
 }
 
 impl super::Shared {
+    /// Whether a settling run owes the queued user steers a turn: it ended undisturbed, or an
+    /// [`super::AgentSession::interrupt_to_send`] stopped it. Takes the interrupt's ask.
+    pub(super) fn steers_owed(&self, ended_clean: bool) -> bool {
+        self.resume.swap(false, std::sync::atomic::Ordering::SeqCst)
+            || (ended_clean && !self.signal.is_fired())
+    }
+
+    /// Invariant: a run start whose reset erased an interrupt erases its ask to start the steers.
+    pub(super) fn reset_signal(&self, admitted_epoch: u64) {
+        if self.signal.reset_if_epoch(admitted_epoch) {
+            self.resume
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+impl super::Shared {
     /// Invariant: a crossing reply's tool calls never run, but a finished answer is kept; the
     /// next request, in this run or a later one, is never sent.
     pub(super) fn lease_event(&self, event: &yi_types::event::AgentEvent) {

@@ -27,10 +27,20 @@ pub struct Pty {
     faults: Arc<Mutex<Option<std::io::Error>>>,
     parser: Arc<Mutex<vt100::Parser>>,
     fresh: Arc<AtomicBool>,
+    drained: Arc<AtomicBool>,
     child: Option<Child>,
     exited: Option<String>,
     size: (u16, u16),
     title: String,
+    watch: Option<Watch>,
+}
+
+pub struct Watch {
+    pub session: crate::model::SessionId,
+    pub job: u64,
+    pub next: u64,
+    pub asked: Option<std::time::Instant>,
+    pub waiting: bool,
 }
 
 fn winsize(rows: u16, cols: u16) -> rustix::termios::Winsize {
@@ -49,7 +59,7 @@ impl Pty {
     )]
     pub fn spawn(
         exe: &Path,
-        shell: &str,
+        argv: &[String],
         cwd: &str,
         wake: Option<SyncSender<ClientEvent>>,
     ) -> std::io::Result<Self> {
@@ -64,7 +74,7 @@ impl Pty {
         rustix::termios::tcsetwinsize(&master, winsize(rows, cols))?;
         let child = Command::new(exe)
             .arg("__pty")
-            .arg(shell)
+            .args(argv)
             .current_dir(cwd)
             .env("TERM", "xterm-256color")
             .stdin(Stdio::from(slave.try_clone()?))
@@ -78,7 +88,12 @@ impl Pty {
         let faults = Arc::new(Mutex::new(None));
         let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK_ROWS)));
         let fresh = Arc::new(AtomicBool::new(true));
-        let (feed, flag) = (Arc::clone(&parser), Arc::clone(&fresh));
+        let drained = Arc::new(AtomicBool::new(false));
+        let (feed, flag, ended) = (
+            Arc::clone(&parser),
+            Arc::clone(&fresh),
+            Arc::clone(&drained),
+        );
         std::thread::spawn(move || {
             let mut buf = [0_u8; 8192];
             loop {
@@ -96,6 +111,7 @@ impl Pty {
                     let _ = wake.try_send(ClientEvent::Wake);
                 }
             }
+            ended.store(true, Ordering::Release);
         });
         let slot = Arc::clone(&faults);
         std::thread::spawn(move || {
@@ -112,20 +128,100 @@ impl Pty {
             faults,
             parser,
             fresh,
+            drained,
             child: Some(child),
             exited: None,
             size: (rows, cols),
-            title: format!(">_ {} · {}", short_path(shell), short_path(cwd)),
+            title: format!(
+                ">_ {} · {}",
+                short_path(argv.first().map_or("", String::as_str)),
+                short_path(cwd)
+            ),
+            watch: None,
         })
+    }
+
+    pub fn watch(session: crate::model::SessionId, job: u64) -> std::io::Result<Self> {
+        let (writes, _) = mpsc::sync_channel(1);
+        Ok(Self {
+            master: File::open("/dev/null")?,
+            writes,
+            faults: Arc::new(Mutex::new(None)),
+            parser: Arc::new(Mutex::new(vt100::Parser::new(24, 80, SCROLLBACK_ROWS))),
+            fresh: Arc::new(AtomicBool::new(true)),
+            drained: Arc::new(AtomicBool::new(true)),
+            child: None,
+            exited: None,
+            size: (24, 80),
+            title: format!("⌕ job {job}"),
+            watch: Some(Watch {
+                session,
+                job,
+                next: 0,
+                asked: None,
+                waiting: false,
+            }),
+        })
+    }
+
+    pub fn watching(&self) -> Option<&Watch> {
+        self.watch.as_ref()
+    }
+
+    pub fn watching_mut(&mut self) -> Option<&mut Watch> {
+        self.watch.as_mut()
+    }
+
+    pub fn feed(&mut self, output: &yi_types::acp::AcpJobOutput) {
+        let text = output.text.replace("\r\n", "\n").replace('\n', "\r\n");
+        lock(&self.parser).process(text.as_bytes());
+        if let Some(watch) = &mut self.watch {
+            watch.next = output.next;
+        }
+        if !self.title.contains(" · ") {
+            self.title.push_str(&format!(" · {}", output.command));
+        }
+        if output.done && self.exited.is_none() {
+            self.exited = Some(
+                output
+                    .exit_code
+                    .map_or_else(|| "killed".to_owned(), |code| code.to_string()),
+            );
+        }
+        self.fresh.store(true, Ordering::Release);
+    }
+
+    pub fn lost(&mut self, why: &str) {
+        self.exited.get_or_insert_with(|| why.to_owned());
     }
 
     pub fn exited(&self) -> bool {
         self.exited.is_some()
     }
 
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exited.as_deref()?.parse().ok()
+    }
+
+    pub fn drained(&self) -> bool {
+        self.drained.load(Ordering::Acquire)
+    }
+
+    pub fn screen(&self) -> Arc<Mutex<vt100::Parser>> {
+        Arc::clone(&self.parser)
+    }
+
+    pub fn set_title(&mut self, title: String) {
+        self.title = title;
+    }
+
     /// Invariant: the console loop never writes the master, and the write queue behind it is
     /// capped; a child that stops reading fails the next send visibly instead of growing memory.
     pub fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(watch) = &self.watch {
+            let why = format!("this pane watches job {}; it takes no keys", watch.job);
+            return Err(std::io::Error::new(ErrorKind::PermissionDenied, why));
+        }
         if let Some(error) = lock(&self.faults).take() {
             return Err(error);
         }
@@ -213,6 +309,28 @@ impl Drop for Pty {
         // Invariant: a dropped Child is never reaped; a thread waits the shell out.
         std::thread::spawn(move || child.wait());
     }
+}
+
+pub fn text(parser: &Mutex<vt100::Parser>) -> String {
+    let mut parser = lock(parser);
+    let (was, (rows, cols)) = (parser.screen().scrollback(), parser.screen().size());
+    parser.set_scrollback(usize::MAX);
+    let mut back = parser.screen().scrollback();
+    let mut lines = Vec::new();
+    while back > 0 {
+        let take = back.min(usize::from(rows)).max(1);
+        lines.extend(parser.screen().rows(0, cols).take(take));
+        back = back.saturating_sub(take);
+        parser.set_scrollback(back);
+    }
+    lines.extend(parser.screen().rows(0, cols));
+    parser.set_scrollback(was);
+    let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
+    let kept = lines
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |at| at.saturating_add(1));
+    lines.get(..kept).unwrap_or_default().join("\n")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -438,10 +556,12 @@ pub(crate) mod tests {
             faults: Arc::new(Mutex::new(None)),
             parser: Arc::new(Mutex::new(vt100::Parser::new(24, 80, SCROLLBACK_ROWS))),
             fresh: Arc::new(AtomicBool::new(false)),
+            drained: Arc::new(AtomicBool::new(true)),
             child: None,
             exited: None,
             size: (24, 80),
             title: String::new(),
+            watch: None,
         };
         Ok((pty, pending))
     }

@@ -35,16 +35,39 @@ use crate::chat::pane::shown;
 
 use crate::copy::labels;
 
+pub mod editor;
+pub(crate) mod history;
+mod image;
+mod lists;
+mod options;
+mod paste;
+mod rewrite;
+mod slash;
+mod suggest;
+
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 
 /// Chips in the reading-size box: 11.5 dim on 22.
 const CHIP: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
+/// The options the model chip picks: its effort, then the model.
+const MODEL: &[&str] = &["thought_level", "model"];
 
 /// The words being written in one pane, as last changed: kept in the hub so they travel
 /// with the pane. The window that edits them holds the field itself (`Win.edits`).
 #[derive(Clone, Default)]
 pub struct Draft(pub TextEdit);
+
+/// The turn, by its number, an Esc in the composer was pressed in while it ran: a second Esc
+/// in the same turn stops it, and any other key forgets it.
+#[derive(Clone, Copy, Default)]
+pub struct Stopping(pub Option<usize>);
+
+/// Whether the pane's last Esc was pressed in `thread`'s running turn.
+pub fn stopping(pane: &PaneCx<'_>, thread: &Thread) -> bool {
+    let turn = thread.transcript.turns().len();
+    pane.state::<Stopping>().and_then(|s| s.0) == Some(turn)
+}
 
 /// Where a sent draft goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,9 +157,16 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
     aimed(win, pane, &Send::Prompt, command, words)
 }
 
+fn clear(win: &mut Win, pane: PaneId) {
+    history::forget(win, pane);
+    paste::forget(win, pane);
+    edit(win, pane).clear();
+    sync(win, pane);
+}
+
 /// Sends the draft: a prompt, which the server queues while a turn runs, or a new thread.
-/// With nothing written it sends the prompts a Stop held.
-fn send(win: &mut Win, pane: PaneId, to: &Send) {
+/// With nothing written it sends the prompts a Stop held; a slash line is a command.
+fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
     let words = edit(win, pane).text.trim().to_owned();
     if words.is_empty() {
         if *to == Send::Prompt {
@@ -144,16 +174,28 @@ fn send(win: &mut Win, pane: PaneId, to: &Send) {
         }
         return;
     }
+    let words = match (to, slash::read(&words)) {
+        (Send::Prompt, slash::Typed::Command(line)) => {
+            let line = line.to_owned();
+            clear(win, pane);
+            return slash::run(win, tx, pane, key, &line);
+        }
+        (Send::Prompt, slash::Typed::Words(said)) => said.to_owned(),
+        (Send::New(_) | Send::Answer(_), _) => words,
+    };
     let command = match to {
         Send::Prompt => PROMPT,
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
+    if matches!(to, Send::New(folder) if folder.is_empty()) {
+        return crate::new_chat::view::need_folder(win);
+    }
+    let words = paste::expand(win, pane, &words);
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
         return;
     };
-    edit(win, pane).clear();
-    sync(win, pane);
+    clear(win, pane);
     if let Send::New(folder) = to {
         crate::new_chat::view::record(win, folder);
         yd_ui::shown::sent(win, pane, run.text.clone().unwrap_or_default());
@@ -187,6 +229,13 @@ fn attach(_: &mut Win, tx: &mut Tx) {
     });
 }
 
+/// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.
+pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
+    if let Some(run) = thread_run(win, pane, PROMPT, Some(words.to_owned())) {
+        dispatch(win, Msg::Command(Route::Wire, run));
+    }
+}
+
 fn send_queued(win: &mut Win, pane: PaneId) {
     if let Some(run) = thread_run(win, pane, SEND_QUEUED, None) {
         dispatch(win, Msg::Command(Route::Wire, run));
@@ -199,14 +248,39 @@ fn stop(win: &mut Win, pane: PaneId) {
     }
 }
 
-/// With nothing written, the keys go to the approval card; while an `@` word is being written,
-/// Return attaches the first file it finds. Esc in New chat's own composer leaves the page.
-fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, page: bool) -> bool {
+/// With nothing written, the keys go to the approval card; Return attaches the first file an
+/// `@` word finds, or runs the first verb a `/` word lists. Esc in New chat leaves the page.
+fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, to: &Send) -> bool {
+    let page = matches!(to, Send::New(_));
     if page && event.key == rune::Key::Escape {
         return yd_ui::shown::leave(win);
     }
+    if event.key != rune::Key::Escape {
+        arm(win, pane, None);
+    }
+    if *to == Send::Prompt && suggest::key(win, tx, pane, key, event) {
+        return true;
+    }
+    if *to == Send::Prompt && history::key(win, tx, pane, event) {
+        return true;
+    }
+    if options::key(win, tx, pane, key, event, to) {
+        return true;
+    }
+    if !page && editor::key(win, tx, pane, key, event) {
+        return true;
+    }
     if event.key == rune::Key::Enter {
         let draft = edit(win, pane).text.clone();
+        let verb = slash::matching(&draft).and_then(|found| found.first().map(|(name, _)| *name));
+        if let (Send::Prompt, Some(verb), false) = (to, verb, event.mods.shift) {
+            clear(win, pane);
+            slash::run(win, tx, pane, key, verb);
+            return true;
+        }
+        if !event.mods.shift && lists::enter(win, pane) {
+            return true;
+        }
         let hub = win.hub.try_borrow().ok();
         let files = hub.as_ref().and_then(|hub| hub.model.tables.get(FILES));
         let first = files.and_then(|files| found(files, &draft).into_iter().next());
@@ -216,8 +290,53 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, page: bool) -> bool {
             return true;
         }
     }
+    if *to == Send::Prompt && rewrite::key(win, pane, event) {
+        return true;
+    }
+    let empty = edit(win, pane).text.is_empty();
+    if !page && crate::chat::pane::moves::key(win, tx, pane, event, empty) {
+        return true;
+    }
     // New chat shows no ask's card, so its keys answer none.
-    !page && edit(win, pane).text.is_empty() && approval::key(win, pane, event)
+    if !page && empty && approval::key(win, pane, event) {
+        return true;
+    }
+    let empty = |win: &mut Win| edit(win, pane).text.is_empty();
+    let twice =
+        |win: &mut Win, tx: &mut Tx| empty(win) && super::pane::tree::twice(win, tx, pane, key);
+    event.key == rune::Key::Escape && *to == Send::Prompt && (escape(win, pane) || twice(win, tx))
+}
+
+fn arm(win: &mut Win, pane: PaneId, turn: Option<usize>) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if let Some(kept) = hub.panes.get_mut::<Stopping>(Some(pane)) {
+        kept.0 = turn;
+    }
+}
+
+/// Esc while the shown thread's turn runs: the first says a second stops it, the second does.
+fn escape(win: &mut Win, pane: PaneId) -> bool {
+    let (turn, armed) = {
+        let Ok(hub) = win.hub.try_borrow() else {
+            return false;
+        };
+        let running = |t: &&Thread| matches!(t.state, State::Running | State::NeedsYou);
+        let Some(thread) = shown(&hub, pane).filter(running) else {
+            return false;
+        };
+        let turn = thread.transcript.turns().len();
+        let armed = hub.panes.get::<Stopping>(Some(pane)).and_then(|s| s.0);
+        (turn, armed == Some(turn))
+    };
+    if armed {
+        arm(win, pane, None);
+        stop(win, pane);
+    } else {
+        arm(win, pane, Some(turn));
+    }
+    true
 }
 
 /// Files of the shown thread's project a finder lists at most.
@@ -258,16 +377,7 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
         .rsplit_once('@')
         .map_or("", |(kept, _)| kept)
         .to_owned();
-    // The hub's copy first: a field that lost the keyboard is seeded again from it.
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
-    {
-        draft.0.replace_text(kept.clone());
-    }
-    let draft = edit(win, pane);
-    let end = kept.len();
-    draft.replace_text(kept);
-    draft.set_caret(end);
+    put(win, pane, kept);
     let thing = Thing {
         label: path.to_owned(),
         address,
@@ -276,19 +386,55 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
 }
 
+/// Sets the draft to `text`, the caret at its end.
+fn put(win: &mut Win, pane: PaneId, text: String) {
+    // The hub's copy first: a field that lost the keyboard is seeded again from it.
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
+    {
+        draft.0.replace_text(text.clone());
+    }
+    let draft = edit(win, pane);
+    let end = text.len();
+    draft.replace_text(text);
+    draft.set_caret(end);
+}
+
 /// The current choice's name of the option `id`.
 pub(crate) fn current(thread: &Thread, id: &str) -> Option<String> {
+    picked(thread, id, None)
+}
+
+/// The value of option `id`: the thread's own, or for a new thread the one `starting` holds.
+fn value<'a>(
+    thread: &'a Thread,
+    id: &str,
+    starting: Option<&'a [(String, String)]>,
+) -> Option<&'a str> {
+    match starting {
+        Some(starting) => {
+            (starting.iter().find(|(option, _)| option == id)).map(|(_, value)| value.as_str())
+        }
+        None => (thread.option(id)).map(|option| option.current_value.as_str()),
+    }
+}
+
+/// The name of the choice of option `id` that [`value`] gives.
+fn picked(thread: &Thread, id: &str, starting: Option<&[(String, String)]>) -> Option<String> {
     let option = thread.option(id)?;
-    let choice = option
-        .options
-        .iter()
-        .find(|c| c.value == option.current_value);
-    Some(line(choice.map_or(&option.current_value, |c| &c.name), 40))
+    let value = value(thread, id, starting)?;
+    let choice = option.options.iter().find(|c| c.value == value);
+    Some(line(choice.map_or(value, |c| &c.name), 40))
 }
 
 /// The picker's groups, each item `<option>=<value>`, its name and whether it is current:
 /// the options of `ids` in turn, and of the models those any thread answered with first.
-pub(crate) fn groups(hub: &Hub, thread: &Thread, ids: &[&str]) -> Vec<Vec<(String, String, bool)>> {
+pub(crate) fn groups(
+    hub: &Hub,
+    thread: &Thread,
+    ids: &[&str],
+    starting: Option<&[(String, String)]>,
+) -> Vec<Vec<(String, String, bool)>> {
     let said = hub
         .model
         .wire
@@ -302,11 +448,12 @@ pub(crate) fn groups(hub: &Hub, thread: &Thread, ids: &[&str]) -> Vec<Vec<(Strin
             continue;
         };
         let models = *id == "model";
+        let now = value(thread, id, starting);
         let (first, rest): (Vec<_>, Vec<_>) =
             (option.options.iter()).partition(|c| models && used.contains(&c.value));
         for group in [first, rest].into_iter().filter(|g| !g.is_empty()) {
             let items = group.into_iter().map(|c| {
-                let picked = c.value == option.current_value;
+                let picked = now == Some(c.value.as_str());
                 (format!("{id}={}", c.value), line(&c.name, 60), picked)
             });
             out.push(items.collect());
@@ -323,16 +470,32 @@ fn said_model(message: &yd_core::reduce::turns::Message) -> Option<String> {
         .map(|said| said.model)
 }
 
-/// A picker over the choices of `ids`, one group each; a pick sets that option.
-fn picker(win: &mut Win, tx: &mut Tx, pane: PaneId, ids: &'static [&'static str], anchor: String) {
+/// A picker over the choices of `ids`, one group each; a pick sets that option. In New chat
+/// (`fresh`) it lists the window's thread's choices and a pick waits for the thread to be made.
+fn picker(
+    win: &mut Win,
+    tx: &mut Tx,
+    pane: PaneId,
+    ids: &'static [&'static str],
+    anchor: String,
+    fresh: bool,
+) {
     let Ok(hub) = win.hub.try_borrow() else {
         return;
     };
-    let Some(thread) = shown(&hub, pane) else {
+    let (thread, starting) = match fresh {
+        true => (
+            yd_ui::shown::thread(&hub, win.window),
+            Some(hub.model.wire.fresh()),
+        ),
+        false => (shown(&hub, pane), None),
+    };
+    let Some(thread) = thread else {
         return;
     };
     let mut menu = PopupMenu::new();
-    for (n, group) in groups(&hub, thread, ids).into_iter().enumerate() {
+    let groups = groups(&hub, thread, ids, starting.as_deref());
+    for (n, group) in groups.into_iter().enumerate() {
         if n > 0 {
             menu = menu.separator();
         }
@@ -349,7 +512,15 @@ fn picker(win: &mut Win, tx: &mut Tx, pane: PaneId, ids: &'static [&'static str]
             let Some(picked) = picked else {
                 return;
             };
-            if let Some(run) = thread_run(win, pane, SET_OPTION, Some(picked.to_owned())) {
+            let text = Some(picked.to_owned());
+            let run = match fresh {
+                true => Some(Run {
+                    text,
+                    ..Run::new(SET_OPTION)
+                }),
+                false => thread_run(win, pane, SET_OPTION, text),
+            };
+            if let Some(run) = run {
                 dispatch(win, Msg::Command(Route::Wire, run));
             }
         },
@@ -363,6 +534,8 @@ pub struct Composer<'a> {
     pub tokens: &'a Tokens,
     /// The thread whose mode and model the chips show, and whose turn send stops.
     pub thread: Option<&'a Thread>,
+    /// What the thread New chat makes starts on, shown in place of [`Composer::thread`]'s.
+    pub starting: &'a [(String, String)],
     /// The field to draw: [`drawn`].
     pub draft: Option<&'a TextEdit>,
     pub queued: Vec<&'a str>,
@@ -372,6 +545,12 @@ pub struct Composer<'a> {
     pub files: Option<&'a Table>,
     /// What the empty box says.
     pub hint: &'static str,
+    /// One Esc was pressed in the running turn: [`stopping`].
+    pub stopping: bool,
+    /// The pane's rewrite control, where its box rewrites.
+    pub rewrite: Option<&'a rewrite::Control>,
+    /// The reverse-i-search line while one is open: [`history::line`].
+    pub search: Option<String>,
     pub form: Form,
     pub send: Send,
 }
@@ -386,21 +565,29 @@ impl Composer<'_> {
             Form::Pane => (BODY.lh(17.0), 6),
             Form::Reading { .. } => (READ_PROSE.lh(19.0), 8),
         };
-        let to = self.send.clone();
-        let page = matches!(to, Send::New(_));
+        let (to, keyed) = (self.send.clone(), self.send.clone());
+        let (key, sent) = (self.key.to_owned(), self.key.to_owned());
         let field = text_input(draft, style)
             .key(format!("{}.composer.input", self.key))
             .w_full()
             .color(colour(tokens.fg))
-            .placeholder(self.hint, colour(tokens.faint))
+            .placeholder(self.ghost(&draft.text), colour(tokens.faint))
             .label(self.hint)
             .caret(colour(tokens.accent), a11y::selection(tokens))
+            // The Mac's own checker, as the terminal's composer asks it.
+            .spellcheck(true)
             .on_edit(move |win: &mut Win| edit(win, pane))
-            .on_input_change(move |win: &mut Win, _tx: &mut Tx| sync(win, pane))
-            .on_submit(move |win: &mut Win, _tx: &mut Tx| send(win, pane, &to))
-            .on_input_key(move |win: &mut Win, event: &KeyEvent, _tx: &mut Tx| {
+            .on_input_change(move |win: &mut Win, _tx: &mut Tx| {
+                lists::swap(win, pane);
+                sync(win, pane)
+            })
+            .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| {
+                image::take(win, pasted.image()) || paste::take(win, pane, pasted)
+            })
+            .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
+            .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();
-                keys(win, pane, event, page)
+                keys(win, tx, pane, &key, event, &keyed)
             });
         // A run held by a lost approval takes no prompt: say so rather than queued for ever.
         let said = match self.thread.is_some_and(Thread::lost) {
@@ -414,6 +601,12 @@ impl Composer<'_> {
                 .truncate()
         });
         let held = self.held.then(|| self.held_row());
+        let stopping = (self.stopping && self.running()).then(|| {
+            let said = text("Esc again stops the turn").font(META);
+            said.key(format!("{}.composer.stopping", self.key))
+                .color(colour(tokens.faint))
+        });
+        let search = (self.search.as_deref()).map(|s| history::row(tokens, self.key, s));
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -441,8 +634,15 @@ impl Composer<'_> {
             .gap(4.0)
             .children(queued)
             .children(held)
+            .children(stopping)
+            .children(search)
             .children(self.finder(&draft.text))
+            .children(self.commands(&draft.text))
+            .children(lists::menu(tokens, self.key, pane, &draft.text))
+            .children(suggest::held(self.key, self.thread, &draft.text))
+            .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
             .child(boxed)
+            .children(self.rewrite_marker(&draft.text))
     }
 
     /// The files an `@` word finds, each a press that attaches it; Return takes the first.
@@ -484,6 +684,25 @@ impl Composer<'_> {
         Some(list.children(rows))
     }
 
+    /// The `/` menu, in a thread's own composer.
+    fn commands(&self, draft: &str) -> Option<El> {
+        let ours = self.send == Send::Prompt;
+        ours.then(|| slash::menu(self.tokens, self.key, self.pane, draft))
+            .flatten()
+    }
+
+    /// What the empty box says: the next prompt Yi offers, else the hint.
+    fn ghost(&self, draft: &str) -> &str {
+        suggest::line(self.thread, &self.send, draft).unwrap_or(self.hint)
+    }
+
+    fn rewrite_marker(&self, draft: &str) -> Option<El> {
+        let ours = self.send == Send::Prompt;
+        let (key, kept) = (self.key, self.rewrite);
+        ours.then(|| rewrite::marker(self.tokens, key, self.pane, kept, self.thread, draft))
+            .flatten()
+    }
+
     /// What a Stop left queued: it says so, and Send sends it.
     fn held_row(&self) -> El {
         let (tokens, pane) = (self.tokens, self.pane);
@@ -511,14 +730,51 @@ impl Composer<'_> {
 
     /// The model with its effort, and the mode, as the thread's options name them.
     fn options(&self) -> (Option<String>, Option<String>) {
-        let model = self.thread.and_then(|t| {
-            let model = current(t, "model")?;
-            Some(match current(t, "thought_level") {
-                Some(effort) => format!("{model} · {effort}"),
-                None => model,
-            })
+        let fresh = matches!(self.send, Send::New(_));
+        let starting = fresh.then_some(self.starting);
+        // Invariant: New chat never names the shown thread's setting; an unknown default says so.
+        let unknown = |words: &str| (fresh && self.thread.is_some()).then(|| words.to_owned());
+        let named = |id: &str, unsaid: &str| {
+            (self.thread.and_then(|t| picked(t, id, starting))).or_else(|| unknown(unsaid))
+        };
+        let effort = self
+            .thread
+            .and_then(|t| picked(t, "thought_level", starting));
+        let model = named("model", "Default model").map(|model| match effort {
+            Some(effort) => format!("{model} · {effort}"),
+            None => model,
         });
-        (model, self.thread.and_then(|t| current(t, "mode")))
+        (model, named("mode", "Default mode"))
+    }
+
+    /// The model and mode chips: each a press that opens the picker of its options.
+    fn menu(&self, words: String, part: &'static str, ids: &'static [&'static str]) -> El {
+        let (pane, fresh) = (self.pane, matches!(self.send, Send::New(_)));
+        let anchor = format!("{}.composer.{part}", self.key);
+        let open = anchor.clone();
+        let face = match self.form {
+            Form::Pane => chip(self.tokens, Chip::Plain, &words, None, false),
+            Form::Reading { .. } => self.reading_chip(words, None),
+        };
+        face.key(anchor)
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                picker(win, tx, pane, ids, open.clone(), fresh)
+            })
+    }
+
+    /// A reading-size chip: 11.5 dim on 22, after the icon `lead`.
+    fn reading_chip(&self, words: String, lead: Option<&'static Icon>) -> El {
+        let tokens = self.tokens;
+        row()
+            .h(22.0)
+            .px(8.0)
+            .gap(5.0)
+            .center_y()
+            .radius(5.0)
+            .fill(colour(tokens.raised))
+            .children(lead.map(|drawing| glyph(drawing, 11.0, tokens.dim)))
+            .child(text(words).font(CHIP).color(colour(tokens.dim)))
     }
 
     /// Send, or stop while the thread's turn runs; `side` square with `radius` corners.
@@ -532,6 +788,7 @@ impl Composer<'_> {
             glyph(&SEND, 14.0, tokens.fg)
         };
         let to = self.send.clone();
+        let key = self.key.to_owned();
         row()
             .key(format!("{}.composer.send", self.key))
             .size(side, side)
@@ -541,71 +798,48 @@ impl Composer<'_> {
             .cursor(Cursor::Pointer)
             .label(if running { "Stop" } else { "Send" })
             .child(face)
-            .on_press(move |win: &mut Win| {
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
                 if running {
                     stop(win, pane)
                 } else {
-                    send(win, pane, &to)
+                    send(win, tx, pane, &key, &to)
                 }
             })
     }
 
     fn chips(&self) -> El {
-        let tokens = self.tokens;
-        let pane = self.pane;
         let (model, mode) = self.options();
-        let menu = |words: String, part: &'static str, ids: &'static [&'static str]| {
-            let anchor = format!("{}.composer.{part}", self.key);
-            chip(tokens, Chip::Plain, &words, None, false)
-                .key(anchor.clone())
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                    picker(win, tx, pane, ids, anchor.clone())
-                })
-        };
+        let model = model.map(|words| self.menu(words, "model", MODEL));
+        let mode = mode.map(|words| self.menu(words, "mode", &["mode"]));
         row()
             .w_full()
             .h(22.0)
             .gap(8.0)
             .center_y()
-            .children(model.map(|words| {
-                menu(words, "model", &["thought_level", "model"])
-                    .shrink()
-                    .min_w(0.0)
-            }))
-            .children(mode.map(|words| menu(words, "mode", &["mode"]).shrink().min_w(0.0)))
+            .children(model.map(|chip| chip.shrink().min_w(0.0)))
+            .children(mode.map(|chip| chip.shrink().min_w(0.0)))
             .child(spacer())
-            .child(self.button(22.0, RADIUS_BUTTON.of(tokens)))
+            .child(self.button(22.0, RADIUS_BUTTON.of(self.tokens)))
     }
 
     fn reading_chips(&self) -> El {
-        let tokens = self.tokens;
-        let chip = |words: String, lead: Option<&'static Icon>, part: &str| {
-            row()
-                .key(format!("{}.composer.{part}", self.key))
-                .h(22.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(5.0)
-                .fill(colour(tokens.raised))
-                .children(lead.map(|drawing| glyph(drawing, 11.0, tokens.dim)))
-                .child(text(words).font(CHIP).color(colour(tokens.dim)))
-        };
         let (model, mode) = self.options();
+        let attach_chip = self.reading_chip(labels::ATTACH.to_owned(), Some(&PLUS));
         row()
             .w_full()
             .h(28.0)
             .gap(6.0)
             .center_y()
             .child(
-                chip(labels::ATTACH.to_owned(), Some(&PLUS), "attach")
+                attach_chip
+                    .key(format!("{}.composer.attach", self.key))
                     .cursor(Cursor::Pointer)
                     .label("Attach a file")
                     .on_press_tx(attach),
             )
             .child(spacer())
-            .children(mode.map(|words| chip(words, None, "mode")))
-            .children(model.map(|words| chip(words, None, "model")))
+            .children(mode.map(|words| self.menu(words, "mode", &["mode"])))
+            .children(model.map(|words| self.menu(words, "model", MODEL)))
             .child(self.button(28.0, 8.0).ml(4.0))
     }
 }

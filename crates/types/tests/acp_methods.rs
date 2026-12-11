@@ -4,9 +4,9 @@ use std::error::Error;
 
 use serde_json::Value;
 use yi_types::acp_method::{
-    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpRewindResult,
-    AcpRewriteResult, AcpSessionList, AcpSettingsResult, AcpTextResult, AcpTodoResult,
-    AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
+    AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpReadParams,
+    AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
+    AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
 };
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
@@ -26,7 +26,8 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 9] = [
+    let typed: [(&str, Through); 10] = [
+        ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
         ("child-answer-v1.jsonl", through::<AcpTextResult>),
@@ -38,7 +39,32 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 14);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 17);
+    Ok(())
+}
+
+/// Dies with a `_yi/read` key renamed: a client builds [`AcpReadParams`], and the worker reads
+/// `address`, `offset` and `limit` by those names; a refused request's -1 no client can write.
+#[test]
+fn a_recorded_read_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let text = std::fs::read_to_string(dir.join("read-v1.jsonl"))?;
+    let lines: Vec<&str> = text.lines().collect();
+    for pair in lines.chunks(2) {
+        let [request, reply] = pair else {
+            return Err("a request without its reply".into());
+        };
+        if serde_json::from_str::<Value>(reply)?
+            .get("result")
+            .is_none()
+        {
+            continue;
+        }
+        let params = serde_json::from_str::<Value>(request)?["params"].clone();
+        let typed: AcpReadParams = serde_json::from_value(params.clone())?;
+        assert!(typed.extra.is_empty(), "a key no field names: {params}");
+        assert_eq!(serde_json::to_value(typed)?, params);
+    }
     Ok(())
 }
 
@@ -100,6 +126,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v8.jsonl")?, 46);
     assert_eq!(host_replies("host-v9.jsonl")?, 59);
     assert_eq!(host_replies("host-v10.jsonl")?, 61);
+    assert_eq!(host_replies("host-v11.jsonl")?, 67);
     Ok(())
 }
 
@@ -117,7 +144,9 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
         HostDone, HostMemoryForgot, HostMemoryHits, HostMemoryNote, HostMemorySaved, HostTreeDiff,
         HostTreeDiscard, HostTreeFork, HostTreeHead, HostTreeLog, HostTreeMerge,
     };
-    use yi_types::host_verb::{HostTreeCheck, HostWatchCheck};
+    use yi_types::host_verb::{
+        HostTreeCheck, HostWatchCheck, HostWorktreeDiscard, HostWorktreeMerge,
+    };
     let path = crate::workspace_root()?
         .join("crates/types/tests/fixtures/acp/host")
         .join(file);
@@ -168,6 +197,8 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
             Some("goal.get" | "goal.create" | "goal.update") => through::<yi_types::goal::Goal>,
             Some("plan.op") => through::<HostPlanReply>,
             Some("compact.status") => through::<HostCompactStatus>,
+            Some("rlm.merge_worktree") => through::<HostWorktreeMerge>,
+            Some("rlm.discard_worktree") => through::<HostWorktreeDiscard>,
             other => return Err(format!("no shape for {other:?}").into()),
         };
         let mut expected = result.clone();

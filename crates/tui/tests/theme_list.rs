@@ -125,20 +125,23 @@ fn a_new_palette_leaves_a_scrolled_pane_where_it_was() {
 
 #[test]
 fn a_new_palette_keeps_the_tool_color_setting() {
-    let mut coloured = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
-    coloured.tool_color = true;
-    let mut app = App::new(
-        common::options(),
-        coloured,
-        yi_tui::keymap::default_keymap(),
-        80,
-    );
-    let light = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, false);
-    app.set_theme(light);
-    assert!(
-        app.tool_color(),
-        "a palette change reset the tool-color setting to grey"
-    );
+    for switches in [(false, true), (true, false)] {
+        let mut coloured = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        (coloured.call_color, coloured.result_color) = switches;
+        let mut app = App::new(
+            common::options(),
+            coloured,
+            yi_tui::keymap::default_keymap(),
+            80,
+        );
+        let light = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, false);
+        app.set_theme(light);
+        assert_eq!(
+            app.card_colours(),
+            switches,
+            "a palette change reset the tool card settings"
+        );
+    }
 }
 
 #[test]
@@ -176,7 +179,7 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     let config = yi_types::config::ThemeConfig {
         dark: Some("mine".to_owned()),
         light: Some("theirs".to_owned()),
-        tool_color: None,
+        ..Default::default()
     };
     let mut painted = Vec::new();
     for ground in ["15;0", "0;15"] {
@@ -189,11 +192,26 @@ fn a_launch_paints_the_theme_config_names_for_its_ground() -> TestResult {
     }
     let (dark, light) = (Color::Rgb(1, 2, 3), Color::Rgb(4, 5, 6));
     assert_eq!(painted, [dark, light], "a dark then a light terminal");
-    assert!(!yi_tui::theme_file::startup(Some(&config)).tool_color);
-    let coloured = yi_types::config::ThemeConfig {
-        tool_color: Some(true),
-        ..config
-    };
-    assert!(yi_tui::theme_file::startup(Some(&coloured)).tool_color);
+    // (toolColor, callColor, resultColor) as config.json holds them, and what a card then wears.
+    for (set, want) in [
+        ((None, None, None), (true, false)),
+        ((Some(false), None, None), (true, false)),
+        ((None, Some(false), None), (false, false)),
+        ((None, None, Some(false)), (true, false)),
+        ((None, None, Some(true)), (true, true)),
+        ((Some(false), Some(true), None), (true, false)),
+        ((Some(false), None, Some(true)), (true, true)),
+        ((Some(true), Some(false), Some(false)), (false, false)),
+        ((Some(true), None, None), (true, true)),
+    ] {
+        let config = yi_types::config::ThemeConfig {
+            tool_color: set.0,
+            call_color: set.1,
+            result_color: set.2,
+            ..config.clone()
+        };
+        let theme = yi_tui::theme_file::startup(Some(&config));
+        assert_eq!((theme.call_color, theme.result_color), want, "{set:?}");
+    }
     Ok(())
 }

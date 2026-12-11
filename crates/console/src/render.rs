@@ -269,6 +269,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     options: &app.state.session_options,
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
+                    settings: crate::app::settings_title(app.state.remote.as_ref()),
                 };
                 pane_view_content(pane, &view, inner, theme)
             }
@@ -447,6 +448,7 @@ struct PaneData<'a> {
     options: &'a crate::model::SessionOptions,
     cmd: bool,
     kitty: bool,
+    settings: String,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -461,10 +463,10 @@ fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> Strin
         .filter(|claim| claim.observed.is_some())
         .count();
     if !claims.is_empty() {
-        note.push_str(&format!(" · {observed} observed"));
+        note.push_str(&format!(" · {observed} checked"));
     }
     if claims.len() > observed {
-        note.push_str(&format!(" · {} claimed", claims.len() - observed));
+        note.push_str(&format!(" · {} unchecked", claims.len() - observed));
     }
     if let Some(landing) = chat.app.landing_line() {
         note.push_str(&format!(" · {landing}"));
@@ -527,7 +529,7 @@ fn pane_view_content(
                 .and_then(|id| view.options.get(id));
             let options = options.map_or(&[][..], Vec::as_slice);
             let lines = crate::settings::view(settings, options, view.cmd, width, visible, theme);
-            ("Settings".to_owned(), lines, None)
+            (view.settings.clone(), lines, None)
         }
         PaneContent::Terminal(pty) => {
             let (title, lines) = pty.view(inner, &mut pane.scroll_from_bottom);

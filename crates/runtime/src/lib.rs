@@ -13,7 +13,7 @@ pub mod cache_miss;
 mod cell_live;
 pub mod checkpoint;
 pub mod classifier;
-pub mod claude_hooks;
+
 mod client_tool;
 pub mod compaction;
 pub mod egress;
@@ -24,8 +24,11 @@ pub mod fetch;
 mod file_cache;
 pub mod gate;
 pub mod goal;
+pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod hosts;
+pub mod image;
 pub mod journal;
 pub mod kernel;
 mod kernel_bootstrap;
@@ -46,6 +49,7 @@ pub mod memory;
 pub mod node;
 mod packed;
 pub mod permission;
+pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod post;
@@ -64,8 +68,10 @@ pub mod schema;
 #[cfg(test)]
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_tools;
 pub mod settings;
 mod show;
 pub mod skills;
@@ -75,6 +81,8 @@ pub mod spend;
 pub mod subagent;
 pub use subagent::tree::discard_session_forks;
 pub mod suggest;
+pub mod tailnet;
+pub mod task;
 pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
@@ -90,10 +98,12 @@ mod wake;
 pub mod wall;
 pub mod web_search;
 pub mod wiring;
+pub mod workspace;
 
 pub use checkpoint::{
-    RecordedCheckpoint, UndoOutcome, describe_undo, over_budget, recorded, snapshots_off_row,
-    take_snapshots_off_row, undo, undo_notes, undo_to, wire_turn_checkpoints,
+    RecordedCheckpoint, Scope, Turn, UndoOutcome, describe_undo, over_budget, preview, recorded,
+    restore_files, restore_scoped, snapshots_off_row, take_snapshots_off_row, turns, undo,
+    undo_notes, undo_to, wire_turn_checkpoints,
 };
 pub use compaction::{CompactStatus, Compactor};
 
@@ -102,6 +112,7 @@ pub use compaction::{CompactStatus, Compactor};
 pub type Deliver = std::sync::Arc<dyn Fn(yi_types::message::AgentMessage) + Send + Sync>;
 pub use client_tool::{ClientAnswer, ClientCall, ClientCaller, check_lent};
 pub use ext::{ExtOptions, Host as ExtensionHost, Trust, TrustGate};
+pub use handoff::{HandoffAsk, HandoffId, Passer};
 pub use kernel::{
     HostRegistry, KernelService, KernelServiceOptions, compaction_notice, restore_notice_text,
 };
@@ -115,6 +126,7 @@ pub use provider::{
     catalog_age, catalog_cache_dir, catalog_is_stale, catalog_list_url, catalog_needs_credential,
     catalog_rejected, dynamic_model_count, listed_models, pickable_models, proxy_from_env,
     refresh_catalog, resolve_model, select_model, set_catalog_cache_dir, set_custom_providers,
+    usable_routes,
 };
 pub use rewind::{BranchStub, Rewound, ensure_idle, rewind_to, summarize_branch};
 pub use session::{AgentSession, SessionConfig, SessionError, Status, next_event};
@@ -134,8 +146,10 @@ pub use yi_ai::recommend;
 pub use yi_ai::request::ProxyConfig;
 pub use yi_ai::roots;
 pub use yi_ai::search;
+pub use yi_ai::tls;
 pub use yi_kernel::bootstrap::{python_root, unpack_embedded_python};
 pub use yi_kernel::tarball;
+pub use yi_session::replace_file;
 
 /// Stops shell jobs whose reaper would otherwise end with this process.
 pub fn kill_running_jobs() {

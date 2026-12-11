@@ -290,6 +290,23 @@ pub(crate) async fn venv_python(
         .map_err(|error| format!("bootstrap task failed: {error}"))?
 }
 
+/// Incident: a prewarm run before the store attached booted with no snapshot, so the daemon's
+/// first cell disposed it and booted a second kernel.
+pub(crate) fn prewarm_on_attach(
+    session: &crate::AgentSession,
+    service: &Arc<crate::kernel::KernelService>,
+) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let mut warm = Some(Arc::clone(service));
+    session.on_attach(move |_, _, _, _| {
+        if let Some(warm) = warm.take() {
+            runtime.spawn(async move { warm.prewarm().await });
+        }
+    });
+}
+
 /// Invariant: under Landlock access(2) still calls a read-only home writable, so IPython never
 /// takes its temp fallback and dies making `~/.ipython`; it gets the kernel's own dir.
 pub(crate) fn contained_env(

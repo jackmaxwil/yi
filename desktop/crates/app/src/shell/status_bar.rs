@@ -17,7 +17,7 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::theme::scale::LINE_BAR;
 use yd_ui::win::{Hub, Win};
 
-use crate::shell::view::{current, project, repo, roots};
+use crate::shell::view::{changed, current, project, repo, roots};
 
 pub const HEIGHT: f32 = 17.0;
 
@@ -133,10 +133,15 @@ fn left(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
             facts.push(format!("↑{ahead} ↓{behind}"));
         }
         facts.extend(repo.words("commit").map(str::to_owned));
+        // Changed paths are reported for the feed's own repository, row `repo`, alone.
+        let dirty = Some(changed(model)).filter(|n| *n > 0 && repo.id.as_str() == "repo");
         out.push(
             item("branch")
                 .child(glyph(&BRANCH, 10.0, tokens.dim))
                 .child(words(branch, tokens.dim))
+                .children(
+                    dirty.map(|n| words(format!("+{n}"), tokens.warn).key("shell.status.dirty")),
+                )
                 .child(words(facts.join(" · "), tokens.faint)),
         );
     }
@@ -177,10 +182,24 @@ fn left(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
         let cost = format!("${:.2}", thread.cost());
         out.push(item("cost").child(text(cost).font(NUMBERS).color(colour(tokens.dim))));
     }
+    if let Some(share) = thread.cached() {
+        let said = format!("{share}% cached");
+        out.push(item("cache").child(text(said).font(NUMBERS).color(colour(tokens.faint))));
+    }
     if let Some(turn) = turn(model, thread) {
         out.push(item("turn").child(words(turn, tokens.faint)));
     }
     out
+}
+
+/// The notice for a server built from another version of Yi than this app, or that named none;
+/// nothing is replaced.
+fn differs(server: &str) -> Option<String> {
+    let own = env!("ARCHITECTURE_VERSION");
+    if server.is_empty() {
+        return Some(format!("yi reported no version; Desktop {own}"));
+    }
+    (server != own).then(|| format!("yi {server} ≠ Desktop {own}"))
 }
 
 fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
@@ -207,12 +226,30 @@ fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
         let noun = if agents == 1 { "agent" } else { "agents" };
         out.push(item("agents").child(words(format!("{agents} {noun}"), tokens.faint)));
     }
-    // Up, the link says how long the server took to answer; a replay timed nothing.
-    let link = match &wire.link {
-        Link::Up { latency, .. } => latency.map(|took| format!("{} ms", took.0)),
-        Link::Starting => Some("starting".to_owned()),
-        Link::Down { .. } => Some("offline".to_owned()),
+    // Up, the link says the server's version and how long it took to answer; a replay timed nothing.
+    let (link, notice) = match &wire.link {
+        Link::Up {
+            server, latency, ..
+        } => {
+            let shown = [
+                Some(server.clone()).filter(|version| !version.is_empty()),
+                latency.map(|took| format!("{} ms", took.0)),
+            ];
+            let shown: Vec<String> = shown.into_iter().flatten().collect();
+            (
+                Some(shown.join(" · ")).filter(|s| !s.is_empty()),
+                differs(server),
+            )
+        }
+        Link::Starting => (Some("starting".to_owned()), None),
+        Link::Down { .. } => (Some("offline".to_owned()), None),
     };
+    out.extend(notice.map(|said| {
+        item("differ")
+            .min_w(0.0)
+            .shrink()
+            .child(words(said, tokens.warn).truncate().min_w(0.0).shrink())
+    }));
     out.push(
         item("server")
             .child(words("yi serve", tokens.dim))
@@ -248,6 +285,54 @@ mod tests {
     use yd_core::wire::replay::play;
 
     use super::*;
+
+    include!("../../../../../scripts/architecture_version.rs");
+
+    /// The notice names the version the app was built from; a build script that read another
+    /// line would make every server look different, or none.
+    #[test]
+    fn the_built_from_version_is_the_architecture_files_version_line() -> Result<(), Box<dyn Error>>
+    {
+        let map = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/ARCHITECTURE.md");
+        let text = std::fs::read_to_string(map)?;
+        assert_eq!(architecture_version(&text)?, env!("ARCHITECTURE_VERSION"));
+        Ok(())
+    }
+
+    /// A server restarted onto a newer build answers `initialize` again: the bar must name the
+    /// version of the new answer, and say nothing once it matches this app.
+    #[test]
+    fn the_server_version_follows_each_initialize_and_a_difference_is_said()
+    -> Result<(), Box<dyn Error>> {
+        let own = env!("ARCHITECTURE_VERSION");
+        let mut model = Model::default();
+        let up = |server: &str| {
+            Msg::Wire(WireEvent::Up {
+                at: Millis(1),
+                server: server.to_owned(),
+                latency: None,
+            })
+        };
+        step(&mut model, up("0.0.0-old"));
+        let Link::Up { server, .. } = &model.wire.link else {
+            return Err("link is not up".into());
+        };
+        assert_eq!(
+            differs(server),
+            Some(format!("yi 0.0.0-old ≠ Desktop {own}"))
+        );
+        step(&mut model, up(own));
+        let Link::Up { server, .. } = &model.wire.link else {
+            return Err("link is not up".into());
+        };
+        assert_eq!(server, own);
+        assert_eq!(differs(server), None);
+        assert_eq!(
+            differs(""),
+            Some(format!("yi reported no version; Desktop {own}"))
+        );
+        Ok(())
+    }
 
     /// Dogfood: "turn 1 · 0m" after a 3 m 38 s turn. The running app never ticks the model's
     /// clock; the time comes with the wire's events, as here.

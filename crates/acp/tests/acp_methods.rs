@@ -438,7 +438,7 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
         Ok(result!(AcpPinResult, reply).map(|(r, _)| method::pin(r.pinned_ms)))
     })?;
     check("daemon/settings-v1.jsonl", &|_, reply| {
-        Ok(result!(AcpSettingsResult, reply).map(|(r, _)| method::settings(r.rows)))
+        Ok(result!(AcpSettingsResult, reply).map(|(r, _)| method::settings(r.rows, r.models)))
     })?;
     for (request, _) in pairs("daemon/set-default-v1.jsonl")? {
         let params = &request["params"];
@@ -479,7 +479,7 @@ fn every_recorded_daemon_reply_is_what_the_daemon_writes() -> TestResult {
 #[test]
 fn every_recorded_host_reply_is_what_the_worker_writes() -> TestResult {
     let (mut rebuilt, mut refused) = (0_usize, 0_usize);
-    for (request, reply) in pairs("host/host-v10.jsonl")? {
+    for (request, reply) in pairs("host/host-v11.jsonl")? {
         let params = &request["params"];
         let verb = params["verb"].as_str().ok_or("a verb")?;
         let admitted = yi_acp::host::admit(verb, &params["payload"]);
@@ -508,7 +508,7 @@ fn every_recorded_host_reply_is_what_the_worker_writes() -> TestResult {
     }
     assert_eq!(
         (rebuilt, refused),
-        (61, 30),
+        (67, 32),
         "every recorded reply and admission refusal"
     );
     Ok(())

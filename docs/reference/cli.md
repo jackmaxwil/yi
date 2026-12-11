@@ -10,7 +10,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi rpc` | speak the Pi JSON-RPC protocol on stdio |
 | `yi acp` | speak ACP v2 on stdio |
 | `yi undo` | restore the files the last turn changed |
-| `yi lanes` | list the lane slots, or reap one |
+| `yi lanes` | list the lane slots, reap one, or unlock this work tree's git index |
 | `yi trust` | trust this repository, or list or revoke |
 | `yi gate` | say whether a command would run, and why |
 | `yi fetch` | resolve one URL through the wall |
@@ -24,13 +24,17 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi todo` | print the newest todo list |
 | `yi watch` | list, inspect, probe, or cancel durable watchers |
 | `yi memory` | list, search, import or forget memories |
+| `yi secret` | add, list or remove a stored secret |
 | `yi sessions` | list, show, or remove stored sessions |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
-| `yi worker` | swap a running worker for a fresh binary |
+| `yi attach` | carry stdin and stdout to the daemon on this machine, for ssh |
+| `yi worker` | swap a running worker, or the whole server, for a fresh binary |
+| `yi bind` | bind this checkout to the machine its sessions live on |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
+| `yi daemon` | put a daemon on a machine over ssh, upgrade it, show its state, or remove it |
 | `yi update` | replace this install from the latest release |
 | `yi plugin` | list, add, remove or sync pinned programs |
 | `yi local` | install, start, stop or remove a local inference engine |
@@ -67,8 +71,11 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--isolation <kind>` | with ask or acp: worktree claims a lane even with lanes off; none is --here; container:<image> is a lane whose commands run in that image |
 | `--binary <path>` | with worker replace: the built yi to serve from now on |
 | `--if-running` | with worker replace: no daemon is a success |
+| `--accept-kernel-loss` | with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back |
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
+| `--on <host>` | console: join the daemon on this ssh host, or local; needs --cwd there |
+| `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
 | `--lanes` | claim a lane in a headless or cassette run |
 | `--solo` | bare yi opens the tui, not the console |
@@ -85,7 +92,10 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--session <id>` | resume this session |
 | `--schema <schema>` | answer JSON valid against this schema |
 | `--check <command>` | after ask: probe, then re-prompt until this command exits 0 |
+| `--match <text>` | with debug skills: explain local skill selection |
+| `--replay <file>` | with debug skills: replay distinct messages without loading bodies |
 | `--since <span>` | after stats: fold the sessions of this window |
 | `--by <axis>` | after stats: group by model, upstream, day, prices, plan or skills |
 | `--top <n>` | after stats: list the n costliest sessions |
+| `--show` | with bind: print the workspace id and home of this checkout |
 | `--role <role>` | after models recommend: only this role |

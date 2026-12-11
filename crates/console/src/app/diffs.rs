@@ -77,14 +77,11 @@ pub(super) fn replayed_updates(message: &AgentMessage) -> Vec<acp::SessionUpdate
     }
 }
 
-fn is_side(content: &PaneContent, session: &SessionId) -> bool {
+fn side_session(content: &PaneContent) -> Option<&SessionId> {
     match content {
-        PaneContent::Notebook {
-            session: Some(bound),
-            ..
-        }
-        | PaneContent::SessionDiff { session: bound, .. } => bound == session,
-        _ => false,
+        PaneContent::Notebook { session, .. } => session.as_ref(),
+        PaneContent::SessionDiff { session, .. } => Some(session),
+        _ => None,
     }
 }
 
@@ -279,7 +276,7 @@ impl App {
         if ids
             .iter()
             .filter_map(|id| panes.get(id))
-            .any(|pane| is_side(&pane.content, session))
+            .any(|pane| side_session(&pane.content) == Some(session))
         {
             self.state.side_opened.insert(session.clone());
             return;
@@ -297,6 +294,19 @@ impl App {
             self.auto_notebooks.insert(opened, Instant::now());
         }
         self.state.side_opened.insert(session.clone());
+    }
+
+    /// Invariant: a side pane the user closes stays closed, however it was opened: the session
+    /// counts as shown, so the auto-open never splits one beside it again.
+    pub(super) fn note_closed_side(&mut self) {
+        let bound = self
+            .state
+            .focused_pane()
+            .and_then(|pane| side_session(&pane.content))
+            .cloned();
+        if let Some(session) = bound {
+            self.state.side_opened.insert(session);
+        }
     }
 
     pub(super) fn close_idle_notebooks(&mut self, now: Instant) {
@@ -344,7 +354,7 @@ impl App {
         }
     }
 
-    fn open_side(
+    pub(super) fn open_side(
         &mut self,
         home: PaneId,
         session: Option<SessionId>,
@@ -471,6 +481,35 @@ mod tests {
             [60, 41],
             "a fifth under the 51 a half split gives at 100 columns"
         );
+    }
+
+    /// Owner report: the notebook opened full-window, then shrank to the side panel. Every frame
+    /// of its split draws it no wider than the 41 columns it settles at, growing toward them.
+    #[test]
+    fn a_new_notebook_grows_in_and_never_passes_its_width() -> Result<(), String> {
+        let (mut app, session) = app_with_session();
+        app.animate = true;
+        app.clock = yi_tui::motion::Clock::Fixed(std::time::Instant::now());
+        app.maybe_open_side(&session, SideKind::Notebook);
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let width = |app: &App| {
+            let tab = app.state.tab()?;
+            tab.layout.panes(area).last().map(|pane| pane.rect.width)
+        };
+        let mut last = 0;
+        for frame in 0..=10 {
+            if frame > 0 {
+                app.clock.advance(super::super::SPLIT_ANIM / 8);
+                app.tick_animations(app.clock.now());
+            }
+            let now = width(&app).ok_or("no notebook pane")?;
+            assert!(now >= last && now <= 41, "frame {frame}: {now} columns");
+            assert!(frame > 0 || now < 20, "the first frame is a sliver: {now}");
+            last = now;
+        }
+        assert_eq!(last, 41, "settles at two fifths");
+        assert!(app.animations.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -652,5 +691,50 @@ mod tests {
         app.close_idle_notebooks(Instant::now() + NOTEBOOK_IDLE);
         assert_eq!(app.state.panes.len(), 2, "stays open");
         assert!(app.auto_notebooks.is_empty(), "no longer tracked");
+    }
+
+    #[test]
+    fn a_notebook_the_user_opened_and_closed_stays_closed() {
+        let (mut app, session) = app_with_session();
+        let (events, _received) = crate::client::events();
+        let socket = std::env::temp_dir().join("yi-notebook-manual-no-daemon.sock");
+        let (outbound, _threads) = crate::client::spawn(socket, events);
+        app.toggle_side(&outbound, SideKind::Notebook);
+        assert_eq!(app.state.panes.len(), 2, "the user opened it");
+        app.apply_action(&outbound, crate::keys::Action::ClosePane);
+        assert_eq!(app.state.panes.len(), 1, "the user closed it");
+        let start = acp::ToolCallUpdate::new("c1")
+            .title("ipython")
+            .raw_input(json!({"code": "x = 1"}));
+        app.absorb_kernel(&session, &acp::SessionUpdate::ToolCallUpdate(start));
+        outbound.shutdown();
+        assert_eq!(app.state.panes.len(), 1, "reopened behind the user's back");
+    }
+
+    #[test]
+    fn a_review_the_user_opened_and_closed_stays_closed() {
+        let (mut app, session) = app_with_session();
+        let (events, _received) = crate::client::events();
+        let socket = std::env::temp_dir().join("yi-review-manual-no-daemon.sock");
+        let (outbound, _threads) = crate::client::spawn(socket, events);
+        app.toggle_side(&outbound, SideKind::Diff);
+        assert_eq!(app.state.panes.len(), 2, "the user opened it");
+        app.apply_action(&outbound, crate::keys::Action::ClosePane);
+        assert_eq!(app.state.panes.len(), 1, "the user closed it");
+        let edit = acp::ToolCallUpdate::new("e1").raw_output(json!({
+            "patch": "diff --git a/tide.rs b/tide.rs\n+++ b/tide.rs\n@@ -1 +1 @@\n-a\n+b\n",
+            "added": 1,
+            "removed": 1,
+        }));
+        let edit = acp::SessionUpdate::ToolCallUpdate(edit);
+        app.absorb_edit(&outbound, &session, &edit);
+        app.absorb_tracked(
+            &session,
+            &["tide.rs".to_owned()],
+            &json!({"tracked": [true]}),
+            true,
+        );
+        outbound.shutdown();
+        assert_eq!(app.state.panes.len(), 1, "reopened behind the user's back");
     }
 }

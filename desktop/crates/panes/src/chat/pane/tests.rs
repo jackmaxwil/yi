@@ -10,7 +10,11 @@ use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
 
+mod agents;
+mod ask;
 mod composer;
+mod plan;
+mod tree;
 
 fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     let Ok(hub) = win.hub.try_borrow() else {
@@ -318,8 +322,8 @@ fn a_tap_focuses_the_composer_and_what_is_typed_shows_and_sends() -> Result<(), 
     Ok(())
 }
 
-/// Two thousand turns: the pane opens at the newest answer with the fold said above, and a
-/// reader who scrolls up is offered the way back.
+/// Two thousand turns: the pane opens at the newest answer, a reader who scrolls up is offered
+/// the way back, and the first turn is drawn open where the scroll reaches it.
 #[test]
 fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<dyn Error>> {
     let built = std::time::Instant::now();
@@ -328,8 +332,8 @@ fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<
     println!("2,000 turns: built and first drawn in {opened:.1} ms");
     let tree = rt.elements();
     assert!(
-        has(&tree, "[…] 50 of 1999 earlier turns folded here"),
-        "the fold is not said"
+        !has(&tree, "Question 0"),
+        "the first turn is laid out with the window far from it"
     );
     let view = tree
         .iter()
@@ -352,6 +356,16 @@ fn a_two_thousand_turn_thread_opens_at_its_tail_and_scrolls() -> Result<(), Box<
     assert!(
         has(&rt.elements(), "Jump to latest"),
         "scrolled up, no way back"
+    );
+    rt.update(|_, tx| tx.scroll_into_view("chat-0.turns.1".to_owned()));
+    for _ in 0..8 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    assert!(
+        has(&tree, "Question 0") && has(&tree, "Answer 0"),
+        "the first turn is not drawn open: {}",
+        texts(&tree)
     );
     Ok(())
 }
@@ -501,22 +515,28 @@ fn press(rt: &mut Runtime<Win>, key: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// An earlier turn is drawn whole under its line, and a press on the line folds it to it.
 #[test]
-fn a_finished_turn_folds_to_what_it_asked_and_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+fn a_finished_turn_shows_under_what_it_asked_and_folds_on_a_press() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(scenes::dogfood, (336.0, 750.0))?;
-    let folded = inside(&rt.elements(), "chat-0.turn.1")?;
+    let line = inside(&rt.elements(), "chat-0.turn.1")?;
     assert!(
-        folded.contains("What does this project do?") && folded.contains("26.0 s"),
-        "the fold says {folded:?}"
+        line.contains("What does this project do?") && line.contains("26.0 s"),
+        "the line says {line:?}"
     );
     assert!(
+        has(&rt.elements(), "Tally sums CSV text."),
+        "an earlier turn shows its answer"
+    );
+    press(&mut rt, "chat-0.turn.1")?;
+    assert!(
         !has(&rt.elements(), "Tally sums CSV text."),
-        "folded, it hides the answer"
+        "a press folds the turn to its line"
     );
     press(&mut rt, "chat-0.turn.1")?;
     assert!(
         has(&rt.elements(), "Tally sums CSV text."),
-        "a press opens the turn"
+        "a second press opens it again"
     );
     Ok(())
 }
@@ -870,17 +890,17 @@ fn the_step_in_hand_stays_open_over_its_rows() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn the_plan_row_above_the_composer_says_the_item_in_hand_and_goes_with_the_list()
+fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_list()
 -> Result<(), Box<dyn Error>> {
     let rt = draw(scenes::planning, (560.0, 900.0))?;
-    let row = inside(&rt.elements(), "chat-0.plan-row")?;
+    let panel = inside(&rt.elements(), "chat-0.plan-panel")?;
     assert!(
-        row.contains("Plan 2 of 4") && row.contains("Commit the note"),
-        "it says where the list stands and what is in hand: {row:?}"
+        panel.starts_with("Plan 1 of 4 done") && panel.contains("Commit the note"),
+        "it counts the list and names the step in hand: {panel:?}"
     );
     assert!(
-        row.contains("next  Report what landed"),
-        "and what is next: {row:?}"
+        panel.contains("next  Report what landed"),
+        "and what is next, which fits whole here: {panel:?}"
     );
     let wide = draw(scenes::planning, (1100.0, 900.0))?;
     let side: Vec<String> = (0..4)
@@ -898,10 +918,181 @@ fn the_plan_row_above_the_composer_says_the_item_in_hand_and_goes_with_the_list(
         "the side column lists the items with their marks: {side:?}"
     );
     assert_eq!(side.len(), 4, "every item of the list is there: {side:?}");
+    let count = inside(&wide.elements(), "chat-0.environment.plan")?;
+    assert_eq!(
+        count, "Plan 1 of 4 done",
+        "the side column counts as the panel does"
+    );
     let none = draw(scenes::mockup, (560.0, 900.0))?;
     assert!(
-        inside(&none.elements(), "chat-0.plan-row").is_err(),
-        "a thread with no list has no row"
+        inside(&none.elements(), "chat-0.plan-panel").is_err(),
+        "a thread with no list has no panel"
+    );
+    Ok(())
+}
+
+/// An earlier turn is kept between frames; opening its thought must still draw the whole.
+#[test]
+fn a_thought_in_an_earlier_turn_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::thought_earlier, (480.0, 1400.0))?;
+    let face = "chat-0.message.1.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(
+        has(&rt.elements(), "Did you finish?"),
+        "the second turn is drawn"
+    );
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    assert!(
+        has(&rt.elements(), end),
+        "a press opens the earlier turn's thought"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+#[test]
+fn a_press_opens_a_long_thought_whole_in_place_and_a_second_folds_it() -> Result<(), Box<dyn Error>>
+{
+    let mut rt = draw(scenes::thought, (480.0, 900.0))?;
+    let face = "chat-0.message.0.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    let whole = inside(&rt.elements(), &format!("{face}.whole"))?;
+    assert!(
+        whole.starts_with("The unwraps: 53 in runtime/src") && whole.ends_with(end),
+        "a press shows all of it: {whole:?}"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+/// The rows built over `frames` frames that each move the clock, by call id.
+fn rebuilt(rt: &mut Runtime<Win>, frames: u64) -> Vec<String> {
+    use crate::chat::tools::BUILT;
+    BUILT.with_borrow_mut(Vec::clear);
+    for _ in 0..frames {
+        rt.update(|win: &mut Win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                hub.model.now = yd_core::ids::Millis(hub.model.now.0.saturating_add(1_000));
+            }
+        });
+        rt.frame(0.016);
+    }
+    BUILT.with_borrow_mut(std::mem::take)
+}
+
+/// Dies when a finished row is built again each frame, or a row still moving is kept.
+#[test]
+fn a_finished_tool_row_is_built_once_and_a_live_one_every_frame() -> Result<(), Box<dyn Error>> {
+    crate::chat::tools::BUILT.with_borrow_mut(Vec::clear);
+    let mut rt = draw(scenes::tools, (1400.0, 900.0))?;
+    let mut built = crate::chat::tools::BUILT.with_borrow(Vec::clone);
+    built.extend(rebuilt(&mut rt, 5));
+    built.sort();
+    let once: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
+    assert_eq!(built, once, "each finished row once");
+    let mut rt = draw(scenes::dogfood, (1400.0, 900.0))?;
+    let built = rebuilt(&mut rt, 5);
+    let asking = built.iter().filter(|id| *id == "e1").count();
+    assert_eq!(asking, 5, "the step its ask holds, every frame: {built:?}");
+    Ok(())
+}
+
+/// Dies when a running wait's row is kept and its clock stops.
+#[test]
+fn a_running_waits_clock_still_moves() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::waits, (1400.0, 900.0))?;
+    assert!(has(&rt.elements(), "job 27 · 0:12 of 4:00"));
+    rebuilt(&mut rt, 5);
+    let tree = rt.elements();
+    assert!(has(&tree, "job 27 · 0:17 of 4:00"), "{}", texts(&tree));
+    Ok(())
+}
+
+/// Dies when a kept finished row misses that the reader opened or closed it.
+#[test]
+fn a_press_on_a_finished_row_opens_and_closes_it() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::tools, (1400.0, 900.0))?;
+    let opened = |rt: &Runtime<Win>| {
+        let tree = rt.elements();
+        let key = Some("chat-0.step.t3.detail");
+        tree.iter().any(|e| !e.exiting && e.key.as_deref() == key)
+    };
+    assert!(!opened(&rt), "t3 starts closed");
+    press(&mut rt, "chat-0.step.t3")?;
+    assert!(opened(&rt), "a press opens it");
+    press(&mut rt, "chat-0.step.t3")?;
+    assert!(!opened(&rt), "a second press closes it");
+    Ok(())
+}
+
+/// `crates/runtime/tests/fixtures/documents/checker.png`, the 64x64 PNG Yi's read tests open.
+const CHECKER: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABQklEQVR42u3XkbeDcBwF8EEQBMEgCIJBEAwGQRAMgsEgCAZBMAgGg8EgCILBYBAEgyAIgiAIgkEQBIPBIAiCIBgEnfPe+wd+NHz3y/d8z/nQPXf2QzhBEBaLhSiKkiQtl8vVaiXLsqIopLxpmpZl7fd727YPh8PxeDydTufzmZS/3+9hGEZRFMdxkiRpmmZZluc5Kd80Tdu2Xdf1fT8Mw+fzGcdxmqYZAAAAAAAAXwH+jqIomqYZhmFZdj6fcxzH8zzpkaqq6/Va07TNZrPdbnVdNwxjt9uR8o7juK7red7lcrler7fbzff9IAhI+aIoHo9HWZZVVdV1/Xw+X6/X+/0m5QEAAAAAAPgOgCYGAAAAAMAeQBMDAAAAAGAPoIkBAAAAALAH0MQAAAAAANgDaGIAAAAAAOwBNDEAAAAAwL8B/AL2QboOsbxd2QAAAABJRU5ErkJggg==";
+
+/// The recorded tools turn, its read of `src/lib.rs` (the text ending `67:}`) carrying that
+/// PNG beside its text, the block a read of a picture returns, in every frame that holds it.
+fn pictured(hub: &mut Hub) {
+    let image =
+        format!(r#"67:}}"}},{{"type":"image","data":"{CHECKER}","mimeType":"image/png"}}]"#);
+    for line in scenes::TOOLS.lines() {
+        let _ =
+            yd_core::wire::replay::play_line(&mut hub.model, &line.replace(r#"67:}"}]"#, &image));
+    }
+}
+
+/// Dies with a tool's picture Desktop drops: a read's 64x64 PNG draws under its step at its own
+/// size with a press that opens it; a kernel cell's chart stays in its notebook.
+#[test]
+fn a_tool_results_picture_draws_under_its_step() -> Result<(), Box<dyn Error>> {
+    let rt = draw(pictured, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let drawn = |e: &&ElementInfo| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".step.t2.picture.")
+    };
+    let picture = tree
+        .iter()
+        .find(drawn)
+        .ok_or("no picture under the read's step")?;
+    let [_, _, w, h] = picture.rect;
+    assert!(
+        (w - 64.0).abs() < 0.5 && (h - 64.0).abs() < 0.5,
+        "drawn {w}x{h}"
+    );
+    assert_eq!(
+        picture.label.as_deref(),
+        Some("Open the picture in the web pane")
+    );
+    let others = tree.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".picture.") && !key.contains(".step.t2.")
+    });
+    assert_eq!(
+        others.count(),
+        0,
+        "a step whose result has no picture drew one"
+    );
+
+    let kernel = draw(
+        |hub| {
+            let turn = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
+            let _ = yd_core::wire::replay::play(&mut hub.model, turn);
+        },
+        (336.0, 750.0),
+    )?;
+    let tree = kernel.elements();
+    let key = |e: &ElementInfo| e.key.clone().unwrap_or_default();
+    assert!(
+        tree.iter().any(|e| key(e).ends_with(".step.k4")),
+        "no step for the chart's cell"
+    );
+    assert!(
+        !tree.iter().any(|e| key(e).contains(".picture.")),
+        "the kernel's chart drew in the chat as well as its notebook"
     );
     Ok(())
 }

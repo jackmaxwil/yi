@@ -10,7 +10,7 @@ use yi_runtime::{AgentSession, SubagentHost};
 
 use crate::app::{App, Command, TuiOptions, UiEvent};
 use crate::approval::AskRequest;
-use crate::capture::{RecordingBackend, write_still};
+use crate::capture::{RecordingBackend, write_still, write_styles};
 use crate::colors::Theme;
 use crate::keymap::{KeyCodeValue, SingleKey, default_keymap};
 
@@ -182,7 +182,20 @@ fn write_snap(dir: Option<&Path>, name: &str, backend: &RecordingBackend) -> Res
     let still = dir.join(format!("snap-{name}.cast"));
     write_still(&still, backend.buffer()).map_err(|e| format!("snap {}: {e}", still.display()))?;
     let text = dir.join(format!("snap-{name}.txt"));
-    std::fs::write(&text, backend.screen()).map_err(|e| format!("snap {}: {e}", text.display()))
+    std::fs::write(&text, backend.screen()).map_err(|e| format!("snap {}: {e}", text.display()))?;
+    let styles_dir = styles_dir(dir);
+    std::fs::create_dir_all(&styles_dir)
+        .map_err(|e| format!("snap styles {}: {e}", styles_dir.display()))?;
+    let styles = styles_dir.join(format!("snap-{name}.styles.jsonl"));
+    write_styles(&styles, backend.buffer()).map_err(|e| format!("snap {}: {e}", styles.display()))
+}
+
+/// Frame styles and the paint counts live beside the frames dir, never in it: a frame reader
+/// walks every entry there, and a sidecar or a subdirectory would be read as a frame.
+fn styles_dir(frames: &Path) -> PathBuf {
+    frames
+        .parent()
+        .map_or_else(|| PathBuf::from("styles"), |parent| parent.join("styles"))
 }
 
 pub fn frame_matches(backend: &RecordingBackend, text: &str, whole_row: bool) -> bool {
@@ -480,6 +493,8 @@ pub struct DriveOptions {
     pub deadline_secs: u64,
     pub width: u16,
     pub height: u16,
+    /// The `theme` config, so a drive shows the tool cards a user with those settings sees.
+    pub theme: Option<yi_types::config::ThemeConfig>,
 }
 
 /// Waits until the screen has what the provider owes it; `None` once it does, or the reason it
@@ -531,7 +546,7 @@ pub fn run_headless(
         // A frozen scene reveals text at the default pace, which only `tick` moves.
         options.pace = 100;
     }
-    let theme = Theme::new(crate::colors::ColorTier::Ansi16, true);
+    let theme = Theme::new(crate::colors::ColorTier::Ansi16, true).carded(drive.theme.as_ref());
     let mut keymap = default_keymap();
     let overrides: Vec<(&str, &str)> = options
         .keys
@@ -574,6 +589,7 @@ pub fn run_headless(
     }
 
     let initial_prompt = options.initial_prompt.clone();
+    let start_notice = options.start_notice.take();
     let mut app = App::new(options, theme, keymap, usize::from(width));
     app.set_rows(usize::from(height));
     if frozen {
@@ -586,6 +602,7 @@ pub fn run_headless(
         &host,
         ask_rx,
         Duration::from_millis(16),
+        start_notice,
     );
     let mut port = Arc::clone(&session);
     app.load_history(&mut port);
@@ -694,6 +711,14 @@ pub fn run_headless(
     {
         eprintln!("error: snap {}: {error}", path.display());
         exit_code = 1;
+    }
+    if let Some(dir) = &drive.frames_dir {
+        let styles = styles_dir(dir);
+        if let Err(error) = std::fs::create_dir_all(&styles)
+            .and_then(|()| crate::metrics::snapshot().write(&styles.join("paint.json")))
+        {
+            eprintln!("error: paint counts: {error}");
+        }
     }
     // The cast is buffered; an unflushed tail is a truncated recording.
     if let Err(error) = std::io::Write::flush(terminal.backend_mut()) {

@@ -30,6 +30,12 @@ impl App {
             self.absorb_suggest(session, *ask, reply);
             return true;
         }
+        if let RequestKind::Steer(Some((session, text))) = kind {
+            if reply.get("error").is_some() {
+                self.fan_out(session, || UiEvent::Reply(Reply::Untaken(text.clone())));
+            }
+            return true;
+        }
         false
     }
 
@@ -40,6 +46,9 @@ impl App {
         }
         if let RequestKind::Suggest(session, ask) = kind {
             return self.answer_suggest(session, *ask, Err(gone()));
+        }
+        if let RequestKind::Watch(pane) = kind {
+            return self.absorb_watch(*pane, &serde_json::json!({}));
         }
         self.note(&format!("request timed out: {kind:?}"));
     }

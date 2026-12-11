@@ -8,7 +8,7 @@ use std::io::{self, BufRead, Read};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use yi_types::acp::{AcpPermissionParams, AcpShowParams};
+use yi_types::acp::{AcpHandoffParams, AcpPermissionParams, AcpShowParams, HANDOFF_METHOD};
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::goal::Goal;
@@ -18,7 +18,7 @@ use yi_types::subagent::ChildUpdate;
 use yi_types::todo::{Claim, TodoList};
 use yi_types::wire::SessionStats;
 
-use crate::ids::{AgentId, ThreadId};
+use crate::ids::{AgentId, EntryId, ThreadId};
 use crate::reduce::threads::Run;
 use crate::reduce::todos::Plan;
 use crate::wire::request::RequestId;
@@ -119,6 +119,11 @@ pub enum Frame {
         id: Value,
         params: Box<AcpShowParams>,
     },
+    /// The model hands a command to the person, to run in a shell of theirs on their Enter.
+    Handoff {
+        id: Value,
+        params: Box<AcpHandoffParams>,
+    },
     /// The server calls a method this app does not have, or one it could not read.
     Request { id: Value, method: String },
     /// A frame that is none of these, as written.
@@ -152,6 +157,10 @@ pub enum Update {
     Config {
         options: Vec<AcpConfigOption>,
         window: Option<u64>,
+        /// The rewrite length a rewriter model starts at; null without one.
+        rewriter: Option<yi_types::config::RewriteLength>,
+        /// Present when the server announces a suggester model.
+        suggester: Option<bool>,
     },
     Name(String),
     Workdir {
@@ -187,6 +196,8 @@ pub struct Replay {
     pub todos: Option<Box<TodoList>>,
     pub goal: Option<Box<Goal>>,
     pub window: Option<u64>,
+    /// The entry the thread's branch ends at, on the last frame of a replay.
+    pub leaf: Option<EntryId>,
     /// The thread's totals, on its last frame: set, never added to.
     pub stats: Option<SessionStats>,
     /// Parts of the frame this build could not read, by field name.
@@ -227,13 +238,20 @@ impl Frame {
                 let show = (method == crate::wire::request::SHOW)
                     .then(|| read::<AcpShowParams>(frame.get("params")))
                     .flatten();
+                let handoff = (method == HANDOFF_METHOD)
+                    .then(|| read::<AcpHandoffParams>(frame.get("params")))
+                    .flatten();
                 let (method, id) = (method.to_owned(), frame.remove("id").unwrap_or_default());
-                match show {
-                    Some(params) => Self::Show {
+                match (show, handoff) {
+                    (Some(params), _) => Self::Show {
                         id,
                         params: Box::new(params),
                     },
-                    None => Self::Request { id, method },
+                    (None, Some(params)) => Self::Handoff {
+                        id,
+                        params: Box::new(params),
+                    },
+                    (None, None) => Self::Request { id, method },
                 }
             }
             (None, true) => Self::Reply {
@@ -321,6 +339,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         "_yi/config" => Update::Config {
             options: read(fields.get("configOptions"))?,
             window: fields.get("contextWindow").and_then(Value::as_u64),
+            rewriter: (fields.get("rewriter").cloned())
+                .and_then(|v| serde_json::from_value(v).ok()),
+            suggester: fields.get("suggester").and_then(Value::as_bool),
         },
         "_yi/name" => Update::Name(text(fields, "name")?),
         "_yi/workdir" => Update::Workdir {
@@ -375,6 +396,7 @@ fn replay(fields: &mut Map<String, Value>) -> Option<Replay> {
         child: text(fields, "childId").map(AgentId::new),
         name: text(fields, "name"),
         window: fields.get("contextWindow").and_then(Value::as_u64),
+        leaf: text(fields, "leafId").map(EntryId::new),
         ..Replay::default()
     };
     // Each part is read on its own: one a newer server changed must not cost the rest.

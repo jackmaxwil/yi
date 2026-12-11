@@ -95,6 +95,7 @@ pub(crate) fn root_at(
             context_window,
             global_skills: Vec::new(),
             pointer: None,
+            source: None,
             can_delegate: true,
         });
         let slot = yi_runtime::ext::Slot::new(yi_runtime::ext::Rank::Mode, "unattended");
@@ -105,6 +106,7 @@ pub(crate) fn root_at(
     let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: yi_loop::ExecutionMode::Sequential,
@@ -133,7 +135,7 @@ pub(crate) fn root_at(
         },
     );
     // Invariant: a test judges the code, so its root admits by a fixed answer, not the machine's load.
-    host.admit_with(Arc::new(|_, _| Ok(())));
+    host.admit_with(Arc::new(|_, _| Ok(None)));
     Ok((session, host))
 }
 

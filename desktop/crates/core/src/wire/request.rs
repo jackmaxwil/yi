@@ -79,6 +79,7 @@ pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
 pub const FORK: &str = "_yi/fork";
 pub const REWIND: &str = "_yi/rewind";
+pub const PLAN: &str = "_yi/plan";
 pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";
@@ -87,19 +88,28 @@ pub const LOCAL: &str = "_yi/local";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
 pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
+pub const SUGGEST: &str = "_yi/suggest";
+pub const REWRITE: &str = "_yi/rewrite";
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})
 }
 
-/// The whole stored branch again, as `_yi/replay` frames only: the standard replay would
-/// send every message a second time.
-pub fn resume(thread: &ThreadId, cwd: &str) -> Value {
+/// A new thread that works in `cwd` itself, on its branch, claiming no lane of its own.
+pub fn new_here(cwd: &str) -> Value {
+    let mut params = new_thread(cwd);
+    params["_meta"]["yi"]["launch"] = json!({"here": true});
+    params
+}
+
+/// The stored entries from offset `from` on, as `_yi/replay` frames only: the standard replay
+/// would send every message a second time. From 0 it is the whole branch again.
+pub fn resume(thread: &ThreadId, cwd: &str, from: u64) -> Value {
     let mut params = json!({"sessionId": thread});
     if !cwd.is_empty() {
         params["cwd"] = Value::from(cwd);
     }
-    params["replayFrom"] = Value::from(0);
+    params["replayFrom"] = Value::from(from);
     params["_meta"] = json!({"yi": {"replayUpdates": false, "shows": true}});
     params
 }
@@ -137,8 +147,13 @@ pub fn set_option(thread: &ThreadId, option: &str, value: &str) -> Value {
     json!({"sessionId": thread, "configId": option, "type": "id", "value": value})
 }
 
-pub fn pin(thread: &ThreadId, pinned: bool) -> Value {
-    json!({"sessionId": thread, "pinned": pinned})
+/// A pin names the thread's folder, as the console's does, so the server need not find it.
+pub fn pin(thread: &ThreadId, pinned: bool, cwd: &str) -> Value {
+    let mut params = json!({"sessionId": thread, "pinned": pinned});
+    if !cwd.is_empty() {
+        params["cwd"] = Value::from(cwd);
+    }
+    params
 }
 
 /// A new thread branched from `entry`: keeping it when `at`, else leaving it out.

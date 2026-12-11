@@ -42,6 +42,7 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             context_window: 128_000,
             global_skills: Vec::new(),
             pointer: None,
+            source: None,
             can_delegate,
         });
         host.start(None, false);
@@ -392,6 +393,7 @@ fn installed(dir: &std::path::Path, mode: yi_runtime::PermissionMode) -> yi_runt
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     })
 }

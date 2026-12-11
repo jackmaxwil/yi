@@ -533,6 +533,65 @@ async fn a_container_child_runs_bash_in_its_container_and_merges_like_a_worktree
     Ok(())
 }
 
+fn boxlite_here(test: &str) -> bool {
+    let answers = yi_tools::command("boxlite")
+        .args(["info", "--format", "json"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !answers {
+        eprintln!("SKIP {test}: boxlite does not answer here; the VM path ran nowhere");
+    }
+    answers
+}
+
+fn boxes_held(home: &Path) -> usize {
+    std::fs::read_dir(home.join(".yi/place")).map_or(0, |entries| entries.flatten().count())
+}
+
+/// Dies with a boxlite child whose bash runs on the host, whose work does not merge like a
+/// worktree's, or whose reap leaves its box and state behind.
+#[tokio::test]
+async fn a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree() -> TestResult {
+    if !boxlite_here("a_boxlite_child_runs_bash_in_a_vm") {
+        return Ok(());
+    }
+    let repo = git_repo("yi-node-vm")?;
+    let root = Scratch::new("yi-node-vm-root")?;
+    let store = support::memory_store("node-vm");
+    let hold = "uname -s > vm.txt && id -u >> vm.txt; true";
+    let family = support::family(root.to_path_buf(), repo.to_path_buf(), store, Some(hold));
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("no HOME")?);
+    let before = boxes_held(&home);
+    family.host.spawn(
+        "vm".to_owned(),
+        kwargs(&[("name", "vmchild"), ("isolation", "boxlite:alpine")]),
+    )?;
+    assert!(
+        family.reaches("vmchild", "finished").await,
+        "{:?}",
+        family.state_of("vmchild")
+    );
+    assert_eq!(
+        boxes_held(&home),
+        before + 1,
+        "the child's box lives as long as its record"
+    );
+    let merged = family.host.merge_worktree("vmchild", None)?;
+    assert_eq!(merged["merged"], true, "{merged:?}");
+    let landed = std::fs::read_to_string(repo.join("vm.txt"))?;
+    assert!(
+        landed.starts_with("Linux"),
+        "uname ran in the VM, not here: {landed}"
+    );
+    family.host.delete("vmchild")?;
+    assert_eq!(
+        boxes_held(&home),
+        before,
+        "the reap removes the box and its state"
+    );
+    Ok(())
+}
+
 /// The scratch home shares the real home's kernel venv, so a test boots kernels, not a venv.
 fn link_kernel_venv(home: &Path) -> TestResult {
     let real = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("no HOME")?);
@@ -678,6 +737,7 @@ fn demo_family(root: &Path, repo: &Path, home: &Path, cell: String) -> Demo {
     let (events, _keep) = tokio::sync::broadcast::channel(256);
     let host = Arc::new(yi_runtime::SubagentHost::new(
         yi_runtime::SubagentHostOptions {
+            own_name: "main".to_owned(),
             provider: Arc::new(yi_runtime::ProviderStream::new(None)),
             depth: 0,
             max_depth: 1,
@@ -1023,11 +1083,9 @@ async fn contained_family_child() -> TestResult {
         ..yi_runtime::Wall::default()
     };
     family.host.set_grant(contained.clone(), None);
-    family.host.set_checker(yi_runtime::goal::Checker::new(
-        None,
-        None,
-        contained.clone(),
-    ));
+    family
+        .host
+        .set_checker(yi_runtime::goal::Checker::new(None, contained.clone()));
     for (name, isolation) in [
         ("plain", "none"),
         ("forked", "worktree"),
@@ -1065,7 +1123,7 @@ async fn contained_family_child() -> TestResult {
     assert_eq!(forked.1.as_deref(), Some("alpine:3.20"));
     assert_eq!(other.1.as_deref(), Some("busybox:1.36"));
     let mut registry = yi_runtime::HostRegistry::default();
-    registry.register_exec((repo.to_path_buf(), None), || Ok(None));
+    registry.register_exec((repo.to_path_buf(), None), || Ok(None), None);
     let registry = registry.with_wall(contained);
     let spawn = |payload: Value| {
         let payload = payload.as_object().cloned().unwrap_or_default();
@@ -1153,7 +1211,7 @@ fn a_scoped_session_starts_no_container_child() -> TestResult {
         tokio::sync::broadcast::channel(8).0,
     );
     broker.grant_scope("docs/**")?;
-    let checker = yi_runtime::goal::Checker::new(None, Some(Arc::new(broker)), Default::default());
+    let checker = yi_runtime::goal::Checker::new(Some(Arc::new(broker)), Default::default());
     family.host.set_checker(checker);
     let words = [("name", "boxed"), ("isolation", "container:alpine:3.20")];
     let refused = (family.host.spawn("go".to_owned(), kwargs(&words)).err()).unwrap_or_default();

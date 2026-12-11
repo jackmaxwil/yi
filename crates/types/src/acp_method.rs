@@ -411,6 +411,14 @@ pub struct AcpRequestYiMeta {
     /// wrong shape refuses the session instead of reading as absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<Value>,
+    /// On `session/cancel`: the stopped run's end starts the user's steers queued behind it,
+    /// which a plain cancel leaves for the next turn.
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub send_queued: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -463,6 +471,7 @@ impl Default for AcpRequestYiMeta {
             schema: None,
             check: Vec::new(),
             launch: None,
+            send_queued: false,
             extra: Map::new(),
         }
     }
@@ -701,6 +710,9 @@ pub struct AcpSetDefaultParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpSettingsResult {
     pub rows: Vec<crate::settings::SettingRow>,
+    /// Every `provider/id` the model search offers; empty on a save, which changes no list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -724,7 +736,8 @@ pub struct AcpOpenResult {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/worker_replace` params: the root whose worker moves to `binary`; both or it is refused.
+/// `_yi/worker_replace` params: the root whose worker moves to `binary`, or neither for the whole
+/// server onto the file at its own path; one alone is refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpWorkerReplaceParams {
     #[serde(
@@ -739,6 +752,14 @@ pub struct AcpWorkerReplaceParams {
         skip_serializing_if = "Option::is_none"
     )]
     pub binary: Option<String>,
+    /// The whole-server form only: a kernel variable its snapshot cannot hold stops blocking, and
+    /// is lost when its worker retires.
+    #[serde(
+        rename = "acceptKernelLoss",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub accept_kernel_loss: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -752,6 +773,28 @@ pub struct AcpWorkerReplaceResult {
     pub to: u64,
     pub binary: String,
     pub sessions: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/worker_replace` with neither `cwd` nor `binary`: the server that took over the socket,
+/// as its successor prints it on its one stdout line, and the sessions it loaded or could not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpServerReplaceResult {
+    pub pid: u32,
+    pub version: String,
+    pub binary: String,
+    pub sessions: Vec<String>,
+    pub failed: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A server upgrade held until these blockers clear, after which it runs by itself: the error
+/// `data` of a held `_yi/worker_replace`, and `_meta.yi.upgrade` of `initialize`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpUpgradeWaiting {
+    pub waiting: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -830,6 +873,37 @@ pub const HOST_RELEASE_METHOD: &str = "_yi/host_release";
 pub struct AcpHostReleaseParams {
     #[serde(default)]
     pub request_ids: Vec<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A far client's read of one address, served by the resolver the agent's own `read` uses.
+pub const READ_METHOD: &str = "_yi/read";
+
+/// `_yi/read` params: an address (`local://src/`, `plan://…`), never a bare path. `offset` is
+/// 1-based as the `read` tool's is; both page as that tool pages.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpReadParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/read` result: the text the model would see, cut row included, and the `offset` that
+/// reads on from where it stopped; absent when nothing is left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpReadResult {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

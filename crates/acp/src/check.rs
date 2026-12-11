@@ -190,12 +190,6 @@ impl Checks {
         Some((crate::INVALID_PARAMS, why))
     }
 
-    /// A cancel halts the open loop for good, then aborts the run in flight.
-    pub(crate) fn cancel(&self, session: &AgentSession) {
-        self.halt(None);
-        session.abort();
-    }
-
     /// A cancel, or a refusal of the checked prompt itself, stops its loop for good.
     pub(crate) fn halt(&self, message_id: Option<&str>) {
         if let Some(open) = self.now().as_ref()
@@ -219,6 +213,22 @@ pub(crate) fn steer(handle: &crate::SessionHandle, params: &Value) -> Result<Val
     let prompt = yi_types::message::AgentMessage::user_input_with_images(&steer.text, images);
     handle.session.steer_message(prompt);
     Ok(crate::method::empty())
+}
+
+/// `_yi/unsteer`: takes a steer back before a run reads it, so the person editing it in the
+/// composer does not also have it answered.
+pub(crate) fn unsteer(
+    handle: &crate::SessionHandle,
+    params: &Value,
+) -> Result<Value, (i64, String)> {
+    let asked: yi_types::acp_method::AcpSteerParams = crate::method::parse(params);
+    if handle.session.unsteer(&asked.text) {
+        return Ok(crate::method::empty());
+    }
+    Err((
+        crate::swap::BUSY,
+        format!("{} already reached the model", asked.text),
+    ))
 }
 
 /// The run ends a checked prompt's loop has seen: their idle waits for the release, their log

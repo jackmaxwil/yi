@@ -9,6 +9,7 @@ use reap::{Uncommitted, Wiped};
 
 pub(crate) use hostgit::{PLUMBING_CAP, capture, capture_named, git, git_by, git_capture, git_fed};
 pub use names::{BranchName, Head, Sha};
+pub use unlock::unlock;
 
 pub mod carry;
 pub mod fork;
@@ -22,6 +23,7 @@ pub mod settle;
 pub mod stage;
 pub mod toolchain;
 pub mod tree;
+mod unlock;
 pub mod warm;
 
 const GIT_TIMEOUT_MS: u64 = 120_000;
@@ -115,6 +117,8 @@ pub enum LaneError {
         exit_code: Option<i32>,
         output: String,
     },
+    #[error("{lock} is left in place: {why}")]
+    LockHeld { lock: PathBuf, why: String },
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -661,7 +665,7 @@ impl Pool {
     /// host refuses on disk first reaps every lane `gc` proves finished, then judges again.
     fn admit_claim(&self) -> Result<(), LaneError> {
         Self::retry_admission(
-            || crate::admission::check(&self.dir, 0),
+            || crate::admission::check(&self.dir, 0).map(|_| ()),
             || self.gc(&self.repo, false).map(|_| ()),
         )
     }
@@ -771,7 +775,7 @@ impl Pool {
             checkout.extend(["-B", branch.as_str(), &sha]);
         }
         if fresh {
-            self.rebuild(&add)?;
+            self.rebuild(slot, &add)?;
         } else {
             self.stop_warmer(slot)?;
             git(&path, &checkout)?;
@@ -1108,28 +1112,26 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_refused_on_memory_or_load_skips_the_lane_sweep() {
+    fn a_claim_refused_on_memory_skips_the_lane_sweep() {
         use crate::admission::{Refusal, Resource};
-        for resource in [Resource::Memory, Resource::Cpu] {
-            let refused = Refusal {
-                resource,
-                have: 0,
-                need: 1,
-                live: 0,
-            };
-            let mut swept = false;
-            let outcome = Pool::retry_admission(
-                || Err(refused),
-                || {
-                    swept = true;
-                    Ok(())
-                },
-            );
-            assert!(matches!(outcome, Err(LaneError::Admission(_))));
-            assert!(
-                !swept,
-                "a {resource:?} refusal ran the lane gc, which frees only disk"
-            );
-        }
+        let refused = Refusal {
+            resource: Resource::Memory,
+            have: 0,
+            need: 1,
+            live: 0,
+        };
+        let mut swept = false;
+        let outcome = Pool::retry_admission(
+            || Err(refused),
+            || {
+                swept = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(outcome, Err(LaneError::Admission(_))));
+        assert!(
+            !swept,
+            "a memory refusal ran the lane gc, which frees only disk"
+        );
     }
 }

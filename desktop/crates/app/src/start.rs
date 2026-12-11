@@ -22,7 +22,7 @@ use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL_ASKS;
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
-use yd_core::wire::client::{Client, Clock, Config};
+use yd_core::wire::client::{Client, Clock, Config, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::browser::{self, Chrome};
@@ -39,6 +39,8 @@ mod folder;
 
 /// The flag that points the app at another server; a journey's private one, say.
 pub const SOCKET_FLAG: &str = "--socket";
+/// A headless run's own folder of user files, as `--files <folder>`: a journey's, never the user's.
+pub const FILES_FLAG: &str = "--files";
 pub const SOCKET_KEY: &str = "app.socket";
 /// Where Yi's daemon listens unless the setting or the flag says otherwise.
 pub const SOCKET_DEFAULT: &str = "~/.yi/daemon.sock";
@@ -104,10 +106,17 @@ impl Files {
         })
     }
 
+    /// The folder a headless run was told with `--files <folder>`, if it was.
+    pub fn told(args: &[String]) -> Option<Self> {
+        let at = args.iter().position(|arg| arg == FILES_FLAG)?;
+        let folder = args.get(at.saturating_add(1))?;
+        Some(Self::under(Path::new(folder)))
+    }
+
     /// All of them in `folder`: what a test keeps under the lane's `target/`.
     pub fn under(folder: &Path) -> Self {
         Self {
-            settings: file::Disk::at(folder.join("settings.json")),
+            settings: file::Disk::in_folder(folder),
             themes: folder.join("themes"),
             triage: folder.join("findings.json"),
             panes: folder.join("panes"),
@@ -269,12 +278,11 @@ pub fn start(win: &mut Win, app: AppHandle<Win>, native: bool) {
         sender.clone(),
         server::clock(),
     )));
+    let start = server::starter(server::installed_yi().unwrap_or_else(|missing| missing.fallback));
     let config = Config {
-        socket,
+        link: Box::new(UnixLink::new(socket, Some(start))),
         poll: Some(POLL),
-        start: Some(server::starter(
-            server::installed_yi().unwrap_or_else(|missing| missing.fallback),
-        )),
+        client: APP,
     };
     if let Ok(mut run) = running.try_borrow_mut() {
         match Client::spawn(config, sender, run.clock.clone()) {
@@ -486,7 +494,10 @@ impl Running {
     /// only its feed instance, so the tab is found among the terminal panes' state.
     pub fn shell(&self, feed: FeedId) -> Option<(Screen, Spawn)> {
         let shared = self.hub.upgrade()?;
-        let (pane, screen, cwd, project) = {
+        if let Ok(mut hub) = shared.try_borrow_mut() {
+            yd_ui::term::view::state::hand_off(&mut hub, feed);
+        }
+        let (pane, screen, cwd, project, args) = {
             let hub = shared.try_borrow().ok()?;
             let panes = hub.model.grid.panes.iter();
             let terminals = panes.filter(|pane| pane.kind == PaneKind::Terminal);
@@ -505,7 +516,8 @@ impl Running {
                     cwd => Some(cwd.to_owned()),
                 };
                 let project = yd_ui::shown::of_pane(&hub, pane).map(|t| t.cwd.clone());
-                Some((pane, screen, cwd.unwrap_or_default(), project))
+                let args = shell.args.iter().map(Into::into).collect();
+                Some((pane, screen, cwd.unwrap_or_default(), project, args))
             })?
         };
         let cwd = folder::start_in(&screen, cwd, project);
@@ -518,7 +530,8 @@ impl Running {
         {
             shell.cwd.clone_from(&cwd);
         }
-        Some((screen, Spawn::installed(PathBuf::from(cwd))))
+        let spawn = Spawn::installed(PathBuf::from(cwd));
+        Some((screen, Spawn { args, ..spawn }))
     }
 }
 
@@ -746,9 +759,9 @@ mod tests {
         let clock: Clock = std::sync::Arc::new(|| Millis(0));
         let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());
         let config = Config {
-            socket: socket.clone(),
+            link: Box::new(UnixLink::new(socket.clone(), None)),
             poll: None,
-            start: None,
+            client: APP,
         };
         running.client = Some(Client::spawn(config, sender, clock)?);
         let running = Rc::new(RefCell::new(running));

@@ -32,8 +32,8 @@ deny = [
 ]
 # thiserror 1+2 and getrandom 0.2/0.3 duplicates ride the zeromq pin; both
 # collapse when zeromq updates its error/rand stack.
-# hashbrown 0.14/0.15 and unicode-width 0.1/0.2 duplicates ride the ratatui
-# 0.29 tree (lru pins hashbrown 0.15, unicode-truncate pins unicode-width 0.1);
+# hashbrown 0.14/0.15, foldhash 0.1/0.2 and unicode-width 0.1/0.2 duplicates ride the ratatui
+# 0.29 tree (lru pins hashbrown 0.15 and its foldhash 0.1, unicode-truncate pins unicode-width 0.1);
 # both collapse when ratatui's pins catch up (D41, §18.4 tui).
 # strum/strum_macros 0.26 (ratatui) and 0.28 (agent-client-protocol-schema) duplicate
 # until ratatui moves; derive macros only.
@@ -45,7 +45,11 @@ skip = [
   { crate = "thiserror-impl" },
   { crate = "getrandom" },
   { crate = "hashbrown" },
+  { crate = "foldhash" },
   { crate = "unicode-width" },
+  # serde_json 1.0.157 (RUSTSEC-2026-0649/0650) pulls hashbrown 0.16's
+  # foldhash 0.2; ratatui 0.29's lru pins hashbrown 0.15 / foldhash 0.1.
+  { crate = "foldhash" },
 ]
 
 [advisories]

@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use serde_json::{Value, json};
-use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
@@ -11,10 +10,10 @@ use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
 use crate::method::params_of;
-use crate::negotiate;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
 
 mod client;
+pub(crate) mod handover;
 mod host;
 mod lend;
 mod mail;
@@ -38,6 +37,11 @@ pub struct DaemonOptions {
     pub home: PathBuf,
     /// Where the sessions and their `channels/` mailboxes live; the daemon polls the mailboxes.
     pub session_dir: PathBuf,
+    /// `serve --adopt`: the listening socket is stdin, passed on by the server this one replaces.
+    pub adopt: bool,
+    /// The server runs the installed binary, so a client connecting after that file was replaced
+    /// starts a handover onto it; a development build upgrades only when asked.
+    pub upgrade_when_stale: bool,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a
@@ -62,6 +66,7 @@ pub(crate) enum Input {
     SwapTimeout(String, u64, crate::swap::Stage),
     Mail(Vec<Waiting>),
     Answer(ClientId, String),
+    Upgrade(handover::Trigger),
     Shutdown,
 }
 
@@ -217,15 +222,12 @@ fn spawn_ledger_writer(
 ) {
     let (sender, snapshots) = std::sync::mpsc::channel::<DaemonLedger>();
     let writer = std::thread::spawn(move || {
-        let tmp = path.with_extension("json.tmp");
         while let Ok(mut ledger) = snapshots.recv() {
             while let Ok(newer) = snapshots.try_recv() {
                 ledger = newer;
             }
-            if let Ok(text) = serde_json::to_string(&ledger)
-                && std::fs::write(&tmp, text).is_ok()
-            {
-                let _ = std::fs::rename(&tmp, &path);
+            if let Ok(text) = serde_json::to_string(&ledger) {
+                let _written = yi_runtime::replace_file(&path, text.as_bytes());
             }
         }
     });
@@ -420,7 +422,9 @@ impl Supervisor {
         // worker-originated request (the permission bridge).
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = request_id.starts_with("show_");
+                let shown = ["show_", "handoff_"]
+                    .iter()
+                    .any(|kind| request_id.starts_with(kind));
                 let held = self.worker_requests.get(request_id);
                 let foreign = held
                     .and_then(|held| held.only)
@@ -439,23 +443,15 @@ impl Supervisor {
         match method.as_str() {
             "initialize" => {
                 let Some(id) = id else { return };
-                let requested = frame
-                    .pointer("/params/protocolVersion")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let line = match negotiate(requested) {
-                    Ok(agreed) => result_frame(
-                        id,
-                        json!({
-                            "protocolVersion": agreed,
-                            "info": {"name": "yi", "version": self.options.agent_version},
-                            "capabilities": {"session": {"delete": {}}},
-                            "authMethods": [],
-                        }),
-                    ),
-                    Err(message) => error_frame(id, -32602, &message),
-                };
-                self.send_client(client, line);
+                // Invariant: a probe is a read-only health check (`yi doctor`) and moves nothing.
+                let probe = frame.pointer("/params/_meta/yi/probe") == Some(&Value::Bool(true));
+                let stays = probe || self.swap.pending.is_some();
+                if self.options.upgrade_when_stale && !stays && self.swap.image.stale().is_some() {
+                    let connect = handover::Trigger::Connect(client, id, frame);
+                    let _queued = self.input.send(Input::Upgrade(connect));
+                    return;
+                }
+                self.initialize(client, id, &frame);
             }
             "session/new" | "session/resume" => {
                 if let Some(refused) = self.lease_refusal(client, &frame) {
@@ -478,6 +474,9 @@ impl Supervisor {
                     }
                     return;
                 };
+                if method == "session/new" && self.refuses_missing(client, id.as_ref(), &root) {
+                    return;
+                }
                 if let Err(error) = self.worker_for(&root).await {
                     if let Some(id) = id {
                         self.send_client(client, error_frame(id, -32603, &error));
@@ -536,13 +535,72 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
+            yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
-            "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
             _ => self.route_session_frame(client, id, &method, frame).await,
+        }
+    }
+
+    /// One event of the main loop; a handover pumps the same events through here.
+    pub(crate) async fn step(&mut self, event: Input) {
+        match event {
+            Input::Client(client, sink) => {
+                self.clients.insert(client, sink);
+            }
+            Input::ClientLine(client, frame) => {
+                let _span = yi_types::trace::span(format!(
+                    "daemon client {}",
+                    frame
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or("response")
+                ));
+                self.handle_client_line(client, frame).await;
+            }
+            Input::ClientClosed(client) => self.handle_client_closed(client).await,
+            Input::WorkerLine(root, generation, frame, line) => {
+                if !self.serves(&root, generation) {
+                    return;
+                }
+                let _span = yi_types::trace::span(format!(
+                    "daemon worker {}",
+                    frame
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or("response")
+                ));
+                if crate::swap::is_reply(&frame) {
+                    self.swap_reply(&root, &frame).await;
+                } else {
+                    self.handle_worker_line(root, frame, line);
+                }
+            }
+            Input::WorkerNotification(root, generation, session_id, to, line) => {
+                if self.serves(&root, generation) {
+                    let _span = yi_types::trace::span("daemon worker session/update");
+                    self.relay_notification(root, session_id, to, line);
+                }
+            }
+            Input::WorkerReply(root, frame) => {
+                self.forward_response_to_worker(&root, frame).await;
+            }
+            Input::WorkerClosed(root, generation) => {
+                if self.swap_closing(&root, generation) {
+                    self.swap_exited(&root).await;
+                } else if self.serves(&root, generation) {
+                    self.handle_worker_closed(root);
+                }
+            }
+            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage),
+            Input::Mail(waiting) => self.wake(waiting).await,
+            Input::Answer(client, line) => self.send_client(client, line),
+            Input::Upgrade(_) | Input::Shutdown => {}
         }
     }
 
@@ -808,6 +866,7 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -845,27 +904,22 @@ pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::
 
 pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i32 {
     runtime.block_on(async move {
-        if std::os::unix::net::UnixStream::connect(&options.socket).is_ok() {
-            eprintln!("daemon already running at {}", options.socket.display());
-            return 0;
-        }
-        let _stale = std::fs::remove_file(&options.socket);
-        let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
-        let _recorded = record_invocation(&options.socket, &options.worker_args);
-        let listener = match UnixListener::bind(&options.socket) {
+        let listener = match handover::listen(&options) {
             Ok(listener) => listener,
+            Err(running) if running.is_empty() => {
+                eprintln!("daemon already running at {}", options.socket.display());
+                return 0;
+            }
             Err(error) => {
-                eprintln!("error: cannot bind {}: {error}", options.socket.display());
+                eprintln!("{error}");
                 return 1;
             }
         };
-        // The socket is a local trust boundary: owner-only.
-        let _perms = std::fs::set_permissions(
-            &options.socket,
-            std::os::unix::fs::PermissionsExt::from_mode(0o600),
-        );
+        let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
+        let _recorded = record_invocation(&options.socket, &options.worker_args);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (ledger, ledger_writer) = spawn_ledger_writer(ledger_path(&options.socket));
+        let adopt = options.adopt;
         let mut supervisor = Supervisor {
             sessions: load_ledger(&options.socket),
             woken: HashSet::new(),
@@ -883,82 +937,63 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             swap: crate::swap::Swaps::default(),
             input: input_tx.clone(),
         };
+        supervisor
+            .swap
+            .image
+            .pin(&supervisor.options.socket, !adopt);
+        let mut served = handover::Served::new(listener, ledger_writer);
+        handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
         mail::poll(&supervisor.options.session_dir, input_tx.clone());
-        let accept_input = input_tx.clone();
-        tokio::spawn(async move {
-            let mut next_client: ClientId = 0;
-            loop {
-                let Ok((stream, _addr)) = listener.accept().await else {
-                    break;
-                };
-                next_client = next_client.wrapping_add(1);
-                spawn_client(stream, next_client, accept_input.clone());
-            }
-        });
-        while let Some(event) = input_rx.recv().await {
+        if let Err(error) = served.accept(input_tx.clone()) {
+            eprintln!(
+                "error: cannot accept on {}: {error}",
+                supervisor.options.socket.display()
+            );
+            return 1;
+        }
+        let (mut handed_over, mut stop) = (false, crate::stop::Stop::listen());
+        loop {
+            let event = tokio::select! {
+                event = input_rx.recv() => event,
+                _ = stop.next() => {
+                    let _ = std::fs::write(stopped_marker(&supervisor.options.socket), b"");
+                    None
+                }
+            };
+            let Some(event) = event else { break };
             match event {
-                Input::Client(client, sink) => {
-                    supervisor.clients.insert(client, sink);
-                }
-                Input::ClientLine(client, frame) => {
-                    let _span = yi_types::trace::span(format!(
-                        "daemon client {}",
-                        frame
-                            .get("method")
-                            .and_then(Value::as_str)
-                            .unwrap_or("response")
-                    ));
-                    supervisor.handle_client_line(client, frame).await;
-                }
-                Input::ClientClosed(client) => supervisor.handle_client_closed(client).await,
-                Input::WorkerLine(root, generation, frame, line) => {
-                    if !supervisor.serves(&root, generation) {
-                        continue;
-                    }
-                    let _span = yi_types::trace::span(format!(
-                        "daemon worker {}",
-                        frame
-                            .get("method")
-                            .and_then(Value::as_str)
-                            .unwrap_or("response")
-                    ));
-                    if crate::swap::is_reply(&frame) {
-                        supervisor.swap_reply(&root, &frame).await;
-                    } else {
-                        supervisor.handle_worker_line(root, frame, line);
+                Input::Upgrade(trigger) => {
+                    let upgrade =
+                        handover::upgrade(&mut supervisor, &mut input_rx, &mut served, trigger);
+                    if upgrade.await {
+                        handed_over = true;
+                        break;
                     }
                 }
-                Input::WorkerNotification(root, generation, session_id, to, line) => {
-                    if supervisor.serves(&root, generation) {
-                        let _span = yi_types::trace::span("daemon worker session/update");
-                        supervisor.relay_notification(root, session_id, to, line);
-                    }
-                }
-                Input::WorkerReply(root, frame) => {
-                    supervisor.forward_response_to_worker(&root, frame).await;
-                }
-                Input::WorkerClosed(root, generation) => {
-                    if supervisor.swap_closing(&root, generation) {
-                        supervisor.swap_exited(&root).await;
-                    } else if supervisor.serves(&root, generation) {
-                        supervisor.handle_worker_closed(root);
-                    }
-                }
-                Input::SwapTimeout(root, id, stage) => supervisor.swap_timeout(&root, id, stage),
-                Input::Mail(waiting) => supervisor.wake(waiting).await,
-                Input::Answer(client, line) => supervisor.send_client(client, line),
                 Input::Shutdown => break,
+                event => supervisor.step(event).await,
             }
         }
-        for worker in supervisor.workers.values_mut() {
-            let _ = worker.child.kill().await;
-        }
+        supervisor.clients.clear();
+        let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
+        let settle = if handed_over {
+            std::time::Duration::ZERO
+        } else {
+            crate::stop::SETTLE
+        };
+        let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let socket = supervisor.options.socket.clone();
+        supervisor.swap.image.unpin();
         drop(supervisor);
-        let _flushed = ledger_writer.join();
-        let _ = std::fs::remove_file(&socket);
-        0
+        if let Some(writer) = served.writer.take() {
+            let _flushed = writer.join();
+        }
+        // Invariant: after a handover the path and the socket are the successor's.
+        if !handed_over {
+            let _ = std::fs::remove_file(&socket);
+        }
+        code
     })
 }
 
@@ -1017,6 +1052,8 @@ mod tests {
                 agent_version: String::new(),
                 home: PathBuf::new(),
                 session_dir: PathBuf::new(),
+                adopt: false,
+                upgrade_when_stale: false,
             },
             ledger,
             workers: HashMap::new(),
@@ -1293,7 +1330,7 @@ mod tests {
         supervisor.clients.insert(7, sink);
         let binary = std::env::current_exe().map_err(|error| error.to_string())?;
         let frame = json!({"params": {"cwd": "/repo/", "binary": binary.display().to_string()}});
-        supervisor.replace(7, Some(json!(1)), &frame).await;
+        supervisor.replace(7, Some(json!(1)), &frame, false).await;
         let reply = replies.try_recv().map_err(|error| error.to_string())?;
         assert!(reply.contains("no worker serves /repo/"), "{reply}");
         assert!(supervisor.workers.is_empty(), "a worker was spawned");
@@ -1301,6 +1338,27 @@ mod tests {
             supervisor.swap.binaries.is_empty(),
             "the binary was adopted"
         );
+        Ok(())
+    }
+
+    /// Dies with a `session/new` for a folder that is not on this host starting a worker and a
+    /// session in nothing, instead of answering the client with the folder's name.
+    #[tokio::test]
+    async fn a_new_session_in_a_folder_this_host_lacks_is_refused_by_name() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (sink, mut replies) = mpsc::channel(4);
+        supervisor.clients.insert(7, sink);
+        let params = json!({"cwd": "/srv/nope-2840", "mcpServers": []});
+        let frame = json!({"jsonrpc": "2.0", "id": 5, "method": "session/new", "params": params});
+        supervisor.handle_client_line(7, frame).await;
+        let reply = replies.try_recv().map_err(|error| error.to_string())?;
+        let reply: Value = serde_json::from_str(&reply).map_err(|error| error.to_string())?;
+        assert_eq!(reply["id"], 5);
+        assert_eq!(
+            reply["error"]["message"],
+            "/srv/nope-2840 is not a folder on this host"
+        );
+        assert!(supervisor.workers.is_empty(), "a worker was spawned");
         Ok(())
     }
 

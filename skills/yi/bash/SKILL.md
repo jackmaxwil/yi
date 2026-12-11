@@ -74,6 +74,30 @@ file for the failing lines, or `read` a range of it; never rerun a
 five-minute build to see its middle. A log you will query more than once goes into the
 kernel: open the path in a cell and filter it there.
 
+## Hand it to the user
+
+Some commands only the user can finish: an interactive program (a TUI, an
+editor, a REPL), a login, a password or passphrase prompt, anything that needs
+their keychain, their browser session or their hands. Do not script around
+them; pass `handoff: true` with the command. Nothing runs: the user's client
+opens a shell pane of theirs with `<command>; exit` typed at the prompt, and it
+runs on their Enter, outside the sandbox. Write the command they would type,
+with no trailing `&` or comment, since `; exit` follows it.
+
+The call ends your turn; say in the reply what the command is for and what to
+do in the pane. When that shell exits you are woken with
+`<async_result handoff="N">hand-off N ended (exit C): <command>` and the
+pane's last 40 lines, secrets redacted, fenced as untrusted output; a longer
+pane ends in a `[… 40 of M lines (HANDOFF_TAIL 40); the rest: read("<path>")]`
+row, and that file holds every line, redacted. `ended with no exit code` means
+the shell was killed or the pane closed: ask before handing it over again.
+
+Refused before anything is sent, saying why: a child session, a walled,
+scoped, contained or unattended one, a run that ends once idle, a program's
+call, or a client that cannot open a pane. A gate rule that denies the command
+as plain bash denies the hand-off too. Then give the user the command in the
+reply instead.
+
 ## Recovery, by what the result says
 
 | The result carries | Do |
@@ -88,6 +112,7 @@ kernel: open the path in a cell and filter it there.
 | `[this output shows the sandbox refusing the network … though the command exited 0 …]` | exit 0 is not success here; nothing will ask, so tell the user what needs the network |
 | `The user denied this call.` | take another approach; never reissue it |
 | `… targets a protected path …; this is denied in every mode.` | no mode or approval passes it; drop that path |
+| `Unable to create '…/index.lock': File exists.` after a command of yours was killed | `yi lanes unlock` removes the lock once no git holds it, or names the git that does; never `rm` under `.git` |
 | `Denied by the reviewer wall: …` | report the mismatch; the wall is fixed for the run |
 | `[command aborted]` | Esc or the deadline stopped it; do not rerun it unasked |
 

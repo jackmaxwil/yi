@@ -3,9 +3,9 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 use crate::colors::Theme;
+use crate::planrow::width_of;
 
 use crate::thought::SIGN;
 
@@ -19,7 +19,7 @@ pub(crate) fn rule(width: usize, tone: Style, note: Vec<Span<'static>>) -> Line<
     if note.is_empty() {
         return Line::from(fill(width));
     }
-    let said: usize = note.iter().map(|span| span.content.as_ref().width()).sum();
+    let said = width_of(&note);
     // Invariant: a note as wide as the row still leaves one cell of rule, or it is not a rule.
     let lead = (width.saturating_sub(said.saturating_add(TAIL).saturating_add(2))).max(1);
     let mut spans = vec![fill(lead), Span::raw(" ")];
@@ -133,10 +133,6 @@ fn beads(done: usize, of: usize, theme: &Theme) -> Vec<Span<'static>> {
     spans
 }
 
-fn width_of(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(|span| span.content.as_ref().width()).sum()
-}
-
 fn titled(
     width: usize,
     (line, tone): (char, Style),
@@ -231,57 +227,4 @@ pub(crate) struct Steps {
 pub(crate) enum Since {
     Live(std::time::Instant),
     Saved(u64),
-}
-
-pub(crate) fn pinned(list: &yi_types::todo::TodoList, theme: &Theme) -> Option<Line<'static>> {
-    use yi_types::plan::doc::TodoState;
-    let items: Vec<_> = list.items().collect();
-    let progress = list.progress();
-    if progress.open.saturating_add(progress.blocked) == 0 {
-        return None;
-    }
-    let strong = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
-    let quiet = theme.quiet_style();
-    let running = items
-        .iter()
-        .position(|item| matches!(item.state, TodoState::Running { .. }));
-    let blocked = items
-        .iter()
-        .position(|item| matches!(item.state, TodoState::Blocked { .. }));
-    let count = match running {
-        Some(at) => format!("{} of {}  ", at.saturating_add(1), progress.total),
-        None => format!("{} of {} done  ", progress.done, progress.total),
-    };
-    let mut spans = vec![Span::styled("Plan ", strong), Span::styled(count, quiet)];
-    spans.extend(beads(running.unwrap_or(progress.done), items.len(), theme));
-    if running.or(blocked).is_some() {
-        spans.push(Span::raw("   "));
-    }
-    match (running, blocked) {
-        (Some(at), _) => {
-            let label = items.get(at).map_or("", |item| item.label.as_str());
-            spans.push(Span::styled(
-                "▶ ",
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(label.to_owned(), strong));
-            let mut later = items.iter().skip(at.saturating_add(1));
-            let next = later.find(|item| matches!(item.state, TodoState::Pending));
-            if let Some(next) = next {
-                spans.push(Span::styled("   next  ", theme.muted_style()));
-                spans.push(Span::styled(next.label.as_str().to_owned(), quiet));
-            }
-        }
-        (None, Some(at)) => {
-            let label = items.get(at).map_or("", |item| item.label.as_str());
-            let warn = Style::default().fg(theme.warning);
-            spans.push(Span::styled("! ", warn.add_modifier(Modifier::BOLD)));
-            spans.push(Span::styled(label.to_owned(), strong));
-            spans.push(Span::styled("  blocked", warn));
-        }
-        (None, None) => {}
-    }
-    Some(Line::from(spans))
 }

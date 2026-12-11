@@ -64,8 +64,22 @@ pub fn handle_terminal_event(
                 MouseEventKind::ScrollDown => Some(BottomMouse::ScrollDown),
                 _ => None,
             };
-            if let Some(event) = event {
-                app.handle_bottom_mouse(event);
+            if app.bottom_open() {
+                if let Some(event) = event {
+                    app.handle_bottom_mouse(event);
+                }
+            } else if let Some(BottomMouse::Down(x, y)) = event {
+                if let Some(action) = app.offer_action_at(x, y) {
+                    submit_line(
+                        app,
+                        cmd_tx,
+                        crate::hits::offer_choice_text(&action),
+                        Vec::new(),
+                    );
+                } else if let Some(action) = app.session_action_at(x, y) {
+                    app.pending_open_session = Some(action);
+                    app.scheduler.request();
+                }
             }
         }
         CtEvent::Key(key_event) if key_event.kind != KeyEventKind::Release => {
@@ -160,10 +174,12 @@ fn paste_into(bottom: &mut Bottom, text: &str) {
         Bottom::Approval(view, _) => view.paste(text),
         Bottom::Question(view) => view.paste(text),
         Bottom::Agents(popup) => popup.paste(text),
+        Bottom::Pick(pick) => pick.paste(text),
         Bottom::Manage(page) => page.paste(text),
         Bottom::Quota(_) => {}
         Bottom::Model(popup) => popup.paste(text),
         Bottom::Theme(picker) => picker.list.paste(text),
+        Bottom::Secret(view) => view.paste(text),
     }
 }
 
@@ -211,10 +227,12 @@ pub(crate) fn handle_bottom_key(
         Bottom::Approval(view, _) => view.handle_key(key),
         Bottom::Question(view) => view.handle_key(key),
         Bottom::Agents(popup) => popup.handle_key(key),
+        Bottom::Pick(pick) => pick.handle_key(key),
         Bottom::Manage(page) => page.handle_key(key),
         Bottom::Quota(page) => BottomView::handle_key(page.as_mut(), key),
         Bottom::Model(popup) => popup.handle_key(key),
         Bottom::Theme(picker) => picker.list.handle_key(key),
+        Bottom::Secret(view) => view.handle_key(key),
     };
     app.apply_bottom_result(Some(cmd_tx), bottom, result);
 }
@@ -250,10 +268,14 @@ impl App {
                             self.stop_child(&child);
                         }
                     }
+                    Bottom::Pick(pick) => self.act_on_pick(pick.act),
                     Bottom::Manage(page) if page.is_busy() => {
                         self.bottom = Some(Bottom::Manage(page));
                     }
-                    Bottom::Manage(_) | Bottom::Question(_) | Bottom::Quota(_) => {}
+                    Bottom::Manage(_)
+                    | Bottom::Question(_)
+                    | Bottom::Quota(_)
+                    | Bottom::Secret(_) => {}
                     Bottom::Model(popup) => {
                         if let Some((model, effort)) = popup.chosen {
                             self.select(model, effort);
@@ -274,8 +296,12 @@ impl App {
                         }
                     }
                     Bottom::Theme(mut picker) => self.commit_theme(&mut picker, text.trim()),
-                    Bottom::Agents(_) | Bottom::Manage(_) | Bottom::Model(_) | Bottom::Quota(_) => {
-                    }
+                    Bottom::Agents(_)
+                    | Bottom::Pick(_)
+                    | Bottom::Manage(_)
+                    | Bottom::Model(_)
+                    | Bottom::Quota(_)
+                    | Bottom::Secret(_) => {}
                 }
             }
         }
@@ -343,11 +369,12 @@ pub(crate) fn submit_line(
     let text = match slash_line(text) {
         Slash::Command(command) => match yi_runtime::slash::split(&command) {
             ("learn", focus) => format!("{} {focus}", yi_runtime::slash::LEARN),
-            _ => return handle_slash(app, &command),
+            _ => return handle_slash(app, cmd_tx, &command),
         },
         Slash::Prompt(text) => text,
     };
     if let Some(bound) = app.reply_bound.take() {
+        app.reply_pick = None;
         let (child_id, question) = (bound.child_id, bound.question);
         let _ = cmd_tx.send(Command::Answer {
             child_id,
@@ -357,6 +384,18 @@ pub(crate) fn submit_line(
         return;
     }
     send_message(app, cmd_tx, text, images);
+}
+
+/// Takes the newest queued message back out of the session's queue and into the box, where the
+/// person edits it instead of recalling an older prompt; false when nothing is queued.
+fn recall_queued(app: &mut App, cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>) -> bool {
+    let Some(text) = app.steering.pop() else {
+        return false;
+    };
+    let _ = cmd_tx.send(Command::Unsteer(text.clone()));
+    app.composer.set_text(&text);
+    app.scheduler.request();
+    true
 }
 
 fn send_message(
@@ -436,14 +475,19 @@ pub(crate) fn handle_action(
             }
         }
         Action::HistoryPrev => {
-            if !app.composer.move_assist(false) {
-                app.composer.history_prev();
+            if app.composer.move_assist(false) || app.composer.move_row(true) {
+                return;
             }
+            if app.composer.is_empty() && recall_queued(app, cmd_tx) {
+                return;
+            }
+            app.composer.history_prev();
         }
         Action::HistoryNext => {
-            if !app.composer.move_assist(true) {
-                app.composer.history_next();
+            if app.composer.move_assist(true) || app.composer.move_row(false) {
+                return;
             }
+            app.composer.history_next();
         }
         Action::HistorySearch => app.composer.begin_search(),
         Action::PasteImage => attach_clipboard_image(app, true),
@@ -451,6 +495,12 @@ pub(crate) fn handle_action(
         Action::ToggleExpand => app.cycle_mode(),
         Action::ToggleHud => app.hud_hidden = !app.hud_hidden,
         Action::ExternalEditor => app.pending_editor = true,
+        Action::FocusChild if app.picks_agents() => {
+            let mut pick = crate::pick::AgentPick::default();
+            app.sync_pick(&mut pick);
+            app.bottom = Some(Bottom::Pick(pick));
+            app.scheduler.request();
+        }
         Action::FocusChild => focus_move(app, FocusMove::Child),
         Action::FocusParent => focus_move(app, FocusMove::Parent),
         Action::FocusNextSibling => focus_move(app, FocusMove::Next),
@@ -485,7 +535,11 @@ fn slash_line(text: String) -> Slash {
     }
 }
 
-pub(crate) fn handle_slash(app: &mut App, line: &str) {
+pub(crate) fn handle_slash(
+    app: &mut App,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<Command>,
+    line: &str,
+) {
     let (command, args) = yi_runtime::slash::split(line);
     match command {
         "new" => app.pending_new = true,
@@ -500,6 +554,13 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
+        "secret" if args.is_empty() => app.commit_cell(&Cell::Notice {
+            text: "usage: /secret <name>, for example /secret github.token".to_owned(),
+        }),
+        "secret" => match yi_types::secret::SecretName::parse(args) {
+            Ok(name) => app.open_secret(name, cmd_tx.clone()),
+            Err(reason) => app.commit_cell(&Cell::Notice { text: reason }),
+        },
         "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
         | "todo" => {
             app.pending_command = Some(if args.is_empty() {
@@ -508,7 +569,8 @@ pub(crate) fn handle_slash(app: &mut App, line: &str) {
                 format!("{command} {args}")
             });
         }
-        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" => {
+        "compact" | "lanes" | "land" | "discard" | "pr" | "base" | "queue" | "local" | "host"
+        | "update" | "reload" => {
             app.pending_slash = Some(line.trim().to_owned());
         }
         _ => app.commit_cell(&Cell::Notice {
@@ -525,11 +587,22 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
         return;
     }
     let now = Instant::now();
+    if app.reply_pick.take().is_some() {
+        app.reply_bound = None;
+        app.scheduler.request();
+        return;
+    }
     if app.focused.is_some() {
         set_focus(app, None);
         return;
     }
     if app.running {
+        if !app.steering.is_empty() {
+            // Invariant: sent once; a habitual second Esc only arms, so it cannot stop the new turn.
+            (app.esc_armed_at, app.steering) = (None, Vec::new());
+            let _ = cmd_tx.send(Command::InterruptToSend);
+            return;
+        }
         match app.esc_armed_at {
             Some(at) if now.duration_since(at) < ESC_WINDOW => {
                 let _ = cmd_tx.send(Command::Abort);

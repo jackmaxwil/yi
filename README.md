@@ -201,7 +201,7 @@ That is every default written out; an empty file does the same. `model` has no d
 | `models.summarizer`, `.advisor` | main, off | compaction, titles; a second model that reviews the work |
 | `models.rewriter`, `.suggester` | off | restate your draft before it is sent; suggest the next prompt |
 | `models.classifier` | off | TypeSafe's Jev through OpenRouter (`typesafe/jev-1.13`) as the permission and skill classifier; typed messages and judged commands leave the machine |
-| `theme.dark`, `.light`, `.toolColor` | built in, off | one of 104 shipped themes or `~/.yi/themes/<name>.json`; colour tool results |
+| `theme.dark`, `.light`, `.callColor`, `.resultColor` | built in, on, on | one of 104 shipped themes or `~/.yi/themes/<name>.json`; colour a tool call, and its result, or draw either grey |
 | `permissions.mode`, `permissions.allow` | `auto`, none | `ask`, `auto` or `yolo`; calls that run unasked |
 | `routing` | none | OpenRouter's `provider` object |
 | `tui.pace` | 100 | reveal speed, percent |
@@ -213,7 +213,7 @@ That is every default written out; an empty file does the same. `model` has no d
 |---|---|
 | `YI_PREFIX`, `YI_VERSION`, `YI_RELEASE_BASE` | install directory; the release it reads |
 | `YI_KERNEL_VENV`, `YI_KERNEL_PYTHON`, `YI_BIN` | the kernel's venv; the `yi` it calls |
-| `YI_TRACE`, `YI_CLAUDE_HOOKS`, `YI_CLAUDE_HOOKS_FILES` | a profiler trace; Claude Code tool hooks |
+| `YI_TRACE` | a profiler trace |
 
 [Every verb and flag](docs/reference/cli.md), [every config key](docs/reference/config.md) and
 [every slash command](docs/reference/slash-commands.md) are rendered from the code. In a session, `/`
@@ -225,8 +225,8 @@ opens the commands: `/model`, `/queue`, `/compact`, `/mcp`, `/theme`.
   [docs/guide/memory.md](docs/guide/memory.md)
 - **MCP servers.** Called from the shell or a cell, never held in the model's context; `/mcp`
   manages them. [docs/guide/mcp.md](docs/guide/mcp.md)
-- **Claude Code.** Yi reads `CLAUDE.md`, `.claude/skills`, Claude's memories and, behind a switch,
-  its tool hooks. [docs/guide/claude-code.md](docs/guide/claude-code.md)
+- **Claude Code.** Yi reads `CLAUDE.md`, `.claude/skills` and Claude's memories.
+  [docs/guide/claude-code.md](docs/guide/claude-code.md)
 - **Themes and helpers.** 104 themes, grey or coloured tool cards, the draft rewriter and the
   next-prompt suggester. [docs/guide/customize.md](docs/guide/customize.md)
 - **When it goes wrong.** [docs/guide/troubleshooting.md](docs/guide/troubleshooting.md)
