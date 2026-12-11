@@ -1,5 +1,5 @@
 ---
-issue: 2894
+issue: Closes #2894
 growth: +213 98 src lines for the picker and its two consumers, 115 for the tests that pin it; nothing existing was removable, the digest now reads the pick instead of the first line.
 raise: tests +113
 raise: comments +7
