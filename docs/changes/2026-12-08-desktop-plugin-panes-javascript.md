@@ -1,4 +1,6 @@
 ---
+version: 0.1377.0
+decisions: D828
 issue: Refs #2789
 decision: Yi Desktop's plugin panes are JavaScript run in upstream Rune's `rune-psychoscript` engine, and the Rune fork carries no Luau crate | the owner, 2026-12-08: "Go with Rune's Psychoscript Javascript engine. Drop the python duplication. Drop Luau"; upstream removed `rune-luau` for this engine, which is pure Rust with no unsafe code and has tests of its own, and a Python path for the same pieces would repeat what the kernel already draws in a session | restore `crates/rune-luau` from fork commit `4600de8f` and the `pane.luau` host of this change's parent
 ledger+: desktop app | ; a plugin pane is a folder of `plugin.json` and `pane.js`, JavaScript run sandboxed in Rune's `rune-psychoscript` with no file, process, socket or clock, whose `view(ctx)` returns the pieces the app draws (`script_pane::pane::tests::a_script_finds_no_clock_process_socket_or_file_module`, `script_pane::pane::tests::a_script_that_fails_shows_its_line_over_the_last_picture`, `script_pane::pane::tests::a_script_that_loops_forever_is_stopped_and_says_so`, T0)

@@ -1,12 +1,21 @@
 //! The machines a box may start on: the config's `hosts`, and which one new boxes default to.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+
+use serde_json::Value;
+use yi_session::SharedSession;
+use yi_types::entry::Entry;
 
 use crate::node::LOCAL_HOST;
 
+pub(crate) type Store = std::sync::Arc<dyn Fn() -> Option<SharedSession> + Send + Sync>;
+
 static HOSTS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-static DEFAULT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Invariant: the default host is the session's last entry of this custom type, never process
+/// state, so `/host` in one session of a worker leaves the others alone and survives a reopen.
+const HOST_ENTRY: &str = "box_host";
 
 /// The config's `hosts`, once per process: a name to the destination `ssh` takes.
 pub fn configure_hosts(hosts: BTreeMap<String, String>) {
@@ -38,25 +47,37 @@ pub(super) fn host_ssh(name: &str) -> Result<String, String> {
     })
 }
 
-/// Where a box starts when its request names no host: what `/host` chose, else this machine.
-pub(super) fn default_host() -> String {
-    let chosen = DEFAULT.lock().ok().and_then(|chosen| chosen.clone());
+/// Where a box starts when its request names no host: the session's last `/host`, else here.
+pub(super) fn default_host(store: Option<&SharedSession>) -> String {
+    let chosen = store.and_then(|store| {
+        let session = yi_session::lock_session(store);
+        let chosen = session.entries().filter_map(|entry| match entry {
+            Entry::Custom {
+                custom_type,
+                data: Some(Value::String(name)),
+                ..
+            } if custom_type == HOST_ENTRY => Some(name.clone()),
+            _ => None,
+        });
+        chosen.last()
+    });
     chosen.unwrap_or_else(|| LOCAL_HOST.to_owned())
 }
 
-fn choose_in(slot: &Mutex<Option<String>>, name: &str) -> Result<(), String> {
+fn choose(store: Option<&SharedSession>, name: &str) -> Result<(), String> {
     if name != LOCAL_HOST {
         host_ssh(name)?;
     }
-    let mut chosen = slot
-        .lock()
-        .map_err(|_| "place: a lock was poisoned".to_owned())?;
-    *chosen = (name != LOCAL_HOST).then(|| name.to_owned());
-    Ok(())
+    let store = store.ok_or("place: this session keeps no ledger to hold a default host")?;
+    let name = Some(Value::String(name.to_owned()));
+    yi_session::lock_session(store)
+        .append_custom("main", HOST_ENTRY, name)
+        .map(drop)
+        .map_err(|error| format!("place: the session did not keep the choice: {error}"))
 }
 
-fn listing() -> String {
-    let (default, hosts) = (default_host(), HOSTS.get());
+fn listing(store: Option<&SharedSession>) -> String {
+    let (default, hosts) = (default_host(store), HOSTS.get());
     let row = |name: &str, how: String| {
         let mark = if name == default {
             "  <- new boxes start here"
@@ -83,21 +104,25 @@ fn listing() -> String {
 }
 
 /// `/host <name>` without the listing: the note it leaves, or None when no name was given.
-pub fn switch(args: &str) -> Option<String> {
+pub fn switch(session: &crate::AgentSession, args: &str) -> Option<String> {
     let name = args.trim();
-    (!name.is_empty()).then(|| match choose_in(&DEFAULT, name) {
+    (!name.is_empty()).then(|| match choose(session.store().as_ref(), name) {
         Ok(()) => format!("new boxes start on {name}"),
         Err(why) => why.trim_start_matches("place: ").to_owned(),
     })
 }
 
-/// `/host` lists where boxes can start; `/host <name>` picks the machine new boxes start on, for
-/// this process only. A request that names its own host (`on=`) is not changed by it.
-pub(crate) fn verb(args: &str) -> String {
+/// `/host` lists where boxes can start; `/host <name>` picks the machine this session's new boxes
+/// start on. A request that names its own host (`on=`) is not changed by it.
+pub(crate) fn verb(session: &crate::AgentSession, args: &str) -> String {
+    let store = session.store();
     match args.trim() {
-        "" => format!("/host\n{}", listing()),
-        name => match choose_in(&DEFAULT, name) {
-            Ok(()) => format!("/host: new boxes start on {name}\n{}", listing()),
+        "" => format!("/host\n{}", listing(store.as_ref())),
+        name => match choose(store.as_ref(), name) {
+            Ok(()) => format!(
+                "/host: new boxes start on {name}\n{}",
+                listing(store.as_ref())
+            ),
             Err(why) => format!("/host: {}", why.trim_start_matches("place: ")),
         },
     }
@@ -105,7 +130,11 @@ pub(crate) fn verb(args: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use yi_session::SessionRepo;
+
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn hosts() {
         configure_hosts(BTreeMap::from([(
@@ -114,40 +143,68 @@ mod tests {
         )]));
     }
 
+    fn session(id: &str) -> SharedSession {
+        let metadata = yi_session::SessionMetadata {
+            id: id.to_owned(),
+            created_at: 0,
+            parent_session_id: None,
+            name: None,
+        };
+        std::sync::Arc::new(std::sync::Mutex::new(yi_session::SessionStore::in_memory(
+            metadata,
+        )))
+    }
+
+    /// Dies with the default host held per process: `/host build1` in one session of a worker
+    /// moved every other session's new boxes to build1.
+    #[test]
+    fn two_sessions_of_one_worker_each_keep_their_own_default_host() -> TestResult {
+        hosts();
+        let (one, two) = (session("one"), session("two"));
+        choose(Some(&one), "build1")?;
+        assert_eq!(default_host(Some(&one)), "build1");
+        assert_eq!(default_host(Some(&two)), LOCAL_HOST);
+        choose(Some(&two), "build1")?;
+        choose(Some(&one), LOCAL_HOST)?;
+        assert_eq!(default_host(Some(&one)), LOCAL_HOST);
+        assert_eq!(default_host(Some(&two)), "build1");
+        Ok(())
+    }
+
+    #[test]
+    fn a_reopened_session_starts_its_boxes_where_it_last_chose() -> TestResult {
+        hosts();
+        let dir = std::env::temp_dir().join(format!("yi-host-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let mut repo = yi_session::JsonlRepo::new(dir.clone(), "/work");
+        let store = repo.create(yi_session::CreateOptions::default())?;
+        choose(Some(&store), "build1")?;
+        let id = yi_session::lock_session(&store).metadata().id.clone();
+        drop(store);
+        let reopened = repo.open(&id)?;
+        let chosen = default_host(Some(&reopened));
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(chosen, "build1");
+        Ok(())
+    }
+
     #[test]
     fn choosing_an_unknown_host_changes_nothing_and_names_the_known_ones() {
         hosts();
-        let slot = Mutex::new(None);
-        let why = choose_in(&slot, "nowhere").err().unwrap_or_default();
+        let one = session("one");
+        let why = choose(Some(&one), "nowhere").err().unwrap_or_default();
         assert!(
             why.contains("no host named \"nowhere\"") && why.contains("build1"),
             "{why}"
         );
-        assert_eq!(
-            slot.lock().map(|chosen| chosen.clone()).unwrap_or_default(),
-            None
-        );
-    }
-
-    #[test]
-    fn choosing_a_configured_host_sets_it_and_local_clears_it() -> Result<(), String> {
-        hosts();
-        let slot = Mutex::new(None);
-        choose_in(&slot, "build1")?;
-        assert_eq!(
-            slot.lock().map_err(|_| "poisoned")?.as_deref(),
-            Some("build1")
-        );
-        choose_in(&slot, LOCAL_HOST)?;
-        assert_eq!(*slot.lock().map_err(|_| "poisoned")?, None);
-        Ok(())
+        assert_eq!(default_host(Some(&one)), LOCAL_HOST);
     }
 
     #[test]
     fn the_listing_names_local_and_each_host_with_its_destination() {
         hosts();
-        let listed = verb("");
-        assert!(listed.starts_with("/host\n  local"), "{listed}");
+        let listed = listing(None);
+        assert!(listed.starts_with("  local"), "{listed}");
         assert!(
             listed.contains("build1") && listed.contains("over ssh: me@build1"),
             "{listed}"

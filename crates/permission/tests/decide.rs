@@ -89,6 +89,29 @@ fn catastrophic_paths_cover_system_home_credentials_and_workspace_git() -> TestR
     Ok(())
 }
 
+/// Dies when the refusal of a git index lock stops naming what clears it: three sessions read
+/// it, knew the lock was their own killed commit's, and had only the user to turn to.
+#[test]
+fn a_refused_index_lock_names_the_command_that_clears_it() -> TestResult {
+    let context = context();
+    let session = SessionRules::new();
+    for (command, named) in [
+        ("rm -f ~/project/.git/worktrees/18/index.lock", true),
+        ("rm -f ~/project/.git/index.lock", true),
+        ("rm -f ~/project/.git/HEAD.lock", false),
+        ("rm -rf ~/project/.git", false),
+    ] {
+        let call = bash_call(command, "c1");
+        let decision = decide(&call, PermissionMode::Yolo, &[], &session, &[], &context);
+        let Decision::Deny { reason } = decision else {
+            return Err(format!("{command} was not denied").into());
+        };
+        assert!(reason.contains("denied in every mode"), "{reason}");
+        assert_eq!(reason.contains("`yi lanes unlock`"), named, "{reason}");
+    }
+    Ok(())
+}
+
 #[test]
 fn catastrophic_command_targets_are_denied_even_in_yolo() -> TestResult {
     let context = context();

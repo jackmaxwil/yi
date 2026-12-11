@@ -40,8 +40,8 @@ pub fn undo(session: &AgentSession, cwd: &std::path::Path) -> String {
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     match crate::undo(&store, cwd, &home) {
-        crate::UndoOutcome::Restored { changes, scoped } => {
-            format!("/undo: {}", crate::describe_undo(&changes, scoped))
+        ref outcome @ crate::UndoOutcome::Restored { ref changes, .. } => {
+            format!("/undo: {}", crate::describe_undo(changes, outcome.scoped()))
         }
         // Scoped to this session on purpose: undoing a turn the reader never saw is not what
         // the word means. An earlier session's turns stay reachable, just not from here.
@@ -93,7 +93,7 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
             Some(home) => crate::manage::verb(std::path::Path::new(&home), command, args),
             None => format!("/{command}: HOME is not set"),
         },
-        "host" => crate::place::host_verb(args),
+        "host" => crate::place::host_verb(session, args),
         "local" => match yi_tools::plugin::home() {
             Some(home) => format!("/local\n{}", crate::local::verb(&home, args)),
             None => "/local: HOME is not set".to_owned(),

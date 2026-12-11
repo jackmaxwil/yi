@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use yi_types::workspace::{Bindings, Home, WorkspaceId, Workspaces};
+use yi_types::workspace::{Bindings, Home, WorkspaceId, WorkspaceRow, Workspaces};
 
 const GIT_KEY: &str = "yi.workspace";
 pub const BINDINGS: &str = "bindings.json";
@@ -106,6 +106,37 @@ pub fn home(named: Option<&str>, cwd: &Path, yi: &Path) -> Result<Home, String> 
         return Ok(Home::Local);
     };
     Ok(read_bindings(yi)?.0.remove(&id).unwrap_or(Home::Local))
+}
+
+/// The checkouts this machine is home to, each with its `origin` URL read from the checkout.
+pub fn listing(yi: &Path) -> Result<Vec<WorkspaceRow>, String> {
+    let rows = read_workspaces(yi)?.0.into_iter();
+    Ok(rows
+        .map(|(workspace, path)| WorkspaceRow {
+            origin: origin(Path::new(&path)),
+            workspace,
+            path,
+        })
+        .collect())
+}
+
+pub fn origin(checkout: &Path) -> Option<String> {
+    git(checkout, &["remote", "get-url", "origin"])
+        .ok()
+        .flatten()
+}
+
+/// Makes this machine home to `row`: its checkout takes the id, unless it already holds another.
+pub fn record(row: &WorkspaceRow, yi: &Path) -> Result<(), String> {
+    let checkout = Checkout::find(Path::new(&row.path));
+    match checkout.stored()? {
+        Some(held) if held != row.workspace => {
+            return Err(format!("{} already holds workspace {held}", row.path));
+        }
+        Some(_) => {}
+        None => checkout.store(&row.workspace)?,
+    }
+    bind(&checkout, Home::Local, yi).map(drop)
 }
 
 pub fn read_bindings(yi: &Path) -> Result<Bindings, String> {

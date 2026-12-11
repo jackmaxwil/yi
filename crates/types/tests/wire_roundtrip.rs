@@ -272,6 +272,32 @@ fn an_undo_checkpoint_recorded_before_after_still_round_trips_byte_identical()
     Ok(())
 }
 
+/// The `leaf` anchor is additive: an old line (no `leaf`) still decodes, a new line still decodes
+/// for a reader whose shape has no `leaf` field, and both re-emit the bytes they arrived as.
+#[test]
+fn a_checkpoint_with_a_leaf_anchor_round_trips_and_an_older_reader_still_accepts_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    struct OlderReader {
+        tree: String,
+        after: Option<String>,
+    }
+    let path = fixtures()?.join("checkpoint-turn-start-v1.json");
+    let stored = fs::read_to_string(path)?;
+    let data: yi_types::checkpoint::CheckpointData = serde_json::from_str(&stored)?;
+    assert_eq!(data.at, yi_types::checkpoint::CheckpointAt::TurnStart);
+    assert_eq!(data.leaf.as_deref(), Some("e_01H8ZQ"));
+    assert_eq!(serde_json::to_string(&data)?, stored.trim_end());
+    let older: OlderReader = serde_json::from_str(&stored)?;
+    assert_eq!(older.tree, data.tree);
+    assert_eq!(older.after, None);
+    let old = fs::read_to_string(fixtures()?.join("checkpoint-undo-v1.json"))?;
+    let before: yi_types::checkpoint::CheckpointData = serde_json::from_str(&old)?;
+    assert_eq!(before.leaf, None, "an old line decodes with no anchor");
+    assert_eq!(serde_json::to_string(&before)?, old.trim_end());
+    Ok(())
+}
+
 /// Dies with a session a newer build or Pi wrote refused whole: an unknown mutation kind, fact
 /// and entry type each decode to `Other`, re-emit as written, and keep their seq and parent.
 #[test]

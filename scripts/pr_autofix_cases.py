@@ -1452,3 +1452,62 @@ def forged_marks_selfcheck(m, day, mark):
     if [words for _, words in m.CLASSES if words and m.re.search(words, every)] or every.count(" · ") != len(m.LANES) + len(m.TIERS) + 4:
         errs.append(f"a steps line can move the day report's class of a failure: {every}")
     return errs
+
+
+def alike_selfcheck(m):
+    """A test red at the base too, in nextest 0.9.143's own output run on 2026-12-09: shown by its returned error or its panic,
+    and the box says each one's rows, cut loud past 80. Incident: box task 74206 named five such tests and no line of why."""
+    named = {"secret_capture::a_pasted_token_is_masked_before_the_model_sees_it", "daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build"}
+    rows = "\n".join(m.failing_rows((m.STOPS / "lane-nextest.txt").read_text().splitlines(), named))
+    errs = [] if "Error: Os { code: 2" in rows and "does not say what it waits on" in rows and "remove_stops_the_service" not in rows \
+        and rows.count("Error: Os") == 1 else [f"a failing nextest test's rows read {rows!r}"]
+    red = lambda clone, lanes, base_ref="main", alike=None: (alike.extend(f"    Error: row {n}" for n in range(81)), ("", {("b", "t::x")}, set()))[1]
+    with m.mock.patch.object(m, "unready", lambda *a: ""), m.mock.patch.object(m, "lane_failures", red):
+        said = m.boxed(m.pathlib.Path("/nonexistent"), ["test"])["red"]
+    if not all(want in said for want in ("1 test(s) fail in the fixer's worker at origin/main too", "t::x", "Error: row 79", "1 more lines cut at 80")) or "row 80" in said:
+        errs.append(f"the box named a test red at the base without its rows, or past its cap silently: {said[-300:]!r}")
+    return errs
+
+
+def spent_selfcheck(m, labelled):
+    """The provider's recorded refusals through attempt(): one of the key for spend (a 403 past its limit, a 402 out of
+    credits) defers, halts the pass and opens one alarm naming neither the key nor a link; a 402 for one request only defers."""
+    errs, opened, posted, pr_review, forge_pr = [], [], [], m.pr_review, m.forge_pr
+    pr = {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}], "head": {"sha": "abc", "repo": {"full_name": "o/r"}},
+          "base": {"ref": "main"}}
+    api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
+    for row in pr_review.recorded_errors():
+        if row["reads"] != "spent" and "HTTP 402" not in row["text"]:
+            continue
+        def broke(pr, text=row["text"], **kw):
+            raise m.forge.Unanswered(text)
+        m.fix, spent = broke, row["reads"] == "spent"
+        for have in (None, {"number": 62}):
+            labelled[:], opened[:], posted[:] = [], [], []
+            with m.mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, have=have, **k: have if title == pr_review.SPENT_TITLE else None), \
+                    m.mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))), \
+                    m.mock.patch.object(forge_pr, "fgj_api", api):
+                said = m.attempt("o/r", pr, {})
+            body = "".join(b for _, b in opened)
+            if said != ("halted" if spent else "deferred") or ("autofix:failed", True) in labelled or not any("verdict=deferred" in b for b in posted) \
+                    or len(opened) != (spent and not have) or "https://" in body or "0" * 64 in body \
+                    or bool(opened and "2026-12-14T00:00:00" in row["text"]) != ("2026-12-14T00:00:00" in body):
+                errs.append(f"a {row['reads']} refusal ({row['source']}), alarm {'open' if have else 'shut'}, read {said} with labels {labelled}, "
+                            f"{len(posted)} row(s) and alarms {opened}, not {'halted' if spent else 'deferred'}, deferred and "
+                            f"{'one clean alarm at most' if spent else 'no alarm'}")
+    # A miss whose lane output quotes Yi's own credit wording is the PR's: no alarm, no halt.
+    def lane(pr, **kw):
+        raise m.Missed('`just lane test` failed:\nerror[E0308]: mismatched types\n   |\n318 |         402 => "out of credits",\n'
+                       '   |                ^^^^^^^^^^^^^^^^ expected `u16`\nnote: REFUSED_402 holds Insufficient credits')
+    m.fix, opened[:], labelled[:] = lane, [], []
+    with m.mock.patch.object(forge_pr, "alarm_of", lambda *a, **k: None), m.mock.patch.object(forge_pr, "fgj_api", api), \
+            m.mock.patch.object(forge_pr, "alarm", lambda repo, ids, title, body, *a, **k: opened.append((title, body))):
+        said = m.attempt("o/r", pr, {})
+    if said not in ("missed", "failed") or opened:
+        errs.append(f"a miss quoting Yi's credit wording read {said} and opened {[t for t, _ in opened]}, not a plain miss")
+    for text in ("fatal: unable to access 'https://git.example/apex/yi.git/': The requested URL returned error: 403",
+                 "yi ask exited 1: openai/gpt-6.1-sol is temporarily rate-limited upstream (code 429)",
+                 "the commit hook refused and printed nothing", "the fix changed nothing"):
+        if pr_review.key_refused_for_spend(text):
+            errs.append(f"a refusal that is no spent key read as one: {text!r}")
+    return errs

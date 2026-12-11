@@ -449,6 +449,60 @@ fn sleep_interruptible(total: Duration, shutdown: &AtomicBool) {
     }
 }
 
+/// Why [`ask`] has no answer: the daemon answered with an error, or no daemon answered at all.
+#[derive(Debug)]
+pub enum Unanswered {
+    Refused(String),
+    Unreached(String),
+}
+
+/// One request over a fresh link and its answer, asked before the console opens. A link that ends
+/// first is named by why it ended.
+pub fn ask(dial: &Dial, method: &str, params: Value, wait: Duration) -> Result<Value, Unanswered> {
+    let unreached = Unanswered::Unreached;
+    let Linked { stream, said } = dial
+        .connect()
+        .map_err(|error| unreached(error.to_string()))?;
+    let frame =
+        serde_json::json!({"jsonrpc": "2.0", "id": "ask", "method": method, "params": params});
+    (stream.set_read_timeout(Some(wait)))
+        .and_then(|()| (&stream).write_all(format!("{frame}\n").as_bytes()))
+        .map_err(|error| unreached(error.to_string()))?;
+    let cap = u64::try_from(MAX_FRAME_BYTES).unwrap_or(u64::MAX);
+    let lines = std::io::BufReader::new(&stream).take(cap);
+    for line in std::io::BufRead::lines(lines) {
+        let Ok(line) = line else {
+            let silent = format!("no answer to {method} within {} s", wait.as_secs());
+            return Err(unreached(silent));
+        };
+        let Ok(answer) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if answer.get("id").and_then(Value::as_str) != Some("ask") {
+            continue;
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return match answer.get("error") {
+            Some(error) => Err(Unanswered::Refused(
+                error["message"].as_str().unwrap_or("an error").to_owned(),
+            )),
+            None => Ok(answer.get("result").cloned().unwrap_or_default()),
+        };
+    }
+    let since = Instant::now();
+    loop {
+        let reason = said.as_ref().and_then(|said| said.lock().ok()?.clone());
+        match reason {
+            Some(reason) => return Err(unreached(reason)),
+            None if since.elapsed() > STDERR_GRACE.saturating_mul(4) || said.is_none() => {
+                let closed = format!("the link closed before {method} was answered");
+                return Err(unreached(closed));
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

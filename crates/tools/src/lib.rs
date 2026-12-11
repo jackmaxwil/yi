@@ -28,6 +28,7 @@ pub mod spell;
 mod spill;
 mod steer;
 mod syntax;
+pub mod task;
 mod tool;
 mod values;
 
@@ -44,7 +45,7 @@ pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
 pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool};
 pub use process::{
-    CommandCapture, HostRefused, OUTPUT_CAP, command, edit_file, git_root, host_command,
+    CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, host_command,
     keyless_command, quoted, run_captured, run_captured_until, spill_path,
 };
 pub use redact::{Redactor, SecretHit, find_secrets};

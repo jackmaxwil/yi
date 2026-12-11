@@ -19,11 +19,13 @@ mod channel_e2e;
 mod check_probe;
 #[path = "support/checker.rs"]
 mod checker;
+mod checkpoint_turns;
 mod child_forks;
 mod child_trail;
 mod child_transcript;
 mod claims;
 mod classifier_e2e;
+mod client_read;
 mod compaction_faux;
 mod documents;
 mod effort_session;
@@ -127,6 +129,9 @@ mod supervisor;
 #[path = "support/family.rs"]
 mod support;
 mod tailnet;
+mod task_board;
+mod task_register;
+mod task_store;
 mod telemetry;
 mod title;
 mod todo_check;
