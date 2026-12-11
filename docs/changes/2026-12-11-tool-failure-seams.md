@@ -1,4 +1,5 @@
 ---
+issue: Refs #2889
 growth: +531 src, five seams and four provider dialects; the 20 KB argument cap was written and deleted, since it refused a 34,500-byte and a 120,031-byte argument that tools bound themselves
 raise: crate ai +326, crate cli +13, crate kernel +34, crate loop +52, crate runtime +12, crate tools +91, tests +515, comments +7
 ledger~: web_search (OpenRouter server search) | gated OpenRouter credential | the search model's provider's own server search (OpenRouter + Exa, Anthropic `web_search_20250305`, OpenAI Responses `web_search`, Google grounding), with citations also read from the answer's links; `models.webSearch` else the primary, one warning naming the setting when that provider has no search, and exit 2 only for an explicitly named one that has none
