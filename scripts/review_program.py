@@ -24,9 +24,10 @@ READS = {
     "jobs": lambda sha, pr: forge_pr.jobs_of(pr, forge_pr.FORGE_SECS),
     "intake": lambda number, pr: r.intake_of(forge_pr.repo(), pr),
     "range": lambda number, sha, pr, rounds: r.round_range(pr, rounds),
+    "alarm": lambda: forge_pr.alarm_of(forge_pr.repo(), r.SPENT_TITLE),
     "message": lambda sha: forge_pr.git("log", "-1", "--format=%B", sha, timeout=forge_pr.GIT_SECS),
 }
-KINDS = ("skip", "cap", "stands", "round", "promote", "unread")
+KINDS = ("skip", "cap", "stands", "round", "promote", "unread", "note")
 ROUND_META = re.compile(r"<!-- yi-round(?:-void)?-meta pr=(\d+) sha=([0-9a-f]{7,40})")
 
 
@@ -60,8 +61,9 @@ def tier():
     return f"{os.environ.get('YI_REVIEW_MODEL') or ''}/{r.REVIEW_THINKING}/{r.ask_path()}"
 
 
-def review_acts(snap, number):
-    """`pr_review.cmd_review` on PR `number`: skip, a cap notice, a twin still standing, or a round with the lenses it asks."""
+def review_acts(snap, number, swept=None):
+    """`pr_review.cmd_review` on PR `number`: skip, a cap notice, a twin still standing, or a round with the lenses it asks,
+    after the sweep's note when the sweep chose head `swept` as its review job failed (`pr_review.moved`)."""
     pr, listed = snap.get("pull", number), snap.get("notes", number)
     head, holds = pr["head"]["sha"], holder(snap, pr)
     attempts = r.attempts_of(listed, snap.who, number)
@@ -79,6 +81,10 @@ def review_acts(snap, number):
             return [Act("unread", pr, f"the twin check could not run ({err})")]
         if standing and standing == r.twins(twin["findings"]):
             return [Act("stands", pr, twin["n"])]
+    if swept:
+        if head != swept or snap.get("alarm") is not None or snap.get("jobs", head, also=(pr,)).get("review") != "failure":
+            return [Act("skip", pr, f"the head, its review job or the alarm changed since the sweep chose {swept[:8]}")]
+        return [Act("note", pr)] + review_acts(snap, number)
     # Invariant: `read_pr` edits the newest round in place only when it owes a lens and nobody answered it; that much is
     # the snapshot's, and whether its findings came back unchanged is the model's (`compare` reads them off the live round).
     retry = r.unfinished(rounds, attempts, head, holds)
@@ -108,22 +114,24 @@ def sweep_acts(snap):
         try:
             listed = snap.get("notes", pr["number"])
             attempts = r.attempts_of(listed, snap.who, pr["number"])
-            rounds, head = [a for a in attempts if a["kind"] == "round"], pr["head"]["sha"]
+            rounds, head, failed = [a for a in attempts if a["kind"] == "round"], pr["head"]["sha"], False
             if pr["title"].startswith(r.DRAFT):
                 promoted = r.promotes(rounds, head, holder(snap, pr)) and lanes_passed(snap.get("jobs", head, also=(pr,)))
                 acts += [Act("promote", pr)] if promoted else []
                 due = not promoted and r.skip_reason(rounds, head, attempts=attempts) is None
             else:
                 due = bool(rounds) and r.lost_attempt(rounds[-1]) and r.owes_lens(attempts, head, holder(snap, pr))
-            if due and r.review_cap(listed) is None and snap.get("jobs", head, also=(pr,)).get("review") != "pending":
-                targets.append(pr)
+                failed = not due and r.unread_head(listed, snap.who, pr["number"], head) \
+                    and snap.get("jobs", head, also=(pr,)).get("review") == "failure" and snap.get("alarm") is None
+            if (due or failed) and r.review_cap(listed) is None and snap.get("jobs", head, also=(pr,)).get("review") != "pending":
+                targets.append((pr, head if failed else None))
         except (Exception, SystemExit, qp.Unread) as err:
             acts.append(Act("unread", pr, f"sweep: #{pr['number']} skipped this pass: {err}"))
     read = 0
-    for pr in targets:
+    for pr, swept in targets:
         if read >= r.SWEEP_HEADS:
             break
-        found = guarded(snap, pr, lambda: review_acts(snap, pr["number"]))
+        found = guarded(snap, pr, lambda: review_acts(snap, pr["number"], swept))
         read += not any(one.kind == "stands" for one in found)
         acts += found
     return acts
@@ -160,6 +168,8 @@ def rendered(acts, repo, call=("review", 0)):
             number, head = act.pr["number"], act.pr["head"]["sha"]
             if act.kind == "cap":
                 forge_pr.comment(number, r.cap_note(act.what), forge_pr.FORGE_SECS)
+            elif act.kind == "note":
+                forge_pr.comment(number, r.sweep_note(number, head), forge_pr.FORGE_SECS)
             elif act.kind == "promote":
                 forge_pr.undraft(number, act.pr["title"], forge_pr.FORGE_SECS)
             elif act.kind == "round":
@@ -303,6 +313,7 @@ def bench(specs, stub=True):
                         "head": {"sha": heads[n], "ref": f"t{n}", "repo": {"full_name": repo}}}
             notes[n] = spec.get("notes", lambda sha: [])(heads[n])
         green = [{"context": f"pr / {job} (pull_request)", "status": "success"} for job in (*forge_pr.GATE_LANES, "review", "title")]
+        failed = {heads[n] for n, spec in specs.items() if spec.get("review") == "failure"}
 
         def answer(method, path, payload=None, timeout=None):
             rest, first = path.split("/", 3)[3], (lambda rows: rows if "page=1" in path or "page=" not in path else [])
@@ -314,7 +325,7 @@ def bench(specs, stub=True):
                 return {"id": 1, "number": int(re.search(r"(\d+)$", rest).group(1))}
             if rest.startswith("pulls?state=open"):
                 return first(list(pulls.values()))
-            if rest.startswith(("pulls?state=closed", "issues/comments?since")):
+            if rest.startswith(("pulls?state=closed", "issues/comments?since", "issues?state=open")):
                 return first([])
             if hit := re.fullmatch(r"pulls/(\d+)\.diff", rest):
                 return sh("diff", base, heads[int(hit.group(1))])
@@ -325,7 +336,8 @@ def bench(specs, stub=True):
             if hit := re.match(r"issues/(\d+)/comments", rest):
                 return first(notes[int(hit.group(1))])
             if rest.startswith("commits/"):
-                return {"statuses": green} if rest.endswith("/status") else green
+                got = [dict(row, status="failure") if "review" in row["context"] and rest.split("/")[1] in failed else row for row in green]
+                return {"statuses": got} if rest.endswith("/status") else got
             return None
         env = {tape.VAR: str(tmp / "tape.jsonl"), "GITHUB_ACTIONS": "true", "YI_BIN": str(tmp / "yi"), "YI_REVIEW_MODEL": "faux/faux-1",
                "YI_ROUND_AUTHORS": f"{r.BOT},jack", "HOME": str(tmp / "home"), "REVIEW_CAP": "on"}
@@ -366,7 +378,7 @@ def bench_cases():
     spend = json.loads((r.RECORDED / "spend_1694.json").read_text())["1694"]
     specs = {1: {}, 2: {"notes": round_note(1, 2)}, 3: {"notes": round_note(1, 3, lost=("correctness",))},
              4: {"notes": lambda sha: [dict(c, body=c["body"].replace("pr=1694 ", "pr=4 ")) for c in spend]},
-             5: {"draft": True, "notes": round_note(1, 5)}, 6: {"draft": True}}
+             5: {"draft": True, "notes": round_note(1, 5)}, 6: {"draft": True}, 7: {"review": "failure"}}
     with bench(specs) as (answer, heads, tmp):
         tapes = {call: live_call(call, tmp, f"{'-'.join(map(str, call))}.jsonl") for call in (("review", 1), ("review", 2), ("review", 3), ("review", 4))}
         tapes["sweep",] = live_call(("sweep",), tmp, "sweep.jsonl")
@@ -391,6 +403,8 @@ def bench_compared(tapes):
     if not any(row[0] == "PATCH" and row[1].endswith("/pulls/5") for row in sweep) or not any(row[:2] == ("round", "#6") for row in sweep) \
             or not undrafted:
         bad.append(f"the live sweep did not promote #5, read #6 and take #6 out of draft after its round, so the sweep case proves nothing: {sweep}"[:600])
+    if not any(row[0] == "POST" and "yi-sweep-read pr=7 " in (row[2] or "") for row in sweep) or not any(row[:2] == ("round", "#7") for row in sweep):
+        bad.append(f"the live sweep did not note and read #7, whose review job failed, so the failed-head case proves nothing: {sweep}"[:600])
     retry = [row for row in live_writes(tape.Replay(tapes["review", 3])) if row[0] == "launch"]
     if [row[1] for row in retry] != ["#3 correctness lens"]:
         bad.append(f"the live retry of a lost lens launched {retry}, not the one lens")

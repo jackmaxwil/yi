@@ -1442,9 +1442,13 @@ def cmd_review(args):
             if standing and standing == twins(twin["findings"]):
                 print(f"#{number}: no round — round {twin['n']}'s twin still stands; close one or /override")
                 return STANDS
-        if forge_pr.alarm_of(repo, SPENT_TITLE):
+        alarm = forge_pr.alarm_of(repo, SPENT_TITLE)
+        if alarm:
             print(f"#{number}: no round — the alarm {SPENT_TITLE!r} is open, so no model is paid until a person closes it")
             return 1
+        if getattr(args, "head", None) and (why := moved(number, args.head, alarm)):
+            print(f"#{number}: no round — {why}")
+            return 0
         global METER
         METER = bot_meter.Meter()
         notes = comments(repo, number, forge_pr.FORGE_SECS)
@@ -1464,7 +1468,7 @@ def cmd_review(args):
                 void = void_body(number, pr["head"]["sha"], said, pr_base + METER.cost, day_base + METER.cost, why)
                 if not (written(lambda: forge_pr.comment(number, void, forge_pr.FORGE_SECS)) or {}).get("id"):
                     print(f"#{number}: the forge refused the void; its spend is only in this log:\n{void.splitlines()[1]}")
-            # Invariant: the red check is what marks a head nobody read; the sweep re-reads no ready PR.
+            # Invariant: the red check is what marks a head nobody read; the sweep reads it once (`unread_head`).
             return 1
         n, sha, base, findings, dropped = read["n"], read["sha"], read["base"], read["intake"] + read["kept"], read["dropped"]
         pr_total, day_total = pr_base + METER.cost, day_base + METER.cost
@@ -1702,10 +1706,40 @@ def owes_lens(attempts, head, holds=on_head):
     return bool(owed(attempts, head, holds)) and skip_reason(rounds, head, holds, attempts) is None
 
 
+# The owner (2026-12-10, #2754): ready heads pushed while the bots' key was refused had a red review job and no round, and
+# nothing read them again; the sweep reads such a head once, and only one whose own review job failed.
+SWEPT = re.compile(r"^<!-- yi-sweep-read pr=(\d+) sha=([0-9a-f]{40}) -->$")
+
+
+def sweep_note(number, sha):
+    return (f"<!-- yi-sweep-read pr={number} sha={sha} -->\n**Review sweep** reads `{sha[:8]}` once: its review job failed and "
+            "left no round. A round or a void follows; with neither, this comment is that read's only record.\n")
+
+
+def unread_head(listed, allowed, number, head):
+    """Whether no round, void or sweep note of an allowed author names this head."""
+    noted = [m.group(2) for c in listed if (c.get("user") or {}).get("login") in allowed
+             and (m := SWEPT.match((c.get("body") or "").split("\n", 1)[0])) and m.group(1) == str(number)]
+    return not any(on_head(sha, head) for sha in noted + [a["sha"] for a in attempts_of(listed, allowed, number)])
+
+
+def moved(number, head, alarm):
+    """Why the sweep does not read the `head` it chose, maybe hours ago, now: the PR moved on, its review job is no longer a
+    failure, or the alarm is open or unsaid. Else its note goes up before any model is paid, so a read the forge keeps no
+    round or void of is still never chosen again; None once the forge took it."""
+    now = forge_pr.pull(number, forge_pr.FORGE_SECS)
+    if now["head"]["sha"] != head or alarm is not None or forge_pr.jobs_of(now, forge_pr.FORGE_SECS).get("review") != "failure":
+        return f"the head, its review job or the alarm changed since the sweep chose {head[:8]}"
+    if not (written(lambda: forge_pr.comment(number, sweep_note(number, head), forge_pr.FORGE_SECS)) or {}).get("id"):
+        return "the forge refused the sweep's note, so no model is paid"
+    return None
+
+
 def cmd_sweep(args):
     """One pass over the open pull requests: promote a draft already clean, review a draft head no round has read
     and no review job is reading (a push whose job died, or a draft opened before the job ran), finish a lost
-    lens on any head, draft or ready; the autofixer answers a blocked one."""
+    lens on any head, draft or ready, and read once a ready head whose own review job failed and left nothing,
+    never while the spent-key alarm is open or unsaid; the autofixer answers a blocked one."""
     repo, pulls = forge_pr.repo(), forge_pr.open_pulls(forge_pr.FORGE_SECS)
     # Incident: an unsigned fgj answered the list with an error object and the loop died indexing it.
     if not isinstance(pulls, list):
@@ -1718,38 +1752,43 @@ def cmd_sweep(args):
         return 1
     started, read = time.monotonic(), 0
     mine = [pr for pr in sorted(pulls, key=lambda p: p["number"]) if pr["head"]["repo"]["full_name"] == repo]
+    alarm = functools.cache(lambda: forge_pr.alarm_of(repo, SPENT_TITLE))
 
     def wanted(pr):
         listed = comments(repo, pr["number"], timeout=forge_pr.FORGE_SECS)
         attempts = attempts_of(listed, allowed, pr["number"])
-        rounds = [a for a in attempts if a["kind"] == "round"]
+        rounds, head = [a for a in attempts if a["kind"] == "round"], pr["head"]["sha"]
+        jobs = functools.cache(lambda: forge_pr.jobs_of(pr, forge_pr.FORGE_SECS))
+        failed = False
         if pr["title"].startswith(DRAFT):
-            due = not promote(repo, pr, rounds) and skip_reason(rounds, pr["head"]["sha"], attempts=attempts) is None
+            due = not promote(repo, pr, rounds) and skip_reason(rounds, head, attempts=attempts) is None
         else:
             lost = bool(rounds) and lost_attempt(rounds[-1])
-            due = lost and owes_lens(attempts, pr["head"]["sha"], holds_for(pr["number"], pr["base"]["ref"]))
+            due = lost and owes_lens(attempts, head, holds_for(pr["number"], pr["base"]["ref"]))
+            failed = not due and unread_head(listed, allowed, pr["number"], head) and jobs().get("review") == "failure" and alarm() is None
         # Invariant: a head whose own review job still shows `pending` is being read; the sweep reading it
         # too is a second full round that the first has not yet recorded.
-        return due and review_cap(listed) is None and forge_pr.jobs_of(pr, forge_pr.FORGE_SECS).get("review") != "pending"
+        return (due or failed) and review_cap(listed) is None and jobs().get("review") != "pending" and {"head": head if failed else None}
 
     # A settled PR takes no slot, so the queue the notice reports is the targets, not the listing.
-    targets = [pr for pr in mine if per_pr(pr["number"], lambda: wanted(pr))]
-    for pr in targets:
+    targets = [(pr, got) for pr in mine if (got := per_pr(pr["number"], lambda: wanted(pr)))]
+    for pr, got in targets:
         if read >= SWEEP_HEADS or JOB_ENDS - time.monotonic() < ROUND_SECS:
             print(f"sweep: read {read} of {len(targets)} head(s) waiting in {int(time.monotonic() - started)}s "
                   f"(SWEEP_HEADS {SWEEP_HEADS}); the rest wait for the next sweep")
             break
-        if per_pr(pr["number"], lambda: cmd_review(argparse.Namespace(number=pr["number"], dry_run=False, again=False))) != STANDS:
+        if per_pr(pr["number"], lambda: cmd_review(argparse.Namespace(number=pr["number"], dry_run=False, again=False, **got))) != STANDS:
             read += 1
     return 0
 
 
-def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=on_head):
-    """The PR numbers `cmd_sweep` reads off `listing`, served page by page as the forge serves it;
-    `patched` collects the URLs it takes a draft out with, `running` the PRs whose review job is pending,
-    `broken` the PRs whose comments the forge will not list, `holds` what `holds_for` answers."""
+def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=on_head, failed=(), alarm=None):
+    """The PR numbers `cmd_sweep` reads off `listing`, served page by page as the forge serves it, a ready head read
+    as its review job failed as (number, head); `patched` collects the URLs it takes a draft out with, `running` and
+    `failed` the PRs whose review job is pending or failed, `broken` the PRs whose comments the forge will not list,
+    `holds` what `holds_for` answers, `alarm` what `forge_pr.alarm_of` does."""
     patched = [] if patched is None else patched
-    got, saved = [], (forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of, comments, holds_for, cmd_review, authors)
+    got, saved = [], (forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of, comments, holds_for, cmd_review, authors, forge_pr.alarm_of)
     notes = notes or {}
 
     def served(method, url, body=None, timeout=None):
@@ -1762,16 +1801,18 @@ def sweep_heads(listing, notes=None, patched=None, running=(), broken=(), holds=
 
     try:
         forge_pr.fgj_api, forge_pr.repo = served, (lambda: "o/r")
-        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(forge_pr.GATE_LANES, "success"), **({"review": "pending"} if pr["number"] in running else {})}
+        forge_pr.jobs_of = lambda pr, timeout=None: {**dict.fromkeys(forge_pr.GATE_LANES, "success"), **({"review": "pending"} if pr["number"] in running
+                                                     else {"review": "failure"} if pr["number"] in failed else {})}
+        forge_pr.alarm_of = lambda repo, title, timeout=None: alarm
         def listed(repo, n, timeout=None):
             if n in broken:
                 raise forge.Unanswered(f"#{n}: the forge did not list the comments")
             return notes.get(n, [])
         globals().update(comments=listed, holds_for=lambda n, base: holds,
-                         cmd_review=lambda a: got.append(a.number), authors=lambda: {BOT})
+                         cmd_review=lambda a: got.append((a.number, a.head) if a.head else a.number), authors=lambda: {BOT})
         assert cmd_sweep(None) == 0
     finally:
-        forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of = saved[0], saved[1], saved[2]
+        forge_pr.fgj_api, forge_pr.repo, forge_pr.jobs_of, forge_pr.alarm_of = saved[0], saved[1], saved[2], saved[7]
         globals().update(comments=saved[3], holds_for=saved[4], cmd_review=saved[5], authors=saved[6])
     return got
 
@@ -1798,10 +1839,10 @@ RECORDED = ROOT / "scripts/fixtures/review-rounds"
 
 
 def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, number=7, refuse=(), message="", reread=lambda body: body, hang=0,
-               alarm_of=lambda repo, title, *a, **k: None):
+               alarm_of=lambda repo, title, *a, **k: None, swept=None):
     """cmd_review on PR `number` at `head` over these comments, every forge and model call stubbed: (exit, the forge writes,
     the lenses asked, what it printed). `message` is the head commit's, `reread` what a comment reads as when fetched
-    alone, `hang` how many writes time out first; with no `lens` the model call is the real `ask`."""
+    alone, `hang` how many writes time out first, `swept` the head a sweep chose; with no `lens` the model call is the real `ask`."""
     writes, lenses, tree = [], [], pathlib.Path(tempfile.mkdtemp(prefix="yi-round-run-"))
     (tree / "a.py").write_text("x = 1\n")
     hung = [hang]
@@ -1837,7 +1878,7 @@ def run_review(notes, head, lens=lambda prompt: {"findings": []}, again=False, n
         forge_pr.alarm_of = alarm_of
         forge_pr.git = lambda *a, **k: "+++ b/a.py\n@@ -0,0 +1 @@\n+x = 1\n" if a[0] == "diff" else "m" * 40 if a[0] == "merge-base" else message if a[0] == "log" else ""
         with contextlib.redirect_stdout(said):
-            code = cmd_review(argparse.Namespace(number=number, dry_run=False, again=again))
+            code = cmd_review(argparse.Namespace(number=number, dry_run=False, again=again, head=swept))
         return code, writes, lenses, said.getvalue()
     finally:
         globals().update(saved)
@@ -2135,6 +2176,7 @@ def honest_cases():
     clean_note = {"id": 9, "user": {"login": BOT}, "body": render(1, 8, "abc1234", "base000", [], 0, None, MODE)}
     if sweep_heads([ready(8, "abc1234ff"), ready(9, "def5678ff")], {8: [clean_note]}) != []:
         bad.append("ready sweep: a ready PR read whole, or never read, became a sweep target")
+    bad += failed_cases(notes, head)
     # One PR whose comments the forge will not list does not end the sweep for the others.
     draft = lambda n, sha: dict(ready(n, sha), title=DRAFT + "t")
     try:
@@ -2149,6 +2191,55 @@ def honest_cases():
         bad.append("cap: with REVIEW_CAP off, #1694 at $9.42 did not run")
     with mock.patch.dict(os.environ, {"REVIEW_CAP": "on"}):
         bad += capped_cases(spend)
+    return bad
+
+
+def failed_cases(notes, head):
+    """The sweep reads once a ready head whose own review job failed and left nothing, on #2074's recorded rounds
+    (`notes`, round 2 on `head`) and #1888's void, never past a round, a void, its own note, the alarm or eight heads."""
+    bad, fresh = [], "c" * 40
+    ready = lambda n, sha: {"number": n, "title": "t", "head": {"sha": sha, "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}
+    if sweep_heads([ready(7, fresh)], {7: notes}, failed={7}) != [(7, fresh)]:
+        bad.append("failed sweep: a ready head pushed past its rounds, its review job failed, is never read")
+    read = [notes[0], dict(notes[1], body=retried(notes[1]["body"]))]
+    void = [{"id": 38039, "user": {"login": BOT}, "body": VOID_1888.replace("pr=1888 ", "pr=7 ")}]
+    for why, listed, sha in (("a round", read, head), ("a void", void, SHA_1888)):
+        if sweep_heads([ready(7, sha)], {7: listed}, failed={7}) != []:
+            bad.append(f"failed sweep: a ready head {why} read was read again since its review job failed")
+    if sweep_heads([ready(7, fresh)], {7: notes}, failed={7}, running={7}) != []:
+        bad.append("failed sweep: a ready head whose review job is running took a sweep slot")
+    for alarm in ({"number": 62}, False):
+        if sweep_heads([ready(7, fresh)], {7: notes}, failed={7}, alarm=alarm) != []:
+            bad.append(f"alarm: a ready head was chosen while the spent-key alarm read {alarm}")
+    many = [ready(n, f"{n:040x}") for n in range(1, 10)]
+    for listing in (many[:8], many):
+        if sweep_heads(listing, failed=set(range(1, 10))) != [(pr["number"], pr["head"]["sha"]) for pr in many[:8]]:
+            bad.append(f"eight: {len(listing)} failed ready heads were not read eight at most, oldest first")
+    failure = lambda state: mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: {"review": state})
+    with failure("failure"):
+        _, writes, lenses, _ = run_review(notes, fresh, swept=fresh)
+    if not lenses or not writes or not SWEPT.match(writes[0][2].split("\n", 1)[0]):
+        bad.append(f"note: a chosen head was not read, or was read before its note went up: {lenses} {[w[2][:30] for w in writes]}")
+    for why, state, chose, alarm in (("moved on", "failure", "d" * 40, None), ("is being read again", "pending", fresh, None),
+                                     ("has an unsaid alarm", "failure", fresh, False)):
+        with failure(state):
+            if run_review(notes, fresh, swept=chose, alarm_of=lambda *a, **k: alarm)[2]:
+                bad.append(f"recheck: the sweep read a head that {why} since it chose it")
+    with failure("failure"):
+        if run_review(notes, fresh, swept=fresh, refuse=("POST",))[2]:
+            bad.append("note: a lens was paid after the forge refused the sweep's note")
+    # A read that pays a lens and then dies posts no round and no void; its note alone keeps the next sweep off it.
+    posted, paid, real = [], [], forge_pr.comment
+
+    def dies(prompt):
+        paid.append(prompt)
+        raise RuntimeError("the read died after a lens was paid")
+    with failure("failure"), mock.patch.object(forge_pr, "comment", lambda n, body, timeout=None: (posted.append(body), real(n, body, timeout))[1]), \
+            contextlib.suppress(RuntimeError):
+        run_review(notes, fresh, lens=dies, swept=fresh)
+    noted = [{"id": 10 ** 9, "user": {"login": BOT}, "body": body} for body in posted]
+    if not paid or len(noted) != 1 or sweep_heads([ready(7, fresh)], {7: notes + noted}, failed={7}) != []:
+        bad.append(f"note: a read that paid and left no round or void was chosen again ({len(paid)} paid, {len(noted)} posted)")
     return bad
 
 
@@ -2521,6 +2612,9 @@ def selfcheck():
     unguarded = lambda repo, number, finish, merged, own: (forge_pr.fgj_api("PATCH", f"repos/{repo}/issues/comments/{finish['id']}", {"body": merged}), "edited")
     for rule, offs in (("partial", {"verdict": old_verdict}), ("in place", {"unfinished": lambda *a, **k: None}),
                        ("tries", {"tries_of": lambda attempts: len(list(attempts))}), ("ready sweep", {"owes_lens": lambda *a: False}),
+                       ("failed sweep", {"unread_head": lambda *a: True}), ("failed sweep", {"unread_head": lambda *a: False}),
+                       ("recheck", {"moved": lambda *a: None}), ("note", {"sweep_note": lambda number, sha: "a note with no marker\n"}),
+                       ("eight", {"SWEEP_HEADS": 9}),
                        ("boundary", {"per_pr": lambda number, act: act()}), ("cap", {"review_cap": lambda notes: None}),
                        ("beside", {"finish_round": lambda repo, number, finish, merged, own: (forge_pr.fgj_api(
                            "PATCH", f"repos/{repo}/issues/comments/{finish['id']}", {"body": merged}), "edited")}),
