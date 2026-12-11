@@ -20,6 +20,26 @@ impl Supervisor {
         self.origins.get(&client).cloned().unwrap_or(Origin::Local)
     }
 
+    /// Invariant: a peer registers only while `paired.json` holds its name (the CLI drops the key
+    /// before `_yi/unpair`), and a line from an unregistered client is never handled.
+    pub(super) fn register(
+        &mut self,
+        client: ClientId,
+        sink: mpsc::Sender<String>,
+        origin: Origin,
+    ) {
+        let paired = match &origin {
+            Origin::Local => true,
+            Origin::Peer(name) => crate::pair::paired(&self.options.home)
+                .clients
+                .contains_key(name),
+        };
+        if paired {
+            self.clients.insert(client, sink);
+            self.origins.insert(client, origin);
+        }
+    }
+
     /// A client that cannot keep up is dropped, never queued without bound; it heals on reconnect.
     pub(crate) fn send_client(&self, client: ClientId, line: String) {
         let Some(sink) = self.clients.get(&client) else {
@@ -58,6 +78,11 @@ pub(super) fn spawn_client(
     tokio::spawn(async move {
         let mut lines = BufReader::new(read).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            // Incident: a relay tunnel keeps the device-to-host direction open after the daemon
+            // drops the client, so a dropped peer's later lines would otherwise run as local.
+            if refuse.upgrade().is_none() {
+                break;
+            }
             if line.trim().is_empty() {
                 continue;
             }

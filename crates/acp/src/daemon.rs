@@ -534,10 +534,8 @@ impl Supervisor {
     /// One event of the main loop; a handover pumps the same events through here.
     pub(crate) async fn step(&mut self, event: Input) {
         match event {
-            Input::Client(client, sink, origin) => {
-                self.clients.insert(client, sink);
-                self.origins.insert(client, origin);
-            }
+            Input::Client(client, sink, origin) => self.register(client, sink, origin),
+            Input::ClientLine(client, _) if !self.clients.contains_key(&client) => {}
             Input::ClientLine(client, frame) => {
                 let _span = yi_types::trace::span(format!(
                     "daemon client {}",
@@ -1277,6 +1275,122 @@ mod tests {
             "{refused}"
         );
         assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        Ok(())
+    }
+
+    fn home_pairing(label: &str, device: Option<&str>) -> Result<PathBuf, String> {
+        let home = std::env::temp_dir().join(format!("yi-peer-{label}-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".yi")).map_err(|error| error.to_string())?;
+        if let Some(device) = device {
+            let key = "24".repeat(32);
+            let file = format!(
+                r#"{{"version":1,"clients":{{"{device}":{{"key":"{key}","pairedMs":1}}}}}}"#
+            );
+            std::fs::write(home.join(".yi/paired.json"), file)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(home)
+    }
+
+    /// Dies when a device the daemon dropped keeps running its requests as a local client: the
+    /// relay leaves the device-to-host direction open, so a line after the drop reaches `step`.
+    #[tokio::test]
+    async fn a_dropped_peers_later_line_is_still_refused() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        supervisor.options.home = home_pairing("late", Some("phone"))?;
+        let (input, mut answers) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let (sink, _seen) = mpsc::channel(4);
+        supervisor
+            .step(Input::Client(7, sink, Origin::Peer("phone".to_owned())))
+            .await;
+        supervisor.step(Input::ClientClosed(7)).await;
+        let open = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/open", "params": {"name": "x", "text": ""}});
+        supervisor.step(Input::ClientLine(7, open)).await;
+        let wait = std::time::Duration::from_secs(2);
+        while let Ok(Some(event)) = tokio::time::timeout(wait, answers.recv()).await {
+            assert!(
+                !matches!(event, Input::Answer(7, _)),
+                "a dropped peer's line ran as a local client"
+            );
+        }
+        Ok(())
+    }
+
+    /// Dies when a peer's reader keeps forwarding lines after the daemon dropped its sink: it must
+    /// stop at the next line, not leave a handler for the supervisor to remember to refuse.
+    #[tokio::test]
+    async fn a_peers_reader_outlives_its_dropped_sink() -> Result<(), String> {
+        let (server, mut far) = tokio::io::duplex(1024);
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
+        let (read, write) = tokio::io::split(server);
+        spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
+        let Some(Input::Client(_, sink, _)) = input_rx.recv().await else {
+            return Err("the client must register its sink".to_owned());
+        };
+        drop(sink);
+        tokio::io::AsyncWriteExt::write_all(&mut far, b"{\"method\":\"_yi/open\"}\n")
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(event) = input_rx.recv().await {
+            assert!(
+                !matches!(event, Input::ClientLine(..)),
+                "a line from a dropped client reached the supervisor"
+            );
+        }
+        Ok(())
+    }
+
+    /// Dies when a device unpaired while its handshake was still running keeps its connection:
+    /// the CLI drops the key first, so a peer whose name is gone is never registered.
+    #[tokio::test]
+    async fn a_peer_unpaired_mid_handshake_is_not_registered() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        supervisor.options.home = home_pairing("mid", None)?;
+        let (sink, mut seen) = mpsc::channel(4);
+        let origin = Origin::Peer("phone".to_owned());
+        supervisor.step(Input::Client(7, sink, origin)).await;
+        assert!(!supervisor.clients.contains_key(&7));
+        assert_eq!(seen.recv().await, None, "the sink was kept");
+        Ok(())
+    }
+
+    /// Dies when a paired device can mint a pairing code and so keep a way in after it is
+    /// unpaired: only the host's own machine pairs new devices.
+    #[tokio::test]
+    async fn a_peer_may_not_mint_a_pairing_code_and_a_local_client_is_not_refused_for_it()
+    -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let ((far, mut far_seen), (near, mut near_seen)) = (mpsc::channel(4), mpsc::channel(4));
+        supervisor.clients.extend([(7, far), (8, near)]);
+        supervisor
+            .origins
+            .insert(7, Origin::Peer("phone".to_owned()));
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/pair_code"});
+        supervisor.handle_client_line(7, ask.clone()).await;
+        supervisor.handle_client_line(8, ask).await;
+        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
+        assert!(
+            refused.contains("pairs new devices, so it is refused for phone"),
+            "{refused}"
+        );
+        let local = near_seen.try_recv().map_err(|error| error.to_string())?;
+        assert!(local.contains("dials no relay"), "{local}");
+        Ok(())
+    }
+
+    /// Dies when `_yi/unpair` with no name answers `closed: 0`, which reads as a device that had
+    /// no connection instead of a request that named nobody.
+    #[tokio::test]
+    async fn unpair_without_a_name_is_an_error() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (host, mut told) = mpsc::channel(4);
+        supervisor.clients.insert(1, host);
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": {}});
+        supervisor.handle_client_line(1, line).await;
+        let said = told.try_recv().map_err(|error| error.to_string())?;
+        assert!(said.contains("needs the name of a paired device"), "{said}");
         Ok(())
     }
 

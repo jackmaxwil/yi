@@ -269,6 +269,19 @@ async fn hear<S: AsyncRead + AsyncWrite + Unpin>(
     serde_json::from_slice(buf.get(..len).unwrap_or_default()).map_err(|error| error.to_string())
 }
 
+/// The host's last frame of a pairing: empty when it pinned the device, the reason when it did not.
+async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
+    transport: &mut TransportState,
+    stream: &mut S,
+    text: &[u8],
+) -> Result<(), String> {
+    let mut buf = vec![0u8; FRAME];
+    let len = transport
+        .write_message(text, &mut buf)
+        .map_err(|error| error.to_string())?;
+    send(stream, buf.get(..len).unwrap_or_default()).await
+}
+
 fn remote(state: &HandshakeState) -> Result<NoiseKey, String> {
     let key = state
         .get_remote_static()
@@ -322,6 +335,18 @@ where
             say(&mut transport, &mut stream, me).await?;
             let them = hear(&mut transport, &mut stream).await?;
             let mut list = paired(home);
+            if list
+                .clients
+                .get(&them.name)
+                .is_some_and(|held| held.key != client)
+            {
+                let why = format!(
+                    "a device named {} is already paired; unpair it first or pair under another name",
+                    them.name
+                );
+                answer(&mut transport, &mut stream, why.as_bytes()).await?;
+                return Err(why);
+            }
             let at = crate::daemon::now_ms();
             let entry = PairedClient {
                 key: client,
@@ -330,6 +355,7 @@ where
             };
             list.clients.insert(them.name.clone(), entry);
             save_paired(home, &list)?;
+            answer(&mut transport, &mut stream, &[]).await?;
             Ok(Served::Paired(them.name))
         }
         Some((&OPEN_CONNECT, key)) => {
@@ -409,7 +435,18 @@ where
         .map_err(|error| error.to_string())?;
     let them = hear(&mut transport, &mut stream).await?;
     say(&mut transport, &mut stream, me).await?;
-    Ok((them, host))
+    let frame = recv(&mut stream).await?;
+    let mut buf = vec![0u8; FRAME];
+    let len = transport
+        .read_message(&frame, &mut buf)
+        .map_err(|_| "the pairing failed: the host's verdict did not decrypt".to_owned())?;
+    match buf.get(..len).filter(|why| !why.is_empty()) {
+        Some(why) => Err(format!(
+            "the host refused: {}",
+            String::from_utf8_lossy(why)
+        )),
+        None => Ok((them, host)),
+    }
 }
 
 /// The laptop's half of every later connection: a plaintext stream to the host's daemon.
@@ -620,6 +657,37 @@ mod tests {
             matches!(paired_with, Err(ref why) if why.contains("was used")),
             "{paired_with:?}"
         );
+        Ok(())
+    }
+
+    /// Dies when a second device pairing under a taken name silently replaces the first, which
+    /// would hand the first device's name, and its push registrations, to a stranger's key.
+    #[tokio::test]
+    async fn a_second_device_under_a_taken_name_is_refused_and_the_first_stays() -> TestResult {
+        let host_home = home("dup-host")?;
+        let (first, second) = (home("dup-first")?, home("dup-second")?);
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (served, _) = run_pairing(&host_home, &first, &pairing, &code).await;
+        assert!(served.is_ok());
+        let kept = paired(&host_home);
+        let code = pairing.mint()?;
+        let (served, paired_with) = run_pairing(&host_home, &second, &pairing, &code).await;
+        let sentence =
+            "a device named laptop is already paired; unpair it first or pair under another name";
+        assert!(
+            matches!(served, Err(ref why) if why == sentence),
+            "{:?}",
+            served.err()
+        );
+        assert!(
+            matches!(paired_with, Err(ref why) if why.contains(sentence)),
+            "{paired_with:?}"
+        );
+        assert_eq!(paired(&host_home), kept, "the first device was replaced");
+        let code = pairing.mint()?;
+        let (again, _) = run_pairing(&host_home, &first, &pairing, &code).await;
+        assert!(again.is_ok(), "the same device could not pair again");
         Ok(())
     }
 
