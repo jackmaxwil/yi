@@ -2,7 +2,7 @@
 //! the kitty graphics protocol undecoded, and the mapping of terminal input onto CDP input.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use crate::model::PaneContent;
 const FRAME_ID_BASE: u32 = 0x00F0_0000;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const BAR: &str = "‹ › ↻ ";
+const MAX_LINKED_PAGE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub enum Engine {
     Idle,
@@ -147,6 +148,32 @@ pub struct NotebookPage {
     body: u64,
     _origin: yi_browser::Origin,
     pane: BrowserPane,
+}
+
+pub fn picture_html(path: &std::path::Path) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let too_large = || {
+        std::io::Error::other(format!(
+            "linked page exceeds {MAX_LINKED_PAGE_BYTES} bytes (8 MiB); press its view chip to open it in a browser pane"
+        ))
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_LINKED_PAGE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LINKED_PAGE_BYTES {
+        return Err(too_large());
+    }
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension == "html" {
+        return String::from_utf8(bytes).map_err(std::io::Error::other);
+    }
+    let mime = yi_browser::mime(&path.with_extension(&extension));
+    let data = yi_types::encoding::base64(&bytes);
+    Ok(yi_browser::picture_page(mime, &data))
 }
 
 /// A body's identity, so a redraw of the same display keeps its page.
@@ -758,6 +785,58 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dies with a linked picture drawn as its bytes rather than fitted into its rows, typed as
+    /// the wrong image, or a linked page wrapped as a picture instead of run as itself.
+    #[test]
+    fn a_linked_picture_becomes_a_fitted_page_and_a_linked_page_runs_as_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../runtime/tests/fixtures/documents/checker.png");
+        let png = std::fs::read(&fixtures)?;
+        let html = picture_html(&fixtures)?;
+        let data = format!(
+            "src=\"data:image/png;base64,{}\"",
+            yi_types::encoding::base64(&png)
+        );
+        assert!(
+            html.contains(&data) && html.contains("max-width:100%"),
+            "{html:.80}"
+        );
+        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let page = dir.join("report.HTML");
+        std::fs::write(&page, "<h1>made by the model</h1>")?;
+        assert_eq!(picture_html(&page)?, "<h1>made by the model</h1>");
+        let photo = dir.join("shot.jpeg");
+        std::fs::write(&photo, [0xFF, 0xD8, 0xFF])?;
+        assert!(picture_html(&photo)?.contains("data:image/jpeg;base64,/9j/"));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn linked_pages_refuse_files_over_eight_mib() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-page-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        for name in ["page.html", "picture.png"] {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path)?;
+            file.set_len(8 * 1024 * 1024)?;
+            assert!(picture_html(&path).is_ok(), "{name} at the limit");
+            file.set_len(8 * 1024 * 1024 + 1)?;
+            let Err(error) = picture_html(&path) else {
+                return Err(format!("{name} over the limit was drawn").into());
+            };
+            assert!(error.to_string().contains("8388608"), "{error}");
+        }
+        let Err(error) = picture_html(std::path::Path::new("/dev/zero")) else {
+            return Err("a stream over the limit was drawn".into());
+        };
+        assert!(error.to_string().contains("8388608"), "{error}");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 
     /// A frame reaches kitty as an f=100 transmit on the pane's id and one placement over the
     /// page; the next frame swaps to the other id and deletes the first.

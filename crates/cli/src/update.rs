@@ -37,7 +37,8 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
         Ok((line, binary)) => {
             println!("{line}");
             let synced = sync(&binary);
-            if !line.starts_with("already ") {
+            // Invariant: run by a server's `/update`, the server moves itself once this exits.
+            if !line.starts_with("already ") && !yi_acp::daemon::served_worker() {
                 serve_from(&binary);
             }
             synced
@@ -152,16 +153,7 @@ where
             job.current, release.version
         ));
     }
-    let archive = (job.get)(&release.archive)?;
-    let digest = (job.get)(&release.digest)?;
-    let got = tarball::sha256_hex(&archive);
-    let want = digest_hex(&digest)?;
-    if !got.eq_ignore_ascii_case(&want) {
-        return Err("the release digest does not match".to_owned());
-    }
-    let signature = (job.get)(&release.signature)?;
-    verify_signature(job.home, &archive, &signature, job.signers)?;
-    let unpacked = unpack(&archive)?;
+    let unpacked = verified(&release, job.get, job.home, job.signers)?;
     let mut next = receipt.unwrap_or(InstallReceipt {
         prefix: String::new(),
         version: String::new(),
@@ -182,6 +174,36 @@ where
         release.version,
         prefix.display()
     ))
+}
+
+fn verified<F>(release: &Release, get: &F, home: &Path, signers: &str) -> Result<Unpacked, String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
+    let archive = get(&release.archive)?;
+    let digest = get(&release.digest)?;
+    let got = tarball::sha256_hex(&archive);
+    let want = digest_hex(&digest)?;
+    if !got.eq_ignore_ascii_case(&want) {
+        return Err("the release digest does not match".to_owned());
+    }
+    let signature = get(&release.signature)?;
+    verify_signature(home, &archive, &signature, signers)?;
+    unpack(&archive)
+}
+
+/// The verified `bin/yi` of release `version` for `target`: what `yi daemon send` copies to a
+/// host, so the host itself never reaches the forge.
+pub(crate) fn release_binary(version: &str, target: &str) -> Result<Vec<u8>, String> {
+    let home = absolute_home()?;
+    let base = LATEST
+        .strip_suffix("latest")
+        .ok_or("the release URL moved")?;
+    let body = http_get(&format!("{base}tags/v{version}"))?;
+    let tagged: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|error| error.to_string())?;
+    let release = release_from(&tagged, target)?;
+    Ok(verified(&release, &http_get, &home, SIGNERS)?.binary)
 }
 
 fn older(release: &str, current: &str) -> Result<bool, String> {
@@ -365,13 +387,7 @@ fn local_agent() -> Result<ureq::Agent, String> {
     #[cfg(not(target_os = "macos"))]
     let pem = yi_runtime::roots::system_pem()?;
     let roots = yi_runtime::roots::root_store(&pem)?;
-    let config = ureq::rustls::ClientConfig::builder_with_provider(
-        ureq::rustls::crypto::ring::default_provider().into(),
-    )
-    .with_protocol_versions(&[&ureq::rustls::version::TLS12, &ureq::rustls::version::TLS13])
-    .map_err(|error| error.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = yi_runtime::tls::client_config(roots)?;
     Ok(tarball::agent()
         .tls_config(std::sync::Arc::new(config))
         .build())
@@ -573,25 +589,18 @@ fn publish(dest: &Path, release: &Unpacked, home: &Path, version: &str) -> Resul
 /// Invariant: the Mac binary is cross-linked on Linux and first runs here, so a release that
 /// cannot start stops before the swap instead of replacing a working yi.
 fn probe(new_bin: &Path, version: &str) -> Result<(), String> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the new binary is a different program from this one"
-    )]
-    let output = std::process::Command::new(new_bin)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(io(new_bin))?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    if output.status.success() && said.trim() == format!("yi {version}") {
+    let want = format!("yi {version}");
+    let said = yi_runtime::image::version(new_bin).map_err(|why| {
+        format!(
+            "{} did not start: {why}; yi was left as it is",
+            new_bin.display()
+        )
+    })?;
+    if said == want {
         return Ok(());
     }
-    let error = String::from_utf8_lossy(&output.stderr);
     Err(format!(
-        "the release binary's --version ({}) said {:?}, not \"yi {version}\": {}; yi was left as it is",
-        output.status,
-        said.trim(),
-        error.trim()
+        "the release binary's --version said {said:?}, not \"{want}\"; yi was left as it is"
     ))
 }
 

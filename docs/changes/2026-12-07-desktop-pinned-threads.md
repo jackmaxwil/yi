@@ -1,0 +1,6 @@
+---
+version: 0.1369.0
+issue: Refs #2789
+ledger+: desktop app | a thread is pinned or unpinned from its sidebar row's right-click menu ("Pin to the top", "Unpin" once pinned) or ⌘⇧P on the shown thread, through Yi's own `_yi/pin`; the sidebar heads its projects with a Pinned group of Yi's pins in pin order once Yi answers, a press there opens the thread, the group goes with its last pin or when Yi stops listing the thread, a restart reads the pins back from Yi's list, and the projects below stay newest first (`shell::view::tests::pinned`, the `shell/pinned` scene, T0)
+---
+Yi Desktop can pin chats. Right-click a thread in the sidebar and pick "Pin to the top", or press ⌘⇧P on the thread the window shows; the same menu row reads "Unpin" on a pinned thread, and the same key takes the pin off. Pinned threads sit in a "Pinned" group above the project lists, in the order they were pinned, and a press there opens the thread as any row does. Desktop keeps no pin of its own: it asks Yi's server to pin (`_yi/pin`, the call the console's pin already makes), Yi keeps the pin in its session ledger, and every client, a restarted app included, reads it back from the session list. A thread Yi no longer lists (deleted or archived) leaves the group without a word. The project lists keep their newest-first order; a pinned thread still shows in its project too.

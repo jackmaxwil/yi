@@ -78,6 +78,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         pace: reveal_pace(args),
         follow: configured_follow(),
         assist: native_assist(args),
+        start_notice: crate::last_good_notice(),
     };
     let control = match control(args) {
         Ok(control) => control,
@@ -125,6 +126,23 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
     leave_lane(&session);
     print_resume_hint(&session, &session_name);
     code
+}
+
+/// The console's [`yi_console::Restart`]: only an installed console restarts, as only an installed
+/// server hands over, and only onto a file that answers `--version`; `due` records the yes.
+#[cfg(feature = "tui")]
+fn restart_check(due: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> yi_console::Restart {
+    let (installed, due) = (crate::update::runs_installed(), std::sync::Arc::clone(due));
+    std::sync::Arc::new(move || {
+        let boot = yi_runtime::image::boot();
+        boot.stale().filter(|_| installed)?;
+        let path = boot.path.display();
+        let answered = yi_runtime::image::version(&boot.path).map(drop).map_err(|why| {
+            format!("{path} was replaced, but the new file does not start ({why}); this console keeps running")
+        });
+        due.store(answered.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        Some(answered)
+    })
 }
 
 #[cfg(feature = "tui")]
@@ -206,7 +224,6 @@ pub fn serve_flags(args: &Args) -> Vec<String> {
     flags
 }
 
-#[cfg(feature = "tui")]
 fn ensure_daemon(flags: &[String], socket: &std::path::Path) {
     let _span = yi_types::trace::span("console.ensure_daemon");
     if std::os::unix::net::UnixStream::connect(socket).is_ok() {
@@ -231,6 +248,110 @@ pub fn daemon_socket(args: &Args) -> std::path::PathBuf {
         || crate::home().join(".yi/daemon.sock"),
         std::path::PathBuf::from,
     )
+}
+
+/// `yi attach`: this machine's daemon over stdin and stdout, so `ssh <host> yi attach` is a link to
+/// that host's daemon; the daemon sees one more client.
+pub fn run_attach(args: &Args) -> i32 {
+    let socket = daemon_socket(args);
+    let own = serve_flags(args);
+    let flags = yi_acp::daemon::restart_flags(&socket, &own).unwrap_or(own);
+    ensure_daemon(&flags, &socket);
+    let stream = match std::os::unix::net::UnixStream::connect(&socket) {
+        Ok(stream) => stream,
+        Err(error) => {
+            eprintln!(
+                "yi attach: no daemon answers at {}: {error}",
+                socket.display()
+            );
+            return 1;
+        }
+    };
+    let mut up = match stream.try_clone() {
+        Ok(up) => up,
+        Err(error) => {
+            eprintln!("yi attach: {error}");
+            return 1;
+        }
+    };
+    std::thread::spawn(move || {
+        let _ = pump(std::io::stdin().lock(), &mut up);
+        let _ = up.shutdown(std::net::Shutdown::Write);
+    });
+    match pump(&stream, std::io::stdout().lock()) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("yi attach: {error}");
+            1
+        }
+    }
+}
+
+/// Each chunk is written and flushed as it arrives. On Linux `io::copy` between a pipe and a
+/// socket becomes `splice(2)`, a path the macOS suite never runs, so the relay is plain reads.
+fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::Result<()> {
+    let mut chunk = vec![0_u8; 64 * 1024];
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        to.write_all(chunk.get(..read).unwrap_or_default())?;
+        to.flush()?;
+    }
+}
+
+/// The link `--on HOST` runs for each connect. OpenSSH keeps one connection per host open and
+/// reuses it, so a reconnect costs a channel, not a handshake; host keys are checked as configured.
+#[cfg(feature = "tui")]
+fn workspace_id(root: &std::path::Path) -> Option<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the workspace id lives in the checkout's own git config, read once at console start"
+    )]
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["config", "--local", "--get", "yi.workspace"])
+        .output()
+        .ok()?;
+    let id = String::from_utf8(out.stdout).ok()?;
+    let id = id.trim();
+    (out.status.success() && !id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(feature = "tui")]
+fn ssh_link(host: &str) -> Vec<std::ffi::OsString> {
+    let dir = crate::home().join(".yi/ssh");
+    let control = dir.join("%C");
+    let mut options = [
+        "BatchMode=yes",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mut owner_only = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(owner_only.recursive(true), 0o700);
+    // Incident: OpenSSH refuses a ControlPath of 104 bytes or more outright, and `%C` expands to
+    // 40; a HOME that long gets a connection per dial rather than no connection.
+    let expanded = control.as_os_str().len().saturating_add(38);
+    if expanded < 104 && owner_only.create(&dir).is_ok() {
+        let path = format!("ControlPath={}", control.display());
+        options.extend([
+            "ControlMaster=auto".to_owned(),
+            path,
+            "ControlPersist=10m".to_owned(),
+        ]);
+    }
+    let mut argv: Vec<std::ffi::OsString> = ["ssh", "-T"].map(Into::into).to_vec();
+    for option in options {
+        argv.extend(["-o".into(), option.into()]);
+    }
+    argv.extend(["--", host, "PATH=\"$HOME/.local/bin:$PATH\" exec yi attach"].map(Into::into));
+    argv
 }
 
 pub fn run_serve_command(args: &Args) -> i32 {
@@ -487,7 +608,18 @@ pub fn run_console_command(args: &Args) -> i32 {
         None
     };
     let socket = daemon_socket(args);
-    let ensure = (!args.headless).then(|| {
+    let (remote, root) = match crate::commands::bind::remote(args, |host| {
+        yi_console::client::Dial::Program(ssh_link(host))
+    }) {
+        Ok(Some((host, path))) => (Some(host), path),
+        Ok(None) => (None, effective_cwd(args).display().to_string()),
+        Err(why) => {
+            eprintln!("error: {why}");
+            return 2;
+        }
+    };
+    let remote = remote.as_deref();
+    let ensure = (!args.headless && remote.is_none()).then(|| {
         let args = args.clone();
         let socket = socket.clone();
         std::sync::Arc::new(move || {
@@ -497,15 +629,29 @@ pub fn run_console_command(args: &Args) -> i32 {
             ensure_daemon(&flags, &socket);
         }) as yi_console::client::RespawnDaemon
     });
+    let due = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let options = yi_console::ConsoleOptions {
-        socket,
-        root: effective_cwd(args).display().to_string(),
+        link: remote.map_or_else(
+            || yi_console::client::Dial::Socket(socket.clone()),
+            |host| yi_console::client::Dial::Program(ssh_link(host)),
+        ),
+        version: env!("ARCHITECTURE_VERSION").to_owned(),
+        update_daemon: remote.map_or_else(
+            || "yi update".to_owned(),
+            |host| format!("ssh {host} yi update"),
+        ),
+        root,
         autostart: !args.headless,
         auto_side: config()
             .console
             .as_ref()
             .and_then(|console| console.auto_side)
             .unwrap_or(true),
+        auto_watch: config()
+            .console
+            .as_ref()
+            .and_then(|console| console.auto_watch)
+            .unwrap_or(false),
         title,
         open_apps: config()
             .open
@@ -528,17 +674,23 @@ pub fn run_console_command(args: &Args) -> i32 {
         engine: configured_engine(),
         chrome_pin: chrome_pin(),
         home: std::env::var("HOME").ok(),
+        remote: remote.map(|host| yi_console::model::RemoteHome {
+            host: host.to_owned(),
+            ssh: host.to_owned(),
+            workspace: workspace_id(&effective_cwd(args)),
+        }),
         theme: config().theme.clone(),
         ensure_daemon: ensure,
+        restart: Some(restart_check(&due)),
     };
     let control = match control(args) {
         Ok(control) => control,
         Err(code) => return code,
     };
-    if !args.headless {
+    if !args.headless && remote.is_none() {
         let own = serve_flags(args);
-        let flags = yi_acp::daemon::restart_flags(&options.socket, &own).unwrap_or(own);
-        ensure_daemon(&flags, &options.socket);
+        let flags = yi_acp::daemon::restart_flags(&socket, &own).unwrap_or(own);
+        ensure_daemon(&flags, &socket);
     }
     if args.headless {
         let script = match load_drive_script(&args.keys, yi_console::parse_script) {
@@ -556,7 +708,16 @@ pub fn run_console_command(args: &Args) -> i32 {
         };
         return yi_console::run_headless(&options, drive);
     }
-    yi_console::run_console(&options, control)
+    let code = yi_console::run_console(&options, control);
+    if !due.load(std::sync::atomic::Ordering::SeqCst) {
+        return code;
+    }
+    // Invariant: the console has given the terminal back, so the file it becomes takes it over.
+    eprintln!(
+        "error: {}",
+        yi_runtime::image::exec(std::env::args_os().skip(1))
+    );
+    1
 }
 
 #[cfg(feature = "tui")]
@@ -637,6 +798,34 @@ mod tests {
             super::follow_mode(Some(FollowMode::Slide), || Some(true)),
             FollowMode::Slide
         );
+    }
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture is a real checkout, made and configured by git itself"
+    )]
+    fn a_joined_console_carries_the_checkouts_own_workspace_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/yi-workspace-id-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(args)
+                .output()
+        };
+        git(&["init", "-q"])?;
+        let bare = super::workspace_id(&dir);
+        git(&["config", "--local", "yi.workspace", "ws-7f3a"])?;
+        let bound = super::workspace_id(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(bare, None);
+        assert_eq!(bound.as_deref(), Some("ws-7f3a"));
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     #[test]

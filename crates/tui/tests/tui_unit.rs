@@ -1858,6 +1858,8 @@ fn antecedent(cell: &Cell) -> Option<&'static str> {
         | Cell::Explored(_)
         | Cell::Advisory { .. }
         | Cell::Notice { .. }
+        | Cell::Hosts { .. }
+        | Cell::SecretOutcome { .. }
         | Cell::Footer { .. }
         | Cell::Rule { .. }
         | Cell::Divider => None,
@@ -2693,6 +2695,7 @@ fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
         elapsed_ms: 0,
         calls: 1,
         details: serde_json::Value::Null,
+        pictures: Vec::new(),
     };
     let lines = cell.lines(80, &theme, TranscriptMode::Thinking, 0);
     let spans: Vec<&Span<'_>> = lines.iter().flat_map(|l| &l.spans).collect();

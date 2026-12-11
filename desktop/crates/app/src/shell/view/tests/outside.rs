@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use yd_core::command::tools::{container, plugin, remote, service};
+use yd_core::command::tools::{container, plugin, remote, service, web};
 use yd_core::feed::{
     CONTAINERS, DAEMONS, FILES, FeedEvent, Pointer, REMOTE, REPORT, ScreenInput, SourceCmd,
     TERMINAL, WEB,
 };
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{FeedId, PaneId, RowId, SettingKey};
+use yd_core::ids::{FeedId, PaneId, RowId, SettingKey, ThreadId};
 use yd_core::inbox::inbox;
 use yd_core::msg::Msg;
-use yd_core::pane::PaneKind;
+use yd_core::pane::{PaneKind, Place};
 use yd_core::row::{Row, Value};
 use yd_core::settings::schema::SettingValue;
 use yd_core::settings::store::SettingsMsg;
@@ -35,12 +35,12 @@ use crate::start::{self, Files};
 const FRAME: &[u8] = include_bytes!("../../../../../ui/src/screen/surface/quad.png");
 /// A plugin that counts its runs in its store and shows the count.
 const COUNTER: &str = r#"
-local pane = require("@yi/pane")
-return { view = function(ctx)
-    local n = (ctx.store.get("runs") or 0) + 1
-    ctx.store.set("runs", n)
-    return { pane.stat("Runs", n) }
-end }
+const pane = require("@yi/pane");
+module.exports = { view(ctx) {
+    const n = (ctx.store.get("runs") || 0) + 1;
+    ctx.store.set("runs", n);
+    return [pane.stat("Runs", n)];
+} };
 "#;
 /// `launchctl list`, as recorded on a Mac that runs Yi's server.
 const SERVICES: &str = "PID\tStatus\tLabel\n4412\t0\tcom.yi.serve\n-\t0\tcom.apple.Finder\n";
@@ -456,6 +456,112 @@ fn closing_the_last_web_or_report_pane_stops_its_browser() -> Check {
     Ok(())
 }
 
+/// Dies with the old address in the bar over a blank page: the last Browser pane closed and
+/// stopped its browser, and the one reopened from the Panes panel never asked for the page.
+#[test]
+fn a_browser_reopened_after_its_last_pane_closed_opens_its_address_again() -> Check {
+    let (mut runtime, asks) = sourced("shell/everything")?;
+    let url = "http://localhost:5173/upload";
+    let page = Row::new("page:0").text("url", url);
+    runtime.update(move |win, _| dispatch(win, Msg::Feed(WEB, FeedEvent::Upsert(page.clone()))));
+    rest(&mut runtime);
+    while let Ok(pane) = pane_of(&runtime, PaneKind::Web) {
+        runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Close(pane))));
+        rest(&mut runtime);
+    }
+    assert!(
+        asks.borrow().contains(&(WEB, SourceCmd::Close)),
+        "not stopped"
+    );
+    asks.borrow_mut().clear();
+    let show = picker::show(PaneKind::Web).ok_or("no show command")?;
+    run(&mut runtime, Run::new(show));
+    let opened: Vec<_> = asks
+        .borrow()
+        .iter()
+        .filter_map(|(feed, ask)| match ask {
+            SourceCmd::Run(run) if *feed == WEB && run.command == web::OPEN => run.text.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [url], "the reopened Browser asks for its page once");
+    let web = pane_of(&runtime, PaneKind::Web)?;
+    let hub = runtime.state.hub.try_borrow()?;
+    let kept = hub.panes.get::<yd_panes::web::pane::State>(Some(web));
+    assert!(
+        kept.is_some(),
+        "the browser started with no screen to draw to"
+    );
+    Ok(())
+}
+
+/// A way out of sight and back: another tab in front, or another session shown.
+#[derive(Clone)]
+enum Turn {
+    Front(PaneId),
+    Session(ThreadId),
+}
+
+/// Dies with the page gone, a stopped browser behind a stale picture, when the Browser pane
+/// waits behind another tab or the person looks at another session and comes back.
+#[test]
+fn a_browser_page_lives_on_while_its_pane_is_out_of_sight() -> Check {
+    let (mut runtime, asks) = sourced("shell/everything")?;
+    let seated = pane_of(&runtime, PaneKind::Web)?;
+    runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Close(seated))));
+    let show = picker::show(PaneKind::Web).ok_or("no show command")?;
+    run(&mut runtime, Run::new(show));
+    let web = pane_of(&runtime, PaneKind::Web)?;
+    asks.borrow_mut().clear();
+    let page = Row::new("page:0").text("url", "http://localhost:5173/");
+    runtime.update(move |win, _| dispatch(win, Msg::Feed(WEB, FeedEvent::Upsert(page.clone()))));
+    let screen = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let state = hub.panes.get::<yd_panes::web::pane::State>(Some(web));
+        state.ok_or("the pane keeps no screen")?.screen.clone()
+    };
+    screen.push_png(FRAME)?;
+    rest(&mut runtime);
+    let terminal = pane_of(&runtime, PaneKind::Terminal)?;
+    let place = Place::Shelf;
+    runtime.update(move |win, _| dispatch(win, Msg::Grid(GridMsg::Place { pane: web, place })));
+    let (home, other) = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let shown = yd_ui::shown::thread(&hub, root::MAIN).map(|t| t.id.clone());
+        let others = hub.model.wire.listed().into_iter().map(|t| t.id.clone());
+        let other = others.into_iter().find(|id| Some(id) != shown.as_ref());
+        (
+            shown.ok_or("no session shown")?,
+            other.ok_or("one session")?,
+        )
+    };
+    let drawn = |runtime: &Runtime<Win>| -> Result<bool, Box<dyn Error>> {
+        let hub = runtime.state.hub.try_borrow()?;
+        Ok(hub.model.grid.window_of(web).is_some())
+    };
+    let turns = [
+        (Turn::Front(terminal), Turn::Front(web)),
+        (Turn::Session(other), Turn::Session(home)),
+    ];
+    for (hide, back) in turns {
+        for (turn, seen) in [(hide, false), (back, true)] {
+            runtime.update(move |win, _| match turn.clone() {
+                Turn::Front(pane) => dispatch(win, Msg::Grid(GridMsg::Front(pane))),
+                Turn::Session(id) => yd_ui::shown::show(win, id),
+            });
+            rest(&mut runtime);
+            assert_eq!(drawn(&runtime)?, seen, "the Browser pane drawn");
+        }
+    }
+    let closed = asks.borrow().contains(&(WEB, SourceCmd::Close));
+    assert!(
+        !closed,
+        "the page's browser stopped while its pane was kept"
+    );
+    assert_eq!(screen.size(), Some((40, 30)), "the page's picture is kept");
+    Ok(())
+}
+
 /// A window whose plugin folder is the test's own, holding one plugin, with its Script pane
 /// shown.
 fn plugged(name: &str) -> Result<(Runtime<Win>, Asked, PathBuf), Box<dyn Error>> {
@@ -463,7 +569,7 @@ fn plugged(name: &str) -> Result<(Runtime<Win>, Asked, PathBuf), Box<dyn Error>>
     let plugin = dir.join("panes/counter");
     std::fs::create_dir_all(&plugin)?;
     std::fs::write(plugin.join("plugin.json"), r#"{"name": "counter"}"#)?;
-    std::fs::write(plugin.join("pane.luau"), COUNTER)?;
+    std::fs::write(plugin.join("pane.js"), COUNTER)?;
     let mut runtime = unframed("shell/everything")?;
     start::files(
         &mut *runtime.state.hub.try_borrow_mut()?,
@@ -482,7 +588,7 @@ fn a_plugin_folder_loads_draws_its_stat_and_a_changed_file_redraws_with_its_stat
     let words = inside(&runtime, &key)?;
     assert!(words.iter().any(|said| said == "Runs"), "{words:?}");
     assert!(words.contains(&"live · version 1".to_owned()), "{words:?}");
-    let source = dir.join("panes/counter/pane.luau");
+    let source = dir.join("panes/counter/pane.js");
     let before = std::fs::metadata(&source)?.modified()?;
     std::fs::write(&source, COUNTER.replace("\"Runs\"", "\"Runs so far\""))?;
     let file = std::fs::File::options().write(true).open(&source)?;
@@ -514,7 +620,7 @@ fn open_source_on_a_plugins_number_reads_its_file_from_the_panes_folder() -> Che
         ours.map(|(_, ask)| ask.clone()).collect()
     };
     let panes = canon(&dir.join("panes"));
-    let source = canon(&dir.join("panes/counter/pane.luau"));
+    let source = canon(&dir.join("panes/counter/pane.js"));
     let named = files.iter().any(|ask| match ask {
         SourceCmd::Readable(folder) => canon(folder) == panes,
         _ => false,

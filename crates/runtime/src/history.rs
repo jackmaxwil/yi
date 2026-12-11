@@ -79,7 +79,7 @@ fn repo_of(cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()))
 }
 
-fn session_dirs(sessions_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn session_dirs(sessions_dir: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(sessions_dir)
         .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
         .unwrap_or_default();
@@ -320,6 +320,15 @@ impl Index {
 /// Incident: every kernel kept its own copy of the repo's session text, and each query cloned
 /// all of it; one corpus per process, shared by reference, holds it once.
 static SHARED: LazyLock<Arc<Corpus>> = LazyLock::new(Arc::default);
+
+/// Every session directory, for the session tools' all-sessions scope.
+pub fn all_sessions(sessions_dir: &Path) -> RepoSessions {
+    let mut found = RepoSessions::default();
+    for dir in session_dirs(sessions_dir) {
+        found.files.extend(jsonl_files(&dir));
+    }
+    found
+}
 
 impl Corpus {
     pub fn sessions(&self, sessions_dir: &Path, cwd: &Path) -> RepoSessions {

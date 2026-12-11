@@ -853,6 +853,30 @@ fn slash_compact_keeps_cancel_responsive() -> TestResult {
     client.finish()
 }
 
+/// A session started with its own system text refuses `/reload` and says why, since a load from
+/// disk would drop that text; a mistyped form gets the usage line, not a reload.
+#[test]
+fn reload_refuses_a_session_with_its_own_system_text() -> TestResult {
+    let dir = temp_dir("reload-system")?;
+    let flags = ["--model", "faux/faux-1", "--system", "be terse"];
+    let mut client = AcpClient::spawn_with(&dir, &flags)?;
+    let session = new_faux_session(&mut client, &dir)?;
+    let mut slash = |id: &str, line: &str| -> Result<Option<String>, Box<dyn Error>> {
+        let frames =
+            client.request(id, "_yi/slash", json!({"sessionId": session, "line": line}))?;
+        Ok(frames
+            .last()
+            .and_then(|frame| frame["result"]["text"].as_str().map(str::to_owned)))
+    };
+    let refused = "/reload refused: this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead; nothing was reloaded";
+    assert_eq!(slash("r", "reload")?.as_deref(), Some(refused));
+    assert_eq!(
+        slash("m", "reload everything")?.as_deref(),
+        Some(yi_runtime::image::USAGE)
+    );
+    client.finish()
+}
+
 pub(crate) fn new_faux_session(
     client: &mut AcpClient,
     dir: &std::path::Path,
@@ -1032,6 +1056,7 @@ fn yi_event_stream_is_lossless_for_a_faux_turn() -> TestResult {
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
         assist: None,
+        start_notice: None,
     };
     let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
     let mut app = yi_tui::app::App::new(options, theme, yi_tui::keymap::default_keymap(), 80);
@@ -1927,9 +1952,9 @@ pub(crate) fn transcript_has(dir: &std::path::Path, text: &str) -> Result<bool, 
 
 /// Dies on an ask left unanswered when the client hangs up: the ask waited on stdin forever, the
 /// runtime's drop waited on the ask, and `yi acp` never exited (every bash ask on Linux).
-#[test]
-fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
-    let dir = temp_dir("hangup-ask")?;
+/// A worker whose one turn waits on a write ask nobody answers.
+fn an_open_ask(tag: &str) -> Result<(Scratch, AcpClient), Box<dyn Error>> {
+    let dir = temp_dir(tag)?;
     let script = faux_script(
         &dir,
         &[
@@ -1944,27 +1969,52 @@ fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
         "session/set_config_option",
         json!({"sessionId": session_id, "configId": "mode", "type": "id", "value": "ask"}),
     )?;
-    prompt(
-        &mut client,
-        "p",
-        &session_id,
-        json!([{"type": "text", "text": "tidy"}]),
-    )?;
+    let tidy = json!([{"type": "text", "text": "tidy"}]);
+    prompt(&mut client, "p", &session_id, tidy)?;
     client.read_until(|frame| frame["method"] == "session/request_permission")?;
+    Ok((dir, client))
+}
+
+#[test]
+fn a_client_that_hangs_up_on_an_ask_lets_the_agent_exit() -> TestResult {
+    let (dir, mut client) = an_open_ask("hangup-ask")?;
     drop(client.stdin.take());
-    let child = &mut client.child.0;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while child.try_wait()?.is_none() {
-        if std::time::Instant::now() > deadline {
-            child.kill()?;
-            return Err("yi acp still running 20 s after stdin closed on an open ask".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    crate::serve_signals::exit_within(&mut client.child.0, Duration::from_secs(20))?;
     assert!(
         !dir.join("note.txt").exists(),
         "an unanswered ask is a refusal"
     );
+    Ok(())
+}
+
+/// Dies with a worker a service manager's SIGTERM kills: with its input still open it must end
+/// as a closed input ends it, the open ask refused, the file whole, exit 0.
+#[test]
+fn a_sigterm_settles_a_worker_with_an_ask_open() -> TestResult {
+    settled_by("TERM")
+}
+
+/// Dies with Ctrl-C left at its default kill on a worker run in the foreground.
+#[test]
+fn a_sigint_settles_a_worker_with_an_ask_open() -> TestResult {
+    settled_by("INT")
+}
+
+fn settled_by(name: &str) -> TestResult {
+    let (dir, mut client) = an_open_ask(&format!("sig{name}-ask"))?;
+    let child = &mut client.child.0;
+    crate::serve_signals::signal(&child.id().to_string(), name)?;
+    let code = crate::serve_signals::exit_within(child, Duration::from_secs(20))?;
+    assert_eq!(
+        code,
+        Some(0),
+        "SIG{name} ends a worker as a closed input does"
+    );
+    assert!(!dir.join("note.txt").exists(), "an open ask is refused");
+    let stored = crate::session_files::first_session_file(&dir.join("sessions"))?;
+    for line in std::fs::read_to_string(stored)?.lines() {
+        serde_json::from_str::<Value>(line)?;
+    }
     Ok(())
 }
 
@@ -2672,6 +2722,39 @@ fn why_answers_for_a_committed_edit_and_an_unknown_extension_is_not_found() -> T
         refused["error"]["code"], -32601,
         "an extension nothing handles is not found, even with no session named: {refused}"
     );
+    client.finish()
+}
+
+/// A far client shares no disk with the host: `_yi/read` is its one way to open a file or list a
+/// folder, through the session's resolver, and an address out of the workspace is refused by name.
+#[test]
+fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
+    let dir = temp_dir("read")?;
+    std::fs::create_dir_all(dir.join("src/bin"))?;
+    std::fs::write(dir.join("src/lib.rs"), "")?;
+    std::fs::write(dir.join("notes.txt"), "notes\n")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut read = |id: &str, address: &str| -> Result<Value, Box<dyn Error>> {
+        let asked = json!({"sessionId": session_id, "address": address});
+        let frames = client.request(id, "_yi/read", asked)?;
+        Ok(frames.last().ok_or("no reply")?.clone())
+    };
+    let file = read("3", "local://notes.txt")?;
+    assert_eq!(file["result"]["text"], "notes\n", "{file}");
+    let folder = read("4", "local://src/")?;
+    assert_eq!(folder["result"]["text"], "bin/\nlib.rs", "{folder}");
+    // The harness HOME sits inside this workspace, so the session's broker refuses its top.
+    let top = read("7", "local://.")?;
+    let refused = top["error"]["message"].as_str().unwrap_or_default();
+    let named =
+        refused.starts_with("Permission denied") && refused.contains("holds a key store below it");
+    assert!(named && refused.contains("one at a time"), "{top}");
+    let escaped = read("5", "local://../notes.txt")?;
+    let refused = escaped["error"]["message"].as_str().unwrap_or_default();
+    assert!(refused.contains("outside the workspace"), "{escaped}");
+    let bare = read("6", "notes.txt")?;
+    assert!(bare["error"]["message"].is_string(), "{bare}");
     client.finish()
 }
 
@@ -3477,7 +3560,7 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             refused = refused.saturating_add(1);
         }
     }
-    assert_eq!(refused, 21, "every recorded refusal");
+    assert_eq!(refused, 23, "every recorded refusal");
     client.finish()
 }
 
@@ -4885,5 +4968,131 @@ fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
         "the fork read the copy: {frames}"
     );
     assert_eq!(deploy, "kept: true\n", "the fork wrote the copy: {frames}");
+    Ok(())
+}
+
+/// A `session/prompt` carrying `_meta.yi.requestId`, read until its own answer; that answer.
+fn prompt_once(
+    client: &mut AcpClient,
+    (id, session_id): (&str, &str),
+    request_id: &str,
+    text: &str,
+) -> Result<Value, Box<dyn Error>> {
+    client.send(&json!({
+        "jsonrpc": "2.0", "id": id, "method": "session/prompt",
+        "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": text}],
+            "_meta": {"yi": {"requestId": request_id}}},
+    }))?;
+    let frames = read_allowing(client, |frame| {
+        frame["id"] == id && frame.get("method").is_none()
+    })?;
+    let answer = frames.last().cloned().ok_or("no answer")?;
+    match answer.get("result") {
+        Some(_) => Ok(answer),
+        None => Err(format!("{id} refused: {answer}").into()),
+    }
+}
+
+/// The `user` messages the session file holds whose text is `text`.
+fn saved_prompts(dir: &std::path::Path, text: &str) -> Result<usize, Box<dyn Error>> {
+    let saved = first_session_text(&dir.join("sessions"))?;
+    let entries = saved
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    Ok(entries
+        .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+        .filter(|entry| {
+            entry["message"]
+                .to_string()
+                .contains(&format!("\"{text}\""))
+        })
+        .count())
+}
+
+/// Dies with a resent prompt running twice, or a new request id read as a resend: the repeat is
+/// answered with the first answer's message id, and the same words under a new id run again.
+#[test]
+fn a_prompt_resent_with_its_request_id_is_answered_once() -> TestResult {
+    let dir = temp_dir("request-id")?;
+    let replies = [
+        json!({"text": "hi"}),
+        json!({"text": "hi"}),
+        json!({"text": "hi"}),
+    ];
+    let script = faux_script(&dir, &replies)?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = strict_session(&mut client, &dir)?;
+    let first = prompt_once(&mut client, ("p1", &session_id), "r1", "say hello")?;
+    read_allowing(&mut client, is_idle)?;
+    let again = prompt_once(&mut client, ("p2", &session_id), "r1", "say hello")?;
+    assert_eq!(
+        again["result"], first["result"],
+        "the resend was not answered as the first"
+    );
+    let other = prompt_once(&mut client, ("p3", &session_id), "r2", "say hello")?;
+    let ids = (&other["result"]["messageId"], &first["result"]["messageId"]);
+    assert_ne!(ids.0, ids.1, "a new request id was answered as a resend");
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    assert_eq!(saved_prompts(&dir, "say hello")?, 2, "r1 once, r2 once");
+    Ok(())
+}
+
+/// Dies with a worker that forgot, on restart, which request ids it had inserted: the record the
+/// first worker wrote beside the message is what the second one answers the resend from.
+#[test]
+fn a_resent_prompt_is_answered_once_across_a_worker_restart() -> TestResult {
+    let dir = temp_dir("request-id-restart")?;
+    let script = faux_script(&dir, &[json!({"text": "hi"}), json!({"text": "hi"})])?;
+    let faux = ["--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &faux)?;
+    let session_id = strict_session(&mut client, &dir)?;
+    let first = prompt_once(&mut client, ("p1", &session_id), "r1", "say hello")?;
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    let mut client = AcpClient::spawn_with(&dir, &faux)?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let cwd = dir.display().to_string();
+    let resume = json!({"sessionId": session_id, "cwd": cwd});
+    client.request("resume", "session/resume", resume)?;
+    let again = prompt_once(&mut client, ("p2", &session_id), "r1", "say hello")?;
+    assert_eq!(
+        again["result"], first["result"],
+        "the resend was not answered as the first"
+    );
+    prompt_once(&mut client, ("p3", &session_id), "r2", "say bye")?;
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    assert_eq!(saved_prompts(&dir, "say hello")?, 1, "the resend ran again");
+    Ok(())
+}
+
+/// Dies with a resend of a prompt still queued behind a running turn queued a second time: it is
+/// answered with the first answer, place included, and the words run once.
+#[test]
+fn a_resent_prompt_still_queued_is_answered_with_its_first_place() -> TestResult {
+    let dir = temp_dir("request-id-queued")?;
+    let (script, go) = hold_script(&dir, &["one", "two", "three"])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--model", "faux/faux-1", "--yolo", "--faux", &script],
+    )?;
+    let session_id = strict_session(&mut client, &dir)?;
+    held_turn(&mut client, &session_id)?;
+    let first = prompt_once(&mut client, ("q1", &session_id), "r1", "after that")?;
+    assert_eq!(first["result"]["queuePlace"], 1, "not queued: {first}");
+    let again = prompt_once(&mut client, ("q2", &session_id), "r1", "after that")?;
+    assert_eq!(
+        again["result"], first["result"],
+        "the resend was not answered as the first"
+    );
+    std::fs::write(&go, "")?;
+    read_allowing(&mut client, is_idle)?;
+    client.finish()?;
+    assert_eq!(
+        saved_prompts(&dir, "after that")?,
+        1,
+        "the resend queued again"
+    );
     Ok(())
 }

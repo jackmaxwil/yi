@@ -368,6 +368,7 @@ pub fn layout_chat(
             Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
             Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
             Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
+            Some(Bottom::Secret(view)) => Some(view.lines(width, &theme)),
             None => app.composer.assist_lines(width),
         }
     };
@@ -696,6 +697,29 @@ fn follow_column(app: &mut App, live: Vec<Line<'static>>, above: usize, height: 
     Followed { rows, cells, more }
 }
 
+fn ordinal_rows(
+    shown: &[Line<'_>],
+    cells: &[(usize, Chip)],
+    matches: impl Fn(&Span<'_>) -> bool,
+) -> Vec<Option<(usize, usize)>> {
+    let mut ordinals = std::collections::BTreeMap::<usize, usize>::new();
+    let mut rows: Vec<_> = shown
+        .iter()
+        .zip(cells)
+        .map(|(line, (cell, _))| {
+            if !line.spans.iter().any(&matches) {
+                return None;
+            }
+            let ordinal = ordinals.entry(*cell).or_insert(0);
+            let row = Some((*cell, *ordinal));
+            *ordinal = ordinal.saturating_add(1);
+            row
+        })
+        .collect();
+    rows.resize(shown.len(), None);
+    rows
+}
+
 /// Transcript and live frame scroll as one column; `scroll` zero follows the turn, above holds.
 pub fn paint_pane(
     app: &mut App,
@@ -782,6 +806,43 @@ pub fn paint_pane(
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
+    let session_rows = ordinal_rows(&shown, &cells, |span| {
+        span.content.contains(crate::hits::SESSION_ACTION_PREFIX)
+    });
+    let offer_style = if theme.result_color {
+        theme.user_style().patch(theme.accent_style())
+    } else {
+        theme.accent_style()
+    };
+    // A scrolled window starts mid-card, so an offer's place is read from the number its own row
+    // carries ([n], two rows an offer), not counted from the first row shown.
+    let mut offer_rows: Vec<Option<(usize, usize)>> = shown
+        .iter()
+        .zip(&cells)
+        .map(|(line, (cell, _))| {
+            let span = line.spans.iter().find(|span| {
+                span.style == offer_style
+                    && (span.content.starts_with(crate::hits::OFFER_HERE_PREFIX)
+                        || span.content.starts_with(crate::hits::OFFER_NEW_PREFIX))
+            })?;
+            let number: usize = span
+                .content
+                .rsplit_once('[')?
+                .1
+                .strip_suffix(']')?
+                .parse()
+                .ok()?;
+            let new = span.content.starts_with(crate::hits::OFFER_NEW_PREFIX);
+            Some((
+                *cell,
+                number
+                    .saturating_sub(1)
+                    .saturating_mul(2)
+                    .saturating_add(usize::from(new)),
+            ))
+        })
+        .collect();
+    offer_rows.resize(shown.len(), None);
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {
@@ -789,6 +850,8 @@ pub fn paint_pane(
         left: area.left(),
         blank: shown.is_empty().then(|| u16::try_from(above).unwrap_or(0)),
         rows,
+        sessions: session_rows,
+        offers: offer_rows,
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {

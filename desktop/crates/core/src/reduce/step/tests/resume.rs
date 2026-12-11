@@ -219,11 +219,25 @@ fn a_reconnect_resumes_the_threads_a_view_shows_and_no_other() -> Check {
         latency: None,
     };
     let effects = step(&mut model, Msg::Wire(up));
-    assert_eq!(
-        resumes(&effects)?,
-        [json!({"sessionId": shown, "cwd": "$OTHER", "replayFrom": 0,
-            "_meta": {"yi": {"replayUpdates": false, "shows": true}}})]
+    let resumed = [json!({"sessionId": shown, "cwd": "$OTHER", "replayFrom": 0,
+        "_meta": {"yi": {"replayUpdates": false, "shows": true}}})];
+    assert_eq!(resumes(&effects)?, resumed);
+    // A server that hands its socket to a new build (`/update`, `/reload all`) closes every
+    // connection; the next one, to the new build, resumes the same view again.
+    let handed = Down::Closed("the daemon closed the socket".to_owned());
+    step(
+        &mut model,
+        Msg::Wire(WireEvent::Down {
+            at: Millis(12),
+            why: handed,
+        }),
     );
+    let newer = WireEvent::Up {
+        at: Millis(14),
+        server: "0.1042.0".to_owned(),
+        latency: None,
+    };
+    assert_eq!(resumes(&step(&mut model, Msg::Wire(newer)))?, resumed);
     Ok(())
 }
 
