@@ -170,6 +170,7 @@ impl Table<'_> {
     fn cell(&self, framed: bool, at: usize, inner: El) -> El {
         let cell = match (framed, at) {
             (true, 0) => row().w(MARK).justify_center(),
+            (true, 1) if self.narrow() => row().grow(1.0).px(9.0),
             (true, 1) => row().grow(3.0).max_w(NAME).px(9.0),
             (true, 2) => row().w(STATE).px(9.0),
             (true, 3) => row().grow(7.0).px(9.0),
@@ -185,6 +186,12 @@ impl Table<'_> {
             .py(pad)
             .border_sides([0.0, edge, 0.0, 0.0], self.line())
             .child(inner)
+    }
+
+    /// Incident: at a phone's width the name was cut to its first letter beside an empty Now.
+    /// A finger's window gives Now's room to the name; the child's own chat says what it does.
+    fn narrow(&self) -> bool {
+        yd_ui::theme::scale::HIT.of(self.tokens) > 0.0
     }
 
     /// Invariant: words typed for one asking child never move to another's row. The field is on
@@ -361,7 +368,10 @@ impl Table<'_> {
             .child(self.cell(framed, 0, lead))
             .child(self.cell(framed, 1, named))
             .child(self.cell(framed, 2, state))
-            .child(self.cell(framed, 3, self.doing(&key, agent, standing)))
+            .children(
+                (!(framed && self.narrow()))
+                    .then(|| self.cell(framed, 3, self.doing(&key, agent, standing))),
+            )
             .child(time)
     }
 
@@ -454,10 +464,15 @@ impl Table<'_> {
             if over { "Result" } else { "Now" },
             "Time",
         ];
-        let cells = titles.into_iter().enumerate().map(|(at, title)| {
-            let words = text(title).font(LABEL).color(colour(self.tokens.dim));
-            self.cell(true, at, words)
-        });
+        let shown = |(at, _): &(usize, &str)| *at != 3 || !self.narrow();
+        let cells = titles
+            .into_iter()
+            .enumerate()
+            .filter(shown)
+            .map(|(at, title)| {
+                let words = text(title).font(LABEL).color(colour(self.tokens.dim));
+                self.cell(true, at, words)
+            });
         row()
             .key(format!("{key}.table-header"))
             .w_full()

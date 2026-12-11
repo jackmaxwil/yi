@@ -1,7 +1,7 @@
 //! A window too narrow for a grid: one pane drawn at a time, the fill following the keys, and
 //! the two panels each session used last kept for the bar between Chat and All.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{PaneId, ThreadId, WindowId};
@@ -60,7 +60,6 @@ pub enum Screen {
 pub struct One {
     pub screen: Screen,
     bars: BTreeMap<Option<ThreadId>, Bar>,
-    seen: BTreeSet<(Option<ThreadId>, PaneKind)>,
     /// The safe area and keyboard a scene poses for a picture: top, right, bottom, left, then
     /// the keyboard, in window points. With none the host's own are read.
     pub insets: Option<([f32; 4], f32)>,
@@ -73,18 +72,10 @@ impl One {
         bar.copied().unwrap_or_default()
     }
 
-    /// A panel of `kind` was put in front in the session `thread`: it has been seen, and it is
-    /// the bar's most recently used. A chat takes no slot: Chat has the bar's first button.
+    /// A panel of `kind` was put in front in the session `thread`: it is that bar's most
+    /// recently used.
     pub fn used(&mut self, thread: Option<ThreadId>, kind: PaneKind) {
-        if kind != PaneKind::Chat {
-            self.bars.entry(thread.clone()).or_default().used(kind);
-            self.seen.insert((thread, kind));
-        }
-    }
-
-    /// Whether a panel of `kind` has been in front in the session `thread`.
-    pub fn seen(&self, thread: Option<&ThreadId>, kind: PaneKind) -> bool {
-        self.seen.contains(&(thread.cloned(), kind))
+        self.bars.entry(thread).or_default().used(kind);
     }
 }
 
@@ -156,10 +147,26 @@ pub fn keep(win: &mut Win) -> bool {
         .is_some()
 }
 
-/// A thread was picked from the list: the window goes to that session's own chat.
+/// A thread was picked from the list: a narrow window goes to that session's own chat.
+/// Incident: this took the keys from the focused pane of every window, a Mac's grid too.
 pub fn opened(win: &mut Win) {
-    super::grip(win, |grip| grip.focus = None);
-    change(win, |one| one.screen = Screen::Pane);
+    let narrow = win.hub.try_borrow().ok();
+    if narrow.is_some_and(|hub| of(&hub, win.window).is_some()) {
+        super::grip(win, |grip| grip.focus = None);
+        change(win, |one| one.screen = Screen::Pane);
+    }
+}
+
+/// Whether `Fill` said of `pane` would give a narrow window its grid back: it fills already.
+pub(super) fn fills(win: &Win, pane: PaneId) -> bool {
+    let hub = win.hub.try_borrow().ok();
+    hub.is_some_and(|hub| {
+        let grid = &hub.model.grid;
+        let front = grid
+            .window(win.window)
+            .and_then(|found| found.layout.front(pane));
+        of(&hub, win.window).is_some() && front.is_some() && grid.fills(win.window) == front
+    })
 }
 
 /// The pane with the keys is the one a narrow window draws: the screen goes back to it and its

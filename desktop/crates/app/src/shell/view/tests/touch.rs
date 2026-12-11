@@ -3,8 +3,9 @@
 use super::*;
 
 /// Every scene drawn the way a phone draws it.
-const PHONE: [&str; 5] = [
+const PHONE: [&str; 6] = [
     "shell/thread-list",
+    "shell/narrow",
     "shell/narrow-approval",
     "shell/narrow-keyboard",
     "shell/narrow-all",

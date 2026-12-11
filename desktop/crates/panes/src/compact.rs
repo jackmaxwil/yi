@@ -4,14 +4,17 @@
 use rune::{
     Cursor, Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, row, text,
 };
+use yd_core::grid::step::GridMsg;
 use yd_core::ids::{PaneId, WindowId};
+use yd_core::kind::Kind;
+use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::icon_of;
 use yd_ui::grid_view::view::narrow::{self, One, Screen};
-use yd_ui::grid_view::view::{bare, focused, show_pane, tabs_of};
+use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
 use yd_ui::kit::icons::glyph;
 use yd_ui::kit::label::section;
 use yd_ui::kit::status::thread_dot;
@@ -22,7 +25,7 @@ use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
 use yd_ui::theme::scale::{
     HOVER_QUIET, LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, zoom,
 };
-use yd_ui::win::{Hub, Win};
+use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{has, thread_list};
 
@@ -52,12 +55,16 @@ struct Look<'a> {
     pane: Option<(PaneId, PaneKind)>,
 }
 
+/// Whether `pane` is a child agent's conversation. A pane about a file is a panel like any other.
+fn of_child(hub: &Hub, pane: PaneId) -> bool {
+    let about = hub.model.grid.thing(pane);
+    about.is_some_and(|thing| thing.kind() == Kind::Agent)
+}
+
 impl Look<'_> {
-    /// Whether the pane drawn is about one thing: a child agent's conversation.
+    /// Whether the pane drawn is a child agent's conversation.
     fn child(&self) -> bool {
-        let grid = &self.hub.model.grid;
-        self.pane
-            .is_some_and(|(pane, _)| grid.thing(pane).is_some())
+        self.pane.is_some_and(|(pane, _)| of_child(self.hub, pane))
     }
 
     /// The panel the bar lights: the kind drawn, unless All or a child's conversation is up.
@@ -71,13 +78,14 @@ impl Look<'_> {
         self.kept.bar(self.thread.map(|thread| &thread.id)).kinds()
     }
 
-    /// Whether `kind` arrived by itself with something to show and has not been in front.
+    /// Whether a pane of `kind` in this window has not been drawn since it arrived or was
+    /// pointed at: the grid's own word, which a filled window keeps for all but its fill.
     fn news(&self, kind: PaneKind) -> bool {
-        let seen = self.kept.seen(self.thread.map(|thread| &thread.id), kind);
-        let behind = |pane: &yd_core::grid::windows::Pane| pane.kind == kind && pane.unseen;
-        let dotted = self.hub.model.grid.panes.iter().any(behind);
-        let lit = self.lit() == Some(kind);
-        !lit && (dotted || (kind.arrives() && !seen && has::shows(self.hub, self.window, kind)))
+        let grid = &self.hub.model.grid;
+        let here = |pane: PaneId| grid.home_of(pane) == Some(self.window);
+        let unseen =
+            |pane: &yd_core::grid::windows::Pane| pane.kind == kind && pane.unseen && here(pane.id);
+        grid.panes.iter().any(unseen)
     }
 
     fn dot(&self) -> Dot {
@@ -87,9 +95,26 @@ impl Look<'_> {
     }
 }
 
-/// Shows the panel of `kind`, which fills the window and takes its place in the bar.
+/// Shows the panel of `kind`, which fills the window and takes its place in the bar. With no
+/// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    show_pane(win, tx, kind);
+    let about = win.hub.try_borrow().ok().and_then(|hub| {
+        let grid = &hub.model.grid;
+        let listed = grid.listed(win.window);
+        let mut panes = listed.iter().filter(|entry| entry.kind == kind);
+        let plain = panes.clone().any(|entry| grid.thing(entry.pane).is_none());
+        let about = panes.find(|entry| !of_child(&hub, entry.pane));
+        about.map(|entry| entry.pane).filter(|_| !plain)
+    });
+    match about {
+        Some(pane) => {
+            dispatch(win, Msg::Grid(GridMsg::Front(pane)));
+            act(win, tx, Act::Focus(pane));
+        }
+        None => {
+            show_pane(win, tx, kind);
+        }
+    }
     narrow::change(win, |one| one.screen = Screen::Pane);
 }
 
@@ -406,13 +431,14 @@ fn all(look: &Look<'_>) -> El {
         list = list.child(heading.key(format!("{KEY}.all.nothing")).px(5.0).mt(6.0));
     }
     list = list.children(pairs(empty, 8.0));
-    let mut reasons: Vec<&'static str> = rest.iter().filter_map(|kind| has::lacks(*kind)).collect();
-    reasons.dedup();
-    for reason in reasons {
+    for reason in has::LACKS {
         let lacking = rest
             .iter()
             .filter(|kind| has::lacks(**kind) == Some(reason));
-        let items = lacking.map(|kind| quiet(look, *kind, false)).collect();
+        let items: Vec<El> = lacking.map(|kind| quiet(look, *kind, false)).collect();
+        if items.is_empty() {
+            continue;
+        }
         let why = text(reason)
             .font(META)
             .color(colour(tokens.faint))
@@ -537,16 +563,20 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
             .position(|kind| kind.is_some() && *kind == look.lit()),
     };
     let (left, right) = (order.clone(), order);
+    // Invariant: Rune widens an edge's band by the host's inset in the window's points; the
+    // band is the view's, so what the zoom would have taken off the inset comes off here.
+    let [_, inset_right, _, inset_left] = cx.safe_area();
+    let band = |inset: f32| (EDGE + inset / k - inset).max(0.0);
     root.on_edge_drag(
         SwipeEdge::Left,
-        EDGE,
+        band(inset_left),
         move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
             swipe(win, drag, tx, &left, at, true);
         },
     )
     .on_edge_drag(
         SwipeEdge::Right,
-        EDGE,
+        band(inset_right),
         move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
             swipe(win, drag, tx, &right, at, false);
         },
