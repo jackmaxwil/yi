@@ -6,6 +6,7 @@ mod catastrophic;
 mod copies;
 mod decide;
 mod desktop;
+mod judged;
 mod moli;
 pub mod outbox;
 mod rules;

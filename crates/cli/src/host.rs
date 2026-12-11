@@ -9,7 +9,7 @@ use serde_json::json;
 use yi_types::config::HostConfig;
 
 const VERSION: &str = env!("ARCHITECTURE_VERSION");
-const USAGE: &str = "usage: yi daemon send <user@host> --name <name> [--binary <path>] | yi daemon upgrade <name> [--binary <path>] | yi daemon status|remove <name>";
+const USAGE: &str = "usage: yi daemon send <user@host> --name <name> [--binary <path>] | yi daemon upgrade <name> [--binary <path>] | yi daemon status|remove|checkout <name>";
 
 /// The installed binary is written beside itself and renamed, so a reader never runs half a file.
 const INSTALL: &str = r#"set -e
@@ -70,6 +70,19 @@ esac
 [ -d "$HOME/.yi/place" ] && ls -1 "$HOME/.yi/place" | sed 's/^/box /'
 exit 0"#;
 
+/// The host clones the bundle on its stdin, the branch and `origin/main` and nothing else, keeps
+/// `origin`'s URL with no credential, and records the clone under the laptop's workspace id.
+const CHECKOUT: &str = r#"set -e
+d="$HOME/yi-work/$1"
+if [ -e "$d" ]; then echo "exists=$d"; exit 0; fi
+b="$(mktemp)"; trap 'rm -f "$b"' EXIT; cat > "$b"
+git init -q "$d"; cd "$d"
+git fetch -q "$b" "refs/heads/$2:refs/heads/$2" "refs/remotes/origin/main:refs/remotes/origin/main"
+git checkout -q "$2"
+[ -z "$3" ] || git remote add origin "$3"
+"$HOME/.local/bin/yi" bind local "$4" >/dev/null
+echo "path=$d""#;
+
 pub(crate) fn early() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words.first().map(String::as_str) != Some("daemon") {
@@ -102,6 +115,11 @@ fn run(words: &[String]) -> Result<i32, String> {
         (["status", name], None) => status(name),
         (["upgrade", name], None) => upgrade(name, binary.as_deref()),
         (["remove", name], None) => remove(name),
+        (["checkout", name], None) => {
+            let (dest, _) = placed(name)?;
+            let cwd = std::env::current_dir().map_err(|error| format!("cwd: {error}"))?;
+            give_checkout(&dest, name, &top_level(&cwd)?)
+        }
         _ => {
             eprintln!("{USAGE}");
             Ok(2)
@@ -179,7 +197,156 @@ fn send(dest: &str, name: &str, binary: Option<&str>) -> Result<i32, String> {
         ),
         Err(error) => row("Python for cells", &format!("not started: {error}")),
     }
+    offer(dest, name)
+}
+
+/// Both questions default to no, and a run with no terminal or outside git asks neither.
+fn offer(dest: &str, name: &str) -> Result<i32, String> {
+    use std::io::IsTerminal;
+    let cwd = std::env::current_dir().map_err(|error| format!("cwd: {error}"))?;
+    let (true, Ok(top)) = (std::io::stdin().is_terminal(), top_level(&cwd)) else {
+        return Ok(0);
+    };
+    if !asked(&format!("Use {name} as the home for this checkout? [y/N] "))? {
+        return Ok(0);
+    }
+    let home = yi_types::workspace::Home::Host(name.to_owned());
+    let checkout = yi_runtime::workspace::Checkout::Git(top.clone());
+    yi_runtime::workspace::bind(&checkout, home, &crate::home().join(".yi"))?;
+    let base = top
+        .file_name()
+        .map(|base| base.to_string_lossy())
+        .unwrap_or_default();
+    let question = format!(
+        "{name} has no checkout for this workspace.\nCreate one at ~/yi-work/{base} from your local repository? [y/N] "
+    );
+    if asked(&question)? {
+        return give_checkout(dest, name, &top);
+    }
     Ok(0)
+}
+
+fn asked(question: &str) -> Result<bool, String> {
+    print!("{question}");
+    let mut answer = String::new();
+    std::io::stdout()
+        .flush()
+        .and_then(|()| std::io::stdin().read_line(&mut answer))
+        .map_err(|error| format!("stdin: {error}"))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+/// The host needs no forge access or credential: it clones a bundle of this checkout, and work
+/// comes back over the same ssh with `git fetch <name> <branch>`.
+fn give_checkout(dest: &str, name: &str, top: &Path) -> Result<i32, String> {
+    let branch = git(top, &["symbolic-ref", "--short", "HEAD"])
+        .map_err(|_| "a detached HEAD has no branch to send; switch to one first".to_owned())?;
+    git(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/main",
+        ],
+    )
+    .map_err(|_| "this checkout has no origin/main to send; `git fetch origin` first".to_owned())?;
+    let origin =
+        git(top, &["remote", "get-url", "origin"]).map_or_else(|_| String::new(), |url| bare(&url));
+    let base = top
+        .file_name()
+        .and_then(|base| base.to_str())
+        .ok_or("the checkout's folder name is not UTF-8")?;
+    let id = yi_runtime::workspace::Checkout::Git(top.to_path_buf()).mint()?;
+    let bundle = git_bytes(
+        top,
+        &["bundle", "create", "-", &branch, "refs/remotes/origin/main"],
+    )?;
+    let words = [CHECKOUT, "yi", base, &branch, &origin, id.as_str()].map(quote);
+    let said = ssh(
+        dest,
+        &format!("sh -c {}", words.join(" ")),
+        Some(&bundle),
+        false,
+    )?;
+    let field = |key: &str| {
+        said.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::to_owned)
+    };
+    if let Some(path) = field("exists=") {
+        println!("{name} already has {path}; nothing sent");
+        return Ok(0);
+    }
+    let path = field("path=").ok_or("the host named no checkout")?;
+    row(
+        "Send the checkout",
+        &format!("{branch} and origin/main to {name}:{path}"),
+    );
+    if git(
+        top,
+        &["remote", "add", name, &format!("{dest}:yi-work/{base}")],
+    )
+    .is_ok()
+    {
+        row("Fetch work back", &format!("git fetch {name} <branch>"));
+    }
+    let changed = git(top, &["status", "--porcelain"])?;
+    let changed: Vec<&str> = changed.lines().filter_map(|line| line.get(3..)).collect();
+    if !changed.is_empty() {
+        println!(
+            "{name} does not have {} changed file(s) here, not sent: {}",
+            changed.len(),
+            changed.join(", ")
+        );
+    }
+    Ok(0)
+}
+
+fn top_level(cwd: &Path) -> Result<std::path::PathBuf, String> {
+    git(cwd, &["rev-parse", "--show-toplevel"]).map(std::path::PathBuf::from)
+}
+
+/// `https://user:token@host/x` becomes `https://host/x`: the host gets the address, never the key.
+fn bare(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    match rest.split_once('/') {
+        Some((auth, path)) => {
+            let host = auth.rsplit_once('@').map_or(auth, |(_, host)| host);
+            format!("{scheme}://{host}/{path}")
+        }
+        None => url.to_owned(),
+    }
+}
+
+fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_bytes(dir, args)?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the checkout is the user's own git repository, read and bundled with their git"
+)]
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("git: {error}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git {}: {}", args.join(" "), said.trim()));
+    }
+    Ok(output.stdout)
 }
 
 fn sendable(binary: Option<&str>, probe: &Probe) -> Result<Vec<u8>, String> {

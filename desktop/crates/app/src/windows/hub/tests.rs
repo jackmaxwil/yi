@@ -459,6 +459,17 @@ fn a_panes_window_draws_the_pane_alone_with_its_bar_clear_of_the_lights()
     // Holding the bar's free part moves the window.
     runtime.pointer_move(30.0, 10.0);
     runtime.pointer_down(30.0, 10.0);
+    // Invariant: on Linux Rune holds the drag until the pointer moves 8 points.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    {
+        assert_eq!(runtime.take_titlebar_action(), None);
+        runtime.pointer_move(40.0, 10.0);
+    }
     runtime.frame(1.0 / 60.0);
     assert_eq!(
         runtime.take_titlebar_action(),

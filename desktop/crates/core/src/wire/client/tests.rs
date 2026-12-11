@@ -2,6 +2,8 @@
 //! on a real socket and checks what the client sends against the recording.
 
 #[cfg(test)]
+mod link;
+#[cfg(test)]
 mod replays;
 #[cfg(test)]
 mod socket;
@@ -18,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Client, Clock, Config, Starter};
+use super::{Client, Clock, Config, Link, Starter, UnixLink};
 use crate::command::table::{Route, Run, Target};
 use crate::ids::{CommandId, Millis};
 use crate::inbox::{Inbox, inbox};
@@ -202,7 +204,8 @@ pub(crate) struct Rig {
     client: Option<Client>,
     go: Signal<()>,
     verdict: Receiver<Result<(), String>>,
-    socket: PathBuf,
+    /// Removed when the rig finishes; none for a link with no socket.
+    socket: Option<PathBuf>,
 }
 
 impl Rig {
@@ -220,16 +223,23 @@ impl Rig {
         start: Option<Starter>,
         poll: Option<Duration>,
     ) -> Result<Self, Box<dyn Error>> {
+        let link = Box::new(UnixLink::new(socket.clone(), start));
+        Self::over(link, poll, Some(socket), "yi-desktop")
+    }
+
+    /// A client on any link.
+    pub(crate) fn over(
+        link: Box<dyn Link>,
+        poll: Option<Duration>,
+        socket: Option<PathBuf>,
+        client: &'static str,
+    ) -> Result<Self, Box<dyn Error>> {
         let (wake, woken) = channel();
         // A send fails only once the rig is gone, when nobody is left to wake.
         let (sender, inbox) = inbox(move || {
             let _gone = wake.send(());
         });
-        let config = Config {
-            socket: socket.clone(),
-            poll,
-            start,
-        };
+        let config = Config { link, poll, client };
         let client = Client::spawn(config, sender, ticking())?;
         let (go, _unused) = channel();
         let (_never, verdict) = channel();
@@ -338,8 +348,8 @@ impl Rig {
         };
         let client = self.client.take().ok_or("the client is closed")?;
         client.close(Duration::from_secs(5))?;
-        if self.socket.exists() {
-            std::fs::remove_file(&self.socket)?;
+        if let Some(socket) = self.socket.as_ref().filter(|socket| socket.exists()) {
+            std::fs::remove_file(socket)?;
         }
         Ok(verdict?)
     }
