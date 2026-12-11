@@ -86,12 +86,22 @@ fn session_defaults(
     mode: yi_runtime::PermissionMode,
 ) -> Result<Option<yi_acp::SessionDefaults>, String> {
     if let Some(model) = resolve_cached(spec) {
-        return Ok(Some(yi_acp::SessionDefaults { model, effort, mode }));
+        return Ok(Some(yi_acp::SessionDefaults {
+            model,
+            effort,
+            mode,
+        }));
     }
     if model_may_be_discovered(spec) {
         return Ok(None);
     }
-    resolve(spec).map(|model| Some(yi_acp::SessionDefaults { model, effort, mode }))
+    resolve(spec).map(|model| {
+        Some(yi_acp::SessionDefaults {
+            model,
+            effort,
+            mode,
+        })
+    })
 }
 
 fn render_text(event: &AgentEvent) -> Option<String> {
