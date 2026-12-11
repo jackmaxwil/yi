@@ -30,7 +30,7 @@ use crate::start::{self, FAR};
 type Check = Result<(), Box<dyn Error>>;
 
 /// Written by `tools/fixtures/far_sources.py` against `yi serve` on `faux/faux-1`.
-const RECORDED: &str = include_str!("../../../../fixtures/wire/far-sources.jsonl");
+const RECORDED: &str = include_str!("../../../../../fixtures/wire/far-sources.jsonl");
 const SESSION: &str = "01a2637f-0ba1-7ed2-8dba-14c781a35fc7";
 /// The commit `main` is at in the recorded checkout, as `_yi/branch_diff` named it.
 const BASE: &str = "7201399a";

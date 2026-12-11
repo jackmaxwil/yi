@@ -1,5 +1,7 @@
 //! Joining a host: the inbox, the wire client over a link, and the sink that carries effects.
 
+pub mod far;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -19,7 +21,7 @@ use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::root::MAIN;
-use crate::{cache, far};
+use crate::cache;
 
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
