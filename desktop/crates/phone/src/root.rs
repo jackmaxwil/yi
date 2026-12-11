@@ -6,7 +6,7 @@ use yd_core::command::table::Target;
 use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{CommandId, WindowId};
+use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::msg::{Msg, step};
 use yd_core::reduce::step::commands::NEW;
 use yd_core::tokens::Tokens;
@@ -75,8 +75,9 @@ struct Fit {
     theme: Option<Tokens>,
     narrow: Option<bool>,
     text: u32,
-    /// The window changed shape and its panes were drawn again from nothing.
-    moved: bool,
+    /// The pane the person had filled on the wide side, while the window is narrow: the narrow
+    /// view fills a pane of its own, and widening gives this one back.
+    filled: Option<PaneId>,
 }
 
 /// Fits the window to its width: phone tokens under the grid's floor, touch sizes at the Mac's
@@ -93,7 +94,13 @@ fn fit(win: &Win, narrow: bool, text: f32) {
     if fit.narrow == Some(narrow) && fit.text == text.to_bits() {
         return;
     }
-    fit.moved = !first && fit.narrow != Some(narrow);
+    let flipped = !first && fit.narrow != Some(narrow);
+    let back = if flipped && narrow {
+        fit.filled = model.grid.fills(win.window);
+        None
+    } else {
+        fit.filled.take().filter(|_| flipped)
+    };
     let theme = fit
         .theme
         .get_or_insert_with(|| model.tokens.clone())
@@ -103,7 +110,14 @@ fn fit(win: &Win, narrow: bool, text: f32) {
         true => scale::phone(theme, text),
         false => scale::wide(theme, text),
     };
+    // Drawn again from nothing, a conversation opens on its newest line: the reader goes back.
+    if flipped {
+        yd_panes::chat::pane::rewind(&hub);
+    }
     narrow::set(&mut hub, win.window, narrow);
+    if let Some(pane) = back.filter(|pane| hub.model.grid.kind(*pane).is_some()) {
+        step(&mut hub.model, Msg::Grid(GridMsg::Fill(pane)));
+    }
     // The app opens on the list of threads; a window dragged narrow later keeps what it shows.
     if first && narrow && shown::thread(&hub, win.window).is_none() {
         narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Threads);
@@ -160,24 +174,20 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    // Drawn again from nothing, a conversation opens on its newest line: the reader goes back.
-    let moved = win.hub.try_borrow_mut().is_ok_and(|mut hub| {
-        let fit = hub.panes.get_mut::<Fit>(None);
-        fit.is_some_and(|fit| std::mem::take(&mut fit.moved))
-    });
-    if moved {
-        yd_panes::chat::pane::restore(win, tx);
-    }
     settled || drained || shown || rested
 }
 
-pub fn app() -> App<Win> {
-    App::new(AppSpec {
+fn spec() -> AppSpec<Win> {
+    AppSpec {
         min_size: Some((320.0, 480.0)),
         families: FAMILIES,
         setup: Some(start::setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
-    })
+    }
+}
+
+pub fn app() -> App<Win> {
+    App::new(spec())
 }

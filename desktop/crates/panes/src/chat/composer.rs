@@ -819,8 +819,8 @@ impl Composer<'_> {
             .h(HIT.of(self.tokens).max(22.0))
             .gap(8.0)
             .center_y()
-            .children(model.map(|chip| chip.shrink().min_w(0.0)))
-            .children(mode.map(|chip| chip.shrink().min_w(0.0)))
+            .children(model.map(|chip| chip.shrink().min_w(HIT.of(self.tokens))))
+            .children(mode.map(|chip| chip.shrink().min_w(HIT.of(self.tokens))))
             .child(spacer())
             .child(self.button(22.0, RADIUS_BUTTON.of(self.tokens)))
     }

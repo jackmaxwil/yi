@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use rune::{Env, Key, KeyEvent, Runtime};
 use serde_json::Value;
 use yd_core::command::table::{Route, Run as Ran};
-use yd_core::ids::ThreadId;
+use yd_core::grid::step::GridMsg;
+use yd_core::ids::{PaneId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::reduce::step::commands::ALLOW;
@@ -331,11 +332,15 @@ impl Phone {
     /// words typed in the composer.
     fn kept(&self) -> Result<Kept, Box<dyn Error>> {
         let hub = self.runtime.state.hub.try_borrow()?;
-        let panes = format!(
-            "{:?} new chat: {}",
-            hub.model.grid.panes,
-            shown::fresh(&hub, MAIN)
-        );
+        // `unseen` is not kept: drawing a pane is what sees it.
+        let panes: Vec<_> = hub
+            .model
+            .grid
+            .panes
+            .iter()
+            .map(|p| (p.id, p.kind))
+            .collect();
+        let panes = format!("{panes:?} new chat: {}", shown::fresh(&hub, MAIN));
         let thread = shown::thread(&hub, MAIN).map(|thread| thread.id.clone());
         let shown = self.runtime.elements();
         let input = shown.iter().find(|e| {
@@ -395,6 +400,21 @@ fn a_resize_across_the_floor_mid_turn_loses_nothing() -> Check {
     phone.rect(compact::KEY)?;
     assert!(phone.rect("phone.list").is_err(), "the list went");
     assert_eq!(phone.kept()?, before, "narrowed again");
+
+    // A pane the person filled on the wide side is filled when the window is wide again.
+    phone.resize(WIDE);
+    let filled = |phone: &Phone| -> Result<Option<PaneId>, Box<dyn Error>> {
+        Ok(phone.runtime.state.hub.try_borrow()?.model.grid.fills(MAIN))
+    };
+    let fill = Msg::Grid(GridMsg::Fill(PaneId(2)));
+    phone.runtime.update(move |win, _| dispatch(win, fill));
+    phone.frame();
+    assert_eq!(filled(&phone)?, Some(PaneId(2)), "filled on the wide side");
+    let wide = phone.kept()?;
+    phone.resize(SIZE);
+    phone.resize(WIDE);
+    assert_eq!(filled(&phone)?, Some(PaneId(2)), "still filled");
+    assert_eq!(phone.kept()?, wide, "the wide side as it was left");
     Ok(())
 }
 
@@ -462,24 +482,76 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
         Some(true),
         "a conversation opens on its newest line"
     );
-    runtime.wheel(x + w / 2.0, y + h / 2.0, 600.0);
-    frames(&mut runtime, SIZE);
-    assert_eq!(bottom(&runtime), Some(false), "scrolled up");
-    // Read from its first line: the timeline's top is the conversation's.
-    let top = |runtime: &Runtime<Win>| -> Result<f32, Box<dyn Error>> {
+    // Partway up: how far down the conversation the window shows is its timeline's own offset.
+    let offset = |runtime: &Runtime<Win>| -> Result<f32, Box<dyn Error>> {
         let conversation = place(runtime, ".conversation")?;
-        Ok((place(runtime, ".timeline")?[1] - conversation[1]).abs())
+        Ok(conversation[1] - place(runtime, ".timeline")?[1])
     };
-    assert!(top(&runtime)? < 1.0, "scrolled to the first line");
+    let end = offset(&runtime)?;
+    runtime.wheel(x + w / 2.0, y + h / 2.0, 150.0);
+    frames(&mut runtime, SIZE);
+    let read = offset(&runtime)?;
+    assert!(
+        read > 20.0 && read < end - 20.0,
+        "partway up: {read} of {end}"
+    );
 
-    for size in [WIDE, SIZE] {
-        frames(&mut runtime, size);
-        assert_eq!(
-            bottom(&runtime),
-            Some(false),
-            "{size:?}: left the newest line"
+    // Wide it is clamped to what the grid's taller pane can scroll, and still off the newest line
+    // of the narrow view's: the window comes back to where the reader was, on its first frame.
+    runtime.set_viewport(WIDE, 3.0);
+    runtime.update(|_, _| {});
+    runtime.frame(1.0 / 60.0);
+    place(&runtime, ".conversation")?;
+    frames(&mut runtime, WIDE);
+    runtime.set_viewport(SIZE, 3.0);
+    for frame in 0..6 {
+        runtime.update(|_, _| {});
+        runtime.frame(1.0 / 60.0);
+        let at = offset(&runtime)?;
+        assert!(
+            (at - read).abs() < 1.0,
+            "frame {frame}: {at} where {read} was read"
         );
-        assert!(top(&runtime)? < 1.0, "{size:?}: still at the first line");
     }
     Ok(())
+}
+
+/// The roles a press acts on, as Rune's focus table lists them.
+const PRESSED: [&str; 9] = [
+    "button", "link", "tab", "checkbox", "switch", "radio", "combobox", "treeitem", "gridcell",
+];
+
+/// What a finger presses on the screen as it is, each too small for one (44 points) with its key
+/// and size. The wide grid is not zoomed, so its points are the glass's.
+fn small_hits(phone: &Phone) -> Vec<String> {
+    let zoom = phone.runtime.zoom();
+    let shown = phone.runtime.elements();
+    let hits = shown.iter().filter(|e| !e.exiting && !e.inert);
+    let hits = hits.filter(|e| e.focusable || PRESSED.contains(&e.role));
+    let small = hits.filter(|e| e.rect[2].min(e.rect[3]) * zoom < 43.99);
+    small
+        .map(|e| format!("{} {:?}", e.key.as_deref().unwrap_or(&e.path), e.rect))
+        .collect()
+}
+
+/// The recorded approval turn on an iPad's window: the grid with the thread list, the tab strip and
+/// the ask's card up, and nothing a press acts on under a finger.
+#[test]
+fn on_an_ipad_nothing_a_finger_must_hit_is_under_44_points() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    phone.resize(WIDE);
+    for _ in 0..120 {
+        phone.frame();
+    }
+    let hits = phone.runtime.elements().len();
+    assert!(hits > 20, "the grid is drawn: {hits} elements");
+    assert_eq!(small_hits(&phone), Vec::<String>::new());
+    Ok(())
+}
+
+/// The app the iPad runs hears keys nothing focused took: without the hook a ⌘ chord goes nowhere,
+/// whatever the window does with it.
+#[test]
+fn the_app_the_ipad_runs_has_the_key_hook() {
+    assert!(spec().on_key.is_some());
 }

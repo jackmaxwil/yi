@@ -49,6 +49,9 @@ pub struct Chat {
     /// Where the reader last scrolled to, in points, set by their own input: what a pane that was
     /// drawn again from nothing (a window crossing the grid's floor) is scrolled back to.
     pub read: Rc<Cell<f32>>,
+    /// The conversation is about to be drawn again from nothing: its first layout scrolls it back
+    /// to `read` instead of opening on its newest line.
+    pub rewind: Rc<Cell<bool>>,
     /// Earlier turns the reader folded to their one line, by number.
     pub folded: Vec<u32>,
     /// Steps opened in place to show their whole command and what it printed.
@@ -314,17 +317,13 @@ pub fn meta(thread: &Thread) -> String {
     format!("turn {turns} · {used} · ${:.2}", thread.cost())
 }
 
-/// Scrolls every conversation its reader had scrolled up back to where they left it.
-// ponytail: the offset in points, clamped to the new content; a proportion if reflow moves it far.
-pub fn restore(win: &mut Win, tx: &mut Tx) {
-    let Ok(hub) = win.hub.try_borrow() else {
-        return;
-    };
+/// Asks every scrolled-up conversation to open where its reader left it when next drawn anew.
+// ponytail: the offset in points, clamped; the top visible row if reflow moves it far.
+pub fn rewind(hub: &Hub) {
     for pane in &hub.model.grid.panes {
         let kept = hub.panes.get::<Chat>(Some(pane.id));
         if let Some(chat) = kept.filter(|chat| chat.away && pane.kind == PaneKind::Chat) {
-            let place = format!("{}-{}.conversation", PaneKind::Chat.slug(), pane.id.0);
-            tx.scroll_to_y(place, chat.read.get());
+            chat.rewind.set(true);
         }
     }
 }
@@ -451,6 +450,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let place = format!("{key}.conversation");
     let follow = place.clone();
     let read = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.read));
+    let rewind = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.rewind));
+    let back = (place.clone(), Rc::clone(&read));
     let conversation = col()
         .key(place.clone())
         .w_full()
@@ -461,6 +462,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
+        .on_layout_tx(move |_: &mut Win, _, tx: &mut Tx| {
+            if rewind.replace(false) {
+                tx.scroll_to_y(back.0.clone(), back.1.get());
+            }
+        })
         .on_scroll_offset(move |at: ScrollPos| {
             if matches!(at.source, ScrollSource::Direct | ScrollSource::Momentum) {
                 read.set(at.offset[1]);
