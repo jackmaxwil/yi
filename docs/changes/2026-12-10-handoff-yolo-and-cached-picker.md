@@ -1,5 +1,5 @@
 ---
-raise: tests +194, crate acp +2, crate cli +3, crate console +220, crate runtime +64
+raise: tests +247, crate cli +3, crate console +301, crate runtime +64, crate tui +19
 growth: +289 the pane map and reuse, scrollback window, yolo tool filtering, cached picker and image previews; weighed deleting the old per-handoff pane allocation, the live discovery call and the raw image document, and kept the daemon protocol unchanged
 ---
 

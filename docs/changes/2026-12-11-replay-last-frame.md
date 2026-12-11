@@ -1,5 +1,5 @@
 ---
-raise: crate acp +2, crate console +2, crate types +3, tests +22
+raise: crate console +2, tests +22, comments +10
 growth: +9 the replay frame's last marker, its decode and two regressions; weighed inferring the final frame from leafId, and kept the final frame byte-identical for older clients
 ---
 
