@@ -92,9 +92,9 @@ TIER_AT = (10, 15)
 # Medium sits above high on purpose: Terra at high thinking read more and ran longer per attempt than Opus did, and a
 # price is that tier's measured cost, not its rank. Nine turns cost at most 3 x (0.25 + 1.87 + 1.29) before overshoot.
 PRICE = {"low": 0.25, "medium": 1.87, "high": 1.29}
-# A turn's `yi ask --tokens` limit: its price over the tier's dearest rate per fresh token, output (0.5, 5 and 20 dollars a
-# million, the catalog's of 2026-12-03), so the tokens a turn's lease counts cost at most its price.
-TURN_TOKENS = {"low": 500_000, "medium": 374_000, "high": 64_500}
+# A turn's `yi ask --tokens` limit, which counts fresh input, cache writes and output: its price over the output rate on low
+# and medium (0.5 and 5 dollars a million), and on Opus over its measured $6 a million (1.29 / 6 = 215,000, rounded down).
+TURN_TOKENS = {"low": 500_000, "medium": 374_000, "high": 200_000}
 SPENT_LIMIT = "token limit (--tokens)"
 MARKER = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)", re.M)
 RAISE = re.compile(r"says `raise: ([^`]+)`")
