@@ -10,7 +10,7 @@ use yi_types::schedule::{WatcherJob, WatcherSpec};
 
 use crate::schedule::{HeartbeatService, adapter, clock, watcher};
 
-const DESCRIPTION: &str = "Wait without holding a process or a poll loop. `on` is `job` or `job://N`, this session's background job; `exec://<command>?every=30s`, a probe, met when `until` holds (unset: when it exits 0); `file://<path>`, met when it exists; `clock://in 2m` or `clock://at <ISO time>`. The turn ends with this call and the wait's end starts your next turn, so call it alone and last; `hold` keeps the turn open instead; a subagent or a run that exits when idle always holds.";
+const DESCRIPTION: &str = "Wait without holding a process or a poll loop. `on` is `job` or `job://N`, this session's background job; `exec://<command>?every=30s`, a probe, met when `until` holds (unset: when it exits 0); `file://<path>`, met when it exists; `clock://in 2m` or `clock://at <ISO time>`. The turn ends with this call and the wait's end starts your next turn, so call it alone and last; `hold` keeps the turn open instead; a subagent or a run that exits when idle always holds. Guide: read(\"yi://tools/wait\").";
 
 /// The longest a probe or a file is watched when `for` names none: a fuse, so a watch nobody
 /// stops ends on its own.
@@ -262,6 +262,21 @@ fn ended(output: &mut ToolOutput, said: &str) {
     output.result.content.push(row);
 }
 
+pub(crate) const GUIDE: &str = DESCRIPTION;
+
+pub(crate) fn schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["on"],
+        "properties": {
+            "on": {"type": "string", "description": "What to wait on"},
+            "until": {"type": "string", "description": "exec: `exit=0`, `exit!=0`, `regex:<re>`, `json:key=a|b`, or a substring of the output"},
+            "for": {"type": "string", "description": "exec, file: the longest to watch, like `30m`; 1h unset"},
+            "hold": {"type": "integer", "description": "Seconds, 5-300, to keep this turn open"},
+        }
+    })
+}
+
 impl Tool for WaitTool {
     fn name(&self) -> &str {
         "wait"
@@ -272,16 +287,11 @@ impl Tool for WaitTool {
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "required": ["on"],
-            "properties": {
-                "on": {"type": "string", "description": "What to wait on"},
-                "until": {"type": "string", "description": "exec: `exit=0`, `exit!=0`, `regex:<re>`, `json:key=a|b`, or a substring of the output"},
-                "for": {"type": "string", "description": "exec, file: the longest to watch, like `30m`; 1h unset"},
-                "hold": {"type": "integer", "description": "Seconds, 5-300, to keep this turn open"},
-            }
-        })
+        schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> yi_tools::ToolKind {

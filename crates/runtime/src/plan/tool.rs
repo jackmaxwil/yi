@@ -844,8 +844,12 @@ impl Tool for PlanTool {
                 },
                 "required": ["op"]
             }),
-            _ => table_schema(schema()),
+            _ => schema(),
         }
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {
@@ -953,29 +957,6 @@ pub fn schema() -> Value {
     })
 }
 
-/// Invariant: every type, enum, bound and required key stays, so validation and argument
-/// decoding are unchanged; only the field prose below the top level moves to the guide.
-fn table_schema(mut schema: Value) -> Value {
-    fn strip(value: &mut Value) {
-        match value {
-            Value::Object(map) => {
-                map.retain(|key, nested| key != "description" || !nested.is_string());
-                map.values_mut().for_each(strip);
-            }
-            Value::Array(items) => items.iter_mut().for_each(strip),
-            _ => {}
-        }
-    }
-    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
-        for property in properties.values_mut().filter_map(Value::as_object_mut) {
-            property
-                .iter_mut()
-                .filter(|(key, _)| *key != "description")
-                .for_each(|(_, nested)| strip(nested));
-        }
-    }
-    schema
-}
 #[cfg(test)]
 mod tests {
     use super::*;

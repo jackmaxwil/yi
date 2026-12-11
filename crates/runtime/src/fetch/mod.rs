@@ -1,4 +1,5 @@
 mod docs;
+pub use docs::{ToolIndex, ToolRow};
 mod grep;
 mod job;
 mod log;
@@ -463,6 +464,7 @@ pub struct Resolver {
     member_trees: Option<Arc<dyn MemberTrees>>,
     home: Option<PathBuf>,
     screen: crate::classifier::Screeners,
+    tool_index: Option<Arc<dyn ToolIndex>>,
     log: Arc<FetchLog>,
 }
 
@@ -483,6 +485,7 @@ impl Resolver {
             transcripts: None,
             family_dir: None,
             member_trees: None,
+            tool_index: None,
             home: None,
             screen: crate::classifier::Screeners::default(),
             log: Arc::new(FetchLog::new()),

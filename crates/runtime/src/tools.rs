@@ -11,6 +11,57 @@ use yi_types::model::ToolDef;
 use crate::permission::{Containment, PermissionBroker};
 use crate::rules::RuleEngine;
 
+pub const DEFERRED: [&str; 10] = [
+    "annotate",
+    "ask_user",
+    "get_context",
+    "offer",
+    "plan",
+    "session_new",
+    "session_search",
+    "show",
+    "wait",
+    "web_search",
+];
+
+pub fn is_deferred(name: &str) -> bool {
+    DEFERRED.contains(&name)
+}
+
+/// The session's own tool table behind `yi://tools`; the handle is live, so a tool registered
+/// after the resolver was built still appears in the index.
+pub(crate) struct SessionToolIndex {
+    tools: crate::kernel_tools::ToolsFn,
+}
+
+impl SessionToolIndex {
+    pub(crate) fn new(tools: crate::kernel_tools::ToolsFn) -> Self {
+        Self { tools }
+    }
+}
+
+impl crate::fetch::ToolIndex for SessionToolIndex {
+    fn rows(&self) -> Vec<crate::fetch::ToolRow> {
+        (self.tools)()
+            .iter()
+            .map(|tool| {
+                let definition = tool.definition();
+                let summary = definition
+                    .description
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                crate::fetch::ToolRow {
+                    whole: !is_deferred(&definition.name),
+                    name: definition.name,
+                    summary,
+                }
+            })
+            .collect()
+    }
+}
+
 pub struct ToolAdapter {
     tool: Arc<dyn Tool>,
     cwd: PathBuf,
@@ -343,7 +394,7 @@ impl AgentTool for ToolAdapter {
         ToolDef {
             name: self.tool.name().to_owned(),
             description: self.tool.description().to_owned(),
-            parameters: self.tool.schema(),
+            parameters: self.tool.table_schema(),
             freeform: self.tool.freeform(),
         }
     }
@@ -383,7 +434,7 @@ impl AgentTool for ToolAdapter {
                 *count > 1
             })
             .unwrap_or(false);
-        let schema = self.tool.schema();
+        let schema = self.tool.table_schema();
         // Incident: a template that fills no required key is the refused call itself; a todo
         // session was shown its own failing `{"evidence": …}` as the next call and sent it again.
         let fills = (schema.get("required").and_then(Value::as_array)).is_some_and(|keys| {
@@ -391,13 +442,19 @@ impl AgentTool for ToolAdapter {
                 .filter_map(Value::as_str)
                 .any(|key| !args.contains_key(key))
         });
+        let address = crate::tools::is_deferred(self.tool.name())
+            .then(|| format!("read(\"yi://tools/{}/schema\")", self.tool.name()));
+        let named = |reason: String| match address {
+            Some(address) => format!("{reason}\n{address}"),
+            None => reason,
+        };
         if !repeated || !fills {
-            return Err(reason);
+            return Err(named(reason));
         }
-        Err(format!(
+        Err(named(format!(
             "{reason}\n{}",
             crate::affordance::call_template(self.tool.name(), &schema, args)
-        ))
+        )))
     }
 
     fn execute<'a>(
