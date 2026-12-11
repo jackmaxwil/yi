@@ -124,7 +124,7 @@ impl Chase {
         let scoped = (session.permission_broker()).is_some_and(|broker| broker.holds_scope());
         let contained = wall.container.is_some();
         let checker = match wall.binding() && !wall.is_empty() || scoped || contained {
-            true => Checker::new(None, session.permission_broker(), wall),
+            true => Checker::new(session.permission_broker(), wall),
             false => Checker::default(),
         };
         let (abort, halt) = (session.abort_flag(), Arc::<AtomicBool>::default());

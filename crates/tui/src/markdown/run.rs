@@ -8,21 +8,45 @@ use crate::colors::Theme;
 const RUN_CHIP: &str = " ▶ run ";
 const VIEW_CHIP: &str = " ◆ view ";
 const SHELL_LANGS: [&str; 4] = ["bash", "sh", "shell", "zsh"];
+const PAGE_FILES: [&str; 6] = [".html", ".htm", ".svg", ".png", ".jpg", ".jpeg"];
 
-/// What a pressed chip stands for: a shell block to run, an html or svg page to view, or a
-/// linked `.html` or `.svg` file to open as a page.
+/// What a pressed chip stands for: a shell block to run, an html or svg page to view, a linked
+/// file to open as a page, or a tool result's picture as its mime and base64 body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Shell(String),
     Visual(&'static str, String),
     File(String),
+    Picture(String, String),
+}
+
+/// A tool result's picture under its card: a view chip, then the rows a pane draws it over.
+pub fn picture_rows(mime: &str, data: &str, theme: &Theme) -> Vec<Line<'static>> {
+    let head = yi_types::image::strict_base64_head(data).unwrap_or_default();
+    let label = match yi_types::image::image_side(mime, &head) {
+        Some((w, h)) => format!("picture {w}×{h}"),
+        None => "picture".to_owned(),
+    };
+    let rail = Span::styled(crate::card::RAIL, theme.dim_style());
+    let mut row = vec![rail.clone(), Span::styled(label, theme.muted_style())];
+    row.extend(view_chip(theme));
+    std::iter::once(Line::from(row))
+        .chain(std::iter::repeat_n(Line::from(rail), VISUAL_ROWS))
+        .collect()
 }
 
 /// A linked file a page engine draws: an image link to one ends its paragraph in a view chip.
 pub(super) fn is_page(dest: &str) -> bool {
     let path = dest.split(['?', '#']).next().unwrap_or_default();
     let lower = path.to_ascii_lowercase();
-    !path.contains("://") && (lower.ends_with(".html") || lower.ends_with(".svg"))
+    !path.contains("://") && PAGE_FILES.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub fn is_page_extension(extension: &str) -> bool {
+    PAGE_FILES.iter().any(|ext| {
+        ext.strip_prefix('.')
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    })
 }
 
 pub(super) fn view_chip(theme: &Theme) -> [Span<'static>; 2] {
@@ -113,7 +137,7 @@ pub fn run_chip(line: &Line<'_>) -> Option<(usize, usize)> {
     })
 }
 
-/// An image link draws as its alt text and address; one to a page file ends in a view chip.
+/// An image link draws as its alt text and address; a page or picture ends in a view chip.
 pub(super) fn image(b: &mut Builder<'_>, event: Event<'_>) {
     match event {
         Event::Start(Tag::Image { dest_url, .. }) => {
@@ -134,6 +158,10 @@ pub(super) fn image(b: &mut Builder<'_>, event: Event<'_>) {
                     b.push(span);
                 }
                 b.hard_break();
+                if b.table.is_none() {
+                    b.visual_from = Some(b.out.len());
+                    keep_visual_rows(b);
+                }
             }
         }
     }

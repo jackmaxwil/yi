@@ -212,13 +212,7 @@ async fn connect(host: &str) -> Result<Tls, String> {
 
 fn tls_config() -> Result<ureq::rustls::ClientConfig, String> {
     let roots = root_store(&system_pem()?)?;
-    let mut config = ureq::rustls::ClientConfig::builder_with_provider(
-        ureq::rustls::crypto::ring::default_provider().into(),
-    )
-    .with_protocol_versions(&[&ureq::rustls::version::TLS13, &ureq::rustls::version::TLS12])
-    .map_err(|error| error.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let mut config = yi_oauth::tls::client_config(roots)?;
     config.alpn_protocols = vec![b"h2".to_vec()];
     Ok(config)
 }

@@ -173,7 +173,8 @@ def lane_secs(lane):
 # Incident: #1111's pass met a full /tmp, and #1779's was labelled for a git `index.lock` a dead
 # pass left behind: a disk or a lock that frees itself is a blip, never the PR's fault.
 DISK_FULL = re.compile(r"No space left|ENOSPC|Out of diskspace", re.I)
-TRANSIENT = re.compile(DISK_FULL.pattern + r"|Unable to create .*\.lock|is not in the fixer's clone|the forge did not answer the push", re.I)
+TRANSIENT = re.compile(DISK_FULL.pattern + r"|Unable to create .*\.lock|is not in the fixer's clone|the forge did not answer the push"
+                       r'|"reason":\s*"weight_exceeds_budget"', re.I)
 # Incident: 645 deferrals reran 14 PRs' sandboxes every 15 minutes for two days with no label. The
 # longest real provider loss on record is #1025's three passes, so eight passes (two hours) is a stop.
 DEFERS = 8
@@ -237,9 +238,15 @@ class BaseRed(RuntimeError):
         self.base_ref, self.tests = base_ref, tests
 
 
+def spent_key(err):
+    """Whether `err` is a model call the provider refused for spend. Invariant: only a refused call arrives as
+    forge.Unanswered; a miss carries lane output, where Yi's own source spells the same words."""
+    return isinstance(err, forge.Unanswered) and pr_review.key_refused_for_spend(str(err))
+
+
 def verdict_of(err, notes):
-    """A miss retries one tier up until the top tier has missed too; a disk or provider blip waits."""
-    if pr_review.throttled(str(err)) or TRANSIENT.search(str(err)):
+    """A miss retries one tier up until the top tier has missed too; a disk or provider blip, or a spent key, waits."""
+    if pr_review.throttled(str(err)) or spent_key(err) or TRANSIENT.search(str(err)):
         return "deferred"
     if isinstance(err, (Missed, forge.Unanswered, subprocess.TimeoutExpired)) and misses(notes) + 1 < len(TIERS):
         return "missed"
@@ -780,11 +787,11 @@ def main_changes(clone, base_ref, paths):
     return "\n".join(["```diff", *lines[:CUT_LINES], "```", *([cut] if cut else [])])
 
 
-def hooked(clone, pr, books, keep=None):
+def hooked(clone, pr, answer, keep=None):
     """The commit hook's FAIL lines for what is staged once formatted, settled and re-measured as the commit will be, or None.
     `keep` is called on a pass while the tree is still as the hook judged it."""
     formatted(clone)
-    reprice(clone, f"origin/{pr['base']['ref']}", pr, books)
+    settled = reprice(clone, f"origin/{pr['base']['ref']}", pr, getattr(answer, "books", None))
     measured(clone)
     if not (clone / "scripts/hooks/pre-commit").is_file():
         return None
@@ -801,7 +808,7 @@ def hooked(clone, pr, books, keep=None):
             print(f"autofix: this batch was not saved for a killed worker: {str(err)[:SCAN]}", file=sys.stderr)
     unmeasured(clone)
     print(f"{time.strftime('%H:%M:%S')} autofix: the commit hook {'refused: ' + refused.splitlines()[0][:SCAN] if refused else 'passed'}", file=sys.stderr)
-    return refused
+    return refused and (refused + (f"\n\n{settled['note']}" if settled["note"] else ""))
 
 
 def snapshot(clone):
@@ -1051,9 +1058,14 @@ def measure(clone, fork):
     change files' own numbers, and the bookkeeping refusals the gates make of the tree as it stands."""
     files = own_files(clone, fork)
     saved = {p: p.read_bytes() for p in files}
-    refused = {}
+    refused, room, crates = {}, {}, {p.split("/")[1] for p in listed(clone, "diff", "--name-only", fork, "--", "crates")}
     for gate in ("changes", *SIZES, "growth"):
-        blocks, _ = fail_blocks(gate_says(clone, gate))
+        said = gate_says(clone, gate)
+        top = re.search(r"^(?:ok +|FAIL )(crate_size|test_size|comments) \((.*)\)$", said, re.M)
+        pairs = re.findall(r"(?:([\w-]+) )?(\d+)/(\d+)", top.group(2)) if top else []
+        names = [f"crate {c}" for c, _, _ in pairs] if gate == "crate_size" else ["test lines"] if gate == "test_size" else ["comment lines"]
+        room.update((name, max(int(b) - int(a), 0)) for name, (c, a, b) in zip(names, pairs) if gate != "crate_size" or c in crates)
+        blocks, _ = fail_blocks(said)
         for name, lines in blocks.items():
             refused.update({blanked(name, line): line for line in lines})
     grew = {}
@@ -1073,7 +1085,7 @@ def measure(clone, fork):
     more, extra, _ = declared([f"---\n{chr(10).join(held)}\n---\nx\n"] if held else [])
     said, memo = {k: said.get(k, 0) + more.get(k, 0) for k in {*said, *more}}, memo + extra
     return {"grew": grew, "delta": int(found.group(1)) if found else 0, "declared": said, "memo": memo, "decided": decided,
-            "refused": refused}
+            "refused": refused, "room": room}
 
 
 def blanked(gate, line):
@@ -1128,7 +1140,7 @@ def priced(texts, before, after):
     budget = max(after["delta"] - before["delta"], 0) + sum(
         min(before["grew"].get(k, 0) - after["grew"].get(k, 0), before["declared"].get(k, 0)) for k in before["grew"]
         if k.startswith("crate ") and held(k) and after["grew"].get(k, 0) < before["grew"].get(k, 0))
-    for key in sorted(set(before["grew"]) | set(after["grew"])):
+    for key in sorted(set(before["grew"]) | set(after["grew"]) | {k for k in now if not before["declared"].get(k)}):
         d = after["grew"].get(key, 0) - before["grew"].get(key, 0)
         holders = [i for i, (_, text) in enumerate(texts) if check_changes.parse(text)[0]["raise"].get(key) is not None]
         fresh = not holders and before["grew"].get(key, 0) <= before["declared"].get(key, 0)
@@ -1139,7 +1151,9 @@ def priced(texts, before, after):
         move = before["declared"].get(key, 0) + pay - now.get(key, 0)
         if move and holders:
             name, text = texts[holders[-1]]
-            texts[holders[-1]] = (name, nudged(text, raise_pattern(key), move))
+            # Invariant: a raise the head declared none of goes whole once the fix's paid growth for it is none: a later turn took
+            # the lines back, or the crates' budget ran out and the move is crossed.
+            texts[holders[-1]] = (name, unraised(text, key) if not before["declared"].get(key) and pay <= 0 else nudged(text, raise_pattern(key), move))
         elif pay > 0 and fresh:
             owed[key] = pay
     if unpaid:
@@ -1162,6 +1176,13 @@ def priced(texts, before, after):
     return texts, owed, crossed
 
 
+def unraised(text, key):
+    """`text` with `key`'s entry gone from its header's `raise:` lines, and a line left empty gone with it."""
+    end = 4 + len("\n".join(split_header(text)[0]))
+    drop = lambda m: m.group(1) + ",".join(part for part in m.group(2).split(",") if not re.fullmatch(rf"\s*{re.escape(key)} \+\d+\s*", part))
+    return re.sub(r"\n[ \t]*raise:[ \t]*(?=\n|$)", "", re.sub(r"(?m)^([ \t]*raise:)(.*)$", drop, text[:end])) + text[end:]
+
+
 def with_raise(text, key, n):
     """`text` with `key +n` added to its last `raise:` line, or a new `raise:` line closing its header."""
     head = split_header(text)
@@ -1174,11 +1195,11 @@ def with_raise(text, key, n):
     return text[:end] + ("\n" if head[0] else "") + f"raise: {key} +{n}" + text[end:]
 
 
-def reprice(clone, base="MERGE_HEAD", pr=None, books=None, final=False):
+def reprice(clone, base="MERGE_HEAD", pr=None, books=None):
     """Settle the change files by code before the hook, from `books` (`measure` of the head as the fixer found it): a file
     the fork holds is the fork's, docs/reference is rendered again, a model's allowed lines are added, and each declared
-    number moves by the fix's own delta in place. On the `final` pass a raise the fix still owes is priced for exactly
-    its delta. Returns {"owed", "crossed", "note"} for the repair turn and the hand-off."""
+    number moves by the fix's own delta in place, and a raise the fix owes is priced for exactly its delta; a fix that crosses
+    what only the PR's author may price withholds every owed key. Returns {"owed", "crossed", "note", "priced", "raised", "after"}."""
     # Incident: a base git did not hold read every change file as the branch's, and #1025's fix rewrote main's.
     sh(clone, "git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
     fork = base if base == "MERGE_HEAD" else sh(clone, "git", "merge-base", base, "HEAD").stdout.strip()
@@ -1200,27 +1221,27 @@ def reprice(clone, base="MERGE_HEAD", pr=None, books=None, final=False):
             raise Handoff(f"this pull request is stacked on {pr['base']['ref']}, and the fixer prices a fix's growth only against "
                           "main: its author prices the fix in the change file")
         said, memo, _ = declared(text for _, text in texts)
-        kept = capped(*numbers, after, said, memo)
+        # Invariant: the after-measure holds the fix's own delta, which `owed` writes unless the fix crosses; the carried number covers the rest.
+        paid = {} if crossed else owed
+        kept = capped(*numbers, after, {k: said.get(k, 0) + paid.get(k, 0) for k in {*said, *paid}}, memo)
         carried = kept + carried
         have = declared([f"---\n{chr(10).join(kept)}\n---\nx\n"] if kept else [])[0]
         cut = {k: n - have.get(k, 0) for k, n in numbers[0].items() if n > have.get(k, 0)}
         told += [f"carried {'; '.join(kept)} that the branch declared in a change file main holds"] if kept else []
         told += [f"left out {', '.join(f'{k} +{n}' for k, n in cut.items())} it declared there past what the gates measure"] if cut else []
-    if not texts and (carried or prose or final and owed and not crossed):
+    if not texts and (carried or prose or owed and not crossed):
         cite = _common_cite(pr)
         if cite:
             name = clone / CHANGES / new_name(clone, fork, pr["number"])
             texts = [(name, f"---\nissue: {cite}\n---\n" + re.sub(r"^WIP:\s*", "", pr["title"]).rstrip(".") + ".\n")]
-        elif final and owed:
+        elif owed:
             crossed.append(f"the fix needs a raise ({', '.join(f'{k} +{n}' for k, n in owed.items())}) and this PR has no change file "
                            "and no `Closes #N` or `Refs #N` to write one under")
-    priced_note = ""
-    if final and owed and not crossed and texts:
+    if owed and not crossed and texts:
         name, text = texts[-1]
         for key, n in owed.items():
             text = with_raise(text, key, n)
         texts[-1] = (name, text)
-        priced_note = "; ".join(f"the fix added {n} line(s) to {key} and raised its ceiling by {n}" for key, n in owed.items())
         owed = {}
     if (carried or prose) and texts:
         name, text = texts[-1]
@@ -1246,13 +1267,14 @@ def reprice(clone, base="MERGE_HEAD", pr=None, books=None, final=False):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             sh(clone, "git", "add", "--", str(path.relative_to(clone)))
+    # Invariant: what the PR's own files declare past the head's books, carried numbers included, is the fix's own delta.
+    mine = {k: n - books["declared"].get(k, 0) for k, n in declared(t for _, t in texts)[0].items() if books and n > books["declared"].get(k, 0)}
+    raised = "; ".join(f"the fix added {n} line(s) to {k} and raised its ceiling by {n}" for k, n in mine.items())
     note = []
-    if owed:
-        note.append("The fix itself grew " + ", ".join(f"{k} by {n}" for k, n in owed.items()) + " past a ceiling this PR's change "
-                    "file does not raise: make the fix fit without that growth (delete or simplify what it added). Only if it cannot "
-                    "does the host price exactly the fix's own lines.")
     if crossed:
-        note.append("Shrink the fix: " + "; ".join(crossed) + ".")
+        grew = ", ".join(f"{k} by {n}" for k, n in owed.items())
+        note.append((f"The fix also grew {grew}, which the host records once the fix no longer crosses. " if owed else "")
+                    + "Shrink the fix: " + "; ".join(crossed) + ".")
     if books:
         gaps = [f"{k} by {g} where its change file prices {books['declared'].get(k, 0)}" for k, g in books["grew"].items()
                 if g > books["declared"].get(k, 0)]
@@ -1265,7 +1287,7 @@ def reprice(clone, base="MERGE_HEAD", pr=None, books=None, final=False):
     if unhoused:
         note.append("Lines the branch had added to a change file main holds have no change file of this PR's to carry them, so "
                     "its author adds them: " + "; ".join(unhoused))
-    return {"owed": owed, "crossed": crossed, "note": "\n".join(note), "priced": "; ".join(filter(None, [priced_note, *told])), "after": after}
+    return {"owed": owed, "crossed": crossed, "note": "\n".join(note), "priced": "; ".join(told), "raised": raised, "after": after}
 
 
 def sentence(text):
@@ -1591,6 +1613,37 @@ def hopeless(refused):
     return "; ".join(rule[1] for rule in cured.values())
 
 
+# Incident: #2726's branch subjects failed the style gate, which no fixer commit rewrites, and it paid $1.14 to merge the base first.
+# What each gate the free check runs reads beside the hook, the justfile and the scripts directly in scripts/guardrails/; () is commits.
+READS = {"commit_style": (), "workflows": (".forgejo/workflows/", "scripts/forge_pr.py", "python/yi_sdk/src/yi_sdk/kit/forge.py")}
+
+
+def doomed(clone, base_ref, kind):
+    """Before any paid turn, the head's own READS gates that its commit hook runs, on what the branch touched: a refusal no turn
+    can cure is handed off for free. A conflict fix trusts a gate only while the base left what it reads alone."""
+    hook, began, base = clone / "scripts/hooks/pre-commit", time.time(), f"origin/{base_ref}"
+    if not (hook.is_file() and os.access(hook, os.X_OK)):
+        return
+    fork = sh(clone, "git", "merge-base", base, "HEAD").stdout.strip()
+    runner = clone / "scripts/guardrails/check_guardrails.sh"
+    hooked_ = runner.read_text(errors="replace") if runner.is_file() else ""
+    moved = lambda gate, a, b: sh(clone, "git", "diff", "--quiet", a, b, "--", ":(glob)scripts/guardrails/*", "scripts/hooks/", "justfile",
+                                  *READS[gate], check=(0, 1)).returncode
+    # Invariant: only gates behind the fixer's wall or in history are checked first: a turn can cure every other one, a crate
+    # dropped for deps, on a findings fix or a merge. A gate whose reads the branch left alone answers as the fork did.
+    certain = lambda gate: kind == "findings" or not moved(gate, fork, base)
+    probes = [(gate, path) for gate in READS if certain(gate) and (not READS[gate] or moved(gate, fork, "HEAD"))
+              for path in sorted(clone.glob(f"scripts/guardrails/check_{gate}*.py"))[:1] if path.name in hooked_]
+    runs = [subprocess.Popen([sys.executable, str(path.relative_to(clone))], cwd=clone, env=scrubbed(), text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _, path in probes]
+    said = [out for run in runs for out in [run.communicate()[0]] if run.returncode]
+    refused = "\n".join(out.strip() for out in said if hopeless(out))
+    print(f"{time.strftime('%H:%M:%S')} autofix: the free check ran {len(probes)} probe(s) ({', '.join(g for g, _ in probes) or 'none'}) in "
+          f"{time.time() - began:.1f}s: {'refused: ' + refused.splitlines()[0][:SCAN] if refused else 'nothing no model can change'}", file=sys.stderr)
+    if refused:
+        raise Handoff("this branch as found, before any model was asked, fails a check no model can change:\n" + refused)
+
+
 def ratcheted_down(clone, refused):
     """A behavior case that now passes lowers its ceiling, which the gate's own `--update` writes for the `Ratchet:` commit."""
     blocks, _ = refusal_blocks(refused)
@@ -1637,6 +1690,9 @@ def turned(answer, prompt, model, *rest):
     Invariant: one count per attempt, so fix turns, batches and hook repairs share TIER_TURNS a tier, nine in all."""
     answer.__dict__.setdefault("used", Counter())[model] += 1
     answer.by = model
+    room = (getattr(answer, "books", None) or {}).get("room")
+    prompt += (f"\nRoom before each size limit as this branch stood before the fix: {', '.join(f'{k} {n}' for k, n in room.items())}. Stay inside "
+               "it where you can; a comment run longer than two lines is never allowed.\n") if room else ""
     # Incident: a worker killed past its time printed nothing, so its Slow notice could not say which step held the time.
     print(f"{time.strftime('%H:%M:%S')} autofix: model turn {sum(answer.used.values())} starts on {model[0]}", file=sys.stderr)
     return answer(prompt, model, *rest)
@@ -1679,12 +1735,12 @@ def boxed(work, lanes):
     lacking = unready(clone, lanes)
     if lacking:
         return {"red": WORKER.format(", ".join(lanes)) + lacking, "said": ""}
-    found, shared, flaked = [], set(), set()
+    found, shared, flaked, alike = [], set(), set(), []
     names = lambda tests: ", ".join(sorted(test for _, test in tests))
     # One lane at a time, so a lane that outlasts its limit is said and the lanes after it still run.
     for lane in ("desktop always" if lane == "desktop" else lane for lane in lanes):
         try:
-            refused, theirs, own = lane_failures(clone, [lane])
+            refused, theirs, own = lane_failures(clone, [lane], alike=alike)
             # Incident: two timing tests failed once in the worker on #2448's fourth run and had passed there the run before.
             if own and failing_in(clone, own) == (set(), 0):
                 refused, flaked = "", flaked | own
@@ -1692,7 +1748,10 @@ def boxed(work, lanes):
             refused, theirs = SLOW.format(lane, lane_secs(lane)), set()
         found.append(refused)
         shared |= theirs
-    return {"red": "\n\n".join(filter(None, (*found, shared and ALIKE.format(len(shared), names(shared))))),
+    # Incident: five tests red in the worker alone were named with no line of why, and no box run said it.
+    rows = alike[:80] + [cut_note(len(alike) - 80, "lines", 80, LANE_RUN)] * (len(alike) > 80)
+    shared = shared and "\n".join([ALIKE.format(len(shared), names(shared)), *rows])
+    return {"red": "\n\n".join(filter(None, (*found, shared))),
             "said": FLAKED.format(len(flaked), names(flaked)) if flaked else ""}
 
 
@@ -2012,11 +2071,26 @@ def at_base(clone, base_ref, failed):
         return failing_in(base, failed)[0]
 
 
-def lane_failures(clone, lanes, base_ref="main"):
+def failing_rows(lines, names):
+    """The FAIL rows of tests named in `names`, the lines after each one's panic, and the `Error:` a test returned, once each."""
+    rows, test = [], None
+    for i, line in enumerate(lines):
+        # nextest indents its FAIL rows and panics, which failures() reads as detail of nothing.
+        if m := pr_review.NEXTEST_FAIL.search(line):
+            test = m.group(2)
+            rows += [line] if test in names else []
+        elif "panicked at" in line and any(f"'{t}'" in line for t in names):
+            rows += lines[i:i + 8]
+        elif test in names and line.lstrip().startswith("Error: "):
+            rows.append(line if len(line) <= SCAN else f"{line[:SCAN]} {cut_note(len(line) - SCAN, 'characters', SCAN, LANE_RUN)}")
+    return list(dict.fromkeys(rows))
+
+
+def lane_failures(clone, lanes, base_ref="main", alike=None):
     """Each lane run in the clone the way CI runs it, by the host, not inside the model's sandbox:
     the model's own test runs met the wall and read eight passing tests as failures (#1110). A
     failing test that fails at the base too is left out, and the lane passes when nothing else fails.
-    Returns the refusal text, those (binary, test) pairs, and the ones only the head fails."""
+    Returns the refusal text, those (binary, test) pairs, and the ones only the head fails; `alike`, a list, gets their rows."""
     found, shared, own = [], set(), set()
     for lane in lanes:
         command = TEST_LANE if lane == "test" else ["just", "lane", lane]
@@ -2028,16 +2102,12 @@ def lane_failures(clone, lanes, base_ref="main"):
         theirs = at_base(clone, base_ref, failed) if failed else set()
         shared |= theirs
         own |= failed - theirs
+        lines = output.splitlines()
+        if alike is not None:
+            alike += failing_rows(lines, {t for _, t in theirs})
         if failed and failed == theirs:
             continue
-        mine = {t for _, t in failed - theirs}
-        lines = output.splitlines()
-        # nextest indents its FAIL rows and panics, which failures() reads as detail of nothing.
-        tests = [row for i, line in enumerate(lines)
-                 if (m := pr_review.NEXTEST_FAIL.search(line)) and m.group(2) in mine
-                 or "panicked at" in line and any(f"'{t}'" in line for t in mine)
-                 for row in (lines[i:i + 8] if "panicked at" in line else [line])]
-        rows = list(dict.fromkeys(tests))
+        rows = failing_rows(lines, {t for _, t in failed - theirs})
         text = "\n".join(rows[:80]) + ("\n" + cut_note(len(rows) - 80, "lines", 80, LANE_RUN) if len(rows) > 80 else "")
         skipped = f"\n[{len(theirs)} failing test(s) left out: they fail at origin/{base_ref} here too: {', '.join(sorted(t for _, t in theirs))}]" if theirs else ""
         found.append(f"`just lane {lane}` failed:\n" + (text if rows else failures(output)) + skipped)
@@ -2053,6 +2123,7 @@ def base_clears(clone, base_ref, tests, lanes=(), ends=None):
     if not (tests or lanes) or forge_pr.ancestor(f"origin/{base_ref}", "HEAD", clone):
         return False
     expr = filter_of(tests) if tests else ""
+    print(f"{time.strftime('%H:%M:%S')} autofix: the base trial starts", file=sys.stderr)
     try:
         with scratch_worktree(clone, "HEAD") as trial:
             red = bool(tests) and bool(run_filtered(trial, expr).returncode)
@@ -2122,6 +2193,7 @@ def lanes_red(clone, lanes, base_ref, flaked, flakes=None, ends=None, again=Fals
     flakes = flakes if flakes is not None else {}
     found, shared, own = [], set(), set()
     for lane in lanes:
+        print(f"{time.strftime('%H:%M:%S')} autofix: lanes {lane} start", file=sys.stderr)
         try:
             try:
                 refused, theirs, mine = lane_failures(clone, [lane], base_ref)
@@ -2233,10 +2305,9 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         if cut:
             return cut
         formatted(clone)
-        # Invariant: from the attempt's second turn a raise the fix still owes is priced, as main's one repair turn did.
-        final = sum(answer.__dict__.get("used", Counter()).values()) >= 2
-        settled = reprice(clone, f"origin/{base_ref}", pr, books, final=final)
-        if settled["crossed"] and final:
+        settled = reprice(clone, f"origin/{base_ref}", pr, books)
+        # Invariant: growth only the PR's author may price goes back to the model once; from the attempt's second turn it is handed off.
+        if settled["crossed"] and sum(answer.__dict__.get("used", Counter()).values()) >= 2:
             raise Handoff("the fix's own growth crosses what only the PR's author may price: " + "; ".join(settled["crossed"]))
         measured(clone)
         held["refused"] = lanes_red(clone, lanes, base_ref, flaked, flakes, ends or time.time() + PASS_SECS, again=True)[0]
@@ -2253,7 +2324,7 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         summary += "\n\nThe lanes refused earlier turns:\n" + "\n".join(log[:-1])
     if flaked:
         summary += "\n\n" + FLAKED.format(len(flaked), ", ".join(sorted(t for _, t in flaked)))
-    return summary + sentence(first) + sentence(settled["priced"]), model, held.get("touched", touched), False
+    return summary + sentence(first), model, held.get("touched", touched), False
 
 
 def identity(finding):
@@ -2342,7 +2413,7 @@ def findings_in(clone, pr, rnd, answer, tried=0, floor=0, streak=0, split=False,
                     f"; your decline {n!r} names no finding listed here" for n in strays)
             # Invariant: a batch is kept only as the commit hook passes it, so a cap or refusal in a later batch still pushes it.
             told, left = "\n\n".join(t.strip() for t in [*said_all, said.get("summary") or ""] if t.strip()), range(batch[-1] + 1, len(todo) + 1)
-            return hooked(clone, pr, getattr(answer, "books", None), keep and (lambda: keep(told, left, answer.by))) if len(todo) > BATCH else None
+            return hooked(clone, pr, answer, keep and (lambda: keep(told, left, answer.by))) if len(todo) > BATCH else None
 
         secs = ends - time.time()
         try:
@@ -2554,12 +2625,35 @@ def worker_python(work, executable=None, prefix=None):
 
 # What a worker gets past the end its pass gave it, for the bundle and its reply, before it is killed.
 WORKER_GRACE = 60
+# Invariant: the worker runs the PR's code, which can print a mark of its own, so a step's name is only ever fixed words.
+# Incident: a review forged one long line that a two-wildcard lane pattern took minutes to refuse, on the host, after the kill.
+MARK, SHOWN = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]) autofix: (.{1,160})$", re.M), 24
 
 
-def in_worker(work, op, args, ends=None):
+def steps(died, began, ended):
+    """The `steps:` line a worker's timestamped stderr lines make, or "": each step runs from its mark to the next, the
+    first from `began` and the last to `ended` (Unix times), on the clock of day; a mark it cannot name is no step."""
+    def name(what):
+        if turn := re.fullmatch(r"model turn ([1-9][0-9]?) starts on (\S+)", what):
+            return next((f"turn {turn[1]} ({tier})" for (model, _), tier in zip(TIERS, TIER_NAMES) if model == turn[2]), None)
+        words = what.split(" ")
+        if words[0] == "lanes" and words[-1] == "start" and len(words) > 2:
+            return f"lanes {words[1]}" if words[1] in LANES else None
+        if re.match(r"the commit hook (passed|refused)|the free check ran ", what):
+            return "other"
+        return {"the commit hook starts": "hook", "the base trial starts": "base trial", "the commit starts": "commit"}.get(what)
+    day = lambda t: (lambda at: at.tm_hour * 3600 + at.tm_min * 60 + at.tm_sec)(time.localtime(t))
+    found = ((int(h) * 3600 + int(m) * 60 + int(s), name(what)) for h, m, s, what in (x.groups() for x in MARK.finditer(died)))
+    marks = list(itertools.islice(((t, n) for t, n in found if n), SHOWN + 1))
+    at, names = [day(began), *(t for t, _ in marks), day(ended)], ["setup", *(n for _, n in marks)]
+    shown = [f"{n} {g // 60}m{g % 60:02d}s" for n, g in zip(names, ((b - a) % 86400 for a, b in zip(at, at[1:])))]
+    return "steps: " + " · ".join(shown[:SHOWN] + ["…"] * (len(shown) > SHOWN)) if marks else ""
+
+
+def in_worker(work, op, args, ends=None, told=None):
     """`OPS[op]` in a new process that holds no token and, as root, runs as a user that owns only `work`.
     Output goes to files, not pipes: a daemon the PR left behind would hold a pipe open for ever. Past `ends` (a Unix
-    time) and WORKER_GRACE, it and its process group are killed and Slow names it with its last lines."""
+    time) and WORKER_GRACE, it and its process group are killed and Slow names it with its last lines; `told` takes its `steps`."""
     secs = max((ends or time.time() + PASS_SECS) - time.time(), 0) + WORKER_GRACE
     env, drop, python = {**scrubbed(), "TMPDIR": str(work / "tmp")}, {}, PYTHON
     if op == "fix":
@@ -2587,7 +2681,7 @@ def in_worker(work, op, args, ends=None):
         json.dump({"op": op, "args": {"work": str(work), **args}, "keys": keys, "dropped": bool(drop),
                    "pristine": str(work.parent / "yi-home") if drop else None}, asked)
         asked.seek(0)
-        hung = False
+        hung, began = False, time.time()
         try:
             # Incident: the worker's run had no deadline, so a hang was a silent pass with `autofix:working` left on.
             with subprocess.Popen([python, str(pathlib.Path(__file__).resolve()), "--worker"], cwd=work, env=env,
@@ -2605,6 +2699,8 @@ def in_worker(work, op, args, ends=None):
         out.seek(0)
         err.seek(0)
         said, died = out.read(), err.read()
+    if told is not None and (line := steps(died, began, time.time())):
+        told.append(line)
     if hung:
         raise Slow(f"the fixer's worker ({op}) was still running {secs:.0f} s in, past its pass's end, so it and its processes "
                    f"were killed; its last lines:\n{(died or said).strip()[-800:] or '(none)'}")
@@ -2755,7 +2851,7 @@ def push_head(root, ref, new, old=None):
 
 
 def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None, stopped=0.0, lanes=(), split=False, rooms=None,
-        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=(), wall=None):
+        stops="off", paid=(), asked=False, ends=None, decs=None, known=(), reran=(), wall=None, told=None):
     """One attempt on one PR, a model and the PR's code in a worker; root takes back a bundle, makes the description edits
     the worker asked for, which only it holds a token for, and pushes. `ask` stands in for the model, in-process, in the
     selfcheck. `ends` stops the attempt's model turns; the worker is killed only at `wall`, the pass's own end. Returns the ledger fields."""
@@ -2772,7 +2868,7 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
         try:
             # Incident: killed 60 s after its last turn could end, 16 working fixes in two days died in their own commit hook, so every kind
             # is killed at the pass's end alone. A worker that truly hangs holds its pass till then; each step inside keeps its own timeout.
-            fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, wall or job["ends"])
+            fields = attempt_fix(work, pr, ask, meter, **job) if ask else in_worker(work, "fix", {"pr": pr, **job}, wall or job["ends"], told)
         except Slow as err:
             if kind != "findings" or not bundle_in(work, "kept.bundle"):
                 raise
@@ -2937,6 +3033,8 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     sha, base_ref, ends = pr["head"]["sha"], pr["base"]["ref"], ends or time.time() + PASS_SECS
     clone, sessions = work / "clone", work / "sessions"
     answer = asker(ask, clone, sessions, meter, rooms)
+    if kind != "gate":
+        doomed(clone, base_ref, kind)
     # The head as found, measured before any edit: the fixer prices only the growth its own fix adds.
     answer.books = measure(clone, sh(clone, "git", "merge-base", f"origin/{base_ref}", "HEAD").stdout.strip())
     declined_highs, arm, edits, whole, flaked, dec = [], "", [], "", set(), {}
@@ -2966,13 +3064,17 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     message = lambda: account(subject, summary, signed, model, pr["number"])
     # A round answered by declines or the description alone is still answered by a commit, so the review reads it again.
     # Incident: #2666's fix was lost when its commit hook, which builds the workspace, outran git's 300 s under load.
-    commit = lambda text: sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", *(["--allow-empty"] if whole else []),
-                             "-F", "-", input=text, env={**scrubbed(), **BOT_ENV}, check=False, timeout=FIX_SECS)
+    def commit(text):
+        print(f"{time.strftime('%H:%M:%S')} autofix: the commit starts", file=sys.stderr)
+        return sh(clone, "git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", *(["--allow-empty"] if whole else []),
+                  "-F", "-", input=text, env={**scrubbed(), **BOT_ENV}, check=False, timeout=FIX_SECS)
     # Incident: #2529's fix was priced before `cargo fmt` grew the crate 14 lines, so the hook refused its raise.
     formatted(clone)
     books = answer.books
     settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, books)
     summary += sentence(settled["priced"])
+    base = summary
+    summary = base + sentence(settled["raised"])
     settle(clone)
     # A gate repair that only re-measured has nothing for a code commit; its Ratchet carries it.
     bare = kind == "gate" and not sh(clone, "git", "diff", "--cached", "--name-only").stdout.strip()
@@ -2982,7 +3084,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     if committed.returncode:
         # Incident: #970's merge resolved cleanly and left session.rs one line past the 1,200
         # cap; a hook's FAIL lines are a task the model can do, so it gets turns at them.
-        held, told, base = {}, [], summary
+        held, told = {}, []
         refused = failures(committed.stdout + committed.stderr)
         books_settled(refused, books, settled["owed"])
         held["refused"] = (refused + (f"\n\n{settled['note']}" if settled["note"] else "")).strip() or "the fix's growth is not priced"
@@ -3001,11 +3103,11 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
             if cut:
                 return cut
             told.append(((said.get("summary") or "").strip() or "no summary") + note)
-            summary = base + f"\n\nThe commit hook refused {len(told)} attempt(s); the turns that answered it: " + " ".join(told)
             formatted(clone)
-            settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, books, final=True)
+            settled = reprice(clone, "MERGE_HEAD" if kind == "conflict" else f"origin/{base_ref}", pr, books)
             if settled["crossed"]:
                 raise Handoff("the fix's own growth crosses what only the PR's author may price: " + "; ".join(settled["crossed"]))
+            summary = base + f"\n\nThe commit hook refused {len(told)} attempt(s); the turns that answered it: " + " ".join(told) + sentence(settled["raised"])
             settle(clone)
             done = commit(message()) if not settled["crossed"] else subprocess.CompletedProcess((), 1, "", "")
             if not done.returncode:
@@ -3018,7 +3120,6 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
             model = climbed(answer, model or TIERS[0], held["refused"], turn, check, ends, who="the commit hook")[0]
         except Missed as err:
             raise unpriced(held["refused"], books) or err
-        summary += sentence(settled["priced"])
     if subject_ := ratchet(clone):
         sh(clone, "git", "add", "--", "scripts/guardrails/baselines")
         # The head carries the fix's account and signature, which the review's refuters and the
@@ -3689,7 +3790,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         forge_pr.set_label(repo, number, ids, "autofix:working", False)
         print(f"#{number}: `autofix:working` did not go on, so the queue could land this mid-fix; it waits for the next pass")
         return "waiting"
-    fields, verdict, reason, meter, rerun = {}, "failed", "", bot_meter.Meter(), False
+    fields, verdict, reason, meter, rerun, halt, told = {}, "failed", "", bot_meter.Meter(), False, False, []
+    foot = lambda what: "\n".join([*told, bot_meter.footer(repo, notes, meter, what)])
     rooms = {"day": CAP_DAY - day, "PR": CAP_PR - bot_meter.spent(window_rows(notes, now))}
     tape.launch(launched(pr, kind, rnd, misses(notes), restart_from(notes), lanes, split, rooms, trial, mode, bought(notes, sha), mode != "off" and kind == "gate" and person()))
     try:
@@ -3697,7 +3799,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
                      rooms=rooms, ends=attempt_ends, wall=ends or time.time() + PASS_SECS, decs=declined_before(notes) if kind == "findings" else None,
                      known=known_flakes(repo, number) if kind == "gate" else (),
                      reran=[d for row in autofix_rows(notes) for d in (row.get("flk") or "").split(",") if d],
-                     **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
+                     told=told, **({"stops": mode, "paid": bought(notes, sha), "asked": person()} if mode != "off" and kind == "gate" else {}))
         fields = {**{k: v for k, v in fields.items() if k not in ("ev", "shadow", "owed")}, **{k: v for k, v in saw(fields).items() if k != "tier"},
                   **({"owed": len(fields["declined"])} if fields.get("declined") else {})}
         verdict = "declined" if fields.get("answer") == "declined" else "pushed"
@@ -3712,11 +3814,11 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
             # Invariant: turns paid before the cap refused the next one are on the ledger, so a later cap counts them.
             if meter.cost:
                 post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", f"its turns spent ${meter.cost:.2f}, and the "
-                            f"next, priced at ${err.price:.2f}, would cross the ${CAP_DAY:.2f} day cap", bot_meter.footer(repo, notes, meter, "autofix"), meter))
+                            f"next, priced at ${err.price:.2f}, would cross the ${CAP_DAY:.2f} day cap", foot("autofix"), meter))
             return "day-capped"
         spent, reopens = cap_wait(notes, now, err.price) or (bot_meter.spent(window_rows(notes, now)), now + WINDOW)
         post(render(number, {"from": sha[:12], "price": f"{err.price:.2f}"}, "capped", cap_reason(spent, reopens, err.price),
-                    bot_meter.footer(repo, notes, meter, "autofix"), meter))
+                    foot("autofix"), meter))
         return "capped"
     except Alarm as err:
         return alarmed(repo, ids, number, err)
@@ -3772,10 +3874,13 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         print(f"#{number}: the push was refused, the branch moved: {err}")
         if meter.cost:
             post(render(number, {"kind": kind, "from": sha[:12], "stop": "moved"}, "moved", f"The branch moved while this fix ran, so it was "
-                        f"not pushed; the next pass reads the new head.", bot_meter.footer(repo, notes, meter, "autofix"), meter))
+                        f"not pushed; the next pass reads the new head.", foot("autofix"), meter))
         return "moved"
     except (RuntimeError, forge.Unanswered, subprocess.TimeoutExpired) as err:
         fields, reason, verdict = {"from": sha[:12], **saw(getattr(err, "seen", None))}, str(err), verdict_of(err, notes)
+        if spent_key(err):
+            reason, halt = pr_review.cut_links(reason), True
+            pr_review.spend_alarm(repo, ids, number, reason)
         if verdict == "deferred" and len([r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]) + 1 >= DEFERS:
             # Incident: the eighth deferral became a twelve-hour stop charged to the PR, though a deferral is never its fault.
             put = len([r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]) + 1
@@ -3814,7 +3919,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     if verdict in ("handoff", "base-red", "failed") and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
         stuck(repo, ids, number)
     what = f"autofix ({fields.get('kind') or KINDS[said]})"
-    status = bot_meter.footer(repo, notes, meter, what)
+    status = foot(what)
     # Incident: #1732 and #1733 were labelled `autofix:failed` with no comment; the label means "its comment
     # says why", so it follows the comment. A high the fixer showed wrong is the owner's call, not another round's.
     fields = {**trial, **fields} if kind == "findings" else fields
@@ -3828,7 +3933,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     if (verdict == "pushed" or fields.get("cap")) and "autofix" in labels and not forge_pr.set_label(repo, number, ids, "autofix", False):
         stuck(repo, ids, number)
     print(status)
-    return verdict
+    return "halted" if halt else verdict
 
 
 def launched(pr, kind, rnd, tried, stopped, lanes, split, rooms, trial, mode, paid, asked):
@@ -4024,6 +4129,9 @@ def cmd_autofix(args):
     # Incident: the token alarm said passes stop paying, yet each later pass paid for one fix before its push met the token.
     if ours and forge_pr.alarm_of(repo, CRED_TITLE):
         print(f"autofix: the alarm {CRED_TITLE!r} is open, so no fix is paid until a forge admin renews the token and closes it")
+        ours = []
+    if ours and forge_pr.alarm_of(repo, pr_review.SPENT_TITLE):
+        print(f"autofix: the alarm {pr_review.SPENT_TITLE!r} is open, so no fix is paid until a person raises the key's limit or it resets, and closes it")
         ours = []
     while ours:
         pr = ours[0]
@@ -4327,6 +4435,35 @@ def waits_selfcheck():
         said = attempt("o/r", pr, AREA)
         if said != "pushed" or [k for k, _ in calls] != ["gate"] or "merged `origin/main`" not in posted[-1]:
             errs.append(f"a head lacking the base's fix read {said} through {calls}")
+        # The comment carries the worker's step timings from its own marks, just above the status line, whatever the verdict,
+        # and leaves every other line as it was; a worker that printed no mark adds no line.
+        day, mark = time.mktime((2026, 12, 8, 10, 0, 0, 0, 0, -1)), lambda *rows: "".join(f"{at} autofix: {what}\n" for at, what in rows)
+        want = "steps: setup 0m42s · lanes guardrails 11m46s · turn 1 (low) 8m32s · lanes guardrails 11m38s · commit 0m04s"
+        timed = [steps(mark(("10:00:42", "lanes guardrails start"), ("10:12:28", f"model turn 1 starts on {TIERS[0][0]}"), ("10:21:00", "lanes guardrails start"),
+                            ("10:32:38", "the commit starts")), day, day + 1962),
+                 steps(mark(("10:01:00", f"model turn 1 starts on {TIERS[0][0]}"), ("10:05:00", "the commit hook starts"), ("10:11:10", "the commit hook passed"),
+                            ("10:11:40", f"model turn 2 starts on {TIERS[1][0]}"), ("10:20:00", "the commit starts")), day, day + 1500),
+                 steps(mark(("00:00:10", "the commit starts")), day + 50380, day + 50420), steps("autofix: no mark\n", day, day + 9)]
+        if timed != [want, "steps: setup 1m00s · turn 1 (low) 4m00s · hook 6m10s · other 0m30s · turn 2 (medium) 8m20s · commit 5m00s",
+                     "steps: setup 0m30s · commit 0m10s", ""]:
+            errs.append(f"a worker's marks read as {timed}")
+        errs += __import__("pr_autofix_cases").forged_marks_selfcheck(sys.modules[__name__], day, mark)
+        bodies = {}
+        for name, told, end in (("bare", "", None), ("pushed", want, None), ("handoff", want, Handoff("FAIL x")),
+                                ("slow", want, Slow("the fixer's worker (fix) was killed; its last lines:\n10:32:38 autofix: the commit starts"))):
+            def ran(pr, **kw):
+                kw.get("told", []).extend([told] if told else [])
+                if end:
+                    raise end
+                return dict(merged, kind="gate")
+            module.fix = ran
+            attempt("o/r", pr, AREA)
+            bodies[name] = posted[-1].splitlines()
+        bare = bodies["bare"]
+        if bodies["pushed"] != [*bare[:-1], want, bare[-1]] or not bare[-1].startswith("<sub>") or "steps:" in "\n".join(bare):
+            errs.append(f"a pushed gate fix's comment read {bodies['pushed'][-3:]} beside {bare[-2:]}")
+        if any(bodies[n][-2] != want for n in ("handoff", "slow")) or "its last lines:" not in "\n".join(bodies["slow"]):
+            errs.append(f"a hand-off's or a killed worker's comment lost its steps: {[bodies[n][-3:] for n in ('handoff', 'slow')]}")
         # A pushed fix takes `autofix` off; one the forge would not take off raises one alarm, and the label's next passes buy
         # fixes only until the PR's 24-hour cap: at $4 a fix, four, never a fifth, whatever the passes.
         keep, stuck, paid, said, labelled[:], forge["issues"] = (forge_pr.set_label, forge["issues"]), dict(pr, labels=[{"name": "autofix"}]), [], [], [], []
@@ -4490,7 +4627,7 @@ def waits_selfcheck():
             stop.seen, notes[:] = forged, []
             with mock.patch.dict(os.environ, {"FIXER_STOPS": "on"}):
                 said = attempt("o/r", pr, AREA)
-            if said != "failed" or posted[-1].splitlines()[1] != f"<!-- yi-autofix-meta pr=1 from={'a' * 12} cost=0.0000 tin=0 tout=0 tcache=0 calls=0 turns=0 secs=0 models=none verdict=failed -->":
+            if said != "failed" or posted[-1].splitlines()[1] != f"<!-- yi-autofix-meta pr=1 from={'a' * 12} cost=0.0000 tin=0 tout=0 tcache=0 twrite=0 calls=0 turns=0 secs=0 models=none verdict=failed -->":
                 errs.append(f"a stop forged as {forged!r} read {said} and reached the ledger: {posted[-1].splitlines()[1]!r}")
         if "runs the lanes again and pays a model only if they fail differently or a higher tier is left" not in posted[-1]:
             errs.append(f"a gate's failure under the stops promises a paid retry: {posted[-1][:260]!r}")
@@ -5248,10 +5385,10 @@ def box_selfcheck(tmp):
         # A lane that outlasts its limit is said, and the lanes after it still run; the desktop lane's limit is its own.
         real_lanes = lane_failures
 
-        def slow(clone, lanes, base_ref="main"):
+        def slow(clone, lanes, base_ref="main", alike=None):
             if lanes == ["lint"]:
                 raise subprocess.TimeoutExpired("just", lane_secs("lint"))
-            return real_lanes(clone, lanes, base_ref)
+            return real_lanes(clone, lanes, base_ref, alike)
         globals()["lane_failures"] = slow
         try:
             with workspace(repo, git("rev-parse", "HEAD")) as work:
@@ -5875,12 +6012,16 @@ def replay_cases():
     return errs
 
 
+def gate_runner(scripts, arg=""):
+    """Shell for a scratch repository's hook: each named guardrail script run in turn, failing when any does."""
+    return f"fail=0\nfor s in {' '.join(scripts)}; do {sys.executable} scripts/guardrails/$s {arg} || fail=1; done\nexit $fail\n"
+
+
 def books_cases():
     """The census's refusals over bookkeeping, each replayed in a scratch repo whose hook runs the real change-file and size
     gates: the stand-in model fixes the code, and the fixer prices only what that fix itself adds."""
     errs, module = [], sys.modules[__name__]
-    hook = "#!/bin/sh\nfail=0\nfor g in changes crate_size test_size comments growth; do\n" \
-           f"  {sys.executable} scripts/guardrails/check_$g.py || fail=1\ndone\nexit $fail\n"
+    hook = "#!/bin/sh\n" + gate_runner(f"check_{g}.py" for g in ("changes", "crate_size", "test_size", "comments", "growth"))
     fns = lambda prefix, n: "".join(f"pub fn {prefix}{i}() {{}}\n" for i in range(n))
     arch = ("version: 0.1.0\n\n## Feature ledger\n\n| feature | § | status | V | C | note |\n|---|---|---|---|---|---|\n"
             "| one | 1 | core | H | M | first core |\n\n## Decision log\n\n| id | decision | why | reversible via |\n|---|---|---|---|\n| D1 | a | b | c |\n")
@@ -5895,7 +6036,9 @@ def books_cases():
         bare = tmp.parent / f"{tmp.name}-remote.git"
         git = lambda *a: sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
         try:
-            git("checkout", "-q", "main"), git("update-index", "--chmod=+x", "scripts/hooks/pre-commit"), git("commit", "-qm", "hook")
+            # Invariant: these cases price growth; the bare tree fails the copied unfixable gates, which would hand off first.
+            [path.unlink() for gate in HOPELESS for path in (tmp / "scripts/guardrails").glob(f"check_{gate}*.py")]
+            git("checkout", "-q", "main"), git("add", "-A"), git("update-index", "--chmod=+x", "scripts/hooks/pre-commit"), git("commit", "-qm", "hook")
             sh(tmp.parent, "git", "init", "-q", "--bare", str(bare))
             git("remote", "add", "origin", str(bare)), git("push", "-q", "origin", "main")
 
@@ -5906,7 +6049,7 @@ def books_cases():
                     (tmp / path).write_text(text)
                 git("add", "-A"), git("commit", "-qm", name), git("push", "-q", "-f", "origin", name), git("fetch", "-q", "origin")
 
-            def attempt(name, edit, kind="findings", body="Closes #41.", base="main"):
+            def attempt(name, edit, kind="findings", body="Closes #41.", base="main", k=1, lanes=()):
                 turns = []
 
                 def model(prompt, schema, cwd, **_):
@@ -5916,7 +6059,7 @@ def books_cases():
                 head = sh(tmp, "git", "rev-parse", f"origin/{name}").stdout.strip()
                 pr = {"number": 9, "title": "WIP: Draw the thing", "body": body, "head": {"sha": head, "ref": name}, "base": {"ref": base}}
                 try:
-                    got = fix(pr, ask=model, root=tmp, kind=kind, rnd=rnd if kind == "findings" else None)
+                    got = fix(pr, ask=model, root=tmp, kind=kind, lanes=lanes, rnd={**rnd, "findings": [dict(rnd["findings"][0], line=i) for i in range(1, k + 1)]} if kind == "findings" else None)
                 except RuntimeError as err:
                     got = err
                 git("fetch", "-q", "origin")
@@ -5929,25 +6072,16 @@ def books_cases():
             pushed = lambda got, turns, n=1: isinstance(got, dict) and len(turns) == n
 
             # #2439, #2603: a header of raise lines alone. The declared crate moves by the fix's two lines in place; the
-            # comment line the fix added is undeclared, the model is asked to fit, cannot, and the host prices exactly 1.
+            # comment line the fix added is undeclared, and the host prices exactly 1 with no turn paid to shrink it.
             branch("bare-raise", {"crates/a/src/lib.rs": "pub fn a() {}\n" + fns("b", 3), "docs/changes/2026-01-02-mine.md": "---\nraise: crate a +3\n---\nMine.\n"})
             got, turns = attempt("bare-raise", grow("crates/a/src/lib.rs", "// Incident: the census.\npub fn c() {}\n"))
-            if not pushed(got, turns, 2) or landed("bare-raise", "docs/changes/2026-01-02-mine.md") != "---\nraise: crate a +5, comments +1\n---\nMine.\n" \
-                    or "raised its ceiling by 1" not in got["summary"] or "make the fix fit" not in turns[1]:
+            if not pushed(got, turns) or landed("bare-raise", "docs/changes/2026-01-02-mine.md") != "---\nraise: crate a +5, comments +1\n---\nMine.\n" \
+                    or "raised its ceiling by 1" not in got["summary"]:
                 errs.append(f"a raise-only header read {str(got)[:300]!r} after {len(turns)} turn(s): {landed('bare-raise', 'docs/changes/2026-01-02-mine.md')!r}")
-            # The same owed comment line, which the model's repair turn takes back out: nothing undeclared is priced.
-            branch("fit", {"crates/a/src/lib.rs": "pub fn a() {}\n" + fns("b", 3), "docs/changes/2026-01-02-fit.md": "---\nraise: crate a +3\n---\nFit.\n"})
-            def fits(cwd, n):
-                grow("crates/a/src/lib.rs", "// Incident: the census.\npub fn c() {}\n")(cwd, n)
-                if n == 2:
-                    (cwd / "crates/a/src/lib.rs").write_text((cwd / "crates/a/src/lib.rs").read_text().replace("// Incident: the census.\n", ""))
-            got, turns = attempt("fit", fits)
-            if not pushed(got, turns, 2) or landed("fit", "docs/changes/2026-01-02-fit.md") != "---\nraise: crate a +4\n---\nFit.\n":
-                errs.append(f"a fix that fit its owed line read {str(got)[:300]!r} after {len(turns)} turn(s): {landed('fit', 'docs/changes/2026-01-02-fit.md')!r}")
             # #2529: `cargo fmt` grows the model's Rust to three lines after it wrote one; the raise owed is the formatted three.
             branch("fmt", {"docs/changes/2026-01-02-fmt.md": "---\nissue: Refs #1\n---\nFmt.\n"})
             got, turns = attempt("fmt", grow("crates/a/src/lib.rs", "pub fn f( )->u8{1}\n"))
-            if not pushed(got, turns, 2) or landed("fmt", "docs/changes/2026-01-02-fmt.md") != "---\nissue: Refs #1\nraise: crate a +3\n---\nFmt.\n":
+            if not pushed(got, turns) or landed("fmt", "docs/changes/2026-01-02-fmt.md") != "---\nissue: Refs #1\nraise: crate a +3\n---\nFmt.\n":
                 errs.append(f"a fix `cargo fmt` grew read {str(got)[:300]!r} after {len(turns)} turn(s): {landed('fmt', 'docs/changes/2026-01-02-fmt.md')!r}")
             # #2442: the memo and the raise each move by the fix's 300 lines, in the file that declared each.
             branch("memo", {"crates/a/src/lib.rs": "pub fn a() {}\n" + fns("m", 160), "docs/changes/2026-01-02-a.md": "---\nissue: Refs #1\ngrowth: +160 kept the fns\n---\nA.\n",
@@ -5973,7 +6107,7 @@ def books_cases():
             # An owed raise on a PR with no change file: written under the PR's own `Closes #41`, and refused with no citation.
             branch("none", {"notes.txt": "n\n"}, "origin/main")
             got, turns = attempt("none", grow("crates/a/src/lib.rs", "pub fn c() {}\n"))
-            if not pushed(got, turns, 2) or list(books("none").values()) != ["---\nissue: Closes #41\nraise: crate a +1\n---\nDraw the thing.\n"]:
+            if not pushed(got, turns) or list(books("none").values()) != ["---\nissue: Closes #41\nraise: crate a +1\n---\nDraw the thing.\n"]:
                 errs.append(f"an owed raise with no change file read {str(got)[:300]!r} after {len(turns)} turn(s), writing {books('none')}")
             branch("uncited", {"notes.txt": "n\n"}, "origin/main")
             got, turns = attempt("uncited", grow("crates/a/src/lib.rs", "pub fn c() {}\n"), body="")
@@ -6054,9 +6188,9 @@ def books_cases():
             if not pushed(got, turns) or landed("swap", "docs/changes/2026-01-02-swap.md") != "---\nissue: Refs #12\nraise: crate a +10, crate b +5\n---\nSwap.\n":
                 errs.append(f"lines moved between two priced crates read {str(got)[:300]!r}: {landed('swap', 'docs/changes/2026-01-02-swap.md')!r}")
             # A PR stacked on another branch is measured from a fork the gates do not use, so a fix that would move a number hands off.
-            branch("stacked", {"notes.txt": "s\n"}, "origin/fit")
-            got, turns = attempt("stacked", grow("crates/a/src/lib.rs", "pub fn k() {}\n"), base="fit")
-            if not isinstance(got, Handoff) or "stacked on fit" not in str(got):
+            branch("stacked", {"notes.txt": "s\n"}, "origin/bare-raise")
+            got, turns = attempt("stacked", grow("crates/a/src/lib.rs", "pub fn k() {}\n"), base="bare-raise")
+            if not isinstance(got, Handoff) or "stacked on bare-raise" not in str(got):
                 errs.append(f"a fix on a stacked PR read {type(got).__name__} {str(got)[:300]!r}")
             # A raise the parser reads but the fixer cannot edit in place (behind a line separator) goes to its author, never a crash.
             branch("odd", {"crates/a/src/o.rs": fns("o", 3), "docs/changes/2026-01-02-odd.md": "---\nissue: Refs #13\u2028raise: crate a +3\n---\nOdd.\n"}, "origin/main")
@@ -6064,10 +6198,11 @@ def books_cases():
             if not isinstance(got, Handoff) or "does not edit in place" not in str(got):
                 errs.append(f"a raise behind a line separator read {type(got).__name__} {str(got)[:300]!r}")
             # With the settle step off, a refusal the head did not have is the fixer's bug, said with its gate, no repair turn paid.
-            with mock.patch.object(module, "reprice", lambda *a, **k: {"owed": {}, "crossed": [], "note": "", "priced": "", "after": None}):
+            with mock.patch.object(module, "reprice", lambda *a, **k: {"owed": {}, "crossed": [], "note": "", "priced": "", "raised": "", "after": None}):
                 got, turns = attempt("bare-raise", grow("crates/a/src/lib.rs", "pub fn d() {}\n"))
             if not isinstance(got, Unsettled) or "crate_size: crate a" not in str(got) or len(turns) != 1:
                 errs.append(f"a refusal the settle step owns read {type(got).__name__} {str(got)[:300]!r} after {len(turns)} turn(s)")
+            errs += __import__("pr_autofix_cases").batch_books_selfcheck(module, branch, attempt, landed)
         finally:
             shutil.rmtree(bare, ignore_errors=True)
     return errs
@@ -6317,9 +6452,9 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD = box / "passwd"
-        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases()
+        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(sys.modules[__name__])
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
+        errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
         errs += books_selfcheck()
         errs += refusals_selfcheck()
         module = sys.modules[__name__]
@@ -6397,8 +6532,8 @@ def checks():
             errs.append(f"{err!r} after {len(notes)} miss(es) read {verdict_of(err, notes)}, not {want}")
     # Incident: 645 rows deferred 14 PRs for two days on "line 503" in a traceback and 512 in a test list.
     for row in pr_review.recorded_errors():
-        said = verdict_of(RuntimeError(row["text"]), tried())
-        if (said == "deferred") != (row["reads"] in ("provider", "disk")):
+        said = verdict_of(forge.Unanswered(row["text"]), tried())
+        if (said == "deferred") != (row["reads"] in ("provider", "disk", "spent", "budget")):
             errs.append(f"a recorded {row['reads']} error ({row['count']}x, {row['source']}) read {said}: {row['text'][-90:]!r}")
     table = [
         (({"autofix:hold", "autofix"}, ["a.rs"], 9e9), "hold"),
@@ -6947,6 +7082,7 @@ def checks():
                                "head": {"sha": "abc", "repo": {"full_name": "o/r"}}, "base": {"ref": "main"}}, {})
         if said != "deferred" or ("autofix:failed", True) in labelled:
             errs.append(f"a provider 429 read {said} with labels {labelled}, not deferred and unlabelled")
+        errs += __import__("pr_autofix_cases").spent_selfcheck(module, labelled)
         # The label clears itself inside attempt(), where it runs: an aged failure row releases the PR
         # and an 11-hour one does not. Delete that branch and the first case reads stopped.
         module.conflicts = lambda pr, push=False: []
@@ -7248,6 +7384,10 @@ def checks():
                 cmd_autofix(type("A", (), {"number": None})())
             if reached:
                 errs.append(f"a pass under an open token alarm reached {reached}")
+            with mock.patch.object(forge_pr, "alarm_of", lambda repo, title, *a, **k: {"number": 62} if title == pr_review.SPENT_TITLE else None):
+                cmd_autofix(type("A", (), {"number": None})())
+            if reached:
+                errs.append(f"a pass under an open spent-key alarm reached {reached}")
     finally:
         forge_pr.fgj_api, forge_pr.repo, forge_pr.label_ids = keep_api, keep_repo, keep_ids
         for name, value in keep.items():

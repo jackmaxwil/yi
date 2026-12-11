@@ -8,7 +8,9 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
-use crate::reduce::threads::{Run, Thread};
+use crate::reduce::jobs::watch::{Watch, Watched};
+use crate::reduce::pointed::handoff::Handoff;
+use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
 use crate::wire::replay::Sync;
@@ -32,6 +34,9 @@ pub struct LocalEngine {
 pub struct Wire {
     /// Where the socket to the server stands.
     pub link: Link,
+    /// The host the link reaches when it is another machine, as [`crate::wire::client::Link::far`]
+    /// names it; none for this machine's own daemon.
+    pub far: Option<String>,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
     /// Permission asks waiting on the user, oldest first.
@@ -49,6 +54,12 @@ pub struct Wire {
     pub dropped: u64,
     /// The server has answered a thread list: an empty one now means it has none.
     pub listed: bool,
+    /// The options New chat picked, `(option, value)`: the next new thread is set to them.
+    pub starting: Vec<(String, String)>,
+    /// The option values the server's last `session/new` answered with, before any pick.
+    pub defaults: Vec<(String, String)>,
+    /// New chat's checkout, `(project, path)`: [`crate::reduce::step::commands::CHECKOUT`].
+    pub checkout: Option<(String, String)>,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -63,6 +74,16 @@ pub struct Wire {
     pub(crate) seen: Millis,
     /// The model's asks to show a thing, read off the wire and not yet answered.
     pub(crate) shows: Vec<(Value, yi_types::acp::AcpShowParams)>,
+    /// What each watch pane has read of its job.
+    pub watches: BTreeMap<Watched, Watch>,
+    /// Commands the agent just moved to the background, for their watches to open.
+    pub(crate) backgrounded: Vec<Watched>,
+    /// The model's asks to hand a command to the person, read off the wire and not yet answered.
+    pub(crate) handing: Vec<(Value, yi_types::acp::AcpHandoffParams)>,
+    /// Each command handed to the person whose pane is open or whose end is not yet told.
+    pub handoffs: Vec<Handoff>,
+    /// Hand-off shells made so far: each gets the next feed instance.
+    pub(crate) handed: u32,
 }
 
 /// Where the socket to the server stands.
@@ -89,10 +110,12 @@ pub enum Link {
 pub enum Asked {
     /// The threads of one folder, or with none the server's live ones.
     Threads(Option<String>),
-    /// A new thread in `cwd`, and the prompt to send it once it exists.
+    /// A new thread in `cwd`, and the options it is set to and the prompt it is sent once
+    /// it exists.
     New {
         cwd: String,
         first: Vec<Value>,
+        set: Vec<(String, String)>,
     },
     Resume(ThreadId),
     Prompt {
@@ -105,6 +128,15 @@ pub enum Asked {
     Fork(ThreadId),
     Rewind(ThreadId),
     Slash(ThreadId),
+    /// The thread's plan ledger, for `/plantree`.
+    Plan(ThreadId),
+    /// A next prompt for the thread: `_yi/suggest`.
+    Suggest(ThreadId),
+    /// A draft rewritten before it is sent: `_yi/rewrite`.
+    Rewrite {
+        thread: ThreadId,
+        draft: String,
+    },
     /// A child agent's conversation, replayed into its thread's stream.
     Child {
         thread: ThreadId,
@@ -114,6 +146,10 @@ pub enum Asked {
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
+    /// A slice of a background job's output, for its watch.
+    Job(Watched),
+    /// A hand-off's end told to its worker; a refusal ends it all the same.
+    Handoff,
     /// A call whose answer carries nothing this app keeps.
     Other {
         method: String,
@@ -164,9 +200,15 @@ impl Asked {
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
             (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
+            (yi_types::acp::HANDOFF_DONE_METHOD, _) => Self::Handoff,
+            (yi_types::acp::JOB_OUTPUT_METHOD, Some(thread)) => {
+                let job = params.get("job").and_then(Value::as_u64);
+                Self::Job((thread, job.unwrap_or_default()))
+            }
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
+                set: Vec::new(),
             },
             (request::PROMPT, Some(thread)) => Self::Prompt {
                 thread,
@@ -179,6 +221,9 @@ impl Asked {
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::PLAN, Some(thread)) => Self::Plan(thread),
+            (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
+            (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
             (request::CHILD_REPLAY, Some(thread)) => Self::Child {
                 thread,
                 child: AgentId::new(text("/childId").unwrap_or_default()),
@@ -192,6 +237,19 @@ impl Asked {
 }
 
 impl Wire {
+    /// A far host that has not answered: the view is read only and nothing is asked of it,
+    /// since an answer typed now could reach a question settled meanwhile.
+    pub fn offline(&self) -> bool {
+        self.far.is_some() && !matches!(self.link, Link::Up { .. })
+    }
+
+    /// The value each option of the next new thread gets: New chat's pick, else the server's.
+    pub fn fresh(&self) -> Vec<(String, String)> {
+        let picked = |id: &String| self.starting.iter().any(|(option, _)| option == id);
+        let unpicked = self.defaults.iter().filter(|(id, _)| !picked(id));
+        self.starting.iter().chain(unpicked).cloned().collect()
+    }
+
     /// The wire's own clock: never earlier than the latest time an event carried.
     pub(crate) fn clock(&mut self, at: Millis) -> Millis {
         self.seen = self.seen.max(at);
@@ -211,10 +269,17 @@ impl Wire {
                     (thread.unseen_listed, thread.unseen_here) = (0, 0);
                 }
             }
+            Asked::Plan(thread) => {
+                if let Some(thread) = self.threads.get_mut(thread) {
+                    thread.ledger = Some(Ledger::Asked);
+                }
+            }
             Asked::Threads(_)
             | Asked::Settings
             | Asked::Manage
             | Asked::Local
+            | Asked::Job(_)
+            | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }
             | Asked::Options(_)
@@ -222,6 +287,8 @@ impl Wire {
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Slash(_)
+            | Asked::Suggest(_)
+            | Asked::Rewrite { .. }
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }

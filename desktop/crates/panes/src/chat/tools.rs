@@ -1,6 +1,6 @@
 //! Tool rows and the receipt an answered ask leaves under its step.
 
-use rune::{Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, rich, row, text};
+use rune::{Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, memo, rich, row, text};
 use yd_core::address::in_folder;
 use yd_core::address::uri::Address;
 use yd_core::grid::step::GridMsg;
@@ -8,6 +8,7 @@ use yd_core::ids::Millis;
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::jobs::JobCall;
 use yd_core::reduce::pointed;
 use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::tokens::Tokens;
@@ -21,8 +22,8 @@ use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
 use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
-use crate::chat::messages::{Frame, clean, line, plain};
-use crate::chat::pane::chat_mut;
+use crate::chat::messages::{Frame, clean, line};
+use crate::chat::pane::toggle;
 use crate::chat::waits;
 
 static EYE: Icon = line_icon!(
@@ -199,12 +200,8 @@ fn show_me(win: &mut Win, tx: &mut Tx, path: &str, line: Option<u32>) {
 
 /// The text a call printed.
 pub fn output(call: &ToolCall) -> String {
-    let blocks = plain!(&call.output);
-    let texts = blocks.as_array().map(|blocks| {
-        let words = blocks.iter().filter_map(|b| b.get("text")?.as_str());
-        words.collect::<Vec<_>>().join("\n")
-    });
-    texts.unwrap_or_default()
+    // Incident: read through a JSON round trip, a turn's outputs were copied twice a view run.
+    call.printed()
 }
 
 /// The short result: a diff's counts, a read's lines, a search's matches, else its first line.
@@ -386,12 +383,41 @@ pub(crate) fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
 /// One step: icon, verb, target and result, opened in place by a press or Return; an answered
 /// ask leaves its receipt under it, and a lost one says so.
 pub fn step(frame: &Frame, call: &ToolCall) -> El {
-    let tokens = frame.tokens;
     let key = format!("{}.step.{}", frame.key, call.id.as_str());
+    let job = frame.transcript.job_call(call);
+    let settled = matches!(
+        call.state,
+        ToolState::Done | ToolState::Failed | ToolState::Lost
+    );
+    if job.is_some() || !settled {
+        return built(frame, call, key, job);
+    }
+    // Incident: every tool row of the open turn was built again on each keystroke. Kept under
+    // a key outside `.step.`, which pick mode reads as a step's own row.
+    let kept = format!("{}.called.{}", frame.key, call.id.as_str());
+    let reader = (
+        frame.steps.contains(&call.id),
+        frame.folder,
+        frame.pane,
+        frame.stamp,
+    );
+    let version = (call.version(), reader);
+    memo(kept, version, || built(frame, call, key, None))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls whose rows were built, in order, for the test that a settled row is kept.
+    pub(crate) static BUILT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> El {
+    #[cfg(test)]
+    BUILT.with_borrow_mut(|built| built.push(call.id.as_str().to_owned()));
+    let tokens = frame.tokens;
     if let Some(watch) = yd_core::reduce::jobs::Watched::read(&call.details) {
         return waits::watched(tokens, &key, &watch);
     }
-    let job = frame.transcript.job_call(call);
     let ran = waits::elapsed(call, frame.now);
     let (icon, verb) = match &job {
         Some(job) => (&waits::CLOCK, waits::verb(job.standing).to_owned()),
@@ -413,14 +439,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());
-            chat_mut(win, pane, |chat| {
-                match chat.steps.iter().position(|step| *step == id) {
-                    Some(at) => {
-                        chat.steps.remove(at);
-                    }
-                    None => chat.steps.push(id.clone()),
-                }
-            });
+            toggle(win, pane, &id);
         })
         .child(glyph(icon, 13.0, ink.unwrap_or(tokens.dim)))
         .child(
@@ -496,9 +515,11 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
     });
     let lost = (call.state == ToolState::Lost).then(|| lost(&key, tokens));
     let opened = shown.then(|| opened(frame, &key, call));
+    let pictures = crate::chat::pictures::returned(&key, call);
     col()
         .w_full()
         .child(step)
+        .children(pictures)
         .children(measure)
         .children(receipt)
         .children(lost)

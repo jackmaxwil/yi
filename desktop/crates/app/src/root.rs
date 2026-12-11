@@ -67,10 +67,7 @@ pub fn init() -> Win {
         let layout = yd_ui::grid_view::picker::SETTINGS.iter().cloned();
         hub.model.settings.rows.extend(layout);
         hub.model.settings.rows.push(start::SOCKET);
-        hub.model
-            .settings
-            .rows
-            .push(yd_core::settings::store::PROJECTS_ROW);
+        yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model
             .settings
             .rows
@@ -207,12 +204,14 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let hover = yd_ui::code::state::tick(win, tx);
     let followed = yd_panes::lsp::marks::follow(win, tx);
     let pointed = yd_panes::code_view::refs::follow(win, tx);
+    let edited = yd_panes::chat::composer::editor::follow(win, tx);
     // Invariant: one window looks at the themes folder and asks for the next look's wake;
     // the main one, which polls even while it is closed.
     let themed = win.window == MAIN && yd_ui::theme::files::tick(win, seconds, tx);
     // The same window runs the plugins: their folder is looked at and their timers kept once.
     let scripted = win.window == MAIN && yd_panes::script_pane::pane::tick(win, seconds, tx);
     let asked = win.window == MAIN && windows::single::answer(win);
+    let watched = win.window == MAIN && watch(win, tx);
     if scripted {
         yd_ui::win::wake_others(&win.hub, win.window);
     }
@@ -220,8 +219,27 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     seen::poll(win);
     start::keep(win);
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
-    let heard = heard || pointed;
-    heard || themed || scripted || bound || asked
+    let heard = heard || pointed || edited;
+    heard || themed || scripted || bound || asked || watched
+}
+
+/// Ticks the model's clock when a watch pane's job is due to be read, else wakes for when it
+/// is: nothing else ticks it, and an idle session's wire is quiet between its polls.
+fn watch(win: &mut Win, tx: &mut Tx) -> bool {
+    let now = yd_sources::server::clock()();
+    let due = win.hub.try_borrow().ok();
+    let due = due.and_then(|hub| yd_core::reduce::jobs::watch::due(&hub.model, now));
+    match due {
+        Some(yd_core::ids::Millis(0)) => {
+            yd_ui::win::dispatch(win, Msg::Tick(now));
+            true
+        }
+        Some(wait) => {
+            tx.wake_after(std::time::Duration::from_millis(wait.0));
+            false
+        }
+        None => false,
+    }
 }
 
 /// A folder dropped on a window shows New chat on it.
@@ -278,6 +296,9 @@ pub fn app() -> App<Win> {
 /// ready hook, which starts the live work once the window has drawn.
 pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = notify::install(app(), hub);
+    // The owner, 2026-12-07: closing the last window leaves the app, its agents and its status
+    // item running; the item, the Dock or ⌘Q brings it back or ends it.
+    let app = if native { app.keep_running() } else { app };
     let handle = app.handle();
     app.on_ready(move |window| {
         let (window, app) = (window.clone(), handle.clone());
@@ -324,9 +345,13 @@ pub fn run(native: bool) {
     {
         hub.hold();
     }
-    // Invariant: only the native app reads the user's own files; a scene or a test is
-    // given a folder of its own, or none.
-    if native && let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), start::Files::app()) {
+    // Invariant: only the native app reads the user's own files; a headless run is given a
+    // folder of its own with `--files`, or none.
+    let files = match native {
+        true => start::Files::app(),
+        false => start::Files::told(rune::extra_args()),
+    };
+    if let (Ok(mut hub), Some(files)) = (shared.try_borrow_mut(), files) {
         // The Keys rows go in before the file is read, so a key the user set is found; a
         // scene's settings list would otherwise start with seventy of them.
         let keys = yd_core::command::keys::settings(&command_box::table(&hub));
@@ -384,6 +409,17 @@ mod tests {
         // Holding the top bar moves the window: the title bar is the app's own.
         runtime.pointer_move(400.0, 12.0);
         runtime.pointer_down(400.0, 12.0);
+        // Invariant: on Linux Rune holds the drag until the pointer moves 8 points.
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        {
+            assert_eq!(runtime.take_titlebar_action(), None);
+            runtime.pointer_move(410.0, 12.0);
+        }
         runtime.frame(1.0 / 60.0);
         assert_eq!(
             runtime.take_titlebar_action(),

@@ -440,6 +440,7 @@ pub(crate) fn wired(session: &mut AgentSession, root: &Scratch, provider: Arc<Pr
     yi_runtime::attach_runtime(
         session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             ..crate::wiring::root_wiring(provider, root)
         },
     );

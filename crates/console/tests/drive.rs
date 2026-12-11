@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_console::model::SidebarMode;
+use yi_console::model::{RemoteHome, SidebarMode};
 use yi_console::{ConsoleOptions, DriveOptions, parse_script, run_headless};
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
 use yi_types::message::{AgentMessage, Content, StopReason, Usage, UserContent};
@@ -348,6 +348,36 @@ fn init_reply(frame: &Value) -> Vec<Value> {
     )]
 }
 
+/// A daemon a `_yi/*` revision ahead of this console.
+fn newer_daemon_reply(frame: &Value) -> Vec<Value> {
+    let mut reply = init_reply(frame);
+    if let Some(result) = reply.first_mut().and_then(|frame| frame.get_mut("result")) {
+        result["_meta"] = json!({"yi": {"version": "9.0.0", "revisions": [2]}});
+    }
+    reply
+}
+
+/// Dies with a console that goes on to list and resume sessions on a daemon it cannot speak: the
+/// status row refuses it by both versions and names the command that updates this console.
+#[test]
+fn a_daemon_a_revision_ahead_is_refused_by_name() -> TestResult {
+    let frame = run_frames_sized(
+        "revision",
+        vec![Step::Expect("initialize", newer_daemon_reply)],
+        "wait-frame 5000 run `yi update` here\nquit\n",
+        SidebarMode::Full,
+        (160, 30),
+    )?;
+    let row = frame
+        .lines()
+        .find(|row| row.contains("refused:"))
+        .unwrap_or_default();
+    let said = "refused: the client's yi 0.1.0 speaks _yi revisions [1], the daemon's yi 9.0.0 \
+                speaks [2]: run `yi update` here";
+    assert!(row.contains(said), "{frame}");
+    Ok(())
+}
+
 pub(crate) fn run(name: &str, fixture: Vec<Step>, script: &str) -> TestResult {
     run_with(name, fixture, script, false)
 }
@@ -409,7 +439,7 @@ fn run_frames_ordered(
             Vec::new(),
             yi_types::config::FollowMode::Page,
         ),
-        project_order,
+        (project_order, None),
         Some(dir.to_path_buf()),
         (100, 30),
     )?;
@@ -661,7 +691,15 @@ fn run_opts(
         Vec::new(),
         yi_types::config::FollowMode::Page,
     );
-    run_console(name, fixture, script, console, Vec::new(), frames, size)
+    run_console(
+        name,
+        fixture,
+        script,
+        console,
+        (Vec::new(), None),
+        frames,
+        size,
+    )
 }
 
 /// `console` is (autostart, sidebar, Open in apps, terminal-text follow mode).
@@ -675,7 +713,7 @@ fn run_console(
         Vec<String>,
         yi_types::config::FollowMode,
     ),
-    project_order: Vec<String>,
+    (project_order, remote): (Vec<String>, Option<RemoteHome>),
     frames: Option<PathBuf>,
     size: (u16, u16),
 ) -> TestResult {
@@ -688,10 +726,13 @@ fn run_console(
     let frames = frames.unwrap_or_else(|| dir.join("frames"));
     let code = run_headless(
         &ConsoleOptions {
-            socket,
+            link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart,
             auto_side: true,
+            auto_watch: false,
             title: None,
             open_apps,
             sidebar,
@@ -702,9 +743,11 @@ fn run_console(
             chrome_pin: None,
             project_order,
             home: Some(drive_home().display().to_string()),
+            remote,
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -737,10 +780,13 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
     let started = Instant::now();
     let code = run_headless(
         &ConsoleOptions {
-            socket,
+            link: yi_console::client::Dial::Socket(socket),
+            version: "0.1.0".to_owned(),
+            update_daemon: "yi update".to_owned(),
             root: "/tmp/demo-root".to_owned(),
             autostart: false,
             auto_side: true,
+            auto_watch: false,
             title: None,
             open_apps: Vec::new(),
             sidebar: SidebarMode::Rail,
@@ -751,9 +797,11 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             chrome_pin: None,
             project_order: Vec::new(),
             home: Some(drive_home().display().to_string()),
+            remote: None,
             theme: None,
             assist: None,
             ensure_daemon: None,
+            restart: None,
         },
         DriveOptions {
             script: steps,
@@ -1264,6 +1312,56 @@ fn reconnect_wipes_and_replays() -> TestResult {
     )
 }
 
+/// The request id of the prompt the link lost, which its resend must carry again.
+static LOST_PROMPT: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+fn lose_prompt(frame: &Value) -> Vec<Value> {
+    let id = frame.pointer("/params/_meta/yi/requestId").cloned();
+    *LOST_PROMPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+    Vec::new()
+}
+
+fn resent_prompt(frame: &Value) -> Vec<Value> {
+    let lost = LOST_PROMPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = frame.pointer("/params/_meta/yi/requestId");
+    match id.is_some_and(|id| id.is_string() && Some(id) == lost.as_ref()) {
+        true => prompt_stream(frame),
+        false => vec![ok(frame, json!({}))],
+    }
+}
+
+/// Dies with a prompt lost with the link: one the daemon never answered is sent again on the next
+/// link, under the request id it was first sent with, so a worker that did insert it answers once.
+#[test]
+fn a_prompt_the_link_lost_is_resent_with_its_request_id() -> TestResult {
+    run(
+        "resend",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", lose_prompt),
+            Step::Close,
+            Step::Accept,
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/prompt", resent_prompt),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         type run the tests\n\
+         key enter\n\
+         wait-frame 8000 streamed answer\n\
+         quit\n",
+    )
+}
+
 /// The ledger's totals as the worker sends them on a root replay's last frame.
 fn priced(mut frames: Vec<Value>) -> Vec<Value> {
     if let Some(update) = frames
@@ -1429,6 +1527,138 @@ fn a_kernel_show_opens_the_notebook_beside_the_chat_and_is_answered() -> TestRes
          wait-frame 5000 the display said notebook\n\
          quit\n",
     )
+}
+
+#[test]
+fn a_shown_job_is_drawn_from_its_output_until_it_exits() -> TestResult {
+    run(
+        "show-job",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Push(job_request),
+            Step::Expect("<response>", |_| Vec::new()),
+            Step::Expect("_yi/job_output", job_output),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 5000 the agent opened job 3 beside you\n\
+         wait-frame 5000 Compiling yi-console\n\
+         wait-frame 5000 [exited 0]\n\
+         quit\n",
+    )
+}
+
+/// Invariant: a terminal pane runs `<this binary> __pty <shell>`; under libtest that is a filter
+/// run naming this test, which then does what the `yi` binary does with those words.
+#[test]
+fn __pty() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "__pty") {
+        std::process::exit(yi_console::pty::shim(args));
+    }
+}
+
+/// Dies with a hand-off whose line runs before the user's Enter or never runs on it, or whose
+/// shell exits without the worker hearing its status and what it printed.
+#[test]
+fn a_hand_off_runs_on_the_users_enter_and_reports_the_exit() -> TestResult {
+    run(
+        "handoff",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Push(handoff_request),
+            Step::Expect("<response>", |_| Vec::new()),
+            Step::Expect("_yi/handoff_done", handoff_done),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 5000 the agent handed you a command: press Enter to run it\n\
+         wait-frame 5000 ⇄ hand-off 1\n\
+         key enter\n\
+         wait-frame 10000 [exited 3]\n\
+         wait-frame 5000 the worker heard exit 3\n\
+         quit\n",
+    )
+}
+
+fn handoff_request() -> Vec<Value> {
+    vec![json!({
+        "jsonrpc": "2.0", "id": "handoff_s-alpha_1", "method": "_yi/handoff",
+        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf 'hi\\n'; exit 3",
+                   "cwd": env!("CARGO_MANIFEST_DIR")},
+    })]
+}
+
+fn handoff_done(frame: &Value) -> Vec<Value> {
+    let params = &frame["params"];
+    let output = params["output"].as_str().unwrap_or_default();
+    let printed = output.lines().any(|line| line.trim_end() == "hi");
+    if params["exitCode"] != 3 || params["handoff"] != 1 || !printed {
+        return Vec::new();
+    }
+    let mut frames = vec![ok(frame, json!({}))];
+    frames.extend(marked("s-alpha", 20, "the worker heard exit 3"));
+    frames
+}
+
+fn job_request() -> Vec<Value> {
+    vec![json!({
+        "jsonrpc": "2.0", "id": "show_s-alpha_2", "method": "_yi/show",
+        "params": {"sessionId": "s-alpha", "address": "job://3",
+                   "cwd": env!("CARGO_MANIFEST_DIR"), "strength": "tab"},
+    })]
+}
+
+fn job_output(frame: &Value) -> Vec<Value> {
+    if frame["params"] != json!({"sessionId": "s-alpha", "job": 3, "since": 0}) {
+        return Vec::new();
+    }
+    let text = "   Compiling yi-console v0.2.0\n    Finished `dev` profile\n";
+    let output = json!({"command": "cargo build", "text": text, "next": 60, "dropped": 0,
+        "done": true, "exitCode": 0});
+    vec![ok(frame, output)]
+}
+
+fn backgrounded_command() -> Vec<Value> {
+    vec![update(
+        "s-alpha",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "title": "bash",
+            "kind": "execute", "status": "completed", "rawOutput": {"job": 3, "backgrounded": true}}),
+    )]
+}
+
+#[test]
+fn settings_reply_enables_watch_for_a_later_backgrounded_command() -> TestResult {
+    run_frames_with(
+        "settings-auto-watch",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_showing),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("_yi/settings", |frame| {
+                settings_rows_with(frame, &[("console.autoWatch", json!(true))])
+            }),
+            Step::Push(backgrounded_command),
+            Step::Expect("_yi/job_output", job_output),
+        ],
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         key alt-,\nwait-frame 5000 Compiling yi-console\nwait-frame 5000 [exited 0]\nquit\n",
+        SidebarMode::Full,
+        240,
+    )
+    .map(drop)
 }
 
 fn notebook_request() -> Vec<Value> {
@@ -4670,7 +4900,7 @@ fn still_page_down_and_submit_work_through_the_console_key_path() -> TestResult 
             Vec::new(),
             yi_types::config::FollowMode::Still,
         ),
-        Vec::new(),
+        (Vec::new(), None),
         None,
         (100, 30),
     )
@@ -4991,8 +5221,8 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 ▌\n\
-         type 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
+         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 100▌\n\
+         key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          quit\n",
@@ -5007,7 +5237,16 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
 }
 
 fn settings_rows(frame: &Value) -> Vec<Value> {
-    let rows = yi_types::settings::rows();
+    settings_rows_with(frame, &[])
+}
+
+fn settings_rows_with(frame: &Value, overrides: &[(&str, Value)]) -> Vec<Value> {
+    let mut rows = yi_types::settings::rows();
+    for (id, value) in overrides {
+        for row in rows.iter_mut().filter(|row| row.id == *id) {
+            row.value = value.clone();
+        }
+    }
     vec![ok(frame, json!({"rows": rows}))]
 }
 
@@ -5772,7 +6011,7 @@ fn open_in_sends_the_reply_to_the_app_picked() -> TestResult {
             apps,
             yi_types::config::FollowMode::Page,
         ),
-        Vec::new(),
+        (Vec::new(), None),
         None,
         (100, 30),
     )
@@ -6014,6 +6253,7 @@ fn the_banner_that_says_not_connected_clears_when_the_link_comes_up() -> TestRes
 
 const KERNEL_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a0648f.jsonl");
 const EDIT_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a129b6.jsonl");
+const PICTURE_SESSION: &str = include_str!("../../tui/tests/fixtures/sessions/01a24cbc.jsonl");
 
 /// The entries of a session recorded by a real run, as the worker's `_yi/replay` sends them.
 fn recorded(jsonl: &str) -> Vec<Value> {
@@ -6029,6 +6269,10 @@ fn resume_with(frame: &Value, entries: &[Value]) -> Vec<Value> {
         replay("s-alpha", entries, 0, None),
         session_result(frame, "s-alpha", None, json!({})),
     ]
+}
+
+fn resume_picture_session(frame: &Value) -> Vec<Value> {
+    resume_with(frame, &recorded(PICTURE_SESSION))
 }
 
 fn resume_edit_session(frame: &Value) -> Vec<Value> {
@@ -6787,4 +7031,88 @@ fn a_replaced_worker_resumes_the_pane_bound_to_its_session() -> TestResult {
     let script = "wait-frame 5000 command palette\nkey alt-n\nwait-frame 5000 s-new\n\
                   wait-frame 5000 resumed on the new build\nquit\n";
     run("worker-replaced", steps, script)
+}
+
+/// Dies with a tool's picture the user cannot open: the recorded `read` of a PNG ends its card
+/// in a view chip, and a press on that chip opens the picture as a page in a pane beside it.
+#[test]
+fn a_press_on_a_tool_pictures_chip_opens_it_beside_the_chat() -> TestResult {
+    let open = |then: &str| {
+        run_frames(
+            "tool-picture",
+            replayed_session(resume_picture_session),
+            &format!("wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 ◆ view\n{then}quit\n"),
+        )
+    };
+    let shown = open("")?;
+    let (y, x) = (shown.lines().enumerate())
+        .find_map(|(y, row)| Some((y, row.find("◆ view")?)))
+        .ok_or_else(|| format!("no view chip: {shown}"))?;
+    let row = shown.lines().nth(y).unwrap_or_default();
+    assert!(row.contains("picture 64×64"), "the chip's row: {row:?}");
+    let x = row.get(..x).map_or(0, |head| head.chars().count());
+    let pressed = open(&format!(
+        "mouse down {x} {y}\nmouse up {x} {y}\nwait-frame 5000 file://\n"
+    ))?;
+    assert!(
+        pressed.lines().any(|row| row.contains("↻ file://")),
+        "no page beside the chat after the press: {pressed}"
+    );
+    Ok(())
+}
+
+fn joined_new_session(frame: &Value) -> Vec<Value> {
+    if frame.pointer("/params/_meta/yi/workspace") != Some(&json!("ws-7f3a")) {
+        return vec![json!({"jsonrpc": "2.0", "id": id_of(frame),
+                    "error": {"code": -32602, "message": "no workspace id"}})];
+    }
+    vec![session_result(frame, "s-new", None, json!({}))]
+}
+
+fn joined_permission_request() -> Vec<Value> {
+    let mut frames = permission_request();
+    if let Some(ask) = frames.first_mut() {
+        ask["params"]["sessionId"] = json!("s-new");
+        ask["params"]["title"] = json!("edit /srv/repo/a.rs");
+    }
+    frames
+}
+
+/// Dies with a console joined to a second daemon reading this machine as the home: a session
+/// started at this machine's path, the tree walking this disk, and the settings page and an
+/// ask's paths unlabelled.
+#[test]
+fn a_console_joined_to_another_daemon_says_what_it_cannot_show() -> TestResult {
+    let joined = RemoteHome {
+        host: "forge".to_owned(),
+        ssh: "me@forge".to_owned(),
+        workspace: Some("ws-7f3a".to_owned()),
+    };
+    run_console(
+        "joined",
+        Some(vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/new", joined_new_session),
+            Step::Expect("_yi/settings", settings_rows),
+            Step::Push(joined_permission_request),
+        ]),
+        "wait-frame 5000 s-new\n\
+         key alt-e\n\
+         wait-frame 3000 [no tree: this console is joined t\n\
+         key r\n\
+         key esc\n\
+         key alt-,\n\
+         wait-frame 3000 Settings on forge\n\
+         wait-frame 5000 edit /srv/repo/a.rs · paths on forge\n\
+         quit\n",
+        (
+            true,
+            SidebarMode::Full,
+            Vec::new(),
+            yi_types::config::FollowMode::Page,
+        ),
+        (Vec::new(), Some(joined)),
+        None,
+        (140, 36),
+    )
 }
