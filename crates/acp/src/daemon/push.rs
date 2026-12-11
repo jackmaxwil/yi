@@ -271,11 +271,18 @@ impl Supervisor {
         frame: &Value,
     ) {
         let Some(id) = id else { return };
-        let Origin::Peer(device) = self.origin(client) else {
-            let why = format!(
-                "{method} is for a paired device; a client of this host's own socket sees the session itself"
-            );
-            return self.send_client(client, error_frame(id, -32002, &why));
+        let device = match self.origins.get(&client) {
+            Some(Origin::Peer(device)) => device.clone(),
+            Some(Origin::Local) => {
+                let why = format!(
+                    "{method} is for a paired device; a client of this host's own socket sees the session itself"
+                );
+                return self.send_client(client, error_frame(id, -32002, &why));
+            }
+            None => {
+                let why = format!("{method} is refused: the daemon holds no record of this client");
+                return self.send_client(client, error_frame(id, -32002, &why));
+            }
         };
         let home = self.options.home.clone();
         let mut list = pair::pushes(&home);
@@ -463,6 +470,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(19)).await;
         let params = json!({"sessionId": "pinned"});
         let seen = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/seen", "params": params});
+        supervisor.origins.insert(7, Origin::Local);
         supervisor.handle_client_line(7, seen).await;
         tokio::time::advance(Duration::from_secs(1)).await;
         fire(&mut supervisor, &mut timers).await;
@@ -514,6 +522,7 @@ mod tests {
         assert!(pair::unpair(&home, "phone")?);
         let params = json!({"name": "phone"});
         let unpair = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": params});
+        supervisor.origins.insert(1, Origin::Local);
         supervisor.handle_client_line(1, unpair).await;
         assert!(!pair::pushes(&home).devices.contains_key("phone"));
         state(&mut supervisor, "loose", "requires_action", None);
@@ -631,9 +640,8 @@ mod tests {
         Ok(())
     }
 
-    /// Dies when a client of the host's own socket can register, when a paired device can
-    /// point the host's post at another machine in plain text, when its extra keys are kept,
-    /// or when a device whose key `yi daemon unpair` dropped registers again before it is cut.
+    /// Dies when a local or unrecorded client registers, a device names a plain-text gateway elsewhere,
+    /// its extra keys are kept, or a device `yi daemon unpair` dropped registers before it is cut.
     #[tokio::test]
     async fn only_a_paired_device_registers_and_only_a_safe_gateway() -> Fallible<()> {
         let home = home("register", &["phone"], &[], "")?;
@@ -654,6 +662,14 @@ mod tests {
         supervisor.handle_client_line(8, register(safe)).await;
         let refused = near_told.try_recv()?;
         assert!(refused.contains("is for a paired device"), "{refused}");
+        let (stranger, mut stranger_told) = mpsc::channel(8);
+        supervisor.clients.insert(9, stranger);
+        supervisor.handle_client_line(9, register(safe)).await;
+        let refused = stranger_told.try_recv()?;
+        assert!(
+            refused.contains("holds no record of this client"),
+            "{refused}"
+        );
         for unsafe_gateway in [
             "http://192.0.2.5/v1/push",
             "http://127.0.0.1:80@evil.example/",
