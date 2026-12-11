@@ -732,9 +732,7 @@ pub fn paint_pane(
     // A pane never scrolls anything off: `History` keeps every cell, so the
     // terminal-bound commits and the clear are drained here and dropped.
     let _ = app.take_commits();
-    if app.take_pending_clear() {
-        *scroll = 0;
-    }
+    let _ = app.take_pending_clear();
     let _ = app.take_pending_repaint();
     app.set_width(usize::from(area.width));
     app.set_rows(usize::from(area.height));

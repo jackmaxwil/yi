@@ -73,6 +73,10 @@ pub struct App {
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
+    /// A resumed history keeps its earlier rows out of the terminal, so it opens at the last turn.
+    pub(crate) resume_quiet: bool,
+    /// Whether a resume lands on the last turn instead of printing every earlier row.
+    pub(crate) resume_tail: bool,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
     pub(crate) pending_rewind: Option<String>,
@@ -268,6 +272,8 @@ impl App {
             answer: AnswerTrack::default(),
             pending_prompt_mark: false,
             pane: false,
+            resume_quiet: false,
+            resume_tail: false,
             orb: yi_orb::Orb::default(),
             history: crate::history::History::default(),
             reflow: crate::reflow::ReflowState::default(),
@@ -859,6 +865,7 @@ pub fn run_tui(
 
     let mut app = App::new(options, theme, keymap, usize::from(cols));
     app.set_rows(usize::from(rows));
+    app.resume_tail = true;
     app.kitty = yi_orb::kitty::supported();
     app.theme.visuals = app.kitty && crate::visual::engine_ready();
 

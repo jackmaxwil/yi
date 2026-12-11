@@ -202,6 +202,8 @@ impl SessionPort for RemotePort {
 #[derive(Debug, Clone)]
 pub struct Replay {
     pub from: u64,
+    /// The daemon's last frame of a replay: only this one is drawn, so a resume lands at the end.
+    pub last: bool,
     pub leaf: Option<String>,
     pub name: Option<String>,
     pub goal: Option<GoalView>,
@@ -335,6 +337,7 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
             let entries = serde_json::from_value::<Vec<Entry>>(entries).map_err(|_| Malformed)?;
             let replay = Replay {
                 from: fields.get("from").and_then(Value::as_u64).unwrap_or(0),
+                last: fields.get("last").and_then(Value::as_bool).unwrap_or(true),
                 leaf: string(fields.get("leafId")),
                 name: string(fields.get("name")),
                 goal: fields.get("goal").and_then(goal_view),

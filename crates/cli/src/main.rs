@@ -59,6 +59,13 @@ fn resolve(spec: &str) -> Result<Model, String> {
     }
     yi_runtime::select_model(provider, id)
 }
+fn resolve_cached(spec: &str) -> Option<Model> {
+    let (provider, id) = spec.split_once('/')?;
+    if provider == "faux" {
+        return Some(faux_model());
+    }
+    yi_runtime::resolve_model(provider, id)
+}
 
 fn render_text(event: &AgentEvent) -> Option<String> {
     match event {
@@ -895,13 +902,11 @@ fn run_acp(args: &Args) -> i32 {
         defaults: std::sync::Arc::new(move || {
             reload_config();
             let args = refreshed(&defaults_args);
-            resolve(&args.model)
-                .ok()
-                .map(|model| yi_acp::SessionDefaults {
-                    model,
-                    effort: args.thinking.unwrap_or_default(),
-                    mode: args.mode,
-                })
+            resolve_cached(&args.model).map(|model| yi_acp::SessionDefaults {
+                model,
+                effort: args.thinking.unwrap_or_default(),
+                mode: args.mode,
+            })
         }),
         notice: std::sync::Arc::new(last_good_notice),
     };

@@ -562,7 +562,20 @@ impl App {
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();
-        for entry in entries {
+        let last_user = entries.iter().rposition(|entry| {
+            matches!(
+                entry,
+                Entry::Message {
+                    message: AgentMessage::User { .. },
+                    ..
+                }
+            )
+        });
+        self.resume_quiet = self.resume_tail && last_user.is_some();
+        for (index, entry) in entries.iter().enumerate() {
+            if Some(index) == last_user {
+                self.resume_quiet = false;
+            }
             if let Entry::Custom {
                 custom_type,
                 data: Some(data),
@@ -679,6 +692,7 @@ impl App {
                 _ => {}
             }
         }
+        self.resume_quiet = false;
         self.saved_at(None, false);
         self.release_child_rows();
     }

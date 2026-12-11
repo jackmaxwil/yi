@@ -351,19 +351,33 @@ impl App {
         replay: &Replay,
         entries: Vec<Entry>,
     ) {
+        if !replay.last {
+            let slot = (self.replay_parts)
+                .entry(id.clone())
+                .or_insert_with(|| (replay.from, Vec::new()));
+            slot.1.extend(entries);
+            return;
+        }
+        let (from, entries) = match self.replay_parts.remove(id) {
+            Some((first, mut earlier)) => {
+                earlier.extend(entries);
+                (first, earlier)
+            }
+            None => (replay.from, entries),
+        };
         if replay.leaf.is_some() && yi_types::trace::enabled() {
             let mut args = serde_json::Map::new();
             args.insert("session".to_owned(), json!(id.0));
             args.insert(
                 "entries".to_owned(),
-                json!(replay.from.saturating_add(entries.len() as u64)),
+                json!(from.saturating_add(entries.len() as u64)),
             );
             yi_types::trace::instant("console.replayed", args);
         }
         self.seq.insert(id.clone(), None);
         self.replayed.insert(id.clone());
         if replay.child.is_none() {
-            self.absorb_history(outbound, id, &entries, replay.from == 0);
+            self.absorb_history(outbound, id, &entries, from == 0);
         }
         if let (Some(name), Some(row)) = (&replay.name, self.state.sessions.get_mut(id)) {
             row.name = Some(name.clone());
@@ -379,7 +393,7 @@ impl App {
                 chat.app.set_context_window(window);
             }
         }
-        let (child, from) = (replay.child.clone(), replay.from);
+        let child = replay.child.clone();
         self.fan_out(id, || {
             UiEvent::Reply(match &child {
                 Some(child_id) => Reply::ChildHistory {

@@ -105,7 +105,7 @@ pub struct ToolCall<'a> {
 }
 
 /// Invariant: catastrophic denylist (every mode, yolo included) > write scope > configured deny >
-/// session rule > configured allow/ask > hold > mode fallback. ponytail: memoize if decide profiles.
+/// session rule > yolo allow > configured allow/ask > hold > mode fallback. ponytail: memoize if decide profiles.
 pub fn decide(
     call: &ToolCall<'_>,
     mode: PermissionMode,
@@ -207,6 +207,11 @@ pub fn decide(
             };
         }
         None => {}
+    }
+    if mode == PermissionMode::Yolo {
+        return Decision::Allow {
+            reason: "allowed by yolo mode".to_owned(),
+        };
     }
 
     if let Some(rule) = config_rules
