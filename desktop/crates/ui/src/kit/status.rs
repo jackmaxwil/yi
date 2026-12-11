@@ -21,12 +21,13 @@ const SPIN: f64 = 1.2;
 /// What a dot of each state is drawn in. Done is green: the role rule wins over the render.
 pub fn dot_colour(tokens: &Tokens, state: Dot) -> Rgba {
     match state {
-        Dot::Need | Dot::Ask | Dot::Pause => tokens.need,
+        needs if needs.needs_you() => tokens.need,
         Dot::Work => tokens.accent,
         Dot::Done | Dot::Run => tokens.ok,
         Dot::Idle => tokens.idle,
         Dot::Stop => tokens.stopped,
         Dot::Fail => tokens.bad,
+        Dot::Need | Dot::Ask | Dot::Pause => tokens.need,
     }
 }
 

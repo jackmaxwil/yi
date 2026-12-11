@@ -10,7 +10,7 @@ description: >
 # Hosts
 
 Usage: `yi daemon send <user@host> --name <name> [--binary <path>]`,
-`yi daemon upgrade <name> [--binary <path>]`, `yi daemon status <name>`, `yi daemon remove <name>`.
+`yi daemon upgrade <name> [--binary <path>]`, `yi daemon status|remove|checkout <name>`.
 Each prints one row per step, a label and what it found:
 
 ```
@@ -41,6 +41,11 @@ service (`yi.service`) on Linux and a LaunchAgent (`yi.daemon`) on macOS.
   holds it, and the rows name each one it waits on. The server moves by itself when they finish,
   so the person does not rerun it. A refusal (a kernel variable that cannot be saved) is printed
   as the host said it.
+- `checkout`, run in a git checkout, gives the host its own clone from a git bundle of the current
+  branch and `origin/main`, at `~/yi-work/<folder>`; `origin` keeps its URL without the credential,
+  and the clone is recorded under the checkout's workspace id. A branch made there comes back with
+  `git fetch <name> <branch>`; land it from here, where the forge credentials are. Uncommitted
+  files are named, never sent. `send` offers this (default no) after offering to bind the checkout.
 - `remove` stops the service and forgets the host. It deletes nothing it finds there: it lists
   every session file under `~/.yi/sessions` and every box under `~/.yi/place`, and leaves
   `~/.local/bin/yi` in place.

@@ -257,6 +257,28 @@ mod tests {
         runtime.pointer_move(x, y);
         runtime.pointer_down(x, y);
         let asked = runtime.take_titlebar_action();
+        // Invariant: on Linux Rune holds a window drag until the pointer moves 8 points, so the
+        // compositor's grab cannot swallow a double click, whose second press still asks at once.
+        #[cfg(all(
+            unix,
+            not(target_os = "macos"),
+            not(target_os = "ios"),
+            not(target_os = "android")
+        ))]
+        let asked = match asked {
+            None => {
+                runtime.pointer_move(x + 10.0, y);
+                runtime.take_titlebar_action()
+            }
+            Some(action) => {
+                assert_ne!(
+                    action,
+                    TitlebarAction::Drag,
+                    "a press alone never drags on Linux"
+                );
+                Some(action)
+            }
+        };
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
         asked
