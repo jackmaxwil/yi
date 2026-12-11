@@ -7,6 +7,8 @@ decision: a per-project worker replace may wait: `_yi/worker_replace` takes `whe
 cut: none crates/acp/src/swap.rs
 cut: none crates/acp/src/daemon/handover.rs
 cut: none crates/cli/tests/serve_handover.rs
+shares: #2864 both add an input to the daemon's dispatch in daemon.rs; the arms sit apart, so whichever lands second merges main and keeps both
+shares: #2810 both add one `mod` line to the cli integration test list; whichever lands second merges main and keeps both lines
 ledger+: daemon (ACP-router supervisor + worker/root) | a per-project replace may wait for idle and wake the session that asked, a build that cannot serve falls back to the installed one, and a trial build Yi wrote for itself runs only after `image.trial` measured its lane and the person said yes
 ---
 
