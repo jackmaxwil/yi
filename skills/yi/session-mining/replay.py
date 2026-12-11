@@ -105,8 +105,6 @@ def replay(path):
             call["text"] = "".join(
                 block.get("text", "") for block in content if isinstance(block, dict)
             )
-            if call["name"] == "todo" and not call["error"]:
-                live = call["text"].count("[>]")
     # second pass: the todo state each call ran under
     live = 0
     for cid in order:
