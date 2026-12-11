@@ -90,6 +90,12 @@ impl SearchEngine {
     }
 }
 
+impl SearchEngine {
+    pub(crate) fn backend(provider: &str) -> Self {
+        Self(provider.to_owned())
+    }
+}
+
 impl Default for SearchEngine {
     fn default() -> Self {
         Self("exa".to_owned())
@@ -142,6 +148,30 @@ impl std::str::FromStr for SearchMode {
                 ))
             })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    OpenRouter,
+    Anthropic,
+    OpenAi,
+    Google,
+}
+
+impl Dialect {
+    pub fn of(provider: &str) -> Option<Self> {
+        match provider {
+            "openrouter" => Some(Self::OpenRouter),
+            "anthropic" => Some(Self::Anthropic),
+            "openai" => Some(Self::OpenAi),
+            "google" => Some(Self::Google),
+            _ => None,
+        }
+    }
+}
+
+pub fn supports(provider: &str) -> bool {
+    Dialect::of(provider).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,8 +280,12 @@ fn http_advice(status: u16) -> String {
 pub enum SearchError {
     #[error("invalid web search request: {0}")]
     InvalidInput(String),
-    #[error("web search is unavailable: no OpenRouter credential resolved")]
+    #[error("web search is unavailable: no credential resolved for its model's provider")]
     MissingCredential,
+    #[error(
+        "web search needs a searching provider and {0} has none: set models.webSearch to an openrouter/, anthropic/ or openai/ model"
+    )]
+    UnsupportedProvider(String),
     #[error("web search transport failed: {0}")]
     Transport(String),
     #[error("web search HTTP {status}{}", http_advice(*status))]
@@ -274,15 +308,16 @@ pub trait SearchProvider: Send + Sync {
     fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError>;
 }
 
-pub struct OpenRouterSearch {
+pub struct SideSearch {
     model: Model,
     credential: Secret,
     engine: SearchEngine,
     proxy: Option<ProxyConfig>,
     routing: Option<Value>,
+    dialect: Dialect,
 }
 
-impl OpenRouterSearch {
+impl SideSearch {
     pub fn new(
         model: Model,
         credential: Option<Secret>,
@@ -291,12 +326,15 @@ impl OpenRouterSearch {
         routing: Option<Value>,
     ) -> Result<Self, SearchError> {
         let credential = credential.ok_or(SearchError::MissingCredential)?;
+        let dialect = Dialect::of(&model.provider)
+            .ok_or_else(|| SearchError::UnsupportedProvider(model.provider.clone()))?;
         Ok(Self {
             model,
             credential,
             engine,
             proxy,
             routing,
+            dialect,
         })
     }
 
@@ -305,7 +343,7 @@ impl OpenRouterSearch {
     }
 
     fn route(&self) -> SearchRoute {
-        SearchRoute::new("openrouter", self.model.id.clone())
+        SearchRoute::new(self.model.provider.clone(), self.model.id.clone())
     }
 
     fn billed(&self, error: SearchError, usage: Usage) -> SearchError {
@@ -316,125 +354,413 @@ impl OpenRouterSearch {
         }
     }
 
+    fn engine_label(&self) -> SearchEngine {
+        match self.dialect {
+            Dialect::OpenRouter => self.engine.clone(),
+            Dialect::Anthropic | Dialect::OpenAi | Dialect::Google => {
+                SearchEngine::backend(self.model.provider.as_str())
+            }
+        }
+    }
+
     fn parse(&self, body: Value, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
-        let empty_usage = Value::Null;
-        let usage = body.get("usage").unwrap_or(&empty_usage);
         let parsed_usage = body
             .get("usage")
             .map(|usage| crate::openai::parse_chunk_usage(usage, &self.model))
             .unwrap_or_else(Usage::unknown);
-        let parsed = (|| -> Result<SearchResponse, SearchError> {
-            let message = body
-                .get("choices")
-                .and_then(Value::as_array)
-                .and_then(|choices| choices.first())
-                .and_then(|choice| choice.get("message"))
-                .ok_or_else(|| SearchError::Protocol("choices[0].message is missing".to_owned()))?;
-            let answer = message
-                .get("content")
+        let found = match self.dialect {
+            Dialect::OpenRouter => Self::openrouter(&body),
+            Dialect::Anthropic => Self::anthropic(&body),
+            Dialect::OpenAi => Self::openai(&body),
+            Dialect::Google => Self::google(&body),
+        }
+        .map_err(|error| self.billed(error, parsed_usage.clone()))?;
+        let mut citations = found.citations;
+        if citations.is_empty() {
+            citations = links_in(&found.answer);
+        }
+        if citations.is_empty() {
+            return Err(self.billed(SearchError::NoCitations, parsed_usage));
+        }
+        Ok(SearchResponse {
+            answer: found.answer,
+            citations,
+            route: self.route(),
+            engine: self.engine_label(),
+            mode: request.mode,
+            searches: SearchCount::new(found.searches.unwrap_or(1)),
+            upstream: body
+                .get("provider")
                 .and_then(Value::as_str)
-                .ok_or_else(|| SearchError::Protocol("message.content is missing".to_owned()))?
-                .to_owned();
-            let annotations = message
-                .get("annotations")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    SearchError::Protocol("message.annotations is missing".to_owned())
-                })?;
-            let citations = annotations
-                .iter()
-                .filter(|annotation| {
-                    annotation.get("type").and_then(Value::as_str) == Some("url_citation")
-                })
-                .map(|annotation| {
-                    let source = annotation.get("url_citation").ok_or_else(|| {
-                        SearchError::Protocol("url_citation is missing".to_owned())
-                    })?;
-                    let text = |field: &str| {
-                        source.get(field).and_then(Value::as_str).ok_or_else(|| {
-                            SearchError::Protocol(format!("url_citation.{field} is missing"))
-                        })
-                    };
-                    Ok(SearchCitation {
-                        title: text("title")?.to_owned(),
-                        url: SearchUrl::new(text("url")?),
-                        excerpt: text("content").unwrap_or_default().to_owned(),
-                    })
-                })
-                .collect::<Result<Vec<_>, SearchError>>()?;
-            if citations.is_empty() {
-                return Err(SearchError::NoCitations);
-            }
-            let searches = usage
+                .map(str::to_owned),
+            usage: parsed_usage,
+        })
+    }
+
+    fn openrouter(body: &Value) -> Result<Found, SearchError> {
+        let message = body
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("message"))
+            .ok_or_else(|| SearchError::Protocol("choices[0].message is missing".to_owned()))?;
+        let answer = message
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SearchError::Protocol("message.content is missing".to_owned()))?
+            .to_owned();
+        let citations = message
+            .get("annotations")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |items| from_annotations(items, true));
+        let searches = body.get("usage").and_then(|usage| {
+            usage
                 .get("server_tool_use_details")
                 .or_else(|| usage.get("server_tool_use"))
                 .and_then(|details| details.get("web_search_requests"))
                 .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    SearchError::Protocol("usage server search count is missing".to_owned())
-                })?;
-            Ok(SearchResponse {
-                answer,
-                citations,
-                route: self.route(),
-                engine: self.engine.clone(),
-                mode: request.mode,
-                searches: SearchCount::new(searches),
-                upstream: body
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                usage: parsed_usage.clone(),
-            })
-        })();
-        parsed.map_err(|error| self.billed(error, parsed_usage))
+        });
+        Ok(Found {
+            answer,
+            citations,
+            searches,
+        })
+    }
+
+    fn anthropic(body: &Value) -> Result<Found, SearchError> {
+        let blocks = body
+            .get("content")
+            .and_then(Value::as_array)
+            .ok_or_else(|| SearchError::Protocol("content is missing".to_owned()))?;
+        let mut answer = String::new();
+        let mut citations = Vec::new();
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        answer.push_str(text);
+                    }
+                    for item in block
+                        .get("citations")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(url) = item.get("url").and_then(Value::as_str) {
+                            citations.push(cite(
+                                item.get("title").and_then(Value::as_str),
+                                url,
+                                item.get("cited_text").and_then(Value::as_str),
+                            ));
+                        }
+                    }
+                }
+                Some("web_search_tool_result") => {
+                    for item in block
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if item.get("type").and_then(Value::as_str) != Some("web_search_result") {
+                            continue;
+                        }
+                        if let Some(url) = item.get("url").and_then(Value::as_str) {
+                            citations.push(cite(
+                                item.get("title").and_then(Value::as_str),
+                                url,
+                                None,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let searches = body
+            .get("usage")
+            .and_then(|usage| usage.get("server_tool_use"))
+            .and_then(|details| details.get("web_search_requests"))
+            .and_then(Value::as_u64);
+        Ok(Found {
+            answer,
+            citations: unique(citations),
+            searches,
+        })
+    }
+
+    fn openai(body: &Value) -> Result<Found, SearchError> {
+        let output = body
+            .get("output")
+            .and_then(Value::as_array)
+            .ok_or_else(|| SearchError::Protocol("output is missing".to_owned()))?;
+        let mut answer = String::new();
+        let mut citations = Vec::new();
+        let mut searches = 0_u64;
+        for item in output {
+            match item.get("type").and_then(Value::as_str) {
+                Some("web_search_call") => searches = searches.saturating_add(1),
+                Some("message") => {
+                    for part in item
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            answer.push_str(text);
+                        }
+                        if let Some(items) = part.get("annotations").and_then(Value::as_array) {
+                            citations.extend(from_annotations(items, false));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Found {
+            answer,
+            citations: unique(citations),
+            searches: Some(searches),
+        })
+    }
+
+    fn google(body: &Value) -> Result<Found, SearchError> {
+        let candidate = body
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|candidates| candidates.first())
+            .ok_or_else(|| SearchError::Protocol("candidates[0] is missing".to_owned()))?;
+        let mut answer = String::new();
+        for part in candidate
+            .get("content")
+            .and_then(|content| content.get("parts"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                answer.push_str(text);
+            }
+        }
+        let metadata = candidate.get("groundingMetadata");
+        let mut citations = Vec::new();
+        for chunk in metadata
+            .and_then(|metadata| metadata.get("groundingChunks"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(web) = chunk.get("web") else {
+                continue;
+            };
+            if let Some(uri) = web.get("uri").and_then(Value::as_str) {
+                citations.push(cite(web.get("title").and_then(Value::as_str), uri, None));
+            }
+        }
+        let searches = metadata
+            .and_then(|metadata| metadata.get("webSearchQueries"))
+            .and_then(Value::as_array)
+            .map(|queries| u64::try_from(queries.len()).unwrap_or(u64::MAX));
+        Ok(Found {
+            answer,
+            citations: unique(citations),
+            searches,
+        })
+    }
+
+    fn domains(request: &SearchRequest) -> Option<serde_json::Value> {
+        if request.domains.is_empty() {
+            return None;
+        }
+        Some(json!(
+            request
+                .domains
+                .iter()
+                .map(SearchDomain::as_str)
+                .collect::<Vec<_>>()
+        ))
+    }
+
+    fn wire(&self, request: &SearchRequest) -> WireRequest {
+        let bearer = || format!("Bearer {}", self.credential.expose());
+        let url = |suffix: &str| format!("{}{suffix}", self.model.base_url.trim_end_matches('/'));
+        match self.dialect {
+            Dialect::OpenRouter => {
+                let mut parameters = json!({
+                    "engine": self.engine.as_str(),
+                    "mode": request.mode.as_str(),
+                    "max_results": request.count.get(),
+                    "max_total_results": request.count.get(),
+                    "max_uses": 1,
+                });
+                if let Some(domains) = Self::domains(request) {
+                    parameters["allowed_domains"] = domains;
+                }
+                let mut body = json!({
+                    "model": self.model.id,
+                    "stream": false,
+                    "messages": [
+                        {"role": "system", "content": INSTRUCTION},
+                        {"role": "user", "content": request.query.as_str()},
+                    ],
+                    "tools": [{"type": "openrouter:web_search", "parameters": parameters}],
+                });
+                let options = crate::openai::OpenAiOptions {
+                    routing: self.routing.clone(),
+                    ..Default::default()
+                };
+                if let Some(routing) = crate::openai::routing_params(&self.model, &options, false) {
+                    body["provider"] = routing;
+                }
+                WireRequest {
+                    body,
+                    url: url("/chat/completions"),
+                    headers: vec![("authorization", bearer())],
+                }
+            }
+            Dialect::Anthropic => {
+                let mut tool = json!({
+                    "type": "web_search_20250305",
+                    "name": "web_search",
+                    "max_uses": 1,
+                });
+                if let Some(domains) = Self::domains(request) {
+                    tool["allowed_domains"] = domains;
+                }
+                let body = json!({
+                    "model": self.model.id,
+                    "max_tokens": 1024,
+                    "system": INSTRUCTION,
+                    "messages": [{"role": "user", "content": request.query.as_str()}],
+                    "tools": [tool],
+                });
+                WireRequest {
+                    body,
+                    url: url("/v1/messages"),
+                    headers: vec![
+                        ("x-api-key", self.credential.expose().to_owned()),
+                        ("anthropic-version", "2023-06-01".to_owned()),
+                    ],
+                }
+            }
+            Dialect::Google => {
+                let body = json!({
+                    "systemInstruction": {"parts": [{"text": INSTRUCTION}]},
+                    "contents": [{"role": "user", "parts": [{"text": request.query.as_str()}]}],
+                    "tools": [{"google_search": {}}],
+                });
+                WireRequest {
+                    body,
+                    url: url(&format!("/models/{}:generateContent", self.model.id)),
+                    headers: vec![("x-goog-api-key", self.credential.expose().to_owned())],
+                }
+            }
+            Dialect::OpenAi => {
+                let mut tool = json!({"type": "web_search"});
+                if let Some(domains) = Self::domains(request) {
+                    tool["filters"] = json!({"allowed_domains": domains});
+                }
+                let body = json!({
+                    "model": self.model.id,
+                    "instructions": INSTRUCTION,
+                    "input": request.query.as_str(),
+                    "tools": [tool],
+                    "store": false,
+                });
+                WireRequest {
+                    body,
+                    url: url("/responses"),
+                    headers: vec![("authorization", bearer())],
+                }
+            }
+        }
     }
 }
 
-impl SearchProvider for OpenRouterSearch {
-    fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
-        let mut parameters = json!({
-            "engine": self.engine.as_str(),
-            "mode": request.mode.as_str(),
-            "max_results": request.count.get(),
-            "max_total_results": request.count.get(),
-            "max_uses": 1,
-        });
-        if !request.domains.is_empty() {
-            parameters["allowed_domains"] = json!(
-                request
-                    .domains
-                    .iter()
-                    .map(SearchDomain::as_str)
-                    .collect::<Vec<_>>()
-            );
+struct WireRequest {
+    body: Value,
+    url: String,
+    headers: Vec<(&'static str, String)>,
+}
+
+struct Found {
+    answer: String,
+    citations: Vec<SearchCitation>,
+    searches: Option<u64>,
+}
+
+fn cite(title: Option<&str>, url: &str, excerpt: Option<&str>) -> SearchCitation {
+    SearchCitation {
+        title: title.unwrap_or(url).to_owned(),
+        url: SearchUrl::new(url),
+        excerpt: excerpt.unwrap_or_default().to_owned(),
+    }
+}
+
+fn from_annotations(items: &[Value], nested: bool) -> Vec<SearchCitation> {
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("url_citation"))
+        .filter_map(|item| {
+            let source = if nested {
+                item.get("url_citation")?
+            } else {
+                item
+            };
+            let url = source.get("url").and_then(Value::as_str)?;
+            Some(cite(
+                source.get("title").and_then(Value::as_str),
+                url,
+                source.get("content").and_then(Value::as_str),
+            ))
+        })
+        .collect()
+}
+
+fn unique(citations: Vec<SearchCitation>) -> Vec<SearchCitation> {
+    let mut out: Vec<SearchCitation> = Vec::new();
+    for citation in citations {
+        match out
+            .iter_mut()
+            .find(|seen| seen.url.as_str() == citation.url.as_str())
+        {
+            Some(seen) if citation.excerpt.len() > seen.excerpt.len() => *seen = citation,
+            Some(_) => {}
+            None => out.push(citation),
         }
-        let mut body = json!({
-            "model": self.model.id,
-            "stream": false,
-            "messages": [
-                {"role": "system", "content": INSTRUCTION},
-                {"role": "user", "content": request.query.as_str()},
-            ],
-            "tools": [{"type": "openrouter:web_search", "parameters": parameters}],
-        });
-        let options = crate::openai::OpenAiOptions {
-            routing: self.routing.clone(),
-            ..Default::default()
+    }
+    out
+}
+
+fn links_in(answer: &str) -> Vec<SearchCitation> {
+    let mut found: Vec<SearchCitation> = Vec::new();
+    let mut rest = answer;
+    while let Some((before, after)) = rest.split_once("](") {
+        let Some((url, tail)) = after.split_once(')') else {
+            break;
         };
-        if let Some(routing) = crate::openai::routing_params(&self.model, &options, false) {
-            body["provider"] = routing;
+        let url = url.trim();
+        if (url.starts_with("https://") || url.starts_with("http://"))
+            && !found.iter().any(|seen| seen.url.as_str() == url)
+        {
+            let label = before.rsplit_once('[').map_or("", |(_, label)| label);
+            found.push(cite(
+                Some(label).filter(|label| !label.is_empty()),
+                url,
+                None,
+            ));
         }
+        rest = tail;
+    }
+    found
+}
+
+impl SearchProvider for SideSearch {
+    fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
+        let WireRequest { body, url, headers } = self.wire(request);
         let encoded =
             serde_json::to_string(&body).map_err(|error| SearchError::Other(error.to_string()))?;
-        let url = format!(
-            "{}/chat/completions",
-            self.model.base_url.trim_end_matches('/')
-        );
-        let headers = [(
-            "authorization",
-            format!("Bearer {}", self.credential.expose()),
-        )];
         let response = crate::request::post_json(
             &url,
             &headers,

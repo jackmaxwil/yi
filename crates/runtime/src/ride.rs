@@ -233,6 +233,16 @@ impl Ride {
         Some((format!("{} done", id_needle(todo).as_str()), shown))
     }
 
+    fn adoption_label(&self) -> Option<Label> {
+        let store = (self.todos)()?;
+        let list = own(&store)?;
+        let id = list
+            .running()
+            .or_else(|| list.items().find(|todo| is_open(todo) && !is_running(todo)))
+            .map(id_needle)?;
+        Some(parse(id.as_str()))
+    }
+
     fn before(&self, label: &Label, args: &Map<String, Value>) -> Vec<String> {
         let on_answer = label.done && self.inner.name() == ANSWER;
         let said = || {
@@ -375,23 +385,7 @@ impl AgentTool for Ride {
 
     fn validate(&self, args: &Map<String, Value>) -> Result<(), String> {
         let mut args = args.clone();
-        let said = args.remove(FIELD);
-        let named = said
-            .as_ref()
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty());
-        let open = || {
-            let list = (self.todos)().and_then(|store| own(&store))?;
-            list.items().any(is_open).then(|| open_names(&list))
-        };
-        if !named
-            && WORK.contains(&self.inner.name().as_ref())
-            && let Some(open) = open()
-        {
-            return Err(format!(
-                "say which todo this call works on: add todo=\"<id>\", or \"<id> done\" when this call finishes it. Open: {open}"
-            ));
-        }
+        args.remove(FIELD);
         self.inner.validate(&args)
     }
 
@@ -401,7 +395,16 @@ impl AgentTool for Ride {
         mut args: Map<String, Value>,
         signal: &'a InterruptSignal,
     ) -> ToolFuture<'a> {
-        let label = (args.remove(FIELD).as_ref().and_then(Value::as_str)).map(parse);
+        let label = args
+            .remove(FIELD)
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(parse)
+            .or_else(|| {
+                WORK.contains(&self.inner.name().as_ref())
+                    .then(|| self.adoption_label())
+                    .flatten()
+            });
         Box::pin(async move {
             let kept = args.clone();
             let mut said = label
