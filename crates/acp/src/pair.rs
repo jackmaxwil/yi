@@ -96,17 +96,12 @@ fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
     write_private(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// `yi daemon unpair <name>`: false when no client of that name was paired. Its push handle
-/// goes too, so the host posts nothing more for it.
+/// `yi daemon unpair <name>`: false when no client of that name was paired.
 pub fn unpair(home: &Path, name: &str) -> Result<bool, String> {
     let mut list = paired(home);
     let gone = list.clients.remove(name).is_some();
     if gone {
         save_paired(home, &list)?;
-    }
-    let mut pushes = pushes(home);
-    if pushes.devices.remove(name).is_some() {
-        save_pushes(home, &pushes)?;
     }
     Ok(gone)
 }

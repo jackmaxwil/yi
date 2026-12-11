@@ -117,15 +117,14 @@ impl std::fmt::Debug for PushHandle {
 #[serde(rename_all = "snake_case")]
 pub enum PushKind {
     Ask,
-    Question,
     Done,
     Failed,
     #[serde(untagged)]
     Other(String),
 }
 
-/// The whole body a host posts to a gateway: the device's own token, and four facts about the
-/// session. A gateway parses these bytes, and nothing else about a session leaves the host.
+/// The whole body a host posts to a gateway: the device's own token, the host's name, a session
+/// id and a kind. A gateway parses these bytes; no person's words leave the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushMessage {
@@ -133,7 +132,6 @@ pub struct PushMessage {
     pub environment: String,
     pub host: String,
     pub session_id: String,
-    pub session_name: String,
     pub kind: PushKind,
 }
 

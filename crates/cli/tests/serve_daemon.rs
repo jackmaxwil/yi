@@ -986,20 +986,13 @@ fn shutdown_stops_the_daemon_and_its_worker() -> TestResult {
     outcome
 }
 
-/// A request waiting in the mailbox of a session no process holds starts it: the daemon resumes
-/// it through the worker for its repository, with no client and no model turn asked for, and
-/// the session reads the letter.
-#[test]
-#[ignore = "tier-2 journey: `just journeys`"]
-fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult {
+/// A stopped session under `sessions` with a request waiting in its mailbox, sent ten minutes ago,
+/// which a daemon serving `sessions` starts with no client attached.
+pub(crate) fn mailed_session(sessions: &Path, repo: &Path) -> Result<String, Box<dyn Error>> {
     use yi_runtime::session_store::{JsonlRepo, SessionRepo, lock_session};
     use yi_types::mail::{Envelope, Hops, Kind, MailId};
-    let dir = Scratch::new("yi-serve-mail-start")?;
-    let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo)?;
-    let sessions = dir.join("sessions");
     let id = {
-        let mut store = JsonlRepo::new(sessions.clone(), repo.display().to_string());
+        let mut store = JsonlRepo::new(sessions.to_path_buf(), repo.display().to_string());
         let store = store.create(Default::default())?;
         lock_session(&store).set_name(Some("sleeper".to_owned()))?;
         lock_session(&store).metadata().id.clone()
@@ -1030,6 +1023,21 @@ fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult
     let channel = yi_runtime::schedule::channel::Channel::named(&channels, &address)?;
     channel.open(&address, None)?;
     channel.append(&request.id.0, long_ago, serde_json::to_value(&request)?)?;
+    Ok(id)
+}
+
+/// A request waiting in the mailbox of a session no process holds starts it: the daemon resumes
+/// it through the worker for its repository, with no client and no model turn asked for, and
+/// the session reads the letter.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult {
+    let dir = Scratch::new("yi-serve-mail-start")?;
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let sessions = dir.join("sessions");
+    let id = mailed_session(&sessions, &repo)?;
+    let channels = sessions.join("channels");
     let (mut daemon, socket) = spawn_daemon(&dir)?;
     let outcome = (|| -> TestResult {
         let meta = channels.join(format!("mail-{id}.json"));

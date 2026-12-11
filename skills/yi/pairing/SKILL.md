@@ -42,17 +42,21 @@ paired laptops is `~/.yi/paired.json`.
 
 Requests, from a paired device only: `_yi/push_register {gateway, token, environment}` and
 `_yi/push_forget {}`, both answering `{}`. Stored under the device's paired name in `~/.yi/push.json`
-(version 1, mode 0600); `yi daemon unpair <name>` drops it. `yi daemon status` adds a row once a post
-was tried: `push: the last post, to <name>, was delivered`, or `... at <gateway>, failed: <why>`.
+(version 1, mode 0600); `yi daemon unpair <name>` drops it. `yi daemon status` adds a row per device
+a post was tried for: `push: <name>: the last post was delivered`, `... failed: <why>`, or `a post is
+in flight`, with `; N dropped behind one in flight`. A paired device asking sees only its own row.
 
 - When a session turns to an ask (`requires_action`) or from running to idle, the daemon waits 20 s
-  from that first turn; unless a client sends `_yi/seen` for it, it posts once to each paired device.
-  Turns inside the wait are the same post; a run a person cancelled posts nothing.
-- The body is `{token, environment, host, sessionId, sessionName, kind}`, kind `ask`, `done` or
-  `failed` (`question` is reserved). The gateway and Apple learn a session's name and its kind;
-  never a command, a diff, a path or a message.
+  from that first turn and posts once to each paired device, only if the session is still unseen:
+  no client was attached when it turned, none sent `_yi/seen` since, and the run did not resume.
+  A run a person cancelled posts nothing; a run that ends on a question posts `done`.
+- The body is `{token, environment, host, sessionId, kind}`, kind `ask`, `done` or `failed`. The
+  gateway and Apple learn a session id and its kind, never its name, a command, a diff, a path or a
+  message; the phone shows the name from its own session list.
 - "is for a paired device": a client of the host's own socket asked; it sees the session itself.
+- "<name> is no longer paired with this host": its key was dropped; pair again with a fresh code.
 - "a push gateway is an https:// URL ...": plain `http://` is taken only for this machine, so the
   token never crosses a network in the clear.
-- A post waits 5 s and is tried once more on a timeout or a 5xx, on its own thread; a silent gateway
-  costs the daemon nothing, and its failure is the status row and a `push:` line in the log.
+- A post waits 5 s, follows no redirect, counts only a 2xx as delivered, and is tried once more on
+  a timeout or a 5xx, on its own thread; a silent gateway costs the daemon nothing. One post per
+  device is in flight at a time; a later one is dropped and counted in the row.

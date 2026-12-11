@@ -1,5 +1,5 @@
 //! Telling a paired phone a session waits: the daemon notes the turn, and posts to each
-//! registered device when no client has marked the session seen within the delay.
+//! registered device when the session is still unseen at the deadline.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,39 +20,69 @@ const GATEWAY_MAX: usize = 512;
 const TOKEN_MAX: usize = 512;
 const ENVIRONMENT_MAX: usize = 32;
 
+/// One device's posts: at most one in flight, a count of those dropped behind it, and the last.
+#[derive(Default)]
+struct Device {
+    busy: bool,
+    dropped: u64,
+    last: Option<String>,
+}
+
+type Devices = Arc<Mutex<BTreeMap<String, Device>>>;
+
 #[derive(Default)]
 pub(crate) struct Pushes {
     /// Each session with a post due: the kind it turned to last, and the number of its timer.
     armed: HashMap<String, (PushKind, u64)>,
     next: u64,
-    row: Arc<Mutex<Option<String>>>,
+    devices: Devices,
 }
 
 impl Pushes {
-    /// The `yi daemon status` row: how the last post went, once there was one.
-    pub(super) fn row(&self) -> Option<String> {
-        self.row
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// `yi daemon status` rows, one per device a post was tried for; a paired device reads its own.
+    pub(super) fn rows(&self, origin: &Origin) -> Vec<String> {
+        let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = devices.iter().filter(|(name, _)| match origin {
+            Origin::Local => true,
+            Origin::Peer(me) => *name == me,
+        });
+        let row = |(name, device): (&String, &Device)| {
+            let last = device.last.as_deref().unwrap_or("a post is in flight");
+            match device.dropped {
+                0 => format!("push: {name}: {last}"),
+                dropped => format!("push: {name}: {last}; {dropped} dropped behind one in flight"),
+            }
+        };
+        shown.map(row).collect()
     }
 }
 
-/// What a worker frame turns a session to; `prior` is its state before the frame.
-pub(super) fn turned(prior: Option<&str>, frame: &Value) -> Option<PushKind> {
-    let update = frame.pointer("/params/update")?;
-    if update.get("sessionUpdate").and_then(Value::as_str) != Some("state_update") {
-        return None;
-    }
-    match (prior, update.get("state").and_then(Value::as_str)?) {
-        (_, "requires_action") => Some(PushKind::Ask),
-        (Some("running"), "idle") => match update.get("stopReason").and_then(Value::as_str) {
-            Some("_yi/error") => Some(PushKind::Failed),
+/// What a worker frame does to a session's due post.
+pub(super) enum Turn {
+    Arm(PushKind),
+    Disarm,
+    Keep,
+}
+
+/// `prior` is the session's state before the frame; a run that resumes is no longer waiting.
+pub(super) fn turned(prior: Option<&str>, frame: &Value) -> Turn {
+    let update = frame.pointer("/params/update");
+    let update = update.filter(|update| {
+        update.get("sessionUpdate").and_then(Value::as_str) == Some("state_update")
+    });
+    let Some(update) = update else {
+        return Turn::Keep;
+    };
+    match (prior, update.get("state").and_then(Value::as_str)) {
+        (_, Some("requires_action")) => Turn::Arm(PushKind::Ask),
+        (_, Some("running")) => Turn::Disarm,
+        (Some("running"), Some("idle")) => match update.get("stopReason").and_then(Value::as_str) {
+            Some("_yi/error") => Turn::Arm(PushKind::Failed),
             // A person stopped it, so a person already knows.
-            Some("cancelled") => None,
-            _ => Some(PushKind::Done),
+            Some("cancelled") => Turn::Keep,
+            _ => Turn::Arm(PushKind::Done),
         },
-        _ => None,
+        _ => Turn::Keep,
     }
 }
 
@@ -114,13 +144,40 @@ fn registered(frame: &Value) -> Result<PushHandle, String> {
     })
 }
 
+/// Takes the device's one slot, or counts the post as dropped behind the one in flight.
+fn claim(devices: &Devices, device: &str) -> bool {
+    let mut devices = devices.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = devices.entry(device.to_owned()).or_default();
+    if entry.busy {
+        entry.dropped = entry.dropped.saturating_add(1);
+        return false;
+    }
+    entry.busy = true;
+    true
+}
+
+fn post(devices: &Devices, device: String, gateway: &str, message: &PushMessage) {
+    let posted = serde_json::to_string(message)
+        .map_err(|error| error.to_string())
+        .and_then(|body| yi_runtime::push::post(gateway, &body));
+    let said = match posted {
+        Ok(()) => "the last post was delivered".to_owned(),
+        Err(why) => {
+            eprintln!("push: {device} at {gateway}: {why}");
+            format!("the last post, to {gateway}, failed: {why}")
+        }
+    };
+    let mut devices = devices.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = devices.entry(device).or_default();
+    (entry.busy, entry.last) = (false, Some(said));
+}
+
 impl Supervisor {
-    /// `_yi/seen`: the client is looking, so the session's unseen count and any due post go.
+    /// `_yi/seen`: the client is looking, so the unseen count goes, and with it any due post.
     pub(super) fn mark_seen(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let asked: AcpSeenParams = crate::method::parse(crate::method::params_of(frame));
         let _adopted = self.ensure_session(frame);
-        self.pushes.armed.remove(&asked.session_id);
         match self.sessions.get_mut(&asked.session_id) {
             Some(entry) => {
                 entry.unseen = 0;
@@ -132,8 +189,12 @@ impl Supervisor {
     }
 
     /// A second turn inside the delay rides the first one's timer, so it is still one post.
-    pub(super) fn arm_push(&mut self, session_id: &str, kind: Option<PushKind>) {
-        let Some(kind) = kind else { return };
+    pub(super) fn arm_push(&mut self, session_id: &str, turn: Turn) {
+        let kind = match turn {
+            Turn::Arm(kind) => kind,
+            Turn::Disarm => return drop(self.pushes.armed.remove(session_id)),
+            Turn::Keep => return,
+        };
         if let Some((armed, _)) = self.pushes.armed.get_mut(session_id) {
             *armed = kind;
             return;
@@ -153,7 +214,7 @@ impl Supervisor {
         }));
     }
 
-    /// The delay passed with no `_yi/seen`: one post to each paired device, on a blocking thread.
+    /// The delay passed: one post to each paired device, each on its own blocking thread.
     pub(super) fn push_due(&mut self, session_id: String, number: u64) {
         let Some((kind, armed)) = self.pushes.armed.remove(&session_id) else {
             return;
@@ -162,43 +223,43 @@ impl Supervisor {
             self.pushes.armed.insert(session_id, (kind, armed));
             return;
         }
-        let entry = self.sessions.get(&session_id);
-        let session_name = entry.and_then(|entry| entry.name.clone());
-        let (home, row) = (self.options.home.clone(), Arc::clone(&self.pushes.row));
+        // Invariant: "nobody has seen it" is the daemon's unseen count, which an attached client
+        // keeps at zero and `_yi/seen` clears.
+        if (self.sessions.get(&session_id)).is_none_or(|entry| entry.unseen == 0) {
+            return;
+        }
+        let (home, devices) = (self.options.home.clone(), Arc::clone(&self.pushes.devices));
         tokio::spawn(async move {
             let host = pair::hello().await.name;
             let paired = pair::paired(&home).clients;
-            let devices = pair::pushes(&home).devices.into_iter();
-            let devices = devices.filter(move |(device, _)| paired.contains_key(device));
-            let posts = devices.map(move |(device, handle)| {
+            let registered = pair::pushes(&home).devices.into_iter();
+            for (device, handle) in registered.filter(|(device, _)| paired.contains_key(device)) {
+                if !claim(&devices, &device) {
+                    continue;
+                }
                 let message = PushMessage {
                     token: handle.token,
                     environment: handle.environment,
                     host: host.clone(),
                     session_id: session_id.clone(),
-                    session_name: session_name.clone().unwrap_or_default(),
                     kind: kind.clone(),
                 };
-                (device, handle.gateway, message)
-            });
-            let posts: Vec<_> = posts.collect();
-            let _posted = tokio::task::spawn_blocking(move || {
-                for (device, gateway, message) in posts {
-                    let posted = serde_json::to_string(&message)
-                        .map_err(|error| error.to_string())
-                        .and_then(|body| yi_runtime::push::post(&gateway, &body));
-                    let said = match posted {
-                        Ok(()) => format!("the last post, to {device}, was delivered"),
-                        Err(why) => {
-                            eprintln!("push: {device} at {gateway}: {why}");
-                            format!("the last post, to {device} at {gateway}, failed: {why}")
-                        }
-                    };
-                    *row.lock().unwrap_or_else(PoisonError::into_inner) = Some(said);
-                }
-            })
-            .await;
+                let devices = Arc::clone(&devices);
+                drop(tokio::task::spawn_blocking(move || {
+                    post(&devices, device, &handle.gateway, &message);
+                }));
+            }
         });
+    }
+
+    /// Run inside `_yi/unpair`, so the daemon is the one writer of `push.json`.
+    pub(super) fn forget_push(&self, device: &str) {
+        let mut list = pair::pushes(&self.options.home);
+        if list.devices.remove(device).is_some()
+            && let Err(why) = pair::save_pushes(&self.options.home, &list)
+        {
+            eprintln!("push: {why}");
+        }
     }
 
     /// `_yi/push_register` and `_yi/push_forget`: a paired device's own entry, under its name.
@@ -220,6 +281,9 @@ impl Supervisor {
         let mut list = pair::pushes(&home);
         if method == "_yi/push_forget" {
             list.devices.remove(&device);
+        } else if !pair::paired(&home).clients.contains_key(&device) {
+            let why = format!("{device} is no longer paired with this host, so it cannot register");
+            return self.send_client(client, error_frame(id, -32002, &why));
         } else {
             match registered(frame) {
                 Ok(handle) => drop(list.devices.insert(device, handle)),
@@ -245,6 +309,7 @@ mod tests {
     use tokio::sync::mpsc;
     use yi_types::pairing::{NoiseKey, PairedClient, PairedClients, PushDevices};
 
+    use super::super::SessionEntry;
     use super::super::tests::supervisor_with_rows;
     use super::*;
 
@@ -316,10 +381,17 @@ mod tests {
         Ok(home)
     }
 
-    /// A supervisor over `home` whose timers land on the returned channel.
+    /// A supervisor over `home` with its rows running and nobody attached; timers land on the
+    /// returned channel.
     fn supervisor(home: &Path) -> (Supervisor, mpsc::UnboundedReceiver<Input>) {
         let mut supervisor = supervisor_with_rows();
         supervisor.options.home = home.to_path_buf();
+        let mut spare = SessionEntry::new("/repo".to_owned(), None);
+        spare.last_state = Some("running".to_owned());
+        supervisor.sessions.insert("spare".to_owned(), spare);
+        for entry in supervisor.sessions.values_mut() {
+            entry.attached.clear();
+        }
         let (input, timers) = mpsc::unbounded_channel();
         supervisor.input = input;
         (supervisor, timers)
@@ -352,26 +424,29 @@ mod tests {
         Ok(heard.await?)
     }
 
-    /// Dies when a second turn inside the delay posts again or pushes the post back, or when
-    /// the body carries anything past the token and the four facts a gateway reads.
+    fn status(client: ClientId) -> Value {
+        json!({"jsonrpc": "2.0", "id": client, "method": "_yi/relay_status"})
+    }
+
+    /// Dies when a second ask inside the delay posts again or pushes the post back, or when
+    /// the body carries anything past the token, the host, the session id and the kind.
     #[tokio::test(start_paused = true)]
-    async fn turns_inside_the_delay_are_one_post_of_exactly_six_fields() -> Fallible<()> {
+    async fn turns_inside_the_delay_are_one_post_of_exactly_five_fields() -> Fallible<()> {
         let (url, heard) = gateway()?;
         let home = home("one", &["phone"], &["phone"], &url)?;
         let (mut supervisor, mut timers) = supervisor(&home);
         if let Some(entry) = supervisor.sessions.get_mut("loose") {
             entry.name = Some("fix-login".to_owned());
         }
-        state(&mut supervisor, "loose", "idle", Some("end_turn"));
+        state(&mut supervisor, "loose", "requires_action", None);
         tokio::time::advance(Duration::from_secs(5)).await;
-        state(&mut supervisor, "loose", "running", None);
         state(&mut supervisor, "loose", "requires_action", None);
         tokio::time::advance(PUSH_DELAY.saturating_sub(Duration::from_secs(5))).await;
         fire(&mut supervisor, &mut timers).await;
         let host = pair::hello().await.name;
         let bodies = bodies(heard, Duration::from_secs(3)).await?;
         let body = format!(
-            r#"{{"token":"t-phone","environment":"sandbox","host":"{host}","sessionId":"loose","sessionName":"fix-login","kind":"ask"}}"#
+            r#"{{"token":"t-phone","environment":"sandbox","host":"{host}","sessionId":"loose","kind":"ask"}}"#
         );
         assert_eq!(bodies, [body]);
         let _ = std::fs::remove_dir_all(&home);
@@ -403,16 +478,44 @@ mod tests {
         Ok(())
     }
 
-    /// Dies when a device no longer paired is still told: `unpair` drops its handle, and a
-    /// handle left in the file for a name `paired.json` lacks is skipped at the post.
+    /// Dies when a run that finishes under an attached client, or an ask answered at second two,
+    /// is still pushed: the reviewer's two probes, beside a session nobody watched.
+    #[tokio::test(start_paused = true)]
+    async fn a_watched_or_answered_session_is_not_pushed() -> Fallible<()> {
+        let (url, heard) = gateway()?;
+        let home = home("watched", &["phone"], &["phone"], &url)?;
+        let (mut supervisor, mut timers) = supervisor(&home);
+        if let Some(entry) = supervisor.sessions.get_mut("pinned") {
+            entry.attached.insert(7);
+        }
+        state(&mut supervisor, "pinned", "idle", Some("end_turn"));
+        state(&mut supervisor, "loose", "requires_action", None);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        state(&mut supervisor, "loose", "running", None);
+        state(&mut supervisor, "spare", "idle", Some("end_turn"));
+        tokio::time::advance(PUSH_DELAY).await;
+        fire(&mut supervisor, &mut timers).await;
+        let bodies = bodies(heard, Duration::from_secs(3)).await?;
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        let only = bodies.first().map(String::as_str).unwrap_or_default();
+        assert!(only.contains(r#""sessionId":"spare""#), "{only}");
+        let _ = std::fs::remove_dir_all(&home);
+        Ok(())
+    }
+
+    /// Dies when a device no longer paired is still told: the daemon's `_yi/unpair` drops its
+    /// handle, and a handle left for a name `paired.json` lacks is skipped at the post.
     #[tokio::test(start_paused = true)]
     async fn an_unpaired_device_gets_no_post() -> Fallible<()> {
         let (url, heard) = gateway()?;
         let registered = ["phone", "tablet", "ghost"];
         let home = home("unpaired", &["phone", "tablet"], &registered, &url)?;
-        assert!(pair::unpair(&home, "phone")?);
-        assert!(!pair::pushes(&home).devices.contains_key("phone"));
         let (mut supervisor, mut timers) = supervisor(&home);
+        assert!(pair::unpair(&home, "phone")?);
+        let params = json!({"name": "phone"});
+        let unpair = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": params});
+        supervisor.handle_client_line(1, unpair).await;
+        assert!(!pair::pushes(&home).devices.contains_key("phone"));
         state(&mut supervisor, "loose", "requires_action", None);
         tokio::time::advance(PUSH_DELAY).await;
         fire(&mut supervisor, &mut timers).await;
@@ -424,10 +527,10 @@ mod tests {
         Ok(())
     }
 
-    /// Dies when a gateway that accepts and never answers holds a daemon frame: the status
-    /// request is answered while the post hangs, and the failure becomes its row.
+    /// Dies when a gateway that accepts and never answers holds a daemon frame, or when a second
+    /// post to that device starts behind the first: status answers, counts the drop, then fails.
     #[tokio::test(start_paused = true)]
-    async fn a_silent_gateway_never_holds_the_daemon() -> Fallible<()> {
+    async fn a_silent_gateway_never_holds_the_daemon_and_one_post_is_in_flight() -> Fallible<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/v1/push", listener.local_addr()?);
         let (held, holding) = std_mpsc::channel();
@@ -447,19 +550,18 @@ mod tests {
         fire(&mut supervisor, &mut timers).await;
         let wait = Duration::from_secs(10);
         tokio::task::spawn_blocking(move || holding.recv_timeout(wait)).await??;
-        let status = json!({"jsonrpc": "2.0", "id": 2, "method": "_yi/relay_status"});
-        supervisor.handle_client_line(8, status.clone()).await;
-        let answered = told.try_recv()?;
-        assert!(answered.contains(r#""id":2"#), "{answered}");
-        assert!(
-            !answered.contains("push:"),
-            "a hung post reported: {answered}"
-        );
-        release.send(())?;
-        let row = Arc::clone(&supervisor.pushes.row);
-        let failed = tokio::task::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(20);
-            while row.lock().map(|row| row.is_none()).unwrap_or(true) {
+        state(&mut supervisor, "pinned", "idle", Some("end_turn"));
+        tokio::time::advance(PUSH_DELAY).await;
+        fire(&mut supervisor, &mut timers).await;
+        let devices = Arc::clone(&supervisor.pushes.devices);
+        let dropped = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let counted = || {
+                devices
+                    .lock()
+                    .map(|all| all.values().any(|d| d.dropped > 0))
+            };
+            while !counted().unwrap_or(false) {
                 if std::time::Instant::now() > deadline {
                     return false;
                 }
@@ -467,20 +569,71 @@ mod tests {
             }
             true
         });
-        assert!(failed.await?, "the failed post left no row");
-        supervisor.handle_client_line(8, status).await;
+        assert!(dropped.await?, "the second post was never counted");
+        supervisor.handle_client_line(8, status(8)).await;
         let answered = told.try_recv()?;
+        let busy = "push: phone: a post is in flight; 1 dropped behind one in flight";
+        assert!(answered.contains(busy), "{answered}");
+        release.send(())?;
+        let devices = Arc::clone(&supervisor.pushes.devices);
+        let failed = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let done = || devices.lock().map(|all| all.values().all(|d| !d.busy));
+            while !done().unwrap_or(false) {
+                if std::time::Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::yield_now();
+            }
+            true
+        });
+        assert!(failed.await?, "the hung post never ended");
+        supervisor.handle_client_line(8, status(8)).await;
+        let answered = told.try_recv()?;
+        let row = format!("push: phone: the last post, to {url}, failed");
+        assert!(answered.contains(&row), "{answered}");
+        let _ = std::fs::remove_dir_all(&home);
+        Ok(())
+    }
+
+    /// Dies when a paired device asking for the host's status reads another device's row.
+    #[tokio::test(start_paused = true)]
+    async fn a_paired_device_reads_only_its_own_push_row() -> Fallible<()> {
+        let (url, heard) = gateway()?;
+        let home = home("rows", &["phone", "tablet"], &["phone", "tablet"], &url)?;
+        let (mut supervisor, mut timers) = supervisor(&home);
+        let (far, mut far_told) = mpsc::channel(8);
+        let (near, mut near_told) = mpsc::channel(8);
+        supervisor.clients.extend([(7, far), (8, near)]);
+        supervisor
+            .origins
+            .insert(7, Origin::Peer("phone".to_owned()));
+        supervisor.origins.insert(8, Origin::Local);
+        state(&mut supervisor, "loose", "idle", Some("end_turn"));
+        tokio::time::advance(PUSH_DELAY).await;
+        fire(&mut supervisor, &mut timers).await;
+        assert_eq!(bodies(heard, Duration::from_secs(3)).await?.len(), 2);
+        supervisor.handle_client_line(8, status(8)).await;
+        let host = near_told.try_recv()?;
         assert!(
-            answered.contains("push: the last post, to phone at"),
-            "{answered}"
+            host.contains("push: phone: the last post was delivered"),
+            "{host}"
         );
-        assert!(answered.contains("failed"), "{answered}");
+        assert!(
+            host.contains("push: tablet: the last post was delivered"),
+            "{host}"
+        );
+        supervisor.handle_client_line(7, status(7)).await;
+        let phone = far_told.try_recv()?;
+        assert!(phone.contains("push: phone:"), "{phone}");
+        assert!(!phone.contains("tablet"), "{phone}");
         let _ = std::fs::remove_dir_all(&home);
         Ok(())
     }
 
     /// Dies when a client of the host's own socket can register, when a paired device can
-    /// point the host's post at another machine in plain text, or when its extra keys are kept.
+    /// point the host's post at another machine in plain text, when its extra keys are kept,
+    /// or when a device whose key `yi daemon unpair` dropped registers again before it is cut.
     #[tokio::test]
     async fn only_a_paired_device_registers_and_only_a_safe_gateway() -> Fallible<()> {
         let home = home("register", &["phone"], &[], "")?;
@@ -524,6 +677,11 @@ mod tests {
         let forget = json!({"jsonrpc": "2.0", "id": 2, "method": "_yi/push_forget"});
         supervisor.handle_client_line(7, forget).await;
         assert!(far_told.try_recv()?.contains(r#""result""#));
+        assert!(pair::pushes(&home).devices.is_empty());
+        assert!(pair::unpair(&home, "phone")?);
+        supervisor.handle_client_line(7, register(safe)).await;
+        let refused = far_told.try_recv()?;
+        assert!(refused.contains("phone is no longer paired"), "{refused}");
         assert!(pair::pushes(&home).devices.is_empty());
         let _ = std::fs::remove_dir_all(&home);
         Ok(())

@@ -273,11 +273,12 @@ impl Connection {
     }
 }
 
-/// Dies when a session that finishes while its paired phone is registered and nobody marks it
-/// seen reaches no gateway, or reaches it with more than the token and the four session facts.
+/// Dies when a run that ends with no client attached reaches no registered phone, reaches it
+/// twice, or carries more than the phone's token, the host, the session id and the kind.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_paired_phone_is_pushed_once_when_a_session_it_left_finishes() -> Result<(), Box<dyn Error>> {
+fn a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes()
+-> Result<(), Box<dyn Error>> {
     let short = Scratch::new("yh-push")?;
     let (url, bodies) = gateway()?;
     let pair = paired_through_a_local_relay(&short)?;
@@ -286,33 +287,18 @@ fn a_paired_phone_is_pushed_once_when_a_session_it_left_finishes() -> Result<(),
     let register = format!(r#"{{"gateway":"{url}","token":"t-phone","environment":"sandbox"}}"#);
     let taken = phone.answer(2, "_yi/push_register", &register)?;
     assert!(taken.contains(r#""result""#), "{taken}");
-    let work = short.join("work");
-    std::fs::create_dir_all(&work)?;
-    let new = phone.answer(
-        3,
-        "session/new",
-        &format!(r#"{{"cwd":"{}"}}"#, work.display()),
-    )?;
-    let new: serde_json::Value = serde_json::from_str(&new)?;
-    let session = new
-        .pointer("/result/sessionId")
-        .and_then(serde_json::Value::as_str);
-    let session = session.ok_or("no session id")?.to_owned();
-    let prompt =
-        format!(r#"{{"sessionId":"{session}","prompt":[{{"type":"text","text":"ship it"}}]}}"#);
-    phone.answer(4, "session/prompt", &prompt)?;
-    let body = bodies.recv_timeout(std::time::Duration::from_secs(60))?;
+    drop(phone);
+    let repo = short.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let session = crate::serve_daemon::mailed_session(&short.join("sessions"), &repo)?;
+    let body = bodies.recv_timeout(std::time::Duration::from_secs(90))?;
     let body: serde_json::Value = serde_json::from_str(&body)?;
     let fields: Vec<&String> = body.as_object().ok_or("not an object")?.keys().collect();
-    let six = [
-        "token",
-        "environment",
-        "host",
-        "sessionId",
-        "sessionName",
-        "kind",
-    ];
-    assert_eq!(fields, six, "{body}");
+    assert_eq!(
+        fields,
+        ["token", "environment", "host", "sessionId", "kind"],
+        "{body}"
+    );
     assert_eq!(body["sessionId"], session.as_str());
     assert_eq!(body["host"], pair.name.as_str());
     assert_eq!(body["kind"], "done");
@@ -322,7 +308,6 @@ fn a_paired_phone_is_pushed_once_when_a_session_it_left_finishes() -> Result<(),
         "a second post for one turn"
     );
     let status = run(&pair.host, &["daemon", "status", "--socket", &pair.socket])?;
-    assert!(status.contains("push: the last post, to "), "{status}");
-    assert!(status.contains("was delivered"), "{status}");
+    assert!(status.contains(": the last post was delivered"), "{status}");
     Ok(())
 }
