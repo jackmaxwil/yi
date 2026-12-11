@@ -1,5 +1,18 @@
 ---
 issue: Closes #2839
+raise: comments +3
+raise: crate acp +2
+raise: crate runtime +24
+raise: crate types +12
+raise: tests +30
+shares: #2869 one line of the `_yi/branch_diff` arm moves into review.rs, apart from the far link's arms
+shares: #2868 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
+shares: #2866 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
+shares: #2865 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
+shares: #2861 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
+shares: #2823 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
+shares: #2822 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
+shares: #2817 one line of the `_yi/branch_diff` arm moves into review.rs, apart from that PR's arms
 ---
 Joined to a far host, the phone's Files, Code and Changes are the host's: each feed is filled by
 asking the host over the wire, and the panes are unchanged.

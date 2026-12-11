@@ -55,6 +55,35 @@ fn the_branch_diff_is_against_the_merge_base_with_main() -> TestResult {
     Ok(())
 }
 
+/// Dies when a far client asking for the working tree is shown only the commits: the agent's
+/// uncommitted edit is the change it came to see, and the answer says which diff it is.
+#[test]
+fn a_worktree_diff_carries_the_uncommitted_edit_and_says_so() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-worktree")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("kept.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    git(&["checkout", "-q", "-b", "lane"])?;
+    std::fs::write(root.join("kept.rs"), "one\ntwo\n")?;
+    git(&["commit", "-q", "-am", "work"])?;
+    std::fs::write(root.join("kept.rs"), "one\ntwo\nthree\n")?;
+    std::fs::write(root.join("loose.rs"), "new\n")?;
+    let tree = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    assert_eq!(tree.files, vec![("kept.rs".to_owned(), 2, 0)]);
+    assert!(tree.patch.contains("+three"), "{}", tree.patch);
+    assert!(tree.worktree && tree.untracked == 1);
+    let committed = serde_json::to_value(yi_runtime::environment::branch_diff(&root))?;
+    assert_eq!(
+        committed.get("worktree"),
+        None,
+        "a committed diff is written as before"
+    );
+    Ok(())
+}
+
 /// Dies with a big branch cut mid-hunk by a 30 KB capture, its middle silently gone; a patch
 /// over the cap ends on a whole file and says so, at the cap and one byte under it.
 #[test]
