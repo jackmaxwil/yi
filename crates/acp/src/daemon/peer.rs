@@ -88,17 +88,29 @@ impl Peers {
         *self.row.lock().unwrap_or_else(PoisonError::into_inner) = row;
     }
 
-    /// A fresh code once the relay answers, and a wait under its id until it is used or expires.
+    /// A fresh code once the relay answers, and a wait under its tag's id for each attempt the
+    /// code still allows, until it pairs, is spent or expires.
     async fn open_pairing(self) -> Result<PairCodeResult, String> {
-        let stream = relay::connect(&self.url).await?;
+        let mut stream = relay::connect(&self.url).await?;
         let code = self.pairing.mint()?;
         let id = pair::pairing_rendezvous(&code)?;
+        let kept = code.clone();
         tokio::spawn(async move {
             let me = pair::hello().await;
             let wait = Some(pair::CODE_LIFE);
-            match relay::enter(stream, &self.url, (Role::Host, Purpose::Pair), &id, wait).await {
-                Ok(stream) => self.serve(stream, me).await,
-                Err(error) => eprintln!("relay: pairing ended: {error}"),
+            loop {
+                let joined = (Role::Host, Purpose::Pair);
+                match relay::enter(stream, &self.url, joined, &id, wait).await {
+                    Ok(joined) => self.clone().serve(joined, me.clone()).await,
+                    Err(error) => break eprintln!("relay: pairing ended: {error}"),
+                }
+                if !self.pairing.is_open(&kept) {
+                    break;
+                }
+                stream = match relay::connect(&self.url).await {
+                    Ok(stream) => stream,
+                    Err(error) => break eprintln!("relay: pairing ended: {error}"),
+                };
             }
         });
         let expires_in_secs = pair::CODE_LIFE.as_secs();

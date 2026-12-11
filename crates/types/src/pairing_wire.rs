@@ -15,11 +15,12 @@ pub const PAIR_PROLOGUE: &[u8] = b"yi pair v1";
 /// The connect prologue is this, then the client's 32-byte public key.
 pub const CONNECT_PROLOGUE: &[u8] = b"yi kk v1";
 
-/// The code is first stretched, PBKDF2-HMAC-SHA256 under this salt; HKDF takes the 32-byte output.
-pub const STRETCH_SALT: &[u8] = b"yi pairing code v2";
-/// One stretch took 0.29 s in the dist binary on an M4 Max core (6.95 M rounds/s), 2026-12-09.
-pub const STRETCH_ROUNDS: u32 = 2_000_000;
+/// After the host's go, the joiner then the host send one SPAKE2 frame (Ed25519 group, password the
+/// eight code characters); the agreed key, not the code, is HKDF's input for the pre-shared key.
+pub const SPAKE2_ID_JOINER: &[u8] = b"yi pair joiner";
+pub const SPAKE2_ID_HOST: &[u8] = b"yi pair host";
 
+/// The pairing relay id is HKDF of the code's public tag alone, its first three characters.
 pub const HKDF_SALT: &[u8] = b"yi pairing v1";
 pub const HKDF_INFO_PSK: &[u8] = b"psk";
 pub const HKDF_INFO_RENDEZVOUS: &[u8] = b"rendezvous";

@@ -888,4 +888,5 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_co
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
-daemon (ACP-router supervisor + worker/root) | `pair::tests::nothing_the_relay_sees_is_the_codes_hkdf_alone`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`

@@ -7,17 +7,19 @@ use std::task::{Context, Poll};
 use serde_json::{Value, json};
 use tokio::io::ReadBuf;
 
+use spake2::{Ed25519Group, Group};
+
 use super::{
     Arc, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, EPHEMERAL, FRAME,
-    HKDF_INFO_PSK, Instant, KeyFile, Mutex, NoiseKey, PairHello, Pairing, PairingCode, Path,
-    PoisonError, Served, Side, connect, derive, hex, host, key_path, pair, pairing_rendezvous,
+    Instant, KeyFile, Mutex, NoiseKey, PairHello, Pairing, PairingCode, Path, PoisonError,
+    SPAKE_RANDOM, Served, Side, connect, hex, host, key_path, pair, pairing_rendezvous,
     write_private,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Log = Arc<Mutex<Vec<(&'static str, Vec<u8>)>>>;
 
-const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v2.json");
+const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v3.json");
 
 /// A stream that remembers every write, tagged with the side that made it.
 struct Tee {
@@ -127,6 +129,32 @@ fn set_ephemerals(doc: &Value, at: &str) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+/// 64 random bytes in hex, read as two 32-byte halves.
+fn random64(doc: &Value, at: &str) -> Result<[u8; 64], Box<dyn std::error::Error>> {
+    let digits = text(doc, at)?;
+    let half = |range| {
+        digits
+            .get(range)
+            .ok_or(format!("{at} is not 128 hex digits"))
+    };
+    let (low, high) = (
+        NoiseKey::parse(half(0..64)?)?,
+        NoiseKey::parse(half(64..128)?)?,
+    );
+    let mut bytes = [0u8; 64];
+    for (slot, byte) in bytes.iter_mut().zip(low.0.iter().chain(high.0.iter())) {
+        *slot = *byte;
+    }
+    Ok(bytes)
+}
+
+fn set_spake(doc: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let joiner = random64(doc, "/pairing/clientSpakeRandom")?;
+    let host = random64(doc, "/pairing/hostSpakeRandom")?;
+    SPAKE_RANDOM.with(|pair| pair.set([Some(joiner), Some(host)]));
+    Ok(())
+}
+
 /// Runs the pairing then the connect described by the fixture's inputs, and returns the frames
 /// each phase put on the wire.
 async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Error>> {
@@ -148,9 +176,9 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
     let (host_says, client_says) = (hello(doc, "/host/hello")?, hello(doc, "/client/hello")?);
 
     set_ephemerals(doc, "/pairing")?;
+    set_spake(doc)?;
     let pairing = Pairing::default();
-    *pairing.0.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((code.clone(), Instant::now()));
+    pairing.open(code.clone(), Instant::now());
     let log = Log::default();
     let (host_end, client_end) = tokio::io::duplex(FRAME);
     let (served, paired_with) = tokio::join!(
@@ -215,9 +243,6 @@ async fn the_recorded_pairing_and_connect_replay_byte_for_byte() -> TestResult {
         pairing_rendezvous(&code)?,
         text(&doc, "/pairing/rendezvous")?
     );
-    assert_eq!(
-        hex(&derive(&code, HKDF_INFO_PSK)?),
-        text(&doc, "/pairing/psk")?
-    );
+    assert_eq!(Ed25519Group::name(), text(&doc, "/labels/spake2Group")?);
     Ok(())
 }

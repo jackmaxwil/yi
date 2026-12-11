@@ -83,6 +83,8 @@ pub struct PairedClient {
 /// Crockford base32: no I, L, O or U, so a misread letter is a digit or nothing.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const CODE_CHARS: usize = 8;
+/// The first three characters (15 bits) are a public meeting tag; the other five stay secret.
+pub const TAG_CHARS: usize = 3;
 
 /// Eight base32 characters, 40 bits; shown on the host, typed on the laptop, never stored.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +135,11 @@ impl PairingCode {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        self.0.get(..TAG_CHARS).unwrap_or_default()
     }
 }
 

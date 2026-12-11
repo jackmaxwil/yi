@@ -116,7 +116,26 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
     }
     let shown = run(&host, &["daemon", "pair", "--socket", &socket])?;
     let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
-    let paired = run(&laptop, &["host", "pair", code])?;
+    let last = if code.ends_with('Z') { "Y" } else { "Z" };
+    let wrong = format!(
+        "{}{last}",
+        code.get(..code.len().saturating_sub(1))
+            .ok_or("a short code")?
+    );
+    let refused = run(&laptop, &["host", "pair", &wrong]);
+    assert!(refused.is_err(), "a wrong secret paired: {refused:?}");
+    let back = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let paired = loop {
+        match run(&laptop, &["host", "pair", code]) {
+            Err(why) if why.to_string().contains("no host is waiting") => {
+                if std::time::Instant::now() > back {
+                    return Err(format!("the host never waited again: {why}").into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done => break done?,
+        }
+    };
     let name = paired
         .strip_prefix("Paired with ")
         .and_then(|rest| rest.split(" (").next())

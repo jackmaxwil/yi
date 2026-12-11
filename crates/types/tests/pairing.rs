@@ -31,6 +31,7 @@ fn the_pair_code_answer_parses_and_a_code_shows_in_two_groups_of_four() -> TestR
     assert_eq!(answer.expires_in_secs, 600);
     assert_eq!(answer.code.as_str(), "R1G1VBJR0PCQGA2");
     assert_eq!(PairingCode::parse("7k4m2p9q")?.to_string(), "7K4M-2P9Q");
+    assert_eq!(PairingCode::parse("7k4m2p9q")?.tag(), "7K4");
     Ok(())
 }
 
@@ -73,14 +74,16 @@ fn a_key_that_is_not_64_hex_digits_is_refused() {
 #[test]
 fn the_recorded_channel_names_the_constants_a_second_client_reads()
 -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::pairing::TAG_CHARS;
     use yi_types::pairing_wire::{
         CONNECT_PROLOGUE, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT, HOST_RENDEZVOUS_PREFIX,
         JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST, PAIR_PROLOGUE,
-        STRETCH_ROUNDS, STRETCH_SALT, host_rendezvous, join_line,
+        SPAKE2_ID_HOST, SPAKE2_ID_JOINER, host_rendezvous, join_line,
     };
     for recorded in [
         include_str!("fixtures/pairing-channel-v1.json"),
         include_str!("fixtures/pairing-channel-v2.json"),
+        include_str!("fixtures/pairing-channel-v3.json"),
     ] {
         let doc: serde_json::Value = serde_json::from_str(recorded)?;
         let host = NoiseKey::parse(doc["host"]["public"].as_str().unwrap_or_default())?;
@@ -105,12 +108,11 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
         assert_eq!(HOST_RENDEZVOUS_PREFIX, label("hostRendezvousPrefix"));
         assert_eq!(JOIN_OK.as_bytes(), label("joinOk"));
         assert_eq!(JOIN_REFUSED_PREFIX.as_bytes(), label("joinRefusedPrefix"));
-        if doc["version"] == 2 {
-            assert_eq!(STRETCH_SALT, label("stretchSalt"));
-            assert_eq!(
-                Some(u64::from(STRETCH_ROUNDS)),
-                doc["labels"]["stretchRounds"].as_u64()
-            );
+        if doc["version"] == 3 {
+            assert_eq!(SPAKE2_ID_JOINER, label("spake2IdJoiner"));
+            assert_eq!(SPAKE2_ID_HOST, label("spake2IdHost"));
+            let tag_chars = doc["labels"]["tagChars"].as_u64();
+            assert_eq!(tag_chars, u64::try_from(TAG_CHARS).ok());
         }
     }
     Ok(())
