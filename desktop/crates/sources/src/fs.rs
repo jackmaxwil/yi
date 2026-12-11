@@ -186,7 +186,7 @@ fn entries(files: &[String], cut: bool) -> Vec<Row> {
     rows
 }
 
-fn entry(path: &str, kind: &str) -> Row {
+pub fn entry(path: &str, kind: &str) -> Row {
     let (parent, name) = path
         .rsplit_once('/')
         .map_or((None, path), |(p, n)| (Some(p), n));

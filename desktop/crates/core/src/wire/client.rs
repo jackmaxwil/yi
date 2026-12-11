@@ -1,7 +1,10 @@
 //! The connection: a reader thread with a bounded frame size and a writer thread, over a [`Link`].
 
+mod asker;
 #[cfg(test)]
 mod tests;
+
+pub use asker::{Answer, Asker, Pending};
 
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
@@ -20,8 +23,8 @@ use crate::ids::Millis;
 use crate::inbox::{Closed, Sender};
 use crate::msg::Msg;
 use crate::wire::event::{Down, WireEvent};
-use crate::wire::frame::{Frame, MAX_FRAME, ReadError, read_frame};
-use crate::wire::request::Request;
+use crate::wire::frame::{Frame, MAX_FRAME, ReadError, Refusal, read_frame};
+use crate::wire::request::{Request, RequestId};
 
 /// Requests waiting for the writer; one more is refused, since a full queue is a stuck socket.
 pub const OUT_QUEUE: usize = 256;
@@ -160,6 +163,7 @@ pub enum Unsent {
 #[error("the wire client did not stop within {0:?}")]
 pub struct StillRunning(pub Duration);
 
+#[derive(Debug)]
 enum Out {
     Send(Request),
     /// The reader of connection `link` has ended.
@@ -177,6 +181,7 @@ pub struct Client {
     done: Receiver<()>,
     /// Set when the app lets go of the client; the thread reads it between requests.
     stop: Arc<AtomicBool>,
+    waiting: Arc<asker::Waiting>,
 }
 
 impl Client {
@@ -186,6 +191,7 @@ impl Client {
         let (out, queue) = sync_channel(OUT_QUEUE);
         let (finished, done) = sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(asker::Waiting::default());
         let supervisor = Supervisor {
             config,
             inbox,
@@ -195,15 +201,31 @@ impl Client {
             stop: Arc::clone(&stop),
             link: 0,
             said: None,
+            waiting: Arc::clone(&waiting),
         };
         let run = move || {
+            let waiting = Arc::clone(&supervisor.waiting);
             supervisor.run();
+            waiting.lose_all();
             // Dropping `finished` is the signal: `close` wakes when this thread is done.
             drop(finished);
         };
         let spawned = Builder::new().name("yi-wire".to_owned()).spawn(run);
         spawned.map_err(ClientError::Spawn)?;
-        Ok(Self { out, done, stop })
+        Ok(Self {
+            out,
+            done,
+            stop,
+            waiting,
+        })
+    }
+
+    /// A handle sources call the server with, over this client's connection.
+    pub fn asker(&self) -> Asker {
+        Asker {
+            out: self.out.clone(),
+            waiting: Arc::clone(&self.waiting),
+        }
     }
 
     /// Queues a request for the writer. It never waits, so the UI thread may call it.
@@ -276,6 +298,7 @@ struct Supervisor {
     link: u64,
     /// The last reason reported for being down, so a retry does not repeat it.
     said: Option<Down>,
+    waiting: Arc<asker::Waiting>,
 }
 
 /// Where the server leaves word that it was stopped on purpose.
@@ -315,6 +338,15 @@ impl Supervisor {
         (self.clock)()
     }
 
+    /// A request that never left: its source is told if one waits on it, else the model.
+    fn unsent(&self, id: RequestId) -> Result<(), Closed> {
+        if self.waiting.answer(&id, Err(Refusal::Unsent)) {
+            return Ok(());
+        }
+        let at = self.now();
+        self.tell(WireEvent::Unsent { at, id })
+    }
+
     /// Reports why there is no connection, once per reason.
     fn tell_down(&mut self, why: Down) -> Flow {
         if self.said.as_ref() == Some(&why) {
@@ -342,6 +374,7 @@ impl Supervisor {
         let reading = {
             let (inbox, clock) = (self.inbox.clone(), Arc::clone(&self.clock));
             let (lost, link, close) = (self.lost.clone(), self.link, Arc::clone(&close));
+            let waiting = Arc::clone(&self.waiting);
             let mut reader: Reader = BufReader::with_capacity(64 << 10, read);
             Builder::new()
                 .name("yi-wire-read".to_owned())
@@ -350,7 +383,9 @@ impl Supervisor {
                     let greeted = answer.is_ok();
                     said.send(answer).ok();
                     if greeted && gate.recv().is_ok() {
-                        self::read(reader, &inbox, &clock, &close, &lost, link);
+                        self::read(reader, &inbox, &clock, &close, &lost, link, &waiting);
+                        // Invariant: calls are written only once `go` is sent, so none rode a link that never read.
+                        waiting.lose_all();
                     }
                 })
         };
@@ -407,8 +442,7 @@ impl Supervisor {
                     let Some(id) = request.id else {
                         return Flow::Go;
                     };
-                    let at = self.now();
-                    if self.tell(WireEvent::Unsent { at, id }).is_err() {
+                    if self.unsent(id).is_err() {
                         return Flow::Stop;
                     }
                     return Flow::Go;
@@ -478,8 +512,7 @@ impl Supervisor {
                     if let Err(error) = write_line(writer, line) {
                         // A frame cut off mid-write is no frame: told unsent before the loss.
                         if let Some(id) = id {
-                            let at = self.now();
-                            self.tell(WireEvent::Unsent { at, id }).ok();
+                            self.unsent(id).ok();
                         }
                         return Err(Down::Closed(error.to_string()));
                     }
@@ -557,8 +590,8 @@ fn reason(error: &ReadError) -> String {
     }
 }
 
-/// The reader thread: every frame the server sends, decoded, stamped and handed to the UI.
-/// The inbox is bounded, so a UI that falls behind slows this thread, and through it the server.
+/// The reader thread: every frame the server sends, decoded, stamped and handed to the UI, but an
+/// answer a source waits on, which goes to that source. A UI that falls behind slows this thread.
 fn read(
     mut reader: Reader,
     inbox: &Sender,
@@ -566,10 +599,15 @@ fn read(
     close: &Arc<dyn Fn() + Send + Sync>,
     lost: &SyncSender<Out>,
     link: u64,
+    waiting: &asker::Waiting,
 ) {
     let why = loop {
         let event = match read_frame(&mut reader, MAX_FRAME) {
             Ok(Some(line)) => match Frame::decode(&line) {
+                Ok(Frame::Reply { id, result }) if waiting.waits(&id) => {
+                    waiting.answer(&id, result);
+                    continue;
+                }
                 Ok(frame) => WireEvent::Frame {
                     at: clock(),
                     frame: Box::new(frame),

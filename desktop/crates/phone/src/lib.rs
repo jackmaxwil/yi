@@ -4,5 +4,6 @@
 #![deny(clippy::string_slice)]
 
 pub mod cache;
+pub mod far;
 pub mod root;
 pub mod start;

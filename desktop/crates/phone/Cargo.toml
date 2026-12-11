@@ -11,10 +11,9 @@ workspace = true
 [dependencies]
 rune = { workspace = true }
 rune-kit = { workspace = true }
+serde_json = { workspace = true }
 yd-core = { workspace = true }
 yd-panes = { workspace = true }
 yd-sources = { workspace = true }
 yd-ui = { workspace = true }
 
-[dev-dependencies]
-serde_json = { workspace = true }

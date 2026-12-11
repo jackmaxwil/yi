@@ -1,21 +1,25 @@
 //! Joining a host: the inbox, the wire client over a link, and the sink that carries effects.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd};
-use yd_core::ids::FeedId;
-use yd_core::inbox::inbox;
+use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd};
+use yd_core::ids::{FeedId, ThreadId};
+use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
+use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
-use yd_ui::win::{Win, dispatch};
+use yd_ui::shown;
+use yd_ui::win::{Hub, Win, dispatch};
 
-use crate::cache;
+use crate::root::MAIN;
+use crate::{cache, far};
 
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
@@ -24,6 +28,8 @@ pub const CLIENT: &str = "yi-phone";
 /// What a pane is told when its feed is one only the host can fill.
 pub const FAR: &str = "This needs the host to send it.";
 const POLL: Duration = Duration::from_secs(5);
+/// Asks a far source holds before one more is refused, as Desktop's sources do.
+const ASKS: usize = 256;
 
 /// The client and what the sink could not step itself.
 pub struct Running {
@@ -32,6 +38,14 @@ pub struct Running {
     clock: Clock,
     /// Feeds already told they have no source here, so each is told once.
     refused: HashSet<FeedId>,
+    /// The host the far sources call: none on a link to this machine's daemon.
+    host: Option<far::Host>,
+    /// The far sources, by feed, each started on its first ask.
+    sources: HashMap<FeedId, SyncSender<SourceCmd>>,
+    inbox: Sender,
+    hub: Weak<RefCell<Hub>>,
+    /// Whether the shown thread was running at the last settle, so its turn's end is seen.
+    busy: bool,
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -76,13 +90,19 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     let (sender, inbox) = inbox(move || wake());
     hub.set_inbox(inbox);
-    hub.model.wire.far = link.far();
+    let far = link.far();
+    hub.model.wire.far.clone_from(&far);
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,
         pending: Vec::new(),
         clock: clock.clone(),
         refused: HashSet::new(),
+        host: None,
+        sources: HashMap::new(),
+        inbox: sender.clone(),
+        hub: Rc::downgrade(&win.hub),
+        busy: false,
     };
     let config = Config {
         link,
@@ -90,7 +110,10 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         client: CLIENT,
     };
     match Client::spawn(config, sender, clock) {
-        Ok(client) => run.client = Some(client),
+        Ok(client) => {
+            run.host = far.map(|_| far::Host::new(client.asker()));
+            run.client = Some(client);
+        }
         Err(error) => {
             let at = (run.clock)();
             let why = Down::StartFailed(error.to_string());
@@ -109,12 +132,25 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     }
 }
 
-/// Steps what the sink could not step itself; true when there was any.
+/// Steps what the sink could not step itself, and reads the far feeds again when the window
+/// shows another session or the shown one's turn ends; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
-    let running = match win.hub.try_borrow() {
-        Ok(hub) => hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
-        Err(_) => None,
+    let (running, busy) = match win.hub.try_borrow() {
+        Ok(hub) => {
+            let thread = shown::thread(&hub, MAIN);
+            let busy = thread.is_some_and(|thread| !matches!(thread.state, Run::Idle { .. }));
+            (
+                hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
+                busy,
+            )
+        }
+        Err(_) => (None, false),
     };
+    if let Some(run) = &running
+        && let Ok(mut run) = run.try_borrow_mut()
+    {
+        run.follow(busy);
+    }
     let pending = running
         .and_then(|run| Some(std::mem::take(&mut run.try_borrow_mut().ok()?.pending)))
         .unwrap_or_default();
@@ -124,8 +160,8 @@ pub fn settle(win: &mut Win) -> bool {
 }
 
 impl Running {
-    /// The sink: a request to the client; a source's ask is refused once, since no feed is
-    /// filled on the phone itself. Windows and notices are the Mac's.
+    /// The sink: a request to the client; a source's ask to its far source when the host fills
+    /// the feed, else refused once, since the phone fills none itself. Windows and notices drop.
     fn carry(&mut self, effect: Effect) {
         match effect {
             Effect::Wire(request) => {
@@ -137,12 +173,70 @@ impl Running {
                 }
             }
             Effect::Source(feed, ask) => {
+                if let (Some(host), Some(run)) = (self.host.clone(), far::source(feed)) {
+                    return self.ask(host, feed, run, ask);
+                }
                 if ask != SourceCmd::Close && self.refused.insert(feed) {
-                    let status = FeedEvent::Status(FeedStatus::Error(FAR.to_owned()));
-                    self.pending.push(Msg::Feed(feed, status));
+                    self.fail(feed, FAR.to_owned());
                 }
             }
             Effect::Window(_) | Effect::Notify(_) => {}
+        }
+    }
+
+    /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder is the
+    /// shown thread's, so its session is the one whose files the host is asked for from then on.
+    fn ask(&mut self, host: far::Host, feed: FeedId, run: far::Source, ask: SourceCmd) {
+        if let SourceCmd::Root(_) = &ask {
+            host.aim(self.shown());
+        }
+        if ask == SourceCmd::Close {
+            self.sources.remove(&feed);
+            return;
+        }
+        if !self.sources.contains_key(&feed) {
+            let (tx, rx) = sync_channel(ASKS);
+            let out = self.inbox.feed(feed);
+            let name = format!("yi-far-{}", feed.source);
+            let spawned = std::thread::Builder::new().name(name);
+            match spawned.spawn(move || run(&host, out, rx).ok()) {
+                Ok(_) => drop(self.sources.insert(feed, tx)),
+                Err(why) => return self.fail(feed, why.to_string()),
+            }
+        }
+        let sent = self.sources.get(&feed).map(|tx| tx.try_send(ask));
+        if let Some(Err(_)) = sent {
+            self.fail(feed, format!("{} is not keeping up", feed.source));
+        }
+    }
+
+    /// The thread the window shows; none in New chat, whose folder has no session yet.
+    fn shown(&self) -> Option<ThreadId> {
+        let hub = self.hub.upgrade()?;
+        let hub = hub.try_borrow().ok()?;
+        let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN))?;
+        Some(thread.id.clone())
+    }
+
+    fn fail(&mut self, feed: FeedId, why: String) {
+        let status = FeedEvent::Status(FeedStatus::Error(why));
+        self.pending.push(Msg::Feed(feed, status));
+    }
+
+    /// Reads the far feeds again for a session newly shown in the same folder, which sent no new
+    /// folder, and once the shown session's turn ends, for what the turn changed.
+    fn follow(&mut self, busy: bool) {
+        let ended = std::mem::replace(&mut self.busy, busy) && !busy;
+        let moved = self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.aim(self.shown()));
+        if ended || moved {
+            for feed in [FILES, CHANGES] {
+                if let Some(tx) = self.sources.get(&feed) {
+                    tx.try_send(SourceCmd::Refresh).ok();
+                }
+            }
         }
     }
 }

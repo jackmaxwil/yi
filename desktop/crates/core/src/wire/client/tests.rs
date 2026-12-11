@@ -2,6 +2,8 @@
 //! on a real socket and checks what the client sends against the recording.
 
 #[cfg(test)]
+mod asked;
+#[cfg(test)]
 mod link;
 #[cfg(test)]
 mod replays;
