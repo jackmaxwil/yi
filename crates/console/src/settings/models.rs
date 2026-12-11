@@ -3,15 +3,19 @@
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use serde_json::Value;
 use yi_tui::colors::Theme;
 use yi_types::settings::{OFF_WHEN_UNSET, SettingRow, off_when_unset};
 
-use super::{Control, Edit, Settings, clip, control, search, shown, shown_value};
+use super::{
+    Control, Edit, Settings, clip, control, current_of, effective, live_of, search, shown,
+    shown_value,
+};
+
+use agent_client_protocol_schema::v2 as acp;
 
 pub(super) const TAB: &str = "Models";
-const MAIN: &str = "model";
-const PRIMARY: &str = "models.primary";
+pub(super) const MAIN: &str = "model";
+pub(super) const PRIMARY: &str = "models.primary";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -129,18 +133,6 @@ pub(super) fn active(settings: &Settings) -> bool {
     super::tab_name(settings.tab) == TAB && settings.rows.is_some() && settings.wizard.is_none()
 }
 
-fn effective<'a>(settings: &'a Settings, row: &'a SettingRow) -> &'a Value {
-    if row.id != MAIN {
-        return &row.value;
-    }
-    settings
-        .rows
-        .iter()
-        .flatten()
-        .find(|other| other.id == PRIMARY && !other.value.is_null())
-        .map_or(&row.value, |primary| &primary.value)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Set,
@@ -148,7 +140,14 @@ enum State {
     Default,
 }
 
-fn state_of(settings: &Settings, row: &SettingRow) -> (String, State) {
+fn state_of(
+    settings: &Settings,
+    options: &[acp::SessionConfigOption],
+    row: &SettingRow,
+) -> (String, State) {
+    if let Some(live) = live_of(settings, options, row) {
+        return (live, State::Set);
+    }
     let value = effective(settings, row);
     if !value.is_null() {
         let text = if row.id == MAIN {
@@ -347,12 +346,16 @@ fn toggle(settings: &Settings, theme: &Theme, width: usize) -> Vec<Line<'static>
 
 fn card_lines(
     settings: &Settings,
+    options: &[acp::SessionConfigOption],
     theme: &Theme,
     width: usize,
     row: &SettingRow,
     selected: bool,
 ) -> Vec<Line<'static>> {
-    let (mut value, state) = state_of(settings, row);
+    let (mut value, state) = state_of(settings, options, row);
+    if live_of(settings, options, row).is_some() {
+        value = format!("{value} · this session · default {}", shown(row));
+    }
     let mut state = state;
     let mut editing = false;
     if selected {
@@ -443,7 +446,13 @@ fn card_lines(
     out
 }
 
-fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Vec<Line<'static>> {
+fn cards(
+    settings: &Settings,
+    options: &[acp::SessionConfigOption],
+    theme: &Theme,
+    width: usize,
+    visible: usize,
+) -> Vec<Line<'static>> {
     let rows = rows(settings);
     let (slots, first, room) = window(settings, width, visible);
     let mut all: Vec<Line<'static>> = Vec::new();
@@ -460,6 +469,7 @@ fn cards(settings: &Settings, theme: &Theme, width: usize, visible: usize) -> Ve
                 if let Some(row) = rows.get(*index) {
                     all.extend(card_lines(
                         settings,
+                        options,
                         theme,
                         width,
                         row,
@@ -607,16 +617,25 @@ fn hint(settings: &Settings) -> String {
 /// two footer lines.
 pub(super) fn body(
     settings: &Settings,
+    options: &[acp::SessionConfigOption],
     theme: &Theme,
     width: usize,
     visible: usize,
 ) -> Vec<Line<'static>> {
-    let mut out = match &settings.edit {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for option in options
+        .iter()
+        .filter(|option| super::default_of(&option.config_id.0).is_none())
+    {
+        let text = format!(" this session · {} {}", option.name, current_of(option));
+        out.push(Line::styled(clip(&text, width), theme.dim_style()));
+    }
+    out.extend(match &settings.edit {
         Some(Edit::Search { query, cursor }) => {
             picker(settings, theme, (width, visible), (query, *cursor))
         }
-        _ => cards(settings, theme, width, visible),
-    };
+        _ => cards(settings, options, theme, width, visible),
+    });
     out.push(info(settings, theme, width));
     out.push(Line::styled(
         clip(&hint(settings), width),

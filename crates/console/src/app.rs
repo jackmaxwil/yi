@@ -693,7 +693,7 @@ impl App {
             Action::Quit => self.state.quit = true,
             Action::StopDaemon => self.stop_daemon_and_quit(outbound),
             Action::Keys => self.open_settings(outbound, crate::settings::KEYS),
-            Action::Settings => self.open_settings(outbound, crate::settings::SESSION),
+            Action::Settings => self.open_settings(outbound, 0),
             Action::ToggleSidebar => {
                 self.state.cycle_sidebar();
                 let value = json!({"id": "console.sidebar", "value": self.state.sidebar.key()});

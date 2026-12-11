@@ -5216,7 +5216,7 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
             Step::Expect("_yi/set_default", save_permissions_mode),
         ],
         "wait-frame 5000 s-alpha\nkey alt-,\nwait-frame 3000 Models\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
@@ -5288,7 +5288,7 @@ fn the_gear_opens_settings_and_a_default_saves_or_says_why_not() -> TestResult {
         "wait-frame 5000 s-alpha\n\
          mouse down 3 29\nmouse up 3 29\n\
          wait-frame 3000 Settings\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          key enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nwait-frame 3000 Family depth\n\
@@ -5362,7 +5362,9 @@ fn resume_with_efforts(frame: &Value) -> Vec<Value> {
     let options = json!([{"configId": "thought_level", "name": "Thinking level", "type": "select",
         "currentValue": "medium",
         "options": [{"value": "low", "name": "low"}, {"value": "medium", "name": "medium"},
-                    {"value": "high", "name": "high"}]}]);
+                    {"value": "high", "name": "high"}]},
+        {"configId": "verbosity", "name": "Verbosity", "type": "select",
+         "currentValue": "terse", "options": [{"value": "terse", "name": "terse"}]}]);
     let mut result = session_result(frame, "s-alpha", None, json!({"replayedTo": 2}));
     result["result"]["configOptions"] = options;
     vec![replay("s-alpha", &alpha_branch(), 0, None), result]
@@ -5396,41 +5398,12 @@ fn save_thinking(frame: &Value) -> Vec<Value> {
     vec![ok(frame, json!({"rows": yi_types::settings::rows()}))]
 }
 
-/// A press on a live option steps it, so the tab a settings pane opens on answers the pointer.
+/// Incident: the settings page drew this session's options on one tab and their defaults on
+/// others, so one setting had two places; the Models tab is now the one place a model pick lives.
 #[test]
-fn a_press_on_a_session_option_steps_it_and_sends_the_change() -> TestResult {
+fn the_models_tab_sets_this_session_then_the_default() -> TestResult {
     let frame = run_frames_with(
-        "session-click",
-        vec![
-            Step::Expect("initialize", init_reply),
-            Step::Expect("session/list", two_session_list),
-            Step::Expect("session/list", empty_list),
-            Step::Expect("session/resume", resume_with_efforts),
-            Step::Expect("_yi/seen", seen_ok),
-            Step::Expect("_yi/settings", settings_rows),
-            Step::Expect("session/set_config_option", set_high),
-        ],
-        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-,\nwait-frame 3000 Thinking level\n\
-         mouse down 110 5\nmouse up 110 5\n\
-         wait-frame 3000 Thinking level\nquit\n",
-        SidebarMode::Full,
-        160,
-    )?;
-    let row = frame.lines().find(|line| line.contains("Thinking level"));
-    assert!(
-        row.is_some_and(|line| line.contains("high")),
-        "the press left the option alone: {frame}"
-    );
-    Ok(())
-}
-
-/// The Session tab changes this session through the worker and `d` keeps its value as the
-/// default; the fixture answers only the request the page should have sent.
-#[test]
-fn the_session_tab_sets_the_live_option_and_makes_it_the_default() -> TestResult {
-    run(
-        "settings-session",
+        "models-session",
         vec![
             Step::Expect("initialize", init_reply),
             Step::Expect("session/list", two_session_list),
@@ -5442,11 +5415,43 @@ fn the_session_tab_sets_the_live_option_and_makes_it_the_default() -> TestResult
             Step::Expect("_yi/set_default", save_thinking),
         ],
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-,\nwait-frame 3000 Thinking level\n\
-         key enter\nwait-frame 3000 ‹ medium ›\nkey down\nkey enter\n\
-         wait-frame 3000 Thinking level         high\n\
-         key d\nwait-frame 3000 saved\nwait-frame 500 !not saved\nquit\n",
-    )
+         key alt-,\nwait-frame 3000 Main model\nkey down\nwait-frame 3000 Thinking\n\
+         key enter\nwait-frame 3000 ‹\nkey down\nkey enter\n\
+         wait-frame 3000 this session\nkey d\nwait-frame 3000 saved\nquit\n",
+        SidebarMode::Full,
+        160,
+    )?;
+    assert!(
+        frame.contains("this session"),
+        "the card never said which scope it answered: {frame}"
+    );
+    Ok(())
+}
+
+/// The page owns three session options; one it has no row for must still be visible rather
+/// than vanish with the tab that used to list it.
+#[test]
+fn a_session_option_the_page_does_not_own_still_shows() -> TestResult {
+    let frame = run_frames_with(
+        "session-extra-option",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_with_efforts),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("_yi/settings", settings_rows),
+        ],
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         key alt-,\nwait-frame 3000 Main model\nwait-frame 3000 Verbosity\nquit\n",
+        SidebarMode::Full,
+        160,
+    )?;
+    assert!(
+        frame.contains("terse"),
+        "the option the page has no row for was dropped: {frame}"
+    );
+    Ok(())
 }
 
 fn refuse(frame: &Value, why: &str) -> Vec<Value> {
