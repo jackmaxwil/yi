@@ -769,11 +769,11 @@ pub(crate) fn session_extensions(
         source: (crate::config().yi.as_ref())
             .and_then(|yi| yi.source.as_deref())
             .and_then(|path| {
-                let path = path.strip_prefix("~/").map_or_else(
-                    || std::path::PathBuf::from(path),
-                    |rest| crate::home().join(rest),
-                );
-                yi_runtime::ext::source_line(&path, env!("ARCHITECTURE_VERSION"))
+                let path = yi_types::expand_tilde(path, crate::home().to_str());
+                yi_runtime::ext::source_line(
+                    std::path::Path::new(&path),
+                    env!("ARCHITECTURE_VERSION"),
+                )
             }),
         can_delegate: true,
     })

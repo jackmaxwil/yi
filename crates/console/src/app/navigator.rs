@@ -112,10 +112,13 @@ impl App {
     /// to the notebook view of its session. True when handled.
     pub(super) fn run_navigator_command(&mut self, query: &str) -> bool {
         let (dir, home) = (self.session_dir(), self.state.home.clone());
-        let resolve = |path: &str| match (path.strip_prefix("~/"), home.as_deref()) {
-            (Some(rest), Some(home)) => format!("{home}/{rest}"),
-            _ if path.starts_with('/') => path.to_owned(),
-            _ => format!("{dir}/{path}"),
+        let resolve = |path: &str| {
+            let path = yi_types::expand_tilde(path, home.as_deref());
+            if path.starts_with('/') {
+                path
+            } else {
+                format!("{dir}/{path}")
+            }
         };
         if query.trim() == "nb" {
             if let Some(pane) = self.state.focused_pane_mut() {
