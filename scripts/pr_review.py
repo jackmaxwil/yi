@@ -1708,19 +1708,22 @@ def owes_lens(attempts, head, holds=on_head):
 
 # The owner (2026-12-10, #2754): ready heads pushed while the bots' key was refused had a red review job and no round, and
 # nothing read them again; the sweep reads such a head once, and only one whose own review job failed.
-SWEPT = re.compile(r"^<!-- yi-sweep-read pr=(\d+) sha=([0-9a-f]{40}) -->$")
-
-
 def sweep_note(number, sha):
-    return (f"<!-- yi-sweep-read pr={number} sha={sha} -->\n**Review sweep** reads `{sha[:8]}` once: its review job failed and "
-            "left no round. A round or a void follows; with neither, this comment is that read's only record.\n")
+    return "\n".join([ledger.head("yi-sweep-read"), ledger.line("yi-sweep-read", f"pr={number}", f"sha={sha}"),
+                      f"**Review sweep** reads `{sha[:8]}` once: its review job failed and left no round. A round or a void "
+                      "follows; with neither, this comment is that read's only record."]) + "\n"
+
+
+def swept_of(body):
+    """The `sweep_note` fields in a comment's body, None in any other comment."""
+    return next((got for line in (body or "").splitlines()[:2] if (got := ledger.fields(line, "yi-sweep-read"))), None)
 
 
 def unread_head(listed, allowed, number, head):
     """Whether no round, void or sweep note of an allowed author names this head."""
-    noted = [m.group(2) for c in listed if (c.get("user") or {}).get("login") in allowed
-             and (m := SWEPT.match((c.get("body") or "").split("\n", 1)[0])) and m.group(1) == str(number)]
-    return not any(on_head(sha, head) for sha in noted + [a["sha"] for a in attempts_of(listed, allowed, number)])
+    noted = [got.get("sha", "") for c in listed if (c.get("user") or {}).get("login") in allowed
+             and (got := swept_of(c.get("body"))) and got.get("pr") == str(number)]
+    return not any(sha and on_head(sha, head) for sha in noted + [a["sha"] for a in attempts_of(listed, allowed, number)])
 
 
 def moved(number, head, alarm):
@@ -2218,7 +2221,7 @@ def failed_cases(notes, head):
     failure = lambda state: mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: {"review": state})
     with failure("failure"):
         _, writes, lenses, _ = run_review(notes, fresh, swept=fresh)
-    if not lenses or not writes or not SWEPT.match(writes[0][2].split("\n", 1)[0]):
+    if not lenses or not writes or not swept_of(writes[0][2]):
         bad.append(f"note: a chosen head was not read, or was read before its note went up: {lenses} {[w[2][:30] for w in writes]}")
     for why, state, chose, alarm in (("moved on", "failure", "d" * 40, None), ("is being read again", "pending", fresh, None),
                                      ("has an unsaid alarm", "failure", fresh, False)):

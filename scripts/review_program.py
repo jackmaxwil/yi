@@ -403,7 +403,7 @@ def bench_compared(tapes):
     if not any(row[0] == "PATCH" and row[1].endswith("/pulls/5") for row in sweep) or not any(row[:2] == ("round", "#6") for row in sweep) \
             or not undrafted:
         bad.append(f"the live sweep did not promote #5, read #6 and take #6 out of draft after its round, so the sweep case proves nothing: {sweep}"[:600])
-    if not any(row[0] == "POST" and "yi-sweep-read pr=7 " in (row[2] or "") for row in sweep) or not any(row[:2] == ("round", "#7") for row in sweep):
+    if not any(row[0] == "POST" and "yi-sweep-read-meta pr=7 " in (row[2] or "") for row in sweep) or not any(row[:2] == ("round", "#7") for row in sweep):
         bad.append(f"the live sweep did not note and read #7, whose review job failed, so the failed-head case proves nothing: {sweep}"[:600])
     retry = [row for row in live_writes(tape.Replay(tapes["review", 3])) if row[0] == "launch"]
     if [row[1] for row in retry] != ["#3 correctness lens"]:
