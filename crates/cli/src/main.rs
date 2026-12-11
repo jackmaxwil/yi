@@ -46,7 +46,7 @@ use user_config::{
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
-use yi_types::model::Model;
+use yi_types::model::{Effort, Model};
 
 use yi_runtime::faux::faux_model;
 
@@ -65,6 +65,33 @@ fn resolve_cached(spec: &str) -> Option<Model> {
         return Some(faux_model());
     }
     yi_runtime::resolve_model(provider, id)
+}
+
+/// A provider whose models arrive from discovery later, so a miss now is not an unknown model.
+fn model_may_be_discovered(spec: &str) -> bool {
+    let Some((provider, _)) = spec.split_once('/') else {
+        return false;
+    };
+    provider == "lyber"
+        || config()
+            .providers
+            .as_ref()
+            .and_then(|providers| providers.get(provider))
+            .is_some_and(|provider| provider.models.is_empty())
+}
+
+fn session_defaults(
+    spec: &str,
+    effort: Effort,
+    mode: yi_runtime::PermissionMode,
+) -> Result<Option<yi_acp::SessionDefaults>, String> {
+    if let Some(model) = resolve_cached(spec) {
+        return Ok(Some(yi_acp::SessionDefaults { model, effort, mode }));
+    }
+    if model_may_be_discovered(spec) {
+        return Ok(None);
+    }
+    resolve(spec).map(|model| Some(yi_acp::SessionDefaults { model, effort, mode }))
 }
 
 fn render_text(event: &AgentEvent) -> Option<String> {
@@ -903,11 +930,7 @@ fn run_acp(args: &Args) -> i32 {
         defaults: std::sync::Arc::new(move || {
             reload_config();
             let args = refreshed(&defaults_args);
-            resolve_cached(&args.model).map(|model| yi_acp::SessionDefaults {
-                model,
-                effort: args.thinking.unwrap_or_default(),
-                mode: args.mode,
-            })
+            session_defaults(&args.model, args.thinking.unwrap_or_default(), args.mode)
         }),
         notice: std::sync::Arc::new(last_good_notice),
     };

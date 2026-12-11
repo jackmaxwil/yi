@@ -193,6 +193,12 @@ pub fn is_builtin_provider(id: &str) -> bool {
 #[serde(try_from = "std::collections::BTreeMap<String, CustomProvider>")]
 pub struct Providers(std::collections::BTreeMap<String, CustomProvider>);
 
+impl Providers {
+    pub fn get(&self, id: &str) -> Option<&CustomProvider> {
+        self.0.get(id)
+    }
+}
+
 impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
     type Error = String;
 

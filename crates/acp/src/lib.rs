@@ -87,7 +87,7 @@ pub struct AcpOptions {
     pub agent_version: String,
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
-    pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    pub defaults: Arc<dyn Fn() -> Result<Option<SessionDefaults>, String> + Send + Sync>,
     /// Asked as each session opens: what it must say first about how this worker started.
     pub notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
@@ -163,7 +163,7 @@ struct AcpState {
     opened: crate::turn::Opened,
     lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
-    defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    defaults: Arc<dyn Fn() -> Result<Option<SessionDefaults>, String> + Send + Sync>,
     notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     build: SessionBuilder,
     admit: Admit,
@@ -771,7 +771,12 @@ impl AcpState {
         self.sessions
             .get(session_id)
             .map(|handle| handle.session.model().context_window)
-            .or_else(|| (self.defaults)().map(|defaults| defaults.model.context_window))
+            .or_else(|| {
+                (self.defaults)()
+                    .ok()
+                    .flatten()
+                    .map(|defaults| defaults.model.context_window)
+            })
             .unwrap_or(0)
     }
 }
