@@ -112,7 +112,7 @@ fn picking_the_web_page_says_what_it_can_pick_and_sends_the_pages_address() -> C
     assert!(says.contains("its elements cannot be picked"), "{says}");
     tap(&mut runtime, &web)?;
     let text = sent_words(&runtime)?;
-    assert!(text.contains("Attached: pane · Web app"), "{text}");
+    assert!(text.contains("Attached: pane · Browser"), "{text}");
     assert!(text.contains("a picture"), "{text}");
     let open = "agent-browser open http://localhost:8773/";
     assert!(text.contains(open), "the agent is told how to look: {text}");

@@ -74,14 +74,20 @@ fn a_stalled_update_dies_whole_at_its_deadline_and_still_names_the_line_cap()
     let sleep = std::fs::read_to_string(&pid)?.trim().parse::<i32>()?;
     let sleep = rustix::process::Pid::from_raw(sleep).ok_or("no pid")?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while rustix::process::test_kill_process(sleep).is_ok() && std::time::Instant::now() < deadline
-    {
+    let alive = || {
+        let state = std::fs::read_to_string(format!("/proc/{}/stat", sleep.as_raw_nonzero()));
+        rustix::process::test_kill_process(sleep).is_ok()
+            && state.ok().is_none_or(|stat| {
+                !stat
+                    .rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+    };
+    while alive() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::fs::remove_dir_all(&dir)?;
-    assert!(
-        rustix::process::test_kill_process(sleep).is_err(),
-        "the update's own child outlived its deadline"
-    );
+    assert!(!alive(), "the update's own child outlived its deadline");
     Ok(())
 }

@@ -49,7 +49,7 @@ impl AcpState {
                 .attach(&store)
                 .map_err(|error| (INTERNAL_ERROR, error))?;
             self.lend_new(&session_id, lent)?;
-            self.emit_servers_notice(&session_id, params);
+            self.emit_start_notices(&session_id, params);
             return Ok(json!(self.session_result(&session_id)));
         };
         let options = crate::options_for(
@@ -59,7 +59,7 @@ impl AcpState {
         );
         let session_id = self.attach_later(&store);
         self.lend_new(&session_id, lent)?;
-        self.emit_servers_notice(&session_id, params);
+        self.emit_start_notices(&session_id, params);
         let mut result = self.session_result(&session_id);
         result.config_options = options;
         Ok(json!(result))

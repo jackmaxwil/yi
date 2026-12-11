@@ -432,3 +432,38 @@ fn keep_newest_images(messages: &mut [Cow<'_, AgentMessage>]) {
         replace_with_text(messages, at, index, text);
     }
 }
+
+pub(crate) fn first_user_text(messages: &[AgentMessage]) -> String {
+    messages
+        .iter()
+        .find_map(|message| match message {
+            AgentMessage::User { content, .. } => Some(match content {
+                UserContent::Text(text) => text.clone(),
+                UserContent::Blocks(blocks) => blocks
+                    .iter()
+                    .find_map(|block| match block {
+                        Content::Text { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+            }),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn claude_indices(messages: &[yi_types::message::AgentMessage]) -> (u32, u32) {
+    let prompts = messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::User { .. }))
+        .count();
+    let turns = messages
+        .iter()
+        .rev()
+        .take_while(|message| matches!(message, AgentMessage::Assistant { .. }))
+        .count();
+    (
+        u32::try_from(prompts.saturating_sub(1)).unwrap_or_default(),
+        u32::try_from(turns.saturating_add(1)).unwrap_or_default(),
+    )
+}

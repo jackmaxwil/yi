@@ -101,7 +101,7 @@ impl Supervisor {
 
     /// The new build could not serve: its override goes, the installed build is started and
     /// loads the sessions, and the session the swap was to wake hears why in its place.
-    pub(crate) async fn fall_back(&mut self, root: &str, why: String) {
+    pub(crate) async fn fall_back(&mut self, root: &str, why: &str) {
         let Some(swap) = self.swap.active.get_mut(root) else {
             return;
         };

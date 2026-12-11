@@ -1,6 +1,8 @@
 //! One server event into the model, and one wire-routed command into a request.
 
 pub mod commands;
+pub mod rewrite;
+pub mod suggest;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -12,9 +14,10 @@ use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::reduce::agents;
+use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
-use crate::reduce::threads::{MAX_THREADS, Run, Thread, Workdir};
+use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::usage::Tokens;
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::{Frame, Kept, Refusal, Update};
@@ -80,8 +83,12 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
         model.touched = model.now;
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
+    effects.extend(watch::arrive(model));
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
+    }
+    for (id, params) in std::mem::take(&mut model.wire.handing) {
+        effects.extend(pointed::handoff::answer(model, &id, &params));
     }
     effects
 }
@@ -123,6 +130,7 @@ impl Wire {
             Frame::Ask { id, params } => self.ask(id, *params, at, out),
             Frame::Reply { id, result } => self.settle(&id, result, at, out),
             Frame::Show { id, params } => self.shows.push((id, *params)),
+            Frame::Handoff { id, params } => self.handing.push((id, *params)),
             Frame::Request { id, method } => out.push(Request::refuse(&id, &method)),
             Frame::Other(_) => {}
         }
@@ -146,9 +154,13 @@ impl Wire {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
                 }
+                let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
                 match thread.sync.take(seq) {
-                    Taken::Next => thread.event(child, *event, at),
+                    Taken::Next => {
+                        thread.event(child, *event, at);
+                        self.backgrounded.extend(moved.map(|job| (id.clone(), job)));
+                    }
                     Taken::Hole => self.resume(&id, at, out),
                     Taken::Apart => {}
                 }
@@ -194,8 +206,9 @@ impl Wire {
             thread.unseen_here = thread.unseen_here.saturating_add(1);
         }
         let over = matches!(run, Run::Idle { .. });
-        thread.state = run;
+        let was = std::mem::replace(&mut thread.state, run);
         if over {
+            self.arm(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
             self.asks.retain(|ask| &ask.thread != id);
         }
@@ -249,6 +262,7 @@ impl Wire {
         if !matches!(self.link, Link::Up { .. }) {
             return;
         }
+        self.suggest_due(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -302,7 +316,7 @@ impl Wire {
                     self.manage = rows.iter().cloned().map(Kept::read).collect();
                 }
             }
-            Asked::New { cwd, first } => {
+            Asked::New { cwd, first, set } => {
                 let Some(made) = text(&result, "/sessionId").map(ThreadId::new) else {
                     return;
                 };
@@ -312,7 +326,18 @@ impl Wire {
                 thread.sync = Sync::Live(None);
                 thread.last_activity = thread.last_activity.max(at);
                 if let Some(options) = options(&result) {
-                    thread.options = options;
+                    let start = options
+                        .iter()
+                        .map(|o| (o.config_id.clone(), o.current_value.clone()));
+                    self.defaults = start.collect();
+                    self.thread(&made).options = options;
+                }
+                let thread = self.thread(&made);
+                suggest::meta(thread, &result);
+                rewrite::meta(thread, &result);
+                for (option, value) in set {
+                    let params = request::set_option(&made, &option, &value);
+                    self.call(request::SET_OPTION, params, at, out);
                 }
                 if !first.is_empty() {
                     self.call(request::PROMPT, request::prompt(&made, &first), at, out);
@@ -339,6 +364,8 @@ impl Wire {
                 if let Some(options) = options(&result) {
                     thread.options = options;
                 }
+                suggest::meta(thread, &result);
+                rewrite::meta(thread, &result);
                 // The replay comes before this answer; one that sent no frame is whole.
                 if thread.sync == Sync::Resuming {
                     thread.sync = Sync::Live(None);
@@ -359,11 +386,28 @@ impl Wire {
             }
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
-                    self.thread(&told).note(at, said);
+                    self.thread(&told).answer(at, said);
                 }
             }
+            Asked::Plan(read) => {
+                self.thread(&read).ledger = Some(match serde_json::from_value(result) {
+                    Ok(ledger) => Ledger::Read(Box::new(ledger)),
+                    Err(why) => Ledger::Refused(format!("the plan did not read: {why}")),
+                });
+            }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
-            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Other { .. } => {}
+            Asked::Suggest(thread) => self.suggested(&thread, &result, at),
+            Asked::Rewrite { thread, draft } => self.rewrote(&thread, draft, Ok(&result)),
+            Asked::Job(watched) => {
+                let Some(watch) = self.watches.get_mut(&watched) else {
+                    return;
+                };
+                match serde_json::from_value(result) {
+                    Ok(output) => watch.read(output, at),
+                    Err(error) => watch.lost(&error.to_string()),
+                }
+            }
+            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
 
@@ -407,6 +451,36 @@ impl Wire {
             (Asked::Child { thread, child }, Refusal::Server { .. }) => {
                 self.gone(thread, child, true, at);
             }
+            // A typed slash line was the person's own: its refusal is said where they typed it.
+            (Asked::Slash(told), Refusal::Server { message, .. }) => {
+                self.thread(told).answer(at, message.clone());
+            }
+            (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
+            (Asked::Plan(read), Refusal::Server { message, .. }) => {
+                self.thread(read).ledger = Some(Ledger::Refused(message.clone()));
+            }
+            (Asked::Plan(read), other) => {
+                self.thread(read).ledger = Some(Ledger::Refused(other.to_string()));
+            }
+            (Asked::Suggest(thread), _) => self.unsuggested(thread, &why, at),
+            (Asked::Rewrite { thread, draft }, _) => {
+                let why = match &why {
+                    Refusal::Server { message, .. } => message.clone(),
+                    other => other.to_string(),
+                };
+                self.rewrote(thread, draft.clone(), Err(why));
+            }
+            // A job the worker no longer holds ends its watch; a read with no answer is asked again.
+            (Asked::Job(watched), _) => {
+                if let Some(watch) = self.watches.get_mut(watched) {
+                    match &why {
+                        Refusal::Server { code, message } if *code != BUSY => watch.lost(message),
+                        _ => watch.retry(at),
+                    }
+                }
+                return;
+            }
+            (Asked::Handoff, _) => return,
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (
@@ -420,7 +494,6 @@ impl Wire {
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
-                | Asked::Slash(_)
                 | Asked::Child { .. }
                 | Asked::Other { .. },
                 _,
@@ -446,9 +519,16 @@ impl Thread {
                 self.usage.used = Tokens(used);
                 self.usage.window = Tokens(size);
             }
-            Update::Config { options, window } => {
+            Update::Config {
+                options,
+                window,
+                rewriter,
+                suggester,
+            } => {
                 self.options = options;
                 self.usage.window = window.map_or(self.usage.window, Tokens);
+                self.rewriter = rewriter;
+                self.suggester = suggester.unwrap_or(self.suggester);
             }
             Update::Name(name) => self.title = Some(name),
             Update::Workdir { cwd, lane } => self.workdir = Some(Workdir { cwd, lane }),

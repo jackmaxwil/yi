@@ -1,10 +1,10 @@
-//! A worker's `_yi/show` and its answer. It is shown now or not at all: never parked for a
-//! client that attaches later, and never answered by a client that only says it cannot.
+//! A worker's `_yi/show` or `_yi/handoff` and its answer: sent now or not at all, never parked
+//! for a client that attaches later, never answered by a client that only says it cannot.
 use serde_json::{Value, json};
 
 use super::pending::Held;
 use super::{Input, Supervisor};
-use yi_types::acp::SHOW_METHOD;
+use yi_types::acp::{HANDOFF_METHOD, SHOW_METHOD};
 
 impl Supervisor {
     /// Sends a worker's show to every client watching its session; with none, the worker is
@@ -14,7 +14,8 @@ impl Supervisor {
             let _queued = (self.input).send(Input::WorkerReplace(root.to_owned(), frame.clone()));
             return true;
         }
-        if frame.get("method").and_then(Value::as_str) != Some(SHOW_METHOD) {
+        let method = frame.get("method").and_then(Value::as_str);
+        if method != Some(SHOW_METHOD) && method != Some(HANDOFF_METHOD) {
             return self.ask_requester(root, frame) || self.ask_lender(root, frame, line);
         }
         let session = frame.pointer("/params/sessionId").and_then(Value::as_str);

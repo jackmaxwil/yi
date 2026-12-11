@@ -47,7 +47,23 @@ static: fmt-check lint har colours
 # its tests on the `gate` profile.
 gate: static (test "--profile gate")
 
-check: static test tools scenes
+check: static test tools scenes ios-check
+
+# Core, ui, panes, the phone app and the Rune crates Rune's own checks never build for iOS
+# compile for an iPhone and for the simulator. A machine that is no Mac says so and passes.
+ios-check:
+    if [ "$(uname -s)" != Darwin ]; then echo "skip ios-check (not a Mac)"; exit 0; fi; \
+    for target in aarch64-apple-ios aarch64-apple-ios-sim; do \
+        cargo check --target "$target" -p yd-core -p yd-ui -p yd-panes -p yi-phone; \
+        cargo check --target "$target" -p rune-kit -p rune-notify -p rune-psychoscript; \
+    done
+
+# Build the phone app and install and start it on the booted simulator, with the bundler of
+# the Rune revision cargo fetched (`xcrun simctl boot "iPhone 17"` boots one). ARGS reach it.
+ios-sim *ARGS:
+    rune="$(cargo metadata --format-version 1 | {{py}} tools/package/rune_root.py)"; \
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" "$rune/scripts/ios-app" -p yi-phone \
+        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target sim --install {{ARGS}}
 
 # Lay out target/package/Yi Desktop.app (unsigned, the build without tooling) and prove a tooling
 # build kept beside it starts headless from inside the bundle.
@@ -74,7 +90,7 @@ feel:
     cargo test --release -p yi-desktop --features tooling --test feel -- --test-threads=1 --nocapture | grep '^feel '
 
 # The same conversation in a real window with every frame logged: frames a second and late
-# frames a phase. It takes the keyboard for about twelve seconds; a covered window draws nothing.
+# frames a phase. It takes the keyboard for about twenty seconds; a covered window draws nothing.
 feel-live *ARGS:
     {{py}} tools/harness/feel.py {{ARGS}}
 

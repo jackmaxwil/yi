@@ -15,7 +15,7 @@ use yi_types::message::{AgentMessage, UserContent};
 
 use crate::Deliver;
 
-pub use assemble::{PromptState, Rank, Slot, Trust};
+pub use assemble::{PromptState, Rank, Slot, Trust, bidi_control};
 pub(crate) use assemble::{fence, sanitize};
 pub use install::{ExtOptions, install, narrow, source_line};
 pub use orchestrate::{Features, Route, features, prefilter};

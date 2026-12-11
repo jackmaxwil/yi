@@ -423,7 +423,9 @@ impl Supervisor {
         // worker-originated request (the permission bridge).
         if method.is_empty() {
             if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = request_id.starts_with("show_");
+                let shown = ["show_", "handoff_"]
+                    .iter()
+                    .any(|kind| request_id.starts_with(kind));
                 let held = self.worker_requests.get(request_id);
                 let foreign = held
                     .and_then(|held| held.only)
@@ -531,6 +533,7 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
+            yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
@@ -590,8 +593,7 @@ impl Supervisor {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;
                 } else if self.swap_restoring(&root, generation) {
-                    let why = "it exited before restoring the sessions".to_owned();
-                    self.fall_back(&root, why).await;
+                    self.fall_back(&root, "it exited before restoring").await;
                 } else if self.serves(&root, generation) {
                     self.handle_worker_closed(root);
                 }
@@ -950,8 +952,16 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             );
             return 1;
         }
-        let mut handed_over = false;
-        while let Some(event) = input_rx.recv().await {
+        let (mut handed_over, mut stop) = (false, crate::stop::Stop::listen());
+        loop {
+            let event = tokio::select! {
+                event = input_rx.recv() => event,
+                _ = stop.next() => {
+                    let _ = std::fs::write(stopped_marker(&supervisor.options.socket), b"");
+                    None
+                }
+            };
+            let Some(event) = event else { break };
             match event {
                 Input::Upgrade(trigger) => {
                     let upgrade =
@@ -965,9 +975,14 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                 event => supervisor.step(event).await,
             }
         }
-        for worker in supervisor.workers.values_mut() {
-            let _ = worker.child.kill().await;
-        }
+        supervisor.clients.clear();
+        let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
+        let settle = if handed_over {
+            std::time::Duration::ZERO
+        } else {
+            crate::stop::SETTLE
+        };
+        let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let socket = supervisor.options.socket.clone();
         supervisor.swap.image.unpin();
@@ -979,7 +994,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         if !handed_over {
             let _ = std::fs::remove_file(&socket);
         }
-        0
+        code
     })
 }
 

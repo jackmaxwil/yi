@@ -16,7 +16,7 @@ use crate::app::App;
 use crate::cell::{Cell, ToolCell, ToolStatus};
 use crate::hud::GoalView;
 use crate::plantree::PlanTreeView;
-use crate::transcript::{card_head, text_of, user_text};
+use crate::transcript::{card_head, user_text};
 use crate::tree::{TreeFilter, TreeView};
 use serde_json::Value;
 use yi_types::message::{AgentMessage, Attribution, Content, HostSource};
@@ -59,6 +59,16 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    Hosts {
+        note: Option<String>,
+        state: Box<yi_types::place_state::PlaceState>,
+    },
+    /// A take-back the runtime refused: the box still holds the words of a message that stays queued.
+    Untaken(String),
+    SecretOutcome {
+        ok: bool,
+        text: String,
+    },
     Rewriter(yi_types::config::RewriteLength),
     Rewritten {
         ask: u64,
@@ -79,6 +89,17 @@ pub trait SessionPort {
     fn entries(&mut self) -> Answer;
     fn rewind(&mut self, entry_id: &str) -> Answer;
     fn new_session(&mut self, session_dir: &str, cwd: &str) -> Answer;
+    fn open_session(
+        &mut self,
+        _session_dir: &str,
+        _cwd: &str,
+        _id: &str,
+        _prompt: Option<String>,
+    ) -> Answer {
+        Answer::now(Reply::Notice(
+            "opening sessions is not supported in this view".to_owned(),
+        ))
+    }
     fn undo(&mut self, cwd: &str) -> Answer;
     fn slash(&mut self, line: &str, session_dir: &str, cwd: &str) -> Answer;
     fn select(&mut self, model: Model, effort: Effort) -> Answer;
@@ -216,6 +237,15 @@ pub(crate) fn slash_off_thread(
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
+        if command == "host"
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            let note = yi_runtime::place::switch(&session, args);
+            let state = yi_runtime::place::snapshot(std::path::Path::new(&home), &session);
+            let state = Box::new(state);
+            let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Hosts { note, state }));
+            return;
+        }
         let text = if command == "compact" {
             Some(runtime.block_on(yi_runtime::slash::compact(&session, args)))
         } else if matches!(command, "update" | "reload") {
@@ -362,6 +392,31 @@ impl SessionPort for Arc<AgentSession> {
         })
     }
 
+    fn open_session(
+        &mut self,
+        session_dir: &str,
+        cwd: &str,
+        id: &str,
+        prompt: Option<String>,
+    ) -> Answer {
+        let mut repo = JsonlRepo::new(std::path::PathBuf::from(session_dir), cwd.to_owned());
+        let store = match repo.open(id) {
+            Ok(store) => store,
+            Err(error) => return Answer::now(Reply::Notice(format!("open session: {error}"))),
+        };
+        let entries = lock_session(&store).entries().cloned().collect::<Vec<_>>();
+        self.reset();
+        if let Err(error) = self.attach_store(store) {
+            return Answer::now(Reply::Notice(format!("open session: {error}")));
+        }
+        if let Some(prompt) = prompt
+            && let Err(error) = self.prompt(&prompt)
+        {
+            return Answer::now(Reply::Notice(format!("open session: {error}")));
+        }
+        Answer::now(Reply::History(entries))
+    }
+
     fn undo(&mut self, cwd: &str) -> Answer {
         Answer::now(Reply::Notice(yi_runtime::slash::undo(
             self,
@@ -482,7 +537,28 @@ impl App {
             .nth(nth)
     }
 
-    /// Invariant: a replayed turn reads as it did live; both settle calls through `settle_tool`.
+    /// Every typed prompt of the branch, oldest first, so up arrow reaches past this process.
+    pub fn seed_history(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            let Entry::Message {
+                message:
+                    AgentMessage::User {
+                        content,
+                        attribution,
+                        ..
+                    },
+                timestamp,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            if attribution.reads_as_typed(*timestamp) {
+                self.composer.seed_history(&user_text(content));
+            }
+        }
+    }
+
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();
@@ -593,10 +669,11 @@ impl App {
                         elapsed_ms: 0,
                         calls: 1,
                         details: crate::waitcard::called(&self.history, tool_name, args),
+                        pictures: Vec::new(),
                     };
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);
-                    self.settle_tool(cell, &text_of(content), *is_error, details, terminate);
+                    self.settle_tool(cell, content, *is_error, details, terminate);
                     self.commit_finished_tasks();
                 }
                 _ => {}
@@ -611,6 +688,7 @@ impl App {
         match reply {
             Reply::History(entries) => {
                 self.seed_context(&entries);
+                self.seed_history(&entries);
                 self.replay_entries(&entries);
             }
             Reply::Entries { entries, leaf } => {
@@ -634,6 +712,7 @@ impl App {
                 self.reset_transcript();
                 self.context_used = 0;
                 self.seed_context(&entries);
+                self.seed_history(&entries);
                 self.replay_entries(&entries);
                 if let Some(text) = unsent
                     && self.composer.is_empty()
@@ -677,6 +756,17 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Hosts { note, state } => {
+                self.commit_cell(&Cell::Hosts { state, note });
+                self.scheduler.request();
+            }
+            Reply::Untaken(text) => {
+                if self.composer.text() == text {
+                    self.composer.set_text("");
+                }
+                self.notice("that message could not be taken back, so it stays as sent".to_owned());
+            }
+            Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
             Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();
@@ -755,6 +845,10 @@ impl App {
         }
         if let Some((model, effort)) = self.selection.pending.take() {
             answers.push(port.select(model, effort));
+        }
+        if let Some(action) = self.pending_open_session.take() {
+            let cwd = action.cwd.clone().unwrap_or_else(|| cwd.clone());
+            answers.push(port.open_session(&session_dir, &cwd, &action.id, action.prompt));
         }
         if let Some(line) = self.pending_command.take() {
             answers.push(port.slash(&line, &session_dir, &cwd));
@@ -839,11 +933,13 @@ impl App {
         self.scheduler.request();
     }
 
-    pub fn set_draft_if_empty(&mut self, text: &str) {
-        if self.composer.is_empty() {
+    pub fn set_draft_if_empty(&mut self, text: &str) -> bool {
+        let empty = self.composer.is_empty();
+        if empty {
             self.composer.set_text(text);
             self.scheduler.request();
         }
+        empty
     }
 
     pub fn set_pane(&mut self) {

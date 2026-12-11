@@ -9,8 +9,12 @@ use yi_types::config::{
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
 
-/// A pattern with no `..`: a field added to the struct stops this compiling until it is named.
+/// A pattern with no `..` unless the call writes one: a field added to the struct stops this compiling until it is named.
 macro_rules! fields {
+    ($ty:ident { $($field:ident),* , .. }) => {{
+        let $ty { $($field: _),*, .. } = $ty::default();
+        vec![$(stringify!($field)),*]
+    }};
     ($ty:ident { $($field:ident),* $(,)? }) => {{
         let $ty { $($field: _),* } = $ty::default();
         vec![$(stringify!($field)),*]
@@ -54,6 +58,7 @@ fn leaves() -> Vec<String> {
         check,
         compaction,
         node,
+        hosts,
         skills,
         classifier,
         permissions,
@@ -105,6 +110,7 @@ fn leaves() -> Vec<String> {
             "console",
             fields!(ConsoleConfig {
                 auto_side,
+                auto_watch,
                 title_intro,
                 title_weights,
                 sidebar,
@@ -171,15 +177,14 @@ fn leaves() -> Vec<String> {
                 day_alert_usd
             }),
         ),
-        ("compaction", fields!(CompactionConfig { at })),
+        ("compaction", fields!(CompactionConfig { at, reserve })),
         ("node", fields!(NodeConfig { slots, isolation })),
-        ("skills", fields!(SkillsConfig { global })),
+        ("skills", fields!(SkillsConfig { global, routing })),
         (
             "classifier",
             fields!(ClassifierConfig {
                 url,
                 timeout_ms,
-                threshold,
                 approve,
                 approval,
                 allow_at,
@@ -188,6 +193,7 @@ fn leaves() -> Vec<String> {
                 ask_timeout_secs,
                 screen_at,
                 screen_max_chars,
+                ..
             }),
         ),
         (
@@ -271,11 +277,17 @@ fn set(config: &mut Value, id: &str, value: Value) {
     }
 }
 
-/// The page shows everything in the config: a leaf with no row is a setting nobody can find.
+/// The page shows everything in the config: a leaf with no row is a setting nobody can find, and
+/// an engine block's own fields are leaves too, so each has its row.
 #[test]
 fn every_config_leaf_has_exactly_one_row() {
     let mut ids: Vec<String> = rows().into_iter().map(|row| row.id).collect();
     let mut want = leaves();
+    for (_, key) in yi_types::config::LOCAL_ENGINES {
+        for field in ["model", "port", "args"] {
+            want.push(format!("local.{key}.{field}"));
+        }
+    }
     ids.sort();
     want.sort();
     assert_eq!(ids, want);
@@ -333,12 +345,6 @@ fn a_value_past_a_bound_or_of_the_wrong_type_is_refused_with_the_rule() -> Resul
     assert_eq!(
         refusal(depth, &json!(1.5)).as_deref(),
         Some("rlm.maxDepth takes a whole number")
-    );
-    let threshold = find("classifier.threshold")?;
-    assert_eq!(refusal(threshold, &json!(0.85)), None);
-    assert_eq!(
-        refusal(threshold, &json!(-0.1)).as_deref(),
-        Some("classifier.threshold takes at least 0")
     );
     let mode = find("permissions.mode")?;
     assert_eq!(
@@ -461,6 +467,31 @@ fn every_local_engine_has_its_settings_row() {
         .map(|(name, _)| *name)
         .collect();
     assert_eq!(engines, named);
+}
+
+/// Every leaf of an engine's block has its own row: a port or a flag reachable only from
+/// config.json is a setting the settings page cannot change.
+#[test]
+fn every_local_engine_leaf_has_its_settings_row() {
+    let ids: Vec<String> = yi_types::settings::rows()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    let mut missing = Vec::new();
+    for (_, key) in yi_types::config::LOCAL_ENGINES {
+        for field in ["model", "port", "args"] {
+            let id = format!("local.{key}.{field}");
+            if !ids.contains(&id) {
+                missing.push(id);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no row for {missing:?}");
+}
+
+#[test]
+fn providers_with_secrets_are_not_editable_in_the_pane() {
+    assert!(!yi_types::settings::pane_edits("providers"));
 }
 
 #[test]

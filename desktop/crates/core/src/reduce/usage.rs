@@ -28,6 +28,9 @@ pub struct Spend {
     pub cost: f64,
     /// A reply came without usage, so the cost is a lower bound.
     pub unknown: bool,
+    /// What the requests held, and how much of that was read from the provider's cache.
+    pub read: Tokens,
+    pub cached: Tokens,
 }
 
 impl Spend {
@@ -40,5 +43,8 @@ impl Spend {
         self.tokens = Tokens(self.tokens.0.saturating_add(usage.fresh()));
         self.cost += usage.cost.total.as_f64().unwrap_or(0.0);
         self.unknown |= usage.unknown;
+        self.read = Tokens(self.read.0.saturating_add(usage.context()));
+        let cached = u64::try_from(usage.cache_read).unwrap_or(0);
+        self.cached = Tokens(self.cached.0.saturating_add(cached));
     }
 }

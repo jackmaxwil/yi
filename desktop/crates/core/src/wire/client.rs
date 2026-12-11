@@ -1,17 +1,17 @@
-//! The socket: a reader thread with a bounded frame size and a writer thread, both on `UnixStream`.
+//! The connection: a reader thread with a bounded frame size and a writer thread, over a [`Link`].
 
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::thread::Builder;
+use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ use crate::wire::request::Request;
 
 /// Requests waiting for the writer; one more is refused, since a full queue is a stuck socket.
 pub const OUT_QUEUE: usize = 256;
-/// How long the server has to answer `initialize`.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+/// How long the server has to answer `initialize`; a test's silent peer waits out a shorter one.
+const HANDSHAKE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
 /// How long one write may block before the connection counts as stuck and is closed.
 const WRITE: Duration = Duration::from_secs(10);
 /// The wait before the first try to connect again, and the longest wait between tries.
@@ -37,28 +37,97 @@ const START_EVERY: Duration = Duration::from_secs(10);
 const PROTOCOL: u64 = 2;
 /// The id of the client's own `initialize`; the model's requests are numbers.
 const HELLO: &str = "hello";
+/// The `_yi/*` revisions this client speaks, sent in `initialize`'s `_meta.yi` as Yi's `AcpHello`
+/// (#2811) spells them; its optional Yi version is left out, as this app has none to give.
+const REVISIONS: &[u32] = &[1];
 
 /// The app's clock, read on the client's threads to stamp what arrives.
 pub type Clock = Arc<dyn Fn() -> Millis + Send + Sync>;
 /// Starts `yi serve` on a socket. The app supplies it from where a process may be started.
 pub type Starter = Box<dyn FnMut(&Path) -> io::Result<()> + Send>;
 
+/// Opens a byte stream to the server; the client asks again after every loss.
+pub trait Link: Send {
+    /// One attempt; it bounds its own time, since the client sets no limit on it.
+    /// The error is what the app is told while there is no connection.
+    fn open(&mut self) -> Result<Stream, Down>;
+}
+
+/// One open connection, in halves.
+pub struct Stream {
+    pub read: Box<dyn Read + Send>,
+    /// Each line is flushed once written. Writes must time out on a stalled peer: the
+    /// client has no limit of its own, and a write that never returns holds its thread.
+    pub write: Box<dyn Write + Send>,
+    /// Ends the connection both ways: a reader parked in `read` returns, and writes fail.
+    pub close: Arc<dyn Fn() + Send + Sync>,
+}
+
 pub struct Config {
-    /// The server's socket, `~/.yi/daemon.sock` unless the app says otherwise.
-    pub socket: PathBuf,
+    pub link: Box<dyn Link>,
     /// How often the thread list is asked for; none never asks.
     pub poll: Option<Duration>,
-    /// Called when nothing listens on the socket, never while the stop marker is there.
-    pub start: Option<Starter>,
+    /// The name `initialize` gives the server.
+    pub client: &'static str,
 }
 
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Config")
-            .field("socket", &self.socket)
             .field("poll", &self.poll)
-            .field("start", &self.start.is_some())
-            .finish()
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The server's Unix socket, `~/.yi/daemon.sock` unless the app says otherwise.
+pub struct UnixLink {
+    socket: PathBuf,
+    /// Called when nothing listens on the socket, never while the stop marker is there.
+    start: Option<Starter>,
+    started: Option<Instant>,
+}
+
+impl UnixLink {
+    pub fn new(socket: PathBuf, start: Option<Starter>) -> Self {
+        Self {
+            socket,
+            start,
+            started: None,
+        }
+    }
+
+    /// Asks the app to start the server, unless it was stopped on purpose or just asked.
+    fn start(&mut self) -> Down {
+        if stop_marker(&self.socket).exists() {
+            return Down::Stopped;
+        }
+        let due = self.started.is_none_or(|at| at.elapsed() >= START_EVERY);
+        let Some(start) = self.start.as_mut().filter(|_| due) else {
+            return Down::NoServer;
+        };
+        self.started = Some(Instant::now());
+        match start(&self.socket) {
+            Ok(()) => Down::NoServer,
+            Err(error) => Down::StartFailed(error.to_string()),
+        }
+    }
+}
+
+impl Link for UnixLink {
+    fn open(&mut self) -> Result<Stream, Down> {
+        let stream = UnixStream::connect(&self.socket).map_err(|_| self.start())?;
+        let failed = |error: io::Error| Down::Handshake(error.to_string());
+        stream.set_write_timeout(Some(WRITE)).map_err(failed)?;
+        let read = stream.try_clone().map_err(failed)?;
+        let shut = stream.try_clone().map_err(failed)?;
+        Ok(Stream {
+            read: Box::new(read),
+            write: Box::new(stream),
+            close: Arc::new(move || {
+                shut.shutdown(Shutdown::Both).ok();
+            }),
+        })
     }
 }
 
@@ -116,7 +185,6 @@ impl Client {
             lost: out.clone(),
             stop: Arc::clone(&stop),
             link: 0,
-            started: None,
             said: None,
         };
         let run = move || {
@@ -173,9 +241,14 @@ enum Flow {
     Stop,
 }
 
+type Reader = BufReader<Box<dyn Read + Send>>;
+
+/// A connection whose server answered `initialize`; its reader waits on `go` to pass frames on.
 struct Conn {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    writer: Box<dyn Write + Send>,
+    close: Arc<dyn Fn() + Send + Sync>,
+    reading: JoinHandle<()>,
+    go: SyncSender<()>,
     server: String,
     /// How long the server took to answer `initialize`.
     latency: Duration,
@@ -192,7 +265,6 @@ struct Supervisor {
     stop: Arc<AtomicBool>,
     /// Counts connections, so a late word from an old reader is told apart.
     link: u64,
-    started: Option<Instant>,
     /// The last reason reported for being down, so a retry does not repeat it.
     said: Option<Down>,
 }
@@ -202,9 +274,10 @@ fn stop_marker(socket: &Path) -> PathBuf {
     socket.with_extension("stopped")
 }
 
-fn write_line(writer: &mut UnixStream, mut line: String) -> io::Result<()> {
+fn write_line(writer: &mut dyn Write, mut line: String) -> io::Result<()> {
     line.push('\n');
-    writer.write_all(line.as_bytes())
+    writer.write_all(line.as_bytes())?;
+    writer.flush()
 }
 
 impl Supervisor {
@@ -246,26 +319,69 @@ impl Supervisor {
         }
     }
 
+    /// Opens the link and says `initialize`. The reader starts first and hands back the answer,
+    /// so the deadline is a wait on a channel and needs nothing of the stream.
     fn connect(&mut self) -> Result<Conn, Down> {
-        match UnixStream::connect(&self.config.socket) {
-            Ok(stream) => handshake(stream),
-            Err(_) => Err(self.start()),
-        }
-    }
-
-    /// Asks the app to start the server, unless it was stopped on purpose or just asked.
-    fn start(&mut self) -> Down {
-        if stop_marker(&self.config.socket).exists() {
-            return Down::Stopped;
-        }
-        let due = self.started.is_none_or(|at| at.elapsed() >= START_EVERY);
-        let Some(start) = self.config.start.as_mut().filter(|_| due) else {
-            return Down::NoServer;
+        let Stream {
+            read,
+            mut write,
+            close,
+        } = self.config.link.open()?;
+        self.link = self.link.saturating_add(1);
+        let (said, heard) = sync_channel(1);
+        let (go, gate) = sync_channel(1);
+        let reading = {
+            let (inbox, clock) = (self.inbox.clone(), Arc::clone(&self.clock));
+            let (lost, link, close) = (self.lost.clone(), self.link, Arc::clone(&close));
+            let mut reader: Reader = BufReader::with_capacity(64 << 10, read);
+            Builder::new()
+                .name("yi-wire-read".to_owned())
+                .spawn(move || {
+                    let answer = hello(&mut reader);
+                    let greeted = answer.is_ok();
+                    said.send(answer).ok();
+                    if greeted && gate.recv().is_ok() {
+                        self::read(reader, &inbox, &clock, &close, &lost, link);
+                    }
+                })
         };
-        self.started = Some(Instant::now());
-        match start(&self.config.socket) {
-            Ok(()) => Down::NoServer,
-            Err(error) => Down::StartFailed(error.to_string()),
+        let reading = match reading {
+            Ok(reading) => reading,
+            Err(error) => {
+                close();
+                return Err(Down::Closed(error.to_string()));
+            }
+        };
+        let asked = Instant::now();
+        let answered = write_line(&mut write, initialize(self.config.client))
+            .map_err(|error| Down::Handshake(error.to_string()))
+            .and_then(|()| match heard.recv_timeout(HANDSHAKE) {
+                Ok(answer) => answer,
+                Err(RecvTimeoutError::Timeout) => {
+                    Err(Down::Handshake("no answer in time".to_owned()))
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    Err(Down::Handshake("the reader ended".to_owned()))
+                }
+            })
+            .and_then(|answer| greeted(&answer));
+        match answered {
+            Ok(server) => Ok(Conn {
+                writer: write,
+                close,
+                reading,
+                go,
+                server,
+                latency: asked.elapsed(),
+            }),
+            Err(why) => {
+                // Invariant: the reader is parked on `gate` or in `read`; dropping `go` wakes the
+                // one and `close` the other, so the join returns.
+                drop(go);
+                close();
+                reading.join().ok();
+                Err(why)
+            }
         }
     }
 
@@ -299,13 +415,14 @@ impl Supervisor {
     /// Keeps one connection: writes what is asked and waits for word that the reader ended.
     fn serve(&mut self, conn: Conn) -> Flow {
         let Conn {
-            reader,
             mut writer,
+            close,
+            reading,
+            go,
             server,
             latency,
         } = conn;
-        self.link = self.link.saturating_add(1);
-        (self.said, self.started) = (None, None);
+        self.said = None;
         let at = self.now();
         let latency = Some(Millis(
             u64::try_from(latency.as_millis()).unwrap_or(u64::MAX),
@@ -315,25 +432,18 @@ impl Supervisor {
             server,
             latency,
         };
-        if self.tell(up).is_err() {
-            return Flow::Stop;
-        }
-        let reading = {
-            let (inbox, clock) = (self.inbox.clone(), Arc::clone(&self.clock));
-            let (lost, link) = (self.lost.clone(), self.link);
-            Builder::new()
-                .name("yi-wire-read".to_owned())
-                .spawn(move || read(reader, &inbox, &clock, &lost, link))
+        // Up is told before the reader passes a frame on, so no frame finds the link down.
+        let end = match self.tell(up) {
+            Ok(()) => {
+                go.send(()).ok();
+                self.write(&mut writer)
+            }
+            Err(Closed) => Ok(()),
         };
-        let end = match &reading {
-            Ok(_) => self.write(&mut writer),
-            Err(error) => Err(Down::Closed(error.to_string())),
-        };
-        // Closing the socket ends the reader's blocked read; then it is safe to wait for it.
-        writer.shutdown(Shutdown::Both).ok();
-        if let Ok(reading) = reading {
-            reading.join().ok();
-        }
+        // Closing the link ends the reader's blocked read; then it is safe to wait for it.
+        drop(go);
+        close();
+        reading.join().ok();
         match end {
             Ok(()) => Flow::Stop,
             Err(why) => self.tell_down(why),
@@ -341,7 +451,7 @@ impl Supervisor {
     }
 
     /// Writes requests until the app stops the client (`Ok`) or the connection is lost.
-    fn write(&mut self, writer: &mut UnixStream) -> Result<(), Down> {
+    fn write(&mut self, writer: &mut dyn Write) -> Result<(), Down> {
         let mut poll = self.config.poll.map(|every| (Instant::now(), every));
         while !self.stop.load(Ordering::Relaxed) {
             let next = match poll {
@@ -383,41 +493,34 @@ impl Supervisor {
     }
 }
 
-/// Says `initialize` and waits, within a deadline, for the server to answer as protocol 2.
-fn handshake(stream: UnixStream) -> Result<Conn, Down> {
-    let failed = |error: io::Error| Down::Handshake(error.to_string());
-    let deadline = Instant::now().checked_add(HANDSHAKE);
-    stream.set_write_timeout(Some(WRITE)).map_err(failed)?;
-    let mut writer = stream.try_clone().map_err(failed)?;
-    let info = json!({"name": "yi-desktop", "version": env!("CARGO_PKG_VERSION")});
-    let params = json!({"protocolVersion": PROTOCOL, "clientInfo": info});
-    let hello = json!({"jsonrpc": "2.0", "id": HELLO, "method": "initialize", "params": params});
-    let asked = Instant::now();
-    write_line(&mut writer, hello.to_string()).map_err(failed)?;
-    let mut reader = BufReader::with_capacity(64 << 10, stream);
-    let answer = loop {
-        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        let Some(left) = left.filter(|left| !left.is_zero()) else {
-            return Err(Down::Handshake("no answer in time".to_owned()));
-        };
-        reader
-            .get_ref()
-            .set_read_timeout(Some(left))
-            .map_err(failed)?;
-        let frame = match read_frame(&mut reader, MAX_FRAME) {
+/// The `initialize` line: protocol 2, this client's name and version, and its `_yi/*` revisions.
+fn initialize(client: &str) -> String {
+    let info = json!({"name": client, "version": env!("CARGO_PKG_VERSION")});
+    let yi = json!({"revisions": REVISIONS});
+    let params = json!({"protocolVersion": PROTOCOL, "clientInfo": info, "_meta": {"yi": yi}});
+    json!({"jsonrpc": "2.0", "id": HELLO, "method": "initialize", "params": params}).to_string()
+}
+
+/// Reads up to the answer to `initialize`; nothing else is expected this early, so it is passed over.
+fn hello(reader: &mut Reader) -> Result<Value, Down> {
+    loop {
+        let frame = match read_frame(reader, MAX_FRAME) {
             Ok(Some(frame)) => frame,
             Ok(None) => return Err(Down::Handshake("the server hung up".to_owned())),
             Err(ReadError::TooLong { resynced: true, .. }) => continue,
             Err(error) => return Err(Down::Handshake(reason(&error))),
         };
-        // Nothing but the answer is expected this early; anything else is passed over.
         match serde_json::from_slice::<Value>(&frame) {
-            Ok(answer) if answer.get("id").and_then(Value::as_str) == Some(HELLO) => break answer,
+            Ok(answer) if answer.get("id").and_then(Value::as_str) == Some(HELLO) => {
+                return Ok(answer);
+            }
             Ok(_) | Err(_) => {}
         }
-    };
-    let latency = asked.elapsed();
-    reader.get_ref().set_read_timeout(None).map_err(failed)?;
+    }
+}
+
+/// The server's version, if its answer speaks protocol 2; else why it is refused.
+fn greeted(answer: &Value) -> Result<String, Down> {
     let version = answer
         .pointer("/result/protocolVersion")
         .and_then(Value::as_u64);
@@ -434,12 +537,7 @@ fn handshake(stream: UnixStream) -> Result<Conn, Down> {
     let server = answer
         .pointer("/result/info/version")
         .and_then(Value::as_str);
-    Ok(Conn {
-        reader,
-        writer,
-        server: server.unwrap_or_default().chars().take(64).collect(),
-        latency,
-    })
+    Ok(server.unwrap_or_default().chars().take(64).collect())
 }
 
 /// A read error's words, with its cause: `io::Error` carries the system's own text.
@@ -453,9 +551,10 @@ fn reason(error: &ReadError) -> String {
 /// The reader thread: every frame the server sends, decoded, stamped and handed to the UI.
 /// The inbox is bounded, so a UI that falls behind slows this thread, and through it the server.
 fn read(
-    mut reader: BufReader<UnixStream>,
+    mut reader: Reader,
     inbox: &Sender,
     clock: &Clock,
+    close: &Arc<dyn Fn() + Send + Sync>,
     lost: &SyncSender<Out>,
     link: u64,
 ) {
@@ -484,7 +583,7 @@ fn read(
     };
     let why = Down::Closed(why);
     // Invariant: never wait here, for the writer may be waiting for this thread to end. If
-    // its queue is full it is writing, and on a socket shut down that fails and tells it.
-    reader.get_ref().shutdown(Shutdown::Both).ok();
+    // its queue is full it is writing, and on a closed link that fails and tells it.
+    close();
     lost.try_send(Out::Lost { link, why }).ok();
 }

@@ -30,23 +30,8 @@ impl Default for Pace {
 }
 
 fn uuid_v4() -> Result<String> {
-    let mut bytes = pkce::random_bytes(16).map_err(crate::Error::from)?;
-    if let Some(clock) = bytes.get_mut(6) {
-        *clock = (*clock & 0x0f) | 0x40;
-    }
-    if let Some(variant) = bytes.get_mut(8) {
-        *variant = (*variant & 0x3f) | 0x80;
-    }
-    let hex = pkce::hex(&bytes);
-    let take = |start: usize, len: usize| hex.chars().skip(start).take(len).collect::<String>();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        take(0, 8),
-        take(8, 4),
-        take(12, 4),
-        take(16, 4),
-        take(20, 12)
-    ))
+    let bytes = pkce::random_bytes(16).map_err(crate::Error::from)?;
+    Ok(crate::clients::uuid_from(&bytes))
 }
 
 pub fn login_url(challenge: &str, uuid: &str) -> String {
@@ -134,7 +119,7 @@ pub fn tokens_from_exchange(body: &[u8], previous_refresh: &str) -> Result<Crede
 
 pub fn login_ureq(no_browser: bool, proxy: Option<&ureq::Proxy>) -> Result<Credential> {
     let agent = {
-        let mut builder = ureq::AgentBuilder::new()
+        let mut builder = crate::tls::agent()
             .user_agent(yi_types::USER_AGENT)
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(30));
@@ -166,7 +151,7 @@ fn poll_once(agent: &ureq::Agent, url: &str) -> std::result::Result<(u16, Vec<u8
 }
 
 pub fn refresh_ureq(refresh_token: &str, proxy: Option<&ureq::Proxy>) -> Result<Credential> {
-    let mut builder = ureq::AgentBuilder::new()
+    let mut builder = crate::tls::agent()
         .user_agent(yi_types::USER_AGENT)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30));
@@ -203,7 +188,7 @@ mod tests {
             .local_addr()?
             .port();
         let url = format!("http://127.0.0.1:{port}/auth/poll?uuid=u&verifier=SECRET-VERIFIER");
-        let error = poll_once(&ureq::AgentBuilder::new().build(), &url)
+        let error = poll_once(&crate::tls::agent().build(), &url)
             .err()
             .ok_or("a closed port answered")?;
         assert!(error.starts_with("cursor poll: "), "{error}");

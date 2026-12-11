@@ -93,6 +93,8 @@ async fn compacted_store(id: &str) -> Result<(Scratch, yi_session::SharedSession
         enabled: true,
         reserve_tokens: Tokens(1_000),
         keep_recent_tokens: Tokens(10),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     });
     session.attach_store(Arc::clone(&store))?;
     session.prompt(&format!("{CONSTRAINT} Start the port."))?;

@@ -14,11 +14,13 @@ mod launch;
 pub use launch::{Admit, Admitted};
 pub mod method;
 mod quota;
+mod read;
 pub mod replay;
 mod resident;
 pub mod review;
 mod rewrite;
 pub mod show;
+mod stop;
 mod suggest;
 pub(crate) mod swap;
 mod trial;
@@ -55,6 +57,9 @@ const INVALID_PARAMS: i64 = -32602;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INTERNAL_ERROR: i64 = -32603;
 const REQUEST_CANCELLED: i64 = -32800;
+/// Incident: a model that never answered held a blocking read the runtime's drop waited on, so a
+/// worker told to stop mid-turn outlived its settle; past this grace it exits without the read.
+const BLOCKING_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Builds a session for a store id, so a lane is claimed under the id that resumes it.
 pub type SessionBuilder = Arc<
@@ -81,6 +86,8 @@ pub struct AcpOptions {
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
     pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    /// Asked as each session opens: what it must say first about how this worker started.
+    pub notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 pub struct SessionDefaults {
@@ -115,7 +122,7 @@ pub fn negotiate(protocol_version: u64) -> Result<u16, String> {
 pub(crate) mod permission;
 
 pub use crate::permission::bridge_asker;
-pub use crate::show::bridge_shower;
+pub use crate::show::{bridge_passer, bridge_shower};
 struct SessionHandle {
     session: Arc<AgentSession>,
     host: Arc<SubagentHost>,
@@ -124,6 +131,8 @@ struct SessionHandle {
     last_active: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     checks: crate::check::Checks,
+    /// Each request id's first answer: the log's records at open, then this worker's own.
+    answered: HashMap<yi_types::acp::PromptRequestId, yi_types::acp::AcpPromptResult>,
 }
 
 impl Drop for SessionHandle {
@@ -153,6 +162,7 @@ struct AcpState {
     lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
     defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     build: SessionBuilder,
     admit: Admit,
     /// Each session's launch words, held for this worker's life so every rebuild takes them.
@@ -247,6 +257,7 @@ impl AcpState {
 
     fn adopt(&mut self, store: &SharedSession, built: attach::Built) -> Result<String, String> {
         let session_id = lock_session(store).metadata().id.clone();
+        let answered = crate::turn::answered_in(store);
         let (session, host) = built?;
         let _attaching = yi_types::trace::span("acp.attach_store");
         session
@@ -257,6 +268,7 @@ impl AcpState {
         }
         self.relend(&session_id, &session);
         (session.trial_slot()).set_swap(Some(self.swapper(&session_id)));
+        session.set_passer(self.passer(&session_id));
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
             let sink = Arc::clone(&self.sink);
@@ -300,6 +312,7 @@ impl AcpState {
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
+                answered,
             },
         );
         self.evict_idle(&session_id);
@@ -467,6 +480,7 @@ impl AcpState {
             "session/resume" => {
                 let lent = client_tools::declared(params)?;
                 let id = self.reopened(params)?;
+                self.emit_start_notices(&id, params);
                 let store = match self.store_of(&id) {
                     Some(store) => store,
                     None => self
@@ -478,7 +492,6 @@ impl AcpState {
                     .map(|entry| crate::replay::branch_after(&store, entry))
                     .transpose()?;
                 self.lend_resumed(&id, lent)?;
-                self.emit_servers_notice(&id, params);
                 let mut meta = self.session_meta(&id);
                 // v2 clients send `{"type": "start"}`; a bare number is the
                 // entry-offset extension. Anything non-null replays.
@@ -548,7 +561,7 @@ impl AcpState {
                 self.unqueue(params, Some(&asked.message_id))
             }
             "_yi/fork" => self.fork(params),
-            "_yi/steer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
+            "_yi/steer" | "_yi/unsteer" | "_yi/rewind" | "_yi/plan" | "_yi/todo" | "_yi/stats"
             | "_yi/child_replay" | "_yi/child_abort" | "_yi/child_answer" => {
                 self.handle_control(method, params)
             }
@@ -562,6 +575,7 @@ impl AcpState {
         let (handle, session_id) = self.session(params)?;
         match method {
             "_yi/steer" => crate::check::steer(handle, params),
+            "_yi/unsteer" => crate::check::unsteer(handle, params),
             "_yi/rewind" => {
                 let asked: AcpRewindParams = method::parse(params);
                 let (rewound, restored) = if asked.files {
@@ -671,6 +685,24 @@ impl AcpState {
                 let (session, _) = found?;
                 Ok(crate::review::why(&session, &self.cwd, params))
             }
+            yi_types::acp::JOB_OUTPUT_METHOD => {
+                let (session, _) = found?;
+                let asked: yi_types::acp::AcpJobOutputParams = method::parse(params);
+                let output = yi_runtime::fetch::job_output(
+                    asked.job,
+                    asked.since,
+                    Some(session.job_owner()),
+                );
+                let output = output.ok_or((INVALID_PARAMS, format!("no job {}", asked.job)))?;
+                Ok(serde_json::to_value(output).unwrap_or(Value::Null))
+            }
+            yi_types::acp::HANDOFF_DONE_METHOD => {
+                let (_, session_id) = found?;
+                let done: yi_types::acp::AcpHandoffDone = method::parse(params);
+                yi_runtime::handoff::done(&session_id, done)
+                    .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+                Ok(method::empty())
+            }
             "_yi/branch_diff" => {
                 let (session, _) = found?;
                 let root = crate::review::root(&session, &self.cwd);
@@ -704,6 +736,22 @@ impl AcpState {
                     self.emit_config(&session_id);
                 }
                 Ok(method::text(reply))
+            }
+            "_yi/secret" => {
+                let (session, _) = found?;
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let value = params
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let (ok, text) = match session.keep_secret(name, value) {
+                    Ok(note) => (true, note),
+                    Err(reason) => (false, reason),
+                };
+                Ok(json!({ "ok": ok, "text": text }))
             }
             "_yi/heartbeat" => {
                 let (session, session_id) = found?;
@@ -755,6 +803,28 @@ pub(crate) fn meta_map(meta: &AcpMeta) -> acp::Meta {
     }
 }
 
+impl AcpState {
+    async fn settle_all(&self) {
+        // A signal ends the loop while the reader still blocks on stdin, so its asks fail here.
+        if let Ok(mut map) = self.pending.lock() {
+            *map = None;
+        }
+        let mut kernels = tokio::task::JoinSet::new();
+        for handle in self.sessions.values() {
+            handle.session.abort();
+            if let Some(kernel) = handle.session.kernel_service() {
+                kernels.spawn(async move { kernel.dispose().await });
+            }
+        }
+        kernels.join_all().await;
+        for handle in self.sessions.values() {
+            if let Some(lane) = handle.session.lane() {
+                lane.teardown();
+            }
+        }
+    }
+}
+
 fn respond(sink: &LineSink, id: Value, outcome: Result<Value, (i64, String)>) {
     let frame = match outcome {
         Ok(result) => update::result_envelope(id, result),
@@ -764,6 +834,43 @@ fn respond(sink: &LineSink, id: Value, outcome: Result<Value, (i64, String)>) {
         }
     };
     sink(&frame);
+}
+
+fn read_stdin(line_tx: tokio::sync::mpsc::UnboundedSender<attach::Incoming>, pending: PendingAsks) {
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Permission responses are routed here, off the executor:
+            // the asker blocks the current-thread runtime while waiting.
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed)
+                && value.get("method").is_none()
+                && let Some(id) = value.get("id").and_then(Value::as_str)
+            {
+                let sender = (pending.lock().ok()).and_then(|map| map.as_ref()?.get(id).cloned());
+                if let Some(sender) = sender {
+                    let _ = sender.send(value);
+                    continue;
+                }
+            }
+            if line_tx
+                .send(attach::Incoming::Line(trimmed.to_owned()))
+                .is_err()
+            {
+                break;
+            }
+        }
+        // Incident: a bash ask in flight when stdin closed waited forever on a reply, and the
+        // runtime's drop waited on that blocking task, so `yi acp` never exited (Linux asks).
+        if let Ok(mut map) = pending.lock() {
+            *map = None;
+        }
+    });
 }
 
 pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
@@ -787,6 +894,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         lent: HashMap::new(),
         wake: line_tx.downgrade(),
         defaults: options.defaults,
+        notice: options.notice,
         build: options.build,
         admit: options.admit,
         launched: HashMap::new(),
@@ -799,43 +907,15 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         cwd: options.cwd,
         prompt_serial: 0,
     };
-    runtime.block_on(async move {
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                let Ok(line) = line else { break };
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                // Permission responses are routed here, off the executor:
-                // the asker blocks the current-thread runtime while waiting.
-                if let Ok(value) = serde_json::from_str::<Value>(trimmed)
-                    && value.get("method").is_none()
-                    && let Some(id) = value.get("id").and_then(Value::as_str)
-                {
-                    let sender =
-                        (pending.lock().ok()).and_then(|map| map.as_ref()?.get(id).cloned());
-                    if let Some(sender) = sender {
-                        let _ = sender.send(value);
-                        continue;
-                    }
-                }
-                if line_tx
-                    .send(attach::Incoming::Line(trimmed.to_owned()))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            // Incident: a bash ask in flight when stdin closed waited forever on a reply, and the
-            // runtime's drop waited on that blocking task, so `yi acp` never exited (Linux asks).
-            if let Ok(mut map) = pending.lock() {
-                *map = None;
-            }
-        });
-        while let Some(incoming) = line_rx.recv().await {
+    let code = runtime.block_on(async move {
+        read_stdin(line_tx, pending);
+        let mut stop = stop::Stop::listen();
+        loop {
+            let incoming = tokio::select! {
+                incoming = line_rx.recv() => incoming,
+                _ = stop.next() => None,
+            };
+            let Some(incoming) = incoming else { break };
             let line = match incoming {
                 attach::Incoming::Line(line) => line,
                 attach::Incoming::Built(session_id) => {
@@ -885,6 +965,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
+                        yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
@@ -907,12 +988,11 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None => {}
             }
         }
-        for handle in state.sessions.values() {
-            handle.session.abort();
-            if let Some(lane) = handle.session.lane() {
-                lane.teardown();
-            }
+        tokio::select! {
+            () = state.settle_all() => 0,
+            forced = stop.next() => forced,
         }
-        0
-    })
+    });
+    runtime.shutdown_timeout(BLOCKING_GRACE);
+    code
 }

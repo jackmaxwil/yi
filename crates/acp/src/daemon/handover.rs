@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
-use yi_types::acp::{DaemonHandover, DaemonHandoverRoot};
+use yi_types::acp::{AcpHello, Behind, DaemonHandover, DaemonHandoverRoot, REVISIONS};
 use yi_types::acp_method::{AcpServerReplaceResult, AcpUpgradeWaiting};
 
 use super::{ClientId, Input, SessionEntry, Supervisor, error_frame, result_frame};
@@ -202,6 +202,25 @@ fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// A client that shares no `_yi/*` revision with this daemon is refused at `initialize`, before it
+/// sends a verb the daemon would answer "method not found" or misread.
+fn speaks(frame: &Value, version: &str) -> Result<(), String> {
+    let meta = frame
+        .pointer("/params/_meta/yi")
+        .cloned()
+        .unwrap_or_default();
+    let client: AcpHello = serde_json::from_value(meta).unwrap_or_default();
+    let daemon = AcpHello {
+        version: Some(version.to_owned()),
+        revisions: REVISIONS.to_vec(),
+    };
+    let side = |behind| match behind {
+        Behind::Client => "run `yi update` where the client runs".to_owned(),
+        Behind::Daemon => "run `yi update` where the daemon runs".to_owned(),
+    };
+    client.refusal(&daemon, side).map_or(Ok(()), Err)
+}
+
 /// Clears the `/update` flag however its run ends, a panic included.
 struct Running(Arc<std::sync::atomic::AtomicBool>);
 
@@ -335,16 +354,23 @@ impl Supervisor {
             .pointer("/params/protocolVersion")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let line = match crate::negotiate(requested) {
+        let version = &self.options.agent_version;
+        let line = match crate::negotiate(requested)
+            .and_then(|agreed| speaks(frame, version).map(|()| agreed))
+        {
             Ok(agreed) => {
                 let mut result = json!({
                     "protocolVersion": agreed,
-                    "info": {"name": "yi", "version": self.options.agent_version},
+                    "info": {"name": "yi", "version": version},
                     "capabilities": {"session": {"delete": {}}},
                     "authMethods": [],
+                    "_meta": {"yi": AcpHello {
+                        version: Some(version.clone()),
+                        revisions: REVISIONS.to_vec(),
+                    }},
                 });
                 if let Some(pending) = &self.swap.pending {
-                    result["_meta"] = json!({"yi": {"upgrade": pending.waiting}});
+                    result["_meta"]["yi"]["upgrade"] = json!(pending.waiting);
                 }
                 result_frame(id, result)
             }

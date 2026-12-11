@@ -3,7 +3,7 @@
 use crate::{AgentSession, PermissionMode};
 
 /// The verbs a host advertises; `/pr` and `/base` still answer, as pointers to `/land`.
-pub const SESSION_VERBS: [&str; 17] = [
+pub const SESSION_VERBS: [&str; 18] = [
     "advisor",
     "plan",
     "goal",
@@ -21,6 +21,7 @@ pub const SESSION_VERBS: [&str; 17] = [
     "plugins",
     "mcp",
     "local",
+    "host",
 ];
 
 pub fn split(line: &str) -> (&str, &str) {
@@ -39,8 +40,8 @@ pub fn undo(session: &AgentSession, cwd: &std::path::Path) -> String {
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     match crate::undo(&store, cwd, &home) {
-        crate::UndoOutcome::Restored { changes, scoped } => {
-            format!("/undo: {}", crate::describe_undo(&changes, scoped))
+        ref outcome @ crate::UndoOutcome::Restored { ref changes, .. } => {
+            format!("/undo: {}", crate::describe_undo(changes, outcome.scoped()))
         }
         // Scoped to this session on purpose: undoing a turn the reader never saw is not what
         // the word means. An earlier session's turns stay reachable, just not from here.
@@ -92,6 +93,7 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
             Some(home) => crate::manage::verb(std::path::Path::new(&home), command, args),
             None => format!("/{command}: HOME is not set"),
         },
+        "host" => crate::place::host_verb(session, args),
         "local" => match yi_tools::plugin::home() {
             Some(home) => format!("/local\n{}", crate::local::verb(&home, args)),
             None => "/local: HOME is not set".to_owned(),
@@ -190,7 +192,7 @@ fn watch(session: &AgentSession, args: &str) -> String {
         }
         "check" if !rest.is_empty() => {
             let todos = session.todos();
-            let checker = session.checker(std::path::Path::new(&service.cwd));
+            let checker = session.checker();
             service
                 .check_watcher_now(rest, todos.as_deref(), &checker, now_ms)
                 .unwrap_or_else(|error| format!("/watch: {error}"))
@@ -501,6 +503,7 @@ mod tests {
             enabled: true,
             reserve_tokens: yi_context::Tokens(16_384),
             keep_recent_tokens: yi_context::Tokens(keep_recent_tokens),
+            ..yi_context::Settings::default()
         });
         session
     }

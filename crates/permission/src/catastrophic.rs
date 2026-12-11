@@ -11,7 +11,7 @@ pub use alias::{Links, command_reads_alias, links};
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
 /// and MCP OAuth tokens are keys too (#887), and so are the CLI logins egress would carry (#598),
 /// and a kernel's connection file, whose key runs code in that kernel over loopback (#599).
-const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
+pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -398,7 +398,7 @@ fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> b
 
 /// Invariant: a default macOS volume folds letter case, so `~/.SSH` names `~/.ssh`; folding
 /// both sides of a comparison only ever denies more.
-fn folded(path: &Path) -> PathBuf {
+pub(crate) fn folded(path: &Path) -> PathBuf {
     match cfg!(target_os = "macos") {
         true => PathBuf::from(path.to_string_lossy().to_lowercase()),
         false => path.to_path_buf(),
@@ -418,7 +418,7 @@ pub fn credential_stores(home: &Path) -> Vec<PathBuf> {
 /// store keep each stdio server's `env` (#906). The read gate and the bash read belt refuse them.
 const CONTAINED_KEY_FILES: [&str; 2] = [".yi/mcp.json", ".yi/mcp/sessions.json"];
 
-fn stores(context: &CatastrophicContext) -> Vec<PathBuf> {
+pub(crate) fn stores(context: &CatastrophicContext) -> Vec<PathBuf> {
     let Some(home) = context.home_dir.as_deref() else {
         return Vec::new();
     };
@@ -443,8 +443,8 @@ pub struct ReadGate {
     context: CatastrophicContext,
     stores: Vec<PathBuf>,
     /// Guarded with all under them: the key stores, `/dev` and the workspace `.git`.
-    trees: Vec<PathBuf>,
-    tree_ids: Vec<FileId>,
+    pub(crate) trees: Vec<PathBuf>,
+    pub(crate) tree_ids: Vec<FileId>,
     /// The trees, the roots other users' homes sit under, and every directory above a store,
     /// each guarded as itself.
     ids: Vec<FileId>,
@@ -610,13 +610,13 @@ impl ReadGate {
         Ok(unlinkat(&dir, name, AtFlags::empty())?)
     }
 
-    fn guard_resolved(&self, real: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
+    pub(crate) fn guard_resolved(&self, at: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
         let denied = match act {
-            Act::Read => self.denies_canonical(real),
-            Act::Write => self.denies(real) || write_is_catastrophic(real, &self.context),
-            Act::Remove => self.denies(real) || is_catastrophic(real, &self.context),
-        } || (beneath(walls, real) && !beneath(&self.spared, real));
-        if denied { Err(refused(real)) } else { Ok(()) }
+            Act::Read => self.denies_canonical(at),
+            Act::Write => self.denies(at) || write_is_catastrophic(at, &self.context),
+            Act::Remove => self.denies(at) || is_catastrophic(at, &self.context),
+        } || (beneath(walls, at) && !beneath(&self.spared, at));
+        if denied { Err(refused(at)) } else { Ok(()) }
     }
 
     fn opened(
@@ -660,7 +660,7 @@ impl ReadGate {
 }
 
 #[derive(Clone, Copy)]
-enum Act {
+pub(crate) enum Act {
     Read,
     Write,
     Remove,
@@ -772,11 +772,11 @@ impl Roots {
 }
 
 /// As many links as the kernel follows before `ELOOP`.
-const LINK_HOPS: u8 = 40;
+pub(crate) const LINK_HOPS: u8 = 40;
 
 /// A missing tail is judged by its existing head, and a dangling link just past that head by
 /// where it points, so a refusal never tells a file behind a guard from a missing one.
-fn beneath_via(roots: &[PathBuf], ids: &[FileId], path: &Path, hops: u8) -> bool {
+pub(crate) fn beneath_via(roots: &[PathBuf], ids: &[FileId], path: &Path, hops: u8) -> bool {
     if lexically_under(roots, path) {
         return true;
     }

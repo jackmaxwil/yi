@@ -59,10 +59,14 @@ pub use title::{TitleOptions, UnknownScene};
 use title::{title_playing, title_tick, title_wake, window_title};
 
 pub struct ConsoleOptions {
-    pub socket: PathBuf,
+    pub link: client::Dial,
+    pub version: String,
+    /// The command that updates the daemon's machine, for a refusal that names it.
+    pub update_daemon: String,
     pub root: String,
     pub autostart: bool,
     pub auto_side: bool,
+    pub auto_watch: bool,
     pub title: Option<TitleOptions>,
     pub open_apps: Vec<String>,
     pub sidebar: crate::model::SidebarMode,
@@ -73,6 +77,7 @@ pub struct ConsoleOptions {
     pub engine: yi_types::config::BrowserEngine,
     pub chrome_pin: Option<crate::browser::Pinned>,
     pub home: Option<String>,
+    pub remote: Option<crate::model::RemoteHome>,
     pub theme: Option<yi_types::config::ThemeConfig>,
     pub assist: Option<(yi_tui::assist::AssistSettings, PathBuf)>,
     pub ensure_daemon: Option<client::RespawnDaemon>,
@@ -315,7 +320,7 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     yi_tui::highlight::prewarm();
     let (event_tx, events) = client::events();
     let (outbound, threads) = client::spawn_restarting(
-        options.socket.clone(),
+        options.link.clone(),
         event_tx.clone(),
         options.ensure_daemon.clone(),
     );
@@ -683,7 +688,8 @@ fn drive_idle(app: &App) -> bool {
 pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let theme = Theme::new(ColorTier::Ansi16, true).carded(options.theme.as_ref());
     let (event_tx, events) = client::events();
-    let (outbound, threads) = client::spawn(options.socket.clone(), event_tx.clone());
+    let (outbound, threads) =
+        client::spawn_restarting(options.link.clone(), event_tx.clone(), None);
     let mut app = App::new(options.root.clone(), theme);
     app.wake = Some(event_tx);
     if drive
@@ -830,7 +836,10 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
 
 fn configure(app: &mut App, options: &ConsoleOptions) {
     app.autostart = options.autostart;
+    app.version.clone_from(&options.version);
+    app.update_daemon.clone_from(&options.update_daemon);
     app.state.auto_side = options.auto_side;
+    app.state.auto_watch = options.auto_watch;
     app.state.title_start = app.clock.now();
     app.state.title = options
         .title
@@ -844,6 +853,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.chat_assist = options.assist.clone();
     app.state.follow_fallback = options.follow;
     app.state.home.clone_from(&options.home);
+    app.state.remote.clone_from(&options.remote);
     app.state.chrome = crate::browser::Chrome::new(
         options.engine,
         options.browser.clone(),

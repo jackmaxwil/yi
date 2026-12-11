@@ -485,7 +485,7 @@ impl Supervisor {
             Ok(()) => "the new worker exited before restoring".to_owned(),
             Err(error) => error,
         };
-        self.fall_back(root, why).await;
+        self.fall_back(root, &why).await;
     }
 
     /// Asks the root's new worker to load the swap's sessions again, waking the one it names;
@@ -539,7 +539,7 @@ impl Supervisor {
                     "the session restore did not answer within {} s",
                     RESTORE_TIMEOUT.as_secs()
                 );
-                self.fall_back(root, why).await;
+                self.fall_back(root, &why).await;
             }
         }
     }
