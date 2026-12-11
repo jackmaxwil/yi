@@ -1,7 +1,7 @@
 //! Cache outcomes as a fold over the session JSONL (design C5): a request that reads more than
 //! 1,024 tokens less than the prompt before it gets one named cause, and two unexplained total
-//! misses in a row on a write-billed route raise one shown notice, as does a route that read back
-//! less than it wrote over its last ten requests. No LLM, nothing stored.
+//! misses in a row on a route that pays for writes raise one shown notice, as does a route that
+//! read back less than it wrote over its last ten requests. No LLM, nothing stored.
 //! A cause names only what usage shows: which marks were sent is not in the record.
 //! The same fold estimates the next gap and write for the cost-minimising TTL choice (D315):
 //! [`CacheAdvice::cheapest`] writes a loop request's history for an hour when the hour's write
@@ -222,7 +222,7 @@ impl MissTracker {
             }));
         }
         let moved = std::mem::take(&mut self.system_moved);
-        let billed = !matches!(engine, Engine::Prefix);
+        let billed = !matches!(engine, Engine::Prefix) || request.write > 0;
         if self
             .last
             .as_ref()
@@ -265,8 +265,13 @@ impl MissTracker {
         if self.total_misses >= 2 && !self.announced {
             self.announced = true;
             self.notice = cause.map(|cause| {
+                let by = request
+                    .upstream
+                    .as_deref()
+                    .map(|host| format!(" by {host}"))
+                    .unwrap_or_default();
                 format!(
-                    "[cache] {} has read 0 cached tokens over {} requests ({}k prompt, cause: {}); every request is billed in full. Check the catalog entry or report it.",
+                    "[cache] {} has read 0 cached tokens over {} requests ({}k prompt, cause: {}); every request is billed in full{by}. Check the catalog entry or report it.",
                     request.route,
                     self.total_misses,
                     prompt / 1000,
