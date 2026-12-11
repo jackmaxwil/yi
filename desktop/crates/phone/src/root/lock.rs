@@ -20,27 +20,15 @@ enum Lock {
     Open,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Gate {
     lock: Lock,
     asked: u64,
     /// Invariant: at most one attempt the toolkit has not answered yet, since it refuses a
     /// second request while one is up, in its own words.
     up: Option<u64>,
-    /// The app is active (Rune's window focus): the system cancels a check asked before.
-    active: bool,
-}
-
-impl Default for Gate {
-    fn default() -> Self {
-        let (lock, asked, up, active) = (Lock::Due, 0, None, true);
-        Self {
-            lock,
-            asked,
-            up,
-            active,
-        }
-    }
+    /// The app is inactive (Rune's window focus): the system cancels a check asked before it.
+    inactive: bool,
 }
 
 /// Whether the window may show the app. A window that never set its lock is shut.
@@ -55,7 +43,7 @@ pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
     let due = win
         .local
         .get_mut::<Gate>(None)
-        .is_some_and(|gate| gate.lock == Lock::Due && gate.active && gate.up.is_none());
+        .is_some_and(|gate| gate.lock == Lock::Due && !gate.inactive && gate.up.is_none());
     let asks = due && tx.window_visible();
     if asks {
         ask(win, tx);
@@ -77,7 +65,7 @@ pub fn active(win: &mut Win, active: bool, _: &mut Tx) {
     let Some(gate) = win.local.get_mut::<Gate>(None) else {
         return;
     };
-    gate.active = active;
+    gate.inactive = !active;
     if !active && gate.lock == Lock::Open {
         gate.lock = Lock::Due;
     }
