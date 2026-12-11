@@ -681,7 +681,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         }),
         theme: config().theme.clone(),
         mode: args
-            .mode_pinned
+            .mode_explicit
             .then(|| yi_runtime::gate::mode_label(args.mode).to_owned()),
         ensure_daemon: ensure,
         restart: Some(restart_check(&due)),
