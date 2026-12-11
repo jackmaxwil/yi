@@ -11,7 +11,11 @@ impl Supervisor {
     /// told at once. True when `frame` was a show and is dealt with.
     pub(super) fn worker_asked(&mut self, root: &str, frame: &Value, line: &str) -> bool {
         if frame.get("method").and_then(Value::as_str) == Some("_yi/worker_replace") {
-            let _queued = (self.input).send(Input::WorkerReplace(root.to_owned(), frame.clone()));
+            let id = frame.get("id").cloned().unwrap_or(Value::Null);
+            let error =
+                json!({"code": -32603, "message": "a worker may not replace its own build"});
+            let reply = json!({"jsonrpc": "2.0", "id": id, "error": error});
+            let _ = self.input.send(Input::WorkerReply(root.to_owned(), reply));
             return true;
         }
         let method = frame.get("method").and_then(Value::as_str);
@@ -94,28 +98,22 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a session moving another project onto its build, or its worker left waiting:
-    /// a worker's replace moves its own root whatever it named, and is answered under its id.
+    /// A worker that asks to replace its own build is refused under its id, and nothing is
+    /// queued: only a trial the person approved may move a project onto another build.
     #[tokio::test]
-    async fn a_workers_own_replace_names_only_its_root_and_is_answered_to_it() -> Result<(), String>
-    {
+    async fn a_workers_own_replace_is_refused_to_the_worker() -> Result<(), String> {
         let mut supervisor = supervisor_with_rows();
         let (input, mut inputs) = mpsc::unbounded_channel();
         supervisor.input = input;
         let params = json!({"cwd": "/elsewhere", "binary": "/bin/sh", "trial": "abc123"});
         let frame = json!({"jsonrpc": "2.0", "id": "trial_s_0", "method": "_yi/worker_replace", "params": params});
         supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
-        let queued = inputs.try_recv().map_err(|_| "the replace was not taken")?;
-        supervisor.step(queued).await;
-        let wait = std::time::Duration::from_secs(10);
-        let Ok(Some(Input::WorkerReply(root, reply))) =
-            tokio::time::timeout(wait, inputs.recv()).await
-        else {
-            return Err("the worker was left waiting for its answer".to_owned());
+        let Ok(Input::WorkerReply(root, reply)) = inputs.try_recv() else {
+            return Err("the worker's replace was not answered at once".to_owned());
         };
         assert_eq!((root.as_str(), &reply["id"]), ("/repo", &frame["id"]));
-        let refused = reply["error"]["message"].as_str().unwrap_or_default();
-        assert!(refused.starts_with("no worker serves /repo;"), "{reply}");
+        assert!(reply.get("error").is_some(), "{reply}");
+        assert!(inputs.try_recv().is_err(), "and no replace was queued");
         Ok(())
     }
 

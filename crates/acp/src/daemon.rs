@@ -60,7 +60,6 @@ pub(crate) enum Input {
     WorkerLine(String, u64, Value, String),
     WorkerNotification(String, u64, String, Option<String>, String),
     WorkerReply(String, Value),
-    WorkerReplace(String, Value),
     WorkerClosed(String, u64),
     SwapTimeout(String, u64, crate::swap::Stage),
     Mail(Vec<Waiting>),
@@ -588,7 +587,6 @@ impl Supervisor {
             Input::WorkerReply(root, frame) => {
                 self.forward_response_to_worker(&root, frame).await;
             }
-            Input::WorkerReplace(root, frame) => self.replace_for_worker(&root, frame).await,
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;

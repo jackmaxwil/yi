@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use yi_types::acp_method::{AcpUpgradeWaiting, AcpWorkerReplaceParams, AcpWorkerReplaceResult};
 
 use super::{BUSY, Stage};
-use crate::daemon::{ClientId, Input, Supervisor};
+use crate::daemon::{ClientId, Supervisor};
 
 /// A trial build's copy beside the socket, removed when the trial is dropped; the `.image-`
 /// prefix is what a fresh server's boot sweeps, so a copy a crash left behind goes too.
@@ -156,28 +156,6 @@ impl Supervisor {
             Err(error) => Err((BUSY, format!("project {root} could not start: {error}"))),
         };
         self.told(client, id, slash, answer);
-    }
-
-    /// A worker's own replace, which a root session's approved trial sends: it moves no root but
-    /// its own, always waits for idle, and is answered through a client that lives for one line.
-    pub(crate) async fn replace_for_worker(&mut self, root: &str, mut frame: Value) {
-        let id = frame.get("id").cloned();
-        if let Some(params) = frame.get_mut("params").and_then(Value::as_object_mut) {
-            params.insert("cwd".to_owned(), json!(root));
-            params.insert("whenIdle".to_owned(), json!(true));
-        }
-        let client = ClientId::MAX.wrapping_sub(self.swap.fresh_id());
-        let (sink, mut lines) = tokio::sync::mpsc::channel::<String>(4);
-        self.clients.insert(client, sink);
-        let (input, asker) = (self.input.clone(), root.to_owned());
-        tokio::spawn(async move {
-            let reply = lines.recv().await;
-            if let Some(reply) = reply.and_then(|line| serde_json::from_str(&line).ok()) {
-                let _sent = input.send(Input::WorkerReply(asker, reply));
-            }
-            let _closed = input.send(Input::ClientClosed(client));
-        });
-        self.replace(client, id, &frame, false).await;
     }
 
     /// News of a replace whose request was already answered as held, to the root's panes.
