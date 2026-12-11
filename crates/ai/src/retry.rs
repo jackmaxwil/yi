@@ -65,6 +65,19 @@ fn google_quota_exhausted(parsed: &serde_json::Value) -> bool {
         })
 }
 
+/// OpenRouter's 402 while other calls fill the in-flight budget lifts as they settle; out of
+/// credits or one request past the whole budget never does.
+pub fn waits_for_budget(status: u16, body: &str) -> bool {
+    status == 402
+        && serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|parsed| {
+                let reason = parsed.pointer("/error/metadata/reason")?;
+                Some(reason.as_str()? == "in_flight_budget_exhausted")
+            })
+            .unwrap_or(false)
+}
+
 pub fn is_retryable_status(status: u16) -> bool {
     status == 408 || status == 409 || status == 429 || status >= 500
 }

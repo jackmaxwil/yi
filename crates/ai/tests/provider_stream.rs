@@ -704,3 +704,94 @@ fn text_a_call_and_more_text_are_two_blocks_in_order() -> TestResult {
     assert_eq!(texts, ["before", "after"], "{content:?}");
     Ok(())
 }
+
+/// Answers the nth request with `replies[n]`, the last one repeated, on any connection ureq opens.
+fn scripted(replies: Vec<Vec<u8>>) -> std::io::Result<(u16, Count)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let counts = Count::default();
+    let returned = counts.clone();
+    let replies = Arc::new(replies);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            let (counts, replies) = (counts.clone(), Arc::clone(&replies));
+            std::thread::spawn(move || {
+                let Ok(cloned) = stream.try_clone() else {
+                    return;
+                };
+                let mut reader = BufReader::new(cloned);
+                let mut writer = stream;
+                while !read_request(&mut reader).is_empty() {
+                    let nth = counts.requests.fetch_add(1, Ordering::SeqCst);
+                    let Some(reply) = replies.get(nth).or(replies.last()) else {
+                        return;
+                    };
+                    if writer.write_all(reply).is_err() || writer.flush().is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Ok((port, returned))
+}
+
+fn payment_required(wait: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 402 Payment Required\r\ncontent-type: application/json\r\n{wait}content-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// OpenRouter API reference, retrieved 2026-12-10: the in-flight budget's example 402, which comes
+/// with a `Retry-After` and lifts once other calls settle.
+const IN_FLIGHT: &str = r#"{"error":{"code":402,"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget","remedy_hint":"Retry after your in-flight requests settle (see the Retry-After header). Adding credits at https://openrouter.ai/settings/credits raises your in-flight budget, up to a capped ceiling."}}}"#;
+
+/// A 402 for the in-flight budget waits its `Retry-After` and is sent again under the retry cap:
+/// three refusals then a reply succeed, and a fourth refusal ends the call with the provider's body.
+#[test]
+fn an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap() -> TestResult {
+    let refused = payment_required("retry-after: 0\r\n", IN_FLIGHT);
+    let served = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n".to_vec();
+    let script = |refusals| -> Vec<Vec<u8>> {
+        std::iter::repeat_n(refused.clone(), refusals)
+            .chain([served.clone()])
+            .collect()
+    };
+    let (port, counts) = scripted(script(3))?;
+    sends(port).map_err(|error| format!("three in-flight refusals then a reply: {error}"))?;
+    assert_eq!(counts.requests(), 4, "each refusal is sent again once");
+
+    let (port, counts) = scripted(script(4))?;
+    let error = sends(port)
+        .err()
+        .ok_or("a fourth refusal was taken as a success")?;
+    assert_eq!(error, format!("HTTP 402: {IN_FLIGHT}"));
+    assert_eq!(counts.requests(), 4, "a request past the retry cap");
+    Ok(())
+}
+
+/// A 402 the provider will not lift is sent once, wait or no wait: out of credits and one request past
+/// the whole budget (OpenRouter API reference, retrieved 2026-12-10), and an in-flight one with no wait.
+#[test]
+fn a_402_that_cannot_lift_is_sent_once() -> TestResult {
+    let spent = r#"{"error":{"code":402,"message":"Insufficient credits. Add more using https://openrouter.ai/credits"}}"#;
+    let heavy = r#"{"error":{"code":402,"message":"This request's estimated cost exceeds your whole in-flight budget.","metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_credits","remedy_hint":"Lower max_tokens or the prompt size, or add credits at https://openrouter.ai/settings/credits."}}}"#;
+    for (wait, body) in [
+        ("retry-after: 0\r\n", spent),
+        ("retry-after: 0\r\n", heavy),
+        ("", IN_FLIGHT),
+    ] {
+        let (port, counts) = scripted(vec![payment_required(wait, body)])?;
+        let error = sends(port).err().ok_or("a 402 was taken as a success")?;
+        assert_eq!(error, format!("HTTP 402: {body}"));
+        assert_eq!(
+            counts.requests(),
+            1,
+            "a 402 that cannot lift was sent again: {body}"
+        );
+    }
+    Ok(())
+}
