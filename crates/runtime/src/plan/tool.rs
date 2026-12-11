@@ -808,11 +808,7 @@ impl PlanTool {
         let outcome = super::apply::drop_struck(&self.engine, outcome, struck, &mut said);
         if matches!(
             &op,
-            Op::Block {
-                on: BlockedOn::User,
-                ask: None,
-                ..
-            }
+            Op::Block { on, ask, .. } if crate::todo::tool::wants_own_fault_hint(on, ask.is_some())
         ) {
             said.push(crate::todo::tool::OWN_FAULT_HINT.to_owned());
         }

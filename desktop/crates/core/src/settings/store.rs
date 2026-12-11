@@ -31,6 +31,10 @@ pub const PROJECTS_ROW: Setting = Setting {
     value: None,
 };
 
+pub fn declare_projects(rows: &mut Vec<Setting>) {
+    rows.push(PROJECTS_ROW);
+}
+
 /// Which kinds of pane open by themselves, over their own rules: [`Opens::read`]'s text.
 pub const OPENS: &str = "panes.opens";
 pub const OPENS_ROW: Setting = Setting {

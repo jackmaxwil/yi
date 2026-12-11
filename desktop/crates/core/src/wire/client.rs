@@ -51,6 +51,10 @@ pub trait Link: Send {
     /// One attempt; it bounds its own time, since the client sets no limit on it.
     /// The error is what the app is told while there is no connection.
     fn open(&mut self) -> Result<Stream, Down>;
+
+    /// The host's name when the link reaches another machine, a forwarded socket included;
+    /// none for this machine's own daemon. No default: far fails toward sending late.
+    fn far(&self) -> Option<String>;
 }
 
 /// One open connection, in halves.
@@ -128,6 +132,11 @@ impl Link for UnixLink {
                 shut.shutdown(Shutdown::Both).ok();
             }),
         })
+    }
+
+    /// The socket the daemon on this machine listens on; a forwarded socket overrides far.
+    fn far(&self) -> Option<String> {
+        None
     }
 }
 

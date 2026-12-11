@@ -7,18 +7,19 @@ use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{CommandId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
-use yd_panes::thread_list;
+use yd_panes::{new_chat, thread_list};
 use yd_ui::grid_view::view::{alone, grid};
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
 use yd_ui::shown;
-use yd_ui::theme::look::{BODY, colour};
+use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::win::{Hub, Win, drain};
 
-use crate::start;
+use crate::{cache, start};
 
 #[cfg(test)]
 mod tests;
@@ -36,21 +37,53 @@ pub fn init() -> Win {
     if let Ok(mut hub) = hub.try_borrow_mut() {
         let declared = yd_panes::registry::settings().cloned();
         hub.model.settings.rows.extend(declared);
+        // Incident: undeclared, the saved projects were never kept, so a phone that had started
+        // sessions still listed no folder to start the next in.
+        yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;
         step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));
         // The app opens on the thread list: no thread shows until one is picked.
         shown::start_in(&mut hub, MAIN);
+        list_is(&mut hub, true);
     }
     Win::new(hub, MAIN)
 }
 
-/// What only the window does: the list's New row comes back to the list, and the chat's own
-/// buttons. Starting a session from the phone is not built yet.
+/// Whether a fresh window draws the list, not New chat. Invariant: the poll clears it whenever
+/// a conversation shows, so New chat by any road (New row, `/new`) is New chat.
+#[derive(Default)]
+struct Listing(bool);
+
+fn list_is(hub: &mut Hub, on: bool) {
+    if let Some(listing) = hub.panes.get_mut::<Listing>(None) {
+        listing.0 = on;
+    }
+}
+
+/// Back to the thread list from New chat or a conversation.
+fn home(win: &mut Win) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        list_is(&mut hub, true);
+    }
+    shown::start(win);
+}
+
+/// What only the window does: the list's New row opens New chat, in the row's project when it
+/// names one, and the chat's own buttons.
 fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == NEW {
-        shown::start(win);
+        match target {
+            Target::Thing(place) if place.kind() == Kind::Place => {
+                shown::choose(win, place.id().to_owned());
+            }
+            _ => shown::start(win),
+        }
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            list_is(&mut hub, false);
+        }
+        tx.focus_when_shown("new-chat.composer.input", false);
         return true;
     }
     yd_panes::chat::pane::child::carry(win, tx, command, target)
@@ -63,7 +96,23 @@ fn list(win: &Win, hub: &Hub) -> El {
     col()
         .key("phone.list")
         .h_full()
+        .children(saved(hub))
         .child(thread_list::view(win, hub, |_| None))
+}
+
+/// The line under the header that says the view is the saved one, or what the cache let go.
+fn saved(hub: &Hub) -> Option<El> {
+    let said = cache::line(hub)?;
+    let tokens = &hub.model.tokens;
+    let line = text(said).font(META).color(colour(tokens.dim));
+    Some(
+        row()
+            .key("phone.saved")
+            .w_full()
+            .px(12.0)
+            .py(4.0)
+            .child(line),
+    )
 }
 
 /// The row over a conversation that goes back to the thread list.
@@ -77,7 +126,7 @@ fn back(hub: &Hub) -> El {
         .px(12.0)
         .center_y()
         .cursor(Cursor::Pointer)
-        .on_press(|win: &mut Win| shown::start(win))
+        .on_press(home)
         .child(text("‹ Threads").font(BODY).color(colour(tokens.dim)))
 }
 
@@ -90,6 +139,7 @@ fn compact(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .child(back(hub))
+        .children(saved(hub))
         .child(under.child(alone(win, hub, cx, PaneKind::Chat)))
 }
 
@@ -100,7 +150,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let narrow = cx.window_size().0 < MIN_WINDOW.w;
-    let body = if shown::fresh(&hub, win.window) {
+    let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
+    let body = if shown::fresh(&hub, win.window) && !listing {
+        let under = col().w_full().grow(1.0).min_h(0.0);
+        let page = under.child(new_chat::view::body(win, &hub, cx));
+        col().w_full().h_full().child(back(&hub)).child(page)
+    } else if shown::fresh(&hub, win.window) {
         list(win, &hub).w_full()
     } else if narrow {
         compact(win, &hub, cx)
@@ -130,6 +185,11 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && !shown::fresh(&hub, win.window)
+    {
+        list_is(&mut hub, false);
+    }
     let settled = start::settle(win);
     let drained = drain(win);
     let shown = shown::sync(win);

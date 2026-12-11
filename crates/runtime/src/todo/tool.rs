@@ -22,6 +22,10 @@ const OPS: [&str; 10] = [
 /// to be handed over as a chore.
 pub(crate) const OWN_FAULT_HINT: &str = "if what stopped you is Yi's own behaviour (a refusal, limit, kill or crash from Yi's tools that the task does not explain), read(\"yi://skills/unblock\") before you ask";
 
+pub(crate) fn wants_own_fault_hint(on: &BlockedOn, has_ask: bool) -> bool {
+    matches!(on, BlockedOn::User) && !has_ask
+}
+
 pub fn schema() -> Value {
     json!({
         "type": "object",
@@ -668,11 +672,9 @@ impl TodoTool {
         let args = &args;
         let mut op = self.store.aim(self.parse(args)?)?;
         let hint = match &op {
-            Op::Block {
-                on: BlockedOn::User,
-                ask: None,
-                ..
-            } => format!("\nnote: {OWN_FAULT_HINT}"),
+            Op::Block { on, ask, .. } if wants_own_fault_hint(on, ask.is_some()) => {
+                format!("\nnote: {OWN_FAULT_HINT}")
+            }
             _ => String::new(),
         };
         let mut inferred = if string(args, "op").as_deref() == Some(op.name()) {

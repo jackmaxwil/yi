@@ -56,3 +56,18 @@ pub(super) fn spawn_client(
         let _ = input.send(Input::ClientClosed(client));
     });
 }
+
+impl super::Supervisor {
+    /// Incident: a far client's `session/new` named `/srv/nope-2840`; a worker was spawned with
+    /// no check and ran a turn in no folder. Answers it with the folder's name; true when it did.
+    pub(super) fn refuses_missing(&self, client: ClientId, id: Option<&Value>, root: &str) -> bool {
+        if std::path::Path::new(root).is_dir() {
+            return false;
+        }
+        let said = format!("{root} is not a folder on this host");
+        if let Some(id) = id {
+            self.send_client(client, error_frame(id.clone(), -32602, &said));
+        }
+        true
+    }
+}
