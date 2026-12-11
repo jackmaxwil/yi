@@ -20,9 +20,12 @@ paired laptops is `~/.yi/paired.json`.
 - The code is eight characters and lives ten minutes. Its first three (`7K4` above) are public:
   they name where the two ends meet at the relay. The other five are the secret. It pairs once,
   and three wrong attempts spend it. Case, dashes and spaces do not matter; O reads as 0, I or L as 1.
-- "no host is waiting under this id": the first three characters are wrong, the code is used,
-  spent or expired, or the host's daemon is not running with `--relay`. Run `yi daemon pair` on
-  the host for a new code. A wrong secret fails the handshake instead; the host waits for a retry.
+- "no host is waiting under this id": the first three characters are wrong, the code is used
+  or expired, or the host's daemon is not running with `--relay`. Run `yi daemon pair` on the
+  host for a new code.
+- "the code did not match; 2 tries left": a wrong secret; type it again. "this code was spent by
+  wrong attempts": three wrong secrets ended it, and `yi daemon status` says the same on the host;
+  run `yi daemon pair` for a new code. Connecting without sending anything spends no try.
 - "this device is not paired with <host>": the host dropped this laptop (`yi daemon unpair`) or
   never paired it. Pair again with a fresh code.
 - "cannot reach the relay at <address>": the built-in relay, `relay.example.invalid:7421`, resolves
@@ -32,11 +35,12 @@ paired laptops is `~/.yi/paired.json`.
   tripped and is named; the relay's own log says the same. Close stray connections, or reconnect.
 - "no host is named <name>" after `yi host forget`: the laptop dropped the host's key; pair again.
 - Trust: the typed code proves both ends the first time, through SPAKE2 whose key keys Noise
-  XXpsk3; then pinned keys do (Noise KK). Someone watching the relay line learns nothing to test
-  guesses against offline: each guess is one live attempt, and the host allows three. The relay
-  sees only ciphertext and which keys talk when. Whoever reads the host's screen in time can pair.
-- Order a second client copies: after the handshake the host speaks first, and the laptop pins
-  the host's key only once it has read the host's hello. Comes with #2865: the host then ends the
+  XXpsk0 from its first message, so not even the host's key shows without the code; then pinned
+  keys do (Noise KK). A watcher of the relay line has nothing to test guesses against offline:
+  each guess is one live attempt, three a code. A stranger can still find live tags and spend a
+  code, denying a pairing but never taking it. Whoever reads the host's screen in time can pair.
+- Order a second client copies: send the opener within 5 s of joining; after the handshake the
+  host speaks first, and the laptop pins the host's key only once it has read the host's hello. Comes with #2865: the host then ends the
   pairing with one more encrypted frame, empty on success, else the reason it refused.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
   command.

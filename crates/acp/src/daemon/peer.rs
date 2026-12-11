@@ -9,11 +9,11 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use yi_types::pairing::{PairCodeResult, PairHello};
+use yi_types::pairing::{PairCodeResult, PairHello, PairingCode};
 
 use super::Input;
 use super::client::spawn_client;
-use crate::pair::{self, Pairing, Served, Side};
+use crate::pair::{self, Pairing, Served, Side, Slot};
 use crate::relay::{self, Purpose, Role};
 
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -68,7 +68,7 @@ impl Peers {
                     Err(error) => Err(error),
                 };
                 match joined {
-                    Ok(stream) => drop(tokio::spawn(self.clone().serve(stream, me.clone()))),
+                    Ok(stream) => drop(tokio::spawn(self.clone().serve(stream, me.clone(), None))),
                     Err(error) => {
                         let row = format!("{error}; trying again in {} s", retry.as_secs());
                         if error != told {
@@ -88,29 +88,30 @@ impl Peers {
         *self.row.lock().unwrap_or_else(PoisonError::into_inner) = row;
     }
 
-    /// A fresh code once the relay answers, and a wait under its tag's id for each attempt the
-    /// code still allows, until it pairs, is spent or expires.
+    /// A fresh code once the relay answers, and a wait under its tag's id until it pairs or
+    /// expires: after a pairing attempt, a refusal or a cut alike, it waits again.
     async fn open_pairing(self) -> Result<PairCodeResult, String> {
-        let mut stream = relay::connect(&self.url).await?;
+        let first = relay::connect(&self.url).await?;
         let code = self.pairing.mint()?;
         let id = pair::pairing_rendezvous(&code)?;
         let kept = code.clone();
         tokio::spawn(async move {
             let me = pair::hello().await;
-            let wait = Some(pair::CODE_LIFE);
-            loop {
-                let joined = (Role::Host, Purpose::Pair);
-                match relay::enter(stream, &self.url, joined, &id, wait).await {
-                    Ok(joined) => self.clone().serve(joined, me.clone()).await,
-                    Err(error) => break eprintln!("relay: pairing ended: {error}"),
-                }
-                if !self.pairing.is_open(&kept) {
-                    break;
-                }
-                stream = match relay::connect(&self.url).await {
-                    Ok(stream) => stream,
-                    Err(error) => break eprintln!("relay: pairing ended: {error}"),
+            let (wait, joined) = (Some(pair::CODE_LIFE), (Role::Host, Purpose::Pair));
+            let mut stream = Ok(first);
+            while self.pairing.waits(&kept) {
+                let entered = match stream {
+                    Ok(stream) => relay::enter(stream, &self.url, joined, &id, wait).await,
+                    Err(error) => Err(error),
                 };
+                match entered {
+                    Ok(peer) => self.clone().serve(peer, me.clone(), Some(&kept)).await,
+                    Err(error) => {
+                        eprintln!("relay: pairing wait ended: {error}; waiting again");
+                        tokio::time::sleep(RETRY_FIRST).await;
+                    }
+                }
+                stream = relay::connect(&self.url).await;
             }
         });
         let expires_in_secs = pair::CODE_LIFE.as_secs();
@@ -120,8 +121,9 @@ impl Peers {
         })
     }
 
-    async fn serve(self, stream: TcpStream, me: PairHello) {
-        match pair::host(stream, &self.home, &self.pairing, &me).await {
+    async fn serve(self, stream: TcpStream, me: PairHello, code: Option<&PairingCode>) {
+        let slot = code.map_or(Slot::Connect, |code| Slot::Pair(&self.pairing, code));
+        match pair::host(stream, &self.home, slot, &me).await {
             Ok(Served::Paired(name)) => eprintln!("relay: paired with {name}"),
             Ok(Served::Admitted(_, plain)) => {
                 let client = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
@@ -155,11 +157,15 @@ impl super::Supervisor {
                     .to_owned()
             },
             |peers| {
-                peers
+                let row = peers
                     .row
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
+                    .clone();
+                match peers.pairing.note() {
+                    Some(note) => format!("{row}; pairing: {note}"),
+                    None => row,
+                }
             },
         );
         self.send_client(

@@ -5,11 +5,12 @@ use sha2::{Digest, Sha256};
 
 use crate::pairing::NoiseKey;
 
-pub const NOISE_PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
+pub const NOISE_PAIR: &str = "Noise_XXpsk0_25519_ChaChaPoly_SHA256";
 pub const NOISE_CONNECT: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
 
-/// The pairing pattern (XX) takes the code's key at message 3; the connect pattern (KK) takes none.
-pub const PSK_POSITION: u8 = 3;
+/// The pairing pattern takes the pre-shared key before message 1, so a stranger without the code
+/// cannot open message 2 and read the host's key; the connect pattern (KK) takes none.
+pub const PSK_POSITION: u8 = 0;
 
 pub const PAIR_PROLOGUE: &[u8] = b"yi pair v1";
 /// The connect prologue is this, then the client's 32-byte public key.

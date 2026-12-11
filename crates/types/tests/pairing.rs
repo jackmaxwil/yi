@@ -77,13 +77,15 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
     use yi_types::pairing::TAG_CHARS;
     use yi_types::pairing_wire::{
         CONNECT_PROLOGUE, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT, HOST_RENDEZVOUS_PREFIX,
-        JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST, PAIR_PROLOGUE,
-        SPAKE2_ID_HOST, SPAKE2_ID_JOINER, host_rendezvous, join_line,
+        JOIN_OK, JOIN_PURPOSE_CONNECT, JOIN_REFUSED_PREFIX, JOIN_ROLE_HOST, NOISE_CONNECT,
+        NOISE_PAIR, PAIR_PROLOGUE, PSK_POSITION, SPAKE2_ID_HOST, SPAKE2_ID_JOINER, host_rendezvous,
+        join_line,
     };
     for recorded in [
         include_str!("fixtures/pairing-channel-v1.json"),
         include_str!("fixtures/pairing-channel-v2.json"),
         include_str!("fixtures/pairing-channel-v3.json"),
+        include_str!("fixtures/pairing-channel-v4.json"),
     ] {
         let doc: serde_json::Value = serde_json::from_str(recorded)?;
         let host = NoiseKey::parse(doc["host"]["public"].as_str().unwrap_or_default())?;
@@ -108,7 +110,13 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
         assert_eq!(HOST_RENDEZVOUS_PREFIX, label("hostRendezvousPrefix"));
         assert_eq!(JOIN_OK.as_bytes(), label("joinOk"));
         assert_eq!(JOIN_REFUSED_PREFIX.as_bytes(), label("joinRefusedPrefix"));
-        if doc["version"] == 3 {
+        if doc["version"] == 4 {
+            assert_eq!(NOISE_PAIR.as_bytes(), label("noisePair"));
+            assert_eq!(NOISE_CONNECT.as_bytes(), label("noiseConnect"));
+            assert_eq!(
+                doc["labels"]["pskPosition"].as_u64(),
+                Some(u64::from(PSK_POSITION))
+            );
             assert_eq!(SPAKE2_ID_JOINER, label("spake2IdJoiner"));
             assert_eq!(SPAKE2_ID_HOST, label("spake2IdHost"));
             let tag_chars = doc["labels"]["tagChars"].as_u64();

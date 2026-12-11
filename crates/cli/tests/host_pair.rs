@@ -97,7 +97,7 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
         .stdout(quiet())
         .stderr(quiet())
         .spawn()?;
-    let _relay = crate::reaped::Reaped(relay);
+    let relay = crate::reaped::Reaped(relay);
     let flags = ["--model", "faux/faux-1", "--relay"];
     let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &host, &flags)?;
     let _daemon = crate::reaped::Reaped(daemon);
@@ -122,18 +122,27 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
         code.get(..code.len().saturating_sub(1))
             .ok_or("a short code")?
     );
-    let refused = run(&laptop, &["host", "pair", &wrong]);
-    assert!(refused.is_err(), "a wrong secret paired: {refused:?}");
-    let back = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let refused = run(&laptop, &["host", "pair", &wrong]).map_err(|why| why.to_string());
+    let told = refused.err().ok_or("a wrong secret paired")?;
+    assert!(
+        told.contains("the code did not match; 2 tries left"),
+        "{told}"
+    );
+    drop(relay);
+    let relay = yi_command(&host)
+        .args(["relay", &url])
+        .stdout(quiet())
+        .stderr(quiet())
+        .spawn()?;
+    let _relay = crate::reaped::Reaped(relay);
+    let back = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let paired = loop {
         match run(&laptop, &["host", "pair", code]) {
-            Err(why) if why.to_string().contains("no host is waiting") => {
-                if std::time::Instant::now() > back {
-                    return Err(format!("the host never waited again: {why}").into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            Err(_) if std::time::Instant::now() < back => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            done => break done?,
+            Err(why) => return Err(format!("the host never waited again: {why}").into()),
+            Ok(paired) => break paired,
         }
     };
     let name = paired

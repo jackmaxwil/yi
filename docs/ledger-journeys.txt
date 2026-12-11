@@ -890,3 +890,6 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
+daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_host_on_a_waiting_pairing_id_is_refused_and_the_first_keeps_it`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::openers_that_send_nothing_spend_no_try`
+daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_its_verdict_and_no_handshake_message`
