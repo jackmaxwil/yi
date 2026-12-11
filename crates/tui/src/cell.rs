@@ -668,7 +668,16 @@ impl ToolCell {
                 .find(|line| !line.trim().is_empty())
         };
         if failed {
-            return first().map(|line| {
+            let picked = details
+                .get("card")
+                .and_then(|card| card.get("windows"))
+                .and_then(Value::as_array)
+                .and_then(|windows| windows.first())
+                .and_then(|window| window.get("lines"))
+                .and_then(Value::as_array)
+                .and_then(|lines| lines.first())
+                .and_then(Value::as_str);
+            return picked.or_else(first).map(|line| {
                 crate::result_paint::strip_escapes(&crate::transcript::show_controls(
                     crate::rows::strip_hashline(line),
                 ))

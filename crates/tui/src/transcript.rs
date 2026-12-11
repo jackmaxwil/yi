@@ -39,6 +39,9 @@ pub fn show_controls(text: &str) -> String {
 /// Incident: the edit cell drew only the patch, so a caller check the model quoted never reached
 /// the screen. A diff carries neither the `syntax:` verdicts nor the trailing ripwire block.
 pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
+    if let Some(rows) = card_rows(details) {
+        return rows;
+    }
     if details.get("patch").is_none() {
         return preview_lines(text, 80, 40);
     }
@@ -57,6 +60,29 @@ pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
         }
     }
     rows.into_iter().map(show_controls).collect()
+}
+
+/// The tool's own picks beat the view's window: the same lines the model read, cut to what a
+/// card can show, with each hidden run counted. Absent for every tool that picks nothing.
+fn card_rows(details: &Value) -> Option<Vec<String>> {
+    let card = details.get("card")?;
+    let mut rows = Vec::new();
+    for window in card.get("windows")?.as_array()? {
+        let gap = window.get("gap").and_then(Value::as_u64).unwrap_or(0);
+        if gap > 0 {
+            rows.push(format!("⋯ {gap} lines hidden"));
+        }
+        for line in window.get("lines")?.as_array()? {
+            if let Some(line) = line.as_str() {
+                rows.push(show_controls(line));
+            }
+        }
+    }
+    let tail = card.get("tail").and_then(Value::as_u64).unwrap_or(0);
+    if tail > 0 {
+        rows.push(format!("⋯ {tail} lines hidden"));
+    }
+    Some(rows)
 }
 
 /// The tool whose call ends a turn; its draft becomes the reply, so it draws no card.
@@ -516,5 +542,59 @@ impl AnswerTrack {
         }
         self.message.clear();
         (self.parent, self.appended) = (false, false);
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::result_preview;
+    use serde_json::json;
+
+    #[test]
+    fn the_tools_picks_are_what_the_card_draws() {
+        let details = json!({
+            "exitCode": 1,
+            "card": {
+                "windows": [
+                    {"gap": 0, "lines": [
+                        "FAILED tests/test_card.py::test_rows",
+                        "E       AssertionError: 1 != 2",
+                    ]},
+                    {"gap": 226, "lines": ["3 failed, 211 passed in 42.10s"]},
+                ],
+                "tail": 0,
+            },
+        });
+        let rows = result_preview("raw text the view would otherwise window", &details);
+        assert_eq!(
+            rows,
+            vec![
+                "FAILED tests/test_card.py::test_rows",
+                "E       AssertionError: 1 != 2",
+                "⋯ 226 lines hidden",
+                "3 failed, 211 passed in 42.10s",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_trailing_gap_is_counted_after_the_last_window() {
+        let details = json!({"card": {"windows": [{"gap": 0, "lines": ["ok"]}], "tail": 17}});
+        assert_eq!(
+            result_preview("", &details),
+            vec!["ok", "⋯ 17 lines hidden"]
+        );
+    }
+
+    #[test]
+    fn a_result_without_picks_keeps_the_views_own_window() {
+        let details = json!({"exitCode": 0});
+        let text: String = (0..60).map(|at| format!("line {at}\n")).collect();
+        let rows = result_preview(&text, &details);
+        assert_eq!(rows.first().map(String::as_str), Some("line 0"));
+        assert!(
+            !rows.is_empty(),
+            "a bash result still draws even with no picks"
+        );
     }
 }

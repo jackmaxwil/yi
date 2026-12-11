@@ -924,13 +924,13 @@ impl Tool for BashTool {
         let details = json!({
             "exitCode": exit_code,
             "truncated": capture.truncated,
-            "cancelled": capture.cancelled,
-            "timedOut": timed_out,
+            "cancelled": capture.cancelled, "timedOut": timed_out,
             "rawBytes": reduced.raw_bytes,
             "outBytes": reduced.out_bytes,
             "category": command_category(command),
             "bridge": bridge,
             "sandboxRefusal": refusal.as_ref().map(crate::sandbox::SandboxRefusal::to_json),
+            "card": card_detail(&text, exit_code),
         });
         let unfinished = capture.cancelled || timed_out || refusal.is_some();
         let mut output = crate::tool::ran_output(text, details, unfinished);
@@ -977,6 +977,17 @@ pub fn list_files(root: &Path, cap: usize) -> Vec<String> {
     });
     out.sort();
     out
+}
+
+fn card_detail(text: &str, exit_code: i32) -> serde_json::Value {
+    let (windows, tail) = crate::reduce::card_picks(text, exit_code);
+    json!({
+        "windows": windows.iter().map(|window| json!({
+            "gap": window.gap,
+            "lines": window.lines,
+        })).collect::<Vec<_>>(),
+        "tail": tail,
+    })
 }
 
 #[cfg(test)]
