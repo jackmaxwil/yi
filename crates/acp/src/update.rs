@@ -183,6 +183,7 @@ pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
         context_window: frame.context_window,
         entries: Cow::Borrowed(frame.entries),
         from: frame.from,
+        last: frame.last,
         goal: frame.goal.cloned(),
         leaf_id: frame.leaf.filter(|_| frame.last).map(str::to_owned),
         name: frame.name.map(str::to_owned),
