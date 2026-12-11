@@ -1,5 +1,6 @@
 ---
 issue: Closes #2894
+shares: #2893 the digest reads the card's first pick instead of the text's first line, ten lines inside digest_of
 growth: +213 98 src lines for the picker and its two consumers, 115 for the tests that pin it; nothing existing was removable, the digest now reads the pick instead of the first line.
 raise: tests +113
 raise: comments +7
