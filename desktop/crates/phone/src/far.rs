@@ -20,7 +20,7 @@ use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{BRANCH_DIFF, READ};
 use yd_sources::fs::{
-    MAX_CHILDREN, MAX_DEPTH, MAX_ENTRIES, MAX_TEXT, Mirror, entry, keep, moved, prefix,
+    MAX_CHILDREN, MAX_DEPTH, MAX_ENTRIES, MAX_TEXT, Mirror, entry, keep, moved, shown,
 };
 use yd_sources::git::{committed_letter, cut, split_patch};
 
@@ -378,9 +378,7 @@ fn read(host: &Host, session: &ThreadId, root: &Path, path: &str) -> Row {
         text.push_str(page);
         offset = next;
     }
-    let truncated = text.len() > MAX_TEXT;
-    let text = String::from_utf8_lossy(prefix(text.as_bytes(), MAX_TEXT)).into_owned();
-    let lines = text.lines().count();
+    let (text, lines, truncated) = shown(text.as_bytes());
     let row = row.text("text", text).text("lines", lines.to_string());
     if truncated {
         row.cell("truncated", Cell::Flag(true))

@@ -247,6 +247,12 @@ fn walk(root: &Path) -> (Vec<String>, bool) {
     (files, cut)
 }
 
+pub fn shown(bytes: &[u8]) -> (String, usize, bool) {
+    let text = String::from_utf8_lossy(prefix(bytes, MAX_TEXT)).into_owned();
+    let lines = text.lines().count();
+    (text, lines, bytes.len() > MAX_TEXT)
+}
+
 /// The row `file:<path>`: the text, cut at [`MAX_TEXT`], and its line count.
 pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
@@ -259,9 +265,7 @@ pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     if let Err(why) = opened {
         return row.text("error", why.to_string());
     }
-    let cut = bytes.len() > MAX_TEXT;
-    let text = String::from_utf8_lossy(prefix(&bytes, MAX_TEXT)).into_owned();
-    let lines = text.lines().count();
+    let (text, lines, cut) = shown(&bytes);
     let row = row.text("text", text).text("lines", lines.to_string());
     if cut {
         row.cell("truncated", Value::Flag(true))
