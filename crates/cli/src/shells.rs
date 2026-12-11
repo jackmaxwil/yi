@@ -766,6 +766,15 @@ pub(crate) fn session_extensions(
             .and_then(|skills| skills.global.clone())
             .unwrap_or_default(),
         pointer: None,
+        source: (crate::config().yi.as_ref())
+            .and_then(|yi| yi.source.as_deref())
+            .and_then(|path| {
+                let path = yi_types::expand_tilde(path, crate::home().to_str());
+                yi_runtime::ext::source_line(
+                    std::path::Path::new(&path),
+                    env!("ARCHITECTURE_VERSION"),
+                )
+            }),
         can_delegate: true,
     })
 }

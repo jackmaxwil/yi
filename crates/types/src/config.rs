@@ -88,6 +88,15 @@ pub struct UserConfig {
     pub rewrite: Option<RewriteConfig>,
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
     pub local: Option<LocalConfig>,
+    /// `yi`: where Yi's own code is on this machine.
+    pub yi: Option<YiConfig>,
+}
+
+/// `yi.source`: a checkout of Yi's code; set, a session is told where a fault in Yi is fixed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct YiConfig {
+    pub source: Option<String>,
 }
 
 /// `local.autoStart` (on unless false) starts an engine when a session picks one of its models

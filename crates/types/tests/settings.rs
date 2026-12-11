@@ -4,7 +4,7 @@ use yi_types::config::{
     ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
     ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
     SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
-    WebSearchConfig,
+    WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -71,6 +71,7 @@ fn leaves() -> Vec<String> {
         web_search,
         rewrite,
         local,
+        yi,
     });
     let nested = [
         (
@@ -230,6 +231,7 @@ fn leaves() -> Vec<String> {
                 mlx
             }),
         ),
+        ("yi", fields!(YiConfig { source })),
     ];
     top.into_iter()
         .flat_map(

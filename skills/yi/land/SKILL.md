@@ -23,6 +23,10 @@ Never commit, push, amend, force, rebase or skip hooks unless the user
 asked for that action in this conversation. A lane is a branch off the
 trunk; the trunk is the user's.
 
+One exception: a fix for a blocker (`yi://skills/unblock`) is committed on
+its own branch and opened as a draft pull request without being asked. You
+never mark it ready and never merge it.
+
 ## Stage by name
 
 `git add <path> <path>`; never `git add -A` or `git add .` in a tree
