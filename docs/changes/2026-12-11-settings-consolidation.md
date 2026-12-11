@@ -5,6 +5,7 @@ cut: crates/console/src/settings.rs | pub const SESSION: usize = 0; | the Sessio
 cut: crates/console/src/settings.rs | if settings.tab == SESSION { | the page no longer draws a table over the daemon's live options
 cut: crates/console/tests/drive.rs | fn the_session_tab_sets_the_live_option_and_makes_it_the_default() -> TestResult { | replaced by the Models tab test that sets this session and then the default
 cut: none crates/console/src/settings/models.rs
+shares: #2818 the settings gear's action arm is the one line this branch changes in app.rs
 ---
 The console's settings page drew the same three values twice: the Session tab listed this session's model, thinking level and permission mode, and the Models and Permissions tabs held the defaults those start from, so one setting had two places and one click on the first silently stepped a model.
 
