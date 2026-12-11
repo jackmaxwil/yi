@@ -6,6 +6,9 @@ shares: #2861 this branch edits YI_DESIGN §2's web-search bullet and §7.9 only
 shares: #2823 this branch edits YI_DESIGN §2's web-search bullet and §7.9 only, not the sections that pull request touches
 shares: #2822 this branch edits YI_DESIGN §2's web-search bullet and §7.9 only, not the sections that pull request touches
 shares: #2817 this branch edits YI_DESIGN §2's web-search bullet and §7.9 only, not the sections that pull request touches
+shares: #2869 this branch edits YI_DESIGN §2's web-search bullet and §7.9 only
+shares: #2868 this branch edits YI_DESIGN §2's web-search bullet and §7.9 only
+shares: #2885 this branch rewrites the web_search description's first sentence for four providers and pages a text address in fetch; that pull request edits the same description block for deferred guides and the Resolver's fields
 growth: +531 src, five seams and four provider dialects; the 20 KB argument cap was written and deleted, since it refused a 34,500-byte and a 120,031-byte argument that tools bound themselves
 raise: crate ai +326, crate cli +13, crate kernel +34, crate loop +52, crate runtime +12, crate tools +91, tests +515, comments +7
 ledger~: web_search (OpenRouter server search) | gated OpenRouter credential | the search model's provider's own server search (OpenRouter + Exa, Anthropic `web_search_20250305`, OpenAI Responses `web_search`, Google grounding), with citations also read from the answer's links; `models.webSearch` else the primary, one warning naming the setting when that provider has no search, and exit 2 only for an explicitly named one that has none
