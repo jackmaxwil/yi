@@ -23,6 +23,8 @@ use yd_ui::win::dispatch;
 
 use super::*;
 
+mod saved;
+
 type Check = Result<(), Box<dyn Error>>;
 
 /// A bash call asks and is answered `allow_once`, recorded from `yi serve` on `faux/faux-1`.
@@ -58,6 +60,11 @@ impl Link for Recorded {
                 shut.shutdown(Shutdown::Both).ok();
             }),
         })
+    }
+
+    /// Played over a socket pair on this machine, as the simulator joins the Mac's daemon.
+    fn far(&self) -> Option<String> {
+        None
     }
 }
 

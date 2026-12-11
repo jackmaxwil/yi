@@ -96,6 +96,12 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
 /// Carries out a command routed to the server: the requests it makes.
 pub fn request(model: &mut Model, run: &Command) -> Vec<Effect> {
     let mut out = Vec::new();
+    // Invariant: offline nothing is asked, so nothing waits to be sent late. A view still
+    // opens and closes a thread: that asks only once the link is up.
+    let view = matches!(run.command, commands::OPEN | commands::CLOSE);
+    if model.wire.offline() && !view {
+        return Vec::new();
+    }
     let at = model.wire.clock(model.now);
     model.wire.run(run, &model.attached.things, at, &mut out);
     out.into_iter().map(Effect::Wire).collect()
@@ -114,6 +120,14 @@ fn local_engine(row: &Value) -> crate::reduce::state::LocalEngine {
         state: text(row, "/state").unwrap_or_default(),
         model: text(row, "/model"),
     }
+}
+
+/// Words the server never took, back in the composer under any already there, a line each.
+fn put_back(prefill: &mut Option<String>, text: &str) {
+    *prefill = Some(match prefill.take() {
+        Some(kept) => format!("{kept}\n{text}"),
+        None => text.to_owned(),
+    });
 }
 
 fn text(result: &Value, at: &str) -> Option<String> {
@@ -214,13 +228,16 @@ impl Wire {
         }
     }
 
-    /// Asks for a thread's whole branch again. Its events pass by until the replay starts.
+    /// Asks for a thread's branch again: a far host only for what this app lacks, beside the
+    /// daemon the whole of it. Its events pass by until the replay starts.
     pub(crate) fn resume(&mut self, id: &ThreadId, at: Millis, out: &mut Vec<Request>) {
+        let far = self.far.is_some();
         let thread = self.thread(id);
         if thread.sync == Sync::Resuming {
             return;
         }
-        let params = request::resume(id, &thread.cwd);
+        let from = if far { thread.cursor } else { 0 };
+        let params = request::resume(id, &thread.cwd, from);
         self.call(request::RESUME, params, at, out);
     }
 
@@ -243,6 +260,15 @@ impl Wire {
         self.link = Link::Down { why, since: at };
         for thread in self.threads.values_mut() {
             thread.sync = Sync::Apart;
+        }
+        // A far daemon asks again on attach; an answer or a queued prompt carried across the
+        // gap could act on a run that moved meanwhile. The prompt's words go back to the composer.
+        if self.far.is_some() {
+            self.asks.clear();
+            for later in std::mem::take(&mut self.later) {
+                put_back(&mut self.thread(&later.thread).prefill, &later.text);
+            }
+            self.stopped.clear();
         }
         let owed: Vec<RequestId> = self.pending.keys().cloned().collect();
         for id in owed {
@@ -434,11 +460,7 @@ impl Wire {
             }
             (Asked::Prompt { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
                 // Several prompts may be lost at once; none of the user's words are dropped.
-                let prefill = &mut self.thread(thread).prefill;
-                *prefill = Some(match prefill.take() {
-                    Some(kept) => format!("{kept}\n{text}"),
-                    None => text.clone(),
-                });
+                put_back(&mut self.thread(thread).prefill, text);
             }
             (Asked::Resume(thread), _) => {
                 // A refusal stands; anything else, the busy worker's code included, may pass.

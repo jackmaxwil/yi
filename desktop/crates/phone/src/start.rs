@@ -15,6 +15,8 @@ use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::win::{Win, dispatch};
 
+use crate::cache;
+
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
 /// The name `initialize` gives the server.
@@ -52,8 +54,19 @@ pub fn setup(win: &mut Win, wake: Waker) {
     let home = std::env::var_os("SIMULATOR_HOST_HOME").map(PathBuf::from);
     if let Some(socket) = socket(rune::extra_args(), home) {
         // An iPhone app starts no process: a host with no daemon running says so.
-        connect(win, Box::new(UnixLink::new(socket, None)), wake);
+        let link: Box<dyn Link> = Box::new(UnixLink::new(socket, None));
+        let link = match folder() {
+            Some(dir) => cache::keep(win, dir, link, yd_sources::server::clock()),
+            None => link,
+        };
+        connect(win, link, wake);
     }
+}
+
+/// Where the saved view lives: the app's own caches, which the system may empty.
+fn folder() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Caches/yi-phone"))
 }
 
 /// Wires the window to a host over `link`; `wake` is called from the client's threads.
@@ -63,6 +76,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     let (sender, inbox) = inbox(move || wake());
     hub.set_inbox(inbox);
+    hub.model.wire.far = link.far();
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,

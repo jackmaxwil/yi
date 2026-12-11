@@ -34,6 +34,9 @@ pub struct LocalEngine {
 pub struct Wire {
     /// Where the socket to the server stands.
     pub link: Link,
+    /// The host the link reaches when it is another machine, as [`crate::wire::client::Link::far`]
+    /// names it; none for this machine's own daemon.
+    pub far: Option<String>,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
     /// Permission asks waiting on the user, oldest first.
@@ -234,6 +237,12 @@ impl Asked {
 }
 
 impl Wire {
+    /// A far host that has not answered: the view is read only and nothing is asked of it,
+    /// since an answer typed now could reach a question settled meanwhile.
+    pub fn offline(&self) -> bool {
+        self.far.is_some() && !matches!(self.link, Link::Up { .. })
+    }
+
     /// The value each option of the next new thread gets: New chat's pick, else the server's.
     pub fn fresh(&self) -> Vec<(String, String)> {
         let picked = |id: &String| self.starting.iter().any(|(option, _)| option == id);
