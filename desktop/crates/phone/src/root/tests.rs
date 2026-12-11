@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime, UserPresenceError};
 use serde_json::Value;
 use yd_core::command::table::{Route, Run as Ran};
 use yd_core::ids::ThreadId;
@@ -108,15 +108,31 @@ impl Phone {
         });
         let rows = rows.collect::<Result<Vec<_>, serde_json::Error>>()?;
         let (heard, said) = channel();
-        let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
-        runtime.poll = Some(poll);
+        let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
         runtime.set_safe_area(INSETS);
         let link = Box::new(Recorded { rows, heard });
         start::connect(&mut runtime.state, link, Arc::new(|| {}));
-        Ok(Self {
+        let mut phone = Self {
             runtime,
             heard: said,
-        })
+        };
+        phone.answer(Ok(()))?;
+        Ok(phone)
+    }
+
+    /// Answers the face check the app has up, as the system would.
+    fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
+        self.frame();
+        self.runtime.resolve_user_presence(said)?;
+        self.frame();
+        Ok(())
+    }
+
+    /// The app goes to the background and comes back.
+    fn away(&mut self) {
+        self.runtime.set_live_visible(false);
+        self.frame();
+        self.runtime.set_live_visible(true);
     }
 
     fn frame(&mut self) {
@@ -294,6 +310,8 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
 fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let mut runtime = Runtime::new(init(), view, (720.0, 1000.0), Env::new(true, 2.0));
     runtime.poll = Some(poll);
+    runtime.frame(1.0 / 60.0);
+    runtime.resolve_user_presence(Ok(()))?;
     runtime.update(|win, _| {
         shown::leave(win);
     });
@@ -303,5 +321,100 @@ fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let list = keyed("phone.list").ok_or("no list")?.rect;
     assert_eq!((list[0], list[2]), (0.0, LIST_W));
     assert!(keyed("phone.back").is_none(), "the grid needs no way back");
+    Ok(())
+}
+
+/// Whether an element keyed `key` is on screen.
+fn shows(runtime: &Runtime<Win>, key: &str) -> bool {
+    let shown = runtime.elements();
+    shown
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn the_app_opens_locked_and_only_a_passed_check_opens_it() -> Check {
+    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(1.0 / 60.0);
+    assert!(runtime.user_presence().is_some(), "opening asks");
+    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, "phone.list"));
+    // The toolkit pinned today answers this on iOS: the app stays shut and says why.
+    for refused in [
+        UserPresenceError::Unavailable,
+        UserPresenceError::NotEnrolled,
+    ] {
+        runtime.resolve_user_presence(Err(refused))?;
+        runtime.frame(1.0 / 60.0);
+        assert!(
+            runtime.user_presence().is_none(),
+            "a refusal does not ask again by itself"
+        );
+        assert!(shows(&runtime, "phone.unlock") && !shows(&runtime, "phone.list"));
+        let [x, y, w, h] = runtime
+            .elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("phone.unlock"))
+            .ok_or("no Unlock")?
+            .rect;
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.user_presence().is_some(), "Unlock asks again");
+    }
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(1.0 / 60.0);
+    assert!(shows(&runtime, "phone.list") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+#[test]
+fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
+    dispatch(
+        &mut phone.runtime.state,
+        Msg::Command(Route::Wire, Ran::new(NEW).on(place)),
+    );
+    phone.until("the session is listed", |model| {
+        state(model, THREAD).is_some()
+    })?;
+    phone.press(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    phone.press(".composer.input")?;
+    phone
+        .runtime
+        .key(KeyEvent::from(Key::Text("run the command".into())));
+    phone.frame();
+
+    phone.away();
+    phone.frame();
+    assert!(phone.runtime.user_presence().is_some(), "coming back asks");
+    assert!(
+        phone.rect(".composer.send").is_err(),
+        "Send is not on screen"
+    );
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.answer(Err(UserPresenceError::Cancelled))?;
+    phone.rect("phone.unlock")?;
+    phone.press("phone.unlock")?;
+    phone.answer(Err(UserPresenceError::Failed("Face not recognized".into())))?;
+    let heard: Vec<Value> = phone.heard.try_iter().collect();
+    let methods: Vec<_> = heard.iter().map(|frame| frame["method"].as_str()).collect();
+    assert_eq!(
+        methods,
+        [Some("initialize"), Some("session/new")],
+        "nothing went out"
+    );
+
+    phone.press("phone.unlock")?;
+    phone.answer(Ok(()))?;
+    phone.press(".composer.send")?;
+    phone.until("the ask arrives", |model| model.wire.asks.len() == 1)?;
+    let heard: Vec<Value> = phone.heard.try_iter().collect();
+    let prompt = heard.first().ok_or("no prompt")?;
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "run the command");
     Ok(())
 }

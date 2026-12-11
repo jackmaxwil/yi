@@ -1,0 +1,124 @@
+//! The lock on the app: until a face or the passcode opens it, the window shows only the lock,
+//! so nothing can be typed, pressed or sent. It shuts when the app opens and when it goes away.
+
+use rune::{El, Tx, UserPresenceError, UserPresenceOptions, col, row, text};
+use yd_ui::theme::look::{BODY, colour};
+use yd_ui::win::{Hub, Win};
+
+/// What the system prompt says under the app's name (Face ID shows its own words instead).
+const REASON: &str = "Unlock Yi";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Lock {
+    /// Ask as soon as the window shows: the app just opened, or came back.
+    #[default]
+    Due,
+    /// The system's check is up; only the answer to this attempt moves the lock.
+    Asking(u64),
+    /// The check did not pass, for this reason; Unlock asks again.
+    Shut(UserPresenceError),
+    Open,
+}
+
+#[derive(Debug, Default)]
+struct Gate {
+    lock: Lock,
+    asked: u64,
+}
+
+/// Whether the window may show the app. A window that never set its lock is shut.
+pub fn open(win: &Win) -> bool {
+    win.local
+        .get::<Gate>(None)
+        .is_some_and(|gate| gate.lock == Lock::Open)
+}
+
+/// Asks once the window shows while the lock is due; true when it asked.
+pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
+    let due = win
+        .local
+        .get_mut::<Gate>(None)
+        .is_some_and(|gate| gate.lock == Lock::Due);
+    let asks = due && tx.window_visible();
+    if asks {
+        ask(win, tx);
+    }
+    asks
+}
+
+/// `App::on_visibility`: going away shuts the lock, and an answer still to come counts for
+/// nothing, so coming back asks again.
+pub fn away(win: &mut Win, visible: bool, _: &mut Tx) {
+    if let (false, Some(gate)) = (visible, win.local.get_mut::<Gate>(None)) {
+        gate.lock = Lock::Due;
+    }
+}
+
+fn ask(win: &mut Win, tx: &mut Tx) {
+    let Some(gate) = win.local.get_mut::<Gate>(None) else {
+        return;
+    };
+    gate.asked = gate.asked.wrapping_add(1);
+    let attempt = gate.asked;
+    gate.lock = Lock::Asking(attempt);
+    tx.request_user_presence(
+        UserPresenceOptions::new(REASON),
+        move |win: &mut Win, said, _| {
+            if let Some(gate) = win.local.get_mut::<Gate>(None)
+                && gate.lock == Lock::Asking(attempt)
+            {
+                // Invariant: only a passed check opens; unavailable and not enrolled stay shut.
+                gate.lock = said.map_or_else(Lock::Shut, |()| Lock::Open);
+            }
+        },
+    );
+}
+
+/// What a person can do about a check that did not pass.
+fn why(error: &UserPresenceError) -> String {
+    match error {
+        UserPresenceError::Cancelled => "Unlock to go on.".to_owned(),
+        UserPresenceError::Unavailable => "This build of Yi cannot ask for Face ID.".to_owned(),
+        UserPresenceError::NotEnrolled => "Set a passcode on this phone to use Yi.".to_owned(),
+        UserPresenceError::LockedOut => {
+            "Face ID is locked. Unlock the phone with its passcode, then here.".to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The window's whole body while the lock is shut: why, and the way to ask again.
+pub fn view(win: &Win, hub: &Hub) -> El {
+    let tokens = &hub.model.tokens;
+    let shut = win
+        .local
+        .get::<Gate>(None)
+        .and_then(|gate| match &gate.lock {
+            Lock::Shut(error) => Some(error),
+            Lock::Due | Lock::Asking(_) | Lock::Open => None,
+        });
+    let unlock = row()
+        .key("phone.unlock")
+        .label("Unlock")
+        .h(44.0)
+        .px(16.0)
+        .center_y()
+        .on_press_tx(ask)
+        .child(text("Unlock").font(BODY).color(colour(tokens.fg)));
+    let words = col()
+        .items_center()
+        .gap(12.0)
+        .child(text("Yi is locked").font(BODY).color(colour(tokens.fg)));
+    let words = match shut {
+        Some(error) => words
+            .child(text(why(error)).font(BODY).color(colour(tokens.dim)))
+            .child(unlock),
+        None => words,
+    };
+    col()
+        .key("phone.lock")
+        .w_full()
+        .h_full()
+        .center()
+        .child(words)
+}

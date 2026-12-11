@@ -20,6 +20,7 @@ use yd_ui::win::{Hub, Win, drain};
 
 use crate::start;
 
+mod lock;
 #[cfg(test)]
 mod tests;
 
@@ -100,7 +101,11 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let narrow = cx.window_size().0 < MIN_WINDOW.w;
-    let body = if shown::fresh(&hub, win.window) {
+    let open = lock::open(win);
+    let body = if !open {
+        // No box or command layer over the lock: nothing under it can be reached.
+        lock::view(win, &hub)
+    } else if shown::fresh(&hub, win.window) {
         list(win, &hub).w_full()
     } else if narrow {
         compact(win, &hub, cx)
@@ -113,8 +118,14 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
             .child(beside.child(grid(win, &hub, cx)))
     };
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = boxes::over(body, &hub, cx);
-    let body = rune_kit::root(body, command_box::layer(win, &hub, cx));
+    let body = if open {
+        rune_kit::root(
+            boxes::over(body, &hub, cx),
+            command_box::layer(win, &hub, cx),
+        )
+    } else {
+        body
+    };
     col()
         .key("root")
         .w_full()
@@ -130,11 +141,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    let asked = lock::poll(win, tx);
     let settled = start::settle(win);
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    settled || drained || shown || rested
+    asked || settled || drained || shown || rested
 }
 
 pub fn app() -> App<Win> {
@@ -145,4 +157,5 @@ pub fn app() -> App<Win> {
         poll: Some(poll),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
     })
+    .on_visibility(lock::away)
 }
