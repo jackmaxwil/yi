@@ -12,6 +12,7 @@ pub struct HudInput {
     pub plan: Option<PlanProgress>,
     pub todos: Option<TodoList>,
     pub refusal: Option<yi_types::plan_row::Change>,
+    pub drops: crate::planpanel::Drops,
     pub width: usize,
     pub live: bool,
     pub steering: Vec<String>,
@@ -55,6 +56,7 @@ pub(crate) fn input(
         plan: app.plan_progress.clone(),
         todos: app.todos.clone(),
         refusal: app.plan_rows.refusal.clone(),
+        drops: crate::planpanel::drops_state(app.todos_at.map(|at| app.clock.since(at))),
         width: app.width,
         live: app.running,
         steering: app.steering.clone(),
@@ -81,7 +83,15 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
         None => None,
     };
     let panel = (input.todos.as_ref())
-        .map(|list| crate::planpanel::lines(list, input.refusal.as_ref(), input.width, theme))
+        .map(|list| {
+            crate::planpanel::lines(
+                list,
+                input.refusal.as_ref(),
+                input.width,
+                theme,
+                input.drops,
+            )
+        })
         .unwrap_or_default();
     let plan = input.plan.as_ref().filter(|_| panel.is_empty());
     let header = match (header, plan) {

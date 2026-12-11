@@ -101,7 +101,16 @@ fn earlier() -> Result<Vec<TodoPhase>, Box<dyn Error>> {
 }
 
 fn panel(list: &TodoList, refusal: Option<&Change>, width: usize) -> Vec<String> {
-    let lines = yi_tui::planpanel::lines(list, refusal, width, &theme());
+    panel_at(list, refusal, width, yi_tui::planpanel::Drops::Fresh)
+}
+
+fn panel_at(
+    list: &TodoList,
+    refusal: Option<&Change>,
+    width: usize,
+    drops: yi_tui::planpanel::Drops,
+) -> Vec<String> {
+    let lines = yi_tui::planpanel::lines(list, refusal, width, &theme(), drops);
     common::flat_trimmed(&lines)
 }
 
@@ -477,6 +486,81 @@ fn a_dropped_row_of_an_open_group_says_why() -> TestResult {
     Ok(())
 }
 
+/// Dies with a bulk drop holding the screen: past two rows the panel names what it kept and the
+/// call that lists the rest, and once the drop is no longer news the rows go and the count stays.
+#[test]
+fn a_bulk_drop_stops_at_two_rows_and_closes_on_its_own() -> TestResult {
+    let mut items = fix(0, TodoStateName::Pending)?;
+    for at in 0..5_usize {
+        let mut gone = row(
+            format!("Close step {at} of the old list").as_str(),
+            TodoStateName::Abandoned,
+        )?;
+        gone.note = Some(Note::new(format!("Waits on step {at}"))?);
+        items.push(gone);
+    }
+    let list = list(vec![phase("Fix", items)?]);
+    let shown = panel(&list, None, 120);
+    assert_eq!(
+        shown.iter().filter(|row| row.contains("Dropped")).count(),
+        2,
+        "{shown:#?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.contains("[…] 2 of 5 dropped · drops cap 2 · /plantree")),
+        "{shown:#?}"
+    );
+    let closed = panel_at(&list, None, 120, yi_tui::planpanel::Drops::Closed);
+    assert_eq!(
+        closed.iter().filter(|row| row.contains("Dropped")).count(),
+        0,
+        "{closed:#?}"
+    );
+    assert!(
+        closed
+            .iter()
+            .any(|row| row.contains("[…] 0 of 5 dropped · closed after 5s · /plantree")),
+        "{closed:#?}"
+    );
+    assert_eq!(
+        closed.len(),
+        2,
+        "a closed drop costs the header one row: {closed:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with the window off by a moment: a drop keeps its rows until `DROPS_FOR` and never past
+/// it, and a list that arrived before this frame keeps none.
+#[test]
+fn dropped_rows_close_at_the_window() {
+    use std::time::Duration;
+
+    use yi_tui::planpanel::{DROPS_FOR, Drops, drops_state};
+
+    assert_eq!(
+        drops_state(None),
+        Drops::Closed,
+        "a replayed list has no window"
+    );
+    assert_eq!(
+        drops_state(Some(Duration::from_millis(1))),
+        Drops::Fresh,
+        "a drop a moment old is news"
+    );
+    assert_eq!(
+        drops_state(Some(DROPS_FOR.saturating_sub(Duration::from_millis(1)))),
+        Drops::Fresh,
+        "the last moment of the window still shows the rows"
+    );
+    assert_eq!(
+        drops_state(Some(DROPS_FOR)),
+        Drops::Closed,
+        "at the window the rows are gone"
+    );
+}
 /// Dies with the panel's step left on screen after the refusal is answered: a later plan call
 /// that refuses nothing clears it from the screen a session draws.
 #[test]

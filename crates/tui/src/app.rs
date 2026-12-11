@@ -70,6 +70,9 @@ pub struct App {
     pub(crate) plan_tree: Option<crate::plantree::PlanTreeView>,
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
+    /// When the todo list last moved; a dropped row's place is held for `DROPS_FOR` of this
+    /// clock, not the wire.
+    pub(crate) todos_at: Option<Instant>,
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
@@ -246,6 +249,7 @@ impl App {
             plan_tree: None,
             plan_progress: None,
             todos: None,
+            todos_at: None,
             plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
@@ -487,12 +491,27 @@ impl App {
     pub fn sync_port(&mut self, port: Option<&dyn SessionPort>) {
         self.plan_progress = port.and_then(|port| port.plan_progress());
         let todos = port.and_then(|port| port.todo_list());
+        if todos != self.todos {
+            self.todos_at = Some(self.clock.now());
+        }
         if let Some(claims) = port.and_then(|port| port.claims(todos != self.todos)) {
             self.claims = claims;
         }
         self.todos = todos;
     }
 
+    /// The wake that gives a dropped row's place back; none once the window is out, so an idle
+    /// screen is never polled for a frame nothing changes.
+    pub fn drops_wake(&self) -> Duration {
+        let Some(at) = self.todos_at else {
+            return Duration::MAX;
+        };
+        let age = self.clock.since(at);
+        match age < crate::planpanel::DROPS_FOR {
+            true => crate::planpanel::DROPS_FOR.saturating_sub(age),
+            false => Duration::MAX,
+        }
+    }
     pub fn mode(&self) -> TranscriptMode {
         self.mode
     }
@@ -878,7 +897,8 @@ pub fn run_tui(
             .min(
                 app.reveal_wake()
                     .min(app.assist_wake())
-                    .min(app.suggest_wake()),
+                    .min(app.suggest_wake())
+                    .min(app.drops_wake()),
             )
             .min(
                 control

@@ -1,0 +1,10 @@
+#! solo --size 100x34 --faux scripts/proof/tui_see/drops.jsonl
+# Five steps dropped in one call: two rows while the drop is news, then the count row alone.
+# The clock is real here, so the close lands only because the frame scheduler wakes for it.
+wait-frame 5000 faux-1
+type plan the greet change
+key enter
+wait-frame 30000 Dropped  open the editor
+wait-frame 30000 0 of 5 dropped
+snap closed
+quit
