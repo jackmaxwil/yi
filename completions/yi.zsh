@@ -26,12 +26,14 @@ _yi() {
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
         'attach:carry stdin and stdout to the daemon on this machine, for ssh'
+        'host:pair with a host by its code, forget it, or connect to it'
+        'relay:join paired hosts and laptops by rendezvous id; holds no keys'
         'worker:swap a running worker for a fresh binary'
         'bind:bind this checkout to the machine its sessions live on'
         'console:open the workspace shell'
         'tui:open the solo terminal UI'
         'version:print the version'
-        'daemon:put a daemon on a machine over ssh, upgrade it, show its state, or remove it'
+        'daemon:put a daemon on a machine over ssh, upgrade, show or remove it; on a host, show a pairing code or the relay status, or unpair a client'
         'update:replace this install from the latest release'
         'plugin:list, add, remove or sync pinned programs'
         'local:install, start, stop or remove a local inference engine'
@@ -71,6 +73,7 @@ _yi() {
         '--accept-kernel-loss[with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back]'
         '--socket[daemon socket path]:path:_files'
         '--on[console: join the daemon on this ssh host, or local; needs --cwd there]:host:_hosts'
+        '--relay[with serve: wait at the relay so paired laptops reach this daemon]'
         '--headless[drive the tui or console without a terminal]'
         '--lanes[claim a lane in a headless or cassette run]'
         '--solo[bare yi opens the tui, not the console]'
@@ -102,6 +105,8 @@ _yi() {
         rest)
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
+                host) _values 'subcommand' pair forget connect ;;
+                daemon) _values 'subcommand' pair status unpair ;;
                 worker) _values 'subcommand' replace ;;
                 daemon) _values 'subcommand' send status upgrade remove checkout ;;
             esac

@@ -736,6 +736,22 @@ pub struct AcpOpenResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/unpair` params: the paired device whose live connections close; `name` is required.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpUnpairParams {
+    pub name: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/unpair` result: how many live connections of that device were closed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpUnpairResult {
+    pub closed: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `_yi/worker_replace` params: the root whose worker moves to `binary`, or neither for the whole
 /// server onto the file at its own path; one alone is refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
