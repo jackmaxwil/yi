@@ -6,6 +6,7 @@ shares: #2864 the lock wraps the phone's one root view and its poll, and its tes
 shares: #2863 the lock wraps the phone's one root view and its poll, and its tests drive the app the phone root tests drive
 shares: #2862 the lock wraps the phone's one root view and its poll, and its tests drive the app the phone root tests drive
 shares: #2858 the lock wraps the phone's one root view and its poll, and its tests drive the app the phone root tests drive
+shares: #2884 the lock wraps the phone's one root view and its poll, and its tests drive the app the phone root tests drive
 ---
 The phone app is locked behind the system's own face check. It asks when it opens and again each
 time it comes back from the background. Until a face or the passcode passes, the window shows only
