@@ -69,6 +69,7 @@ pub(crate) struct FrontEnd {
     pub(crate) suggester: std::sync::Mutex<Option<Arc<crate::suggest::Suggester>>>,
     pub(crate) shower: std::sync::Mutex<Option<Shower>>,
     pub(crate) lent: std::sync::Mutex<Vec<String>>,
+    pub(crate) trial: Arc<crate::lane::trial::Slot>,
     pub(crate) handoff: Arc<crate::handoff::Seat>,
 }
 

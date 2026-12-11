@@ -11,7 +11,7 @@ needs: source
 
 # self-repair
 
-Yi fault → quote it → cheapest layer → side lane → test red → fix → green → draft pull request → block on it
+Yi fault → quote it → cheapest layer → side lane → test red → fix → green → draft pull request → ask to run on it, or block on it
 
 Your prompt's `Yi source:` line names a checkout of Yi's code. No such line:
 this skill does not apply; go back to `yi://skills/unblock`, last row.
@@ -85,10 +85,30 @@ it ready and never merge it.
 Search open pull requests first: a second session meeting the same fault
 waits on the first one's pull request.
 
-## 7. Carry on
+## 7. Ask to run on it
+
+Only when the task cannot go on without the fix, the fix is a build, you are
+the root session and a person is attending:
+
+```python
+r = await rlm.host_request("image.trial", {"lane": "<the lane's path>"})
+```
+
+Yi's host checks that the lane is committed and clean, measures the change
+against main itself, and asks the user one question. A yes builds that commit
+and restarts this project on it once no turn is running: end the turn when
+the call returns, and you are woken on the new build. A no, a refusal or a
+failed build changes nothing; go on to step 8.
+
+Never asked for a change to the safety code, from a child, or unattended:
+those end at the pull request.
+
+## 8. Carry on
 
 Block the original todo `on external` with the pull request in its note, and
-work the parts of the task that do not need the fix. Say in your answer what
+work the parts of the task that do not need the fix. On a trial build, say so
+in your answer: `/reload project` returns to the installed build, and the
+pull request is what makes the fix permanent. Say in your answer what
 was blocked, that the cause was Yi, and which pull request fixes it.
 
 If the fault also left something behind (a lock, a half-written file), the

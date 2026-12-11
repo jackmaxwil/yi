@@ -673,6 +673,8 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     crate::lease::spawn_expiry(&host);
     host.register(&mut registry);
     register_recipe_approval(&mut registry, wiring.broker.clone());
+    let (broker, root) = (wiring.broker.clone(), wiring.parent_link.is_none());
+    crate::lane::trial::register(&mut registry, broker, session.trial_slot(), root);
     crate::mailbox::register_receive(session, &host, &mut registry);
     let environment = crate::environment::hook(session, &wiring, Arc::clone(&host));
     session.set_environment(environment);

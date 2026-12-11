@@ -11,7 +11,6 @@ use yi_types::mail::Envelope;
 
 use crate::method::params_of;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
-
 mod client;
 pub(crate) mod handover;
 mod host;
@@ -26,7 +25,6 @@ mod show;
 mod turns;
 use mail::SUPERVISOR;
 use turns::{opt_in, readers, without_turn};
-
 pub struct DaemonOptions {
     pub socket: PathBuf,
     /// Arguments forwarded to every worker after `acp` (model, session-dir,
@@ -171,7 +169,6 @@ impl SessionEntry {
         }
     }
 }
-
 fn ledger_path(socket: &std::path::Path) -> PathBuf {
     socket.with_extension("ledger.json")
 }
@@ -275,7 +272,7 @@ pub(crate) struct Supervisor {
     pub(crate) options: DaemonOptions,
     ledger: std::sync::mpsc::Sender<DaemonLedger>,
     pub(crate) workers: HashMap<String, Worker>,
-    clients: HashMap<ClientId, mpsc::Sender<String>>,
+    pub(crate) clients: HashMap<ClientId, mpsc::Sender<String>>,
     pub(crate) sessions: HashMap<String, SessionEntry>,
     woken: HashSet<(String, String)>,
     requests: HashMap<u64, ClientRequest>,
@@ -593,11 +590,13 @@ impl Supervisor {
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;
+                } else if self.swap_restoring(&root, generation) {
+                    self.fall_back(&root, "it exited before restoring").await;
                 } else if self.serves(&root, generation) {
                     self.handle_worker_closed(root);
                 }
             }
-            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage),
+            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage).await,
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
             Input::Upgrade(_) | Input::Shutdown => {}
@@ -996,7 +995,6 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         code
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

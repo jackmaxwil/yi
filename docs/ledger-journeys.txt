@@ -887,6 +887,13 @@ fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
 skills: catalog ladder, `$name`, Yi's triggered skills | `ext_e2e::a_skill_that_needs_the_source_lists_only_when_one_is_configured`
 todo tool + loop coupling | `todo_e2e::a_plain_block_on_the_user_points_at_the_unblock_skill` (T0)
 todo tool + loop coupling | `plan_ops::refusals::a_plain_block_on_the_user_under_a_plan_points_at_the_unblock_skill` (T0)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_held_replace_answers_with_what_it_waits_on_and_swaps_when_the_turn_ends` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_trial_wakes_the_session_that_asked_and_shows_in_update_status` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_trial_that_cannot_serve_puts_the_project_back_on_the_installed_build` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_handover_drops_a_trial_and_keeps_a_plain_override` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial::an_approved_trial_builds_the_commit_shown_and_hands_it_over`
+daemon (ACP-router supervisor + worker/root) | `trial::a_child_and_an_unattended_run_are_refused_before_anyone_is_asked` (T0)
+daemon (ACP-router supervisor + worker/root) | `trial::a_change_to_safety_code_is_never_tried` (T0)
 console joined to another machine | `drive::a_console_joined_to_another_daemon_says_what_it_cannot_show` (T0)
 daemon on another host | `daemon_send::a_send_installs_starts_and_records_and_a_rerun_changes_nothing` (T2)
 daemon on another host | `daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build` (T2)

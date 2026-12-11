@@ -143,6 +143,7 @@ mod todo_hint;
 mod todo_mirror;
 mod todo_ride;
 mod tree_verbs;
+mod trial;
 mod undo_to;
 #[path = "support/upstream.rs"]
 mod upstream;

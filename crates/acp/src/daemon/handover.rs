@@ -23,7 +23,7 @@ use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 const READY: Duration = Duration::from_secs(RESTORE_TIMEOUT.as_secs() + 30);
 /// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
 /// idle before its worker stops counting it as running, and some blockers end with no report.
-const RETRY: Duration = Duration::from_secs(2);
+pub(crate) const RETRY: Duration = Duration::from_secs(2);
 const RESTARTING: &str = "the server is restarting onto a new build; nothing was sent; retry";
 
 use yi_runtime::image::Stamp;
@@ -324,7 +324,10 @@ impl Supervisor {
             None => format!("{path} is still the file the server started from"),
         });
         let mut moved: Vec<String> = (self.swap.binaries.iter())
-            .map(|(root, binary)| format!("project {root} runs {}", binary.display()))
+            .map(|(root, binary)| match self.swap.trials.get(root) {
+                Some(trial) => format!("project {root} runs {}", trial.label()),
+                None => format!("project {root} runs {}", binary.display()),
+            })
             .collect();
         moved.sort_unstable();
         rows.extend(moved);
@@ -587,11 +590,11 @@ pub(crate) async fn restore(
 
 /// A file that cannot start, or cannot read the user's config, is refused before anything is
 /// retired.
-async fn probe(image: &Path) -> Result<(), String> {
+pub(crate) async fn probe(image: &Path) -> Result<String, String> {
     let path = image.to_path_buf();
     let answered = tokio::task::spawn_blocking(move || yi_runtime::image::version(&path)).await;
     let why = match answered {
-        Ok(Ok(_)) => return Ok(()),
+        Ok(Ok(version)) => return Ok(version),
         Ok(Err(why)) => why,
         Err(error) => error.to_string(),
     };
@@ -681,9 +684,7 @@ async fn attempt(
     }
     let stamp = sup.swap.image.stale();
     if sup.swap.probed != stamp {
-        probe(sup.swap.image.path())
-            .await
-            .map_err(|why| (why, Then::Remember))?;
+        let _version = (probe(sup.swap.image.path()).await).map_err(|why| (why, Then::Remember))?;
         sup.swap.probed = stamp;
     }
     let ask = json!({"inventory": true, "acceptKernelLoss": accept});
@@ -725,6 +726,10 @@ async fn attempt(
         reaccept(sup, served, stop)?;
         return Err(refusal);
     }
+    let trials = std::mem::take(&mut sup.swap.trials);
+    sup.swap
+        .binaries
+        .retain(|root, _| !trials.contains_key(root));
     let record = DaemonHandover {
         roots: (answers.iter())
             .filter(|(_, frame)| frame.pointer("/result/prepared") == Some(&json!(true)))

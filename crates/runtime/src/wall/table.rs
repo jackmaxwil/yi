@@ -401,6 +401,7 @@ pub static ROWS: &[Row] = &[
     all("compact.status", Inert("reports this session's own context size")),
     all("program.done", Inert("reports this kernel program's end to its own session")),
     all("recipe.approve", Inert("asks the person to approve a recipe's planned proofs")),
+    all("image.trial", Inert("asks the person, then the host builds a lane of Yi's own source")),
     row(Effect::Fork.name(), Checked, Checked, NOTHING),
     all(Effect::Container.name(), CONTAINER),
     row(Effect::LaneRemote.name(), Inert("moves only the lane's own refs; it opens no file of the checkout"), Inert("writes only the lane's refs on its remote"), Checked),
