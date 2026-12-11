@@ -1,4 +1,6 @@
 ---
+version: 0.1395.0
+decisions: D845
 issue: Closes #2795
 decision: Claude Code tool hooks leave Yi, and attaching to a daemon on another machine and placing a child there over SSH enter its scope; YI_DESIGN §1.2 lists the hooks as left and narrows the placement exclusion to a VM, a cloud, and a kernel or agent loop inside a container, and the wall table loses its `effect:hook` row with them | §1.2 lets a top-level feature in only when one leaves in the same commit, and remote attach (#2764) is the first change that puts work on another machine; asked which feature should leave, the owner answered "remove claude code hooks" | restore `crates/runtime/src/claude_hooks/`, `crates/runtime/src/permission/hooked.rs`, `crates/cli/src/mcp_hooks.rs`, their call sites, tests and fixtures from this change's parent, and put the placement clause and the hooks entry in §1.2 back as they were
 ledger-: Claude Code tool hooks

@@ -1,4 +1,6 @@
 ---
+version: 0.1415.0
+decisions: D859
 issue: Closes #2831
 cut: none desktop/docs/deps.md
 decision: a phone and tablet app is in scope as a second app inside `desktop/`, sharing Desktop's model, panes and wire client; §1.2 keeps excluding any GUI outside `desktop/` (amends D603) | the owner asked for Yi on iPhone and iPad (#2826), and the pinned Rune revision already carries an iOS shell, so the second client is one crate over the code Desktop already gates | delete `desktop/crates/phone` and the two iOS targets in `desktop/deny.toml`

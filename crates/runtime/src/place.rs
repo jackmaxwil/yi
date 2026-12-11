@@ -125,6 +125,7 @@ pub(crate) struct Place {
     root: PathBuf,
     broker: Option<Arc<PermissionBroker>>,
     boxes: Arc<Mutex<Boxes>>,
+    store: hosts::Store,
     swept: Arc<AtomicBool>,
     staged: Arc<AtomicU64>,
 }
@@ -379,6 +380,7 @@ impl Place {
         cwd: PathBuf,
         home: &Path,
         broker: Option<Arc<PermissionBroker>>,
+        store: hosts::Store,
     ) -> Self {
         let boxes = Boxes {
             program: program.clone(),
@@ -391,6 +393,7 @@ impl Place {
             root: home.join(".yi").join("place"),
             broker,
             boxes: Arc::new(Mutex::new(boxes)),
+            store,
             swept: Arc::new(AtomicBool::new(false)),
             staged: Arc::new(AtomicU64::new(0)),
         }
@@ -526,7 +529,7 @@ impl Place {
     }
 
     fn up(&self, payload: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-        let spec = spec_of(payload)?;
+        let spec = spec_of(payload, &hosts::default_host((self.store)().as_ref()))?;
         self.sweep_once();
         {
             let boxes = lock(&self.boxes)?;
@@ -909,13 +912,18 @@ impl Place {
 
 pub(crate) fn register(
     registry: &mut crate::kernel::HostRegistry,
+    session: &crate::AgentSession,
     wiring: &crate::wiring::RuntimeWiring,
 ) {
     let (cwd, broker) = (wiring.cwd.clone(), wiring.broker.clone());
-    register_with(
-        registry,
-        &Place::new(Program::default(), cwd, &wiring.home, broker),
+    let place = Place::new(
+        Program::default(),
+        cwd,
+        &wiring.home,
+        broker,
+        session.store_handle(),
     );
+    register_with(registry, &place);
 }
 
 pub(crate) fn register_with(registry: &mut crate::kernel::HostRegistry, place: &Place) {
@@ -1006,6 +1014,7 @@ esac
             dir.to_path_buf(),
             dir,
             None,
+            Arc::new(|| None),
         ))
     }
 
@@ -1037,7 +1046,7 @@ esac
             json!({"image": "alpine", "ports": [[8080, 0]]}),
             json!({"image": "alpine", "env": {"A B": "1"}}),
         ] {
-            assert!(spec_of(&map(bad.clone())).is_err(), "{bad}");
+            assert!(spec_of(&map(bad.clone()), "local").is_err(), "{bad}");
         }
         assert!(
             under_tmp("/tmp/x")
@@ -1251,7 +1260,13 @@ esac
         let probe = yi_tools::host_command(PROGRAM, Path::new(".")).ok()?;
         drop(probe);
         let dir = scratch("live").ok()?;
-        Some(Place::new(Program::default(), dir.clone(), &dir, None))
+        Some(Place::new(
+            Program::default(),
+            dir.clone(),
+            &dir,
+            None,
+            Arc::new(|| None),
+        ))
     }
 
     #[test]
@@ -1341,7 +1356,13 @@ cd "$(dirname "$0")/rhome" && HOME="$PWD" exec sh -c "$script"
         let local = dir.join("boxlite");
         std::fs::write(&local, FAKE)?;
         std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755))?;
-        let place = Place::new(Program::at(local, Some(ssh)), dir.clone(), &dir, None);
+        let place = Place::new(
+            Program::at(local, Some(ssh)),
+            dir.clone(),
+            &dir,
+            None,
+            Arc::new(|| None),
+        );
         let refused = place.up(&map(
             json!({"image": "alpine", "name": "far", "on": "build1", "network": false}),
         ));

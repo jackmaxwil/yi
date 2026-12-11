@@ -1,4 +1,5 @@
 ---
+version: 0.1378.0
 issue: Refs #2369
 ledger+: desktop app | it draws on the Rune fork rebased onto upstream `f879114b5`, whose pacing holds 120 Hz for frames well under a refresh, a busy Mac's `Fair` thermal state included (`display_link_machine::tests::frames_well_under_a_refresh_keep_every_120hz_tick_whatever_their_submit_time`, `just feel-live`, T0)
 ---

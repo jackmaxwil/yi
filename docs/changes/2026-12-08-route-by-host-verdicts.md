@@ -1,4 +1,6 @@
 ---
+version: 0.1389.0
+decisions: D833, D834, D835, D836, D837
 issue: Closes #2777
 growth: +705 measured with #2758's +83 below it, 42 of it the stats switch count and the host-cost split, kept because both are what the owner reads a host's verdict from: the host book is one rule table where three drills beside each other would each carry their own caps; weighed for deletion and cut: a timeout fault (a timed-out request names no host), a slow-host rule (no data shows one yet), a separate in-process book shared across sessions (the sibling-ledger read covers the daemon and a new process alike), a `--by host` stats mode beside `--by upstream` (the key changed instead), and a footer of holds in `yi stats`; kept: the price preference, which the owner's "sticky providers when it meets our criteria" asks for
 raise: tests +604, comments +55, crate ai +63, crate cli +30, crate runtime +529

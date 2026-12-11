@@ -116,7 +116,7 @@ pub const SCENES: &[Scene] = &[
     Scene {
         name: "shell/thread-list",
         stage: Stage::View(thread_list),
-        setup: mockup,
+        setup: listed_only,
     },
     Scene {
         name: "shell/new-chat",
@@ -125,11 +125,17 @@ pub const SCENES: &[Scene] = &[
     },
 ];
 
-/// The list alone at a phone's size, with no git feed behind it.
+/// The mockup's threads and nothing else: no git feed, so no `CHANGES` table.
+fn listed_only(hub: &mut Hub) {
+    played(hub, MOCKUP);
+    yd_ui::shown::pick(hub, MAIN, ThreadId::new(SHOWN));
+}
+
+/// The list alone, filling its window; `tools/harness/scenes.py` renders it at 390 by 844.
 fn thread_list(win: &Win, hub: &Hub, _: &mut Cx<Win>) -> El {
     col()
-        .w(390.0)
-        .h(844.0)
+        .w_full()
+        .h_full()
         .child(yd_panes::thread_list::view(win, hub, |_| None))
 }
 

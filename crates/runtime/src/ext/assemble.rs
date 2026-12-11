@@ -276,14 +276,19 @@ impl PromptState {
     }
 }
 
+/// The marks that reorder how a row reads, so a name or a model's text can pass for another.
+pub fn bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// External text cannot close its fence, forge a trust label or split a cached block. Incident:
 /// escaping before stripping let `<<\0<` re-form the sentinel; strip first, escape last.
 pub(crate) fn sanitize(text: &str) -> std::borrow::Cow<'_, str> {
     // Incident: a bidi override reads a hostile filename backwards in a row or an ask.
-    let hidden = |ch: char| {
-        (ch.is_control() && ch != '\n' && ch != '\t')
-            || matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-    };
+    let hidden = |ch: char| (ch.is_control() && ch != '\n' && ch != '\t') || bidi_control(ch);
     let clean =
         |text: &str| escape_sentinel(&text.chars().filter(|ch| !hidden(*ch)).collect::<String>());
     if text.contains(FENCE_SENTINEL) || text.chars().any(hidden) {
