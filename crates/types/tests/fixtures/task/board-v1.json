@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "nextId": 4,
+  "tasks": [
+    {
+      "id": "task1",
+      "kind": "shell",
+      "subject": "cargo build --profile dist -p yi-cli",
+      "state": "open",
+      "run": "48213-1765076940000",
+      "openedAt": 1765076940123,
+      "at": 1765076940123,
+      "reference": {"shell": {"job": 7}},
+      "todo": "build the dist profile"
+    },
+    {
+      "id": "task2",
+      "kind": "child",
+      "subject": "sweep the silent caps",
+      "state": {"settled": "completed"},
+      "run": "48213-1765076940000",
+      "openedAt": 1765076941000,
+      "at": 1765076999000,
+      "reference": {"child": {"id": "01a04c94-7f6e", "name": "sweeper"}}
+    },
+    {
+      "id": "task3",
+      "kind": "mcp",
+      "subject": "a kind this build does not know",
+      "state": "draining",
+      "run": "48213-1765076940000",
+      "openedAt": 1765076942000,
+      "at": 1765076942000,
+      "reference": "somewhere else",
+      "server": "filesystem"
+    }
+  ],
+  "evicted": 2
+}

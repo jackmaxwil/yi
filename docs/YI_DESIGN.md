@@ -306,8 +306,9 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
 - Credentials: env key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
   `GEMINI_API_KEY`, `FIREWORKS_API_KEY`), else the yi-oauth store; OAuth refreshes before use,
   falling back to disk.
-- Retry before the response body only: 408, 409, 429, 5xx, transport errors; 3 attempts, 300 s
-  wall; `retry-after(-ms)` if ≤ 60 s, else 0.5 s·2ⁿ ≤ 8 s, no jitter. A
+- Retry before the response body only: 408, 409, 429, 5xx, transport errors, and an OpenRouter
+  402 whose `metadata.reason` is `in_flight_budget_exhausted` and that names a wait; 3
+  attempts, 300 s wall; `retry-after(-ms)` if ≤ 60 s, else 0.5 s·2ⁿ ≤ 8 s, no jitter. A
   server wait past 60 s or `x-should-retry: false` ends the turn stamped `retry refused:`, which
   the loop reads as final; `x-should-retry: true` retries any status.
 - A read timeout is the model's `readTimeoutSecs` (default 60 s) and bounds one read, so an idle
@@ -796,11 +797,11 @@ A persistent IPython process per session that reaches the host only through host
 - A reply is `{url, text, hash, servedBy}`, logged in `FetchLog`, which writes a `fetch` session
   row only when an address's hash moved. `offset`/`limit` page
   `local` by bytes on char boundaries, `history` by entries, `kernel` by chars, adding
-  `next_offset` (null at the end); a zero `limit`, a non-integer, or another scheme is refused.
+  `next_offset` (null at the end); an `offset` alone reads at most 51,200 and says so; a zero `limit`, a non-integer, or another scheme is refused.
 
 | scheme | path | serves |
 |---|---|---|
-| `local` / `user` | `<path>` / `<n>` | a workspace or spill file / the n-th user-attributed message |
+| `local` / `user` | `<path>` / `<n>` | a workspace or spill file, or a folder's names (folders first, a `/` after each; `local://.` is the workspace; an entry `deny_read` or the read gate covers is counted in a `[…]` row, never named); anything else, a pipe or a device, is refused before it is opened / the n-th user-attributed message |
 | `kernel` | `<agent>/<var>` | a member's variable: repr ≤ 8192 chars, or dilled into the family dir |
 | `plan` / `agent` | `<id>[/<slug>]` / `<name>` | a plan via its journal (§13) / a live child's transcript, else its reap pin |
 | `history` | `<agent>[/<entry>\|/tail/N\|/since/<seq>][/custom/<type>]` | a transcript; `self` is the reader's; a root session's id (its file is `<created>_<id>.jsonl` exactly) resolves in any repository; only once no id along the path opens one, a name (its name fact, else its first prompt's title, case aside and spaces read as dashes) resolves in this repository first and then any other, and `<root>/<child>[/…]` a child per level by the name or id its parent's `custom{child}` trail records; a name several sessions carry is refused listing up to 8 `history://<id>` addresses with their repositories; the wall judges the session's id and name as well as the address as written, a history wall turns names and `root/child` off with a `Denied` that says so, and a reader's desk says it opens only itself and its parent |
@@ -1288,13 +1289,17 @@ schema, upstream `schema/v2/schema.json` at tag v1.17.0, vendored under
 `crates/cli/tests/fixtures/acp-v2/` beside the older `schema-v2.0.0-alpha.5` file (D351, whose
 hand-rolled subset the crate supersedes): every frame a faux session emits must pass it, with no custom root field and no
 `other` value outside `_`. Yi's own fields on a standard shape ride `_meta.yi`. `initialize` advertises `session: {delete: {}}`; below version 2 it fails −32602,
-an unknown method −32601, bad JSON −32700.
+an unknown method −32601, bad JSON −32700. Both sides send `_meta.yi{version, revisions}` (`AcpHello`) at
+`initialize`: the Yi version and the `_yi/*` revisions they speak (`REVISIONS`; none named is
+revision 1). A daemon refuses a client sharing none −32602, and the console refuses such a daemon
+and stops redialing, both with one sentence naming both versions and where to run `yi update`.
 
 | Method | Side | What |
 |---|---|---|
 | `initialize`, `session/new`, `session/resume{replayFrom?}`, `session/list` | both | The daemon routes new/resume by cwd and lists from its ledger without a cwd |
 | `session/prompt`, `session/cancel`, `session/close`, `session/delete`, `session/set_config_option` | worker | A prompt is answered `{messageId}` once it is inserted, the id its `user_message` carries; a busy session queues it as a follow-up (§4.3) under the same lock that decides whether to start, so queue order is send order, and answers at once with `{messageId, queuePlace}` (1 is next after the running turn), a close then drops it unrun without a second answer; a client-chosen `_meta.yi.requestId` (at most 256 bytes) makes a resend safe: a repeat is answered with the first answer and inserts nothing, from the worker's memory or, after a restart, from the `custom{prompt_request}` record written once that prompt's `user_message` is saved, and the console resends an unanswered prompt under its id on the next link; text and `resource_link` blocks reach the model; config writes carry `type: "id"`, config ids `mode`, `model`, `thought_level` |
 | `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9), judged as the model's `ipython` call is, ask included; tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain; a session slash verb |
+| `_yi/read{address, offset?, limit?}` | worker | A far client's one read: an address served by the session's own resolver (§10) and judged by the same permission decision as the model's `read` call, except that it never asks: a verdict that would ask refuses, naming why, and a session with no broker refuses every read; its wall refuses by name, a folder whose refusal is only a key store below it says to list its subfolders one at a time, and a `local://` folder answers its listing; the text keeps the cut row the model reads and `next` is the `offset` that reads on; it writes no fetch-log row |
 | `_yi/slash` `update`, `update status`, `reload project`, `reload all` | daemon | Answered by the server before routing, as `{text}`: `update` runs `<own path> update` as a child in its own process group with `YI_SERVED_WORKER` set, one at a time (a second is refused by name), relays each line as a `_yi/notice` to the asking session (400 characters a line, 200 lines a run, each cap a `[…]` row), kills the group past 600 s, answers a failure with its status and last lines, and when the file at its path changed upgrades as `{}` does; while it runs every other upgrade trigger is held; `status` names the server's build, file and held upgrade and the asking client's `clientInfo` build; `reload project` is `_yi/worker_replace {cwd}`; `reload all` hands over even onto an unchanged file, refused rather than held on a blocker; `--accept-kernel-loss` on any; any other word answers the usage line. A pane resumed after `reload project` or a server move is told so after its replay. Plain `reload` goes to the worker and runs in one step on its request loop: the worker's job and ask blockers and that session's, its kernel saved, loaded again from disk, then `_yi/worker_replaced` to its clients and `session … loaded again from disk` after the next resume's replay; a session with its own system text refuses |
 | `_yi/heartbeat`, `_yi/goal`, `_yi/steer`, `_yi/rewind`, `_yi/todo`, `_yi/plan`, `_yi/child_answer`, `_yi/child_replay`, `_yi/child_abort` | worker | Solo verbs over the wire (§4, §11, §13, §15) |
 | `_yi/fork{entryId, position}` | worker | A new session branched `before` an entry (answered with the prompt to ask again in `_meta.yi.prefill`) or `at` it, attached beside the source, which keeps its own branch; any other position is refused by name (`AcpForkParams`) |

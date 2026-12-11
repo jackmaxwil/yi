@@ -769,7 +769,43 @@ fn a_mid_stream_error_chunk_names_the_upstream_and_the_code() -> TestResult {
     let text = error_message.ok_or("an error chunk carries its message")?;
     assert_eq!(
         text,
-        "upstream closed the stream (upstream Wafer, code 502, provider_timeout)"
+        r#"upstream closed the stream (upstream Wafer, code 502): {"error":{"code":502,"message":"upstream closed the stream","metadata":{"error_type":"provider_timeout","provider_code":"E_TIMEOUT"}}}"#
+    );
+    Ok(())
+}
+
+/// A 402 inside the stream keeps its body as a refused request's does, so a reader tells the
+/// in-flight budget from spent credits by `metadata.reason`. The chunk is OpenRouter's documented
+/// mid-stream error carrying its documented 402 (OpenRouter API reference, retrieved 2026-12-10).
+#[test]
+fn a_mid_stream_402_keeps_its_metadata() -> TestResult {
+    let model = target_model()?;
+    let error = json!({"code": 402,
+        "message": "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+        "metadata": {"reason": "in_flight_budget_exhausted", "limit_source": "openrouter_in_flight_budget",
+            "remedy_hint": "Retry after your in-flight requests settle (see the Retry-After header). Adding credits at https://openrouter.ai/settings/credits raises your in-flight budget, up to a capped ceiling."}});
+    let mut mapper = ChunkMapper::new(&model);
+    drop(mapper.push_chunk(&json!({
+        "id": "gen-abc123", "object": "chat.completion.chunk", "created": 1234567890,
+        "model": "openai/gpt-4o", "provider": "OpenAI", "error": error,
+        "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "error"}]
+    })));
+    let message = match mapper.finish().pop() {
+        Some(AssistantMessageEvent::Error { error, .. }) => error,
+        other => return Err(format!("no error event: {other:?}").into()),
+    };
+    let AgentMessage::Assistant { error_message, .. } = message else {
+        return Err("not an assistant message".into());
+    };
+    let text = error_message.ok_or("an error chunk carries its message")?;
+    let (head, body) = text.split_once("): ").ok_or("no body after the summary")?;
+    assert_eq!(
+        head,
+        "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits. (upstream OpenAI, code 402"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body)?,
+        json!({"error": error})
     );
     Ok(())
 }
@@ -853,7 +889,9 @@ async fn an_in_band_error_chunk_is_settled_from_the_record() -> TestResult {
     assert_eq!(raw_stop_reason.as_deref(), Some(RAW_STOP_IN_BAND_ERROR));
     assert_eq!(
         error_message.as_deref(),
-        Some("Internal Server Error (upstream Wafer, code 502, server_error)")
+        Some(
+            r#"Internal Server Error (upstream Wafer, code 502): {"error":{"code":502,"message":"Internal Server Error","metadata":{"error_type":"server_error"}}}"#
+        )
     );
     assert!(
         !usage.unknown,

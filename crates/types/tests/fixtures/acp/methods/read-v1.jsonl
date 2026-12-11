@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":"r3","method":"_yi/read","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","address":"local://README"}}
+{"jsonrpc":"2.0","id":"r3","result":{"text":"Yi reads this through the worker.\nA second line.\n"}}
+{"jsonrpc":"2.0","id":"r4","method":"_yi/read","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","address":"local://."}}
+{"jsonrpc":"2.0","id":"r4","result":{"text":"src/\nREADME"}}
+{"jsonrpc":"2.0","id":"r5","method":"_yi/read","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","address":"local://src/lib.rs","offset":1,"limit":14}}
+{"jsonrpc":"2.0","id":"r5","result":{"text":"pub fn one() -\n[more from offset 15; offset and limit count bytes here]","next":15}}
+{"jsonrpc":"2.0","id":"r6","method":"_yi/read","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","address":"local://missing.txt"}}
+{"jsonrpc":"2.0","id":"r6","error":{"code":-32602,"message":"local://missing.txt: not found: /scratch/run/methods/repo/missing.txt"}}
+{"jsonrpc":"2.0","id":"r7","method":"_yi/read","params":{"sessionId":"01a22be3-5766-78a5-8871-d142132c58d9","address":"local://README","offset":-1}}
+{"jsonrpc":"2.0","id":"r7","error":{"code":-32602,"message":"read \"offset\" must be a non-negative integer, got -1"}}

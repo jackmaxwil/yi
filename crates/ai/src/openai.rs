@@ -494,7 +494,8 @@ fn apply_reasoning_params(model: &Model, options: &OpenAiOptions, params: &mut V
     }
 }
 
-/// OpenRouter's mid-stream error rides at the chunk's top level beside the upstream's name.
+/// OpenRouter's mid-stream error rides at the chunk's top level beside the upstream's name; its
+/// body follows whole, as a status error's does, since a 402's `metadata.reason` says which 402.
 fn error_chunk_text(chunk: &Value, error: &Value) -> String {
     let field = |key: &str| {
         error.get(key).map(|value| {
@@ -511,17 +512,11 @@ fn error_chunk_text(chunk: &Value, error: &Value) -> String {
     if let Some(code) = field("code") {
         tail.push(format!("code {code}"));
     }
-    if let Some(kind) = error
-        .get("metadata")
-        .and_then(|m| m.get("error_type"))
-        .and_then(Value::as_str)
-    {
-        tail.push(kind.to_owned());
-    }
+    let body = json!({ "error": error });
     if tail.is_empty() {
-        message
+        format!("{message}: {body}")
     } else {
-        format!("{message} ({})", tail.join(", "))
+        format!("{message} ({}): {body}", tail.join(", "))
     }
 }
 

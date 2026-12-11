@@ -1,4 +1,5 @@
 ---
+version: 0.1366.0
 issue: Refs #2369
 ledger+: desktop app | a frame that runs the view is cut toward half a 120 Hz refresh, the most Rune's display-link pacing allows before it halves the frame rate: the sidebar builds only the thread rows near its view, each kept until what it draws changes (`shell::view::tests::a_long_thread_list_builds_only_the_rows_near_its_view_and_still_reaches_the_oldest`, `theme::look::tests::a_token_colour_is_the_colour_its_hex_names`, T0)
 cut: none desktop/crates/panes/src/chat/messages.rs

@@ -240,8 +240,9 @@ pub(crate) fn slash_off_thread(
         if command == "host"
             && let Some(home) = std::env::var_os("HOME")
         {
-            let note = yi_runtime::place::switch(args);
-            let state = Box::new(yi_runtime::place::snapshot(std::path::Path::new(&home)));
+            let note = yi_runtime::place::switch(&session, args);
+            let state = yi_runtime::place::snapshot(std::path::Path::new(&home), &session);
+            let state = Box::new(state);
             let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Hosts { note, state }));
             return;
         }
@@ -403,11 +404,6 @@ impl SessionPort for Arc<AgentSession> {
             Ok(store) => store,
             Err(error) => return Answer::now(Reply::Notice(format!("open session: {error}"))),
         };
-        let name = lock_session(&store)
-            .metadata()
-            .name
-            .clone()
-            .unwrap_or_else(|| id.to_owned());
         let entries = lock_session(&store).entries().cloned().collect::<Vec<_>>();
         self.reset();
         if let Err(error) = self.attach_store(store) {
@@ -418,7 +414,6 @@ impl SessionPort for Arc<AgentSession> {
         {
             return Answer::now(Reply::Notice(format!("open session: {error}")));
         }
-        let _ = name;
         Answer::now(Reply::History(entries))
     }
 
@@ -938,11 +933,13 @@ impl App {
         self.scheduler.request();
     }
 
-    pub fn set_draft_if_empty(&mut self, text: &str) {
-        if self.composer.is_empty() {
+    pub fn set_draft_if_empty(&mut self, text: &str) -> bool {
+        let empty = self.composer.is_empty();
+        if empty {
             self.composer.set_text(text);
             self.scheduler.request();
         }
+        empty
     }
 
     pub fn set_pane(&mut self) {

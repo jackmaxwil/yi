@@ -1,4 +1,6 @@
 ---
+version: 0.1381.0
+decisions: D829
 issue: #1908
 growth: +935 the inventory, revision trust, local matcher, delivery path and diagnostics were weighed against a larger provider-backed router; the contrast DP and generalized intent parser were deleted instead
 raise: crate cli +172
