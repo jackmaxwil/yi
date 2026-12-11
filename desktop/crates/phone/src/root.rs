@@ -158,4 +158,5 @@ pub fn app() -> App<Win> {
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
     })
     .on_visibility(lock::away)
+    .on_focus(lock::active)
 }

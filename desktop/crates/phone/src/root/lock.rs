@@ -1,5 +1,5 @@
-//! The lock on the app: until a face or the passcode opens it, the window shows only the lock,
-//! so nothing can be typed, pressed or sent. It shuts when the app opens and when it goes away.
+//! Until a face or the passcode opens it, the window shows only the lock, so nothing can be
+//! typed, pressed or sent. It shuts as the app opens and stops being active (the switcher too).
 
 use rune::{El, Tx, UserPresenceError, UserPresenceOptions, col, row, text};
 use yd_ui::theme::look::{BODY, colour};
@@ -10,20 +10,37 @@ const REASON: &str = "Unlock Yi";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Lock {
-    /// Ask as soon as the window shows: the app just opened, or came back.
+    /// Ask once the app is shown and active: it just opened, or came back.
     #[default]
     Due,
-    /// The system's check is up; only the answer to this attempt moves the lock.
+    /// The system's check for this attempt is up; only its answer moves the lock.
     Asking(u64),
     /// The check did not pass, for this reason; Unlock asks again.
     Shut(UserPresenceError),
     Open,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Gate {
     lock: Lock,
     asked: u64,
+    /// Invariant: at most one attempt the toolkit has not answered yet, since it refuses a
+    /// second request while one is up, in its own words.
+    up: Option<u64>,
+    /// The app is active (Rune's window focus): the system cancels a check asked before.
+    active: bool,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        let (lock, asked, up, active) = (Lock::Due, 0, None, true);
+        Self {
+            lock,
+            asked,
+            up,
+            active,
+        }
+    }
 }
 
 /// Whether the window may show the app. A window that never set its lock is shut.
@@ -33,12 +50,12 @@ pub fn open(win: &Win) -> bool {
         .is_some_and(|gate| gate.lock == Lock::Open)
 }
 
-/// Asks once the window shows while the lock is due; true when it asked.
+/// Asks once the app is shown and active while the lock is due; true when it asked.
 pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
     let due = win
         .local
         .get_mut::<Gate>(None)
-        .is_some_and(|gate| gate.lock == Lock::Due);
+        .is_some_and(|gate| gate.lock == Lock::Due && gate.active && gate.up.is_none());
     let asks = due && tx.window_visible();
     if asks {
         ask(win, tx);
@@ -54,19 +71,39 @@ pub fn away(win: &mut Win, visible: bool, _: &mut Tx) {
     }
 }
 
+/// `App::on_focus`, which Rune calls as iOS makes the app inactive or active: an open app
+/// shuts. A check that is up stays, since its own sheet makes the app inactive.
+pub fn active(win: &mut Win, active: bool, _: &mut Tx) {
+    let Some(gate) = win.local.get_mut::<Gate>(None) else {
+        return;
+    };
+    gate.active = active;
+    if !active && gate.lock == Lock::Open {
+        gate.lock = Lock::Due;
+    }
+}
+
 fn ask(win: &mut Win, tx: &mut Tx) {
     let Some(gate) = win.local.get_mut::<Gate>(None) else {
         return;
     };
+    if gate.up.is_some() {
+        return;
+    }
     gate.asked = gate.asked.wrapping_add(1);
     let attempt = gate.asked;
     gate.lock = Lock::Asking(attempt);
+    gate.up = Some(attempt);
     tx.request_user_presence(
         UserPresenceOptions::new(REASON),
         move |win: &mut Win, said, _| {
-            if let Some(gate) = win.local.get_mut::<Gate>(None)
-                && gate.lock == Lock::Asking(attempt)
-            {
+            let Some(gate) = win.local.get_mut::<Gate>(None) else {
+                return;
+            };
+            if gate.up == Some(attempt) {
+                gate.up = None;
+            }
+            if gate.lock == Lock::Asking(attempt) {
                 // Invariant: only a passed check opens; unavailable and not enrolled stay shut.
                 gate.lock = said.map_or_else(Lock::Shut, |()| Lock::Open);
             }
@@ -81,7 +118,8 @@ fn why(error: &UserPresenceError) -> String {
         UserPresenceError::Unavailable => "This build of Yi cannot ask for Face ID.".to_owned(),
         UserPresenceError::NotEnrolled => "Set a passcode on this phone to use Yi.".to_owned(),
         UserPresenceError::LockedOut => {
-            "Face ID is locked. Unlock the phone with its passcode, then here.".to_owned()
+            "Face ID is locked. Unlock the phone with its passcode, then come back to Yi."
+                .to_owned()
         }
         other => other.to_string(),
     }

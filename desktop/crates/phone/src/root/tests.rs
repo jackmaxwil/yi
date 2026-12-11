@@ -418,3 +418,115 @@ fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
     assert_eq!(prompt["params"]["prompt"][0]["text"], "run the command");
     Ok(())
 }
+
+const TICK: f64 = 1.0 / 60.0;
+
+/// The app at phone size, opened past its first check.
+fn opened() -> Result<Runtime<Win>, Box<dyn Error>> {
+    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "phone.list"), "a passed check opens");
+    Ok(runtime)
+}
+
+/// Presses the element keyed `key` `times` times before the next frame runs.
+fn tap(runtime: &mut Runtime<Win>, key: &str, times: usize) -> Check {
+    let shown = runtime.elements();
+    let found = shown.iter().find(|e| e.key.as_deref() == Some(key));
+    let [x, y, w, h] = found.ok_or_else(|| format!("nothing keyed {key}"))?.rect;
+    for _ in 0..times {
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    }
+    runtime.frame(TICK);
+    Ok(())
+}
+
+/// iOS's order going to the background: inactive first, then hidden.
+fn leave(runtime: &mut Runtime<Win>) {
+    runtime.window_focus(false);
+    runtime.set_live_visible(false);
+    runtime.frame(TICK);
+}
+
+#[test]
+fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+    let mut runtime = opened()?;
+    runtime.window_focus(false);
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, "phone.list"));
+    Ok(())
+}
+
+#[test]
+fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
+    let mut runtime = opened()?;
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "shown but not active yet"
+    );
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_some(), "active again, it asks");
+    Ok(())
+}
+
+#[test]
+fn a_second_unlock_waits_for_the_check_that_is_up() -> Check {
+    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Err(UserPresenceError::Cancelled))?;
+    runtime.frame(TICK);
+    tap(&mut runtime, "phone.unlock", 2)?;
+    runtime.frame(TICK);
+    assert!(!shows(&runtime, "phone.unlock"), "no refusal of its own");
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(TICK);
+    assert!(
+        shows(&runtime, "phone.list"),
+        "the check that was up opens it"
+    );
+    Ok(())
+}
+
+#[test]
+fn coming_back_before_the_old_check_answers_waits_for_it_then_asks() -> Check {
+    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_some());
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(!shows(&runtime, "phone.unlock"), "no refusal of its own");
+    // The system cancels the check from before the app left; only then is a new one asked.
+    runtime.resolve_user_presence(Err(UserPresenceError::Cancelled))?;
+    runtime.frame(TICK);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_some(), "a new check is up");
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "phone.list"));
+    Ok(())
+}
+
+#[test]
+fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
+    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.window_focus(false);
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        shows(&runtime, "phone.list"),
+        "the pass under the sheet opens"
+    );
+    Ok(())
+}
