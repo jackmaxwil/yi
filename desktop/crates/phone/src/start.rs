@@ -15,6 +15,7 @@ use yd_core::msg::{Effect, Msg};
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
+use yd_panes::settings::pane::file;
 use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
@@ -65,6 +66,7 @@ pub fn socket(args: &[String], home: Option<PathBuf>) -> Option<PathBuf> {
 /// The app's start: joins the Mac's own daemon when run in a simulator, whose apps are Mac
 /// processes told the Mac's home, or the socket it was told. A test or a scene is told neither.
 pub fn setup(win: &mut Win, wake: Waker) {
+    keep_settings(win);
     let home = std::env::var_os("SIMULATOR_HOST_HOME").map(PathBuf::from);
     if let Some(socket) = socket(rune::extra_args(), home) {
         // An iPhone app starts no process: a host with no daemon running says so.
@@ -74,6 +76,20 @@ pub fn setup(win: &mut Win, wake: Waker) {
             None => link,
         };
         connect(win, link, wake);
+    }
+}
+
+/// Keeps the saved projects in a file of the app's own, so a folder used once is offered again.
+fn keep_settings(win: &Win) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let dir = PathBuf::from(home).join("Library/Application Support/yi-phone");
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_ok() {
+        file::restore(&mut hub, file::Disk::in_folder(&dir));
     }
 }
 

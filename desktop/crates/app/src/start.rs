@@ -116,7 +116,7 @@ impl Files {
     /// All of them in `folder`: what a test keeps under the lane's `target/`.
     pub fn under(folder: &Path) -> Self {
         Self {
-            settings: file::Disk::at(folder.join("settings.json")),
+            settings: file::Disk::in_folder(folder),
             themes: folder.join("themes"),
             triage: folder.join("findings.json"),
             panes: folder.join("panes"),

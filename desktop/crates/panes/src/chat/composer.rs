@@ -188,6 +188,9 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
+    if matches!(to, Send::New(folder) if folder.is_empty()) {
+        return crate::new_chat::view::need_folder(win);
+    }
     let words = paste::expand(win, pane, &words);
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
         return;
