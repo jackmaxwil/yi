@@ -1152,3 +1152,31 @@ fn a_tool_execution_update_projects_to_tool_progress() -> TestResult {
     assert_eq!(update["stream"], "stdout");
     Ok(())
 }
+
+/// Dies with a resume painted chunk by chunk: the daemon computed the frame's `last` flag but
+/// never put it on the wire, so a console treated every chunk as the final one.
+#[test]
+fn only_the_final_replay_frame_is_marked_last() -> TestResult {
+    let entries: Vec<Entry> = Vec::new();
+    let frame = |last| yi_acp::update::ReplayFrame {
+        entries: &entries,
+        from: 0,
+        replayed_to: 0,
+        last,
+        leaf: None,
+        name: None,
+        goal: None,
+        todos: None,
+        context_window: 0,
+        child: None,
+        stats: None,
+    };
+    let first = yi_acp::update::update_notification("s", yi_acp::update::replay_update(&frame(false)));
+    assert_eq!(first["params"]["update"]["last"], false, "{first}");
+    let last = yi_acp::update::update_notification("s", yi_acp::update::replay_update(&frame(true)));
+    assert!(
+        last["params"]["update"].get("last").is_none(),
+        "the final frame omits last for older clients: {last}"
+    );
+    Ok(())
+}

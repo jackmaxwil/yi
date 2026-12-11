@@ -665,3 +665,32 @@ mod branch_tests {
         assert_eq!(drawn, ["a", "b", "b"]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a resume painted from the top: a frame the daemon is still streaming must keep
+    /// its `last: false`, so the console buffers it instead of drawing every chunk.
+    #[test]
+    fn a_streaming_replay_frame_keeps_its_last_marker() -> Result<(), String> {
+        let update: acp::SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "_yi/replay",
+            "entries": [],
+            "from": 0,
+            "last": false
+        }))
+        .map_err(|error| error.to_string())?;
+        let acp::SessionUpdate::Other(extension) = update else {
+            return Err("a replay is an extension update".to_owned());
+        };
+        let Decoded::Replay(replay, entries) =
+            decode(extension).map_err(|_| "malformed".to_owned())?
+        else {
+            return Err("a replay decodes as one".to_owned());
+        };
+        assert!(!replay.last, "a streaming frame is not the last");
+        assert!(entries.is_empty());
+        Ok(())
+    }
+}

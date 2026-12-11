@@ -160,6 +160,14 @@ fn or_null<T: Serialize, S: Serializer>(value: &T, serializer: S) -> Result<S::O
         .serialize(serializer)
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 fn encode<T: Serialize>(body: &T) -> serde_json::Result<Value> {
     STRICT.with(|strict| strict.set(true));
     let once = serde_json::to_value(body);
@@ -204,6 +212,9 @@ pub struct AcpReplay<'a> {
     #[serde(serialize_with = "or_null")]
     pub entries: Cow<'a, [Entry]>,
     pub from: u64,
+    /// False on a replay still streaming; the final frame omits it, which clients read as last.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub last: bool,
     #[serde(serialize_with = "or_null")]
     pub goal: Option<Goal>,
     pub leaf_id: Option<String>,
