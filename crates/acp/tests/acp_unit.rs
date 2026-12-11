@@ -1171,9 +1171,11 @@ fn only_the_final_replay_frame_is_marked_last() -> TestResult {
         child: None,
         stats: None,
     };
-    let first = yi_acp::update::update_notification("s", yi_acp::update::replay_update(&frame(false)));
+    let first =
+        yi_acp::update::update_notification("s", yi_acp::update::replay_update(&frame(false)));
     assert_eq!(first["params"]["update"]["last"], false, "{first}");
-    let last = yi_acp::update::update_notification("s", yi_acp::update::replay_update(&frame(true)));
+    let last =
+        yi_acp::update::update_notification("s", yi_acp::update::replay_update(&frame(true)));
     assert!(
         last["params"]["update"].get("last").is_none(),
         "the final frame omits last for older clients: {last}"

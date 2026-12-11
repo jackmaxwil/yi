@@ -230,9 +230,23 @@ fn yolo_never_asks_even_for_a_configured_ask_rule() -> TestResult {
     ];
     let canonical = canonical_command_identity("cargo deploy", "/home/user/project");
     let call = bash_call("cargo deploy", &canonical);
-    let asked = decide(&call, PermissionMode::Auto, &config, &session, &[], &context);
+    let asked = decide(
+        &call,
+        PermissionMode::Auto,
+        &config,
+        &session,
+        &[],
+        &context,
+    );
     assert!(matches!(asked, Decision::Ask { .. }), "{asked:?}");
-    let allowed = decide(&call, PermissionMode::Yolo, &config, &session, &[], &context);
+    let allowed = decide(
+        &call,
+        PermissionMode::Yolo,
+        &config,
+        &session,
+        &[],
+        &context,
+    );
     assert!(matches!(allowed, Decision::Allow { .. }), "{allowed:?}");
     Ok(())
 }

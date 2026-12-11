@@ -9,9 +9,9 @@ use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifier
 use ratatui::layout::Direction;
 use serde_json::{Value, json};
 use yi_tui::colors::Theme;
-use yi_types::entry::Entry;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{Reply, UiEvent};
+use yi_types::entry::Entry;
 
 use crate::client::{ClientEvent, Outbound};
 use crate::keys::{self, Action};

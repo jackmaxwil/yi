@@ -76,7 +76,6 @@ fn is_picture(path: &Path) -> bool {
     )
 }
 
-
 fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
     for &byte in path.as_os_str().as_encoded_bytes() {
