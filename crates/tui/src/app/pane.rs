@@ -46,29 +46,38 @@ impl App {
         crate::hits::ChatHits {
             runs: self.run_chips(),
             improve: self.rewrite_slots(),
-            sessions: self.session_chips(),
-            offers: self.offer_chips(),
+            sessions: self.action_chips(
+                &self.pane_rows.sessions,
+                crate::cell::ToolCell::session_actions,
+            ),
+            offers: self.action_chips(&self.pane_rows.offers, crate::cell::ToolCell::offer_actions),
         }
     }
 
-    fn session_chips(&self) -> Vec<(Rect, crate::hits::SessionAction)> {
+    fn action_chips<T: Clone>(
+        &self,
+        actions: &[Option<(usize, usize)>],
+        get: impl Fn(&crate::cell::ToolCell) -> Vec<T>,
+    ) -> Vec<(Rect, T)> {
         let rows = &self.pane_rows;
-        rows.sessions
+        actions
             .iter()
             .enumerate()
             .filter_map(|(at, action)| {
                 let (cell, ordinal) = action.as_ref()?;
-                let action = self
-                    .history
-                    .tool_cell(*cell)?
-                    .session_actions()
-                    .get(*ordinal)?
-                    .clone();
+                let action = get(self.history.tool_cell(*cell)?).get(*ordinal)?.clone();
                 let y = rows.top.saturating_add(u16::try_from(at).ok()?);
                 let width = u16::try_from(self.content_width()).unwrap_or(u16::MAX);
                 Some((Rect::new(rows.left, y, width, 1), action))
             })
             .collect()
+    }
+
+    fn action_at<T>(chips: Vec<(Rect, T)>, x: u16, y: u16) -> Option<T> {
+        chips
+            .into_iter()
+            .find(|(rect, _)| x >= rect.x && x < rect.x.saturating_add(rect.width) && y == rect.y)
+            .map(|(_, action)| action)
     }
 
     pub fn has_session_actions(&self) -> bool {
@@ -76,30 +85,14 @@ impl App {
     }
 
     pub(crate) fn session_action_at(&self, x: u16, y: u16) -> Option<crate::hits::SessionAction> {
-        self.session_chips()
-            .into_iter()
-            .find(|(rect, _)| x >= rect.x && x < rect.x.saturating_add(rect.width) && y == rect.y)
-            .map(|(_, action)| action)
-    }
-
-    fn offer_chips(&self) -> Vec<(Rect, crate::hits::OfferAction)> {
-        let rows = &self.pane_rows;
-        rows.offers
-            .iter()
-            .enumerate()
-            .filter_map(|(at, action)| {
-                let (cell, ordinal) = action.as_ref()?;
-                let action = self
-                    .history
-                    .tool_cell(*cell)?
-                    .offer_actions()
-                    .get(*ordinal)?
-                    .clone();
-                let y = rows.top.saturating_add(u16::try_from(at).ok()?);
-                let width = u16::try_from(self.content_width()).unwrap_or(u16::MAX);
-                Some((Rect::new(rows.left, y, width, 1), action))
-            })
-            .collect()
+        Self::action_at(
+            self.action_chips(
+                &self.pane_rows.sessions,
+                crate::cell::ToolCell::session_actions,
+            ),
+            x,
+            y,
+        )
     }
 
     pub fn has_offer_actions(&self) -> bool {
@@ -111,10 +104,11 @@ impl App {
     }
 
     pub(crate) fn offer_action_at(&self, x: u16, y: u16) -> Option<crate::hits::OfferAction> {
-        self.offer_chips()
-            .into_iter()
-            .find(|(rect, _)| x >= rect.x && x < rect.x.saturating_add(rect.width) && y == rect.y)
-            .map(|(_, action)| action)
+        Self::action_at(
+            self.action_chips(&self.pane_rows.offers, crate::cell::ToolCell::offer_actions),
+            x,
+            y,
+        )
     }
 
     pub fn bottom_area(&self) -> Option<Rect> {

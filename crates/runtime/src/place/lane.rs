@@ -31,7 +31,13 @@ impl LaneBox {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or("place: no HOME to keep a box's state under")?;
-        let place = Place::new(Program::default(), lane.to_path_buf(), &home, None);
+        let place = Place::new(
+            Program::default(),
+            lane.to_path_buf(),
+            &home,
+            None,
+            std::sync::Arc::new(|| None),
+        );
         let program = place.program.resolved(lane)?;
         place.sweep_once();
         notice(&format!(

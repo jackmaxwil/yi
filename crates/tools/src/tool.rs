@@ -55,6 +55,9 @@ pub struct ToolContext {
     /// own right can name the cell that is waiting. Empty when no id exists.
     pub call_id: String,
     pub job_owner: Option<crate::jobs::JobOwner>,
+    /// The session's board, so a tool that leaves work running registers the row itself: the
+    /// site that knows the fact is the site that writes it. None, a session with no board.
+    pub task_sink: Option<crate::task::TaskSink>,
     /// The session holds a `wait` tool, so a result may name it.
     pub waits: bool,
     /// Invariant: set for a call a kernel program made; a tool then fills [`ToolOutput::value`]
@@ -118,6 +121,7 @@ impl ToolContext {
             container: None,
             call_id: String::new(),
             job_owner: None,
+            task_sink: None,
             waits: false,
             program: false,
             fuse: Fuse::PROGRAM,

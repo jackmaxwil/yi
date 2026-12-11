@@ -1,0 +1,82 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+────────────
+    Starting 4 tests across 2 binaries
+        PASS [   0.009s] (1/4) nt::integration daemon_send::remove_stops_the_service
+  TRY 1 FAIL [   0.009s] (───) nt::integration daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build
+  stdout ───
+
+    running 1 test
+    test daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build ... FAILED
+
+    failures:
+
+    failures:
+        daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+    before
+
+    thread 'daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build' panicked at tests/integration.rs:12:9:
+    the upgrade does not say what it waits on: error: cannot reach the daemon
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  TRY 1 FAIL [   0.009s] (───) nt::integration secret_capture::a_pasted_token_is_masked_before_the_model_sees_it
+  stdout ───
+
+    running 1 test
+    test secret_capture::a_pasted_token_is_masked_before_the_model_sees_it ... FAILED
+
+    failures:
+
+    failures:
+        secret_capture::a_pasted_token_is_masked_before_the_model_sees_it
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+
+        PASS [   0.010s] (2/4) nt tests::it_works
+  TRY 2 FAIL [   0.009s] (3/4) nt::integration secret_capture::a_pasted_token_is_masked_before_the_model_sees_it
+  stdout ───
+
+    running 1 test
+    test secret_capture::a_pasted_token_is_masked_before_the_model_sees_it ... FAILED
+
+    failures:
+
+    failures:
+        secret_capture::a_pasted_token_is_masked_before_the_model_sees_it
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+    Error: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+
+  TRY 2 FAIL [   0.009s] (4/4) nt::integration daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build
+  stdout ───
+
+    running 1 test
+    test daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build ... FAILED
+
+    failures:
+
+    failures:
+        daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+    before
+
+    thread 'daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build' panicked at tests/integration.rs:12:9:
+    the upgrade does not say what it waits on: error: cannot reach the daemon
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   0.019s] 4 tests run: 2 passed, 2 failed, 0 skipped
+  TRY 2 FAIL [   0.009s] (3/4) nt::integration secret_capture::a_pasted_token_is_masked_before_the_model_sees_it
+  TRY 2 FAIL [   0.009s] (4/4) nt::integration daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build
+error: test run failed

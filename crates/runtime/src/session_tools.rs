@@ -55,18 +55,7 @@ fn session_row(
 
 fn title_map(sessions_dir: &Path) -> std::collections::HashMap<String, String> {
     let mut titles = std::collections::HashMap::new();
-    for dir in std::fs::read_dir(sessions_dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    {
-        if !dir.is_dir() {
-            continue;
-        }
+    for dir in history::session_dirs(sessions_dir) {
         for metadata in yi_session::list_dir(&dir).unwrap_or_default() {
             if let Some(name) = metadata.name {
                 titles.insert(metadata.id.clone(), name);
@@ -96,7 +85,9 @@ impl SearchSessions {
         let limit = limit(input);
         let all = input.get("all").and_then(Value::as_bool).unwrap_or(false);
         let files = if all {
-            history::all_sessions(&self.sessions_dir).files
+            let mut files = history::all_sessions(&self.sessions_dir).files;
+            files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+            files
         } else {
             history::repo_sessions(&self.sessions_dir, &self.cwd).files
         };

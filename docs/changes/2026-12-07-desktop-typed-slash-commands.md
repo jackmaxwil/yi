@@ -1,4 +1,5 @@
 ---
+version: 0.1371.0
 issue: Refs #2789
 ledger+: desktop app | a `/word` line typed in a chat's composer is a command as the terminal reads it: `new`, `model`, `agents` and `theme` open the app's own view for them, every other verb goes to Yi over `_yi/slash`, `//word` sends `/word` as words, and a `/` word lists the verbs it starts above the box with Return running the first; what Yi answers, or why it refused the line, shows in the chat and in Just chat (`shell::view::tests::slash`, `reduce::step::tests::commands::a_slash_line_the_server_refuses_says_why_in_its_thread`, the `chat/slash-menu` scene, T0)
 ---

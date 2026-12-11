@@ -1,4 +1,6 @@
 ---
+version: 0.1397.0
+decisions: D847
 issue: Refs #2682
 shares: #2705 the compaction trigger builds on the session-tools branch; this PR does not rework its lines
 shares: #2726 the compaction reserve shares additive runtime seams with the rewind changes

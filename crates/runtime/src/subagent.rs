@@ -332,6 +332,10 @@ impl SubagentHost {
         let _first_wins = self.resolver.set(resolver);
     }
 
+    pub fn resolver(&self) -> Option<Arc<crate::fetch::Resolver>> {
+        self.resolver.get().cloned()
+    }
+
     pub fn capacity(&self) -> Arc<crate::plan::capacity::Capacity> {
         Arc::clone(&self.capacity)
     }

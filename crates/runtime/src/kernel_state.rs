@@ -74,6 +74,38 @@ fn plain_name(
     }
 }
 
+pub(crate) fn register_exec(
+    registry: &mut crate::kernel::HostRegistry,
+    wiring: &crate::wiring::RuntimeWiring,
+    session: &crate::AgentSession,
+) {
+    registry.register_exec(
+        wiring.exec_home(),
+        job_profile(wiring, session),
+        session.task_sink(),
+    );
+}
+
+fn job_profile(
+    wiring: &crate::wiring::RuntimeWiring,
+    session: &crate::AgentSession,
+) -> impl Fn() -> Result<Option<yi_tools::Sandbox>, String> + Send + Sync + 'static {
+    let (profile, broker) = (wiring.exec_sandbox(), wiring.broker.clone());
+    let (own, state) = (wiring.own_paths(session), wiring.writable_kernel_dir());
+    let (cwd, wall) = (wiring.cwd.clone(), wiring.wall.clone());
+    move || {
+        let Some(profile) = profile.clone() else {
+            return Ok(None);
+        };
+        let mut profile = crate::permission::job_sandbox(broker.as_deref(), profile, &cwd)?;
+        wall.clone().everywhere(None).fence(&mut profile)?;
+        profile
+            .spared
+            .extend(own.iter().flat_map(|own| own(state.as_deref())));
+        Ok(Some(profile))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

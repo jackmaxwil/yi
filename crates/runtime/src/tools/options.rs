@@ -5,6 +5,11 @@ impl ToolAdapter {
         self
     }
 
+    pub fn with_task_sink(mut self, sink: Option<yi_tools::task::TaskSink>) -> Self {
+        self.task_sink = sink;
+        self
+    }
+
     pub fn with_spills(mut self, dir: Option<PathBuf>) -> Self {
         self.spills = dir;
         self

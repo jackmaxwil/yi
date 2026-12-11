@@ -1,4 +1,5 @@
 ---
+version: 0.1411.0
 issue: Closes #2828
 cut: none desktop/crates/app/src/shell/sidebar.rs
 ---

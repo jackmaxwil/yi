@@ -72,7 +72,13 @@ impl App {
         }
         self.mark_seen(outbound, &session);
         if let Some(prompt) = self.pending_prompts.remove(&session) {
-            self.send_prompt_text(outbound, &session, prompt);
+            let mut placed = false;
+            for chat in self.state.chats_mut(&session) {
+                placed |= chat.app.set_draft_if_empty(&prompt);
+            }
+            if !placed {
+                self.pending_prompts.insert(session, prompt);
+            }
         }
     }
 

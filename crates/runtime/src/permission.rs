@@ -458,11 +458,37 @@ impl PermissionBroker {
         self.judge_call(call, args, preview)
     }
 
+    /// [`Self::decide_call`] that never asks: a verdict that would ask is a refusal naming why,
+    /// so no answer given to one caller becomes a session rule another caller's call inherits.
+    pub fn decide_unasked(
+        &self,
+        tool_name: &str,
+        kind: ToolKind,
+        args: &Map<String, Value>,
+    ) -> CallOutcome {
+        self.judge(
+            (tool_name, kind, false, tool_name, false),
+            args,
+            None,
+            false,
+        )
+    }
+
     pub(crate) fn judge_call(
+        &self,
+        call: (&str, ToolKind, bool, &str, bool),
+        args: &Map<String, Value>,
+        preview: Option<&str>,
+    ) -> CallOutcome {
+        self.judge(call, args, preview, true)
+    }
+
+    fn judge(
         &self,
         (tool_name, kind, irreversible, tool_call_id, lent): (&str, ToolKind, bool, &str, bool),
         args: &Map<String, Value>,
         preview: Option<&str>,
+        asks: bool,
     ) -> CallOutcome {
         let command = if tool_name == "bash" {
             args.get("command").and_then(Value::as_str)
@@ -586,6 +612,11 @@ impl PermissionBroker {
                 reviewable,
             } => (title, description.clone(), reviewable, description),
         };
+        if !asks {
+            let never =
+                "a call that never asks is refused here, and only an allow rule lets it through";
+            return self.denied(format!("{description}; {never}"));
+        }
         let (containment, note) = self.approved_containment(command, refusal.as_ref());
         // An "always" on a widened retry keeps the directory, never a rule that would run the
         // command itself outside the sandbox.

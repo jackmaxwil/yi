@@ -1,4 +1,5 @@
 ---
+version: 0.1370.0
 issue: Refs #2384
 ledger+: desktop app | a thought in the chat is one line a press opens to the whole thought in place and a second press folds, as a tool step opens (`chat::pane::tests::a_press_opens_a_long_thought_whole_in_place_and_a_second_folds_it`, the `chat/thought` and `chat/thought-open` scenes, T0)
 ---
