@@ -1,4 +1,6 @@
 ---
+version: 0.1428.0
+decisions: D866, D867
 issue: Closes #2797
 growth: +677 a per-project replace that waits, wakes, falls back and is dropped at an update, and one host verb that measures, asks and builds; weighed for deletion: the proposal's `--build` and `--when-idle` flags on `yi worker replace` (cut, a contained shell cannot reach the server and the server cannot tell who asks), a marker on the status line (cut, `/update status` and the notice carry it), a second probe beside the server upgrade's (cut, `probe` now returns the version and both use it), a held replace kept beside the server-wide `Pending` (kept apart: that one is keyed to the file's stamp and carries no session to wake)
 raise: tests +645, comments +37, crate acp +355, crate cli +4, crate runtime +290, crate types +28
