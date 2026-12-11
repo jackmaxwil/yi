@@ -250,7 +250,10 @@ fn a_remote_childs_command_stops_when_its_parent_is_gone() -> TestResult {
     let session = new_faux_session(&mut client, &far.dir)?;
     let admitted = host(&mut client, "run", &session, "rlm.run", far_run("far"));
     assert!(admitted["result"].is_object(), "{admitted}");
-    wait_for(Duration::from_secs(60), || started.exists())?;
+    if let Err(error) = wait_for(Duration::from_secs(15), || started.exists()) {
+        let heard: Vec<&Value> = client.log.iter().rev().take(8).collect();
+        return Err(format!("{error}; the last frames: {heard:?}").into());
+    }
     let pid = std::fs::read_to_string(far.remote.join("pid"))?;
     drop(client);
     wait_for(Duration::from_secs(20), || {
