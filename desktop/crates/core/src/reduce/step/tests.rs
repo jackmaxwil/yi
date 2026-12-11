@@ -7,6 +7,8 @@ mod approvals;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
+mod cursor;
+#[cfg(test)]
 mod handoff;
 #[cfg(test)]
 mod lists;

@@ -102,14 +102,14 @@ pub fn new_here(cwd: &str) -> Value {
     params
 }
 
-/// The whole stored branch again, as `_yi/replay` frames only: the standard replay would
-/// send every message a second time.
-pub fn resume(thread: &ThreadId, cwd: &str) -> Value {
+/// The stored entries from offset `from` on, as `_yi/replay` frames only: the standard replay
+/// would send every message a second time. From 0 it is the whole branch again.
+pub fn resume(thread: &ThreadId, cwd: &str, from: u64) -> Value {
     let mut params = json!({"sessionId": thread});
     if !cwd.is_empty() {
         params["cwd"] = Value::from(cwd);
     }
-    params["replayFrom"] = Value::from(0);
+    params["replayFrom"] = Value::from(from);
     params["_meta"] = json!({"yi": {"replayUpdates": false, "shows": true}});
     params
 }

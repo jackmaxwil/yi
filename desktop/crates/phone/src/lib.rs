@@ -3,5 +3,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+pub mod cache;
 pub mod root;
 pub mod start;
