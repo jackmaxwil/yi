@@ -122,6 +122,20 @@ impl App {
         true
     }
 
+    /// A picture shown as its own pixels beside the focused pane, never through the page engine.
+    pub(super) fn open_picture(&mut self, path: &std::path::Path) -> bool {
+        let home = self.state.focused_pane_id();
+        self.split_share(Direction::Horizontal, 0.5);
+        if self.state.focused_pane_id() == home {
+            return false;
+        }
+        if let Some(pane) = self.state.focused_pane_mut() {
+            pane.content = PaneContent::Browser(Box::new(BrowserPane::picture(path)));
+        }
+        self.state.focus_panes();
+        true
+    }
+
     /// Only the panes the screen shows: a hidden pane's frames wait in Chrome's unacked queue.
     pub(super) fn pump_browsers(&mut self) {
         if !self

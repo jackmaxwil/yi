@@ -242,6 +242,8 @@ pub struct BrowserPane {
     scale: u32,
     clicks: Clicks,
     pressed: bool,
+    /// A picture's own bytes: drawn as pixels, with no page engine to fail to paint it.
+    still: Option<String>,
 }
 
 impl BrowserPane {
@@ -252,6 +254,7 @@ impl BrowserPane {
             url: url.unwrap_or_else(|| "about:blank".to_owned()),
             engine: Engine::Idle,
             frame: None,
+            still: None,
             notice: None,
             page: Rect::default(),
             size: (0, 0),
@@ -300,10 +303,25 @@ impl BrowserPane {
         )
     }
 
+    pub fn picture(path: &std::path::Path) -> Self {
+        let mut pane = Self::new(None);
+        pane.editing = None;
+        pane.url = path.display().to_string();
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let data = yi_types::encoding::base64(&bytes);
+                pane.frame = Some((1, data.clone()));
+                pane.still = Some(data);
+            }
+            Err(error) => pane.fail(error.to_string()),
+        }
+        pane
+    }
+
     /// Starts Chrome once the page has a size, follows it, and drains its updates; true when
     /// the pane needs a redraw.
     pub fn pump(&mut self, kitty: bool, cell: (usize, usize), chrome: &mut Chrome) -> bool {
-        if !kitty || self.page.width == 0 || self.page.height == 0 {
+        if self.still.is_some() || !kitty || self.page.width == 0 || self.page.height == 0 {
             return false;
         }
         let scale = device_scale(cell);
@@ -785,6 +803,24 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_pane_carries_the_files_own_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let shot = dir.join("shot.png");
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        std::fs::write(&shot, &png)?;
+        let pane = BrowserPane::picture(&shot);
+        assert_eq!(pane.url, shot.display().to_string());
+        assert!(pane.editing.is_none());
+        let (_, frame) = pane.frame.as_ref().ok_or("a frame")?;
+        assert_eq!(frame, &yi_types::encoding::base64(&png));
+        assert_eq!(pane.still.as_deref(), Some(frame.as_str()));
+        assert!(matches!(pane.engine, Engine::Idle));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 
     /// Dies with a linked picture drawn as its bytes rather than fitted into its rows, typed as
     /// the wrong image, or a linked page wrapped as a picture instead of run as itself.

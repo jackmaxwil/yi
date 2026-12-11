@@ -237,26 +237,6 @@ fn options_for(
 }
 
 impl AcpState {
-    fn attach(&mut self, store: &SharedSession) -> Result<String, String> {
-        let session_id = lock_session(store).metadata().id.clone();
-        let asker = bridge_asker(
-            session_id.clone(),
-            Arc::clone(&self.sink),
-            Arc::clone(&self.pending),
-        );
-        let built = {
-            let _span = yi_types::trace::span("acp.build_session");
-            let words = self.launched.get(&session_id);
-            (self.build)(
-                Some(asker),
-                self.shower(&session_id),
-                Some(&session_id),
-                words,
-            )
-        };
-        self.adopt(store, built)
-    }
-
     fn adopt(&mut self, store: &SharedSession, built: attach::Built) -> Result<String, String> {
         let session_id = lock_session(store).metadata().id.clone();
         let answered = crate::turn::answered_in(store);
