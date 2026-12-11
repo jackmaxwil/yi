@@ -656,12 +656,14 @@ pub fn run_console_command(args: &Args) -> i32 {
         None
     };
     let socket = daemon_socket(args);
-    let (remote, root) = match crate::commands::bind::remote(args, remote_link) {
+    let refused = std::cell::Cell::new(false);
+    let dial = |host: &str| remote_link(host).inspect_err(|_| refused.set(true));
+    let (remote, root) = match crate::commands::bind::remote(args, dial) {
         Ok(Some((host, path))) => (Some(host), path),
         Ok(None) => (None, effective_cwd(args).display().to_string()),
         Err(why) => {
             eprintln!("error: {why}");
-            return 2;
+            return if refused.get() { 1 } else { 2 };
         }
     };
     let remote = remote.as_deref();
