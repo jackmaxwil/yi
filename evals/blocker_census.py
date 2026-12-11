@@ -8,18 +8,21 @@ compare.
 Prints counts only. No note, path or tool text from the corpus reaches stdout, so a sweep over
 live sessions is safe to paste into a report.
 
-    python3 evals/blocker_census.py [--corpus DIR] [--days N] [--json] [--selftest]
+    python3 evals/blocker_census.py [--corpus DIR] [--days N] [--selftest]
 """
 
 import argparse
 import collections
-import glob
+import contextlib
+import io
 import json
 import os
 import pathlib
 import sys
 import tempfile
 import time
+
+import judge_replay
 
 CENSUS_VERSION = 1
 
@@ -44,9 +47,20 @@ def _refusal_kind(text):
     return "git lock" if ".lock" in text else "git other"
 
 
+def _block_ons(name, arguments):
+    if name not in ("todo", "plan"):
+        return []
+    if arguments.get("op") == "block":
+        return [_on(arguments)]
+    todos = arguments.get("todos")
+    if name == "plan" and arguments.get("op") == "set" and isinstance(todos, list):
+        rows = [row for row in todos if isinstance(row, dict) and row.get("state") == "blocked"]
+        return [_on(row) for row in rows]
+    return []
+
+
 def scan_file(path, result):
     last_refusal = None
-    counted = False
     with open(path, errors="replace") as handle:
         for index, line in enumerate(handle):
             if '"message"' not in line:
@@ -59,7 +73,6 @@ def scan_file(path, result):
             content = message.get("content")
             if not isinstance(content, list):
                 continue
-            counted = True
             for block in content:
                 if not isinstance(block, dict):
                     continue
@@ -75,26 +88,24 @@ def scan_file(path, result):
                     if not isinstance(arguments, dict):
                         continue
                     name = block.get("name")
-                    if name in ("todo", "plan") and arguments.get("op") == "block":
-                        on = _on(arguments) or "other"
+                    for on in _block_ons(name, arguments):
+                        on = on or "other"
                         result["blocks"][on if on in ("user", "external", "child") else "other"] += 1
                         if on == "user":
                             result["block_sessions"].add(path)
                             if last_refusal is not None and index - last_refusal <= NEAR:
                                 result["blocks_after_refusal"] += 1
-                    elif name == "read":
+                    if name == "read":
                         target = str(arguments.get("path") or "")
                         for skill in SKILLS:
                             if target.rstrip("/").split("#")[0] == "yi://skills/" + skill:
                                 result["skill_reads"][skill] += 1
     result["files"] += 1
-    result["with_messages"] += int(counted)
 
 
 def scan(files):
     result = {
         "files": 0,
-        "with_messages": 0,
         "unreadable_lines": 0,
         "refusals": collections.Counter(),
         "refusal_sessions": set(),
@@ -146,7 +157,7 @@ def report(result, corpus):
 
 
 def corpus_files(corpus, days, now=None):
-    files = glob.glob(os.path.join(corpus, "*", "*.jsonl")) + glob.glob(os.path.join(corpus, "*.jsonl"))
+    files = [str(path) for path in judge_replay.corpus_files(corpus)]
     if days is None:
         return files
     floor = (time.time() if now is None else now) - days * 86400
@@ -181,7 +192,7 @@ def write_fixtures(directory):
         "not json",
     ]
     far = [refused.replace("worktrees/18/index.lock", "config")] + [filler] * (NEAR + 1) + [
-        _call("plan", {"op": "block", "label": "c", "on": {"user": None}, "note": PLANTED}),
+        _call("plan", {"op": "set", "goal": "g", "todos": [{"label": "c", "state": "blocked", "on": {"user": None}, "note": PLANTED}]}),
         _call("todo", {"op": "block", "id": "t2", "on": "external", "note": PLANTED}),
         _call("read", {"path": "yi://skills/self-repair#L1-L9"}),
         _call("read", {"path": "yi://skills/unblocked"}),
@@ -214,6 +225,13 @@ def selftest():
         text = report(scan(files), "fixtures")
         assert PLANTED not in text and "/r/.git" not in text, "the census leaked corpus text"
         assert "blocked on user: 2 in 2 sessions" in text, text
+        os.utime(files[0], (time.time() - 60 * 86400,) * 2)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            main(["--corpus", str(directory)])
+        assert "sessions scanned: 1" in out.getvalue() and "last 21 days" in out.getvalue(), out.getvalue()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            main(["--corpus", str(directory), "--days", "365"])
+        assert "sessions scanned: 2" in out.getvalue(), out.getvalue()
     return 11
 
 
@@ -221,17 +239,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--corpus", default=os.path.expanduser("~/.yi/sessions"))
     parser.add_argument("--days", type=int, default=21, help="files changed in the last N days")
-    parser.add_argument("--json", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
         print("blocker_census selftest: %d checks passed" % selftest())
         return 0
     result = scan(corpus_files(args.corpus, args.days))
-    if args.json:
-        print(json.dumps(summary(result), sort_keys=True))
-    else:
-        print(report(result, "%s, last %d days" % (args.corpus, args.days)))
+    print(report(result, "%s, last %d days" % (args.corpus, args.days)))
     return 0
 
 
