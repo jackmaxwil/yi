@@ -75,7 +75,7 @@ fn keep_settings(win: &Win) {
         return;
     };
     if std::fs::create_dir_all(&dir).is_ok() {
-        file::restore(&mut hub, file::Disk::at(dir.join("settings.json")));
+        file::restore(&mut hub, file::Disk::in_folder(&dir));
     }
 }
 

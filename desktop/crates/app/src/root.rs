@@ -67,10 +67,7 @@ pub fn init() -> Win {
         let layout = yd_ui::grid_view::picker::SETTINGS.iter().cloned();
         hub.model.settings.rows.extend(layout);
         hub.model.settings.rows.push(start::SOCKET);
-        hub.model
-            .settings
-            .rows
-            .push(yd_core::settings::store::PROJECTS_ROW);
+        yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model
             .settings
             .rows

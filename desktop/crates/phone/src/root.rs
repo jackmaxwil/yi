@@ -39,8 +39,7 @@ pub fn init() -> Win {
         hub.model.settings.rows.extend(declared);
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
         // sessions still listed no folder to start the next in.
-        let projects = yd_core::settings::store::PROJECTS_ROW;
-        hub.model.settings.rows.push(projects);
+        yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;
