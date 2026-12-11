@@ -105,6 +105,8 @@ pub struct App {
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
     pub(crate) launch_mode: Option<String>,
+    /// Sessions already given this run's started mode; a mode the user sets later sticks.
+    launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
 }
@@ -161,6 +163,7 @@ impl App {
             window_title: String::new(),
             wake: None,
             launch_mode: None,
+            launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
         }
@@ -198,6 +201,9 @@ impl App {
         let Some(mode) = self.launch_mode.clone() else {
             return;
         };
+        if !self.launch_mode_applied.insert(session.clone()) {
+            return;
+        }
         self.send_request(
             outbound,
             RequestKind::SetConfig(session.clone()),
