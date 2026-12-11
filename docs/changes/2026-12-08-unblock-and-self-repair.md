@@ -1,4 +1,6 @@
 ---
+version: 0.1425.0
+decisions: D863, D864, D865
 issue: Closes #2796
 raise: tests +166, comments +5, crate cli +9, crate runtime +56, crate types +17, crate console +3
 decision: a fix for a blocker is committed on its own branch and opened as a draft pull request without being asked, and is never marked ready or merged by Yi; every other commit, push and history rewrite still waits to be asked (revises the identity prompt's "only when asked") | nine sessions each found the same check red on the base branch, each worked out that its own change was not the cause, and each stopped to ask, because the one-commit fix needed a go-ahead nobody was there to give; a draft changes nothing on the trunk and is the form a person reviews anyway | delete the sentence from `identity.md` and the exception from the `land` skill
