@@ -27,7 +27,7 @@ fn the_key_and_paired_files_round_trip_byte_for_byte() -> TestResult {
 
 /// `push.json` is the file a real daemon wrote for a `_yi/push_register` through a relay, and each
 /// message is the body its gateway caught, with the machine renamed; a gateway parses the body.
-/// The v1 body still carried `sessionName`, the person's own words, which v2 no longer sends.
+/// v3 is a named session's body, v2 a body with no name, v1 one from before the name was cut.
 #[test]
 fn the_push_file_and_the_gateways_body_round_trip_byte_for_byte() -> TestResult {
     let file = include_str!("fixtures/pairing-push-devices-v1.json");
@@ -35,14 +35,18 @@ fn the_push_file_and_the_gateways_body_round_trip_byte_for_byte() -> TestResult 
     let phone = parsed.devices.get("phone").ok_or("no phone entry")?;
     assert_eq!(phone.environment, "sandbox");
     assert_eq!(serde_json::to_string_pretty(&parsed)?, file);
-    let body = include_str!("fixtures/pairing-push-message-v2.json");
-    let parsed: PushMessage = serde_json::from_str(body)?;
-    assert_eq!(parsed.kind, PushKind::Done);
-    assert_eq!(serde_json::to_string(&parsed)?, body);
-    let older: PushMessage =
-        serde_json::from_str(include_str!("fixtures/pairing-push-message-v1.json"))?;
-    assert_eq!(older.session_id, "01a25ce6-d23f-755a-a0b6-2161b56f8d04");
-    assert!(!serde_json::to_string(&older)?.contains("ship it"));
+    let named = include_str!("fixtures/pairing-push-message-v3.json");
+    let parsed: PushMessage = serde_json::from_str(named)?;
+    assert_eq!(parsed.session_name.as_deref(), Some("sleeper"));
+    assert_eq!(serde_json::to_string(&parsed)?, named);
+    for body in [
+        include_str!("fixtures/pairing-push-message-v2.json"),
+        include_str!("fixtures/pairing-push-message-v1.json"),
+    ] {
+        let parsed: PushMessage = serde_json::from_str(body)?;
+        assert_eq!(parsed.kind, PushKind::Done);
+        assert_eq!(serde_json::to_string(&parsed)?, body);
+    }
     let newer: PushKind = serde_json::from_str(r#""nudge""#)?;
     assert_eq!(newer, PushKind::Other("nudge".to_owned()));
     assert_eq!(serde_json::to_string(&newer)?, r#""nudge""#);

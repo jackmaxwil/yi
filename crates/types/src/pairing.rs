@@ -124,7 +124,7 @@ pub enum PushKind {
 }
 
 /// The whole body a host posts to a gateway: the device's own token, the host's name, a session
-/// id and a kind. A gateway parses these bytes; no person's words leave the host.
+/// id, the session's name when it has one, and a kind. A gateway parses these bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushMessage {
@@ -132,6 +132,8 @@ pub struct PushMessage {
     pub environment: String,
     pub host: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
     pub kind: PushKind,
 }
 

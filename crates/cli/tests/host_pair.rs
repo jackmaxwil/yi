@@ -284,7 +284,7 @@ impl Connection {
 }
 
 /// Dies when a run that ends with no client attached reaches no registered phone, reaches it
-/// twice, or carries more than the phone's token, the host, the session id and the kind.
+/// twice, or drops the session's name or carries any field past the six of the body.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes()
@@ -306,10 +306,18 @@ fn a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes()
     let fields: Vec<&String> = body.as_object().ok_or("not an object")?.keys().collect();
     assert_eq!(
         fields,
-        ["token", "environment", "host", "sessionId", "kind"],
+        [
+            "token",
+            "environment",
+            "host",
+            "sessionId",
+            "sessionName",
+            "kind"
+        ],
         "{body}"
     );
     assert_eq!(body["sessionId"], session.as_str());
+    assert_eq!(body["sessionName"], "sleeper");
     assert_eq!(body["host"], pair.name.as_str());
     assert_eq!(body["kind"], "done");
     let wait = std::time::Duration::from_secs(25);

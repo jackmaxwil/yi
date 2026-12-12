@@ -225,9 +225,11 @@ impl Supervisor {
         }
         // Invariant: "nobody has seen it" is the daemon's unseen count, which an attached client
         // keeps at zero and `_yi/seen` clears.
-        if (self.sessions.get(&session_id)).is_none_or(|entry| entry.unseen == 0) {
+        let entry = self.sessions.get(&session_id);
+        if entry.is_none_or(|entry| entry.unseen == 0) {
             return;
         }
+        let name = entry.and_then(|entry| entry.name.clone());
         let (home, devices) = (self.options.home.clone(), Arc::clone(&self.pushes.devices));
         tokio::spawn(async move {
             let host = pair::hello().await.name;
@@ -242,6 +244,7 @@ impl Supervisor {
                     environment: handle.environment,
                     host: host.clone(),
                     session_id: session_id.clone(),
+                    session_name: name.clone(),
                     kind: kind.clone(),
                 };
                 let devices = Arc::clone(&devices);
@@ -436,9 +439,9 @@ mod tests {
     }
 
     /// Dies when a second ask inside the delay posts again or pushes the post back, or when
-    /// the body carries anything past the token, the host, the session id and the kind.
+    /// the body drops the session's name or carries anything past the six fields.
     #[tokio::test(start_paused = true)]
-    async fn turns_inside_the_delay_are_one_post_of_exactly_five_fields() -> Fallible<()> {
+    async fn turns_inside_the_delay_are_one_post_carrying_the_sessions_name() -> Fallible<()> {
         let (url, heard) = gateway()?;
         let home = home("one", &["phone"], &["phone"], &url)?;
         let (mut supervisor, mut timers) = supervisor(&home);
@@ -453,7 +456,7 @@ mod tests {
         let host = pair::hello().await.name;
         let bodies = bodies(heard, Duration::from_secs(3)).await?;
         let body = format!(
-            r#"{{"token":"t-phone","environment":"sandbox","host":"{host}","sessionId":"loose","kind":"ask"}}"#
+            r#"{{"token":"t-phone","environment":"sandbox","host":"{host}","sessionId":"loose","sessionName":"fix-login","kind":"ask"}}"#
         );
         assert_eq!(bodies, [body]);
         let _ = std::fs::remove_dir_all(&home);

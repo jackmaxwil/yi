@@ -56,9 +56,9 @@ in flight`, with `; N dropped behind one in flight`. A paired device asking sees
   from that first turn and posts once to each paired device, only if the session is still unseen:
   no client was attached when it turned, none sent `_yi/seen` since, and the run did not resume.
   A run a person cancelled posts nothing; a run that ends on a question posts `done`.
-- The body is `{token, environment, host, sessionId, kind}`, kind `ask`, `done` or `failed`. The
-  gateway and Apple learn a session id and its kind, never its name, a command, a diff, a path or a
-  message; the phone shows the name from its own session list.
+- The body is `{token, environment, host, sessionId, sessionName, kind}`, kind `ask`, `done` or
+  `failed`; `sessionName` is left out when the session has none. The gateway and Apple learn the
+  session's id, name and kind, never a command, a diff, a path or a message.
 - "is for a paired device": a client of the host's own socket asked; it sees the session itself.
 - "<name> is no longer paired with this host": its key was dropped; pair again with a fresh code.
 - "a push gateway is an https:// URL ...": plain `http://` is taken only for this machine, so the
