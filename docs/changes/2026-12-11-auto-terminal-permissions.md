@@ -1,7 +1,7 @@
 ---
 issue: Closes #2903
 growth: +527 src, terminal auto decisions, recovery metadata, egress judgment and turn control; repeated interactive approval plumbing and obsolete auto-delay test lines were deleted
-raise: crate loop +4, crate permission +106, crate runtime +417, tests +360
+raise: crate loop +4, crate permission +100, crate runtime +417, tests +352
 decision: Auto is a total Run-or-Refuse state machine, with classifier approval only for contained uncertain calls, structured agent/operator remedies, turn-scoped egress caching and a three-refusal last-word breaker | the owner should never choose a permission option in auto, and containment must not hide a route change or dead-end a headless model | restore the auto Contain and run_ask paths, pending egress asks and protected-ref prompts; amends D15, D26, D205, D206, D207, D301, D331 and D530
 ledger~: permission modes/rules/holds, deterministic auto | destructive asks, unknown is contained under Seatbelt on macOS and asked elsewhere | Auto never asks a person: static allows run, an explicitly enabled classifier may approve uncertain calls contained, and every other refusal carries agent or operator recovery; egress verdicts last one turn, protected refs refuse at the outbox, and three consecutive refusals force the final answer (`classifier_e2e`, `auto_egress_verdicts_are_cached_only_for_the_turn`, `auto_refuses_protected_refs_without_asking_or_moving_them`, `the_refusal_breaker_skips_the_fourth_call_in_one_batch`)
 cut: none crates/cli/tests/cli_surfaces.rs

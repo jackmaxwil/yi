@@ -257,16 +257,8 @@ fn reload_project_starts_a_root_whose_worker_died() -> TestResult {
         let answer = served.client.request("r", "_yi/slash", line.clone())?;
         let text = answer["result"]["text"].to_string();
         // The kill's close is read on the server's own clock; until then it writes to the corpse.
-        let early = {
-            wait_until(Instant::now() + Duration::from_secs(30), || {
-                let rows = status(&mut served.client, "before-replace", &served.session)?;
-                Ok(!rows.contains("is still starting"))
-            })?;
-            status(&mut served.client, "early", &served.session)?.contains("upgrade waits on")
-        };
-        let early = early
-            || text.contains("exited before it answered")
-            || text.contains("the worker exited");
+        let early =
+            text.contains("exited before it answered") || text.contains("the worker exited");
         if !early || Instant::now() > deadline {
             break text;
         }

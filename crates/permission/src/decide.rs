@@ -182,20 +182,14 @@ pub fn decide(
     if let Some(command) = call.command
         && let Some(hit) = command_reads_credentials(command, catastrophic_context)
         && !spared_store_read(&hit)
-        && names_a_store_file(&hit, catastrophic_context)
     {
-        return denial(
-            format!("command reads a credential store ({hit}); this is denied in every mode."),
-            RecoverableBy::Agent,
-            "Use the tool that owns the credential instead of reading its store.",
-        );
-    }
-
-    if let Some(command) = call.command
-        && let Some(hit) = command_reads_credentials(command, catastrophic_context)
-        && !spared_store_read(&hit)
-        && !names_a_store_file(&hit, catastrophic_context)
-    {
+        if names_a_store_file(&hit, catastrophic_context) {
+            return denial(
+                format!("command reads a credential store ({hit}); this is denied in every mode."),
+                RecoverableBy::Agent,
+                "Use the tool that owns the credential instead of reading its store.",
+            );
+        }
         return ask(
             call,
             &format!("the command may read a credential store ({hit})"),
