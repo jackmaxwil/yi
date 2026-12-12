@@ -246,7 +246,11 @@ fn a_remote_childs_command_stops_when_its_parent_is_gone() -> TestResult {
         json!({"text": "slept"}),
     ];
     let script = faux_script(&far.remote, &turns)?;
-    let mut client = parent(&far, &format!("--faux {script} --yolo"))?;
+    let allowed = far.remote.display();
+    let mut client = parent(
+        &far,
+        &format!("--faux {script} --yolo --allow-write {allowed}"),
+    )?;
     let session = new_faux_session(&mut client, &far.dir)?;
     let admitted = host(&mut client, "run", &session, "rlm.run", far_run("far"));
     assert!(admitted["result"].is_object(), "{admitted}");
