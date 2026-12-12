@@ -1,4 +1,5 @@
 ---
+version: 0.1442.0
 growth: +537 the prompt path rides the existing one-shot MCP client and the loop's request tail, not a resident server or a second transcript path; a resident connection, native MCP tools, a composer config writer and the `/mcp` data-plane verbs were weighed and left out, and the deferred commands stay on the existing management page and D640 policy
 raise: crate cli +16, crate mcp-cli +132, crate runtime +303, crate tui +71, crate types +79, tests +212, comments +7
 ledger+: MCP CLI | `yi mcp @session prompt <name> [key=value \| positional]` lists the prompt's declared arguments, fills positionals in declared order, refuses a missing required one before `prompts/get`, and prints text blocks or the MCP-shaped `--json` result (`mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones`, `client::tests::positionals_fill_declared_arguments_in_order`, `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error`)

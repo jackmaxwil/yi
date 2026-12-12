@@ -1,4 +1,5 @@
 ---
+version: 0.1441.0
 growth: +204 the hit-target path reuses the assist painter's own row geometry instead of a second layout; a console-only repaint of the hit map was weighed and rejected because the solo renderer already owns the cap and scroll transform, and the pairs that survive that transform are what a click needs
 raise: crate console +105, crate tui +100, tests +128, comments +9
 cut: crates/tui/src/render.rs | let bottom_lines: Option<Vec<Line<'static>>> = if let Some(tree) = &app.tree { | the painter now yields the assist labels beside the lines, so that match returns a pair and every arm but the composer's returns an empty label list

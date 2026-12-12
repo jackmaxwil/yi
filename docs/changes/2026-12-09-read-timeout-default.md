@@ -1,4 +1,6 @@
 ---
+version: 0.1440.0
+decisions: D870
 raise: crate runtime +2
 decision: a model without `readTimeoutSecs` waits 900 s for one read, and a child without one waits the same 900 s (amends D557 and D609) | OpenRelay returned HTTP 200 and headers, then only 285 bytes before Yi disconnected at 60 s on two long turns, while OpenCode gives a streaming response 15 minutes between chunks; the per-model override and the rule that a read timeout is never retried or resent stay unchanged | restore the 60 s root default and the 300 s child default, which restores D557 and D609
 ledger~: model read deadline | (default 60 s) | (default 900 s)

@@ -1,4 +1,5 @@
 ---
+version: 0.1438.0
 issue: Refs #1719
 cut: scripts/intake/bridge.py | emails = set(case.contributor["emails"]) | the exact-string comparison refused a commit address that differed from the pinned one only in case
 cut: scripts/intake/bridge.py | if commit.author not in emails or commit.committer not in emails | the same comparison, folded on both sides now
