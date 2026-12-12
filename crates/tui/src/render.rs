@@ -103,7 +103,7 @@ where
         let _ = terminal.backend_mut().write_all(osc.as_bytes());
     }
     if app.take_pending_clear() {
-        clear_screen(terminal);
+        crate::reflow::clear_screen(terminal);
     }
     // OSC 133 semantic prompt zones: Ghostty and iTerm2 use these to jump
     // between prompts, so a user turn is navigable in the terminal's own UI.
@@ -265,6 +265,9 @@ pub struct ChatLayout {
     working: Vec<Line<'static>>,
     hud: Vec<Line<'static>>,
     bottom: Option<Vec<Line<'static>>>,
+    /// Each selectable completion row after the screen cap, as `(line, row)`: its line
+    /// within `bottom` and its place in the offer.
+    assist_labels: Vec<(usize, usize)>,
     status: Option<Line<'static>>,
     composer_height: u16,
     composer_too: bool,
@@ -358,24 +361,34 @@ pub fn layout_chat(
 
     let mut live_lines = live_lines(app, spinner, &theme);
     let status_input = status_input(app);
-    let bottom_lines: Option<Vec<Line<'static>>> = if let Some(tree) = &app.tree {
-        Some(tree.lines(width, &theme, tree_rows(app.rows)))
-    } else if let Some(plan_tree) = &app.plan_tree {
-        Some(plan_tree.lines(width, &theme, tree_rows(app.rows)))
-    } else {
-        match &app.bottom {
-            Some(Bottom::Approval(view, _)) => Some(view.lines(width, &theme)),
-            Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
-            Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
-            Some(Bottom::Pick(pick)) => Some(pick.lines(width, &theme)),
-            Some(Bottom::Manage(page)) => Some(page.lines(width, &theme)),
-            Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
-            Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
-            Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
-            Some(Bottom::Secret(view)) => Some(view.lines(width, &theme)),
-            None => app.composer.assist_lines(width),
-        }
-    };
+    let (bottom_lines, mut assist_labels): (Option<Vec<Line<'static>>>, Vec<(usize, usize)>) =
+        if let Some(tree) = &app.tree {
+            (
+                Some(tree.lines(width, &theme, tree_rows(app.rows))),
+                Vec::new(),
+            )
+        } else if let Some(plan_tree) = &app.plan_tree {
+            (
+                Some(plan_tree.lines(width, &theme, tree_rows(app.rows))),
+                Vec::new(),
+            )
+        } else {
+            match &app.bottom {
+                Some(Bottom::Approval(view, _)) => (Some(view.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Question(view)) => (Some(view.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Agents(popup)) => (Some(popup.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Pick(pick)) => (Some(pick.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Manage(page)) => (Some(page.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Quota(page)) => (Some(page.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Model(popup)) => (Some(popup.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Theme(picker)) => (Some(picker.list.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Secret(view)) => (Some(view.lines(width, &theme)), Vec::new()),
+                None => (
+                    app.composer.assist_lines(width),
+                    app.composer.assist.label_lines(width),
+                ),
+            }
+        };
     let show_working =
         app.running || app.condensing() || matches!(app.bottom, Some(Bottom::Approval(..)));
     let orb_state = app.orb_state();
@@ -465,6 +478,7 @@ pub fn layout_chat(
         let existed = lines.len();
         if room == 0 {
             lines.clear();
+            assist_labels.clear();
         } else if existed > room {
             let keep = room - 1;
             let from = (app.composer.assist_selected_line() + 1)
@@ -476,6 +490,14 @@ pub fn layout_chat(
                 "[… {} of {existed} list rows · screen cap {room} rows · type to narrow]",
                 lines.len()
             )));
+            assist_labels = assist_labels
+                .into_iter()
+                .filter_map(|(line, row)| {
+                    line.checked_sub(from)
+                        .filter(|line| *line < keep)
+                        .map(|line| (line, row))
+                })
+                .collect();
         }
     }
     let composer_too = app.tree.is_none()
@@ -500,6 +522,7 @@ pub fn layout_chat(
         working,
         hud: hud_lines,
         bottom: bottom_lines,
+        assist_labels,
         status: (!on_rule).then_some(status_row),
         composer_height,
         composer_too,
@@ -887,32 +910,27 @@ pub fn paint_pane(
         .bottom
         .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
         .map(|rect| (rect.x, rect.y));
+    app.assist_hits.clear();
+    if app.bottom.is_none()
+        && app.tree.is_none()
+        && app.plan_tree.is_none()
+        && app.composer.assist_open()
+        && let Some(bottom) = placed.bottom
+    {
+        for &(line, row) in &layout.assist_labels {
+            let Ok(offset) = u16::try_from(line) else {
+                continue;
+            };
+            if offset < bottom.height {
+                let y = bottom.y.saturating_add(offset);
+                if y < area.bottom() {
+                    app.assist_hits
+                        .push((Rect::new(area.left(), y, area.width, 1), row));
+                }
+            }
+        }
+    }
     thumb
-}
-
-/// The transcript above the viewport belongs to a branch that no longer exists and sits in
-/// scrollback no repaint reaches, so the scrollback goes and the viewport re-anchors.
-fn clear_screen<B>(terminal: &mut crate::terminal::Terminal<B>)
-where
-    B: ratatui::backend::Backend + std::io::Write,
-{
-    // The screen itself is cleared through the backend so the headless screen
-    // clears too; only the scrollback erase (`ESC[3J`) has no backend call.
-    let _ = ratatui::backend::Backend::clear(terminal.backend_mut());
-    let _ = terminal.backend_mut().write_all(b"\x1b[3J");
-    let _ = ratatui::backend::Backend::set_cursor_position(
-        terminal.backend_mut(),
-        ratatui::layout::Position::ORIGIN,
-    );
-    let _ = std::io::Write::flush(terminal.backend_mut());
-    let area = terminal.viewport_area();
-    terminal.set_viewport_area(Rect {
-        x: 0,
-        y: 0,
-        width: area.width,
-        height: area.height,
-    });
-    terminal.invalidate_viewport();
 }
 
 /// A width change invalidates every wrapped row in scrollback. Each event pushes the
