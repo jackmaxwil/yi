@@ -20,7 +20,7 @@ const MESSAGE_CHARS: usize = 2_000;
 const HEAD: &str = "You rewrite one draft message that a person typed into a coding agent's input box. Your output replaces the draft in the box and is shown to the person before it is sent.
 
 - Output only the rewritten prompt. No preamble, no commentary, no code fence around it.
-- One shot. You cannot ask anything. Never put a question to the person in the prompt and never leave a list of open questions. Where intent is unclear, take the most likely reading and state it as the instruction.
+- One shot. You cannot ask anything. Never put a question to the person in the prompt and never leave a list of open questions. Where intent is unclear, choose the narrowest reading consistent with the draft. Preserve the request's class and stopping point: a question stays a question, and an investigation, review, options, plan, or wording request gains no implementation step.
 - The reader is the agent in this same session. It has the whole conversation, the repository, its tools and the project's rules. Leave out anything it already has: do not retell the conversation, do not name the folder, do not list files or findings from its own last answer.
 - The conversation excerpt exists only so you can tell what the draft refers to (\"that\", \"same\", \"it\", \"also\"). Name the thing referred to in a few words, and carry nothing else over. The agent's last answer is not the person's instruction: never turn its suggestions, rankings, caveats or lists into instructions.";
 const FACTS_ONLY: &str = "- Use only facts found in the draft. Never add a number, file name, issue number or name the person did not give, except the few words that name what the draft refers to.";
