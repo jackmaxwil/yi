@@ -23,7 +23,7 @@ or sent. Reading after the app was away needs the check too.
 - The words typed into the composer before the app went away are still there once it opens,
   and nothing was sent while it was shut.
 - Rune's `Tx::request_user_presence` answers `Unavailable` on iOS at Desktop's pinned revision, so
-  the app stays locked on iOS until the toolkit patch for #2849 is pinned. That patch backs the
-  call with LocalAuthentication; the owner moves the pin.
+  the app stayed locked on iOS until the toolkit patch for #2849 was pinned. Desktop's pin now
+  names the fork commit that backs the call with LocalAuthentication.
 - `just ios-sim` builds the bundle unsigned, adds `NSFaceIDUsageDescription` to the Info.plist
   Rune's bundler writes, signs it ad hoc and installs and starts it on the booted simulator.
