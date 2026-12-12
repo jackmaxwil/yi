@@ -849,8 +849,9 @@ class RealTransport:
         self.source = os.environ.get("MIRROR_SOURCE", f"ssh://git@{forge.HOST}:2222/apex/yi.git")
         self.source_repo = self.work / "source.git"
         self.mirror_repo = self.work / "mirror.git"
-        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], secs=CLONE_SECS)
-        cloned = subprocess.run(["bash", str(ROOT / "scripts/mirror/rewrite.sh"), self.source, str(self.mirror_repo)], capture_output=True, text=True, check=True).stdout.strip()
+        self.env = forge_pr.forge_env(self.source)
+        git(["clone", "--quiet", "--bare", "--single-branch", "--branch", "main", "--no-tags", self.source, str(self.source_repo)], env=self.env, secs=CLONE_SECS)
+        cloned = subprocess.run(["bash", str(ROOT / "scripts/mirror/rewrite.sh"), self.source, str(self.mirror_repo)], capture_output=True, text=True, check=True, env=self.env).stdout.strip()
         self.current_main = cloned
         git(["-C", str(self.mirror_repo), "fetch", "--quiet", f"https://github.com/{GITHUB_REPO}.git", "main"], secs=CLONE_SECS)
         self.mirror_tip = git_text(["-C", str(self.mirror_repo), "rev-parse", "FETCH_HEAD"])
@@ -894,7 +895,7 @@ class RealTransport:
         return (row.get("commit") or {}).get("id")
 
     def push(self, imported: str, branch: str) -> None:
-        git(["-C", str(self.source_repo), "push", "--quiet", "origin", f"{imported}:refs/heads/{branch}"])
+        git(["-C", str(self.source_repo), "push", "--quiet", "origin", f"{imported}:refs/heads/{branch}"], env=self.env)
 
     def rerun(self, number: int) -> None:
         self.forge("PATCH", f"repos/{FORGE_REPO}/pulls/{number}", {"state": "closed"})

@@ -1,26 +1,44 @@
-# The GitHub intake poll is inert until the owner uncomments the cron line and runs it.
-# The owner enables it; until then this is a manual, read-only pass that no schedule starts.
+# The GitHub intake poll: every 20 minutes it imports each open GitHub PR that passes the ordered
+# checks as a draft forge PR labelled `external`, and lands or refuses back on GitHub.
 name: intake
 
 on:
-  # schedule:
-  #   - cron: "*/20 * * * *"
+  schedule:
+    - cron: "*/20 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: intake
 
 jobs:
   poll:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: install fgj
+        run: |
+          set -euo pipefail
+          sum=7a161b57355ba6216eb12d2d185dc8b47a94efec06116ef4f6efa5e5eea06b39
+          if ! { command -v fgj >/dev/null && echo "$sum  $(command -v fgj)" | sha256sum -c - >/dev/null 2>&1; }; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 10 -o /usr/local/bin/fgj https://codeberg.org/romaintb/fgj/releases/download/v0.5.0/fgj_linux_amd64
+            echo "$sum  /usr/local/bin/fgj" | sha256sum -c -
+            chmod +x /usr/local/bin/fgj
+          fi
       - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: main
           fetch-depth: 0
+          persist-credentials: false
       - run: |
           uv tool install "git-filter-repo==$(cat scripts/mirror/filter-repo.version)"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # Enabling this pass is the owner's step; --poll is the write pass it can become.
-      - name: decide every open GitHub PR with every write sealed
-        run: python3 scripts/intake/bridge.py --dry-run
+      - name: import, land or refuse every open GitHub PR
+        env:
+          FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+          MIRROR_SOURCE: https://git.example.invalid/apex/yi.git
+          GITHUB_INTAKE_READ_TOKEN: ${{ secrets.INTAKE_GITHUB_TOKEN }}
+          GITHUB_INTAKE_WRITE_TOKEN: ${{ secrets.INTAKE_GITHUB_TOKEN }}
+        run: python3 scripts/intake/bridge.py --poll
