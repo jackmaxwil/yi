@@ -106,6 +106,8 @@ pub struct Assist {
     dim: Style,
 }
 
+type Painted = (Vec<Line<'static>>, Vec<(usize, usize)>);
+
 impl Assist {
     pub fn new(
         settings: AssistSettings,
@@ -245,9 +247,34 @@ impl Assist {
     }
 
     pub(crate) fn lines(&self, width: usize) -> Option<Vec<Line<'static>>> {
+        self.painted(width).map(|(lines, _)| lines)
+    }
+
+    /// Each selectable row [`Assist::lines`] draws, as `(line, row)`: the line's place in the
+    /// list and the row's place in the offer.
+    pub(crate) fn label_lines(&self, width: usize) -> Vec<(usize, usize)> {
+        self.painted(width)
+            .map(|(_, labels)| labels)
+            .unwrap_or_default()
+    }
+
+    /// Puts the highlight on a drawn row, so a caller can accept it as the keyboard would.
+    pub(crate) fn select(&mut self, index: usize) -> bool {
+        let Some(pick) = self.pick.as_mut() else {
+            return false;
+        };
+        if index >= pick.rows.len().min(LIST_ROWS) {
+            return false;
+        }
+        pick.selected = index;
+        true
+    }
+
+    fn painted(&self, width: usize) -> Option<Painted> {
         let pick = self.pick.as_ref()?;
         let width = width.max(1);
         let mut lines = Vec::new();
+        let mut labels = Vec::new();
         if let Some(note) = &pick.note {
             lines.push(Line::from(clip(note, width)));
         }
@@ -259,6 +286,7 @@ impl Assist {
             .max()
             .unwrap_or(0);
         for (index, row) in shown.enumerate() {
+            labels.push((lines.len(), index));
             let (mark, style) = if index == pick.selected {
                 (" › ", Style::default().add_modifier(Modifier::REVERSED))
             } else {
@@ -277,7 +305,7 @@ impl Assist {
             let note = format!("   … {more} more · list cap {room} · type to narrow");
             lines.push(Line::styled(clip(&note, width), self.dim));
         }
-        Some(lines)
+        Some((lines, labels))
     }
 
     /// The highlighted row's index among the lines [`Assist::lines`] draws.
