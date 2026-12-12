@@ -85,7 +85,7 @@ fn card_rows(details: &Value) -> Option<Vec<String>> {
     Some(rows)
 }
 
-fn hidden_notice(hidden: impl std::fmt::Display) -> String {
+pub(crate) fn hidden_notice(hidden: impl std::fmt::Display) -> String {
     format!("… {hidden} more lines")
 }
 
