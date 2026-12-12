@@ -244,6 +244,12 @@ pub enum PaneContent {
         session: Option<SessionId>,
         chat: Option<Box<Chat>>,
     },
+    Child {
+        session: SessionId,
+        child: String,
+        name: String,
+        chat: Box<Chat>,
+    },
     Markdown {
         path: String,
         source: String,
@@ -406,6 +412,7 @@ impl Pane {
             }
             PaneContent::Markdown { .. }
             | PaneContent::Diff { .. }
+            | PaneContent::Child { .. }
             | PaneContent::SessionDiff { .. }
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)

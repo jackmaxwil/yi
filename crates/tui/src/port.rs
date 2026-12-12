@@ -559,6 +559,31 @@ impl App {
         }
     }
 
+    pub fn child_spot(&self, id: &str) -> (String, usize, usize) {
+        let name = self
+            .tasks
+            .get(id)
+            .map(|state| state.cell.description.clone())
+            .unwrap_or_default();
+        let of = self
+            .task_order
+            .iter()
+            .position(|each| each.as_str() == id)
+            .map_or(1, |at| at.saturating_add(1));
+        (name, of, self.task_order.len())
+    }
+
+    /// Invariant: the rule line names the child, so a transcript opened beside the parent still
+    /// says whose branch it shows; the entries arrive afterwards as [`Reply::ChildHistory`].
+    pub fn bind_child(&mut self, id: &str, name: &str, of: usize, total: usize) {
+        self.focused = Some(id.to_owned());
+        self.commit_cell(&Cell::Rule {
+            text: format!("subagent {name} ({of} of {total})"),
+            accent_name: id.to_owned(),
+        });
+        self.scheduler.request();
+    }
+
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();

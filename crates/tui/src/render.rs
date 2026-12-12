@@ -103,7 +103,7 @@ where
         let _ = terminal.backend_mut().write_all(osc.as_bytes());
     }
     if app.take_pending_clear() {
-        clear_screen(terminal);
+        crate::terminal::clear_screen(terminal);
     }
     // OSC 133 semantic prompt zones: Ghostty and iTerm2 use these to jump
     // between prompts, so a user turn is navigable in the terminal's own UI.
@@ -155,7 +155,11 @@ where
     Ok(drawn)
 }
 
-fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Vec<Line<'static>> {
+fn live_lines(
+    app: &mut App,
+    spinner: usize,
+    theme: &crate::colors::Theme,
+) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let content_width = app.content_width();
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
@@ -237,6 +241,7 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         pick: None,
         chain: chain.filter(|_| children.len() > 1),
         step: app.shared_step(),
+        hover: app.hover_child.clone(),
     };
     if let Some(Bottom::Pick(pick)) = &app.bottom {
         over.pick = Some(crate::roster::Pick {
@@ -244,20 +249,28 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
             filter: pick.filter(),
         });
     }
-    let rows = crate::roster::lines_with(&children, content_width, theme, &over);
-    join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
-    live_lines
+    let (rows, found) = crate::roster::lines_with_rows(&children, content_width, theme, &over);
+    let start = live_lines.len();
+    let skip = join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
+    let found = found.into_iter().filter_map(|(at, id)| {
+        let at = at.checked_sub(skip)?;
+        Some((start.saturating_add(at), id))
+    });
+    (live_lines, found.collect())
 }
 
 /// Invariant: blank rows meeting at a join collapse to one, as a commit and a rebuild do.
-fn join_live(out: &mut Vec<Line<'static>>, blank_above: bool, rows: Vec<Line<'static>>) {
+fn join_live(out: &mut Vec<Line<'static>>, blank_above: bool, rows: Vec<Line<'static>>) -> usize {
     let blank_above = out.last().map_or(blank_above, crate::history::is_blank);
     let skip = usize::from(blank_above && rows.first().is_some_and(crate::history::is_blank));
     out.extend(rows.into_iter().skip(skip));
+    skip
 }
 
 pub struct ChatLayout {
     live: Vec<Line<'static>>,
+    /// Each child row of the roster: where it sits in `live`, and the subagent it opens.
+    roster: Vec<(usize, String)>,
     working: Vec<Line<'static>>,
     hud: Vec<Line<'static>>,
     bottom: Option<Vec<Line<'static>>>,
@@ -352,7 +365,7 @@ pub fn layout_chat(
             .collect()
     };
 
-    let mut live_lines = live_lines(app, spinner, &theme);
+    let (mut live_lines, mut roster) = live_lines(app, spinner, &theme);
     let status_input = status_input(app);
     let bottom_lines: Option<Vec<Line<'static>>> = if let Some(tree) = &app.tree {
         Some(tree.lines(width, &theme, tree_rows(app.rows)))
@@ -488,10 +501,17 @@ pub fn layout_chat(
     let floor = fixed.saturating_add(bottom_height);
     let budget = total.saturating_sub(floor);
     if rows(&live_lines) > budget {
-        live_lines = keep_last(live_lines, usize::from(budget));
+        let kept = usize::from(budget);
+        let dropped = live_lines.len().saturating_sub(kept);
+        live_lines = keep_last(live_lines, kept);
+        roster = roster
+            .into_iter()
+            .filter_map(|(at, id)| Some((at.checked_sub(dropped)?, id)))
+            .collect();
     }
     ChatLayout {
         live: live_lines,
+        roster,
         working,
         hud: hud_lines,
         bottom: bottom_lines,
@@ -504,11 +524,12 @@ pub fn layout_chat(
     }
 }
 
-/// Where the last paint put the orb and the bottom block, in cells.
+/// Where the last paint put the orb, the bottom block and each child row, in cells.
 #[derive(Default)]
 pub struct Placed {
     pub orb: Option<(u16, u16)>,
     pub bottom: Option<Rect>,
+    pub children: Vec<(Rect, String)>,
 }
 
 /// The picker's first model row is one below its query line; the slot is its second cell.
@@ -533,6 +554,15 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
         *y = y.saturating_add(height);
     };
     put(buffer, &layout.live, &mut y);
+    let children = layout
+        .roster
+        .iter()
+        .filter_map(|(at, id)| {
+            let row = area.top().saturating_add(u16::try_from(*at).ok()?);
+            let at = Rect::new(area.left(), row, area.width, 1);
+            (row < area.bottom()).then_some((at, id.clone()))
+        })
+        .collect();
     // Incident (D46): the mark trails the live tail. §17.3 makes the viewport's top row the
     // commit boundary, so a leading mark walked down a paragraph at a time.
     if layout.show_working || layout.kitty {
@@ -570,6 +600,7 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
     Placed {
         orb: orb_at,
         bottom: bottom_at,
+        children,
     }
 }
 
@@ -746,6 +777,7 @@ pub fn paint_pane(
         layout.kitty = false;
         layout.floor = layout.floor.saturating_sub(ORB_ROWS);
     }
+    let live_len = layout.live.len();
     let live = std::mem::take(&mut layout.live);
     let floor = layout.floor.min(area.height);
     let above = usize::from(area.height.saturating_sub(floor));
@@ -783,7 +815,7 @@ pub fn paint_pane(
             .copied()
             .zip(chip_marks(&column, &owners))
             .collect();
-        join_live(&mut column, false, live);
+        let _ = join_live(&mut column, false, live);
         *scroll = (*scroll).min(column.len().saturating_sub(above));
         app.pane_hold = Some((sized, mode, from, column.len().saturating_sub(above)));
         let end = column.len().saturating_sub(*scroll);
@@ -803,6 +835,7 @@ pub fn paint_pane(
         (shown, cells, thumb)
     };
     let (shown, mut cells, thumb) = result;
+    let shown_len = shown.len();
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
@@ -852,6 +885,7 @@ pub fn paint_pane(
         rows,
         sessions: session_rows,
         offers: offer_rows,
+        children: Vec::new(),
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {
@@ -864,7 +898,10 @@ pub fn paint_pane(
         area.width,
         floor,
     );
-    let placed = paint_chat(app, &layout, buffer, chat_area);
+    let mut placed = paint_chat(app, &layout, buffer, chat_area);
+    placed.children =
+        crate::hits::roster_rects(&layout.roster, (live_len, shown_len, *scroll), area);
+    app.pane_rows.children = placed.children.clone();
     if follow_more > 0
         && let Some(y) = chat_area.top().checked_sub(1)
     {
@@ -883,31 +920,6 @@ pub fn paint_pane(
         .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
         .map(|rect| (rect.x, rect.y));
     thumb
-}
-
-/// The transcript above the viewport belongs to a branch that no longer exists and sits in
-/// scrollback no repaint reaches, so the scrollback goes and the viewport re-anchors.
-fn clear_screen<B>(terminal: &mut crate::terminal::Terminal<B>)
-where
-    B: ratatui::backend::Backend + std::io::Write,
-{
-    // The screen itself is cleared through the backend so the headless screen
-    // clears too; only the scrollback erase (`ESC[3J`) has no backend call.
-    let _ = ratatui::backend::Backend::clear(terminal.backend_mut());
-    let _ = terminal.backend_mut().write_all(b"\x1b[3J");
-    let _ = ratatui::backend::Backend::set_cursor_position(
-        terminal.backend_mut(),
-        ratatui::layout::Position::ORIGIN,
-    );
-    let _ = std::io::Write::flush(terminal.backend_mut());
-    let area = terminal.viewport_area();
-    terminal.set_viewport_area(Rect {
-        x: 0,
-        y: 0,
-        width: area.width,
-        height: area.height,
-    });
-    terminal.invalidate_viewport();
 }
 
 /// A width change invalidates every wrapped row in scrollback. Each event pushes the

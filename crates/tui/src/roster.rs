@@ -147,7 +147,13 @@ impl Grid<'_> {
         elapsed_label(child.elapsed_ms)
     }
 
-    fn child(&self, child: &Child<'_>, letter: Option<char>, picked: bool) -> Vec<Line<'static>> {
+    fn child(
+        &self,
+        child: &Child<'_>,
+        letter: Option<char>,
+        picked: bool,
+        hovered: bool,
+    ) -> Vec<Line<'static>> {
         let (theme, facts) = (self.theme, child.facts());
         let standing = Standing::of(&facts);
         let loud = if standing.loud() {
@@ -173,7 +179,11 @@ impl Grid<'_> {
             vec![self.letter(letter), Span::raw(" "), mark(standing, theme)],
             vec![Span::styled(
                 clip(&sentence(facts.name), self.name),
-                text.add_modifier(loud),
+                if hovered {
+                    self.theme.accent_style().add_modifier(Modifier::UNDERLINED)
+                } else {
+                    text.add_modifier(loud)
+                },
             )],
             vec![Span::styled(clip(&facts.state(), STATE), word)],
             vec![Span::styled(said.next().unwrap_or_default(), body)],
@@ -335,6 +345,8 @@ pub struct Over<'a> {
     pub chain: Option<Line<'static>>,
     /// The step every listed child works for: its number in the list and its name.
     pub step: Option<(usize, String)>,
+    /// The child row the pointer is over: tinted so the row answers the mouse.
+    pub hover: Option<String>,
 }
 
 /// The children a table lists, as indexes in the order it draws them, and how many get a row.
@@ -367,8 +379,18 @@ pub fn lines_with(
     theme: &Theme,
     over: &Over<'_>,
 ) -> Vec<Line<'static>> {
+    lines_with_rows(children, width, theme, over).0
+}
+
+/// [`lines_with`], and for each row of a child drawn, where it starts and the child it stands for.
+pub fn lines_with_rows(
+    children: &[Child<'_>],
+    width: usize,
+    theme: &Theme,
+    over: &Over<'_>,
+) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if children.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let pick = over.pick.as_ref();
     let (order, row_count) = order(children, pick.map_or("", |pick| pick.filter));
@@ -376,7 +398,10 @@ pub fn lines_with(
     let quiet = theme.quiet_style();
     if listed.is_empty() {
         let none = Span::styled("  No agent has that name", quiet);
-        return vec![Line::default(), Line::from(none), Line::default()];
+        return (
+            vec![Line::default(), Line::from(none), Line::default()],
+            Vec::new(),
+        );
     }
     let fixed = MARK.saturating_add(STATE).saturating_add(TIME);
     let room = width.saturating_sub(fixed.saturating_add(CHROME).saturating_add(1));
@@ -416,8 +441,16 @@ pub fn lines_with(
         out.push(grid.row(head.map(|word| vec![Span::styled(word, quiet)]).to_vec()));
         out.push(grid.rule(('├', '┤'), ['┼'; 4]));
     }
+    let mut rows: Vec<(usize, String)> = Vec::new();
     for (at, child) in listed.iter().take(row_count).enumerate() {
-        out.extend(grid.child(child, letter(at), pick.is_some_and(|pick| pick.at == at)));
+        let hovered = over.hover.as_deref() == Some(child.cell.child_id.as_str());
+        rows.push((out.len(), child.cell.child_id.clone()));
+        out.extend(grid.child(
+            child,
+            letter(at),
+            pick.is_some_and(|pick| pick.at == at),
+            hovered,
+        ));
     }
     let rest = standings.iter().copied().zip(listed.iter().copied());
     let rest: Vec<(Standing, &Child<'_>)> = rest.skip(row_count).collect();
@@ -450,5 +483,5 @@ pub fn lines_with(
         out.push(Line::from(Span::styled(format!("  {REPLY_HINT}"), quiet)));
     }
     out.push(Line::default());
-    out
+    (out, rows)
 }

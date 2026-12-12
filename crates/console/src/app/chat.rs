@@ -243,6 +243,12 @@ impl App {
                     },
                     None => UiEvent::Agent((*event).clone()),
                 });
+                if let Some(child_id) = &child {
+                    self.fan_out_child(id, child_id, || UiEvent::Child {
+                        child_id: child_id.clone(),
+                        event: (*event).clone(),
+                    });
+                }
             }
             Decoded::Gap => self.heal(outbound, id),
             Decoded::Replay(replay, entries) => self.absorb_replay(outbound, id, &replay, entries),
@@ -383,18 +389,20 @@ impl App {
             }
         }
         let (child, from) = (replay.child.clone(), replay.from);
-        self.fan_out(id, || {
-            UiEvent::Reply(match &child {
-                Some(child_id) => Reply::ChildHistory {
+        match &child {
+            Some(child_id) => self.fan_out_child(id, child_id, || {
+                UiEvent::Reply(Reply::ChildHistory {
                     child_id: child_id.clone(),
                     entries: entries.clone(),
-                },
-                // A replay from the root is the branch as it now stands: the
-                // rewound shape resets before it replays.
-                None if from == 0 => rewound_reply(entries.clone()),
-                None => Reply::History(entries.clone()),
-            })
-        });
+                })
+            }),
+            // A replay from the root is the branch as it now stands: the
+            // rewound shape resets before it replays.
+            None if from == 0 => {
+                self.fan_out(id, || UiEvent::Reply(rewound_reply(entries.clone())))
+            }
+            None => self.fan_out(id, || UiEvent::Reply(Reply::History(entries.clone()))),
+        }
     }
 
     /// Runs on the reply to a resume or a rewind, which the daemon sends after the replay's last
@@ -679,21 +687,30 @@ impl App {
         let clock = self.clock;
         let ids: Vec<PaneId> = self.state.panes.keys().copied().collect();
         for pane_id in ids {
-            let Some(session) = self
-                .state
-                .panes
-                .get(&pane_id)
-                .and_then(|pane| pane.session().cloned())
+            let Some(session) =
+                self.state
+                    .panes
+                    .get(&pane_id)
+                    .and_then(|pane| match &pane.content {
+                        PaneContent::Session { session, .. } => session.clone(),
+                        PaneContent::Child { session, .. } => Some(session.clone()),
+                        _ => None,
+                    })
             else {
                 continue;
             };
-            let Some(PaneContent::Session {
-                chat: Some(chat), ..
-            }) = self
+            let Some(chat) = self
                 .state
                 .panes
                 .get_mut(&pane_id)
                 .map(|pane| &mut pane.content)
+                .and_then(|content| match content {
+                    PaneContent::Session {
+                        chat: Some(chat), ..
+                    }
+                    | PaneContent::Child { chat, .. } => Some(chat.as_mut()),
+                    _ => None,
+                })
             else {
                 continue;
             };

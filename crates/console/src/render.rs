@@ -275,10 +275,12 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
             }
             None => ("empty".to_owned(), Vec::new(), None),
         };
-        let chat =
-            app.state.panes.get(&pane_rect.id).is_some_and(|pane| {
-                matches!(pane.content, PaneContent::Session { chat: Some(_), .. })
-            });
+        let chat = app.state.panes.get(&pane_rect.id).is_some_and(|pane| {
+            matches!(
+                pane.content,
+                PaneContent::Session { chat: Some(_), .. } | PaneContent::Child { .. }
+            )
+        });
         if pane_rect.focused && panes_zone {
             editor_cursor = match app.state.panes.get(&pane_rect.id).map(|pane| &pane.content) {
                 Some(PaneContent::Editor(editor)) => crate::editor_view::cursor_cell(editor, inner),
@@ -493,6 +495,7 @@ fn pane_view_content(
             );
             (title, Vec::new(), None)
         }
+        PaneContent::Child { name, .. } => (format!("❯ {name}"), Vec::new(), None),
         PaneContent::Markdown {
             path,
             source,
@@ -717,11 +720,12 @@ fn paint_chat_pane(
     let Some(pane) = app.state.panes.get_mut(&view.id) else {
         return;
     };
-    let PaneContent::Session {
-        chat: Some(chat), ..
-    } = &mut pane.content
-    else {
-        return;
+    let chat = match &mut pane.content {
+        PaneContent::Session {
+            chat: Some(chat), ..
+        }
+        | PaneContent::Child { chat, .. } => chat.as_mut(),
+        _ => return,
     };
     chat.app.set_kitty(kitty && chat.slot.is_some());
     chat.app.set_title_cover(covered);

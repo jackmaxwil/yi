@@ -900,13 +900,28 @@ impl App {
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
-            Zone::Panes => self.chat_event(CtEvent::Key(key)),
+            Zone::Panes => {
+                let child = if key.code == KeyCode::Enter {
+                    self.take_pick_child()
+                } else {
+                    None
+                };
+                match child {
+                    Some(child) => {
+                        if let Some(pane) = self.state.focused_pane_id() {
+                            self.open(outbound, pane, &child);
+                        }
+                    }
+                    None => self.chat_event(CtEvent::Key(key)),
+                }
+            }
         }
     }
 }
 
 pub(crate) mod browser;
 mod chat;
+mod child_pane;
 mod diffs;
 mod editor;
 mod files;

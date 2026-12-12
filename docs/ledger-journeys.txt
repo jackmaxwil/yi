@@ -590,7 +590,7 @@ daemon (ACP-router supervisor + worker/root) | `serve_daemon::a_pin_survives_its
 daemon (ACP-router supervisor + worker/root) | `wire_roundtrip::daemon_ledger_with_a_pin_round_trips` (T0)
 TUI | `states::a_change_waits_for_the_next_exit_then_lands_on_the_entry_pose` (T0)
 TUI | `tui_e2e::the_working_orb_is_ten_by_five_with_the_label_on_its_middle_row` (T0)
-TUI | `tui_e2e::a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends` (T0)
+TUI | `tui_e2e::a_reader_that_finishes_first_keeps_its_row_after_its_sibling_ends` (T0)
 TUI | `tui_e2e::each_kind_of_work_puts_its_own_state_on_the_orb` (T0)
 TUI | `waits::each_wait_names_its_cause_and_puts_its_own_state_on_the_orb` (T0)
 TUI | `tui_drive::plan_and_undo_answer_for_the_session_the_turn_ran_in` (T2)
