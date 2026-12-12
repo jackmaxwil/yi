@@ -354,7 +354,7 @@ fn newer(value: &Value) -> Value {
 #[test]
 fn the_recorded_terminal_verbs_are_what_their_types_write() -> Result<(), Box<dyn Error>> {
     use yi_types::acp_pty::{AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_METHOD};
-    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/daemon");
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/pty");
     let (mut asked, mut opened, mut output) = (0, 0, 0);
     for line in std::fs::read_to_string(dir.join("pty-v1.jsonl"))?.lines() {
         let frame: Value = serde_json::from_str(line)?;

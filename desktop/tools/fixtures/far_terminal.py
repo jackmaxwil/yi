@@ -1,6 +1,6 @@
 """Records the terminal verbs against a real `yi serve` on faux/faux-1, its shell `/bin/sh`:
 each request, its reply and the `_yi/pty` frames between. Usage: far_terminal.py <yi> <out.jsonl>;
-the same lines are crates/types/tests/fixtures/acp/daemon/pty-v1.jsonl."""
+the same lines are crates/types/tests/fixtures/acp/pty/pty-v1.jsonl."""
 import base64, json, os, shutil, socket, subprocess, sys, time
 yi, out = sys.argv[1], sys.argv[2]
 work = '/tmp/yt/rec2842'
