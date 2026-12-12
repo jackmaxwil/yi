@@ -457,6 +457,11 @@ impl KernelService {
         let (python, wrap) = match wrap {
             Some(_) => {
                 let python = crate::kernel_bootstrap::venv_python(home, progress).await?;
+                // Incident: a link left at the kernel's own connection directory failed the whole
+                // boot; unlinking the link (never its target) makes the directory afresh instead.
+                if self.connection_dir.is_symlink() {
+                    let _ = std::fs::remove_file(&self.connection_dir);
+                }
                 yi_tools::private_dir(&self.connection_dir).map_err(|error| error.to_string())?;
                 (
                     Some(python),

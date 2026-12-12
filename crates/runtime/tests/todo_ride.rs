@@ -255,16 +255,24 @@ async fn a_call_marked_done_ticks_only_when_it_lands() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_work_call_with_no_todo_is_sent_back_while_an_item_is_open() -> TestResult {
-    let bench = rig("ride-required", "bash")?;
-    let refused = bench
+async fn a_work_call_with_no_todo_adopts_the_running_item() -> TestResult {
+    let bench = rig("ride-adopt", "bash")?;
+    bench
         .tool
         .validate(&args("ls", None))
-        .err()
-        .ok_or("an unlabelled call was let through")?;
-    assert!(
-        refused.contains("t1 \"Write the note\"") && refused.contains("t3 \"Report\""),
-        "{refused}"
+        .map_err(|why| format!("the running item is the intent this call serves: {why}"))?;
+    bench
+        .fake
+        .returns("note.txt", json!({"exitCode": 0}), false)?;
+    run(&bench, "echo hi > note.txt", None).await;
+    run(&bench, "true", Some("t3")).await;
+    assert_eq!(
+        state(&bench.todos, "t1")?,
+        (
+            TodoStateName::Done,
+            Some("`echo hi > note.txt`: note.txt".to_owned())
+        ),
+        "the unlabelled call's proof is what closes the item it ran under"
     );
     bench.tool.validate(&args("ls", Some("t1")))?;
     bench.todos.replace_with(

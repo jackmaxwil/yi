@@ -512,7 +512,7 @@ impl ToolCell {
         if let Some(digest) = &self.digest {
             match crate::rows::counted(digest) {
                 Some((count, noun)) => {
-                    chips.push(Chip::new(count, noun, Style::default().fg(theme.text)));
+                    chips.push(Chip::new(count, noun, theme.tool_text()));
                 }
                 None => prose = Some(digest.clone()),
             }

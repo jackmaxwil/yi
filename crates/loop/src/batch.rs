@@ -177,6 +177,41 @@ async fn join_all<F: std::future::Future<Output = Finalized>>(
     results.into_iter().flatten().collect()
 }
 
+/// One message is admitted whole: a call that cannot run stops its siblings before any of them has
+/// a side effect, so a refused batch costs one round trip instead of a refusal per call.
+fn refusal(tools: &[Arc<dyn AgentTool>], call: &ExtractedCall) -> Option<String> {
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name() == call.name.as_str())?;
+    tool.validate(&call.arguments).err()
+}
+
+fn fail_one(
+    call: ExtractedCall,
+    text: &str,
+    kind: yi_types::event::ToolErrorKind,
+    emit: &mut (dyn FnMut(AgentEvent) + Send),
+) -> Finalized {
+    emit(AgentEvent::ToolExecutionStart {
+        tool_call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        args: Value::Object(call.arguments.clone()),
+    });
+    let item = Finalized {
+        call,
+        result: crate::tool::error_tool_result_kind(text, kind),
+        is_error: true,
+        stops_message: false,
+    };
+    emit(AgentEvent::ToolExecutionEnd {
+        tool_call_id: item.call.id.clone(),
+        tool_name: item.call.name.clone(),
+        result: item.result.clone(),
+        is_error: item.is_error,
+    });
+    item
+}
+
 pub(crate) async fn execute_tool_calls(
     context: &LoopContext,
     calls: Vec<ExtractedCall>,
@@ -191,6 +226,35 @@ pub(crate) async fn execute_tool_calls(
                     && tool.execution_mode(&call.arguments) == ExecutionMode::Parallel
             })
     };
+    if !signal.is_fired()
+        && let Some((index, why)) = calls
+            .iter()
+            .enumerate()
+            .find_map(|(index, call)| refusal(&context.tools, call).map(|why| (index, why)))
+    {
+        let name = calls
+            .get(index)
+            .map_or_else(|| "a call".to_owned(), |call| call.name.clone());
+        let mut finalized = Vec::with_capacity(calls.len());
+        for (at, call) in calls.into_iter().enumerate() {
+            let text = if at == index {
+                why.clone()
+            } else {
+                format!(
+                    "Tool call \"{}\" was not executed: this message is admitted whole and {name} cannot run ({why}); fix that call and send the message again",
+                    call.name
+                )
+            };
+            let kind = if at == index {
+                yi_types::event::ToolErrorKind::InvalidArgs
+            } else {
+                yi_types::event::ToolErrorKind::NotRun
+            };
+            finalized.push(fail_one(call, &text, kind, emit));
+        }
+        let terminate = should_terminate(&finalized);
+        return (finalized, terminate);
+    }
     let mut finalized: Vec<Finalized> = Vec::new();
     let mut stop_at: Option<usize> = None;
     let mut queue = calls.into_iter().peekable();
@@ -264,28 +328,16 @@ pub(crate) fn fail_calls(
     calls
         .into_iter()
         .map(|call| {
-            emit(AgentEvent::ToolExecutionStart {
-                tool_call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                args: Value::Object(call.arguments.clone()),
-            });
             let text = format!("Tool call \"{}\" was not executed: {why}", call.name);
-            let item = Finalized {
-                call,
-                result: match kind {
-                    Some(kind) => crate::tool::error_tool_result_kind(&text, kind),
-                    None => error_tool_result(&text),
-                },
-                is_error: true,
-                stops_message: false,
-            };
-            emit(AgentEvent::ToolExecutionEnd {
-                tool_call_id: item.call.id.clone(),
-                tool_name: item.call.name.clone(),
-                result: item.result.clone(),
-                is_error: item.is_error,
-            });
-            item
+            match kind {
+                Some(kind) => fail_one(call, &text, kind, emit),
+                None => {
+                    let mut item =
+                        fail_one(call, &text, yi_types::event::ToolErrorKind::NotRun, emit);
+                    item.result = error_tool_result(&text);
+                    item
+                }
+            }
         })
         .collect()
 }
