@@ -89,6 +89,13 @@ pub(crate) fn hidden_notice(hidden: impl std::fmt::Display) -> String {
     format!("… {hidden} more lines")
 }
 
+pub(crate) fn hidden_count(row: &str) -> Option<usize> {
+    row.strip_prefix("… ")?
+        .strip_suffix(" more lines")?
+        .parse()
+        .ok()
+}
+
 /// The tool whose call ends a turn; its draft becomes the reply, so it draws no card.
 pub(crate) const ANSWER_TOOL: &str = "answer";
 

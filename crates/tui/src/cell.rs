@@ -389,7 +389,7 @@ impl ToolCell {
                     let [span] = row.spans.as_slice() else {
                         return false;
                     };
-                    span.content.starts_with("… ") && span.content.ends_with(" more lines")
+                    crate::transcript::hidden_count(&span.content).is_some()
                 };
                 let marker = body.iter().position(elision);
                 crate::metrics::cut_card();
@@ -648,10 +648,7 @@ impl ToolCell {
     /// The result's line count, read back from the preview and its elision marker.
     fn lines_total(&self) -> usize {
         self.preview.iter().fold(0usize, |total, row| {
-            let omitted = row
-                .strip_prefix("… ")
-                .and_then(|r| r.strip_suffix(" more lines"));
-            total.saturating_add(omitted.and_then(|n| n.parse().ok()).unwrap_or(1))
+            total.saturating_add(crate::transcript::hidden_count(row).unwrap_or(1))
         })
     }
 
