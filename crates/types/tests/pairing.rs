@@ -125,3 +125,27 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
     }
     Ok(())
 }
+
+/// Dies when pairing-channel-v4.json drifts from what code independent of Yi computes from its
+/// inputs, which is what makes it a reference a second client can build against.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the contract under test is the committed Python generator's own verdict"
+)]
+#[test]
+fn the_v4_channel_is_what_independent_code_computes() -> TestResult {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/pairing-channel-v4-source/make_v4.py");
+    let output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&script)
+        .arg("--check")
+        .current_dir(std::env::temp_dir())
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}

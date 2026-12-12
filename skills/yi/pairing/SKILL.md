@@ -25,7 +25,7 @@ paired laptops is `~/.yi/paired.json`.
   host for a new code.
 - "the code did not match; 2 tries left": a wrong secret; type it again. "this code was spent by
   wrong attempts": three wrong secrets ended it, and `yi daemon status` says the same on the host;
-  run `yi daemon pair` for a new code. Connecting without sending anything spends no try.
+  run `yi daemon pair` for a new code. A connection that sends no SPAKE2 message spends no try.
 - "this device is not paired with <host>": the host dropped this laptop (`yi daemon unpair`) or
   never paired it. Pair again with a fresh code.
 - "cannot reach the relay at <address>": the built-in relay, `relay.example.invalid:7421`, resolves
@@ -37,10 +37,14 @@ paired laptops is `~/.yi/paired.json`.
 - Trust: the typed code proves both ends the first time, through SPAKE2 whose key keys Noise
   XXpsk0 from its first message, so not even the host's key shows without the code; then pinned
   keys do (Noise KK). A watcher of the relay line has nothing to test guesses against offline:
-  each guess is one live attempt, three a code. A stranger can still find live tags and spend a
-  code, denying a pairing but never taking it. Whoever reads the host's screen in time can pair.
-- Order a second client copies: send the opener within 5 s of joining; after the handshake the
-  host speaks first, and the laptop pins the host's key only once it has read the host's hello. Comes with #2865: the host then ends the
-  pairing with one more encrypted frame, empty on success, else the reason it refused.
+  each guess is one live attempt, three a code. A stranger at the relay can still deny a pairing
+  (take its wait, which the host retakes within 1 s, or spend the code with three guesses), never
+  take it over. Whoever reads the host's screen in time can pair.
+- Order a second client copies: send the opener, the SPAKE2 message and handshake message 1 each
+  within 5 s. Read the reply to message 1 as message 2 first and as a refusal (`01` then its
+  reason) only if that fails: message 2 opens with a random byte, so one in 256 begins `01`.
+  After the handshake the host speaks first, and the laptop pins the host's key only once it has
+  read the host's hello. Comes with #2865: the host then ends the pairing with one more
+  encrypted frame, empty on success, else the reason it refused.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
   command.

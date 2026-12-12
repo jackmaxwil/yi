@@ -1,4 +1,4 @@
-//! The laptop-to-host channel: pairing is SPAKE2 over the typed code keying Noise `XXpsk3`, every
+//! The laptop-to-host channel: pairing is SPAKE2 over the typed code keying Noise `XXpsk0`, every
 //! later connection Noise `KK` between pinned keys, over the stream the relay joined.
 
 use std::path::{Path, PathBuf};
@@ -18,9 +18,12 @@ use yi_types::pairing_wire::{
 };
 pub const CODE_LIFE: Duration = Duration::from_secs(600);
 const HANDSHAKE: Duration = Duration::from_secs(30);
-/// Incident: a peer that sent nothing held the host off the relay for the whole handshake limit;
-/// a real joiner sends its opener as soon as the relay joins it.
+/// Incident: a peer that sent nothing, or one byte, held the host off the relay for the whole
+/// handshake limit; a real joiner sends each frame before message 1 as soon as it can.
 pub const OPENER: Duration = Duration::from_secs(5);
+/// Incident: a host's refusal carried ESC sequences to the typist's terminal, so its words are
+/// shown without control or hidden characters and cut at this many characters.
+const SAID: usize = 200;
 pub(crate) const RELAY_CUT: &str = "the relay cut the connection: ";
 
 #[derive(Clone, Copy)]
@@ -189,7 +192,7 @@ impl Pairing {
         Ok(code)
     }
 
-    fn open(&self, code: PairingCode, minted: Instant) {
+    pub(crate) fn open(&self, code: PairingCode, minted: Instant) {
         let open = Open {
             code,
             minted,
@@ -246,12 +249,14 @@ impl Pairing {
         held
     }
 
-    /// Whether the daemon keeps waiting under `code`'s tag: until it pairs or expires, so a
-    /// spent code can still say so to whoever comes next.
-    pub fn waits(&self, code: &PairingCode) -> bool {
+    /// How long the daemon keeps waiting under `code`'s tag: until it pairs, expires or a newer
+    /// code is minted, so a spent code can still say so to whoever comes next.
+    pub fn left(&self, code: &PairingCode) -> Option<Duration> {
         let live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         live.as_ref()
-            .is_some_and(|open| open.code == *code && open.minted.elapsed() < CODE_LIFE)
+            .filter(|open| open.code == *code)
+            .and_then(|open| CODE_LIFE.checked_sub(open.minted.elapsed()))
+            .filter(|left| !left.is_zero())
     }
 
     /// For `yi daemon status`: the live code's state when wrong attempts spent it.
@@ -352,9 +357,30 @@ pub(crate) async fn recv<R: AsyncRead + Unpin>(read: &mut R) -> Result<Vec<u8>, 
         .await
         .map_err(|_| "the other side closed the connection mid-frame".to_owned())?;
     if empty {
-        return Err(format!("{RELAY_CUT}{}", String::from_utf8_lossy(&frame)));
+        return Err(format!("{RELAY_CUT}{}", heard(&frame)));
     }
     Ok(frame)
+}
+
+/// A frame the other side owes before pairing's message 1, which a real joiner sends at once.
+async fn soon<R: AsyncRead + Unpin>(read: &mut R, what: &str) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(OPENER, recv(read))
+        .await
+        .map_err(|_| format!("no {what} in {} s", OPENER.as_secs()))?
+}
+
+/// The other side's words as a terminal may show them, cut at [`SAID`] characters.
+fn heard(words: &[u8]) -> String {
+    let text = String::from_utf8_lossy(words);
+    let shown = || {
+        text.chars()
+            .filter(|&ch| !ch.is_control() && !yi_runtime::title::invisible(ch))
+    };
+    let kept: String = shown().take(SAID).collect();
+    match shown().count() {
+        all if all > SAID => format!("{kept} [… {SAID} of {all} characters shown, cap {SAID}]"),
+        _ => kept,
+    }
 }
 
 async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
@@ -436,9 +462,7 @@ pub async fn host<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let opener = tokio::time::timeout(OPENER, recv(&mut stream))
-        .await
-        .map_err(|_| format!("no opening frame in {} s", OPENER.as_secs()))??;
+    let opener = soon(&mut stream, "opening frame").await?;
     let keys = keys(home, Side::Daemon)?;
     match (opener.split_first(), slot) {
         (Some((&OPEN_PAIR, [])), Slot::Pair(pairing, code)) => {
@@ -515,16 +539,13 @@ async fn verdict<S: AsyncRead + Unpin>(stream: &mut S) -> Result<(), String> {
     let frame = recv(stream).await?;
     match frame.split_first() {
         Some((&GO, [])) => Ok(()),
-        Some((&REFUSED, why)) => Err(format!(
-            "the host refused: {}",
-            String::from_utf8_lossy(why)
-        )),
+        Some((&REFUSED, why)) => Err(format!("the host refused: {}", heard(why))),
         _ => Err("the host answered with an unknown frame".to_owned()),
     }
 }
 
-/// The host's half after its go: a joiner's SPAKE2 frame is one guess, counted as it arrives; a
-/// first handshake message that fails is a wrong code, and the joiner is told the tries left.
+/// The host's half after its go: a joiner's SPAKE2 message is one guess, counted once it parses;
+/// a first handshake message that fails is a wrong code, and the joiner is told the tries left.
 async fn host_pairing<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     keys: &KeyFile,
@@ -532,16 +553,16 @@ async fn host_pairing<S: AsyncRead + AsyncWrite + Unpin>(
     code: &PairingCode,
     me: &PairHello,
 ) -> Result<(NoiseKey, PairHello), String> {
-    let theirs = recv(stream).await?;
-    let left = match pairing.check(code, true) {
-        Ok(left) => left,
+    let theirs = soon(stream, "SPAKE2 message").await?;
+    let (spake, mine) = spake(code, true);
+    let counted = finish(spake, &theirs).and_then(|psk| Ok((psk, pairing.check(code, true)?)));
+    let (psk, left) = match counted {
+        Ok(counted) => counted,
         Err(why) => return Err(tell(stream, why).await),
     };
-    let (spake, mine) = spake(code, true);
     send(stream, &mine).await?;
-    let psk = finish(spake, &theirs)?;
     let mut state = start(pairing_noise(keys, &psk)?, false)?;
-    let first = recv(stream).await?;
+    let first = soon(stream, "first handshake message").await?;
     let mut buf = vec![0u8; FRAME];
     if state.read_message(&first, &mut buf).is_err() {
         return Err(tell(stream, pairing.missed(code, left)).await);
@@ -598,10 +619,7 @@ async fn join_pairing<S: AsyncRead + AsyncWrite + Unpin>(
     send(stream, &mine).await?;
     let theirs = recv(stream).await?;
     if let Some((&REFUSED, why)) = theirs.split_first() {
-        return Err(format!(
-            "the host refused: {}",
-            String::from_utf8_lossy(why)
-        ));
+        return Err(format!("the host refused: {}", heard(why)));
     }
     let psk = finish(spake, &theirs)?;
     let mut state = start(pairing_noise(keys, &psk)?, true)?;
@@ -617,12 +635,14 @@ async fn join_pairing<S: AsyncRead + AsyncWrite + Unpin>(
             MISMATCH.to_owned()
         }
     })?;
-    if let Some((&REFUSED, why)) = reply.split_first() {
-        return Err(String::from_utf8_lossy(why).into_owned());
+    // Incident: message 2 opens with a random key byte, so one pairing in 256 began with the
+    // refusal byte and was read as a refusal; a refusal is only a frame that is not message 2.
+    if state.read_message(&reply, &mut buf).is_err() {
+        return Err(match reply.split_first() {
+            Some((&REFUSED, why)) => heard(why),
+            _ => MISMATCH.to_owned(),
+        });
     }
-    state
-        .read_message(&reply, &mut buf)
-        .map_err(|_| MISMATCH.to_owned())?;
     handshake(&mut state, stream).await?;
     let host = remote(&state)?;
     let mut transport = state
@@ -983,32 +1003,43 @@ mod tests {
         Ok(())
     }
 
-    /// The joiner's opener and nothing more, as a stranger sweeping the public tags sends it.
-    async fn empty_opener(host_home: &Path, pairing: &Pairing, code: &PairingCode) -> TestResult {
+    /// The joiner's opener and then `then`, as a stranger sweeping the public tags sends it.
+    async fn stranger(
+        host_home: &Path,
+        pairing: &Pairing,
+        code: &PairingCode,
+        then: &[u8],
+    ) -> TestResult {
         let (host_end, mut stranger) = tokio::io::duplex(FRAME);
         let forge = named("forge");
         let served = host(host_end, host_home, Slot::Pair(pairing, code), &forge);
-        let probe = async {
+        let probe = async move {
             send(&mut stranger, &[OPEN_PAIR]).await?;
             let go = recv(&mut stranger).await?;
-            drop(stranger);
-            Ok::<_, String>(go)
+            if then.is_empty() {
+                return Ok::<_, String>((go, None));
+            }
+            send(&mut stranger, then).await?;
+            Ok((go, recv(&mut stranger).await?.first().copied()))
         };
-        let (served, go) = tokio::join!(served, probe);
-        assert_eq!(go?, [GO]);
+        let (served, probed) = tokio::join!(served, probe);
+        let (go, answer) = probed?;
+        assert_eq!(go, [GO]);
+        assert!(answer.is_none_or(|first| first == REFUSED), "{answer:?}");
         assert!(served.is_err());
         Ok(())
     }
 
-    /// Dies when an opener that sends no SPAKE2 message counts as a guess: three one-byte
-    /// openers spent a code in 0.05 s, with no guess made.
+    /// Dies when an opener that sends no SPAKE2 message, or a frame that is not one, counts as
+    /// a guess: three one-byte openers spent a code in 0.05 s, and so did two garbage frames.
     #[tokio::test]
     async fn openers_that_send_nothing_spend_no_try() -> TestResult {
         let (host_home, laptop_home) = (home("idle-host")?, home("idle-laptop")?);
         let (pairing, right) = (Pairing::default(), PairingCode::parse("7K4M-2P9Q")?);
         pairing.open(right.clone(), Instant::now());
-        for _ in 0..CODE_ATTEMPTS {
-            empty_opener(&host_home, &pairing, &right).await?;
+        let side_b = [[b'B'].as_slice(), &[0; 32]].concat();
+        for then in [&[][..], &[], &[], &[0], &[b'A'; 5], &side_b] {
+            stranger(&host_home, &pairing, &right, then).await?;
         }
         assert_eq!(pairing.check(&right, false), Ok(CODE_ATTEMPTS));
         let (served, _) = run_pairing(&host_home, &laptop_home, &pairing, &right).await;
@@ -1228,6 +1259,93 @@ mod tests {
         assert!(
             matches!(paired_with, Err(ref why) if why.contains("took too long")),
             "{paired_with:?}"
+        );
+        Ok(())
+    }
+
+    /// Dies when one byte, or a SPAKE2 message, then silence holds the host past [`OPENER`]:
+    /// `01` then nothing held it for the whole 30 s handshake limit with no try spent.
+    #[tokio::test(start_paused = true)]
+    async fn each_frame_before_message_one_is_awaited_only_up_to_the_opener_limit() -> TestResult {
+        let host_home = home("soon-host")?;
+        let (pairing, forge) = (Pairing::default(), named("forge"));
+        let inside = OPENER - Duration::from_millis(1);
+        for (guess, cut) in [(false, "SPAKE2 message"), (true, "first handshake message")] {
+            let code = pairing.mint()?;
+            let (host_end, mut stranger) = tokio::io::duplex(FRAME);
+            let began = tokio::time::Instant::now();
+            let probe = async {
+                send(&mut stranger, &[OPEN_PAIR]).await?;
+                recv(&mut stranger).await?;
+                if guess {
+                    tokio::time::sleep(inside).await;
+                    send(&mut stranger, &spake(&code, false).1).await?;
+                    let theirs = recv(&mut stranger).await?;
+                    assert_eq!(
+                        theirs.first(),
+                        Some(&b'B'),
+                        "a SPAKE2 message inside the limit was refused"
+                    );
+                }
+                Ok::<_, String>(stranger)
+            };
+            let slot = Slot::Pair(&pairing, &code);
+            let (served, open) = tokio::join!(host(host_end, &host_home, slot, &forge), probe);
+            let _open = open?;
+            assert_eq!(served.err(), Some(format!("no {cut} in 5 s")));
+            let waited = if guess { inside + OPENER } else { OPENER };
+            assert_eq!(began.elapsed(), waited);
+        }
+        Ok(())
+    }
+
+    /// Dies when a host's refusal reaches the typist's terminal raw: an ESC sequence in one
+    /// recoloured the terminal, and a stranger at the relay chooses those words.
+    #[tokio::test]
+    async fn a_refusal_reaches_the_typist_without_control_characters_and_cut_by_name() -> TestResult
+    {
+        let laptop_home = home("esc-laptop")?;
+        let (mut fake, laptop_end) = tokio::io::duplex(FRAME);
+        let words = format!("run \x1b[31mthis\x1b[0m\u{202e}{}", "x".repeat(300));
+        let fake_host = async {
+            recv(&mut fake).await?;
+            send(
+                &mut fake,
+                &[[REFUSED].as_slice(), words.as_bytes()].concat(),
+            )
+            .await?;
+            Ok::<_, String>(fake)
+        };
+        let code = PairingCode::parse("7K4M-2P9Q")?;
+        let laptop = named("laptop");
+        let joiner = pair(laptop_end, &laptop_home, &code, &laptop);
+        let (said, open) = tokio::join!(joiner, fake_host);
+        let _open = open?;
+        let clean = format!("run [31mthis[0m{}", "x".repeat(300));
+        let (shown, all): (String, _) = (clean.chars().take(SAID).collect(), clean.chars().count());
+        let cut = format!("[… {SAID} of {all} characters shown, cap {SAID}]");
+        assert_eq!(said.err(), Some(format!("the host refused: {shown} {cut}")));
+        Ok(())
+    }
+
+    /// Dies when the joiner reads a message 2 that opens with the refusal byte as a refusal:
+    /// that byte is a random key's, so one pairing in 256 failed with garbage for words.
+    #[tokio::test]
+    async fn a_message_two_that_opens_with_the_refusal_byte_still_pairs() -> TestResult {
+        let (host_home, laptop_home) = (home("one-host")?, home("one-laptop")?);
+        let mut ephemeral = [0u8; 32];
+        // X25519 of this key begins 01, per pairing-channel-v4-source/noise_ref.py.
+        (ephemeral[0], ephemeral[1]) = (0xc8, 0x08);
+        EPHEMERAL.with(|pair| pair.set([None, Some(ephemeral)]));
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        EPHEMERAL.with(|pair| pair.set([None; 2]));
+        assert!(paired_with.is_ok(), "{:?}", paired_with.err());
+        assert!(
+            matches!(served, Ok(Served::Paired(_))),
+            "{:?}",
+            served.err()
         );
         Ok(())
     }
