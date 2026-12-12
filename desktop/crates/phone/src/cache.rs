@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -175,20 +175,27 @@ impl Cache {
     }
 }
 
+/// The folder of `host` under `dir`: its name with every other character made an underscore.
+fn folder(dir: &Path, host: &str) -> PathBuf {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let name: String = (host.chars())
+        .map(|c| if plain(c) { c } else { '_' })
+        .collect();
+    dir.join(name)
+}
+
+/// Deletes what `dir` saved of `host`. A host with no name has no folder: never `dir` itself.
+pub fn forget(dir: &Path, host: &str) {
+    if !host.is_empty() {
+        fs::remove_dir_all(folder(dir, host)).ok();
+    }
+}
+
 /// Plays what `dir` saved of the link's host into the window's model, and wraps `link` so what
 /// it brings is saved. Each host has its own folder: a second host never shows the first's.
 pub fn keep(win: &mut Win, dir: PathBuf, link: Box<dyn Link>, clock: Clock) -> Box<dyn Link> {
     let host = link.far().unwrap_or_else(|| "local".to_owned());
-    let host: String = (host.chars())
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let dir = dir.join(host);
+    let dir = folder(&dir, &host);
     let (mut cache, recordings) = Cache::open(dir, (SESSION_BOUND, TOTAL_BOUND), clock);
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return link;

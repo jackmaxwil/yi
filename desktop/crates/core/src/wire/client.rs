@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::address::uri::hidden;
 use crate::ids::Millis;
 use crate::inbox::{Closed, Sender};
 use crate::msg::Msg;
@@ -572,14 +573,19 @@ fn greeted(answer: &Value) -> Result<String, Down> {
             version.map_or_else(|| "no protocol".to_owned(), |it| format!("protocol {it}"));
         let why = refusal.map_or_else(
             || format!("the server speaks {spoken}, this app protocol {PROTOCOL}"),
-            |refusal| refusal.chars().take(200).collect(),
+            |refusal| shown(refusal).take(200).collect(),
         );
         return Err(Down::Handshake(why));
     }
     let server = answer
         .pointer("/result/info/version")
         .and_then(Value::as_str);
-    Ok(server.unwrap_or_default().chars().take(64).collect())
+    Ok(shown(server.unwrap_or_default()).take(64).collect())
+}
+
+/// The server's own words as the app may show them: it is another machine once a link is far.
+fn shown(said: &str) -> impl Iterator<Item = char> + '_ {
+    said.chars().filter(|c| !c.is_control() && !hidden(*c))
 }
 
 /// A read error's words, with its cause: `io::Error` carries the system's own text.

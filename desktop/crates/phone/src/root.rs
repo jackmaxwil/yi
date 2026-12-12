@@ -19,10 +19,10 @@ use yd_ui::shown;
 use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::win::{Hub, Win, drain};
 
-use crate::{cache, start};
+use crate::{cache, hosts, start};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const MAIN: WindowId = WindowId(0);
 /// The faces the window names: plain text and code, as Desktop's.
@@ -96,6 +96,7 @@ fn list(win: &Win, hub: &Hub) -> El {
     col()
         .key("phone.list")
         .h_full()
+        .child(hosts::bar(win, hub))
         .children(saved(hub))
         .child(thread_list::view(win, hub, |_| None))
 }
@@ -151,7 +152,9 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let under = bottom.max(cx.keyboard_inset());
     let narrow = cx.window_size().0 < MIN_WINDOW.w;
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let body = if shown::fresh(&hub, win.window) && !listing {
+    let body = if hosts::showing(win) {
+        hosts::view(win, &hub)
+    } else if shown::fresh(&hub, win.window) && !listing {
         let under = col().w_full().grow(1.0).min_h(0.0);
         let page = under.child(new_chat::view::body(win, &hub, cx));
         col().w_full().h_full().child(back(&hub)).child(page)
@@ -185,6 +188,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    let paired = hosts::poll(win);
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && !shown::fresh(&hub, win.window)
     {
@@ -194,7 +198,7 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    settled || drained || shown || rested
+    paired || settled || drained || shown || rested
 }
 
 pub fn app() -> App<Win> {

@@ -275,3 +275,19 @@ fn closing_writes_every_answer_queued_before_the_stop() -> Check {
     assert_eq!(written, ANSWERS, "quitting answers every waiting approval");
     Ok(())
 }
+
+#[test]
+fn a_far_servers_refusal_loses_what_would_turn_or_hide_the_line_before_it_is_shown() {
+    let said = "this daemon\u{202e} speaks\u{200b} revision\u{7} 3\u{2028}; update\u{feff} it";
+    let answer = json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32002, "message": said}});
+    let refused = crate::wire::client::greeted(&answer);
+    let shown = "this daemon speaks revision 3; update it";
+    assert_eq!(refused, Err(Down::Handshake(shown.to_owned())));
+    let long = json!({"error": {"message": "\u{e9}".repeat(300)}});
+    let cut = crate::wire::client::greeted(&long);
+    assert_eq!(
+        cut,
+        Err(Down::Handshake("\u{e9}".repeat(200))),
+        "cut by character"
+    );
+}

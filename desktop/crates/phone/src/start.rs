@@ -4,10 +4,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
+use rune::credentials::Credentials;
 use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Sender, inbox};
@@ -20,7 +22,7 @@ use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::root::MAIN;
-use crate::{cache, far};
+use crate::{cache, far, hosts};
 
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
@@ -64,7 +66,7 @@ pub fn socket(args: &[String], home: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 /// The app's start: joins the Mac's own daemon when run in a simulator, whose apps are Mac
-/// processes told the Mac's home, or the socket it was told. A test or a scene is told neither.
+/// processes told the Mac's home, or the socket it was told; else its first paired host.
 pub fn setup(win: &mut Win, wake: Waker) {
     keep_settings(win);
     let home = std::env::var_os("SIMULATOR_HOST_HOME").map(PathBuf::from);
@@ -75,8 +77,20 @@ pub fn setup(win: &mut Win, wake: Waker) {
             Some(dir) => cache::keep(win, dir, link, yd_sources::server::clock()),
             None => link,
         };
-        connect(win, link, wake);
+        connect(win, link, Arc::clone(&wake));
     }
+    // The list and the key live where the system keeps an app's own files, and backs them up.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let kept = home.join("Library/Application Support/yi-phone");
+        hosts::begin(win, kept, folder(), Credentials::system(), wake);
+    }
+}
+
+/// Whether the window is joined to a daemon, this machine's or a host's.
+pub fn running(win: &Win) -> bool {
+    let hub = win.hub.try_borrow().ok();
+    let started = hub.as_ref().and_then(|hub| hub.panes.get::<Started>(None));
+    started.is_some_and(|started| started.0.is_some())
 }
 
 /// Keeps the saved projects in a file of the app's own, so a folder used once is offered again.

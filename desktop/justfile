@@ -58,6 +58,12 @@ ios-check:
         cargo check --target "$target" -p rune-kit -p rune-notify -p rune-psychoscript; \
     done
 
+# The phone against a real `yi relay` and `yi serve --relay` on this machine: builds yi, then
+# runs the journeys the gate leaves ignored because it builds no yi.
+phone-journey:
+    cargo build --manifest-path ../Cargo.toml -p yi-cli
+    cargo test -p yi-phone --test journey -- --ignored --test-threads=1
+
 # Build the phone app and install and start it on the booted simulator, with the bundler of
 # the Rune revision cargo fetched (`xcrun simctl boot "iPhone 17"` boots one). ARGS reach it.
 ios-sim *ARGS:

@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
-use yd_core::address::uri::Address;
+use yd_core::address::uri::{Address, hidden};
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::reduce::said::{Level, Notice};
@@ -36,10 +36,9 @@ pub use yd_core::reduce::said::{Block, Said};
 /// `text` with control and direction marks taken out, cut at `cap` characters; the second
 /// value is how many characters there were.
 pub fn clean(text: &str, cap: usize) -> (String, usize) {
-    let bidi = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let kept = text
         .chars()
-        .filter(|&c| (!c.is_control() || c == '\n') && !bidi(c));
+        .filter(|&c| (!c.is_control() || c == '\n') && !hidden(c));
     let mut out = String::new();
     let mut total = 0usize;
     for c in kept {
@@ -816,6 +815,9 @@ mod tests {
     fn server_text_loses_direction_marks_and_stops_at_the_cap() -> Result<(), Box<dyn Error>> {
         let (shown, total) = clean("ab\u{202e}cd\u{7}e", 3);
         assert_eq!((shown.as_str(), total), ("abc", 5));
+        // A family joined by zero-width joiners, and a Persian word that needs a non-joiner.
+        let joined = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+        assert_eq!(clean(joined, 80).0, joined, "joiners are text, not marks");
         let (whole, n) = clean("été", 3);
         assert_eq!(
             (whole.as_str(), n),

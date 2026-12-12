@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use serde_json::{Map, Value as Json};
+use yd_core::address::uri::hidden;
 use yd_core::feed::{FeedEvent, SourceCmd};
 use yd_core::ids::{FeedId, Millis};
 use yd_core::inbox::{Closed, FeedTx};
@@ -99,11 +100,6 @@ pub fn clock_text(at: Millis) -> String {
         day % 1000,
     );
     format!("{h:02}:{m:02}:{s:02}.{ms:03}")
-}
-
-/// Marks that read as text direction or hidden ink, which another program's line may carry.
-fn hidden(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// `text` with controls and direction marks gone (a tab becomes a space), cut to `limit`
@@ -488,6 +484,10 @@ mod tests {
         let line = "ok\u{1b}[31m \u{202e}evil\u{7}\ttab";
         let row = line_row("yi", line, AT, 5).ok_or("no row")?;
         assert_eq!(words(&row, "message"), "ok[31m evil tab");
+        // A family joined by zero-width joiners is one picture, and reaches the row whole.
+        let joined = "deployed \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let row = line_row("yi", joined, AT, 7).ok_or("no row")?;
+        assert_eq!(words(&row, "message"), joined);
         let long = "é".repeat(LINE_CHARS + 41);
         let row = line_row("yi", &long, AT, 6).ok_or("no row")?;
         let message = words(&row, "message");
