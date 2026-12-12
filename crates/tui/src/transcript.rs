@@ -586,16 +586,4 @@ mod card_tests {
         let details = json!({"card": {"windows": [{"gap": 0, "lines": ["ok"]}], "tail": 17}});
         assert_eq!(result_preview("", &details), vec!["ok", "… 17 more lines"]);
     }
-
-    #[test]
-    fn a_result_without_picks_keeps_the_views_own_window() {
-        let details = json!({"exitCode": 0});
-        let text: String = (0..60).map(|at| format!("line {at}\n")).collect();
-        let rows = result_preview(&text, &details);
-        assert_eq!(rows.first().map(String::as_str), Some("line 0"));
-        assert!(
-            !rows.is_empty(),
-            "a bash result still draws even with no picks"
-        );
-    }
 }

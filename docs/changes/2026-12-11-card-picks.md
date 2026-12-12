@@ -1,12 +1,12 @@
 ---
 issue: Closes #2894
 shares: #2893 the digest reads the card's first pick instead of the text's first line, ten lines inside digest_of
-growth: +217 98 src lines for the picker and its two consumers, 115 for the tests that pin it; nothing existing was removable, the digest now reads the pick instead of the first line.
-raise: tests +119
+growth: +205 98 src lines for the picker and its two consumers, 115 for the tests that pin it; nothing existing was removable, the digest now reads the pick instead of the first line.
+raise: tests +107
 raise: comments +7
 raise: over-cap +1
 raise: crate tools +127
-raise: crate tui +93
+raise: crate tui +81
 ---
 
 A tool call's card now draws the lines the tool picked, instead of the view windowing the
