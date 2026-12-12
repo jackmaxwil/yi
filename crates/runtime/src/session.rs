@@ -182,6 +182,7 @@ struct RunParts {
     compactor: Option<Arc<crate::compaction::Compactor>>,
     on_compacted: Option<Arc<dyn Fn() + Send + Sync>>,
     tool_cwd: Option<std::path::PathBuf>,
+    permission: Option<Arc<crate::permission::PermissionBroker>>,
     wall: crate::wall::Wall,
 }
 

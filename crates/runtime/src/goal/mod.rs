@@ -194,7 +194,7 @@ impl Checker {
         let profile = run.is_none().then(|| self.profile(cwd));
         let profile = profile.transpose()?.flatten();
         let lease = (profile.as_ref().and(self.broker.as_ref()))
-            .and_then(|broker| broker.egress_lease(self.wall.clone()).ok());
+            .and_then(|broker| broker.egress_lease(self.wall.clone(), script).ok());
         let (program, args) = match (run, profile) {
             (Some(run), _) => (sh.to_owned(), vec!["-c".to_owned(), run]),
             (None, Some(sandbox)) => sandbox.wrap(sh, &["-c", script]),
