@@ -17,6 +17,11 @@ shares: #2926 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs mov
 shares: #2911 desktop/crates/core/src/reduce/turns.rs gains a tool-end counter in its own hunks (ToolCall field, settle, rebuild), apart from that PR's reconciliation
 shares: #2920 desktop/crates/core/src/reduce/turns.rs gains a tool-end counter in its own hunks, apart from that PR's transcript pane
 shares: #2928 this branch moves desktop/crates/phone/src/far.rs to start/far.rs to keep lib.rs frozen; that PR's far.rs edits land in start/far.rs when it meets this one
+shares: #2929 this branch moves desktop/crates/phone/src/far.rs to start/far.rs and adds tests to the correlator; that PR's far and acp edits sit beside them, carried into start/far.rs when they meet
+shares: #2931 the phone's start.rs gains the far follow rule and lib.rs is back to main's; acp's lib.rs moves one line of the `_yi/branch_diff` arm, apart from that PR's push wiring
+shares: #2886 desktop/crates/phone/src/far/tests.rs moves to start/far/tests.rs here; that PR's test edits land in the moved file when they meet
+shares: #2934 the phone's start.rs gains the far follow rule and lib.rs is back to main's; acp's lib.rs moves one line of the `_yi/branch_diff` arm, apart from that PR's arms
+shares: #2938 this branch moves desktop/crates/phone/src/far.rs to start/far.rs and adds correlator tests; that PR's far, asker and acp edits sit beside them, carried into start/far.rs when they meet
 ---
 The review fixes for the phone's far Files, Code and Changes (#2884, merged before them).
 
