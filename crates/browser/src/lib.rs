@@ -61,9 +61,11 @@ fn no_sandbox(root: bool, chrome: &Path, pinned: Option<&Path>) -> bool {
 }
 
 /// `--layout` builds the frames a screencast sends; without it Moli paints nothing.
-const MOLI_FLAGS: [&str; 5] = [
+/// Incident: without `--resource` Moli fetches no image, font, audio or video, and an `<img>` still fires `load` at 0x0.
+const MOLI_FLAGS: [&str; 6] = [
     "serve",
     "--layout",
+    "--resource",
     "--remote-debugging-pipe",
     "--screencast-interval-ms",
     "100",
@@ -513,8 +515,8 @@ mod tests {
         assert!(flags(false).all(|flag| flag != "--no-sandbox"));
     }
 
-    /// Dies with Moli launched on Chrome's flags (no `--layout`, so no frame ever comes), a
-    /// `moli` on PATH preferred to the verified pin, or Chrome's search order disturbed.
+    /// Dies with Moli launched without `--layout` (no frame ever comes) or `--resource` (no
+    /// picture ever draws), a `moli` on PATH preferred to the verified pin, or Chrome's order disturbed.
     #[test]
     fn each_engine_runs_its_own_flags_and_prefers_its_verified_pin() {
         let profile = Path::new("/p");
@@ -524,6 +526,7 @@ mod tests {
             [
                 "serve",
                 "--layout",
+                "--resource",
                 "--remote-debugging-pipe",
                 "--screencast-interval-ms",
                 "100",
