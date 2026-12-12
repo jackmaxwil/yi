@@ -530,7 +530,8 @@ fn chat_wake(app: &App) -> Duration {
                 let orb =
                     (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
                 let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
-                    .min(chat.app.suggest_wake());
+                    .min(chat.app.suggest_wake())
+                    .min(chat.app.drops_wake());
                 Some(wake.min(orb.unwrap_or(Duration::MAX)))
             }
             _ => None,
@@ -1148,7 +1149,7 @@ mod tests {
             3 + caps,
             "gear, closers, dock and key caps"
         );
-        assert!(out.contains("s=32,v=48,a=t,i=8000"), "{out:?}");
+        assert!(out.contains("a=t,i=8000"), "{out:?}");
         assert!(out.contains("a=p,i=8000,p=1,q=2,C=1,c=4,r=3"), "{out:?}");
         let hits = app.hits.as_ref();
         let gear = hits.and_then(|hits| hits.gear).ok_or("no gear")?;

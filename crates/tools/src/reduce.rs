@@ -896,3 +896,119 @@ fn tee(dir: &Path, raw: &str) -> Option<String> {
     spill.write(raw.as_bytes());
     spill.keep()
 }
+
+/// Rows a folded transcript card shows before its seam counts the rest.
+pub const CARD_ROWS: usize = 6;
+
+/// One run of consecutive lines a card draws, and the lines omitted before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardWindow {
+    pub gap: usize,
+    pub lines: Vec<String>,
+}
+/// The handful of lines that stand for a call, and how many follow the last of them: a failing
+/// call leads with its error and closes on its end, a passing one shows its ends, gaps counted.
+/// say how many lines it hides without the view guessing at them.
+pub fn card_picks(text: &str, exit_code: i32) -> (Vec<CardWindow>, usize) {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let total = lines.len();
+    if total == 0 {
+        return (Vec::new(), 0);
+    }
+    if total <= CARD_ROWS {
+        let all = lines.iter().map(|line| (*line).to_owned()).collect();
+        return (vec![CardWindow { gap: 0, lines: all }], 0);
+    }
+    let failed = exit_code != 0;
+    let mut wanted: Vec<usize> = Vec::new();
+    match (lines.iter().position(|line| is_signal(line)), failed) {
+        (Some(at), _) => {
+            wanted.push(at.saturating_sub(1));
+            wanted.push(at);
+            if at.saturating_add(1) < total {
+                wanted.push(at.saturating_add(1));
+            }
+            wanted.push(if failed { total.saturating_sub(1) } else { 0 });
+        }
+        (None, true) => wanted.extend(total.saturating_sub(3)..total),
+        (None, false) => wanted.extend([0, 1, total.saturating_sub(2), total.saturating_sub(1)]),
+    }
+    wanted.retain(|at| *at < total);
+    wanted.sort_unstable();
+    wanted.dedup();
+    wanted.truncate(CARD_ROWS);
+    let mut windows: Vec<CardWindow> = Vec::new();
+    let mut cursor = 0_usize;
+    for at in wanted {
+        match windows.last_mut() {
+            Some(window) if at == cursor => window.lines.push(lines[at].to_owned()),
+            _ => windows.push(CardWindow {
+                gap: at.saturating_sub(cursor),
+                lines: vec![lines[at].to_owned()],
+            }),
+        }
+        cursor = at.saturating_add(1);
+    }
+    (windows, total.saturating_sub(cursor))
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::{CardWindow, card_picks};
+
+    fn covered(windows: &[CardWindow], tail: usize) -> usize {
+        windows.iter().map(|w| w.gap + w.lines.len()).sum::<usize>() + tail
+    }
+
+    fn shown(windows: &[CardWindow]) -> Vec<&str> {
+        windows
+            .iter()
+            .flat_map(|w| w.lines.iter().map(String::as_str))
+            .collect()
+    }
+
+    #[test]
+    fn a_failing_call_puts_its_error_on_the_card_and_counts_the_rest() {
+        let mut lines: Vec<String> = (0..40).map(|at| format!("test {at} ... ok")).collect();
+        lines[19] = "error[E0308]: mismatched types".to_owned();
+        lines[20] = "   --> crates/loop/src/lib.rs:41:9".to_owned();
+        lines[39] = "error: could not compile `yi-loop`".to_owned();
+        let text = lines.join("\n");
+        let (windows, tail) = card_picks(&text, 101);
+        assert_eq!(
+            covered(&windows, tail),
+            40,
+            "every line is either shown or counted"
+        );
+        let seen = shown(&windows);
+        assert!(seen.contains(&"error[E0308]: mismatched types"));
+        assert!(seen.contains(&"   --> crates/loop/src/lib.rs:41:9"));
+        assert!(seen.contains(&"error: could not compile `yi-loop`"));
+        assert!(
+            !seen.contains(&"test 0 ... ok"),
+            "the head of a failing run is progress noise"
+        );
+    }
+
+    #[test]
+    fn a_passing_call_shows_its_ends_and_nothing_from_the_middle() {
+        let lines: Vec<String> = (0..80)
+            .map(|at| format!("   Compiling crate-{at}"))
+            .collect();
+        let text = lines.join("\n");
+        let (windows, tail) = card_picks(&text, 0);
+        assert_eq!(covered(&windows, tail), 80);
+        let seen = shown(&windows);
+        assert_eq!(seen.first().copied(), Some("   Compiling crate-0"));
+        assert_eq!(seen.last().copied(), Some("   Compiling crate-79"));
+        assert!(!seen.contains(&"   Compiling crate-40"));
+    }
+
+    #[test]
+    fn a_short_call_is_shown_whole() {
+        let (windows, tail) = card_picks("one\ntwo\nthree", 0);
+        assert_eq!(tail, 0);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].lines, vec!["one", "two", "three"]);
+    }
+}

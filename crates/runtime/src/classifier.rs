@@ -220,6 +220,19 @@ impl Approver {
         judgement
     }
 
+    pub fn decision_key(
+        &self,
+        call: &Call<'_>,
+        domain: &yi_types::egress::Domain,
+        port: u16,
+    ) -> Result<String, String> {
+        let mut state = self.state(call);
+        state.insert("egress domain".to_owned(), domain.as_str().into());
+        state.insert("egress port".to_owned(), port.into());
+        let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
     fn state(&self, call: &Call<'_>) -> serde_json::Map<String, serde_json::Value> {
         let why = (call.reason.strip_suffix(call.display))
             .and_then(|reason| reason.strip_suffix(": "))

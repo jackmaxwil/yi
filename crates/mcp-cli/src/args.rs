@@ -31,6 +31,10 @@ pub enum SessionOp {
         uri: String,
     },
     PromptsList,
+    Prompt {
+        name: String,
+        tokens: Vec<String>,
+    },
     Ping,
     Close,
     Restart,
@@ -205,6 +209,13 @@ fn session_op(words: &[String], options: &[(String, String)]) -> Result<SessionO
                 .clone(),
         }),
         "prompts-list" => Ok(SessionOp::PromptsList),
+        "prompt" => {
+            let name = words.get(1).ok_or("prompt requires a prompt name")?.clone();
+            Ok(SessionOp::Prompt {
+                name,
+                tokens: words[2..].to_vec(),
+            })
+        }
         "ping" => Ok(SessionOp::Ping),
         "close" => Ok(SessionOp::Close),
         "restart" => Ok(SessionOp::Restart),

@@ -232,10 +232,7 @@ fn an_unknown_host_headless_is_refused_with_a_row_naming_it() -> TestResult {
 fn a_person_is_asked_once_and_their_refusal_stands_for_the_holder() -> TestResult {
     let asked = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(stand_in()?, limits())?;
-    let broker = broker(
-        PermissionMode::Auto,
-        Some(asker(AskOutcome::Reject, &asked)),
-    )?;
+    let broker = broker(PermissionMode::Ask, Some(asker(AskOutcome::Reject, &asked)))?;
     let lease = proxy.lease(broker, wall())?;
     for _ in 0..3 {
         assert!(through(&lease, "example.com")?.0.contains("403"));
@@ -249,7 +246,7 @@ fn an_allow_once_lets_this_holder_and_asks_the_next() -> TestResult {
     let asked = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(stand_in()?, limits())?;
     let broker = broker(
-        PermissionMode::Auto,
+        PermissionMode::Ask,
         Some(asker(AskOutcome::AllowOnce, &asked)),
     )?;
     let first = proxy.lease(Arc::clone(&broker), wall())?;
@@ -267,7 +264,7 @@ fn an_always_reaches_later_holders_unasked() -> TestResult {
     let asked = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(stand_in()?, limits())?;
     let broker = broker(
-        PermissionMode::Auto,
+        PermissionMode::Ask,
         Some(asker(AskOutcome::AllowAlways(0), &asked)),
     )?;
     let first = proxy.lease(Arc::clone(&broker), wall())?;
@@ -275,6 +272,52 @@ fn an_always_reaches_later_holders_unasked() -> TestResult {
     let second = proxy.lease(broker, wall())?;
     assert!(through(&second, "example.com")?.0.contains("200"));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn auto_egress_without_a_classifier_refuses_with_an_operator_remedy() -> TestResult {
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let lease = proxy.lease_for(headless()?, wall(), "make build")?;
+    assert!(through(&lease, "example.com")?.0.contains("403"));
+    let rows = lease.take_rows().join("\n");
+    assert!(rows.contains("recoverable_by: operator"), "{rows}");
+    assert!(rows.contains("sandbox.egress"), "{rows}");
+    Ok(())
+}
+
+#[test]
+fn auto_egress_verdicts_are_cached_only_for_the_turn() -> TestResult {
+    let (port, served) = crate::classifier_e2e::sidecar(vec![
+        crate::classifier_e2e::safe(0.99),
+        crate::classifier_e2e::safe(0.99),
+    ])?;
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let broker = headless()?;
+    broker.set_approver(Arc::new(yi_runtime::classifier::Approver::new(
+        yi_runtime::classifier::Sidecar {
+            url: format!("http://127.0.0.1:{port}"),
+            key: Some("k".to_owned()),
+            model: "typesafe/jev-1.13".to_owned(),
+            timeout: Duration::from_secs(2),
+        },
+        yi_runtime::classifier::Thresholds {
+            allow_at: 0.8,
+            allow_destructive_at: 0.9,
+            ask_at: 0.05,
+        },
+        yi_runtime::classifier::Timing::Instant,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+    )));
+    for _ in 0..2 {
+        let lease = proxy.lease_for(Arc::clone(&broker), wall(), "make build")?;
+        assert!(through(&lease, "example.com")?.0.contains("200"));
+    }
+    broker.begin_turn();
+    let lease = proxy.lease_for(broker, wall(), "make build")?;
+    assert!(through(&lease, "example.com")?.0.contains("200"));
+    assert_eq!(served.join().map_err(|_| "sidecar thread")?.len(), 2);
     Ok(())
 }
 
@@ -554,7 +597,7 @@ fn sixty_five_hosts_from_one_holder_raise_at_most_four_asks() -> TestResult {
             ..limits()
         },
     )?;
-    let lease = proxy.lease(broker(PermissionMode::Auto, Some(silent(&asked)))?, wall())?;
+    let lease = proxy.lease(broker(PermissionMode::Ask, Some(silent(&asked)))?, wall())?;
     for host in 0..65 {
         let (status, _) = through(&lease, &format!("host{host}.example"))?;
         assert!(status.contains("403"), "{status}");
@@ -577,7 +620,7 @@ fn the_decision_table_refuses_a_new_host_one_past_its_limit() -> TestResult {
     )?;
     let lease = proxy.lease(
         broker(
-            PermissionMode::Auto,
+            PermissionMode::Ask,
             Some(asker(AskOutcome::AllowOnce, &asked)),
         )?,
         wall(),

@@ -948,7 +948,8 @@ The run finishes in the daemon after the script exits, and a later program can w
 by that id. Work that wakes the session with no script running is armed before `close()`:
 `s.subscribe("clock://every 1h", {"label": "triage"})` or `s.watch(probe, every="10m")` leaves a job
 the session keeps, as the table under Children says, and a later program stops it with
-`unsubscribe` or `cancel_watcher`.
+`unsubscribe` or `cancel_watcher`. `s.heartbeat("--every 10m check on the build")` wakes it the same
+way with no script running.
 
 ### Watch and nudge a session a person is in (`examples/daemon_attach.py`, use case 19)
 

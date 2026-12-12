@@ -47,7 +47,9 @@ Commands:
   @session tools-get <name> [--schema <file>] [--schema-mode strict|compatible]
   @session tools-call <name> [key:=value ... | '<json>' | <stdin]
   @session resources-read <uri>  read one resource
-  @session resources-list | prompts-list | ping | close | restart | grep <pattern>
+  @session prompts-list         list prompts
+  @session prompt <name> [key=value | positional]
+  @session ping | close | restart | grep <pattern>
   help --skill                  print the agent-facing skill document
 
 Options: --json (MCP-spec JSON on stdout), --max-chars <n> (truncate non-JSON)
@@ -304,6 +306,27 @@ fn do_session_op(
         SessionOp::ResourcesList => run(store, Op::ResourcesList),
         SessionOp::ResourcesRead { uri } => run(store, Op::ResourcesRead { uri }),
         SessionOp::PromptsList => run(store, Op::PromptsList),
+        SessionOp::Prompt { name, tokens } => {
+            return match run(store, Op::PromptsGet { name, tokens }) {
+                Ok(value) => {
+                    if flags.json {
+                        output::emit(&value, true, flags.max_chars);
+                    } else {
+                        let (text, skipped) = yi_types::mcp::prompt_text(&value);
+                        if skipped.is_empty() {
+                            println!("{text}");
+                        } else {
+                            println!("{text}\nskipped: {}", skipped.join(", "));
+                        }
+                    }
+                    0
+                }
+                Err(error) if error.starts_with("missing ") => {
+                    fail(&format!("@{session}: {error}"), 2)
+                }
+                Err(error) => fail(&format!("@{session}: {error}"), 3),
+            };
+        }
         SessionOp::Ping => run(store, Op::Ping),
         SessionOp::Grep { pattern } => {
             return do_grep(store, &[session.to_owned()], &pattern, None, flags);

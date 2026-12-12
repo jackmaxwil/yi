@@ -842,6 +842,9 @@ ACP v2 server | `acp_host::a_hook_a_clients_cell_left_meets_the_ask_the_models_c
 todo tool + loop coupling | `ask_drive::commands_that_change_no_file_earn_no_nudge_and_no_drive_row`
 todo tool + loop coupling | `ask_drive::commands_that_write_files_earn_the_first_list_nudge_and_a_drive_row`
 TUI | `resume::a_recorded_planned_turn_draws_the_same_step_lines_live_and_resumed`
+TUI | `assist::a_click_takes_a_completion_row_and_a_repaint_clears_its_hits` (T0)
+TUI | `assist::a_hit_on_a_scrolled_completion_list_keeps_its_row_index` (T0)
+TUI | `app::mouse::tests::a_completion_row_click_focuses_the_pane_and_takes_the_row` (T0)
 TUI | `resume::only_the_prose_that_ends_the_work_gets_the_answers_rule`
 TUI | `tui_unit::a_thought_before_a_step_lands_under_the_steps_own_line`
 TUI | `hud_todos::a_seen_list_folds_to_one_row_naming_the_item_in_hand_and_the_next`
@@ -886,6 +889,16 @@ fireworks provider | `fireworks::a_fireworks_assistant_turn_carries_reasoning_co
 fireworks provider | `cli_surfaces::login_logout_round_trip` (T2)
 kernel + ipython + rlm() subagents | `remote_child::a_child_placed_on_a_host_runs_there_over_ssh_and_its_reply_reaches_the_parent` (T2)
 kernel + ipython + rlm() subagents | `remote_child::a_remote_childs_command_stops_when_its_parent_is_gone` (T2)
+skills: catalog ladder, `$name`, Yi's triggered skills | `ext_e2e::a_skill_that_needs_the_source_lists_only_when_one_is_configured`
+todo tool + loop coupling | `todo_e2e::a_plain_block_on_the_user_points_at_the_unblock_skill` (T0)
+todo tool + loop coupling | `plan_ops::refusals::a_plain_block_on_the_user_under_a_plan_points_at_the_unblock_skill` (T0)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_held_replace_answers_with_what_it_waits_on_and_swaps_when_the_turn_ends` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_trial_wakes_the_session_that_asked_and_shows_in_update_status` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_trial_that_cannot_serve_puts_the_project_back_on_the_installed_build` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial_load::a_handover_drops_a_trial_and_keeps_a_plain_override` (T2)
+daemon (ACP-router supervisor + worker/root) | `trial::an_approved_trial_builds_the_commit_shown_and_hands_it_over`
+daemon (ACP-router supervisor + worker/root) | `trial::a_child_and_an_unattended_run_are_refused_before_anyone_is_asked` (T0)
+daemon (ACP-router supervisor + worker/root) | `trial::a_change_to_safety_code_is_never_tried` (T0)
 console joined to another machine | `drive::a_console_joined_to_another_daemon_says_what_it_cannot_show` (T0)
 daemon on another host | `daemon_send::a_send_installs_starts_and_records_and_a_rerun_changes_nothing` (T2)
 daemon on another host | `daemon_send::an_upgrade_waits_for_a_running_turn_then_the_host_moves_onto_the_sent_build` (T2)
@@ -908,3 +921,11 @@ daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
+MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
+MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)
+TUI | `session::run::tests::an_mcp_prompt_rides_only_this_turns_request_tail` (T0)
+TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
+TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
+TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
+TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)

@@ -3,9 +3,9 @@ use std::path::PathBuf;
 
 use yi_permission::{
     CatastrophicContext, ConfigRule, ConfigRuleAction, Decision, Hold, HoldPattern, HoldSource,
-    PermissionMode, SessionRules, ToolCall, canonical_command_identity, canonical_tool_identity,
-    command_reads_alias, command_reads_credentials, decide, git_dirs, grants, is_catastrophic,
-    lexical_normalize,
+    PermissionMode, RecoverableBy, SessionRules, ToolCall, canonical_command_identity,
+    canonical_tool_identity, command_reads_alias, command_reads_credentials, decide, git_dirs,
+    grants, is_catastrophic, lexical_normalize,
 };
 use yi_types::permission::{RuleDecision, RuleKind, SessionPermissionState};
 
@@ -89,6 +89,22 @@ fn catastrophic_paths_cover_system_home_credentials_and_workspace_git() -> TestR
     Ok(())
 }
 
+#[test]
+fn sed_expressions_are_not_credential_paths_but_script_files_are() {
+    assert_eq!(
+        command_reads_credentials(
+            "sed -i -e 's,/home/user/.ssh,public,g' README.md",
+            &context()
+        ),
+        None
+    );
+    assert_eq!(
+        command_reads_credentials("sed -i / README.md", &context()),
+        None
+    );
+    assert!(command_reads_credentials("sed -f ~/.netrc README.md", &context()).is_some());
+}
+
 /// Dies when the refusal of a git index lock stops naming what clears it: three sessions read
 /// it, knew the lock was their own killed commit's, and had only the user to turn to.
 #[test]
@@ -103,7 +119,7 @@ fn a_refused_index_lock_names_the_command_that_clears_it() -> TestResult {
     ] {
         let call = bash_call(command, "c1");
         let decision = decide(&call, PermissionMode::Yolo, &[], &session, &[], &context);
-        let Decision::Deny { reason } = decision else {
+        let Decision::Deny { reason, .. } = decision else {
             return Err(format!("{command} was not denied").into());
         };
         assert!(reason.contains("denied in every mode"), "{reason}");
@@ -118,7 +134,7 @@ fn catastrophic_command_targets_are_denied_even_in_yolo() -> TestResult {
     let session = SessionRules::new();
     let call = bash_call("rm -rf ~/.ssh", "c1");
     let decision = decide(&call, PermissionMode::Yolo, &[], &session, &[], &context);
-    let Decision::Deny { reason } = decision else {
+    let Decision::Deny { reason, .. } = decision else {
         return Err("expected deny".into());
     };
     assert!(reason.contains("protected path"), "{reason}");
@@ -458,7 +474,7 @@ fn a_credential_read_is_named_before_it_happens() -> TestResult {
         PermissionMode::Yolo,
     ] {
         match decide(&call, mode, &[], &SessionRules::new(), &[], &context) {
-            Decision::Deny { reason } => {
+            Decision::Deny { reason, .. } => {
                 assert!(reason.contains("credential store"), "{reason}")
             }
             other => return Err(format!("{mode:?}: expected a deny, got {other:?}").into()),
@@ -785,7 +801,7 @@ fn a_tilde_read_is_judged_under_home() -> TestResult {
         };
         let key = read("~/.ssh/id_rsa");
         match &key {
-            Decision::Deny { reason } => {
+            Decision::Deny { reason, .. } => {
                 assert!(reason.contains("/home/user/.ssh/id_rsa"), "{reason}")
             }
             other => return Err(format!("{mode:?}: expected a deny, got {other:?}").into()),
@@ -799,8 +815,7 @@ fn a_tilde_read_is_judged_under_home() -> TestResult {
     Ok(())
 }
 
-/// Auto's own arm: a write the turn checkpoint can undo runs, a write outside
-/// the tree asks, and a tool that reports itself reversible runs.
+/// Auto runs a checkpointed write and refuses an outside write with an agent-side recovery.
 #[test]
 fn auto_allows_what_a_checkpoint_can_undo() -> TestResult {
     let inside = vec![PathBuf::from("/home/user/project/src/lib.rs")];
@@ -809,10 +824,14 @@ fn auto_allows_what_a_checkpoint_can_undo() -> TestResult {
         Decision::Allow { .. }
     ));
     let outside = vec![PathBuf::from("/home/user/elsewhere/notes.md")];
-    assert!(matches!(
-        auto(&write_call(&outside, false)),
-        Decision::Ask { .. }
-    ));
+    match auto(&write_call(&outside, false)) {
+        Decision::Deny {
+            recoverable_by: RecoverableBy::Agent,
+            remedy,
+            ..
+        } => assert!(remedy.contains("working tree"), "{remedy}"),
+        other => return Err(format!("expected an agent-recoverable denial, got {other:?}").into()),
+    }
 
     let mut reversible = write_call(&[], false);
     reversible.irreversible = false;
@@ -841,12 +860,10 @@ fn auto_reads_a_command_segment_by_segment() -> TestResult {
         other => return Err(format!("expected an ask, got {other:?}").into()),
     }
 
-    // Unreadable is contained, not refused: the broker turns that into a
-    // question only where no sandbox can enforce it.
     let unreadable = bash_call("cargo test > log.txt", "canonical");
-    assert!(matches!(auto(&unreadable), Decision::Contain { .. }));
+    assert!(matches!(auto(&unreadable), Decision::Uncertain { .. }));
     let unknown = bash_call("just check", "canonical");
-    assert!(matches!(auto(&unknown), Decision::Contain { .. }));
+    assert!(matches!(auto(&unknown), Decision::Uncertain { .. }));
     Ok(())
 }
 
@@ -1306,7 +1323,7 @@ fn a_browser_is_refused_for_agent_desktop_in_yolo_and_over_an_allow_rule() -> Te
         &[],
         &context(),
     );
-    let Decision::Deny { reason } = decision else {
+    let Decision::Deny { reason, .. } = decision else {
         return Err(format!("not denied: {decision:?}").into());
     };
     assert!(reason.contains("agent-browser"), "{reason}");
@@ -1358,7 +1375,7 @@ fn the_users_own_mouse_is_refused_in_yolo_and_over_an_allow_rule() -> TestResult
             &[],
             &context(),
         );
-        let Decision::Deny { reason } = decision else {
+        let Decision::Deny { reason, .. } = decision else {
             return Err(format!("{command} was not denied: {decision:?}").into());
         };
         assert!(reason.contains("own mouse"), "{reason}");
@@ -1422,7 +1439,7 @@ fn a_credential_read_is_denied_in_every_mode_and_a_public_key_is_spared() -> Tes
             PermissionMode::Auto,
             PermissionMode::Yolo,
         ] {
-            if let Decision::Deny { reason } =
+            if let Decision::Deny { reason, .. } =
                 decide(&call, mode, &[], &SessionRules::new(), &[], &context)
             {
                 return Err(format!("{command} in {mode:?} is spared but denied: {reason}").into());

@@ -22,7 +22,7 @@ fn broker(reply: AskOutcome) -> std::io::Result<(Arc<PermissionBroker>, Arc<Mute
     });
     let (events, _receiver) = tokio::sync::broadcast::channel(64);
     let broker = PermissionBroker::new(
-        PermissionMode::Auto,
+        PermissionMode::Ask,
         cwd.to_path_buf(),
         Vec::new(),
         Some(asker),
@@ -49,7 +49,7 @@ async fn decide(
     .await?)
 }
 
-/// Dies with a removed reviewer still standing between the user and an auto-mode ask: the
+/// Dies with a removed reviewer still standing between the user and an interactive ask: the
 /// deterministic ladder cannot prove `rm -rf`, so with no classifier the user is asked, once.
 #[tokio::test]
 async fn an_auto_mode_ask_nothing_settled_goes_straight_to_the_user() -> TestResult {
@@ -58,7 +58,7 @@ async fn an_auto_mode_ask_nothing_settled_goes_straight_to_the_user() -> TestRes
     assert!(!outcome.allowed);
     assert_eq!(
         outcome.reason,
-        "The user denied this call. `rm` is destructive; it cannot be undone by a checkpoint: rm -rf build"
+        "The user denied this call. tool invocation is not read-only: rm -rf build"
     );
     assert_eq!(asked.lock().map(|asked| *asked).unwrap_or(0), 1);
 
