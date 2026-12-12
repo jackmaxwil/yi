@@ -53,6 +53,7 @@ mod container_root;
 mod custom_providers;
 mod daemon_send;
 mod daemon_words;
+mod host_pair;
 mod install_script;
 mod journeys;
 mod kimi_login;

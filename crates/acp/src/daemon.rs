@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::{path::PathBuf, process::Stdio};
 
 use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin};
@@ -17,9 +16,9 @@ mod host;
 mod lend;
 mod mail;
 mod manage;
+mod peer;
 mod pending;
 mod replay;
-use client::spawn_client;
 mod settings;
 mod show;
 mod turns;
@@ -40,6 +39,7 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
+    pub relay: Option<String>,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a
@@ -286,6 +286,7 @@ pub(crate) struct Supervisor {
     pub(crate) input: mpsc::UnboundedSender<Input>,
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
+    peers: Option<peer::Peers>,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
@@ -536,6 +537,7 @@ impl Supervisor {
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
+            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -919,7 +921,9 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (ledger, ledger_writer) = spawn_ledger_writer(ledger_path(&options.socket));
         let adopt = options.adopt;
+        let mut served = handover::Served::new(listener, ledger_writer);
         let mut supervisor = Supervisor {
+            peers: peer::Peers::start(&options, &served.next_client, &input_tx),
             sessions: load_ledger(&options.socket),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
@@ -940,7 +944,6 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .swap
             .image
             .pin(&supervisor.options.socket, !adopt);
-        let mut served = handover::Served::new(listener, ledger_writer);
         handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
         mail::poll(&supervisor.options.session_dir, input_tx.clone());
         if let Err(error) = served.accept(input_tx.clone()) {
@@ -1052,6 +1055,7 @@ mod tests {
                 session_dir: PathBuf::new(),
                 adopt: false,
                 upgrade_when_stale: false,
+                relay: None,
             },
             ledger,
             workers: HashMap::new(),
@@ -1066,6 +1070,7 @@ mod tests {
             settings_tail: None,
             next_request: 0,
             swap: crate::swap::Swaps::default(),
+            peers: None,
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
@@ -1521,7 +1526,8 @@ mod tests {
             .expect("connect");
         let (server, _) = listener.accept().await.expect("accept");
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        spawn_client(server, 7, input_tx);
+        let (read, write) = server.into_split();
+        client::spawn_client(read, write, 7, input_tx);
         let Some(Input::Client(_, sink)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };

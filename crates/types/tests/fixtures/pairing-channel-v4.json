@@ -1,0 +1,121 @@
+{
+  "version": 4,
+  "note": "One pairing and one connect with every random input fixed. Frames are the bytes after each frame's big-endian u16 length, in the order they crossed the wire; every frame was computed from these inputs by code independent of yi, and yi's own channel code wrote the same bytes. The code is eight Crockford base32 characters; its first three are a public tag and the relay id is HKDF-SHA256 of the tag alone (salt 'yi pairing v1', info 'rendezvous'). Pairing: the joiner sends 01 within 5 s of joining, the host answers 00, then the joiner sends its SPAKE2 message (side A, 'A' then 32 bytes) and the host its own (side B). SPAKE2 is the Ed25519 group of python-spake2 and the Rust spake2 0.4 crate, password the eight code characters in upper case with no dash, identities A 'yi pair joiner' and B 'yi pair host'; each side's scalar is its 64 random bytes below read little-endian mod the group order. The pre-shared key is HKDF-SHA256 of the 32-byte SPAKE2 key (salt 'yi pairing v1', info 'psk'). Then Noise_XXpsk0 with that psk and prologue 'yi pair v1', so message 1 is sealed under the code and message 2's host key is unreadable without it. Then the host speaks first, its hello, then the joiner's; the joiner pins the host's key only after it has read the host's hello. Not recorded here: where the host would send its SPAKE2 message it may instead send 01 then a reason (the code is spent, expired or gone), and where it would send message 2 it may instead send 01 then 'the code did not match; N tries left' or '...; this code was spent by wrong attempts...'. Comes with #2865, not recorded here: the host then ends the pairing with one more encrypted frame, empty for success or else the refusal reason as text. Connect is Noise_KK with prologue 'yi kk v1' then the client public key; its request and reply are plaintext each way.",
+  "code": "7K4M2P9Q",
+  "client": {
+    "public": "64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466",
+    "private": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "hello": {
+      "name": "laptop",
+      "os": "macos",
+      "arch": "aarch64"
+    }
+  },
+  "host": {
+    "public": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49",
+    "private": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+    "hello": {
+      "name": "forge",
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "rendezvous": "a96e775fab576a39aebdcefaa3441e9c2a4ff6b310df9355971a665d5584b575"
+  },
+  "pairing": {
+    "clientEphemeral": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+    "hostEphemeral": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+    "clientSpakeRandom": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+    "hostSpakeRandom": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "spakeAgreed": "b83608ff54ecb9786ce86de674f68c8c64158ec883164e6d1eb916facc1a5df4",
+    "psk": "1bf434484ffd9ff14ef4e2dc3bc748db1ef2365d5a65cd0bf1b3aefef8357bd6",
+    "rendezvous": "c2b2df803fd107e2290e867656093d8f23fffcad324c8b3d8970ad4ea7d148d9",
+    "frames": [
+      {
+        "from": "client",
+        "hex": "01"
+      },
+      {
+        "from": "host",
+        "hex": "00"
+      },
+      {
+        "from": "client",
+        "hex": "41798d67f08f321275b11b96c636590fe733c8f981d38e136daf3c0729db9d0ddf"
+      },
+      {
+        "from": "host",
+        "hex": "42d8ca3dcafd4ec7decd9e575ef76a31311856d4a132d369d65022d1d73b0dd02c"
+      },
+      {
+        "from": "client",
+        "hex": "883186b800b41d5cf0429695da9b3cc4f328ebcd184a6e482fa578c103f06c775da29ede9ac558e1674bd91d1cad6a03"
+      },
+      {
+        "from": "host",
+        "hex": "ad438bfae31f6c093d61d4339255ea798092c9fadd07b97827f4b0ae9dee7c1cea2191b564b63f9ba39c1382850c219ccf2296c8a4c78ddcbb955576586c0dacb35e2917fc4e535ed7ebd79cfadd0d1e322dd18b3807245204140d8c716c28d1"
+      },
+      {
+        "from": "client",
+        "hex": "fbafc3e5a2df4630462a5ca4524cb7b280fcacba70721d8f7f1ce567058d1cef23405bb3f0853933f578b05e346b70c5728e4f7ee76daf45a4890b3f2acba7b1"
+      },
+      {
+        "from": "host",
+        "hex": "998d9b5aebd607437727f64a5afd0970c4ed451bec0ae6c07e6d4e8fc5265ce598e4cdd713d12be527c7365d606e0d2f15d8e4fa344262050542812607"
+      },
+      {
+        "from": "client",
+        "hex": "0327379f9ed1f63d9c17cec8757a0da5249c6b922ff5fcbf04d96f0f21cc934c799b670d7a13f64651c239260bd1431f8191aa4e89e7404fe0ffca33aa2ee3"
+      }
+    ]
+  },
+  "connect": {
+    "clientEphemeral": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+    "hostEphemeral": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n",
+    "reply": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
+    "frames": [
+      {
+        "from": "client",
+        "hex": "0264b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466"
+      },
+      {
+        "from": "host",
+        "hex": "00"
+      },
+      {
+        "from": "client",
+        "hex": "3a553d74792d727efa9b9a4cde3da1ad93f1a2d0c09cb639b1a3c0fda14cbe24777d7c806143c6368279d7ba5c558c23"
+      },
+      {
+        "from": "host",
+        "hex": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a151953fbeda45271b0f02ce7c9299027ec31"
+      },
+      {
+        "from": "client",
+        "hex": "0cb02603f20e1df4b4f16e7d400cc0736379671915a07ae660da166883e8e1174c87dc377c7687d2f03870f234c60a46bc783106d38b2197ed7e338269fdb6"
+      },
+      {
+        "from": "host",
+        "hex": "4a3c5637b4c952395a5b9070050d63493d70169ba90b91f69cd02aeb7d0ad5bfa8db7c29016b1d8b6c013dbb4049f31ba32136f1bf"
+      }
+    ]
+  },
+  "labels": {
+    "noisePair": "Noise_XXpsk0_25519_ChaChaPoly_SHA256",
+    "noiseConnect": "Noise_KK_25519_ChaChaPoly_SHA256",
+    "pskPosition": 0,
+    "pairPrologue": "yi pair v1",
+    "connectPrologue": "yi kk v1",
+    "tagChars": 3,
+    "openerSecs": 5,
+    "spake2Group": "Ed25519",
+    "spake2IdJoiner": "yi pair joiner",
+    "spake2IdHost": "yi pair host",
+    "hkdfSalt": "yi pairing v1",
+    "hkdfInfoPsk": "psk",
+    "hkdfInfoRendezvous": "rendezvous",
+    "hostRendezvousPrefix": "yi host v1",
+    "joinOk": "ok",
+    "joinRefusedPrefix": "refused "
+  }
+}

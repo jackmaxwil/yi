@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use yi_types::acp::{AcpHello, Behind, DaemonHandover, DaemonHandoverRoot, REVISIONS};
 use yi_types::acp_method::{AcpServerReplaceResult, AcpUpgradeWaiting};
 
+use super::client::spawn_client;
 use super::{ClientId, Input, SessionEntry, Supervisor, error_frame, result_frame};
 use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 
@@ -122,7 +123,7 @@ fn arm(sup: &mut Supervisor) {
 pub(crate) struct Served {
     pub(crate) listener: OwnedFd,
     accept: Option<tokio::task::JoinHandle<()>>,
-    next_client: Arc<AtomicU64>,
+    pub(crate) next_client: Arc<AtomicU64>,
     pub(crate) writer: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -145,7 +146,8 @@ impl Served {
         self.accept = Some(tokio::spawn(async move {
             while let Ok((stream, _addr)) = listener.accept().await {
                 let client = next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                super::spawn_client(stream, client, input.clone());
+                let (read, write) = stream.into_split();
+                spawn_client(read, write, client, input.clone());
             }
         }));
         Ok(())
@@ -615,6 +617,7 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .arg("--socket")
         .arg(socket)
         .arg("--adopt")
+        .args(sup.options.relay.is_some().then_some("--relay"))
         .args(&sup.options.worker_args)
         .stdin(Stdio::from(listener))
         .stdout(Stdio::piped())
