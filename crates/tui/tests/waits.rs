@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use yi_orb::OrbState;
-use yi_tui::app::{App, TuiOptions};
+use yi_tui::app::App;
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_types::event::{AgentEvent, AssistantMessageEvent, Wait};
@@ -17,20 +17,8 @@ use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn idle() -> App {
-    App::new(
-        TuiOptions {
-            session_name: "waits".to_owned(),
-            ..common::options()
-        },
-        Theme::new(ColorTier::TrueColor, true),
-        yi_tui::keymap::default_keymap(),
-        80,
-    )
-}
-
 fn running() -> App {
-    let mut app = idle();
+    let mut app = common::app();
     app.reduce_agent(AgentEvent::AgentStart);
     app
 }
@@ -59,7 +47,7 @@ fn update(event: AssistantMessageEvent) -> AgentEvent {
 /// the screen drew nothing until the compaction finished.
 #[test]
 fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult {
-    let mut app = idle();
+    let mut app = common::app();
     assert!(!app.is_running(), "the case under test has no turn");
     app.reduce_agent(AgentEvent::Wait {
         wait: Some(Wait::Compaction { tokens: 103_212 }),
@@ -83,7 +71,7 @@ fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult 
 /// the last turn would pass for the compaction's own first second.
 #[test]
 fn a_manual_compaction_times_the_tab_title_from_its_own_start() -> TestResult {
-    let mut app = idle();
+    let mut app = common::app();
     app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
     app.advance_clock(Duration::from_millis(250));
     app.reduce_agent(AgentEvent::Wait {
