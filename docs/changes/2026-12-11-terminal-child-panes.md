@@ -7,7 +7,7 @@ cut: crates/tui/src/render.rs | clear_screen(terminal); | the screen clear moved
 cut: crates/tui/tests/child_rows.rs | ended + 1 - landed, | the table keeps landed children now, so the old count is gone
 cut: crates/tui/tests/tui_e2e.rs | "a box landing below a scrolled view moves nothing" | an ended child keeps its row, so the view moves by the row it adds
 cut: desktop/crates/panes/src/chat/messages.rs | use std::hash::{Hash, Hasher}; | the pane's rows cache on the transcript freshness fact instead of a hash
-raise: comments +22, crate console +386, crate tui +220, tests +196
+raise: comments +22, crate console +386, crate tui +202, tests +196
 decision: a finished subagent keeps its table row after its card lands in scrollback | the owner asked to click finished and errored subagents, and a row that leaves the table cannot be clicked | restore the committed_tasks filter in roster()
 shares: #2911 concurrent edit of the tui render and app files; it stabilises the final answer, this adds a roster row and a child pane, and neither drops the other's lines
 shares: #2908 concurrent edit of the console's press walk; its arm is a cut result under the pointer, mine is a subagent row, and the two sit beside each other in one match

@@ -553,7 +553,6 @@ pub fn layout_chat(
 pub struct Placed {
     pub orb: Option<(u16, u16)>,
     pub bottom: Option<Rect>,
-    pub children: Vec<(Rect, String)>,
 }
 
 /// The picker's first model row is one below its query line; the slot is its second cell.
@@ -578,15 +577,6 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
         *y = y.saturating_add(height);
     };
     put(buffer, &layout.live, &mut y);
-    let children = layout
-        .roster
-        .iter()
-        .filter_map(|(at, id)| {
-            let row = area.top().saturating_add(u16::try_from(*at).ok()?);
-            let at = Rect::new(area.left(), row, area.width, 1);
-            (row < area.bottom()).then_some((at, id.clone()))
-        })
-        .collect();
     // Incident (D46): the mark trails the live tail. §17.3 makes the viewport's top row the
     // commit boundary, so a leading mark walked down a paragraph at a time.
     if layout.show_working || layout.kitty {
@@ -624,7 +614,6 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
     Placed {
         orb: orb_at,
         bottom: bottom_at,
-        children,
     }
 }
 
@@ -905,10 +894,9 @@ pub fn paint_pane(
         area.width,
         floor,
     );
-    let mut placed = paint_chat(app, &layout, buffer, chat_area);
-    placed.children =
+    let placed = paint_chat(app, &layout, buffer, chat_area);
+    app.pane_rows.children =
         crate::hits::roster_rects(&layout.roster, (live_len, shown_len, *scroll), area);
-    app.pane_rows.children = placed.children.clone();
     if follow_more > 0
         && let Some(y) = chat_area.top().checked_sub(1)
     {

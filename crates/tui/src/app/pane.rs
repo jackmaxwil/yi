@@ -39,7 +39,7 @@ impl App {
     pub fn bind_child(&mut self, id: &str, name: &str, of: usize, total: usize) {
         self.focused = Some(id.to_owned());
         self.commit_cell(&crate::cell::Cell::Rule {
-            text: format!("subagent {name} ({of} of {total})"),
+            text: crate::focus::child_rule(name, of, total),
             accent_name: id.to_owned(),
         });
         self.scheduler.request();
