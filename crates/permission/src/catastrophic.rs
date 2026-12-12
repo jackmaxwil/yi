@@ -851,10 +851,10 @@ pub fn command_reads_credentials(command: &str, context: &CatastrophicContext) -
         .chain(HOME_ROOTS.iter().map(Path::new))
         .map(Path::to_path_buf)
         .collect();
-    let (store_ids, above_ids) = (identities(&stores), identities(&above));
     let real_stores: Vec<PathBuf> = stores.iter().map(|store| resolve_links(store)).collect();
-    command
-        .split_whitespace()
+    let (store_ids, above_ids) = (identities(&stores), identities(&above));
+    crate::operands::command_path_arguments(command)
+        .into_iter()
         .skip(1)
         .map(|token| token.replace(['\'', '"', '\\'], ""))
         .filter(|token| !token.starts_with('-'))

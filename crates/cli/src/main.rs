@@ -291,6 +291,7 @@ fn build_session(
     session.set_rewriter(roles::rewriter(&provider, &work, &home));
     session.set_suggester(roles::suggester(&provider));
     session.set_shower(shower);
+    (session.trial_slot()).set_source(shells::yi_source());
     let search = roles::web_search_provider(proxy.clone()).map_err(|reason| Refused {
         code: 2,
         reason,

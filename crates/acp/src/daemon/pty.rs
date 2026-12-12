@@ -14,7 +14,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{WeakSender, error::TrySendError as Refused};
-use yi_types::acp_method::{
+use yi_types::acp_pty::{
     AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_CLOSE_METHOD, PTY_INPUT_METHOD, PTY_METHOD,
     PTY_OPEN_METHOD, PTY_RESIZE_METHOD,
 };

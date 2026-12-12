@@ -353,7 +353,7 @@ fn newer(value: &Value) -> Value {
 /// is what [`AcpPtyParams`] writes, each open's result and each output frame keeps its body.
 #[test]
 fn the_recorded_terminal_verbs_are_what_their_types_write() -> Result<(), Box<dyn Error>> {
-    use yi_types::acp_method::{AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_METHOD};
+    use yi_types::acp_pty::{AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_METHOD};
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/daemon");
     let (mut asked, mut opened, mut output) = (0, 0, 0);
     for line in std::fs::read_to_string(dir.join("pty-v1.jsonl"))?.lines() {

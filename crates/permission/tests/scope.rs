@@ -88,7 +88,7 @@ impl Tree {
 
 fn refusal(decision: &Decision) -> Option<&str> {
     match decision {
-        Decision::Deny { reason } => Some(reason),
+        Decision::Deny { reason, .. } => Some(reason),
         _ => None,
     }
 }

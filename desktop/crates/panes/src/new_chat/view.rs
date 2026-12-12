@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use rune::{
-    Cursor, Cx, El, FileDialogOptions, PopupItem, PopupMenu, TextCase, TextStyle, Tx, col, row,
-    text,
+    Cursor, Cx, El, FileDialogOptions, PopupItem, PopupMenu, TextCase, TextEdit, TextStyle, Tx,
+    col, row, text, text_input,
 };
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
@@ -21,6 +21,7 @@ use yd_core::row::{Row, Rows};
 use yd_core::settings::schema::SettingValue;
 use yd_core::settings::store::{PROJECTS, SettingsMsg};
 use yd_core::tokens::Tokens;
+use yd_ui::a11y;
 use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
@@ -216,9 +217,10 @@ fn card(tokens: &Tokens, waiting: &Waiting) -> El {
         )
 }
 
-/// The folders a new thread may start in, newest first: the ones the app knows, then those
-/// of the threads the server lists; only folders that still exist, at most [`MAX_RECENT`].
+/// The folders a new thread may start in, newest first, at most [`MAX_RECENT`]: known, then
+/// listed. A missing folder is dropped on this machine only; a far host's are never here.
 pub fn recent(hub: &Hub) -> Vec<String> {
+    let far = hub.model.wire.far.is_some();
     let known = hub.model.settings.projects().into_iter();
     let listed = hub.model.wire.listed();
     let mut listed: Vec<&Thread> = listed.into_iter().collect();
@@ -232,21 +234,33 @@ pub fn recent(hub: &Hub) -> Vec<String> {
         }
         // Incident: a checkout of Yi's, named "0", was offered as a project and a thread ran in it.
         let lane = folder.contains("/.yi/lanes/");
-        if !folder.is_empty() && !lane && !out.contains(&folder) && Path::new(&folder).is_dir() {
+        if !folder.is_empty()
+            && !lane
+            && !out.contains(&folder)
+            && (far || Path::new(&folder).is_dir())
+        {
             out.push(folder);
         }
     }
     out
 }
 
-/// The folder a new thread starts in: the one chosen for it, else the project the window's thread
-/// belongs to, else where the app was started, else the most recent project, else home.
+/// The folder a new thread starts in: chosen, else the shown thread's project, else where the
+/// app started, else the newest project, else home (not for a far host: it is this machine's).
 pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
     let chosen = yd_ui::shown::chosen(hub, window).map(str::to_owned);
     let shown = || yd_ui::shown::thread(hub, window).map(|t| t.cwd.clone());
-    let started = || hub.panes.get::<StartedIn>(None).and_then(|s| s.0.clone());
+    // The folder the app was launched in is this machine's, and a far host has no such folder.
+    let started = || {
+        let launched = hub.panes.get::<StartedIn>(None).and_then(|s| s.0.clone());
+        launched.filter(|_| hub.model.wire.far.is_none())
+    };
     let recent = || recent(hub).into_iter().next();
-    let home = || std::env::var("HOME").ok();
+    let home = || {
+        std::env::var("HOME")
+            .ok()
+            .filter(|_| hub.model.wire.far.is_none())
+    };
     chosen
         .or_else(shown)
         .or_else(started)
@@ -284,6 +298,9 @@ pub fn forget_gone(win: &Win, now: f64) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
+    if hub.model.wire.far.is_some() {
+        return;
+    }
     let projects = hub.model.settings.projects();
     let Some(looked) = hub.panes.get_mut::<Looked>(None) else {
         return;
@@ -320,6 +337,7 @@ fn known(hub: &mut Hub, value: SettingValue) {
 
 /// Shows New chat on `folder`, and keeps it among the known projects.
 pub fn pick(win: &mut Win, tx: &mut Tx, folder: String) {
+    set_typing(win, false);
     record(win, &folder);
     yd_ui::shown::choose(win, folder);
     tx.focus_when_shown("new-chat.composer.input", false);
@@ -352,6 +370,7 @@ fn projects(win: &mut Win, tx: &mut Tx) {
     };
     let current = folder(&hub, win.window);
     let recent = recent(&hub);
+    let far = hub.model.wire.far.clone();
     drop(hub);
     let items = recent.iter().map(|folder| {
         let item = PopupItem::new(folder.clone(), name(folder));
@@ -361,16 +380,101 @@ fn projects(win: &mut Win, tx: &mut Tx) {
     if !recent.is_empty() {
         menu = menu.separator();
     }
-    let menu = menu.item(PopupItem::new(CHOOSE, "Choose a folder…"));
+    // Incident: on iOS the chooser opens the phone's Files app, and what it picked went to the
+    // host as the session's `cwd`. A far host's folders are typed, not chosen here.
+    let last = match &far {
+        Some(host) => PopupItem::new(CHOOSE, format!("Another folder on {host}…")),
+        None => PopupItem::new(CHOOSE, "Choose a folder…"),
+    };
+    let menu = menu.item(last);
     tx.popup_menu(
         menu,
         PROJECT,
         |win: &mut Win, picked, tx: &mut Tx| match picked {
+            Some(CHOOSE) if far_host(win) => typing(win, tx),
             Some(CHOOSE) => choose_folder(win, tx),
             Some(folder) => pick(win, tx, folder.to_owned()),
             None => {}
         },
     );
+}
+
+/// The field a far host's folder is typed in, by the key it is drawn with and the name Rune keeps
+/// its edit under.
+pub const HOST_FOLDER: &str = "new-chat.host-folder";
+
+/// Whether the window asked to type another folder on the far host.
+#[derive(Default)]
+struct Typing(bool);
+
+fn far_host(win: &Win) -> bool {
+    win.hub
+        .try_borrow()
+        .is_ok_and(|hub| hub.model.wire.far.is_some())
+}
+
+fn set_typing(win: &Win, on: bool) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(typing) = hub.panes.get_mut::<Typing>(None)
+    {
+        typing.0 = on;
+    }
+}
+
+fn typing(win: &mut Win, tx: &mut Tx) {
+    set_typing(win, true);
+    tx.focus_when_shown(HOST_FOLDER, false);
+}
+
+/// The typed folder on the host: New chat starts there, as a pick from the menu does.
+fn typed(win: &mut Win, tx: &mut Tx) {
+    let edit = win
+        .edits
+        .entry((Some(SCENE_PANE), HOST_FOLDER))
+        .or_default();
+    let folder = edit.text.trim().to_owned();
+    if folder.is_empty() {
+        return;
+    }
+    edit.clear();
+    pick(win, tx, folder);
+}
+
+/// The one-line field for a folder on `host`.
+fn host_folder(win: &Win, tokens: &Tokens, host: &str) -> El {
+    let blank = TextEdit::new("");
+    let edit = win.edits.get(&(Some(SCENE_PANE), HOST_FOLDER));
+    let hint = format!("Folder on {host}");
+    text_input(edit.unwrap_or(&blank), CHIP)
+        .key(HOST_FOLDER)
+        .single_line()
+        .label(hint.clone())
+        .placeholder(hint, colour(tokens.faint))
+        .h(24.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .color(colour(tokens.fg))
+        .caret(colour(tokens.fg), a11y::selection(tokens))
+        .on_edit(|win: &mut Win| {
+            win.edits
+                .entry((Some(SCENE_PANE), HOST_FOLDER))
+                .or_default()
+        })
+        .on_submit(typed)
+}
+
+/// Says why a send did nothing when no folder is known: the words stay in the box.
+pub fn need_folder(win: &mut Win) {
+    let said = match win
+        .hub
+        .try_borrow()
+        .ok()
+        .and_then(|hub| hub.model.wire.far.clone())
+    {
+        Some(host) => format!("Pick a folder on {host} first"),
+        None => "Pick a folder first".to_owned(),
+    };
+    yd_ui::shown::refuse(win, said);
 }
 
 /// The branch a new thread starts on: the repository's base, else its branch.
@@ -476,6 +580,11 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         send: Send::New(folder.clone()),
     };
     let findings = model.tables.get(FINDINGS).map_or(0, |t| t.len());
+    // A far host's folders are typed: the field stands where the chip cannot, and beside it once
+    // "Another folder" asked for it.
+    let far = model.wire.far.as_deref();
+    let asked = hub.panes.get::<Typing>(None).is_some_and(|typing| typing.0);
+    let ask = folder.is_empty() || asked;
     let context = row()
         .w_full()
         .justify_center()
@@ -487,6 +596,10 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
                 .help(folder.clone())
                 .on_press_tx(projects)
         }))
+        .children(
+            far.filter(|_| ask)
+                .map(|host| host_folder(win, tokens, host)),
+        )
         .children(branch(model).map(|base| {
             let on = picked(model, &folder).map_or(base, |(branch, _)| line(&branch, 60));
             let menu = !checkouts(model).is_empty();
@@ -517,6 +630,13 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         )
         .children(crate::chat::tray::view(&pane))
         .child(composer.view())
+        .children(yd_ui::shown::refusal(hub, win.window).map(|said| {
+            text(said.to_owned())
+                .key(format!("{KEY}.refusal"))
+                .font(CHIP)
+                .color(colour(tokens.bad))
+                .wrap()
+        }))
         .child(context)
         .children((!cards.is_empty()).then(|| section(tokens, "Pick up where you left off")))
         .children((!cards.is_empty()).then(|| {

@@ -78,6 +78,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `lanes.enabled` | start each root session in its own worktree. | next session |
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
+| `yi.source` | a checkout of Yi's own code on this machine; set, a session that is blocked by a fault in Yi is told where to fix it. | next session |
 | `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
 | `hosts` | machines by name: one a box may run on is {"build1": {"ssh": "me@build1"}} and needs boxlite on its PATH; one paired through the relay holds the noiseKey yi host pair adds; edit in config.json. | next session |
 

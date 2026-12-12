@@ -81,6 +81,7 @@ mod serve_handover;
 mod serve_pty;
 mod serve_signals;
 mod tool_import;
+mod trial_load;
 mod tui_cells;
 mod tui_drive;
 #[cfg(target_os = "linux")]
