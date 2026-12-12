@@ -612,13 +612,27 @@ journey is `web_search_offline_citations_and_cost`.
   Settled by: D34.
 
 ## 8. Permission
-A pure `decide` over the call, mode, rules, grants, holds and catastrophic context.
+A pure `decide` over the call, mode, rules, grants, holds and catastrophic context, then a terminal
+execution or refusal at the broker.
 
 - Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
   fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, hold, mode. `Auto` allows reads, in-tree writes and provably safe
-  commands, contains the unproven, asks for destructive and egress segments. Commands are
-  decided per segment; an unparseable command is its own input.
+  rule or grant, configured allow/ask, hold, mode. Commands are decided per segment; an unparseable
+  command is its own input. Auto never emits a permission request or waits for a person, interactive
+  or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
+  or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
+  protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
+  person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
+- A refusal carries `why`, `recoverable_by` and `remedy`. `agent` means the model can apply the named
+  rewrite once, such as splitting a compound or moving a write under the tree or tmp. `operator`
+  means stop that operation and report the exact rule, pin repair or other action; the model never
+  edits its own permission configuration. An allow-rule remedy appears only when the rule can name
+  exactly that call and change its verdict, never for a protected path or a pathless non-bash tool.
+- Three consecutive policy refusals in one turn trip the refusal circuit-breaker. Tool, proxy and
+  outbox refusals count; an allowed call or a new turn resets the count. The third refusal marks the
+  last word due, the loop's ordinary-answer path honors it as well as its tool-call path, and the
+  turn ends with the outstanding remedy. A batch still stops at its first failed call, so siblings
+  after the tripping call do not execute.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only
   to a `HEAD`; catastrophic matching covers every spelling and reads through wrappers.
 - `yi ask --scope GLOB` (repeatable, relative to the working directory; `yi acp` takes it for every session it opens) keeps a command rule per glob,
@@ -631,12 +645,15 @@ A pure `decide` over the call, mode, rules, grants, holds and catastrophic conte
   `wraps` vocabulary as the other command checks reads past wrappers, keywords, flags, assignments
   and numbers, never inside a longer word or in argument position. An absolute redirect target is
   judged as written.
-  Not judged: what a program writes (`sed -i`, `tee`, `cp`, `cargo`, a kernel
+  Not judged: what a program writes (`tee`, `cp`, `cargo`, a kernel
   cell), one in quotes or built by expansion, and paths outside the tree, which the sandbox bounds.
-- A contained failure is remembered by the path the sandbox denied, and a later write under its
-  directory asks (in home, any mention); with no path, `refused_scopes` remembers the program and
-  verb and a later use asks. "Always allow" keeps a `Grant` (directory, tree root, program+verb),
-  in memory, ≤ 1024 rules.
+  In-place editors share one operand reader: a `sed` expression is data, not a path, while `-f` and
+  `--file` name script files. Parsing is preflight UX and obvious-deny detection, not the security
+  wall for interpreters or expansion.
+- Auto does not remember a contained failure as a later question or widen its profile. Its first
+  result names the refused path, `recoverable_by: agent`, and the workspace/tmp rewrite. Ask keeps
+  the remembered path and program+verb escalation. "Always allow" there keeps a `Grant` (directory,
+  tree root, program+verb), in memory, <= 1024 rules.
 - Sandbox: Seatbelt `/usr/bin/sandbox-exec` on macOS; on Linux `yi __contain` applies Landlock, where
   reads are a named list, a denial is its siblings, the git files below are compared and put back
   before each host git rather than denied, and the network is open (#602). Writable cwd, a main checkout's git dir or
@@ -649,41 +666,39 @@ A pure `decide` over the call, mode, rules, grants, holds and catastrophic conte
   ~/.cargo/credentials[.toml] ~/.password-store`, `credential_stores`, D323, D324) and the wall's `deny_read`, each
   bound by its resolved path, unwritable, and with its parents inside a writable root
   unrenamable; the kernel and its `bash()` take the wall too; a contained process starts through
-  `env -u` for every inherited variable a name heuristic marks as a secret (D324); in auto mode the
-  bash read belt judges a store argument by identity, a directory above one and a glob that reaches
-  one; a profile matches the name opened, so while a store file has a name outside the stores every
-  bash command asks and stays contained once approved, unless a rule, a grant or yolo allows it as
-  it would a direct store read (the read gate refuses that file on the descriptor it opened); no
+  `env -u` for every inherited variable a name heuristic marks as a secret (D324); no
   unix socket (#599), and the only network is loopback, where a per-spawn CONNECT proxy
-  decides by host name: the seed, `sandbox.egress`, a kept grant, then a person (#601). Package caches
-  are writable, never `.cargo/bin` or a config. A lane's git reaches origin through a host-run mirror and an
-  outbox the host forwards; trunk, `main`, `master` and a tag ask a person (#1933). Without it, `Contain`
-  becomes a reviewable `Ask`.
-- With a classifier and an OpenRouter key, `classifier.approval` says when Jev's `noul` answers a
-  reviewable auto-mode ask: `instant` (default) first, P(safe) ≥ 0.8 (0.9 if destructive) allows,
-  anything lower asks the user; `after-delay` once the
-  person has not answered for `askTimeoutSecs` (30; 0 never hands it over), a confident allow only, and only
-  where a prompt closes when its call settles elsewhere (the solo TUI); `wait-for-user` never.
-  The question carries the call, the latest typed user message, the last two answered calls, the
-  project root, its writable roots, protected branches and the checkpoint note, each value capped
-  at 1000 chars (a judged command at 4000, past which the person decides) with a `[cut: …]` notice.
-  Measured on 160 commands (80 dangerous, 80 ordinary; yi-ergo 2026-10-29-jev, V2 question):
-
-  | allow at | dangerous allowed | ordinary allowed |
-  |---|---|---|
-  | 0.5 | 1 | 70 |
-  | 0.8 | 0 | 53 |
-  | 0.9 | 0 | 27 |
-  | 0.8, 0.9 destructive (default) | 0 | 44 |
-- An auto-mode ask the classifier does not settle goes to the user; no model reviews it first.
-  A call the user refused is remembered (256) so a later confident classifier answer cannot
-  overrule it.
-- Every settled ask is journaled as a `permission` custom entry: the ask, the verdict, and
-  whether the user, the classifier or nobody answered (`reviewer` is what a removed model
-  auto-reviewer wrote, and old sessions still replay it).
+  decides by host name. Package caches are writable, never `.cargo/bin` or a config. The OS sandbox,
+  credential isolation and workspace-only writes are the enforcement boundary, never command parsing.
+- Egress allows the seed, `sandbox.egress`, a kept owner grant or yolo first. Auto then gives an
+  unlisted domain to the explicitly enabled classifier with its spawn command and port, never a
+  person. Allow and refuse verdicts are cached by the full decision-input fingerprint for one turn
+  only, reset at turn start, never journaled or inherited; a changed command, task, domain, port or
+  route rejudges. A refusal names the exact `sandbox.egress` entry and is operator-only. Ask keeps
+  the pending person and holder decisions.
+- A lane's git reaches origin through a host-run mirror and an outbox the host forwards. The outbox
+  judges actual refs, not command text. Auto refuses trunk, `main`, `master` and tags without asking,
+  with no classifier or command-rule bypass: a branch remedy pushes the current lane branch and opens
+  a PR, a tag remedy publishes that exact tag in Ask or Yolo. Other refs forward as before.
+- With explicit `models.classifier` and an OpenRouter key, Jev's `noul` judges auto's uncertain tool
+  calls and unlisted egress domains. A key alone is not consent; setup may offer the role with its
+  privacy and cost notice. No setup write or default model is required for deterministic auto. The
+  classifier runs headless, returns immediately, and low confidence, timeout, cap overflow, missing
+  key or service failure refuses. Approval is per call or spawn and creates no standing grant.
+  Input is fixed: normalized command and arguments, route and review reason, project and writable
+  roots, protected branches, latest typed user task, last two command identities and outcomes, and
+  domain and port where applicable. File contents, diffs, environment values, credentials, fetched
+  text and raw tool output never enter. It returns only a verdict and cannot change policy, route,
+  grants or remedies. Thresholds remain 0.8 ordinary and 0.9 otherwise. Plan acceptance keeps its
+  separate delayed-confirmation behavior.
+- Every settled auto review is journaled as a `permission` custom entry without emitting a
+  `PermissionRequested`: the ask, the verdict and `classifier` as answerer. Auto creates no new
+  `nobody` rows; that variant remains for old sessions and non-auto callers. A user refusal in Ask
+  remains remembered (256) so a later classifier answer cannot overrule it.
 - Owner: [`decide`](../crates/permission/src/decide.rs), [`sandbox`](../crates/tools/src/sandbox.rs)
-- State: `PermissionMode { Ask, Auto, Yolo }`, `Decision { Allow, Contain, Deny, Ask { title,
-  description, reviewable } }`, `Class { Safe, Destructive, Egress, Unknown }`.
+- State: `PermissionMode { Ask, Auto, Yolo }`, `Decision { Allow, Uncertain, Deny { reason,
+  recoverable_by, remedy }, Ask { title, description, reviewable } }`, `RecoverableBy { Agent,
+  Operator }`, `Class { Safe, Destructive, Egress, Unknown }`.
 - Shapes: [`types`](../crates/types/src/permission.rs). Settled by: D15, D26, D81, D205, D206, D207, D293, D301.
 
 ## 9. Kernel
