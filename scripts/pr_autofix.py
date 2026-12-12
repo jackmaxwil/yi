@@ -119,9 +119,9 @@ SIGNED = "The fixer's answer to review round"
 GATE_SIGNED = "The fixer's answer to the gate on"
 # A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass.
 LANE_SECS = 900
-# Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
-# 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
-LANE_LIMITS = {"desktop": 1800}
+# Incident: the desktop lane's own gate job took 1,060 s cold and the guardrails lane's p90 is 706 s, so in the fixer's
+# worker both ran past 900: #2448's box timed out on desktop, and #2882's on guardrails, as every scripts/ pull request.
+LANE_LIMITS = {"desktop": 1800, "guardrails": 1500}
 # What each lane takes: measured 2026-12-06, the p90 of the gate job's successful runs 2026-12-04..06 in the forge's
 # actions/tasks table (61 desktop, 131 test, 154 lint, 94 guardrails runs): what a loop's turn leaves room for after
 # it, and what a gate attempt must fit twice before it starts.
@@ -5400,11 +5400,13 @@ def box_selfcheck(tmp):
         # The limit a lane's own run is given is the lane's, not the one every lane had.
         given, real_run = {}, subprocess.run
         with mock.patch.object(subprocess, "run", lambda command, *a, **kw: given.update({command[-1]: kw.get("timeout")}) or real_run(["true"], capture_output=True, text=True)):
-            lane_failures(repo, ["desktop always", "lint"])
-        if given != {"desktop always": 1800, "lint": LANE_SECS}:
-            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds and {LANE_SECS} for the rest")
+            lane_failures(repo, ["desktop always", "guardrails", "lint"])
+        if given != {"desktop always": 1800, "guardrails": 1500, "lint": LANE_SECS}:
+            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds, the guardrails lane's 1500 and {LANE_SECS} for the rest")
         if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
             errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
+        if lane_secs("guardrails") != 1500:
+            errs.append(f"the guardrails lane's own limit reads {lane_secs('guardrails')}, not 1500")
         # The side that may install readies the runner first, and the command is red for whatever stops the run.
         (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
         NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
