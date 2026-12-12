@@ -103,14 +103,16 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Skill> {
 pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
     let (mut global, mut project) = scan_split(cwd, home);
     let root = crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let checkout = source(home).is_some_and(|path| crate::ext::source_line(&path, "").is_some());
     let present = |skill: &Skill| {
+        let sourced = checkout || skill.frontmatter.get("needs").is_none_or(|n| n != "source");
         let plugin = skill.frontmatter.get("requires").is_none_or(|name| {
             yi_tools::plugin::Plugin::named(name).is_some_and(|plugin| {
                 plugin.installed(home).is_some()
                     && (plugin.skills.is_empty() || plugin.skill_root(home).is_some())
             })
         });
-        plugin && within(skill, &root)
+        sourced && plugin && within(skill, &root)
     };
     global.retain(present);
     project.retain(present);
@@ -118,6 +120,16 @@ pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
         global.retain(|skill| skill.name != name);
     }
     (global, project)
+}
+
+/// `yi.source` from `~/.yi/config.json`, a leading `~/` read as the home folder.
+pub fn source(home: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(home.join(".yi/config.json")).ok()?;
+    let path = yi_types::config::parse(&raw).ok()?.0.yi?.source?;
+    Some(
+        path.strip_prefix("~/")
+            .map_or_else(|| PathBuf::from(&path), |rest| home.join(rest)),
+    )
 }
 
 fn scan_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {

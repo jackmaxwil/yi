@@ -772,14 +772,8 @@ pub(crate) fn session_extensions(
     })
 }
 
-/// `yi.source` with a leading `~/` read as the home folder.
 pub(crate) fn yi_source() -> Option<std::path::PathBuf> {
-    let config = crate::config();
-    let path = config.yi.as_ref()?.source.as_deref()?;
-    Some(path.strip_prefix("~/").map_or_else(
-        || std::path::PathBuf::from(path),
-        |rest| crate::home().join(rest),
-    ))
+    yi_runtime::skills::source(crate::home())
 }
 
 #[cfg(all(test, feature = "tui"))]
