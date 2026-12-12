@@ -803,7 +803,7 @@ pub fn paint_pane(
             (total > usize::from(area.height)).then_some((total, before.saturating_add(start)));
         (shown, cells, thumb)
     };
-    let (shown, mut cells, thumb) = result;
+    let (mut shown, mut cells, thumb) = result;
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
@@ -844,6 +844,22 @@ pub fn paint_pane(
         })
         .collect();
     offer_rows.resize(shown.len(), None);
+    let lit = app.open_row_at(app.hover).map(|(row, _)| row);
+    if let Some(line) = lit.and_then(|row| shown.get_mut(row)) {
+        let ground = Style::default().bg(theme.selection_bg());
+        for span in &mut line.spans {
+            span.style = span.style.patch(ground);
+        }
+        let used: usize = line
+            .spans
+            .iter()
+            .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+            .sum();
+        line.spans.push(Span::styled(
+            " ".repeat(usize::from(area.width).saturating_sub(used)),
+            ground,
+        ));
+    }
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {

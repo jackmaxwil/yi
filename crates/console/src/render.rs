@@ -144,8 +144,8 @@ impl Hits {
             })
     }
 
-    /// The control under the pointer; a move redraws only when this changes. A close mark is
-    /// hovered here but pressed apart, since it closes on a release that did not drag.
+    /// The control under the pointer, a cut row first; a move redraws only when this changes.
+    /// A close mark is hovered here but pressed apart, since it closes on a release that did not drag.
     pub fn hover_at(&self, x: u16, y: u16) -> Option<Rect> {
         let closer = self.closer_at(x, y).map(|(_, rect)| rect);
         self.hit_at(x, y).map(|(rect, _)| rect).or(closer)
@@ -626,6 +626,8 @@ pub fn render(app: &mut App, frame: &mut Frame<'_>, view: &mut ViewState, theme:
         if dim {
             crate::chrome::soften(frame.buffer_mut(), inner, theme);
         }
+        let cuts = crate::hit::notebook_cuts(&app.state, pane.id, inner, &pane.lines);
+        crate::hit::offer(app, cuts);
         crate::start::notebook(app, frame.buffer_mut(), pane.id, inner, theme);
     }
     if view.framed {
