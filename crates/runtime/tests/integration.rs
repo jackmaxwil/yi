@@ -46,6 +46,7 @@ mod host_facts;
 mod hosts;
 mod image_update;
 mod injection_canary;
+mod instruction_addresses;
 mod ipython_faux;
 mod kept_rules;
 mod kernel_across_sessions;
@@ -143,6 +144,7 @@ mod todo_hint;
 mod todo_mirror;
 mod todo_ride;
 mod tree_verbs;
+mod trial;
 mod undo_to;
 #[path = "support/upstream.rs"]
 mod upstream;

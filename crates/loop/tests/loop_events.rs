@@ -2949,3 +2949,107 @@ async fn an_interrupt_still_answers_aborted() -> Result<(), Box<dyn std::error::
     );
     Ok(())
 }
+
+struct StrictTool;
+
+impl AgentTool for StrictTool {
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "strict".to_owned(),
+            description: "runs only under a write plan".to_owned(),
+            parameters: json!({"type": "object"}),
+            freeform: None,
+        }
+    }
+
+    fn validate(&self, args: &Map<String, Value>) -> Result<(), String> {
+        if args.get("plan").and_then(Value::as_str) == Some("write") {
+            return Ok(());
+        }
+        Err("strict needs plan=\"write\"".to_owned())
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _tool_call_id: &'a str,
+        _args: Map<String, Value>,
+        _signal: &'a InterruptSignal,
+    ) -> ToolFuture<'a> {
+        Box::pin(async move {
+            ToolOutcome {
+                result: error_tool_result("strict ran"),
+                is_error: false,
+            }
+        })
+    }
+}
+
+fn tool_results(context: &LoopContext) -> Vec<String> {
+    context
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult { content, .. } => {
+                Some(yi_types::message::join_text(content, "\n"))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Incident: one refused call in a message of eight still ran the other seven, and each of them
+/// answered "failed earlier in this message", which cost eight calls to learn one validation error.
+#[tokio::test]
+async fn a_message_is_refused_whole_when_one_call_cannot_run() {
+    let mut good = Map::new();
+    good.insert("plan".to_owned(), json!("write"));
+    let mut bad = Map::new();
+    bad.insert("plan".to_owned(), json!("read"));
+    let stream = Scripted::new(vec![
+        faux_assistant_message(
+            vec![
+                faux_tool_call("call-1", "strict", good.clone()),
+                faux_tool_call("call-2", "strict", bad),
+                faux_tool_call("call-3", "strict", good),
+            ],
+            StopReason::ToolUse,
+        ),
+        faux_assistant_message(vec![faux_text("done")], StopReason::Stop),
+    ]);
+    let mut context = LoopContext {
+        system_prompt: String::new(),
+        messages: Vec::new(),
+        tools: vec![Arc::new(StrictTool)],
+    };
+    let config = LoopConfig::new(faux_model());
+    let signal = InterruptSignal::default();
+    let (events, mut emit) = collector();
+    run_loop(
+        &mut context,
+        vec![user("go")],
+        &config,
+        &signal,
+        &mut emit,
+        &stream,
+    )
+    .await;
+    let _ = events;
+    let results = tool_results(&context);
+    assert_eq!(results.len(), 3, "{results:?}");
+    let (Some(first), Some(second), Some(third)) =
+        (results.first(), results.get(1), results.get(2))
+    else {
+        return;
+    };
+    assert!(
+        second.contains("strict needs plan=\"write\"") && !second.contains("admitted whole"),
+        "{second}"
+    );
+    for sibling in [first, third] {
+        assert!(sibling.contains("admitted whole"), "{sibling}");
+        assert!(
+            !sibling.contains("strict ran"),
+            "a refused message must not run its valid calls: {sibling}"
+        );
+    }
+}

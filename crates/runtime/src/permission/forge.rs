@@ -124,6 +124,12 @@ impl PermissionBroker {
             stop: None,
             agent: None,
         };
+        if self.mode() == yi_permission::PermissionMode::Auto {
+            return Some(self.auto_agent(
+                description,
+                "restore every pin to the trunk on origin and a clean state, then retry.",
+            ));
+        }
         let (outcome, _classifier) = self.confirm_judged(&ask, None);
         Some(match outcome {
             AskOutcome::Reject => self.denied(description),

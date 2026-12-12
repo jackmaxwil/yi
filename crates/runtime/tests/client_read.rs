@@ -363,7 +363,7 @@ fn an_ask_rule_refuses_a_client_read_and_the_models_read_still_asks() -> TestRes
     });
     let rule = ConfigRule::new("read", "*.env", ConfigRuleAction::Ask)?;
     let (events, _events) = tokio::sync::broadcast::channel(8);
-    let mode = yi_runtime::PermissionMode::Auto;
+    let mode = yi_runtime::PermissionMode::Ask;
     let broker = PermissionBroker::new(mode, ws.to_path_buf(), vec![rule], Some(asker), events);
     let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
     let asked_for = json!({ "address": "local://.env" });
@@ -375,7 +375,8 @@ fn an_ask_rule_refuses_a_client_read_and_the_models_read_still_asks() -> TestRes
     );
     assert_eq!(asked.load(Ordering::SeqCst), 0, "the client read asked");
     let args = serde_json::Map::from_iter([("path".to_owned(), Value::from(".env"))]);
-    let model = broker.decide_call("read", yi_tools::ToolKind::Read, false, "c1", &args, None);
+    let model =
+        broker.decide_client_call("read", yi_tools::ToolKind::Read, false, "c1", &args, None);
     assert_eq!(
         asked.load(Ordering::SeqCst),
         1,

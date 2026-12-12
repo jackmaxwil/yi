@@ -227,10 +227,12 @@ pub(crate) fn child_of(
 /// as a notice; the render thread never waits on it.
 pub(crate) fn slash_off_thread(
     session: &Arc<AgentSession>,
+    host: &Arc<yi_runtime::SubagentHost>,
     line: String,
     reply_tx: &std::sync::mpsc::Sender<crate::app::UiEvent>,
 ) {
     let session = Arc::clone(session);
+    let host = Arc::clone(host);
     let reply_tx = reply_tx.clone();
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
@@ -256,7 +258,8 @@ pub(crate) fn slash_off_thread(
             return;
         } else {
             let _entered = runtime.enter();
-            yi_runtime::slash::run(&session, command, args)
+            yi_runtime::slash::mcp_prompt(&session, &host, command, args)
+                .or_else(|| yi_runtime::slash::run(&session, command, args))
         }
         .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
@@ -726,6 +729,8 @@ impl App {
                 }
             }
             Reply::Fresh { name } => {
+                self.todos = None;
+                self.dropped_at.clear();
                 self.options.session_name = name;
                 self.spent = crate::status::Money::default();
                 self.session_tokens = crate::status::TokenTally::default();
@@ -804,6 +809,7 @@ impl App {
         if let Answer::Now(reply) = port.history() {
             self.apply(*reply);
         }
+        self.replay_todos(port);
         if let Some(stats) = port.ledger() {
             self.seed_ledger(&stats);
         }
@@ -868,10 +874,12 @@ pub fn tick(
     events: &std::sync::mpsc::Receiver<crate::app::UiEvent>,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<crate::app::Command>,
 ) {
+    app.expire_drops();
     app.poll_assist();
     app.poll_manage();
     app.poll_suggest(cmd_tx);
     app.poll_quota();
+    app.poll_model_picker();
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {
         // The end waits behind the reveal, and everything after it waits too, so a tool row

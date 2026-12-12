@@ -7,6 +7,7 @@ use crate::SessionError;
 
 impl AgentSession {
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
+        self.clear_mcp_tail();
         self.prompt_message(task(text))
     }
 
@@ -48,6 +49,7 @@ impl AgentSession {
             compactor: self.compactor.clone(),
             on_compacted: self.on_compacted.lock().ok().and_then(|slot| slot.clone()),
             tool_cwd: self.tool_cwd.lock().ok().and_then(|slot| slot.clone()),
+            permission: self.permission_broker(),
             wall: self.wall(),
         }
     }
