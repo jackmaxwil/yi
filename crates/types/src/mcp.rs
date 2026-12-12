@@ -120,14 +120,16 @@ pub fn valid_name(name: &str) -> bool {
 /// The default session name `yi mcp connect <server>` uses: the config entry name, else the
 /// first host label, lowercased and cleaned.
 pub fn default_session_name(server: &str) -> String {
-    let base = server
-        .rsplit_once(':')
-        .map_or(server, |(_, entry)| entry)
-        .trim_end_matches('/');
-    let host = base.split_once("://").map_or(base, |(_, rest)| rest);
-    let candidate = host.split('/').next().unwrap_or(host);
-    let candidate = candidate.split('.').next().unwrap_or(candidate);
-    let cleaned: String = candidate
+    let rest = server.split_once("://").map_or(server, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|inner| inner.split(']').next())
+        .unwrap_or(authority);
+    let cleaned: String = host
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -142,6 +144,20 @@ pub fn default_session_name(server: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// The most one text block or resource body may add to a prompt.
+pub const PROMPT_PART_CAP: usize = 16 * 1024;
+/// The most the joined prompt body may carry into one turn.
+pub const PROMPT_BODY_CAP: usize = 64 * 1024;
+
+fn cut(text: &str, cap: usize, what: &str) -> String {
+    let total = text.chars().count();
+    if total <= cap {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(cap).collect();
+    format!("{kept} […] {cap} of {total} chars kept · {what} cap {cap} · fetch a narrower prompt")
 }
 
 /// Text of a `prompts/get` result: text blocks and text resource bodies, plus
@@ -162,11 +178,11 @@ pub fn prompt_text(value: &Value) -> (String, Vec<String>) {
             match item.get("type").and_then(Value::as_str) {
                 Some("text") => {
                     if let Some(text) = item.get("text").and_then(Value::as_str) {
-                        parts.push(text.to_owned());
+                        parts.push(cut(text, PROMPT_PART_CAP, "part"));
                     }
                 }
                 Some("resource") => match item.pointer("/resource/text").and_then(Value::as_str) {
-                    Some(text) => parts.push(text.to_owned()),
+                    Some(text) => parts.push(cut(text, PROMPT_PART_CAP, "part")),
                     None => skipped.push("resource".to_owned()),
                 },
                 Some(kind) => skipped.push(kind.to_owned()),
@@ -174,7 +190,8 @@ pub fn prompt_text(value: &Value) -> (String, Vec<String>) {
             }
         }
     }
-    (parts.join("\n\n"), skipped)
+    let body = parts.join("\n\n");
+    (cut(&body, PROMPT_BODY_CAP, "body"), skipped)
 }
 
 /// One config entry from what `yi mcp add` and the walkthrough take: an http(s) address, a
@@ -242,5 +259,48 @@ mod tests {
         let (text, skipped) = prompt_text(&value);
         assert_eq!(text, "one\n\ntwo");
         assert_eq!(skipped, vec!["image".to_owned()]);
+    }
+
+    #[test]
+    fn a_session_name_keeps_the_whole_host_and_port() {
+        assert_eq!(
+            default_session_name("https://mcp.alpha.com"),
+            "mcp-alpha-com"
+        );
+        assert_eq!(default_session_name("https://mcp.beta.com"), "mcp-beta-com");
+        assert_eq!(
+            default_session_name("https://mcp.example.com:8080/x"),
+            "mcp-example-com-8080"
+        );
+        assert_eq!(default_session_name("mcp.alpha"), "mcp-alpha");
+    }
+
+    #[test]
+    fn a_prompt_part_over_its_cap_is_cut_and_named() {
+        let text = "x".repeat(PROMPT_PART_CAP + 5);
+        let value = serde_json::json!({"messages": [
+            {"content": {"type": "text", "text": text}}
+        ]});
+        let (found, _) = prompt_text(&value);
+        assert!(found.contains("part cap"), "{found}");
+        assert!(
+            found.contains(&format!(
+                "{PROMPT_PART_CAP} of {} chars",
+                PROMPT_PART_CAP + 5
+            )),
+            "{found}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_body_over_its_cap_is_cut_and_named() {
+        let part = "y".repeat(PROMPT_PART_CAP);
+        let messages: Vec<Value> = (0..(PROMPT_BODY_CAP / PROMPT_PART_CAP + 1))
+            .map(|_| serde_json::json!({"content": {"type": "text", "text": part}}))
+            .collect();
+        let value = serde_json::json!({"messages": messages});
+        let (found, _) = prompt_text(&value);
+        assert!(found.contains("body cap"), "{found}");
+        assert!(found.contains(&format!("{PROMPT_BODY_CAP} of")), "{found}");
     }
 }

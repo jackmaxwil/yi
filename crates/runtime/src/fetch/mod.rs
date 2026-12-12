@@ -2,6 +2,7 @@ mod docs;
 mod grep;
 mod job;
 mod log;
+mod mcp;
 mod read;
 mod schemes;
 mod transcripts;
@@ -26,6 +27,7 @@ use crate::kernel::{VariableName, VariableReadError};
 use crate::wall::Wall;
 
 pub use log::{FetchLog, PinError, Relevance, TerminalRecordError, relevance_of, rows_of};
+pub use mcp::McpResourceRead;
 pub use read::{read_for_client, route_urls};
 pub use transcripts::SessionTranscripts;
 pub(crate) use transcripts::spelling_refused;
@@ -47,25 +49,6 @@ pub trait CheckpointShow: Send + Sync {
 impl CheckpointShow for Checkpoints {
     fn show(&self, tree: &str, path: &str) -> Result<String, String> {
         Self::show(self, &TreeId::new(tree), path).map_err(|error| error.to_string())
-    }
-}
-
-/// Invariant: every MCP socket and token stays in the one-shot CLI, never here.
-pub trait McpResourceRead: Send + Sync {
-    fn read(&self, server: &str, resource: &str) -> Result<String, String>;
-
-    /// Connects `entry` of `config`, a file no sandbox writes, as `@session` on the host and
-    /// returns the connect reply as JSON text (D296).
-    fn connect_server(&self, config: &Path, entry: &str, session: &str) -> Result<String, String> {
-        let _ = (config, entry, session);
-        Err("mcp connect is unavailable in this session".to_owned())
-    }
-
-    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
-    /// child; this trait only carries the request across the crate boundary.
-    fn invoke(&self, args: &[String]) -> Result<String, String> {
-        let _ = args;
-        Err("mcp is unavailable in this session".to_owned())
     }
 }
 
