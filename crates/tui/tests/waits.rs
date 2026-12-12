@@ -83,6 +83,35 @@ fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult 
     Ok(())
 }
 
+/// Dies with the tab title counting a manual compaction from the turn before it: nine minutes of
+/// the last turn would pass for the compaction's own first second.
+#[test]
+fn a_manual_compaction_times_the_tab_title_from_its_own_start() -> TestResult {
+    let mut app = App::new(
+        TuiOptions {
+            session_name: "waits".to_owned(),
+            ..common::options()
+        },
+        Theme::new(ColorTier::TrueColor, true),
+        yi_tui::keymap::default_keymap(),
+        80,
+    );
+    app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
+    app.advance_clock(Duration::from_millis(250));
+    app.reduce_agent(AgentEvent::Wait {
+        wait: Some(Wait::Compaction { tokens: 1 }),
+    });
+    let title = app.refresh_title().unwrap_or_default();
+    assert!(
+        title.contains('◌'),
+        "the title counted the turn before it: {title}"
+    );
+    app.advance_clock(Duration::from_millis(250));
+    let title = app.refresh_title().unwrap_or_default();
+    assert!(title.contains('◍'), "{title}");
+    Ok(())
+}
+
 /// "Working…" or "Waiting…", however long they held the turn.
 #[test]
 fn each_wait_names_its_cause_and_puts_its_own_state_on_the_orb() -> TestResult {
