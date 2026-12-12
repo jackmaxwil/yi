@@ -32,15 +32,15 @@ pub(crate) fn hold_file(
     std::fs::create_dir_all(&path).ok()?;
     let path = path.join(format!("{stem}.md"));
     let input = json!({"path": path.to_string_lossy(), "content": draft});
-    let written = write.and_then(|write| {
-        let output = write.execute(input.as_object()?.clone(), context);
-        (!output.is_error).then_some(output)
-    });
-    let header = match written {
-        Some(written) => yi_types::message::join_text(&written.result.content, "\n")
-            .lines()
-            .next()
-            .map(str::to_owned)?,
+    let header = match write {
+        Some(write) => {
+            let output = write.execute(input.as_object()?.clone(), context);
+            (!output.is_error).then_some(())?;
+            yi_types::message::join_text(&output.result.content, "\n")
+                .lines()
+                .next()
+                .map(str::to_owned)?
+        }
         None => {
             std::fs::write(&path, draft).ok()?;
             format!("[{}]", path.display())
