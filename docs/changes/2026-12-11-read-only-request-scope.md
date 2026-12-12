@@ -1,4 +1,5 @@
 ---
+version: 0.1436.0
 issue: Closes #2900
 cut: crates/runtime/src/prompts/doctrine.md | offer two to four real options with a default, and proceed on the default | an unanswered options request no longer authorizes execution
 cut: crates/runtime/src/prompts/identity.md | Do the work, then report it. Never hand the user steps you could take yourself, unless they | action is now scoped to a change the user requested, so answer-only requests stop before implementation
