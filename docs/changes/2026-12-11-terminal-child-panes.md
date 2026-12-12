@@ -1,6 +1,12 @@
 ---
 issue: Closes #2919
 cut: crates/console/src/render.rs | format!("❯ {} · {child}", label_of(sessions, session, width)), | a tab names the task a person pressed, never a session label and an id
+cut: crates/console/src/app/chat.rs | self.fan_out(id, || { | the child branch's fan-out and pick handle moved to app/child_pane.rs, where the routing lives
+cut: crates/console/src/app/mouse.rs | return; | the press dispatcher's tail arms moved into press_more to stay under the function ceiling
+cut: crates/tui/src/render.rs | clear_screen(terminal); | the screen clear moved to the terminal module
+cut: crates/tui/tests/child_rows.rs | ended + 1 - landed, | the table keeps landed children now, so the old count is gone
+cut: crates/tui/tests/tui_e2e.rs | "a box landing below a scrolled view moves nothing" | an ended child keeps its row, so the view moves by the row it adds
+cut: desktop/crates/panes/src/chat/messages.rs | use std::hash::{Hash, Hasher}; | the pane's rows cache on the transcript freshness fact instead of a hash
 raise: comments +22, crate console +387, crate tui +220, tests +196
 decision: a finished subagent keeps its table row after its card lands in scrollback | the owner asked to click finished and errored subagents, and a row that leaves the table cannot be clicked | restore the committed_tasks filter in roster()
 ---
