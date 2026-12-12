@@ -94,6 +94,8 @@ fn blocks(patch: &str) -> BTreeMap<String, (&'static str, String)> {
         {
             if let Some(name) = line.strip_prefix("rename to ") {
                 (to, letter) = (Some(unquoted(name)), "R");
+            } else if let Some(name) = line.strip_prefix("copy to ") {
+                (to, letter) = (Some(unquoted(name)), "C");
             } else if line.starts_with("new file mode") {
                 letter = "A";
             } else if line.starts_with("deleted file mode") {
@@ -120,6 +122,80 @@ fn blocks(patch: &str) -> BTreeMap<String, (&'static str, String)> {
     files
 }
 
+/// One file the host listed: its name after the change, git's letter when the host sent its
+/// name-status, whether its display name was a rename, and its counts, none for a binary file.
+struct Listed {
+    path: String,
+    letter: Option<String>,
+    moved: bool,
+    counts: Option<(u64, u64)>,
+}
+
+/// The files of `git diff --numstat -z`, each with its letter from `--name-status -z`: names as
+/// git wrote them, so nothing is unquoted or split on ` => `.
+fn nul(numstat: &str, status: &str) -> Vec<Listed> {
+    let mut letters = BTreeMap::new();
+    let mut fields = status.split('\0');
+    while let Some(code) = fields.next().filter(|code| !code.is_empty()) {
+        let first = fields.next().unwrap_or_default();
+        let path = match code.starts_with(['R', 'C']) {
+            true => fields.next().unwrap_or_default(),
+            false => first,
+        };
+        letters.insert(path.to_owned(), code.get(..1).unwrap_or("M").to_owned());
+    }
+    let (mut listed, mut fields) = (Vec::new(), numstat.split('\0'));
+    while let Some(head) = fields.next().filter(|head| !head.is_empty()) {
+        let mut cells = head.splitn(3, '\t');
+        let (added, removed) = (cells.next(), cells.next());
+        let path = match cells.next().unwrap_or_default() {
+            "" => fields.nth(1).unwrap_or_default(),
+            path => path,
+        };
+        let count = |cell: Option<&str>| cell.and_then(|cell| cell.parse::<u64>().ok());
+        listed.push(Listed {
+            letter: letters.remove(path),
+            moved: false,
+            counts: count(added).zip(count(removed)),
+            path: path.to_owned(),
+        });
+    }
+    listed
+}
+
+/// The files of the host's own `files` list, as a host that sends no `-z` forms writes it.
+fn spelled(files: &[Value]) -> Vec<Listed> {
+    let listed = files.iter().filter_map(|file| {
+        let name = file.get(0).and_then(Value::as_str)?;
+        let counts = (file.get(1)?.as_u64()?, file.get(2)?.as_u64()?);
+        Some(Listed {
+            path: renamed(name),
+            letter: None,
+            moved: name.contains(" => "),
+            counts: Some(counts),
+        })
+    });
+    listed.collect()
+}
+
+/// The host's `[…]` row under a patch it cut, in a person's words: the cap, and how many files
+/// that leaves with no patch here.
+fn patch_cut(row: &str, bare: usize) -> String {
+    let bytes = row
+        .split_once("cap is ")
+        .and_then(|(_, rest)| rest.split_once(' '));
+    let bytes = bytes.and_then(|(bytes, _)| bytes.parse::<u64>().ok());
+    let cap = match bytes {
+        Some(bytes) if bytes % (1 << 20) == 0 => format!("{} MiB", bytes >> 20),
+        Some(bytes) => format!("{bytes} bytes"),
+        None => "the host's cap".to_owned(),
+    };
+    match bare {
+        1 => format!("patch cut at {cap}; 1 file has no patch here"),
+        n => format!("patch cut at {cap}; {n} files have no patch here"),
+    }
+}
+
 /// The `repo` row and a `change:<path>` row a file, as `git` makes them; the counts are the
 /// host's `git diff --numstat`, not counted again here.
 pub(super) fn rows(root: &Path, diff: &Value) -> Vec<Row> {
@@ -128,34 +204,45 @@ pub(super) fn rows(root: &Path, diff: &Value) -> Vec<Row> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     // The host ends a patch cut at its cap with its own `[…]` row, which is no file's diff.
-    let patch = match patch.trim_end_matches('\n').rsplit_once('\n') {
-        Some((head, last)) if last.starts_with("[…") => head,
-        _ => patch,
+    let (patch, cut_row) = match patch.trim_end_matches('\n').rsplit_once('\n') {
+        Some((head, last)) if last.starts_with("[…") => (head, Some(last)),
+        _ => (patch, None),
     };
     let mut blocks = blocks(patch);
-    let listed = diff.get("files").and_then(Value::as_array);
-    let (mut rows, mut total) = (Vec::new(), (0u64, 0u64));
-    for file in listed.into_iter().flatten() {
-        let (Some(name), Some(added), Some(removed)) = (
-            file.get(0).and_then(Value::as_str),
-            file.get(1).and_then(Value::as_u64),
-            file.get(2).and_then(Value::as_u64),
-        ) else {
-            continue;
+    let text = |key: &str| diff.get(key).and_then(Value::as_str);
+    let listed = match (text("numstat_z"), text("name_status_z")) {
+        (Some(numstat), Some(status)) => nul(numstat, status),
+        _ => spelled(
+            diff.get("files")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+        ),
+    };
+    let (mut rows, mut total, mut bare) = (Vec::new(), (0u64, 0u64), 0usize);
+    for file in listed {
+        let block = blocks.remove(&file.path);
+        bare = bare.saturating_add(usize::from(block.is_none()));
+        let (found, patch) = block.map_or((None, String::new()), |(l, p)| (Some(l), p));
+        let guess = if file.moved { "R" } else { "M" };
+        let letter = file
+            .letter
+            .unwrap_or_else(|| found.unwrap_or(guess).to_owned());
+        let (added, removed) = match file.counts {
+            Some((added, removed)) => {
+                total = (
+                    total.0.saturating_add(added),
+                    total.1.saturating_add(removed),
+                );
+                (added.to_string(), removed.to_string())
+            }
+            None => ("binary".to_owned(), "0".to_owned()),
         };
-        total = (
-            total.0.saturating_add(added),
-            total.1.saturating_add(removed),
-        );
-        let path = renamed(name);
-        let moved = if name.contains(" => ") { "R" } else { "M" };
-        let (letter, patch) = blocks.remove(&path).unwrap_or((moved, String::new()));
         rows.push(
-            Row::new(["change:", &path].concat())
-                .text("path", &path)
+            Row::new(["change:", &file.path].concat())
+                .text("path", &file.path)
                 .text("status", letter)
-                .text("added", added.to_string())
-                .text("removed", removed.to_string())
+                .text("added", added)
+                .text("removed", removed)
                 .text("patch", cut(patch)),
         );
     }
@@ -167,21 +254,33 @@ pub(super) fn rows(root: &Path, diff: &Value) -> Vec<Row> {
     if let Some(base) = diff.get("base").and_then(Value::as_str) {
         // The Changes bar reads "vs <base> · <commit>": the host names no head, so what the
         // diff holds goes where the commit would.
-        repo = repo.text("base", base).text("commit", holds(diff));
+        let cut = cut_row.map(|row| patch_cut(row, bare));
+        repo = repo.text("base", base).text("commit", holds(diff, cut));
     }
     rows.insert(0, repo);
     rows
 }
 
 /// What a diff holds, in the words the Changes bar shows beside its base.
-fn holds(diff: &Value) -> String {
+fn holds(diff: &Value, cut: Option<String>) -> String {
     let scope = match diff.get("worktree").and_then(Value::as_bool) {
         Some(true) => "with uncommitted edits",
         _ => "committed changes only",
     };
-    match diff.get("untracked").and_then(Value::as_u64).unwrap_or(0) {
-        0 => scope.to_owned(),
-        1 => format!("{scope} · 1 untracked file not shown"),
-        n => format!("{scope} · {n} untracked files not shown"),
-    }
+    let floor = diff.get("untracked_cut").and_then(Value::as_bool) == Some(true);
+    let untracked = match (
+        diff.get("untracked").and_then(Value::as_u64).unwrap_or(0),
+        floor,
+    ) {
+        (0, false) => None,
+        (0, true) => Some("untracked files not counted".to_owned()),
+        (n, true) => Some(format!("at least {n} untracked {} not shown", files(n))),
+        (n, false) => Some(format!("{n} untracked {} not shown", files(n))),
+    };
+    let parts = [Some(scope.to_owned()), cut, untracked];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+fn files(n: u64) -> &'static str {
+    if n == 1 { "file" } else { "files" }
 }

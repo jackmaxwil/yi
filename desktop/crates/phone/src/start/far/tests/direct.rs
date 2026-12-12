@@ -102,17 +102,86 @@ fn renames_and_quoted_names_are_what_git_diff_says() -> Check {
         "the checkout is not the one recorded"
     );
     let shown = rows(&at, tree);
-    matches_git(&shown, &at, &[base.trim()])?;
+    matches_git(&shown, &at, &[base.trim()], false)?;
     let repo = shown.first().ok_or("no repo row")?;
     let held = "with uncommitted edits · 1 untracked file not shown";
     assert_eq!(repo.words("commit"), Some(held));
     let older = rows(&at, committed);
-    matches_git(&older, &at, &[base.trim(), "HEAD"])?;
+    matches_git(&older, &at, &[base.trim(), "HEAD"], true)?;
     let held = "committed changes only · 1 untracked file not shown";
     assert_eq!(
         older.first().and_then(|repo| repo.words("commit")),
         Some(held)
     );
+    Ok(())
+}
+
+/// The recorded host's `worktree` answer for the changes project, rebuilt at `name`.
+fn recorded_tree(name: &str) -> Result<(std::path::PathBuf, Value), Box<dyn Error>> {
+    let at = changes_project(name)?;
+    let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?;
+    let answer = (host.answers.iter())
+        .find(|(call, _)| call["params"]["worktree"] == true)
+        .and_then(|(_, answer)| answer.get("result").cloned());
+    Ok((at, answer.ok_or("no worktree answer recorded")?))
+}
+
+/// Dies when a patch the host cut at its cap goes silent: every file past the cut keeps the letter
+/// git gave it, and the bar says the cap and how many files have no patch here.
+#[test]
+fn a_patch_the_host_cut_keeps_each_letter_and_says_what_it_lost() -> Check {
+    let (at, mut tree) = recorded_tree("patch-cut")?;
+    let patch = tree["patch"].as_str().unwrap_or_default().to_owned();
+    let second = patch
+        .match_indices("\ndiff --git ")
+        .nth(1)
+        .map(|(at, _)| at);
+    let kept = patch
+        .get(..=second.ok_or("fewer than three blocks")?)
+        .unwrap_or_default();
+    let total = super::truth(&at, &[tree["base"].as_str().unwrap_or_default()])?.len();
+    tree["patch"] = Value::from(format!(
+        "{kept}[… 2 of {total} files shown: the review's patch cap is 4194304 bytes; `git diff x` in the lane has the rest]\n"
+    ));
+    let shown = rows(&at, &tree);
+    let lost = total.saturating_sub(2);
+    let said = format!("patch cut at 4 MiB; {lost} files have no patch here");
+    let commit = shown
+        .first()
+        .and_then(|repo| repo.words("commit"))
+        .unwrap_or_default();
+    assert!(commit.contains(&said), "{commit}");
+    for (_, new, _, _, letter) in super::truth(&at, &[tree["base"].as_str().unwrap_or_default()])? {
+        let row = shown
+            .iter()
+            .find(|row| row.words("path") == Some(new.as_str()));
+        assert_eq!(
+            row.and_then(|row| row.words("status")),
+            Some(letter.as_str()),
+            "{new}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with an untracked count the host cut at its cap shown as if whole.
+#[test]
+fn an_untracked_count_the_host_cut_is_shown_as_a_floor() -> Check {
+    let (at, mut tree) = recorded_tree("floor")?;
+    tree["untracked_cut"] = Value::from(true);
+    let commit = |tree: &Value| {
+        let shown = rows(&at, tree);
+        shown
+            .first()
+            .and_then(|repo| repo.words("commit"))
+            .map(str::to_owned)
+    };
+    tree["untracked"] = Value::from(7);
+    let floor = "with uncommitted edits · at least 7 untracked files not shown";
+    assert_eq!(commit(&tree).as_deref(), Some(floor));
+    tree["untracked"] = Value::from(0);
+    let uncounted = "with uncommitted edits · untracked files not counted";
+    assert_eq!(commit(&tree).as_deref(), Some(uncounted));
     Ok(())
 }
 

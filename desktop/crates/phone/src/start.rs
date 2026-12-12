@@ -53,8 +53,9 @@ pub struct Running {
     hub: Weak<RefCell<Hub>>,
     /// The folder last sent to the far sources: a session shown in it sends no new one.
     root: Option<PathBuf>,
-    /// When the far feeds were last read for: a writing tool that ends later reads them again.
-    read_at: Millis,
+    /// The last writing tool end the far feeds were read for, as [`yd_core::reduce::turns::ToolCall::order`] counts:
+    /// one that ends later reads them again, whatever clock stamped it.
+    read_at: u64,
     /// When the link last came up, and whether it fell since: its coming back reads the far
     /// feeds again, while its first coming up finds no source to read.
     up: (Option<Millis>, bool),
@@ -130,7 +131,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         inbox: sender.clone(),
         hub: Rc::downgrade(&win.hub),
         root: None,
-        read_at: Millis(0),
+        read_at: 0,
         up: (None, false),
     };
     let config = Config {
@@ -210,9 +211,9 @@ impl Running {
     /// shown thread's, so its session is the one whose files the host is asked for from then on.
     fn ask(&mut self, host: far::Host, feed: FeedId, run: far::Source, ask: SourceCmd) {
         if let SourceCmd::Root(folder) = &ask {
-            let (session, now) = self.shown();
+            let (session, wrote) = self.shown();
             if host.aim(session) {
-                self.read_at = now;
+                self.read_at = wrote;
             }
             self.root = Some(folder.clone());
         }
@@ -236,17 +237,17 @@ impl Running {
         }
     }
 
-    /// The thread the window shows, none in New chat, whose folder has no session yet; and the
-    /// model's time.
-    fn shown(&self) -> (Option<ThreadId>, Millis) {
+    /// The thread the window shows, none in New chat, whose folder has no session yet; and its
+    /// last writing tool end.
+    fn shown(&self) -> (Option<ThreadId>, u64) {
         let Some(hub) = self.hub.upgrade() else {
-            return (None, Millis(0));
+            return (None, 0);
         };
         let Ok(hub) = hub.try_borrow() else {
-            return (None, Millis(0));
+            return (None, 0);
         };
         let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
-        (thread.map(|thread| thread.id.clone()), hub.model.now)
+        (thread.map(|t| t.id.clone()), thread.map_or(0, written))
     }
 
     fn fail(&mut self, feed: FeedId, why: String) {
@@ -260,7 +261,7 @@ impl Running {
         let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
             return;
         };
-        let (session, here, wrote, up, now) = {
+        let (session, here, wrote, up, last) = {
             let Ok(hub) = hub.try_borrow() else {
                 return;
             };
@@ -276,11 +277,12 @@ impl Running {
                 State::Starting => (None, false),
             };
             let id = thread.map(|thread| thread.id.clone());
-            (id, here, thread.and_then(written), up, hub.model.now)
+            let idle = thread.filter(|thread| matches!(thread.state, Run::Idle { .. }));
+            (id, here, idle.map(written), up, thread.map_or(0, written))
         };
         let mut again = false;
         if host.aim(session) {
-            (self.read_at, again) = (now, here);
+            (self.read_at, again) = (last, here);
         }
         if let Some(wrote) = wrote.filter(|wrote| *wrote > self.read_at) {
             (self.read_at, again) = (wrote, true);
@@ -301,17 +303,14 @@ impl Running {
     }
 }
 
-/// When the last tool of `thread` that may write ended, once the thread is idle: what a turn that
-/// wrote changed is read when the turn is over, and a turn that wrote nothing reads nothing.
-fn written(thread: &Thread) -> Option<Millis> {
-    if !matches!(thread.state, Run::Idle { .. }) {
-        return None;
-    }
+/// Where the last end of a tool of `thread` that may write falls, as [`yd_core::reduce::turns::ToolCall::order`] counts:
+/// a turn that wrote is read once it is over, and a turn that wrote nothing reads nothing.
+fn written(thread: &Thread) -> u64 {
     let applied = |details: &Value| details.get("applied").and_then(Value::as_u64) > Some(0);
     let tools = thread.transcript.tools.values();
     let wrote =
         tools.filter(|call| WRITERS.contains(&call.name.as_str()) || applied(&call.details));
-    wrote.filter_map(|call| call.ended).max()
+    wrote.map(|call| call.order).max().unwrap_or(0)
 }
 
 #[cfg(test)]

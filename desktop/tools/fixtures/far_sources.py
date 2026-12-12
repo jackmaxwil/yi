@@ -12,9 +12,10 @@ which the two `.gitignore`s leave out. Calls: `_yi/read` of every folder the pho
 each `.gitignore` one lists, of the notes file in 51,200-byte pages as the phone pages it and of
 its last byte as the phone checks it, of a missing file, and `_yi/branch_diff` with `worktree`.
 
-far-changes.jsonl: `main` with three files, then `topic` with an edited rename, a pure rename, a
-new `café.md` and an edited `docs/naïve.txt`; then, left uncommitted, an edit to the renamed file
-and one untracked file. Calls: `_yi/branch_diff` with `worktree`, then without it, as a host older
+far-changes.jsonl: `main` with six files and `diff.renames=copies` set, then `topic` with an edited
+rename, a pure rename, a rename under `d{1}/`, a copy of an edited file, a new `café.md`, a new
+file named `a => b`, an edited `docs/naïve.txt` and an edited binary `pic.bin`; then, left
+uncommitted, an edit to the renamed file and one untracked file. Calls: `_yi/branch_diff` with `worktree`, then without it, as a host older
 than the parameter answers. Paths are replaced as fixtures/wire/README.md says.
 """
 import json, os, shutil, subprocess, sys
@@ -69,8 +70,13 @@ def changes_project(folder):
     (folder / "src").mkdir(parents=True)
     (folder / "docs").mkdir()
     git(folder, "init", "-q", "-b", "main")
+    git(folder, "config", "diff.renames", "copies")
+    (folder / "d{1}").mkdir()
     (folder / "src/a.rs").write_text(LINES)
     (folder / "src/same.rs").write_text("unchanged\n")
+    (folder / "src/keep.rs").write_text(LINES.replace("line", "kept"))
+    (folder / "d{1}/x.txt").write_text(LINES.replace("line", "row"))
+    (folder / "pic.bin").write_bytes(bytes([0, 1, 2, 0]))
     (folder / "docs/naïve.txt").write_text("hi\n")
     git(folder, "add", "-A")
     git(folder, "commit", "-qm", "Seed")
@@ -79,6 +85,11 @@ def changes_project(folder):
     (folder / "src/b.rs").write_text(LINES.replace("line 5\n", "line five\n"))
     git(folder, "mv", "src/same.rs", "src/moved.rs")
     (folder / "café.md").write_text("neu\n")
+    git(folder, "mv", "d{1}/x.txt", "d{1}/y.txt")
+    (folder / "src/copy.rs").write_text(LINES.replace("line", "kept"))
+    (folder / "src/keep.rs").write_text(LINES.replace("line", "kept") + "kept 11\n")
+    (folder / "a => b").write_text("odd\n")
+    (folder / "pic.bin").write_bytes(bytes([0, 3, 4, 0]))
     (folder / "docs/naïve.txt").write_text("hi\nbye\n")
     git(folder, "add", "-A")
     git(folder, "commit", "-qm", "Rename and add")

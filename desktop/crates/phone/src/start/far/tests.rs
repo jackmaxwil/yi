@@ -121,7 +121,8 @@ fn files_project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(at)
 }
 
-/// The recorder's changes project: renames, a C-quoted name, and loose edits.
+/// The recorder's changes project: renames, a copy, a binary, names git quotes or spells with
+/// ` => ` or braces, and loose edits.
 fn changes_project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     let at = scratch(name)?.join("far-changes");
     std::fs::create_dir_all(at.join("src"))?;
@@ -131,9 +132,15 @@ fn changes_project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
         let body = LINES.map(|line| if line == "line 5" { five } else { line });
         [body.join("\n").as_str(), "\n", more].concat()
     };
+    let kept = lines("line 5", "").replace("line", "kept");
+    std::fs::create_dir_all(at.join("d{1}"))?;
     git(&at, &["init", "-q", "-b", "main"])?;
+    git(&at, &["config", "diff.renames", "copies"])?;
     write("src/a.rs", &lines("line 5", ""))?;
     write("src/same.rs", "unchanged\n")?;
+    write("src/keep.rs", &kept)?;
+    write("d{1}/x.txt", &lines("line 5", "").replace("line", "row"))?;
+    std::fs::write(at.join("pic.bin"), [0u8, 1, 2, 0])?;
     write("docs/naïve.txt", "hi\n")?;
     git(&at, &["add", "-A"])?;
     git(&at, &["commit", "-qm", "Seed"])?;
@@ -142,6 +149,11 @@ fn changes_project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     write("src/b.rs", &lines("line five", ""))?;
     git(&at, &["mv", "src/same.rs", "src/moved.rs"])?;
     write("café.md", "neu\n")?;
+    git(&at, &["mv", "d{1}/x.txt", "d{1}/y.txt"])?;
+    write("src/copy.rs", &kept)?;
+    write("src/keep.rs", &[kept.as_str(), "kept 11\n"].concat())?;
+    write("a => b", "odd\n")?;
+    std::fs::write(at.join("pic.bin"), [0u8, 3, 4, 0])?;
     write("docs/naïve.txt", "hi\nbye\n")?;
     git(&at, &["add", "-A"])?;
     git(&at, &["commit", "-qm", "Rename and add"])?;
@@ -388,21 +400,30 @@ fn truth(at: &Path, range: &[&str]) -> Result<Truth, Box<dyn Error>> {
     Ok(files)
 }
 
-/// Holds Changes rows to `git diff` over `range` in `at`: one row a file under its new name, its
-/// counts, its letter and its own patch, and the repo row.
-fn matches_git(rows: &[Row], at: &Path, range: &[&str]) -> Check {
+/// Holds Changes rows to `git diff` over `range` in `at`, a row a file with its counts, letter and
+/// patch. A `spelled` answer has no `-z` forms, so files git's display spelling bends are let be.
+fn matches_git(rows: &[Row], at: &Path, range: &[&str], spelled: bool) -> Check {
     let files = truth(at, range)?;
     assert!(!files.is_empty(), "git names no change");
+    let bent = |old: &str, new: &str, added: &str| {
+        let odd = |name: &str| name.contains(['{', '}']) || name.contains(" => ");
+        spelled && (odd(old) || odd(new) || added == "-")
+    };
     for (old, new, added, removed, letter) in &files {
+        if bent(old, new, added) {
+            continue;
+        }
         let id = ["change:", new].concat();
         let row = rows.iter().find(|row| row.id.as_str() == id);
         let row = row.ok_or(format!("no change row for {new}"))?;
         let counts = (row.words("added"), row.words("removed"));
-        assert_eq!(
-            counts,
-            (Some(added.as_str()), Some(removed.as_str())),
-            "{new}"
-        );
+        let binary = added == "-";
+        let (added, removed) = if binary {
+            ("binary", "0")
+        } else {
+            (added.as_str(), removed.as_str())
+        };
+        assert_eq!(counts, (Some(added), Some(removed)), "{new}");
         assert_eq!(row.words("status"), Some(letter.as_str()), "{new}");
         let mut args = vec!["diff", "--no-color"];
         args.extend(range);
@@ -412,14 +433,33 @@ fn matches_git(rows: &[Row], at: &Path, range: &[&str]) -> Check {
         } else {
             vec![old.as_str(), new.as_str()]
         });
-        let patch = git(at, &args)?;
+        let mut patch = git(at, &args)?;
+        if letter == "C" {
+            // Git names the copy's source too, with that file's own edit: the copy's block alone.
+            let to = format!("\ncopy to {new}\n");
+            let blocks = patch
+                .split_inclusive('\n')
+                .fold(Vec::<String>::new(), |mut all, line| {
+                    match all.last_mut() {
+                        Some(block) if !line.starts_with("diff --git ") => block.push_str(line),
+                        _ => all.push(line.to_owned()),
+                    }
+                    all
+                });
+            patch = blocks
+                .into_iter()
+                .find(|block| block.contains(&to))
+                .unwrap_or_default();
+        }
         assert_eq!(row.words("patch"), Some(patch.as_str()), "{new}");
     }
-    assert_eq!(
-        rows.len(),
-        files.len() + 1,
-        "a row a file, and the repo row"
-    );
+    if !spelled {
+        assert_eq!(
+            rows.len(),
+            files.len() + 1,
+            "a row a file, and the repo row"
+        );
+    }
     Ok(())
 }
 
@@ -524,7 +564,7 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
     );
 
     let changes = rows(model.tables.get(CHANGES));
-    matches_git(&changes, &at, &[BASE])?;
+    matches_git(&changes, &at, &[BASE], false)?;
     let repo = find(model, CHANGES, "repo").ok_or("no repo row")?;
     assert_eq!(repo.words("base"), Some(BASE));
     let held = "with uncommitted edits · 1 untracked file not shown";
@@ -538,8 +578,8 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
     Ok(())
 }
 
-/// Dies when a turn that wrote is not read again once it ends, when one that only read is, or
-/// when the link coming back leaves the feeds as they were before it fell.
+/// Dies when a turn that wrote is not read again once it ends (its end stamped by either clock),
+/// when one that only read is, or when the link coming back leaves the feeds as they were.
 #[test]
 fn a_turn_that_wrote_and_a_link_back_up_read_the_host_again() -> Check {
     let at = files_project("turn")?;
@@ -552,25 +592,30 @@ fn a_turn_that_wrote_and_a_link_back_up_read_the_host_again() -> Check {
     idle(&mut app);
     let walks = |host: &Host| asked(&host.heard(), "local://.", None);
     assert_eq!((walks(&host), diffs(&host.heard())), (1, 1));
-    for (name, wrote) in [("read", false), ("edit", true)] {
+    // The host's clock runs an hour ahead: `edit` is stamped by it, `write` by this app, later.
+    let ahead = 3_600_000;
+    let turns = [("read", ahead, 0), ("edit", ahead, 1), ("write", 0, 2)];
+    for (name, skew, reads) in turns {
         {
             let mut hub = app.state.hub.try_borrow_mut()?;
-            let now = Millis(hub.model.now.0.saturating_add(1_000));
+            let ended = Millis(hub.model.now.0.saturating_add(skew));
             let thread = hub.model.wire.threads.get_mut(&id).ok_or("no thread")?;
+            let transcript = &mut thread.transcript;
+            transcript.ends = transcript.ends.saturating_add(1);
             let call = ToolCall {
                 id: CallId::new(name),
                 name: name.to_owned(),
-                ended: Some(now),
+                ended: Some(ended),
+                order: transcript.ends,
                 ..ToolCall::default()
             };
-            thread.transcript.tools.insert(call.id.clone(), call);
+            transcript.tools.insert(call.id.clone(), call);
             thread.state = Run::Idle { stop: None };
         }
         idle(&mut app);
-        let again = usize::from(wrote);
         assert_eq!(
             (walks(&host), diffs(&host.heard())),
-            (1 + again, 1 + again),
+            (1 + reads, 1 + reads),
             "{name}"
         );
     }
@@ -590,7 +635,7 @@ fn a_turn_that_wrote_and_a_link_back_up_read_the_host_again() -> Check {
     };
     dispatch(&mut app.state, Msg::Wire(up));
     until(&mut app, "the link back up reads again", |_| {
-        diffs(&host.heard()) == 3
+        diffs(&host.heard()) == 4
     })?;
     Ok(())
 }
