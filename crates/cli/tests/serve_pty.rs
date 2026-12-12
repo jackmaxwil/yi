@@ -1,5 +1,5 @@
 //! A person's shell on the host, asked for by a paired device through a local `yi relay`: what
-//! is typed runs there, outlives the link, and never outlives its session, device or daemon.
+//! is typed runs there, outlives the link, is shared, and never outlives its session or daemon.
 use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -402,54 +402,72 @@ fn a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it() -> TestR
     Ok(())
 }
 
-/// Dies with the person's shell handed to whatever reaches the daemon's own socket: a client on
-/// this machine, attached to the very session, is refused by name and types into nothing.
+/// Dies with a shell one client cannot pick up from another, a size that does not follow the
+/// last resize, or a shared shell taken away when one device is unpaired: a client on the
+/// host's own socket finds the device's shell, both read it, and it outlives the unpairing.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_client_on_the_hosts_own_socket_is_refused_a_terminal_even_when_attached() -> TestResult {
-    let mut host = host("yp-local")?;
+fn a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing()
+-> TestResult {
+    let mut host = host("yp-shared")?;
     let mut seen = Seen::default();
     let terminal = open(&mut host, &mut seen)?;
+    type_in(&mut host, &mut seen, &terminal, "echo $$ > shell.pid\n")?;
+    let shell = pid_in(&host.root, "shell.pid")?;
     let mut local = DaemonClient::connect(Path::new(&host.pair.socket))?;
     local.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let resume = json!({"sessionId": host.session, "cwd": host.root});
-    let joined = local.request("r", "session/resume", resume)?;
-    assert!(
-        joined.get("result").is_some(),
-        "the local client did not attach: {joined}"
-    );
-    let typed = base64(b"touch stolen\n");
-    for (method, extra) in [
-        ("_yi/pty_open", json!({})),
-        ("_yi/pty_open", json!({"terminalId": terminal, "after": 0})),
-        (
-            "_yi/pty_input",
-            json!({"terminalId": terminal, "data": typed}),
-        ),
-        ("_yi/pty_close", json!({"terminalId": terminal})),
-    ] {
-        let mut asked = extra;
-        asked["sessionId"] = json!(host.session);
-        let answer = local.request("x", method, asked)?;
-        assert_eq!(answer["error"]["code"], -32002, "{method}: {answer}");
-        let why = answer["error"]["message"].as_str().unwrap_or_default();
-        assert!(
-            why.contains("refused for a client on this machine's own socket"),
-            "{why}"
-        );
-    }
-    type_in(
-        &mut host,
+    local.request("r", "session/resume", resume)?;
+    let named = json!({"sessionId": host.session, "terminalId": terminal});
+    let mut wide = named.clone();
+    (wide["cols"], wide["rows"]) = (json!(100), json!(30));
+    let found = local.request("o", "_yi/pty_open", wide)?;
+    let same = json!({"terminalId": terminal, "seq": 0});
+    assert_eq!(found["result"], same, "found, not started");
+    let mut narrow = named.clone();
+    (narrow["cols"], narrow["rows"]) = (json!(50), json!(20));
+    let resized = ask(
+        &mut host.device,
         &mut seen,
         &terminal,
-        "echo still-$((6*7)) > mine\n",
+        "_yi/pty_resize",
+        narrow,
     )?;
-    wait_for("the device's shell to answer", || {
-        host.root.join("mine").exists()
+    assert_eq!(resized["result"], json!({}), "{resized}");
+    let line = "stty size > size; echo $$ > local.pid; echo shared-$((6*7))\n";
+    let mut typed = named.clone();
+    typed["data"] = json!(base64(line.as_bytes()));
+    local.request("t", "_yi/pty_input", typed)?;
+    assert_eq!(
+        pid_in(&host.root, "local.pid")?,
+        shell,
+        "one shell for both"
+    );
+    let size = std::fs::read_to_string(host.root.join("size"))?;
+    assert_eq!(
+        size, "20 50\n",
+        "the size is the last one sent, by either client"
+    );
+    read_on(&mut host, &mut seen, &terminal, |seen| {
+        seen.text().contains("shared-42")
     })?;
-    assert!(
-        !host.root.join("stolen").exists(),
-        "a local client's input ran"
+    let mut heard = Vec::new();
+    while !String::from_utf8_lossy(&heard).contains("shared-42") {
+        let frames = local.read_until(|frame| frame["method"] == "_yi/pty")?;
+        let data = frames.iter().filter_map(|f| f["params"]["data"].as_str());
+        heard.extend(data.flat_map(bytes));
+    }
+    let (name, socket) = (host.pair.name.clone(), host.pair.socket.clone());
+    let unpair = ["daemon", "unpair", &name, "--socket", &socket];
+    let said = run(&host.pair.host, &unpair)?;
+    assert!(said.contains("closed 1 open connection"), "{said}");
+    let mut after = named;
+    after["data"] = json!(base64(b"echo $$ > after.pid\n"));
+    local.request("a", "_yi/pty_input", after)?;
+    assert_eq!(
+        pid_in(&host.root, "after.pid")?,
+        shell,
+        "the shell outlived the unpairing"
     );
     Ok(())
 }
@@ -553,20 +571,4 @@ fn a_worker_that_exits_takes_its_shells_and_a_reopen_starts_none_unasked() -> Te
         "a new shell, said as one"
     );
     Ok(())
-}
-
-/// Dies with an unpaired device's command still running on the host: `yi daemon unpair` ends
-/// that device's shell and its jobs at once, not when its session or the daemon next ends.
-#[test]
-#[ignore = "tier-2 journey: `just journeys`"]
-fn unpairing_a_device_kills_the_command_it_started() -> TestResult {
-    let mut host = host("yp-unpair")?;
-    let pids = stubborn(&mut host)?;
-    let (name, socket) = (host.pair.name.clone(), host.pair.socket.clone());
-    let said = run(
-        &host.pair.host,
-        &["daemon", "unpair", &name, "--socket", &socket],
-    )?;
-    assert!(said.contains(&format!("unpaired {name}")), "{said}");
-    gone(&pids)
 }

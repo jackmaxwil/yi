@@ -1,4 +1,4 @@
-//! A person's shell on the host, for a paired device with no machine of its own to run one on.
+//! A person's shell on the host, for a client with no machine of its own to run one on.
 //! The daemon holds the PTY and a ring of its last output; a link that drops leaves both.
 
 use std::collections::{HashMap, VecDeque};
@@ -19,7 +19,7 @@ use yi_types::acp_pty::{
     PTY_METHOD, PTY_OPEN_METHOD, PTY_RESIZE_METHOD,
 };
 
-use super::{ClientId, Origin, Supervisor, error_frame, result_frame};
+use super::{ClientId, Supervisor, error_frame, result_frame};
 
 /// Output bytes a shell keeps for a client that is away or slow; older bytes are a gap.
 pub(crate) const RING: usize = 256 * 1024;
@@ -27,9 +27,8 @@ pub(crate) const RING: usize = 256 * 1024;
 const CHUNK: usize = 16 * 1024;
 /// Frames of any kind a client may have unread before a shell holds its output back for it.
 const QUEUED: usize = 16;
-/// Shells one session holds, one device holds, and the daemon holds; one more is refused.
+/// Shells one session holds, and the daemon holds in all; one more is refused.
 pub(crate) const PER_SESSION: usize = 4;
-pub(crate) const PER_DEVICE: usize = 8;
 pub(crate) const IN_ALL: usize = 32;
 /// Input bytes one `_yi/pty_input` carries, as base64 text.
 const INPUT_MAX: usize = 64 * 1024;
@@ -46,11 +45,10 @@ const BAD: i64 = -32602;
 
 type Refusal = (i64, String);
 
-/// Which shell: a device's shells are its own, so its name is part of what names one.
+/// Which shell: one session's shell of one name, shared by every client attached to the session.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     session: String,
-    owner: String,
     id: String,
 }
 
@@ -377,7 +375,7 @@ impl Drop for Terminal {
 
 impl Supervisor {
     /// Answers a `_yi/pty_*` verb, true when it was one. A session that is closed or deleted
-    /// takes its shells with it, and a device that is unpaired loses its own at once.
+    /// takes its shells with it. An unpaired device loses its access, not the shared shells.
     pub(super) fn pty(
         &mut self,
         client: ClientId,
@@ -391,13 +389,6 @@ impl Supervisor {
             "session/close" | "session/delete" => {
                 let session = named("sessionId");
                 end(&self.terminals.open, |key, _| key.session == session);
-                return false;
-            }
-            "_yi/unpair" => {
-                if self.refuse_peer(client, method, "").is_none() {
-                    let device = named("name");
-                    end(&self.terminals.open, |key, _| key.owner == device);
-                }
                 return false;
             }
             _ if !method.starts_with("_yi/pty_") => return false,
@@ -425,37 +416,25 @@ impl Supervisor {
         });
     }
 
-    /// Invariant: a shell is a paired device's, reached by that device alone. A client on this
-    /// machine's socket, or one with no origin record, is refused; this call attaches nobody.
-    fn pty_owner(&self, client: ClientId, method: &str, session: &str) -> Result<String, Refusal> {
-        let device = match self.origins.get(&client) {
-            Some(Origin::Peer(device)) => device,
-            Some(Origin::Local) => {
-                let why = format!(
-                    "{method} runs the person's shell outside the sandbox, so it is refused \
-                     for a client on this machine's own socket; only a paired device may use \
-                     a terminal, and this machine has a shell of its own"
-                );
-                return Err((REFUSED, why));
-            }
-            None => {
-                let why = format!(
-                    "{method} is refused: the daemon has no record of where this connection \
-                     came from, and only a paired device may use a terminal"
-                );
-                return Err((REFUSED, why));
-            }
-        };
+    /// Invariant: a client with no origin record is refused, never read as local, and a shell
+    /// is reached only by a client attached to its session: this call attaches nobody.
+    fn pty_gate(&self, client: ClientId, method: &str, session: &str) -> Result<(), Refusal> {
+        if !self.origins.contains_key(&client) {
+            let why = format!(
+                "{method} is refused: the daemon has no record of where this connection came from"
+            );
+            return Err((REFUSED, why));
+        }
         let attached =
             (self.sessions.get(session)).is_some_and(|entry| entry.attached.contains(&client));
         if !attached {
             let why = format!(
                 "{method} is refused: a terminal runs only on a session this client is attached \
-                 to, and {device} is not attached to {session:?}; resume the session first"
+                 to, and it is not attached to {session:?}; resume the session first"
             );
             return Err((REFUSED, why));
         }
-        Ok(device.clone())
+        Ok(())
     }
 
     fn pty_call(
@@ -465,14 +444,13 @@ impl Supervisor {
         asked: &AcpPtyParams,
     ) -> Result<Value, Refusal> {
         let session = asked.session_id.as_str();
-        let owner = self.pty_owner(client, method, session)?;
+        self.pty_gate(client, method, session)?;
         if method == PTY_OPEN_METHOD {
-            return self.pty_open(client, owner, asked);
+            return self.pty_open(client, asked);
         }
         let id = asked.terminal_id.clone().unwrap_or_default();
         let key = Key {
             session: session.to_owned(),
-            owner,
             id,
         };
         if method == PTY_CLOSE_METHOD {
@@ -481,8 +459,8 @@ impl Supervisor {
         }
         let open = lock(&self.terminals.open);
         let Some(terminal) = open.get(&key) else {
-            let (device, id) = (&key.owner, &key.id);
-            let why = format!("{device} holds no terminal {id:?} on session {session}; open one");
+            let id = &key.id;
+            let why = format!("session {session} holds no terminal {id:?}; open one first");
             return Err((BAD, why));
         };
         match method {
@@ -515,20 +493,13 @@ impl Supervisor {
     fn pty_full(&self, key: &Key) -> Option<String> {
         let open = lock(&self.terminals.open);
         let count = |which: &dyn Fn(&Key) -> bool| open.keys().filter(|held| which(held)).count();
-        let (session, device) = (&key.session, &key.owner);
-        let caps: [(usize, usize, String); 3] = [
+        let session = &key.session;
+        let caps: [(usize, usize, String); 2] = [
             (
                 count(&|held| held.session == key.session),
                 PER_SESSION,
                 format!(
                     "session {session} already holds {PER_SESSION} terminals, the most one session may (PER_SESSION = {PER_SESSION})"
-                ),
-            ),
-            (
-                count(&|held| held.owner == key.owner),
-                PER_DEVICE,
-                format!(
-                    "{device} already holds {PER_DEVICE} terminals, the most one device may (PER_DEVICE = {PER_DEVICE})"
                 ),
             ),
             (
@@ -543,14 +514,9 @@ impl Supervisor {
         hit.map(|(_, _, said)| format!("{said}; close one with {PTY_CLOSE_METHOD} first"))
     }
 
-    /// Attaches to the device's shell of that name, or starts it. Invariant: an open that reads
+    /// Attaches to the session's shell of that name, or starts it. Invariant: an open that reads
     /// on (`after`) never starts one, so a shell that ended is not replaced behind the person.
-    fn pty_open(
-        &mut self,
-        client: ClientId,
-        owner: String,
-        asked: &AcpPtyParams,
-    ) -> Result<Value, Refusal> {
+    fn pty_open(&mut self, client: ClientId, asked: &AcpPtyParams) -> Result<Value, Refusal> {
         let session = asked.session_id.clone();
         let sink = (self.clients.get(&client)).map(tokio::sync::mpsc::Sender::downgrade);
         let sink = sink.ok_or_else(|| (REFUSED, "this connection is closed".to_owned()))?;
@@ -571,7 +537,7 @@ impl Supervisor {
                 format!("t{}", self.terminals.made)
             }
         };
-        let key = Key { session, owner, id };
+        let key = Key { session, id };
         if let Some(held) = lock(&self.terminals.open).get(&key) {
             if let (Some(cols), Some(rows)) = (asked.cols, asked.rows) {
                 let _same_size = rustix::termios::tcsetwinsize(&held.master, winsize(cols, rows));

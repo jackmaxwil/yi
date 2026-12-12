@@ -9,10 +9,9 @@ use super::{CHUNK, Key, QUEUED, RING, Shared, Supervisor, Terminal, Watcher, dec
 
 type Check = Result<(), String>;
 
-fn key(session: &str, owner: &str, id: &str) -> Key {
+fn key(session: &str, id: &str) -> Key {
     Key {
         session: session.to_owned(),
-        owner: owner.to_owned(),
         id: id.to_owned(),
     }
 }
@@ -74,7 +73,7 @@ fn input_is_rfc_4648_base64_or_nothing() {
 /// is still there, and one byte past it the first frame says one byte is gone.
 #[test]
 fn a_ring_at_its_cap_has_no_gap_and_one_byte_past_it_says_one() -> Check {
-    let named = key("s", "phone", "t1");
+    let named = key("s", "t1");
     let (shared, _sink, mut lines) = watched(RING, 0, 64);
     assert_eq!(flush(&shared, &named), (false, false, false));
     let at_cap = frames(&mut lines)?;
@@ -96,7 +95,7 @@ fn a_ring_at_its_cap_has_no_gap_and_one_byte_past_it_says_one() -> Check {
 /// sixteen unread frames, and what the ring dropped meanwhile is said as a gap when it reads on.
 #[test]
 fn a_client_that_falls_behind_is_held_back_then_told_the_gap() -> Check {
-    let named = key("s", "phone", "t1");
+    let named = key("s", "t1");
     let (shared, _sink, mut lines) = watched(RING, 0, 64);
     flush(&shared, &named);
     lock(&shared.state).take(&vec![b'x'; 2 * CHUNK]);
@@ -116,7 +115,7 @@ fn a_client_that_falls_behind_is_held_back_then_told_the_gap() -> Check {
 /// Dies with an ended shell a client keeps waiting on, or one told twice.
 #[test]
 fn a_shell_that_ended_says_so_once_after_its_last_byte() -> Check {
-    let named = key("s", "phone", "t1");
+    let named = key("s", "t1");
     let (shared, _sink, mut lines) = watched(10, 0, 64);
     lock(&shared.state).eof = true;
     flush(&shared, &named);
@@ -133,7 +132,7 @@ fn a_shell_that_ended_says_so_once_after_its_last_byte() -> Check {
 fn a_dropped_client_is_no_longer_watched() {
     let (shared, sink, _lines) = watched(10, 0, 64);
     drop(sink);
-    flush(&shared, &key("s", "phone", "t1"));
+    flush(&shared, &key("s", "t1"));
     assert!(lock(&shared.state).watchers.is_empty());
 }
 
@@ -162,24 +161,20 @@ const VERBS: [&str; 4] = [
     "_yi/pty_close",
 ];
 
-/// A shell that has already left, held under `owner`'s name: enough to be found, typed into
-/// and counted. `/usr/bin/true` stands for the binary whose shim would start a real one.
-fn hold(sup: &mut Supervisor, session: &str, owner: &str, id: &str) -> Check {
-    let (stand_in, shell, root) = (
-        Path::new("/usr/bin/true"),
-        Path::new("/bin/sh"),
-        Path::new("/"),
-    );
-    let terminal = Terminal::start(stand_in, shell, root, (80, 24)).map_err(|e| e.to_string())?;
-    lock(&sup.terminals.open).insert(key(session, owner, id), terminal);
+/// A shell that has already left, held under a session and a name: enough to be found, typed
+/// into and counted. `/usr/bin/true` stands for the binary whose shim would start a real one.
+fn hold(sup: &mut Supervisor, session: &str, id: &str) -> Check {
+    let (stand_in, shell) = (Path::new("/usr/bin/true"), Path::new("/bin/sh"));
+    let terminal =
+        Terminal::start(stand_in, shell, Path::new("/"), (80, 24)).map_err(|e| e.to_string())?;
+    lock(&sup.terminals.open).insert(key(session, id), terminal);
     Ok(())
 }
 
 fn held(sup: &Supervisor) -> Vec<String> {
     let open = lock(&sup.terminals.open);
-    let mut names: Vec<String> = open
-        .keys()
-        .map(|k| format!("{}/{}", k.owner, k.id))
+    let mut names: Vec<String> = (open.keys())
+        .map(|k| format!("{}/{}", k.session, k.id))
         .collect();
     names.sort();
     names
@@ -194,104 +189,70 @@ async fn a_client_with_no_origin_record_is_refused_even_when_attached() -> Check
         let answer = asked(&mut supervisor, 7, method, json!({}))?;
         assert_eq!(answer["error"]["code"], -32002, "{method}: {answer}");
         let said = why(&answer);
-        assert!(
-            said.contains("no record of where this connection came from"),
-            "{method}: {said}"
-        );
+        let no_record = "no record of where this connection came from";
+        assert!(said.contains(no_record), "{method}: {said}");
     }
     assert!(held(&supervisor).is_empty());
     Ok(())
 }
 
-/// Dies with the person's unsandboxed shell handed to whatever can reach the daemon's socket:
-/// a client on this machine is refused by name, attached or not, and starts nothing.
+/// Dies with a terminal reached without joining its session, or withheld from one that joined:
+/// a paired device and a local client are each refused until attached, then pass the gate.
 #[tokio::test]
-async fn a_client_on_this_machines_socket_is_refused_a_terminal() -> Check {
+async fn a_device_or_a_local_client_reaches_a_terminal_only_on_a_session_it_is_attached_to() -> Check
+{
     let mut supervisor = supervisor_with_rows();
-    supervisor.origins.insert(7, Origin::Local);
-    for method in VERBS {
-        let answer = asked(&mut supervisor, 7, method, json!({}))?;
-        assert_eq!(answer["error"]["code"], -32002, "{method}: {answer}");
-        let said = why(&answer);
-        assert!(
-            said.contains("refused for a client on this machine's own socket"),
-            "{said}"
-        );
-        assert!(
-            said.contains("only a paired device may use a terminal"),
-            "{said}"
-        );
+    for (stranger, origin) in [(8, Origin::Peer("tablet".to_owned())), (9, Origin::Local)] {
+        supervisor.origins.insert(stranger, origin);
+        let refused = asked(&mut supervisor, stranger, "_yi/pty_input", json!({}))?;
+        assert_eq!(refused["error"]["code"], -32002, "{refused}");
+        let said = why(&refused);
+        assert!(said.contains("it is not attached to \"loose\""), "{said}");
+        let attached = &supervisor.sessions["loose"].attached;
+        assert!(!attached.contains(&stranger), "asking attached it");
     }
-    assert!(held(&supervisor).is_empty());
+    for origin in [Origin::Peer("phone".to_owned()), Origin::Local] {
+        supervisor.origins.insert(7, origin);
+        let joined = asked(&mut supervisor, 7, "_yi/pty_input", json!({}))?;
+        assert_eq!(joined["error"]["code"], -32602, "{joined}");
+        let said = "session loose holds no terminal \"t1\"; open one first";
+        assert_eq!(why(&joined), said);
+    }
     Ok(())
 }
 
-/// Dies with a paired device that reaches a session's shell without joining the session, or
-/// one that joined and is still refused: attached, it gets past the gate to "holds no terminal".
+/// Dies with a shell one device cannot pick up from another: a second device and a local client,
+/// attached to the same session and naming the same terminal, each type into the one shell.
 #[tokio::test]
-async fn a_paired_device_reaches_a_terminal_only_on_a_session_it_is_attached_to() -> Check {
+async fn every_client_attached_to_a_session_shares_its_shell_of_one_name() -> Check {
     let mut supervisor = supervisor_with_rows();
-    supervisor
-        .origins
-        .insert(7, Origin::Peer("phone".to_owned()));
-    supervisor
-        .origins
-        .insert(8, Origin::Peer("tablet".to_owned()));
-    let stranger = asked(&mut supervisor, 8, "_yi/pty_input", json!({}))?;
-    assert_eq!(stranger["error"]["code"], -32002, "{stranger}");
-    let said = why(&stranger);
-    assert!(
-        said.contains("tablet is not attached to \"loose\""),
-        "{said}"
-    );
-    assert!(
-        !supervisor.sessions["loose"].attached.contains(&8),
-        "asking attached it"
-    );
-    let joined = asked(&mut supervisor, 7, "_yi/pty_input", json!({}))?;
-    assert_eq!(joined["error"]["code"], -32602, "{joined}");
-    assert_eq!(
-        why(&joined),
-        "phone holds no terminal \"t1\" on session loose; open one"
-    );
-    Ok(())
-}
-
-/// Dies with one device reading or typing into another's shell: a second device attached to the
-/// same session, naming the same terminal, reaches none, and the first device's still takes keys.
-#[tokio::test]
-async fn a_second_device_never_reaches_the_first_devices_shell() -> Check {
-    let mut supervisor = supervisor_with_rows();
-    supervisor
-        .origins
-        .insert(7, Origin::Peer("phone".to_owned()));
-    supervisor
-        .origins
-        .insert(8, Origin::Peer("tablet".to_owned()));
-    if let Some(entry) = supervisor.sessions.get_mut("loose") {
-        entry.attached.insert(8);
+    let origins = [
+        (7, Origin::Peer("phone".to_owned())),
+        (8, Origin::Peer("tablet".to_owned())),
+        (9, Origin::Local),
+    ];
+    for (client, origin) in origins {
+        supervisor.origins.insert(client, origin);
+        if let Some(entry) = supervisor.sessions.get_mut("loose") {
+            entry.attached.insert(client);
+        }
     }
-    hold(&mut supervisor, "loose", "phone", "t1")?;
-    for method in ["_yi/pty_input", "_yi/pty_resize"] {
-        let other = asked(&mut supervisor, 8, method, json!({}))?;
+    hold(&mut supervisor, "loose", "t1")?;
+    for client in [7, 8, 9] {
+        let typed = asked(&mut supervisor, client, "_yi/pty_input", json!({}))?;
+        assert_eq!(typed["result"], json!({}), "client {client}: {typed}");
+        let found = asked(&mut supervisor, client, "_yi/pty_open", json!({"after": 0}))?;
         assert_eq!(
-            why(&other),
-            "tablet holds no terminal \"t1\" on session loose; open one"
+            found["result"]["terminalId"], "t1",
+            "client {client}: {found}"
         );
+        assert_eq!(found["result"].get("started"), None, "found, not started");
     }
-    let reads = asked(&mut supervisor, 8, "_yi/pty_open", json!({"after": 0}))?;
-    assert!(
-        why(&reads).contains("terminal \"t1\" has ended on the host"),
-        "{reads}"
-    );
-    asked(&mut supervisor, 8, "_yi/pty_close", json!({}))?;
     assert_eq!(
         held(&supervisor),
-        ["phone/t1"],
-        "the other device closed it"
+        ["loose/t1"],
+        "one shell, not one a client"
     );
-    let own = asked(&mut supervisor, 7, "_yi/pty_input", json!({}))?;
-    assert_eq!(own["result"], json!({}), "{own}");
     Ok(())
 }
 
@@ -317,9 +278,7 @@ async fn an_open_that_reads_on_never_starts_a_shell() -> Check {
 #[tokio::test]
 async fn a_window_size_that_is_no_number_is_refused_for_what_it_is() -> Check {
     let mut supervisor = supervisor_with_rows();
-    supervisor
-        .origins
-        .insert(7, Origin::Peer("phone".to_owned()));
+    supervisor.origins.insert(7, Origin::Local);
     let answer = asked(
         &mut supervisor,
         7,
@@ -328,10 +287,8 @@ async fn a_window_size_that_is_no_number_is_refused_for_what_it_is() -> Check {
     )?;
     assert_eq!(answer["error"]["code"], -32602, "{answer}");
     let said = why(&answer);
-    assert!(
-        said.starts_with("_yi/pty_resize cannot read its params: "),
-        "{said}"
-    );
+    let read = "_yi/pty_resize cannot read its params: ";
+    assert!(said.starts_with(read), "{said}");
     assert!(
         said.contains("\"wide\"") && !said.contains("attached"),
         "{said}"
@@ -339,49 +296,21 @@ async fn a_window_size_that_is_no_number_is_refused_for_what_it_is() -> Check {
     Ok(())
 }
 
-/// Dies with shells without bound: the ninth for one device and the thirty-third in all are
-/// each refused by the cap's own name and number, with one under it still let through the gate.
+/// Dies with shells without bound: the thirty-third on the host is refused by the cap's own name
+/// and number, and the thirty-second is not.
 #[tokio::test]
-async fn a_device_holds_eight_shells_and_the_host_thirty_two() -> Check {
+async fn the_host_runs_thirty_two_shells_and_the_next_is_refused_by_name() -> Check {
     let mut supervisor = supervisor_with_rows();
-    supervisor
-        .origins
-        .insert(7, Origin::Peer("phone".to_owned()));
-    for n in 0..7 {
-        hold(&mut supervisor, &format!("other-{n}"), "phone", "t1")?;
+    supervisor.origins.insert(7, Origin::Local);
+    for n in 0..31 {
+        hold(&mut supervisor, &format!("other-{n}"), "t1")?;
     }
     assert_eq!(
-        supervisor.pty_full(&key("loose", "phone", "new")),
-        None,
-        "seven is under"
-    );
-    hold(&mut supervisor, "other-7", "phone", "t1")?;
-    let ninth = asked(
-        &mut supervisor,
-        7,
-        "_yi/pty_open",
-        json!({"terminalId": "new"}),
-    )?;
-    let said = "phone already holds 8 terminals, the most one device may (PER_DEVICE = 8); \
-                close one with _yi/pty_close first";
-    assert_eq!(why(&ninth), said);
-    for n in 0..23 {
-        hold(
-            &mut supervisor,
-            &format!("far-{n}"),
-            &format!("device-{n}"),
-            "t1",
-        )?;
-    }
-    supervisor
-        .origins
-        .insert(7, Origin::Peer("laptop".to_owned()));
-    assert_eq!(
-        supervisor.pty_full(&key("loose", "laptop", "new")),
+        supervisor.pty_full(&key("loose", "new")),
         None,
         "31 is under"
     );
-    hold(&mut supervisor, "far-23", "device-23", "t1")?;
+    hold(&mut supervisor, "other-31", "t1")?;
     let last = asked(
         &mut supervisor,
         7,
@@ -395,30 +324,18 @@ async fn a_device_holds_eight_shells_and_the_host_thirty_two() -> Check {
     Ok(())
 }
 
-/// Dies with an unpaired device's shells left running: the host's own unpair ends that device's
-/// and no other's, and a paired device asking to unpair another ends nothing.
+/// Dies with a shared shell taken from the devices still using it: unpairing one device is not
+/// a terminal verb and ends no shell.
 #[tokio::test]
-async fn unpairing_a_device_ends_its_shells_and_no_other_devices() -> Check {
+async fn unpairing_a_device_leaves_the_sessions_shells_running() -> Check {
     let mut supervisor = supervisor_with_rows();
-    supervisor
-        .origins
-        .insert(7, Origin::Peer("tablet".to_owned()));
     supervisor.origins.insert(9, Origin::Local);
-    hold(&mut supervisor, "loose", "phone", "t1")?;
-    hold(&mut supervisor, "pinned", "phone", "t2")?;
-    hold(&mut supervisor, "loose", "tablet", "t1")?;
-    let unpair =
-        json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": {"name": "phone"}});
-    assert!(
-        !supervisor.pty(7, Some(&json!(1)), "_yi/unpair", &unpair),
-        "the verb is unpair's"
-    );
-    assert_eq!(
-        held(&supervisor).len(),
-        3,
-        "a paired device ended another's shells"
-    );
-    assert!(!supervisor.pty(9, Some(&json!(1)), "_yi/unpair", &unpair));
-    assert_eq!(held(&supervisor), ["tablet/t1"]);
+    hold(&mut supervisor, "loose", "t1")?;
+    hold(&mut supervisor, "pinned", "t2")?;
+    let unpair = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair",
+        "params": {"name": "phone"}});
+    let answered = supervisor.pty(9, Some(&json!(1)), "_yi/unpair", &unpair);
+    assert!(!answered, "the verb is unpair's own");
+    assert_eq!(held(&supervisor), ["loose/t1", "pinned/t2"]);
     Ok(())
 }
