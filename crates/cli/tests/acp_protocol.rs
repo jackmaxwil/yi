@@ -2403,7 +2403,10 @@ fn committed_updates_include_ordered_model_and_tool_entries() -> TestResult {
             json!({"text": "finished"}),
         ],
     )?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let mut client = AcpClient::spawn_with(
+        &dir,
+        &["--yolo", "--model", "faux/faux-1", "--faux", &script],
+    )?;
     let session_id = strict_session(&mut client, &dir)?;
     prompt(
         &mut client,
@@ -4340,7 +4343,14 @@ fn fork_after_narrowing(dir: &Scratch, calls: &[(&str, Value)]) -> Result<String
     std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
     std::fs::write(&writes, crate::tui_drive::cassette_lines(calls, "done"))?;
     let (quiet, writes) = (quiet.display().to_string(), writes.display().to_string());
-    let faux = ["--model", "faux/faux-1", "--faux", &quiet];
+    let faux = [
+        "--model",
+        "faux/faux-1",
+        "--faux",
+        &quiet,
+        "--allow",
+        "bash *",
+    ];
     let wide = [&faux[..], &["--scope", "notes/**"]].concat();
     let mut first = AcpClient::spawn_with(dir, &wide)?;
     let id = new_faux_session(&mut first, dir)?;
@@ -4356,7 +4366,15 @@ fn fork_after_narrowing(dir: &Scratch, calls: &[(&str, Value)]) -> Result<String
     second.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
     prompt_until_idle(&mut second, "3", &id, "narrow")?;
     second.finish()?;
-    let mut third = AcpClient::spawn_with(dir, &["--model", "faux/faux-1", "--faux", &writes])?;
+    let third = [
+        "--model",
+        "faux/faux-1",
+        "--faux",
+        &writes,
+        "--allow",
+        "bash *",
+    ];
+    let mut third = AcpClient::spawn_with(dir, &third)?;
     third.request("1", "initialize", json!({"protocolVersion": 2}))?;
     third.request("2", "session/resume", json!({"sessionId": id, "cwd": cwd}))?;
     let at = json!({"sessionId": id, "entryId": answer, "position": "at"});

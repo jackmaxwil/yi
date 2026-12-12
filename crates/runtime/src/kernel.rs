@@ -293,7 +293,8 @@ impl KernelService {
             return Ok(Vec::new());
         };
         if self.lease.get().is_none() {
-            let lease = (broker.egress_lease(wall.clone())).map_err(|error| error.to_string())?;
+            let lease = (broker.egress_lease(wall.clone(), "kernel process"))
+                .map_err(|error| error.to_string())?;
             let _a_racing_boot_keeps_its_own = self.lease.set(lease);
         }
         Ok(self
