@@ -9,6 +9,13 @@ cut: crates/tui/tests/tui_e2e.rs | "a box landing below a scrolled view moves no
 cut: desktop/crates/panes/src/chat/messages.rs | use std::hash::{Hash, Hasher}; | the pane's rows cache on the transcript freshness fact instead of a hash
 raise: comments +22, crate console +387, crate tui +220, tests +196
 decision: a finished subagent keeps its table row after its card lands in scrollback | the owner asked to click finished and errored subagents, and a row that leaves the table cannot be clicked | restore the committed_tasks filter in roster()
+shares: #2911 concurrent edit of the tui render and app files; it stabilises the final answer, this adds a roster row and a child pane, and neither drops the other's lines
+shares: #2908 concurrent edit of the console's press walk; its arm is a cut result under the pointer, mine is a subagent row, and the two sit beside each other in one match
+shares: #2907 concurrent edit of the desktop chat pane; it offers the next list item in the composer, this fixes what the pane replays and caches
+shares: #2869 concurrent edit of the desktop chat messages; it carries ACP over the Noise channel, this keys the pane's rows on the transcript fact
+shares: #2867 concurrent edit of the desktop chat pane and messages; it runs the grid on iPad, this caches a pane's rows
+shares: #2862 concurrent edit of the desktop chat pane and messages; it draws a narrow window as one pane, this caches a pane's rows
+shares: #2818 concurrent edit of the console's app and model; it reaches a Tailscale peer, this adds a pane kind and its routing
 ---
 
 A subagent's row in the agents table answers the mouse now, in the terminal app that `yi tui`
