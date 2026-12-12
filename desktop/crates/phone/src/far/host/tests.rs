@@ -2,10 +2,11 @@
 //! Both recordings are `tools/fixtures/far_host.py`'s, from a real `yi serve`.
 
 use std::error::Error;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use rune::Runtime;
+use rune::{Env, Runtime};
 use serde_json::Value;
 use yd_core::feed::{CONTAINERS, DAEMONS, FeedStatus, SourceCmd, Table};
 use yd_core::grid::step::GridMsg;
@@ -16,8 +17,9 @@ use yd_core::row::{Dot, Row, Rows, Value as Cell};
 use yd_ui::win::{Win, dispatch};
 
 use super::super::tests::{Check, Host, joined_as, rows, until};
-use super::{LOG, wait};
-use crate::root::MAIN;
+use super::{Follow, LOG, wait};
+use crate::root::{MAIN, init, poll, view};
+use crate::start;
 use yd_sources::logs::FEED as LOGS;
 
 /// Written by `tools/fixtures/far_host.py`: PATH holds a `docker` of 501 containers and a
@@ -246,6 +248,10 @@ fn containers_are_the_hosts_and_the_cut_past_five_hundred_is_said_in_the_pane() 
         named("registry").ok_or("no registry")?.get("state"),
         Some(&Cell::Dot(Dot::Fail))
     );
+    assert!(
+        boxes.iter().all(|row| row.get("actions").is_none()),
+        "no Stop, Remove or Start to press on a host this client only reads"
+    );
     let note = named("far:note").ok_or("no note")?;
     assert_eq!(
         note.words("say"),
@@ -256,12 +262,12 @@ fn containers_are_the_hosts_and_the_cut_past_five_hundred_is_said_in_the_pane() 
     assert_eq!(
         boxes
             .iter()
-            .filter(|row| row.id.as_str().starts_with("batch-"))
+            .filter(|row| row.id.as_str().starts_with("b-"))
             .count(),
         498
     );
     assert!(
-        named("batch-498").is_none(),
+        named("b-498").is_none(),
         "the 501st container is the one the cut left out"
     );
 
@@ -430,4 +436,62 @@ fn a_source_waits_for_its_pane_and_stops_waiting_for_a_timer_once_it_is_gone() {
         "with no pane a refresh is no look, and the app going is the end"
     );
     assert!(!seen);
+}
+
+/// Dies with panes that stay blank with no word when no session is shown, as in New chat: the
+/// host is asked in a session's name, so each says to open one.
+#[test]
+fn with_no_session_shown_each_pane_says_to_open_one() -> Check {
+    let (host, _heard) = Host::replay(RECORDED, &std::path::PathBuf::from("."), Some("studio"))?;
+    let mut app = Runtime::new(init(), view, WIDE, Env::new(true, 3.0));
+    app.poll = Some(poll);
+    start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
+    until(&mut app, "the link is up", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    open(&mut app, PaneKind::Containers);
+    let want = "Nothing to show yet: no session is shown: open one to read the host's containers";
+    until(&mut app, "the note", |model| {
+        let table = model.tables.get(CONTAINERS);
+        table.is_some_and(|table| table.len() == 1)
+    })?;
+    let say = table(&app, CONTAINERS)
+        .first()
+        .and_then(|row| row.words("say").map(str::to_owned));
+    assert_eq!(say.as_deref(), Some(want));
+    assert_eq!(status(&app, CONTAINERS), Some(FeedStatus::Live));
+    Ok(())
+}
+
+/// The restart row the real host answered with when the log it read had been replaced by a
+/// shorter one, read from the recording.
+fn restarted() -> Result<String, Box<dyn Error>> {
+    let found = RECORDED.lines().find_map(|line| {
+        let row: Value = serde_json::from_str(line).ok()?;
+        let text = row["frame"]["result"]["text"].as_str()?;
+        text.starts_with("[… log restarted")
+            .then(|| text.to_owned())
+    });
+    Ok(found.ok_or("the recording has no restart row")?)
+}
+
+/// Dies with a follower that keeps asking past the end of a log that was replaced, and says
+/// nothing: it starts over from the log's new end, and tells the person the log shrank.
+#[test]
+fn a_log_that_shrank_is_read_again_from_its_new_end_and_says_so() -> Check {
+    let mut follow = Follow::default();
+    let tail = "log worker · daemon.worker.log · 71729 bytes\none\n";
+    follow.take(tail, None).ok_or("the tail")?;
+    assert_eq!(follow.ask()["offset"], 71_730);
+    let taken = follow.take(&restarted()?, None).ok_or("the restart")?;
+    assert!(taken.more, "it asks again at once, for the new tail");
+    assert_eq!(taken.lines.len(), 1);
+    assert!(
+        taken.lines[0].starts_with("[…] the host's log is shorter than it was (")
+            && taken.lines[0].ends_with("reading it again from its new end"),
+        "{:?}",
+        taken.lines
+    );
+    assert_eq!(follow.ask(), serde_json::json!({"address": LOG}));
+    Ok(())
 }

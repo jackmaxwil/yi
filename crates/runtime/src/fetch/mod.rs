@@ -630,7 +630,7 @@ impl Resolver {
 
     /// [`Self::fetch`] through one [`Page`]; the hash and the log row are the page's own.
     pub fn fetch_page(&self, url: &Url, page: Option<Page>) -> Result<Fetched, FetchError> {
-        let (text, served_by, next_offset) = self.resolve(url, page)?;
+        let (text, served_by, next_offset) = self.resolve(host::model(url)?, page)?;
         let hash = content_hash(&text);
         let record = FetchRecord {
             url: url.to_string(),

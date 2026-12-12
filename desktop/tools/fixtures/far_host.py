@@ -14,7 +14,7 @@ the 65,536-byte tail cap):
 
 One connection each: `session/new`, `_yi/read` of `log://worker` (the tail), then three pages as
 the phone follows the log while the file grows (a half line appended, then its rest, then
-nothing), `docker://containers` and `service://yi`. Every frame both ways goes to
+nothing), then the file replaced by a shorter one and a read past its end, `docker://containers` and `service://yi`. Every frame both ways goes to
 fixtures/wire/<name>.jsonl, the paths replaced as that folder's README says.
 """
 import json, os, shutil, stat, sys
@@ -35,13 +35,16 @@ LOG = "".join(
 )
 FIRST = "error: disk almost full: 91% used\nlast good line\nhalf a li"
 REST = "ne, then the rest\n"
+# The fields the host asks `docker ps` for (no labels: a Compose label can name a private path).
 PS = [
-    '{"ID":"a1b2c3d4e5f6","Names":"atlas-api","Image":"atlas/api:rate-limit","State":"running","Status":"Up 14 minutes (healthy)","Ports":"0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp","Labels":"com.docker.compose.project=atlas"}',
-    '{"ID":"c3d4e5f6a1b2","Names":"registry","Image":"registry:2","State":"exited","Status":"Exited (137) 2 hours ago","Ports":"","Labels":""}',
+    '{"ID":"a1b2c3d4e5f6","Names":"atlas-api","Image":"atlas/api:rate-limit","State":"running","Status":"Up 14 minutes (healthy)","Ports":"0.0.0.0:8080->8080/tcp, [::]:8080->8080/tcp"}',
+    '{"ID":"c3d4e5f6a1b2","Names":"registry","Image":"registry:2","State":"exited","Status":"Exited (137) 2 hours ago","Ports":""}',
 ] + [
-    f'{{"ID":"{n:012x}","Names":"batch-{n:03}","Image":"busybox","State":"running","Status":"Up 3 days","Ports":"","Labels":""}}'
+    f'{{"ID":"{n:012x}","Names":"b-{n:03}","Image":"busybox","State":"running","Status":"Up 3d","Ports":""}}'
     for n in range(499)
 ]
+# 500 of the 501 rows fit the host's 51,200-byte list cap, so the count cap is the one that cuts.
+assert len("\n".join(PS[:500])) <= 51_200
 LAUNCHCTL = [
     "PID\tStatus\tLabel",
     "412\t0\tcom.yi.daemon",
@@ -108,6 +111,9 @@ def record(work, name, path):
         read(wire, session, "log://worker", size + 1, PAGE)
         size += len(REST.encode())
         read(wire, session, "log://worker", size + 1, PAGE)
+        # The log is replaced by a shorter one: a read past its end says it restarted.
+        worker.write_text("fresh\n")
+        read(wire, session, "log://worker", size + 2, PAGE)
         read(wire, session, "docker://containers")
         read(wire, session, "service://yi")
         wire.close()

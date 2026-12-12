@@ -5,7 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
-use yi_types::url::Url;
+use yi_types::url::{Scheme, Url};
 
 use super::{DOCS, FAMILY, FetchError, JOB, Page, Resolver, TREE};
 
@@ -13,7 +13,7 @@ pub(super) const LOG: &str = "log";
 pub(super) const DOCKER: &str = "docker";
 pub(super) const SERVICE: &str = "service";
 
-/// The schemes the resolver serves beyond [`yi_types::url::Scheme`]'s own: Yi's stores and this machine's own
+/// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores and this machine's own
 /// facts, which name no host.
 pub(crate) const OWN_SCHEMES: [&str; 6] = [FAMILY, TREE, DOCS, LOG, DOCKER, SERVICE];
 
@@ -22,10 +22,26 @@ pub(super) fn serves(scheme: &str) -> bool {
     [JOB, LOG, DOCKER, SERVICE].contains(&scheme)
 }
 
+/// Invariant: the log, containers and services are a paired client's `_yi/read` alone, never the
+/// model's `read`: no byte cap, wall rule or skill stands behind them for the agent.
+pub(super) fn model(url: &Url) -> Result<&Url, FetchError> {
+    match url.scheme() {
+        Scheme::External(scheme) if [LOG, DOCKER, SERVICE].contains(&scheme.as_str()) => {
+            Err(FetchError::Denied {
+                url: url.to_string(),
+                refusal: "served to a paired client only: a far client's `_yi/read` shows the host's log, containers and services in its panes, and the model's `read` does not open them".to_owned(),
+            })
+        }
+        _ => Ok(url),
+    }
+}
+
 /// Bytes an unpaged `log://worker` keeps from the end of the file.
 pub const LOG_TAIL: usize = 64 * 1024;
 /// Bytes one paged read of the log returns, whatever `limit` asked.
 pub const LOG_PAGE: usize = 1 << 20;
+/// Bytes a `docker://` or `service://` list keeps, rows and newlines.
+pub const LIST_BYTES: usize = 51_200;
 /// Containers `docker://containers` lists.
 pub const MAX_CONTAINERS: usize = 500;
 /// Services `service://yi` lists.
@@ -47,14 +63,30 @@ fn named(url: &Url, only: &str, what: &str) -> Result<(), FetchError> {
     }
 }
 
-/// `bytes` as text up to the last whole character, so a page never ends inside one.
+/// `bytes` less a character the end cuts in two, so a page never ends inside one and the next
+/// never starts on a continuation byte, whatever else the file holds.
 fn whole(bytes: &[u8]) -> &[u8] {
-    match std::str::from_utf8(bytes) {
-        Err(error) if error.error_len().is_none() => {
-            bytes.get(..error.valid_up_to()).unwrap_or(&[])
+    let n = bytes.len();
+    for back in 1..=n.min(3) {
+        let Some(byte) = n.checked_sub(back).and_then(|at| bytes.get(at)) else {
+            break;
+        };
+        if byte & 0xC0 == 0x80 {
+            continue;
         }
-        _ => bytes,
+        let width = match byte {
+            0xF0.. => 4,
+            0xE0.. => 3,
+            0xC0.. => 2,
+            _ => 1,
+        };
+        return if width > back {
+            bytes.get(..n.saturating_sub(back)).unwrap_or(bytes)
+        } else {
+            bytes
+        };
     }
+    bytes
 }
 
 impl Resolver {
@@ -78,8 +110,7 @@ impl Resolver {
     }
 
     /// The worker's log: its last [`LOG_TAIL`] bytes under a header naming the file's size, or
-    /// from an `offset` in bytes, at most [`LOG_PAGE`] a read, which a client follows by size.
-    // ponytail: the default socket's log only; a daemon on another socket has its log elsewhere.
+    /// from an `offset` in bytes, at most [`LOG_PAGE`] a read. Only the default socket's log.
     pub(super) fn resolve_log(&self, url: &Url, page: Option<Page>) -> Result<Served, FetchError> {
         named(url, "worker", "the worker's log")?;
         let path = self.home().join(LOG_FILE);
@@ -97,6 +128,13 @@ impl Resolver {
             message: error.to_string(),
         };
         let total = file.metadata().map_err(backend)?.len();
+        let asked = page.map(|page| page.limit);
+        if page.is_some_and(|page| u64::try_from(page.offset).unwrap_or(u64::MAX) > total) {
+            let said = format!(
+                "[… log restarted: {total} bytes now, fewer than the offset asked · read {url} for its tail]"
+            );
+            return Ok((said, "worker-log".to_owned(), None));
+        }
         let (start, take) = match page {
             Some(page) => (
                 u64::try_from(page.offset).unwrap_or(u64::MAX),
@@ -135,15 +173,27 @@ impl Resolver {
         let end = from.saturating_add(kept.len() as u64);
         let next = (end < total).then(|| usize::try_from(end).unwrap_or(usize::MAX));
         if page.is_some() {
+            if let (Some(asked), Some(next)) = (asked.filter(|asked| *asked > LOG_PAGE), next) {
+                text.push_str(&format!(
+                    "\n[… {} bytes read · LOG_PAGE cap {LOG_PAGE} bytes a read, {asked} asked · read {url} with offset={} for the rest]",
+                    kept.len(),
+                    next.saturating_add(1)
+                ));
+            }
             return Ok((text, "worker-log".to_owned(), next));
         }
         let cut = start > 0;
+        // Whole lines only: the one the cut lands in, or the byte before a clean cut, goes. A tail
+        // that is one line has none to keep, so it is shown from inside that line instead.
+        let mut inside = false;
         if cut {
-            // Whole lines only: the one the cut lands in, or the byte before a clean cut, goes.
-            let from = text
-                .find('\n')
-                .map_or(text.len(), |at| at.saturating_add(1));
-            text.drain(..from);
+            match text.find('\n').map(|at| at.saturating_add(1)) {
+                Some(from) if from < text.len() => drop(text.drain(..from)),
+                _ => {
+                    inside = true;
+                    text.drain(..text.chars().next().map_or(0, char::len_utf8));
+                }
+            }
         }
         let name = path
             .file_name()
@@ -152,8 +202,9 @@ impl Resolver {
         let mut shown = format!("log worker · {name} · {total} bytes\n");
         if cut {
             shown.push_str(&format!(
-                "[… last {} of {total} bytes shown · unpaged log cap {LOG_TAIL} bytes · read {url} with offset=1 and limit to page from the start]\n",
-                text.len()
+                "[… last {} of {total} bytes shown{} · unpaged log cap {LOG_TAIL} bytes · read {url} with offset=1 and limit to page from the start]\n",
+                text.len(),
+                if inside { ", the end of one long line" } else { "" }
             ));
         }
         shown.push_str(&text);
@@ -162,7 +213,8 @@ impl Resolver {
 
     pub(super) fn resolve_docker(&self, url: &Url) -> Result<(String, String), FetchError> {
         named(url, "containers", "the host's containers")?;
-        let ran = run("docker", &["ps", "-a", "--format", "{{json .}}"]);
+        let row = r#"{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}}}"#;
+        let ran = run("docker", &["ps", "-a", "--format", row]);
         let next = "`docker ps -a` in bash lists them all";
         let text = rows(
             ran,
@@ -194,8 +246,10 @@ impl Resolver {
 struct Ran {
     stdout: String,
     stderr: String,
-    ok: bool,
-    cut: bool,
+    /// The exit status; none for a command stopped on its timeout or a signal.
+    code: Option<i32>,
+    /// Bytes kept over bytes the command wrote, when its output was cut at [`OUTPUT_CAP`].
+    cut: Option<(usize, usize)>,
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Ran, String> {
@@ -207,15 +261,15 @@ fn run(program: &str, args: &[&str]) -> Result<Ran, String> {
     let done = yi_tools::run_captured_until(command, None, None, TIMEOUT, OUTPUT_CAP)
         .map_err(|error| format!("{program} could not be run on this host: {error}"))?;
     Ok(Ran {
-        ok: done.exit_code == Some(0),
+        code: done.exit_code,
         stdout: done.stdout,
         stderr: done.stderr,
-        cut: done.truncated,
+        cut: done.cut,
     })
 }
 
-/// One line per row of `ran`'s output that `keep` takes, at most `cap` of them, then a `[…]` row
-/// for every cut. A command that gave nothing is one such row alone, saying why.
+/// The rows of `ran`'s output that `keep` takes, at most `cap` and [`LIST_BYTES`], then a `[…]`
+/// row for every cut; a command that gave nothing is one such row, saying why.
 fn rows(
     ran: Result<Ran, String>,
     (program, noun, cap_name, cap): (&str, &str, &str, usize),
@@ -223,14 +277,22 @@ fn rows(
     keep: impl Fn(&str) -> bool,
 ) -> String {
     let ran = match ran {
-        Ok(ran) if ran.ok => ran,
+        Ok(ran) if ran.code == Some(0) => ran,
         Ok(ran) => {
             let said = ran.stderr.lines().find(|line| !line.trim().is_empty());
-            let why = said.map_or_else(
-                || format!("it gave no answer within {TIMEOUT:?}"),
-                |said| said.trim().chars().take(160).collect(),
-            );
-            return format!("[… {program} did not answer on this host: {why}]");
+            let why = match (said, ran.code) {
+                (Some(said), _) => {
+                    format!(
+                        "did not answer on this host: {}",
+                        said.trim().chars().take(160).collect::<String>()
+                    )
+                }
+                (None, Some(code)) => {
+                    format!("failed on this host: it exited {code} and said nothing")
+                }
+                (None, None) => format!("did not answer on this host within {TIMEOUT:?}"),
+            };
+            return format!("[… {program} {why}]");
         }
         Err(why) => return format!("[… {why}]"),
     };
@@ -239,14 +301,27 @@ fn rows(
         .lines()
         .filter(|line| !line.trim().is_empty())
         .collect();
-    if ran.cut {
+    if ran.cut.is_some() {
         lines.pop();
     }
     lines.retain(|line| keep(line));
     let total = lines.len();
-    lines.truncate(cap);
-    let kept = lines.len();
-    let mut text = lines.join("\n");
+    let (mut kept, mut bytes) = (0, 0_usize);
+    for line in lines.iter().take(cap) {
+        let next = bytes
+            .saturating_add(line.len())
+            .saturating_add(usize::from(kept > 0));
+        if next > LIST_BYTES {
+            break;
+        }
+        (kept, bytes) = (kept + 1, next);
+    }
+    let mut text = lines
+        .iter()
+        .take(kept)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut notice = |row: String| {
         if !text.is_empty() {
             text.push('\n');
@@ -254,13 +329,18 @@ fn rows(
         text.push_str(&row);
     };
     if total > kept {
+        let by = if kept < cap {
+            format!("LIST_BYTES {LIST_BYTES} bytes")
+        } else {
+            format!("{cap_name} {cap}")
+        };
         notice(format!(
-            "[… {kept} of {total} {noun} listed · {cap_name} {cap} · {next}]"
+            "[… {kept} of {total} {noun} listed · {by} · {next}]"
         ));
     }
-    if ran.cut {
+    if let Some((kept, got)) = ran.cut {
         notice(format!(
-            "[… {program}'s output was cut at {OUTPUT_CAP} bytes (OUTPUT_CAP) · {next}]"
+            "[… {program}'s output was cut: {kept} of {got} bytes kept · OUTPUT_CAP {OUTPUT_CAP} bytes · {next}]"
         ));
     }
     text
@@ -277,6 +357,10 @@ mod tests {
     type Check = Result<(), Box<dyn Error>>;
 
     fn host(log: &str) -> Result<(Scratch, Resolver), Box<dyn Error>> {
+        host_of(log.as_bytes())
+    }
+
+    fn host_of(log: &[u8]) -> Result<(Scratch, Resolver), Box<dyn Error>> {
         let home = Scratch::new("yi-fetch-host")?;
         std::fs::create_dir_all(home.join(".yi"))?;
         std::fs::write(home.join(LOG_FILE), log)?;
@@ -358,7 +442,103 @@ mod tests {
     fn a_page_asks_no_more_than_the_page_cap() -> Check {
         let (_home, resolver) = host(&"y".repeat(LOG_PAGE + 1))?;
         let (text, _, next) = log(&resolver, Some(0), LOG_PAGE + 1)?;
-        assert_eq!((text.len(), next), (LOG_PAGE, Some(LOG_PAGE)));
+        let row = format!(
+            "[… {LOG_PAGE} bytes read · LOG_PAGE cap {LOG_PAGE} bytes a read, {} asked · read log://worker with offset={} for the rest]",
+            LOG_PAGE + 1,
+            LOG_PAGE + 1
+        );
+        assert_eq!(
+            (text, next),
+            (format!("{}\n{row}", "y".repeat(LOG_PAGE)), Some(LOG_PAGE))
+        );
+        let (exact, _, next) = log(&resolver, Some(0), LOG_PAGE)?;
+        assert_eq!(
+            (exact.len(), next),
+            (LOG_PAGE, Some(LOG_PAGE)),
+            "no row at the cap"
+        );
+        Ok(())
+    }
+
+    /// Dies with a client that cannot tell its log was replaced: an offset past the end says so.
+    #[test]
+    fn an_offset_past_a_shorter_log_says_it_restarted() -> Check {
+        let (_home, resolver) = host("fresh\n")?;
+        let (at_end, _, _) = log(&resolver, Some(6), 10)?;
+        assert_eq!(
+            at_end, "",
+            "an offset at the end is a log that has not grown"
+        );
+        let (said, _, next) = log(&resolver, Some(7), 10)?;
+        assert_eq!(
+            (said.as_str(), next),
+            (
+                "[… log restarted: 6 bytes now, fewer than the offset asked · read log://worker for its tail]",
+                None
+            )
+        );
+        Ok(())
+    }
+
+    /// Dies with a tail whose last 64 KiB is one line ending the file: it showed no text at all.
+    #[test]
+    fn a_tail_that_is_one_long_line_with_its_newline_is_still_shown() -> Check {
+        let (_home, resolver) = host(&format!("{}\n", "a".repeat(69_999)))?;
+        let (text, _, _) = log(&resolver, None, 0)?;
+        let body = text.splitn(3, '\n').nth(2).ok_or("no body")?;
+        assert_eq!(body, format!("{}\n", "a".repeat(65_535)));
+        Ok(())
+    }
+
+    /// Dies with a tail that shows `last 0 of N bytes` and no text when its last 64 KiB is one line.
+    #[test]
+    fn a_tail_that_is_one_long_line_is_shown_from_inside_it() -> Check {
+        let (_home, resolver) = host(&"a".repeat(70_000))?;
+        let (text, _, _) = log(&resolver, None, 0)?;
+        let (head, rest) = text.split_once('\n').ok_or("no header")?;
+        assert_eq!(head, "log worker · daemon.worker.log · 70000 bytes");
+        let (row, body) = rest.split_once('\n').ok_or("no row")?;
+        assert_eq!(
+            row,
+            "[… last 65536 of 70000 bytes shown, the end of one long line · unpaged log cap 65536 bytes · read log://worker with offset=1 and limit to page from the start]"
+        );
+        assert_eq!(body, "a".repeat(65_536));
+        Ok(())
+    }
+
+    /// Dies with a page that starts on a continuation byte: a file holding an invalid byte
+    /// defeated the check that trims a character the page end cuts in two.
+    #[test]
+    fn a_page_ends_before_a_cut_character_even_when_the_file_has_an_invalid_byte() -> Check {
+        let (_home, resolver) = host_of(b"ab\xff\xc3\xa9cd")?;
+        let (first, _, next) = log(&resolver, Some(0), 4)?;
+        assert_eq!((first.as_str(), next), ("ab\u{fffd}", Some(3)));
+        let (rest, _, next) = log(&resolver, Some(3), 4)?;
+        assert_eq!((rest.as_str(), next), ("\u{e9}cd", None));
+        Ok(())
+    }
+
+    /// Dies with the model's own `read` opening the host's log, containers or services, which are
+    /// a paired client's panes and carry no cap, wall rule or skill for the agent.
+    #[test]
+    fn the_models_read_of_a_hosts_fact_is_refused_and_a_job_is_not() -> Check {
+        let (_home, resolver) = host("one\n")?;
+        for address in ["log://worker", "docker://containers", "service://yi"] {
+            let said = resolver
+                .fetch(&address.parse()?)
+                .err()
+                .ok_or(address)?
+                .to_string();
+            assert!(
+                said.contains("served to a paired client only"),
+                "{address}: {said}"
+            );
+        }
+        let job = resolver
+            .fetch(&"job://999999".parse()?)
+            .err()
+            .ok_or("a job")?;
+        assert!(job.to_string().contains("not found"), "{job}");
         Ok(())
     }
 
@@ -379,8 +559,8 @@ mod tests {
         Ran {
             stdout: stdout.to_owned(),
             stderr: String::new(),
-            ok: true,
-            cut: false,
+            code: Some(0),
+            cut: None,
         }
     }
 
@@ -409,6 +589,37 @@ mod tests {
         );
     }
 
+    /// Dies with a list over 50 KiB (366 KB of Compose rows was measured), or a cut that does not
+    /// name the byte cap: eight-byte rows make 51,200 bytes with their newlines at 5,689 of them.
+    #[test]
+    fn a_list_is_cut_in_bytes_one_row_past_the_cap_and_not_at_it() {
+        let big = ("docker", "containers", "MAX_CONTAINERS", 10_000);
+        let rows_of = |n: usize| "abcdefgh\n".repeat(n);
+        let at = rows(done(&rows_of(5_689)), big, "go on", |_| true);
+        assert_eq!((at.len(), at.lines().count()), (LIST_BYTES, 5_689));
+        let past = rows(done(&rows_of(5_690)), big, "go on", |_| true);
+        assert_eq!(
+            past.lines().last(),
+            Some("[… 5689 of 5690 containers listed · LIST_BYTES 51200 bytes · go on]")
+        );
+    }
+
+    #[test]
+    fn a_command_that_failed_with_no_message_says_how() {
+        let said = |code| {
+            let failed = Ran { code, ..ran("") };
+            rows(Ok(failed), BOXES, "", |_| true)
+        };
+        assert_eq!(
+            said(Some(3)),
+            "[… docker failed on this host: it exited 3 and said nothing]"
+        );
+        assert_eq!(
+            said(None),
+            "[… docker did not answer on this host within 10s]"
+        );
+    }
+
     #[test]
     fn a_host_with_no_docker_answers_one_row_that_says_so() {
         let missing = rows(
@@ -421,8 +632,8 @@ mod tests {
         let stopped = Ran {
             stdout: String::new(),
             stderr: "Cannot connect to the Docker daemon at unix:///x\nIs it running?\n".to_owned(),
-            ok: false,
-            cut: false,
+            code: Some(1),
+            cut: None,
         };
         let said = rows(Ok(stopped), BOXES, "", |_| true);
         assert_eq!(
@@ -447,13 +658,13 @@ mod tests {
         );
         assert_eq!(text, "123\t0\tcom.yi.daemon\n-\t78\tyi.forge-runner");
         let cut = Ran {
-            cut: true,
+            cut: Some((8, 20)),
             ..ran("a\nb\npart")
         };
         let text = rows(Ok(cut), BOXES, "go on", |_| true);
         assert!(
             text.ends_with(&format!(
-                "[… docker's output was cut at {OUTPUT_CAP} bytes (OUTPUT_CAP) · go on]"
+                "[… docker's output was cut: 8 of 20 bytes kept · OUTPUT_CAP {OUTPUT_CAP} bytes · go on]"
             )),
             "{text}"
         );

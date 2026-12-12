@@ -24,6 +24,8 @@ const PAGES: usize = 16;
 /// Bytes of an unfinished line held back; past it the line is taken as it stands.
 const HELD: usize = 64 * 1024;
 const LOG: &str = "log://worker";
+/// What a pane says when no session is shown, to be followed by what it would read.
+const NO_SESSION: &str = "no session is shown: open one to read";
 const LOG_POLL: Duration = Duration::from_secs(2);
 const DOCKER_POLL: Duration = Duration::from_secs(5);
 const SERVICE_POLL: Duration = Duration::from_secs(10);
@@ -100,6 +102,11 @@ pub fn containers(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result
     let (mut seen, mut sent) = (false, Sent::default());
     while wait(&cmds, DOCKER_POLL, &mut seen) {
         let Some(session) = host.session() else {
+            sent.publish(
+                &out,
+                Vec::new(),
+                &[&format!("{NO_SESSION} the host's containers")],
+            )?;
             continue;
         };
         match host.call(&session, READ, json!({"address": "docker://containers"})) {
@@ -107,7 +114,12 @@ pub fn containers(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result
                 let (lines, mut said) = split(&answer);
                 let read = docker::read(lines.join("\n").as_bytes(), None);
                 said.extend(read.note.iter().map(String::as_str));
-                sent.publish(&out, read.rows, &said)?;
+                // A far client only reads: the buttons that act on a container are not drawn.
+                let rows = read.rows.into_iter().map(|mut row| {
+                    row.cells.remove("actions");
+                    row
+                });
+                sent.publish(&out, rows.collect(), &said)?;
             }
             Err(why) => failed(&out, &why)?,
         }
@@ -120,6 +132,11 @@ pub fn daemons(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
     let (mut seen, mut sent) = (false, Sent::default());
     while wait(&cmds, SERVICE_POLL, &mut seen) {
         let Some(session) = host.session() else {
+            sent.publish(
+                &out,
+                Vec::new(),
+                &[&format!("{NO_SESSION} the host's services")],
+            )?;
             continue;
         };
         match host.call(&session, READ, json!({"address": "service://yi"})) {
@@ -181,62 +198,109 @@ fn headed(text: &str) -> Option<(u64, &str)> {
     Some((size.parse().ok()?, body))
 }
 
+/// Where a reader stands in the host's log: the byte it has read to, and the unfinished line it
+/// holds for its rest.
+#[derive(Default)]
+struct Follow {
+    at: Option<u64>,
+    held: String,
+}
+
+/// What one answer of the host's log gave: the lines it held, and whether to ask again at once.
+struct Taken {
+    lines: Vec<String>,
+    more: bool,
+}
+
+impl Follow {
+    /// The read to make next: the tail on the first look, then a page from where the last ended.
+    fn ask(&self) -> serde_json::Value {
+        match self.at {
+            None => json!({"address": LOG}),
+            Some(at) => json!({"address": LOG, "offset": at.saturating_add(1), "limit": PAGE}),
+        }
+    }
+
+    /// Takes the host's `text` (its cut row already off) and the offset `next` it named. A log
+    /// that restarted starts over from its new end, and says so. None when the answer is no log.
+    fn take(&mut self, text: &str, next: Option<u64>) -> Option<Taken> {
+        if self.at.is_some() && text.starts_with("[… log restarted") {
+            self.at = None;
+            self.held.clear();
+            let said = format!(
+                "[…] the host's log is shorter than it was ({}): reading it again from its new end",
+                said(text)
+            );
+            return Some(Taken {
+                lines: vec![said],
+                more: true,
+            });
+        }
+        let first = self.at.is_none();
+        let mut lines = Vec::new();
+        let body = if first {
+            let (size, body) = headed(text)?;
+            self.at = Some(size);
+            let (cut, rest) = body.split_once('\n').unwrap_or((body, ""));
+            if notice(cut) {
+                lines.push(cut.to_owned());
+            }
+            if notice(cut) { rest } else { body }
+        } else {
+            text
+        };
+        lines.extend(whole_lines(&mut self.held, body));
+        let more = next.is_some();
+        match (next, first) {
+            (Some(next), _) => self.at = Some(next.saturating_sub(1)),
+            (None, false) => self.at = self.at.map(|at| at.saturating_add(text.len() as u64)),
+            (None, true) => {}
+        }
+        Some(Taken { lines, more })
+    }
+}
+
 /// The worker's log, a line a row: its last 64 KiB on the first look, then each page from where
-/// the last ended, whole lines only. A log that shrank is not noticed: the worker only appends.
+/// the last ended, whole lines only. A log that shrinks is read again from its new end.
 pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let clock = yd_sources::server::clock();
-    let (mut seen, mut first, mut seq) = (false, true, 0_u64);
-    let (mut at, mut held, mut told) = (None::<u64>, String::new(), None::<String>);
+    let (mut seen, mut reset, mut seq) = (false, true, 0_u64);
+    let (mut follow, mut told, mut waiting) = (Follow::default(), None::<String>, false);
     while wait(&cmds, LOG_POLL, &mut seen) {
-        let Some(session) = host.session() else {
-            continue;
-        };
         let mut lines: Vec<String> = Vec::new();
-        for _ in 0..PAGES {
-            let asked = match at {
-                None => json!({"address": LOG}),
-                Some(at) => json!({"address": LOG, "offset": at.saturating_add(1), "limit": PAGE}),
-            };
-            let answer = match host.call(&session, READ, asked) {
-                Ok(answer) => answer,
-                Err(Refusal::Server { message, .. }) => {
-                    if told.replace(message.clone()).as_ref() != Some(&message) {
-                        lines.push(format!("[…] the worker log cannot be read: {message}"));
-                    }
-                    break;
-                }
-                Err(why) => {
-                    failed(&out, &why)?;
-                    break;
-                }
-            };
-            told = None;
-            let (text, next) = paged(&answer);
-            let looked = at.is_some();
-            let body = match at {
-                Some(_) => text,
-                None => {
-                    let Some((size, body)) = headed(text) else {
+        match host.session() {
+            None if !waiting => {
+                waiting = true;
+                lines.push(format!("[…] {NO_SESSION} the host's worker log"));
+            }
+            None => continue,
+            Some(session) => {
+                waiting = false;
+                for _ in 0..PAGES {
+                    let answer = match host.call(&session, READ, follow.ask()) {
+                        Ok(answer) => answer,
+                        Err(Refusal::Server { message, .. }) => {
+                            if told.replace(message.clone()).as_ref() != Some(&message) {
+                                lines.push(format!("[…] the worker log cannot be read: {message}"));
+                            }
+                            break;
+                        }
+                        Err(why) => {
+                            failed(&out, &why)?;
+                            break;
+                        }
+                    };
+                    told = None;
+                    let (text, next) = paged(&answer);
+                    let Some(taken) = follow.take(text, next) else {
                         let why = "the host's log answered in a form this client does not read";
                         out.send(FeedEvent::Status(FeedStatus::Error(why.to_owned())))?;
                         break;
                     };
-                    at = Some(size);
-                    let (cut, rest) = body.split_once('\n').unwrap_or((body, ""));
-                    if notice(cut) {
-                        lines.push(cut.to_owned());
+                    lines.extend(taken.lines);
+                    if !taken.more {
+                        break;
                     }
-                    if notice(cut) { rest } else { body }
-                }
-            };
-            lines.extend(whole_lines(&mut held, body));
-            match next {
-                Some(next) => at = Some(next.saturating_sub(1)),
-                None => {
-                    if looked {
-                        at = at.map(|at| at.saturating_add(text.len() as u64));
-                    }
-                    break;
                 }
             }
         }
@@ -248,7 +312,7 @@ pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
                 line_row(host.name(), line, now, seq)
             })
             .collect();
-        if std::mem::replace(&mut first, false) {
+        if std::mem::replace(&mut reset, waiting) {
             out.send(FeedEvent::Reset(rows))?;
         } else {
             rows.into_iter()
