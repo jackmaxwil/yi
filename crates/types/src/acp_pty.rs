@@ -10,9 +10,11 @@ pub const PTY_INPUT_METHOD: &str = "_yi/pty_input";
 pub const PTY_RESIZE_METHOD: &str = "_yi/pty_resize";
 pub const PTY_CLOSE_METHOD: &str = "_yi/pty_close";
 pub const PTY_METHOD: &str = "_yi/pty";
+/// The words in the refusal of an open that reads on from a shell the host no longer runs.
+pub const PTY_ENDED: &str = "has ended on the host";
 
-/// Params of the four `_yi/pty_*` verbs. Open with a `terminalId` the session holds attaches to
-/// that shell and sends its kept output from byte `after` on; `data` is input bytes in base64.
+/// Params of the four `_yi/pty_*` verbs. Open with a `terminalId` the device holds attaches to
+/// that shell, from byte `after` on if given, and then starts none; `data` is input in base64.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPtyParams {
@@ -32,13 +34,15 @@ pub struct AcpPtyParams {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/pty_open` result: the shell's id and the byte its first output frame to this client
-/// starts at.
+/// `_yi/pty_open` result: the shell's id, the byte its first output frame to this client starts
+/// at, and `started` when this open started the shell and did not find it running.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPtyResult {
     pub terminal_id: String,
     pub seq: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

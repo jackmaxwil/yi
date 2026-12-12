@@ -26,10 +26,9 @@ use crate::far;
 const RECORDED: &str = include_str!("../../../../../fixtures/wire/far-terminal.jsonl");
 const TAB: u32 = 3;
 
-/// The recorded host's frames with its shell named as this tab names it.
+/// The recorded host's frames; the device that recorded them named its shell as this tab does.
 fn recorded() -> Result<Vec<(bool, Value)>, serde_json::Error> {
-    let text = RECORDED.replace("\"t1\"", "\"tab-3\"");
-    let rows = text.lines().map(|line| {
+    let rows = RECORDED.lines().map(|line| {
         let row: Value = serde_json::from_str(line)?;
         Ok((row["dir"] == "send", row["frame"].clone()))
     });
@@ -43,6 +42,8 @@ struct Shelled {
     hello: Value,
     frames: Vec<(bool, Value)>,
     after_input: Vec<usize>,
+    /// The host no longer runs the shell: an open that reads on is refused as it was recorded.
+    gone: bool,
     heard: Sender<Value>,
 }
 
@@ -60,11 +61,20 @@ impl Shelled {
             let mut answer = match method.as_str() {
                 "initialize" => self.hello.clone(),
                 _ => {
-                    let call =
-                        (self.frames.iter()).find(|(sent, f)| *sent && f["method"] == method);
-                    let Some((_, call)) = call else { continue };
-                    let reply = |(sent, f): &&(bool, Value)| !sent && f["id"] == call["id"];
-                    self.frames.iter().find(reply)?.1.clone()
+                    let reads_on = asked["params"].get("after").is_some();
+                    let reply = |call: &Value| {
+                        let of = |(sent, f): &&(bool, Value)| !sent && f["id"] == call["id"];
+                        self.frames.iter().find(of).map(|(_, reply)| reply.clone())
+                    };
+                    let calls = self.frames.iter().filter(|(sent, call)| {
+                        let same = call["params"].get("after").is_some() == reads_on;
+                        *sent && call["method"] == method && same
+                    });
+                    let refused = self.gone && reads_on;
+                    let mut replies = calls.filter_map(|(_, call)| reply(call));
+                    let found = replies.find(|reply| reply.get("error").is_some() == refused);
+                    let Some(answer) = found else { continue };
+                    answer
                 }
             };
             answer["id"] = asked["id"].clone();
@@ -111,7 +121,7 @@ struct Tab {
     _client: Client,
 }
 
-fn tab(after_input: &[usize]) -> Result<Tab, Box<dyn std::error::Error>> {
+fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Error>> {
     let (heard, said) = channel();
     let hello = Host::recorded(Path::new("/nowhere"), Some("studio"))?
         .0
@@ -120,6 +130,7 @@ fn tab(after_input: &[usize]) -> Result<Tab, Box<dyn std::error::Error>> {
         hello,
         frames: recorded()?,
         after_input: after_input.to_vec(),
+        gone,
         heard,
     };
     let (sender, inbox) = inbox(|| {});
@@ -170,7 +181,7 @@ fn what_is_typed_goes_to_the_hosts_shell_and_runs_nothing_here() -> Check {
     let marker = scratch.join("ran-here");
     let _stale = std::fs::remove_file(&marker);
     let typed = format!("touch {}\n", marker.display());
-    let mut tab = tab(&[0, 1])?;
+    let mut tab = tab(&[0, 1, 2], false)?;
     tab.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
     tab.cmds
         .send(SourceCmd::Input(typed.clone().into_bytes()))?;
@@ -203,7 +214,7 @@ fn what_is_typed_goes_to_the_hosts_shell_and_runs_nothing_here() -> Check {
 /// host's frames at bytes 0 and 61 leave 41 unsent, and a whole replay after them adds nothing.
 #[test]
 fn output_that_never_came_is_said_in_a_row_and_a_replay_draws_nothing_twice() -> Check {
-    let mut tab = tab(&[0, 2, 3, 4])?;
+    let mut tab = tab(&[0, 3, 4, 5], false)?;
     tab.cmds.send(SourceCmd::Input(b"x".to_vec()))?;
     tab.until("the shell's end is said", |_, model| {
         let table = model.tables.get(TERMINAL.instance(TAB));
@@ -217,8 +228,53 @@ fn output_that_never_came_is_said_in_a_row_and_a_replay_draws_nothing_twice() ->
         "the replay was drawn over the gap: {shown}"
     );
     assert_eq!(shown.matches("echo host-$((6*7))").count(), 1, "{shown}");
+    assert!(shown.contains(far::ENDED_ROW.trim()), "{shown}");
     let table = tab.model.tables.get(TERMINAL.instance(TAB));
     let row = table.and_then(|t| t.find(&RowId::new("shell")));
     assert_eq!(row.and_then(|row| row.words("exit")), Some("unknown"));
+    Ok(())
+}
+
+/// Dies with a shell put back behind the person: the timer's open of an ended shell is refused
+/// and said in a row; only a key starts another, said as new, and that key is not typed into it.
+#[test]
+fn a_shell_that_ended_is_replaced_only_on_a_key_and_said_as_new() -> Check {
+    let mut tab = tab(&[], true)?;
+    tab.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    tab.until("the timer's open is refused", |screen, model| {
+        let table = model.tables.get(TERMINAL.instance(TAB));
+        let offline = table.is_some_and(|t| *t.status() == FeedStatus::Offline);
+        offline && screen.contains(far::ENDED_ROW.trim())
+    })?;
+    std::thread::sleep(far::ATTACH_EVERY + Duration::from_millis(500));
+    let before: Vec<Value> = tab.heard.try_iter().collect();
+    let opens = |calls: &[Value]| -> Vec<bool> {
+        let opens = calls.iter().filter(|call| call["method"] == "_yi/pty_open");
+        opens
+            .map(|call| call["params"].get("after").is_some())
+            .collect()
+    };
+    assert_eq!(
+        opens(&before),
+        [false, true],
+        "one open, one that reads on, then none"
+    );
+    tab.cmds.send(SourceCmd::Input(b"rm -rf x\n".to_vec()))?;
+    tab.until("the new shell is said", |screen, model| {
+        let table = model.tables.get(TERMINAL.instance(TAB));
+        let live = table.is_some_and(|t| *t.status() == FeedStatus::Live);
+        live && screen.contains(far::NEW_ROW.trim())
+    })?;
+    let after: Vec<Value> = tab.heard.try_iter().collect();
+    assert_eq!(
+        opens(&after),
+        [false],
+        "the key asked for a shell without reading on"
+    );
+    let typed = after.iter().any(|call| call["method"] == "_yi/pty_input");
+    assert!(
+        !typed,
+        "the key that asked for a new shell was typed into it"
+    );
     Ok(())
 }

@@ -19,7 +19,9 @@ use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
-use yd_core::wire::request::{BRANCH_DIFF, PTY, PTY_CLOSE, PTY_INPUT, PTY_OPEN, PTY_RESIZE, READ};
+use yd_core::wire::request::{
+    BRANCH_DIFF, PTY, PTY_CLOSE, PTY_ENDED, PTY_INPUT, PTY_OPEN, PTY_RESIZE, READ,
+};
 use yd_sources::browser::{decoded, encoded};
 use yd_sources::fs::{
     MAX_CHILDREN, MAX_DEPTH, MAX_ENTRIES, MAX_TEXT, Mirror, entry, keep, moved, shown,
@@ -442,6 +444,10 @@ fn branch(root: &Path, diff: &Value) -> Vec<Row> {
 /// How often a shell's source attaches again: a link that dropped and came back sends a
 /// shell's output only to a connection that asked for it.
 pub const ATTACH_EVERY: Duration = Duration::from_secs(5);
+/// The row drawn when the host no longer runs this tab's shell, and nothing has replaced it.
+pub const ENDED_ROW: &str = "\r\n[the shell ended on the host; press a key for a new one]\r\n";
+/// The row drawn over a shell started in an ended one's place, on the person's key.
+pub const NEW_ROW: &str = "\r\n[the shell ended; this is a new one]\r\n";
 
 /// The row a terminal shows where output was lost, in the words of a cut.
 pub fn gap_row(lost: u64) -> String {
@@ -449,6 +455,16 @@ pub fn gap_row(lost: u64) -> String {
         "\r\n[… {lost} bytes of output were not kept: the host keeps a terminal's last 256 KiB \
          for a client that is away or slow]\r\n"
     )
+}
+
+/// What a far tab knows of its shell on the host.
+#[derive(Clone)]
+enum Shell {
+    /// Never opened here: the first ask opens it, or finds it still running after a relaunch.
+    Unopened,
+    Open(ThreadId),
+    /// It ended. Invariant: only the person's key starts another, never a timer or a redraw.
+    Ended(ThreadId),
 }
 
 /// The shown session's shell on the host, drawn into `screen` as `pty` draws a local one. `tab`
@@ -465,14 +481,17 @@ pub fn terminal(
         Arc::new(AtomicU64::new(0)),
         Arc::new(AtomicBool::new(false)),
     );
+    let ended = Arc::new(AtomicBool::new(false));
     let heard = host.asker.hear(PTY);
     let drawer = {
         let (id, screen, out) = (id.clone(), screen.clone(), out.clone());
-        let (drawn, done) = (Arc::clone(&drawn), Arc::clone(&done));
+        let (drawn, done, ended) = (Arc::clone(&drawn), Arc::clone(&done), Arc::clone(&ended));
         move || {
             while !done.load(Ordering::Relaxed) {
                 match heard.recv_timeout(ATTACH_EVERY) {
-                    Ok(frame) if draw(&frame, &id, &screen, &drawn, &out).is_err() => return,
+                    Ok(frame) if draw(&frame, &id, &screen, (&drawn, &ended), &out).is_err() => {
+                        return;
+                    }
                     Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -482,7 +501,7 @@ pub fn terminal(
     if let Err(why) = std::thread::Builder::new().spawn(drawer) {
         return out.send(FeedEvent::Status(FeedStatus::Error(why.to_string())));
     }
-    let (mut on, mut size): (Option<ThreadId>, (u16, u16)) = (None, (80, 24));
+    let (mut shell, mut size) = (Shell::Unopened, (80_u16, 24_u16));
     let closed = loop {
         let ask = match cmds.recv_timeout(ATTACH_EVERY) {
             Ok(SourceCmd::Close) => break true,
@@ -495,59 +514,93 @@ pub fn terminal(
             let mut parser = screen.parser.lock().unwrap_or_else(PoisonError::into_inner);
             parser.set_size(size.1, size.0);
         }
-        let Some(session) = on.clone().or_else(|| host.session()) else {
-            let why = "Open a session first: a terminal runs in its folder on the host.";
-            out.send(FeedEvent::Status(FeedStatus::Error(why.to_owned())))?;
-            continue;
-        };
-        if on.is_none() || ask.is_none() {
-            let after = drawn.load(Ordering::Relaxed);
-            let mut asked = json!({"terminalId": id, "cols": size.0, "rows": size.1});
-            if on.is_some() {
-                asked["after"] = Value::from(after);
+        if let (Shell::Open(session), true) = (&shell, ended.load(Ordering::Relaxed)) {
+            shell = Shell::Ended(session.clone());
+        }
+        let key = matches!(ask, Some(SourceCmd::Input(_)));
+        let (session, reads_on) = match (&shell, &ask) {
+            (Shell::Ended(session), _) if key => (session.clone(), false),
+            (Shell::Ended(_), _) | (Shell::Unopened, None) => continue,
+            (Shell::Open(session), None) => (session.clone(), true),
+            (Shell::Open(session), Some(_)) => {
+                send(host, session, &id, ask, size, &out)?;
+                continue;
             }
-            match host.call(&session, PTY_OPEN, asked) {
-                Ok(opened) => {
-                    // A shell that starts before the bytes drawn is a new one: the host lost the old.
-                    let seq = opened.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                    if seq < after {
-                        drawn.store(seq, Ordering::Relaxed);
-                    }
-                    if on.is_none() {
-                        out.send(FeedEvent::Status(FeedStatus::Live))?;
-                    }
-                    on = Some(session.clone());
-                }
-                Err(why) => {
-                    failed(&out, &why)?;
+            (Shell::Unopened, Some(_)) => match host.session() {
+                Some(session) => (session, false),
+                None => {
+                    let why = "Open a session first: a terminal runs in its folder on the host.";
+                    out.send(FeedEvent::Status(FeedStatus::Error(why.to_owned())))?;
                     continue;
                 }
-            }
-        }
-        // ponytail: keys and sizes are sent and not waited on, so one refused is seen only at
-        // the next attach; wait on each when a lost key matters more than a slow one.
-        let sent = match ask {
-            Some(SourceCmd::Input(bytes)) => {
-                let typed = json!({"terminalId": id, "data": encoded(&bytes)});
-                host.ask(&session, PTY_INPUT, typed).map(drop)
-            }
-            Some(SourceCmd::Resize { .. }) => {
-                let sized = json!({"terminalId": id, "cols": size.0, "rows": size.1});
-                host.ask(&session, PTY_RESIZE, sized).map(drop)
-            }
-            _ => Ok(()),
+            },
         };
-        if let Err(why) = sent {
-            failed(&out, &why)?;
+        let after = drawn.load(Ordering::Relaxed);
+        let mut asked = json!({"terminalId": id, "cols": size.0, "rows": size.1});
+        if reads_on {
+            asked["after"] = Value::from(after);
+        }
+        match host.call(&session, PTY_OPEN, asked) {
+            Ok(opened) => {
+                let replaced = matches!(shell, Shell::Ended(_));
+                if replaced {
+                    let seq = opened.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                    drawn.store(seq, Ordering::Relaxed);
+                    ended.store(false, Ordering::Relaxed);
+                    screen.take(NEW_ROW.as_bytes());
+                }
+                if !reads_on {
+                    out.send(FeedEvent::Status(FeedStatus::Live))?;
+                }
+                let first = matches!(shell, Shell::Unopened);
+                shell = Shell::Open(session.clone());
+                // The key that asked for a new shell is not typed into it.
+                if first {
+                    send(host, &session, &id, ask, size, &out)?;
+                }
+            }
+            Err(Refusal::Server { message, .. }) if message.contains(PTY_ENDED) => {
+                screen.take(ENDED_ROW.as_bytes());
+                out.send(FeedEvent::Status(FeedStatus::Offline))?;
+                shell = Shell::Ended(session);
+            }
+            Err(why) => failed(&out, &why)?,
         }
     };
     done.store(true, Ordering::Relaxed);
     // A closed tab hangs its shell up; an app that only went away leaves it to be found again.
-    if let (true, Some(session)) = (closed, on) {
+    if let (true, Shell::Open(session)) = (closed, shell) {
         host.ask(&session, PTY_CLOSE, json!({"terminalId": id}))
             .ok();
     }
     Ok(())
+}
+
+// ponytail: keys and sizes are sent and not waited on, so one refused is seen only at the next
+// attach; wait on each when a lost key matters more than a slow one.
+fn send(
+    host: &Host,
+    session: &ThreadId,
+    id: &str,
+    ask: Option<SourceCmd>,
+    size: (u16, u16),
+    out: &FeedTx,
+) -> Result<(), Closed> {
+    let sent = match ask {
+        Some(SourceCmd::Input(bytes)) => {
+            let typed = json!({"terminalId": id, "data": encoded(&bytes)});
+            host.ask(session, PTY_INPUT, typed).map(drop)
+        }
+        Some(SourceCmd::Resize { .. }) => {
+            let sized = json!({"terminalId": id, "cols": size.0, "rows": size.1});
+            host.ask(session, PTY_RESIZE, sized).map(drop)
+        }
+        _ => Ok(()),
+    };
+    match sent {
+        Ok(()) => Ok(()),
+        Err(why) => failed(out, &why),
+    }
 }
 
 /// Draws one `_yi/pty` frame of the shell `id`: bytes already drawn are skipped, bytes that
@@ -556,7 +609,7 @@ fn draw(
     frame: &Value,
     id: &str,
     screen: &Screen,
-    drawn: &AtomicU64,
+    (drawn, ended): (&AtomicU64, &AtomicBool),
     out: &FeedTx,
 ) -> Result<(), Closed> {
     if frame.get("terminalId").and_then(Value::as_str) != Some(id) {
@@ -580,6 +633,8 @@ fn draw(
     let end = seq.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     drawn.store(end.max(had), Ordering::Relaxed);
     if frame.get("ended").and_then(Value::as_bool) == Some(true) {
+        ended.store(true, Ordering::Relaxed);
+        screen.take(ENDED_ROW.as_bytes());
         let row = Row::new("shell").text("exit", "unknown");
         out.send(FeedEvent::Upsert(row.text("output", screen.text())))?;
         return out.send(FeedEvent::Status(FeedStatus::Offline));

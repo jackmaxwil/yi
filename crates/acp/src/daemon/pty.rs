@@ -1,5 +1,5 @@
-//! A person's shell on the host, for a client with no machine of its own to run one on. The
-//! daemon holds the PTY and a ring of its last output; a link that drops leaves both as they were.
+//! A person's shell on the host, for a paired device with no machine of its own to run one on.
+//! The daemon holds the PTY and a ring of its last output; a link that drops leaves both.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -7,19 +7,19 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitidOptions, kill_process, kill_process_group};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{WeakSender, error::TrySendError as Refused};
 use yi_types::acp_pty::{
-    AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_CLOSE_METHOD, PTY_INPUT_METHOD, PTY_METHOD,
-    PTY_OPEN_METHOD, PTY_RESIZE_METHOD,
+    AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_CLOSE_METHOD, PTY_ENDED, PTY_INPUT_METHOD,
+    PTY_METHOD, PTY_OPEN_METHOD, PTY_RESIZE_METHOD,
 };
 
-use super::{ClientId, Supervisor, error_frame, result_frame};
+use super::{ClientId, Origin, Supervisor, error_frame, result_frame};
 
 /// Output bytes a shell keeps for a client that is away or slow; older bytes are a gap.
 pub(crate) const RING: usize = 256 * 1024;
@@ -27,15 +27,17 @@ pub(crate) const RING: usize = 256 * 1024;
 const CHUNK: usize = 16 * 1024;
 /// Frames of any kind a client may have unread before a shell holds its output back for it.
 const QUEUED: usize = 16;
-/// Shells one session holds; one more is refused until one is closed.
+/// Shells one session holds, one device holds, and the daemon holds; one more is refused.
 pub(crate) const PER_SESSION: usize = 4;
+pub(crate) const PER_DEVICE: usize = 8;
+pub(crate) const IN_ALL: usize = 32;
 /// Input bytes one `_yi/pty_input` carries, as base64 text.
 const INPUT_MAX: usize = 64 * 1024;
 const WRITE_QUEUE: usize = 64;
 /// The widest and tallest a shell is sized.
 const WIDEST: u16 = 1000;
 const TICK: Duration = Duration::from_millis(10);
-/// Ticks a hung-up shell has to leave its terminal before it is killed.
+/// Ticks a hung-up session has to leave its terminal before it is killed.
 const GRACE_TICKS: u32 = 30;
 const RETRY: Duration = Duration::from_millis(50);
 /// Not allowed, as the pairing verbs refuse.
@@ -44,23 +46,33 @@ const BAD: i64 = -32602;
 
 type Refusal = (i64, String);
 
+/// Which shell: a device's shells are its own, so its name is part of what names one.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Key {
+    session: String,
+    owner: String,
+    id: String,
+}
+
+type Open = Arc<Mutex<HashMap<Key, Terminal>>>;
+
 #[derive(Default)]
 pub(super) struct Terminals {
-    open: HashMap<String, Terminal>,
+    open: Open,
     made: u64,
 }
 
-impl Terminals {
-    /// Hangs up every shell `which` picks, off this thread: a hangup waits out a grace.
-    pub(super) fn end(&mut self, which: impl Fn(&str, &Terminal) -> bool) {
-        let ids: Vec<String> = (self.open.iter())
-            .filter(|(id, terminal)| which(id, terminal))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let gone: Vec<Terminal> = ids.iter().filter_map(|id| self.open.remove(id)).collect();
-        if !gone.is_empty() {
-            let _detached = std::thread::Builder::new().spawn(move || drop(gone));
-        }
+/// Hangs up every shell `which` picks, off this thread: a hangup waits out a grace.
+fn end(open: &Mutex<HashMap<Key, Terminal>>, which: impl Fn(&Key, &Terminal) -> bool) {
+    let mut held = lock(open);
+    let keys: Vec<Key> = (held.iter())
+        .filter(|(key, terminal)| which(key, terminal))
+        .map(|(key, _)| key.clone())
+        .collect();
+    let gone: Vec<Terminal> = keys.iter().filter_map(|key| held.remove(key)).collect();
+    drop(held);
+    if !gone.is_empty() {
+        let _detached = std::thread::Builder::new().spawn(move || drop(gone));
     }
 }
 
@@ -75,6 +87,8 @@ struct State {
     ring: VecDeque<u8>,
     /// Bytes the shell wrote before the ring's first.
     start: u64,
+    /// The shell itself is gone, though a job of its may still hold the terminal.
+    exited: bool,
     /// The terminal has no process left on it.
     eof: bool,
     closed: bool,
@@ -110,12 +124,12 @@ impl State {
     }
 }
 
-/// Sends each watcher what the ring holds past its place. `(behind, closed)`: whether one could
-/// not take it all yet, and whether the shell was closed.
-fn flush(shared: &Shared, session: &str, terminal: &str) -> (bool, bool) {
+/// Sends each watcher what the ring holds past its place. `(behind, closed, exited)`: whether
+/// one could not take it all yet, whether the shell was closed, and whether it left by itself.
+fn flush(shared: &Shared, key: &Key) -> (bool, bool, bool) {
     let mut state = lock(&shared.state);
     let (start, head, closed) = (state.start, state.head(), state.closed);
-    let ended = state.eof || closed;
+    let (ended, exited) = (state.eof || closed, state.exited);
     let mut behind = false;
     let State { ring, watchers, .. } = &mut *state;
     watchers.retain_mut(|watcher| {
@@ -137,10 +151,10 @@ fn flush(shared: &Shared, session: &str, terminal: &str) -> (bool, bool) {
                 return true;
             }
             let output = AcpPtyOutput {
-                session_id: session.to_owned(),
-                terminal_id: terminal.to_owned(),
+                session_id: key.session.clone(),
+                terminal_id: key.id.clone(),
                 seq: from,
-                data: encode(&chunk),
+                data: yi_types::encoding::base64(&chunk),
                 gap: (gap > 0).then_some(gap),
                 ended: end,
                 extra: Map::new(),
@@ -159,15 +173,21 @@ fn flush(shared: &Shared, session: &str, terminal: &str) -> (bool, bool) {
             }
         }
     });
-    (behind, closed)
+    (behind, closed, exited)
 }
 
-/// One shell's sender: runs from its first open until it is closed.
-async fn pump(shared: Arc<Shared>, session: String, terminal: String) {
+/// One shell's sender, from its first open until it is closed. A shell that left by itself is
+/// taken out of `open` here at once, which frees its place and ends what it left running.
+async fn pump(shared: Arc<Shared>, key: Key, open: Weak<Mutex<HashMap<Key, Terminal>>>) {
     loop {
-        let (behind, closed) = flush(&shared, &session, &terminal);
+        let (behind, closed, exited) = flush(&shared, &key);
         if closed {
             return;
+        }
+        if exited && let Some(open) = open.upgrade() {
+            end(&open, |held, terminal| {
+                *held == key && Arc::ptr_eq(&terminal.shared, &shared)
+            });
         }
         if behind {
             let _woken_or_due = tokio::time::timeout(RETRY, shared.wake.notified()).await;
@@ -178,10 +198,9 @@ async fn pump(shared: Arc<Shared>, session: String, terminal: String) {
 }
 
 pub(super) struct Terminal {
-    pub(super) session: String,
     master: File,
     writes: SyncSender<Vec<u8>>,
-    /// Invariant: reaped only in `drop`, so its pid still names its group and session until then.
+    /// Invariant: reaped only in `drop`, so its pid still names its session until then.
     child: Child,
     shared: Arc<Shared>,
 }
@@ -203,19 +222,38 @@ fn login_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
+/// Every process whose session is `shell`'s: the shell, its jobs in front and behind, and what
+/// they started. The list is `/proc` where there is one and `ps` where there is not.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "macOS has no /proc: the process list is ps by absolute path, read and nothing else"
+)]
+fn members(shell: Pid) -> Vec<Pid> {
+    let listed: Vec<String> = match std::fs::read_dir("/proc") {
+        Ok(entries) => entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect(),
+        Err(_) => {
+            let ps = Command::new("/bin/ps").args(["-axo", "pid="]).output();
+            let text = ps.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+            let text = text.unwrap_or_default();
+            text.split_whitespace().map(str::to_owned).collect()
+        }
+    };
+    let pids = listed.iter().filter_map(|pid| pid.parse::<i32>().ok());
+    pids.filter_map(Pid::from_raw)
+        .filter(|pid| rustix::process::getsid(Some(*pid)).ok() == Some(shell))
+        .collect()
+}
+
 impl Terminal {
     /// `yi __pty <shell>` in `cwd`: the shim makes the shell a session leader on the PTY.
     #[expect(
         clippy::disallowed_methods,
         reason = "the person's own shell, through this binary's PTY shim by absolute path"
     )]
-    fn start(
-        yi: &Path,
-        shell: &Path,
-        cwd: &Path,
-        session: &str,
-        size: (u16, u16),
-    ) -> std::io::Result<Self> {
+    fn start(yi: &Path, shell: &Path, cwd: &Path, size: (u16, u16)) -> std::io::Result<Self> {
         use rustix::fs::{Mode, OFlags};
         // Incident: a daemon that leads its session (launchd, setsid) took the PTY as its own
         // terminal by opening it, and the shim's claim on it failed: "Operation not permitted".
@@ -245,16 +283,15 @@ impl Terminal {
         let master = File::from(master);
         let (writes, pending) = sync_channel::<Vec<u8>>(WRITE_QUEUE);
         let terminal = Self {
-            session: session.to_owned(),
             master,
             writes,
             child,
             shared: Arc::default(),
         };
         let (mut reader, mut writer) = (terminal.master.try_clone()?, terminal.master.try_clone()?);
-        let feed = Arc::clone(&terminal.shared);
-        // ponytail: this thread lives until the last process on the terminal goes, so a job
-        // that outlived a hangup by leaving the shell's session keeps one thread and one fd.
+        let (feed, gone) = (Arc::clone(&terminal.shared), Arc::clone(&terminal.shared));
+        // ponytail: this thread lives until the last process on the terminal goes, so a process
+        // that took a session of its own (setsid) and kept the terminal keeps a thread and an fd.
         std::thread::Builder::new().spawn(move || {
             let mut buf = [0_u8; 8192];
             loop {
@@ -277,64 +314,70 @@ impl Terminal {
                 }
             }
         })?;
+        let shell = Pid::from_child(&terminal.child);
+        // Invariant: this waits without reaping, so the shell's pid names its session until `drop`.
+        std::thread::Builder::new().spawn(move || {
+            let left = WaitidOptions::EXITED | WaitidOptions::NOWAIT;
+            let _exited_or_reaped = rustix::process::waitid(WaitId::Pid(shell), left);
+            lock(&gone.state).exited = true;
+            gone.wake.notify_one();
+        })?;
         Ok(terminal)
     }
 
     /// Adds `client` at byte `after`, or at the oldest byte kept; the byte it starts at.
     fn watch(&self, client: ClientId, sink: WeakSender<String>, after: Option<u64>) -> u64 {
         let mut state = lock(&self.shared.state);
-        let at = after.unwrap_or(state.start).min(state.head());
+        let (start, head) = (state.start, state.head());
         state.watchers.retain(|watcher| watcher.client != client);
         state.watchers.push(Watcher {
             client,
             sink,
-            at,
+            at: after.unwrap_or(start).min(head),
             told_end: false,
         });
         drop(state);
         self.shared.wake.notify_one();
-        at.max(lock(&self.shared.state).start)
+        after.unwrap_or(start).clamp(start, head)
     }
 
-    fn ended(&self) -> bool {
-        lock(&self.shared.state).eof
+    fn wait_for_eof(&self, ticks: u32) {
+        let mut waited = 0_u32;
+        while !lock(&self.shared.state).eof && waited < ticks {
+            std::thread::sleep(TICK);
+            waited = waited.saturating_add(1);
+        }
     }
 }
 
 impl Drop for Terminal {
-    /// Incident: a command that ignores its hangup outlives the connection that started it, so
-    /// closing the PTY is not enough: the shell's group and the foreground job's are killed.
+    /// Incident: a command that ignores its hangup outlives the connection that started it, in
+    /// front or behind (`&`), so the whole session is hung up and then killed, not one group.
     fn drop(&mut self) {
-        lock(&self.shared.state).closed = true;
-        self.shared.wake.notify_one();
-        // ponytail: a job that left the shell's session (setsid, nohup in the background) is not
-        // found, as under sshd; a Linux /proc walk by session id would find it.
         let shell = Pid::from_child(&self.child);
-        let front = rustix::termios::tcgetpgrp(&self.master).ok();
+        // Invariant: the shell is not reaped yet, so a process that reads as its session is one
+        // of its own. One that took a session of its own (setsid) is no longer, and is left.
         let signal = |signal: Signal| {
             let _gone = kill_process_group(shell, signal);
-            // Invariant: the shell is not reaped yet, so its pid is still its session's id and
-            // a group that reads as that session's is one of its jobs, never a reused number.
-            let ours = |group: &Pid| rustix::process::getsid(Some(*group)).ok() == Some(shell);
-            if let Some(front) = front.filter(|group| *group != shell && ours(group)) {
-                let _gone = kill_process_group(front, signal);
+            for pid in members(shell) {
+                let _gone = kill_process(pid, signal);
             }
         };
         signal(Signal::Hup);
-        let mut ticks = 0_u32;
-        while !self.ended() && ticks < GRACE_TICKS {
-            std::thread::sleep(TICK);
-            ticks = ticks.saturating_add(1);
-        }
+        self.wait_for_eof(GRACE_TICKS);
         signal(Signal::Kill);
         let _dead = self.child.kill();
         let _reaped = self.child.wait();
+        // The reader ends once nothing holds the terminal, so the last output is sent first.
+        self.wait_for_eof(GRACE_TICKS);
+        lock(&self.shared.state).closed = true;
+        self.shared.wake.notify_one();
     }
 }
 
 impl Supervisor {
-    /// Answers a `_yi/pty_*` verb, true when it was one; a session that is closed or deleted
-    /// takes its shells with it.
+    /// Answers a `_yi/pty_*` verb, true when it was one. A session that is closed or deleted
+    /// takes its shells with it, and a device that is unpaired loses its own at once.
     pub(super) fn pty(
         &mut self,
         client: ClientId,
@@ -342,17 +385,28 @@ impl Supervisor {
         method: &str,
         frame: &Value,
     ) -> bool {
-        let ends = matches!(method, "session/close" | "session/delete");
-        if !ends && !method.starts_with("_yi/pty_") {
-            return false;
+        let params = crate::method::params_of(frame);
+        let named = |field: &str| params.get(field).and_then(Value::as_str).unwrap_or("");
+        match method {
+            "session/close" | "session/delete" => {
+                let session = named("sessionId");
+                end(&self.terminals.open, |key, _| key.session == session);
+                return false;
+            }
+            "_yi/unpair" => {
+                if self.refuse_peer(client, method, "").is_none() {
+                    let device = named("name");
+                    end(&self.terminals.open, |key, _| key.owner == device);
+                }
+                return false;
+            }
+            _ if !method.starts_with("_yi/pty_") => return false,
+            _ => {}
         }
-        let asked: AcpPtyParams = crate::method::parse(crate::method::params_of(frame));
-        if ends {
-            self.terminals
-                .end(|_, terminal| terminal.session == asked.session_id);
-            return false;
-        }
-        let answer = self.pty_call(client, method, asked);
+        let answer = match serde_json::from_value::<AcpPtyParams>(params.clone()) {
+            Ok(asked) => self.pty_call(client, method, &asked),
+            Err(error) => Err((BAD, format!("{method} cannot read its params: {error}"))),
+        };
         if let Some(id) = id.cloned() {
             let line = match answer {
                 Ok(result) => result_frame(id, result),
@@ -366,46 +420,69 @@ impl Supervisor {
     /// A worker that exits ends its sessions, and their shells with them.
     pub(super) fn pty_end_root(&mut self, root: &str) {
         let sessions = &self.sessions;
-        let of_root = |_: &str, terminal: &Terminal| {
-            (sessions.get(&terminal.session)).is_none_or(|entry| entry.root == root)
-        };
-        self.terminals.end(of_root);
+        end(&self.terminals.open, |key, _| {
+            (sessions.get(&key.session)).is_none_or(|entry| entry.root == root)
+        });
     }
 
-    /// Invariant: a client with no origin record is refused, never read as local, and a shell
-    /// is reached only by a client attached to its session: this call attaches nobody.
+    /// Invariant: a shell is a paired device's, reached by that device alone. A client on this
+    /// machine's socket, or one with no origin record, is refused; this call attaches nobody.
+    fn pty_owner(&self, client: ClientId, method: &str, session: &str) -> Result<String, Refusal> {
+        let device = match self.origins.get(&client) {
+            Some(Origin::Peer(device)) => device,
+            Some(Origin::Local) => {
+                let why = format!(
+                    "{method} runs the person's shell outside the sandbox, so it is refused \
+                     for a client on this machine's own socket; only a paired device may use \
+                     a terminal, and this machine has a shell of its own"
+                );
+                return Err((REFUSED, why));
+            }
+            None => {
+                let why = format!(
+                    "{method} is refused: the daemon has no record of where this connection \
+                     came from, and only a paired device may use a terminal"
+                );
+                return Err((REFUSED, why));
+            }
+        };
+        let attached =
+            (self.sessions.get(session)).is_some_and(|entry| entry.attached.contains(&client));
+        if !attached {
+            let why = format!(
+                "{method} is refused: a terminal runs only on a session this client is attached \
+                 to, and {device} is not attached to {session:?}; resume the session first"
+            );
+            return Err((REFUSED, why));
+        }
+        Ok(device.clone())
+    }
+
     fn pty_call(
         &mut self,
         client: ClientId,
         method: &str,
-        asked: AcpPtyParams,
+        asked: &AcpPtyParams,
     ) -> Result<Value, Refusal> {
         let session = asked.session_id.as_str();
-        let known = self.origins.contains_key(&client);
-        let entry = self.sessions.get(session).filter(|_| known);
-        let Some(entry) = entry.filter(|entry| entry.attached.contains(&client)) else {
-            let why = format!(
-                "{method} is refused: a terminal runs only on a session this client is attached \
-                 to, and it is not attached to {session:?}; resume the session first"
-            );
-            return Err((REFUSED, why));
-        };
+        let owner = self.pty_owner(client, method, session)?;
         if method == PTY_OPEN_METHOD {
-            let root = PathBuf::from(&entry.root);
-            return self.pty_open(client, &root, &asked);
+            return self.pty_open(client, owner, asked);
         }
-        let id = asked.terminal_id.as_deref().unwrap_or_default();
+        let id = asked.terminal_id.clone().unwrap_or_default();
+        let key = Key {
+            session: session.to_owned(),
+            owner,
+            id,
+        };
         if method == PTY_CLOSE_METHOD {
-            (self.terminals).end(|held, terminal| held == id && terminal.session == session);
+            end(&self.terminals.open, |held, _| *held == key);
             return Ok(crate::method::empty());
         }
-        let held = self
-            .terminals
-            .open
-            .get(id)
-            .filter(|held| held.session == session);
-        let Some(terminal) = held else {
-            let why = format!("session {session} holds no terminal {id:?}; open one first");
+        let open = lock(&self.terminals.open);
+        let Some(terminal) = open.get(&key) else {
+            let (device, id) = (&key.owner, &key.id);
+            let why = format!("{device} holds no terminal {id:?} on session {session}; open one");
             return Err((BAD, why));
         };
         match method {
@@ -425,136 +502,124 @@ impl Supervisor {
             }
             PTY_RESIZE_METHOD => {
                 let size = winsize(asked.cols.unwrap_or(80), asked.rows.unwrap_or(24));
-                rustix::termios::tcsetwinsize(&terminal.master, size).map_err(|_| (REFUSED, ""))
+                rustix::termios::tcsetwinsize(&terminal.master, size)
+                    .map_err(|_| (REFUSED, "the terminal took no new size"))
             }
-            _ => Err((-32601, "")),
+            _ => Err((-32601, "no such terminal verb")),
         }
         .map(|()| crate::method::empty())
-        .map_err(|(code, why)| match why {
-            "" => (code, format!("{method} could not be carried out")),
-            why => (code, why.to_owned()),
-        })
+        .map_err(|(code, why)| (code, format!("{method}: {why}")))
     }
 
+    /// The cap this open would pass, said by its name and number, if any.
+    fn pty_full(&self, key: &Key) -> Option<String> {
+        let open = lock(&self.terminals.open);
+        let count = |which: &dyn Fn(&Key) -> bool| open.keys().filter(|held| which(held)).count();
+        let (session, device) = (&key.session, &key.owner);
+        let caps: [(usize, usize, String); 3] = [
+            (
+                count(&|held| held.session == key.session),
+                PER_SESSION,
+                format!(
+                    "session {session} already holds {PER_SESSION} terminals, the most one session may (PER_SESSION = {PER_SESSION})"
+                ),
+            ),
+            (
+                count(&|held| held.owner == key.owner),
+                PER_DEVICE,
+                format!(
+                    "{device} already holds {PER_DEVICE} terminals, the most one device may (PER_DEVICE = {PER_DEVICE})"
+                ),
+            ),
+            (
+                open.len(),
+                IN_ALL,
+                format!(
+                    "this host already runs {IN_ALL} terminals, the most it will (IN_ALL = {IN_ALL})"
+                ),
+            ),
+        ];
+        let hit = caps.into_iter().find(|(held, cap, _)| held >= cap);
+        hit.map(|(_, _, said)| format!("{said}; close one with {PTY_CLOSE_METHOD} first"))
+    }
+
+    /// Attaches to the device's shell of that name, or starts it. Invariant: an open that reads
+    /// on (`after`) never starts one, so a shell that ended is not replaced behind the person.
     fn pty_open(
         &mut self,
         client: ClientId,
-        root: &Path,
+        owner: String,
         asked: &AcpPtyParams,
     ) -> Result<Value, Refusal> {
-        let session = asked.session_id.as_str();
-        let sink = self
-            .clients
-            .get(&client)
-            .map(tokio::sync::mpsc::Sender::downgrade);
+        let session = asked.session_id.clone();
+        let sink = (self.clients.get(&client)).map(tokio::sync::mpsc::Sender::downgrade);
         let sink = sink.ok_or_else(|| (REFUSED, "this connection is closed".to_owned()))?;
-        let named = asked.terminal_id.as_deref();
         let plain = |id: &str| {
-            let fits = (1..=64).contains(&id.len());
-            fits && id
+            let letters = id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            (1..=64).contains(&id.len()) && letters
         };
-        if named.is_some_and(|id| !plain(id)) {
+        if asked.terminal_id.as_deref().is_some_and(|id| !plain(id)) {
             let why = "terminalId is 1 to 64 letters, digits, - or _";
             return Err((BAD, why.to_owned()));
         }
-        if let Some((id, held)) = named.and_then(|id| self.terminals.open.get_key_value(id)) {
-            if held.session != session {
-                let why = format!("terminal {id:?} belongs to another session");
-                return Err((REFUSED, why));
+        let id = match &asked.terminal_id {
+            Some(id) => id.clone(),
+            None => {
+                self.terminals.made = self.terminals.made.wrapping_add(1);
+                format!("t{}", self.terminals.made)
             }
+        };
+        let key = Key { session, owner, id };
+        if let Some(held) = lock(&self.terminals.open).get(&key) {
             if let (Some(cols), Some(rows)) = (asked.cols, asked.rows) {
                 let _same_size = rustix::termios::tcsetwinsize(&held.master, winsize(cols, rows));
             }
             let seq = held.watch(client, sink, asked.after);
-            return Ok(opened(id, seq));
+            return Ok(opened(&key.id, seq, false));
         }
-        let of_session = |held: &Terminal| held.session == session;
-        if self
-            .terminals
-            .open
-            .values()
-            .filter(|t| of_session(t))
-            .count()
-            >= PER_SESSION
-        {
-            self.terminals
-                .end(|_, held| of_session(held) && held.ended());
-        }
-        let live = self
-            .terminals
-            .open
-            .values()
-            .filter(|t| of_session(t))
-            .count();
-        if live >= PER_SESSION {
+        if asked.after.is_some() {
+            let id = &key.id;
             let why = format!(
-                "session {session} already holds {live} terminals, the most one session may \
-                 (PER_SESSION = {PER_SESSION}); close one with {PTY_CLOSE_METHOD} first"
+                "terminal {id:?} {PTY_ENDED}; open it without `after` to start a new shell"
             );
             return Err((REFUSED, why));
         }
-        let id = match named {
-            Some(id) => id.to_owned(),
-            None => loop {
-                self.terminals.made = self.terminals.made.wrapping_add(1);
-                let id = format!("t{}", self.terminals.made);
-                if !self.terminals.open.contains_key(&id) {
-                    break id;
-                }
-            },
-        };
+        if let Some(full) = self.pty_full(&key) {
+            return Err((REFUSED, full));
+        }
+        let root = self
+            .sessions
+            .get(&key.session)
+            .map(|entry| entry.root.clone());
+        let root = PathBuf::from(root.unwrap_or_default());
         let yi = self.swap.image.spawned().to_path_buf();
         let size = (asked.cols.unwrap_or(80), asked.rows.unwrap_or(24));
-        let terminal =
-            Terminal::start(&yi, &login_shell(), root, session, size).map_err(|error| {
-                (
-                    REFUSED,
-                    format!("the shell did not start in {}: {error}", root.display()),
-                )
-            })?;
+        let terminal = Terminal::start(&yi, &login_shell(), &root, size).map_err(|error| {
+            let why = format!("the shell did not start in {}: {error}", root.display());
+            (REFUSED, why)
+        })?;
         let seq = terminal.watch(client, sink, None);
-        tokio::spawn(pump(
-            Arc::clone(&terminal.shared),
-            session.to_owned(),
-            id.clone(),
-        ));
-        let reply = opened(&id, seq);
-        self.terminals.open.insert(id, terminal);
+        let held = Arc::downgrade(&self.terminals.open);
+        tokio::spawn(pump(Arc::clone(&terminal.shared), key.clone(), held));
+        let reply = opened(&key.id, seq, true);
+        lock(&self.terminals.open).insert(key, terminal);
         Ok(reply)
     }
 }
 
-fn opened(id: &str, seq: u64) -> Value {
+fn opened(id: &str, seq: u64, started: bool) -> Value {
     let result = AcpPtyResult {
         terminal_id: id.to_owned(),
         seq,
+        started,
         extra: Map::new(),
     };
     serde_json::to_value(result).unwrap_or_default()
 }
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Standard base64 with padding.
-fn encode(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
-    for group in bytes.chunks(3) {
-        let at = |i: usize| u32::from(group.get(i).copied().unwrap_or(0));
-        let word = (at(0) << 16) | (at(1) << 8) | at(2);
-        for (place, shift) in [18_u32, 12, 6, 0].into_iter().enumerate() {
-            let six = usize::try_from((word >> shift) & 63).unwrap_or(0);
-            let letter = ALPHABET.get(six).copied().unwrap_or(b'A');
-            text.push(if place <= group.len() {
-                char::from(letter)
-            } else {
-                '='
-            });
-        }
-    }
-    text
-}
 
 /// The bytes of standard padded base64; none when `text` is anything else.
 fn decode(text: &str) -> Option<Vec<u8>> {

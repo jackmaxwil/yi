@@ -1,17 +1,24 @@
-{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p1", "method": "_yi/pty_open", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "cols": 80, "rows": 24}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p1", "result": {"terminalId": "t1", "seq": 0}}}
-{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p2", "method": "_yi/pty_input", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "data": "ZWNobyBob3N0LSQoKDYqNykpCg=="}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p1", "method": "_yi/pty_open", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "cols": 80, "rows": 24}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p1", "result": {"terminalId": "tab-3", "seq": 0, "started": true}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p2", "method": "_yi/pty_input", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "data": "ZWNobyBob3N0LSQoKDYqNykpCg=="}}}
 {"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p2", "result": {}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "seq": 0, "data": "ZWNobyBob3N0LSQoKDYqNykpDQo="}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "seq": 20, "data": "G1s/MTAzNGgkIGVjaG8gaG9zdC0kKCg2KjcpKQ0KaG9zdC00Mg0KJCA="}}}
-{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p3", "method": "_yi/pty_resize", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "cols": 100, "rows": 30}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "seq": 0, "data": "ZWNobyBob3N0LSQoKDYqNykpDQo="}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "seq": 20, "data": "G1s/MTAzNGgkIGVjaG8gaG9zdA=="}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "seq": 39, "data": "LSQoKDYqNykpDQpob3N0LTQyDQokIA=="}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p3", "method": "_yi/pty_resize", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "cols": 100, "rows": 30}}}
 {"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p3", "result": {}}}
-{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p4", "method": "_yi/pty_open", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "after": 0}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "seq": 61, "data": "DRtbSyQg"}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p4", "result": {"terminalId": "t1", "seq": 0}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p4", "method": "_yi/pty_open", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "after": 0}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "seq": 61, "data": "DRtbSyQg"}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p4", "result": {"terminalId": "tab-3", "seq": 0}}}
 {"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p5", "method": "_yi/pty_input", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "nope", "data": "eA=="}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "seq": 0, "data": "ZWNobyBob3N0LSQoKDYqNykpDQobWz8xMDM0aCQgZWNobyBob3N0LSQoKDYqNykpDQpob3N0LTQyDQokIA0bW0skIA=="}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p5", "error": {"code": -32602, "message": "session 01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10 holds no terminal \"nope\"; open one first"}}}
-{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p6", "method": "_yi/pty_close", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1"}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "seq": 0, "data": "ZWNobyBob3N0LSQoKDYqNykpDQobWz8xMDM0aCQgZWNobyBob3N0LSQoKDYqNykpDQpob3N0LTQyDQokIA0bW0skIA=="}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p5", "error": {"code": -32602, "message": "phone holds no terminal \"nope\" on session 01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10; open one"}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p6", "method": "_yi/pty_close", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3"}}}
 {"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p6", "result": {}}}
-{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "t1", "seq": 67, "data": "", "ended": true}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "_yi/pty", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "seq": 67, "data": "", "ended": true}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p7", "method": "_yi/pty_open", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "cols": 100, "rows": 30, "after": 67}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p7", "error": {"code": -32002, "message": "terminal \"tab-3\" has ended on the host; open it without `after` to start a new shell"}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p8", "method": "_yi/pty_open", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3", "cols": 100, "rows": 30}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p8", "result": {"terminalId": "tab-3", "seq": 0, "started": true}}}
+{"dir": "send", "frame": {"jsonrpc": "2.0", "id": "p9", "method": "_yi/pty_close", "params": {"sessionId": "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10", "terminalId": "tab-3"}}}
+{"dir": "recv", "frame": {"jsonrpc": "2.0", "id": "p9", "result": {}}}

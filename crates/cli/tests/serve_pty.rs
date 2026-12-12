@@ -1,16 +1,15 @@
-//! A person's shell on the host, asked for over the daemon's socket as a paired phone asks: what
-//! is typed runs there, outlives the link, and never outlives its session or its daemon.
+//! A person's shell on the host, asked for by a paired device through a local `yi relay`: what
+//! is typed runs there, outlives the link, and never outlives its session, device or daemon.
 use std::error::Error;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::daemon::spawn_daemon_from;
-use crate::reaped::Reaped;
+use crate::host_pair::{Connection, Pair, paired_with, run};
 use crate::scratch::Scratch;
-use crate::serve_daemon::{DaemonClient, new_session};
+use crate::serve_daemon::DaemonClient;
 use crate::serve_signals::{alive, exit_within, signal};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -26,11 +25,8 @@ fn base64(bytes: &[u8]) -> String {
             << (8 * (3 - group.len()));
         for place in 0..4 {
             let six = (word >> (18 - 6 * place)) & 63;
-            text.push(if place <= group.len() {
-                char::from(ALPHABET[six as usize])
-            } else {
-                '='
-            });
+            let letter = char::from(ALPHABET[six as usize]);
+            text.push(if place <= group.len() { letter } else { '=' });
         }
     }
     text
@@ -52,38 +48,79 @@ fn bytes(base64: &str) -> Vec<u8> {
     out
 }
 
-/// A daemon whose shells are `/bin/sh`, on a scratch home, and one client on a new session.
+/// One connection of the paired device: `yi host connect`, frames in and out as JSON.
+struct Device(Connection);
+
+impl Device {
+    fn joined(pair: &Pair) -> Result<Self, Box<dyn Error>> {
+        let mut device = Self(Connection::open(pair)?);
+        device.request("i", "initialize", json!({"protocolVersion": 2}))?;
+        Ok(device)
+    }
+
+    fn send(&mut self, id: &str, method: &str, params: Value) -> TestResult {
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.0.stdin, "{frame}")?;
+        Ok(())
+    }
+
+    fn read_until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+        let mut seen = Vec::new();
+        loop {
+            let line = self.0.lines.recv_timeout(Duration::from_secs(30));
+            let line = line.map_err(|_| format!("no frame in 30 s; saw {seen:?}"))?;
+            let frame: Value = serde_json::from_str(&line)?;
+            let done = stop(&frame);
+            seen.push(frame);
+            if done {
+                return Ok(seen);
+            }
+        }
+    }
+
+    fn request(&mut self, id: &str, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
+        self.send(id, method, params)?;
+        let frames = self.read_until(|frame| frame["id"] == id)?;
+        frames.last().cloned().ok_or_else(|| "no answer".into())
+    }
+}
+
+/// A host whose daemon leads its own session and runs `/bin/sh`, a device paired with it through
+/// a local relay, and that device's connection attached to a new session.
 struct Host {
     _dir: Scratch,
-    daemon: Reaped,
-    socket: PathBuf,
+    pair: Pair,
     root: PathBuf,
-    client: DaemonClient,
+    device: Device,
     session: String,
 }
 
 fn host(name: &str) -> Result<Host, Box<dyn Error>> {
     let dir = Scratch::new(name)?;
-    let (home, root) = (dir.home()?, dir.join("repo"));
+    let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
     // The daemon leads its own session, as one a service manager starts does: a session leader
     // that opens a terminal takes it as its own unless it says not to.
     let lead = "import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])";
-    let mut command = crate::yi_bin::yi_command_at(Path::new("python3"), &home);
-    let yi = crate::yi_bin::yi_command(&home);
-    command.args(["-c", lead]).arg(yi.get_program());
-    command.env("SHELL", "/bin/sh").env("ENV", "/dev/null");
-    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
-    let daemon = Reaped(daemon);
-    let mut client = DaemonClient::connect(&socket)?;
-    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
-    let session = new_session(&mut client, "n", &root)?;
+    let pair = paired_with(&dir, |home| {
+        let yi = crate::yi_bin::yi_command(home);
+        let mut command = crate::yi_bin::yi_command_at(Path::new("python3"), home);
+        command.args(["-c", lead]).arg(yi.get_program());
+        command.env("SHELL", "/bin/sh").env("ENV", "/dev/null");
+        command
+    })?;
+    let mut device = Device::joined(&pair)?;
+    let new = device.request("n", "session/new", json!({"cwd": root}))?;
+    let session = new["result"]["sessionId"].as_str();
+    let session = session
+        .ok_or_else(|| format!("no session: {new}"))?
+        .to_owned();
+    let root = root.canonicalize()?;
     Ok(Host {
-        root: root.canonicalize()?,
         _dir: dir,
-        daemon,
-        socket,
-        client,
+        pair,
+        root,
+        device,
         session,
     })
 }
@@ -125,23 +162,41 @@ impl Seen {
 
 /// One request, with every `_yi/pty` frame that came before its answer kept in `seen`.
 fn ask(
-    client: &mut DaemonClient,
+    device: &mut Device,
     seen: &mut Seen,
     terminal: &str,
     method: &str,
     params: Value,
 ) -> Result<Value, Box<dyn Error>> {
-    client.send("q", method, params)?;
-    let frames = client.read_until(|frame| frame["id"] == "q")?;
+    device.send("q", method, params)?;
+    let frames = device.read_until(|frame| frame["id"] == "q")?;
     for frame in &frames {
         seen.take(frame, terminal)?;
     }
     frames.last().cloned().ok_or_else(|| "no answer".into())
 }
 
+/// Reads output frames into `seen` until `done` says so.
+fn read_on(
+    host: &mut Host,
+    seen: &mut Seen,
+    terminal: &str,
+    done: impl Fn(&Seen) -> bool,
+) -> TestResult {
+    while !done(seen) {
+        let frames = host
+            .device
+            .read_until(|frame| frame["method"] == "_yi/pty")?;
+        frames
+            .iter()
+            .try_for_each(|frame| seen.take(frame, terminal))?;
+    }
+    Ok(())
+}
+
 fn open(host: &mut Host, seen: &mut Seen) -> Result<String, Box<dyn Error>> {
     let asked = json!({"sessionId": host.session, "cols": 80, "rows": 24});
-    let opened = ask(&mut host.client, seen, "", "_yi/pty_open", asked)?;
+    let opened = ask(&mut host.device, seen, "", "_yi/pty_open", asked)?;
     let id = opened["result"]["terminalId"].as_str();
     Ok(id
         .ok_or_else(|| format!("no terminal: {opened}"))?
@@ -149,9 +204,9 @@ fn open(host: &mut Host, seen: &mut Seen) -> Result<String, Box<dyn Error>> {
 }
 
 fn type_in(host: &mut Host, seen: &mut Seen, terminal: &str, line: &str) -> TestResult {
-    let asked =
-        json!({"sessionId": host.session, "terminalId": terminal, "data": base64(line.as_bytes())});
-    let answer = ask(&mut host.client, seen, terminal, "_yi/pty_input", asked)?;
+    let data = base64(line.as_bytes());
+    let asked = json!({"sessionId": host.session, "terminalId": terminal, "data": data});
+    let answer = ask(&mut host.device, seen, terminal, "_yi/pty_input", asked)?;
     if answer.get("result").is_none() {
         return Err(format!("input refused: {answer}").into());
     }
@@ -178,24 +233,41 @@ fn pid_in(root: &Path, file: &str) -> Result<String, Box<dyn Error>> {
     Ok(std::fs::read_to_string(path)?.trim().to_owned())
 }
 
-/// A shell with a job in front that ignores its hangup, the case a closed stream alone leaves
-/// running; the two pids.
-fn stubborn(host: &mut Host) -> Result<(String, String), Box<dyn Error>> {
+/// A shell with two jobs that ignore their hangup, one behind (`&`) and one in front: the cases
+/// a closed stream, and a kill of the foreground group alone, each leave running. The three pids.
+fn stubborn(host: &mut Host) -> Result<Vec<String>, Box<dyn Error>> {
     let mut seen = Seen::default();
     let terminal = open(host, &mut seen)?;
     type_in(host, &mut seen, &terminal, "echo $$ > shell.pid\n")?;
     let shell = pid_in(&host.root, "shell.pid")?;
-    let job = "sh -c 'trap \"\" HUP; echo $$ > job.pid; exec sleep 300'\n";
-    type_in(host, &mut seen, &terminal, job)?;
-    let job = pid_in(&host.root, "job.pid")?;
-    assert!(alive(&shell) && alive(&job), "the shell and its job run");
-    Ok((shell, job))
+    let job = |file: &str, tail: &str| {
+        format!("sh -c 'trap \"\" HUP; echo $$ > {file}; exec sleep 300'{tail}\n")
+    };
+    type_in(host, &mut seen, &terminal, &job("behind.pid", " &"))?;
+    let behind = pid_in(&host.root, "behind.pid")?;
+    type_in(host, &mut seen, &terminal, &job("front.pid", ""))?;
+    let front = pid_in(&host.root, "front.pid")?;
+    let pids = vec![shell, behind, front];
+    assert!(
+        pids.iter().all(|pid| alive(pid)),
+        "the shell and its jobs run"
+    );
+    Ok(pids)
 }
 
-fn gone(pids: &(String, String)) -> TestResult {
-    wait_for("the shell and its job to die", || {
-        !alive(&pids.0) && !alive(&pids.1)
-    })
+fn gone(pids: &[String]) -> TestResult {
+    let left = || {
+        pids.iter()
+            .filter(|pid| alive(pid))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let died = wait_for("the shell and both its jobs to die", || left().is_empty());
+    let which = format!(
+        "of [shell, behind, front] {pids:?} these live: {:?}",
+        left()
+    );
+    died.map_err(|why| format!("{why}; {which}").into())
 }
 
 /// Dies with a terminal that runs on the client or nowhere: the marker is made in the session's
@@ -203,15 +275,11 @@ fn gone(pids: &(String, String)) -> TestResult {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host() -> TestResult {
-    let mut host = host("yi-pty-run")?;
+    let mut host = host("yp-run")?;
     let mut seen = Seen::default();
     let terminal = open(&mut host, &mut seen)?;
-    type_in(
-        &mut host,
-        &mut seen,
-        &terminal,
-        "pwd > marker && echo done-$((6*7))\n",
-    )?;
+    let line = "pwd > marker && echo done-$((6*7))\n";
+    type_in(&mut host, &mut seen, &terminal, line)?;
     let marker = host.root.join("marker");
     wait_for("the marker", || {
         std::fs::read_to_string(&marker).is_ok_and(|at| at.ends_with('\n'))
@@ -220,36 +288,27 @@ fn a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host() -> Tes
     assert_eq!(
         Path::new(at.trim()).canonicalize()?,
         host.root,
-        "the shell starts in the session's folder"
+        "it starts in the session's folder"
     );
-    while !seen.text().contains("done-42") {
-        let frames = host
-            .client
-            .read_until(|frame| frame["method"] == "_yi/pty")?;
-        frames
-            .iter()
-            .try_for_each(|frame| seen.take(frame, &terminal))?;
-    }
+    read_on(&mut host, &mut seen, &terminal, |seen| {
+        seen.text().contains("done-42")
+    })?;
     assert_eq!(seen.gap, 0, "nothing was skipped: {}", seen.text());
     Ok(())
 }
 
 /// Dies with a shell that goes when its link does, or an attach that starts a new one: the
-/// command sent before the drop finishes after it, and its output is there for the next client.
+/// command sent before the drop finishes after it, and its output is there for the next link.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_output() -> TestResult {
-    let mut host = host("yi-pty-drop")?;
+    let mut host = host("yp-drop")?;
     let mut seen = Seen::default();
     let terminal = open(&mut host, &mut seen)?;
-    type_in(
-        &mut host,
-        &mut seen,
-        &terminal,
-        "echo $$ > shell.pid; sleep 2; echo late-$((6*7)) > late\n",
-    )?;
+    let line = "echo $$ > shell.pid; sleep 2; echo late-$((6*7)) > late\n";
+    type_in(&mut host, &mut seen, &terminal, line)?;
     let shell = pid_in(&host.root, "shell.pid")?;
-    host.client = DaemonClient::connect(&host.socket)?;
+    host.device = Device::joined(&host.pair)?;
     assert!(
         !host.root.join("late").exists(),
         "the link dropped mid-command"
@@ -258,26 +317,24 @@ fn a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_outpu
         host.root.join("late").exists()
     })?;
     assert!(alive(&shell), "the shell outlives its link");
-    host.client
-        .request("i", "initialize", json!({"protocolVersion": 2}))?;
     let resume = json!({"sessionId": host.session, "cwd": host.root});
-    host.client.request("r", "session/resume", resume)?;
+    host.device.request("r", "session/resume", resume)?;
     let again = json!({"sessionId": host.session, "terminalId": terminal, "after": seen.next});
     let mut later = Seen {
         next: seen.next,
         ..Seen::default()
     };
     let opened = ask(
-        &mut host.client,
+        &mut host.device,
         &mut later,
         &terminal,
         "_yi/pty_open",
         again,
     )?;
     assert_eq!(
-        opened["result"]["terminalId"],
-        terminal.as_str(),
-        "{opened}"
+        opened["result"],
+        json!({"terminalId": terminal, "seq": seen.next}),
+        "found, not started"
     );
     type_in(
         &mut host,
@@ -285,14 +342,9 @@ fn a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_outpu
         &terminal,
         "echo $$ > again.pid; cat late\n",
     )?;
-    while !later.text().contains("late-42") {
-        let frames = host
-            .client
-            .read_until(|frame| frame["method"] == "_yi/pty")?;
-        frames
-            .iter()
-            .try_for_each(|frame| later.take(frame, &terminal))?;
-    }
+    read_on(&mut host, &mut later, &terminal, |seen| {
+        seen.text().contains("late-42")
+    })?;
     assert_eq!(
         pid_in(&host.root, "again.pid")?,
         shell,
@@ -301,16 +353,15 @@ fn a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_outpu
     Ok(())
 }
 
-/// Dies with a shell for any connection that can name a session: a client that never joined the
-/// session is refused each verb, and its refused input reaches no shell.
+/// Dies with a shell for any connection that can name a session: the device's own second
+/// connection, not attached, is refused each verb, and its refused input reaches no shell.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_client_not_attached_to_a_session_is_refused_a_terminal_on_it() -> TestResult {
-    let mut host = host("yi-pty-refuse")?;
+fn a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it() -> TestResult {
+    let mut host = host("yp-refuse")?;
     let mut seen = Seen::default();
     let terminal = open(&mut host, &mut seen)?;
-    let mut stranger = DaemonClient::connect(&host.socket)?;
-    stranger.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let mut stranger = Device::joined(&host.pair)?;
     let typed = base64(b"touch stolen\n");
     for (method, extra) in [
         ("_yi/pty_open", json!({})),
@@ -331,7 +382,7 @@ fn a_client_not_attached_to_a_session_is_refused_a_terminal_on_it() -> TestResul
         assert_eq!(answer["error"]["code"], -32002, "{method}: {answer}");
         let why = answer["error"]["message"].as_str().unwrap_or_default();
         assert!(
-            why.contains("not attached") && why.contains("resume the session first"),
+            why.contains("is not attached to") && why.contains("resume the session first"),
             "{why}"
         );
     }
@@ -351,40 +402,112 @@ fn a_client_not_attached_to_a_session_is_refused_a_terminal_on_it() -> TestResul
     Ok(())
 }
 
-/// Dies with a fifth shell on one session, or a cap that does not say itself.
+/// Dies with the person's shell handed to whatever reaches the daemon's own socket: a client on
+/// this machine, attached to the very session, is refused by name and types into nothing.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_session_holds_four_terminals_and_the_fifth_is_refused_by_name() -> TestResult {
-    let mut host = host("yi-pty-cap")?;
+fn a_client_on_the_hosts_own_socket_is_refused_a_terminal_even_when_attached() -> TestResult {
+    let mut host = host("yp-local")?;
     let mut seen = Seen::default();
-    let held = (0..4)
-        .map(|_| open(&mut host, &mut seen))
-        .collect::<Result<Vec<_>, _>>()?;
-    let asked = json!({"sessionId": host.session});
-    let fifth = host.client.request("5", "_yi/pty_open", asked.clone())?;
-    let why = fifth["error"]["message"].as_str().unwrap_or_default();
+    let terminal = open(&mut host, &mut seen)?;
+    let mut local = DaemonClient::connect(Path::new(&host.pair.socket))?;
+    local.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": host.session, "cwd": host.root});
+    let joined = local.request("r", "session/resume", resume)?;
     assert!(
-        why.contains("already holds 4 terminals") && why.contains("_yi/pty_close"),
-        "{fifth}"
+        joined.get("result").is_some(),
+        "the local client did not attach: {joined}"
     );
-    let close = json!({"sessionId": host.session, "terminalId": held[0]});
-    host.client.request("c", "_yi/pty_close", close)?;
-    let again = host.client.request("6", "_yi/pty_open", asked)?;
+    let typed = base64(b"touch stolen\n");
+    for (method, extra) in [
+        ("_yi/pty_open", json!({})),
+        ("_yi/pty_open", json!({"terminalId": terminal, "after": 0})),
+        (
+            "_yi/pty_input",
+            json!({"terminalId": terminal, "data": typed}),
+        ),
+        ("_yi/pty_close", json!({"terminalId": terminal})),
+    ] {
+        let mut asked = extra;
+        asked["sessionId"] = json!(host.session);
+        let answer = local.request("x", method, asked)?;
+        assert_eq!(answer["error"]["code"], -32002, "{method}: {answer}");
+        let why = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            why.contains("refused for a client on this machine's own socket"),
+            "{why}"
+        );
+    }
+    type_in(
+        &mut host,
+        &mut seen,
+        &terminal,
+        "echo still-$((6*7)) > mine\n",
+    )?;
+    wait_for("the device's shell to answer", || {
+        host.root.join("mine").exists()
+    })?;
     assert!(
-        again["result"]["terminalId"].is_string(),
-        "a closed shell frees its place: {again}"
+        !host.root.join("stolen").exists(),
+        "a local client's input ran"
     );
     Ok(())
 }
 
-/// Dies with a shell left behind by a closed session: a job that ignores its hangup goes too.
+/// Dies with a fifth shell on one session, a cap that does not say itself, or a shell that left
+/// (`exit`) still holding its place: its end is said, its pid is gone, and the next open fits.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_closed_session_takes_its_shell_and_a_job_that_ignores_hangup() -> TestResult {
-    let mut host = host("yi-pty-close")?;
+fn a_session_holds_four_terminals_and_one_that_exits_frees_its_place_at_once() -> TestResult {
+    let mut host = host("yp-cap")?;
+    let held = (0..4)
+        .map(|_| open(&mut host, &mut Seen::default()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let asked = json!({"sessionId": host.session});
+    let fifth = host.device.request("5", "_yi/pty_open", asked.clone())?;
+    let why = fifth["error"]["message"].as_str().unwrap_or_default();
+    let said = format!(
+        "session {} already holds 4 terminals, the most one session may (PER_SESSION = 4); \
+         close one with _yi/pty_close first",
+        host.session
+    );
+    assert_eq!(why, said);
+    let last = &held[3];
+    let line = base64(b"echo $$ > leaving.pid; echo bye-$((6*7)); exit\n");
+    let typed = json!({"sessionId": host.session, "terminalId": last, "data": line});
+    host.device.send("t", "_yi/pty_input", typed)?;
+    let shell = pid_in(&host.root, "leaving.pid")?;
+    let of_last =
+        |frame: &Value| frame["method"] == "_yi/pty" && frame["params"]["terminalId"] == **last;
+    let frames = host
+        .device
+        .read_until(|frame| of_last(frame) && frame["params"]["ended"] == true)?;
+    let said: Vec<u8> = (frames.iter().filter(|frame| of_last(frame)))
+        .flat_map(|frame| bytes(frame["params"]["data"].as_str().unwrap_or_default()))
+        .collect();
+    let said = String::from_utf8_lossy(&said);
+    assert!(
+        said.contains("bye-42"),
+        "its last output came before its end: {said}"
+    );
+    wait_for("the exited shell to be reaped", || !alive(&shell))?;
+    let next = host.device.request("6", "_yi/pty_open", asked)?;
+    assert_eq!(
+        next["result"]["started"], true,
+        "an exited shell frees its place: {next}"
+    );
+    Ok(())
+}
+
+/// Dies with a process left behind by a closed session: the shell, a job in front and a job
+/// behind (`&`) that both ignore their hangup all go.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_closed_session_takes_its_shell_and_every_job_that_ignores_hangup() -> TestResult {
+    let mut host = host("yp-close")?;
     let pids = stubborn(&mut host)?;
-    host.client
-        .request("c", "session/close", json!({"sessionId": host.session}))?;
+    let close = json!({"sessionId": host.session});
+    host.device.request("c", "session/close", close)?;
     gone(&pids)
 }
 
@@ -392,22 +515,58 @@ fn a_closed_session_takes_its_shell_and_a_job_that_ignores_hangup() -> TestResul
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_stopped_daemon_leaves_no_shell_behind() -> TestResult {
-    let mut host = host("yi-pty-stop")?;
+    let mut host = host("yp-stop")?;
     let pids = stubborn(&mut host)?;
-    signal(&host.daemon.0.id().to_string(), "TERM")?;
-    let daemon: &mut Child = &mut host.daemon.0;
+    let daemon = &mut host.pair.guards[1].0;
+    signal(&daemon.id().to_string(), "TERM")?;
     assert_eq!(exit_within(daemon, Duration::from_secs(20))?, Some(0));
     gone(&pids)
 }
 
-/// Dies with a shell that outlives its worker: a session whose worker exits has ended.
+/// Dies with a shell that outlives its worker, or one put back behind the person: once the
+/// worker exits the shell is gone, an open that reads on is refused, and a plain open says it
+/// started a new one.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_worker_that_exits_takes_its_sessions_shells() -> TestResult {
-    let mut host = host("yi-pty-worker")?;
+fn a_worker_that_exits_takes_its_shells_and_a_reopen_starts_none_unasked() -> TestResult {
+    let mut host = host("yp-worker")?;
     let pids = stubborn(&mut host)?;
     let workers = crate::serve_daemon::worker_pids(&host.root)?;
-    let worker = workers.first().ok_or("no worker")?;
-    signal(worker, "KILL")?;
+    signal(workers.first().ok_or("no worker")?, "KILL")?;
+    gone(&pids)?;
+    let resume = json!({"sessionId": host.session, "cwd": host.root});
+    host.device.request("r", "session/resume", resume)?;
+    let reads_on = json!({"sessionId": host.session, "terminalId": "t1", "after": 5});
+    let refused = host.device.request("a", "_yi/pty_open", reads_on)?;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    let said =
+        "terminal \"t1\" has ended on the host; open it without `after` to start a new shell";
+    assert_eq!(why, said, "{refused}");
+    let mut seen = Seen::default();
+    let plain = json!({"sessionId": host.session, "terminalId": "t1"});
+    let opened = ask(&mut host.device, &mut seen, "t1", "_yi/pty_open", plain)?;
+    assert_eq!(opened["result"]["started"], true, "{opened}");
+    type_in(&mut host, &mut seen, "t1", "echo $$ > new.pid\n")?;
+    assert_ne!(
+        pid_in(&host.root, "new.pid")?,
+        pids[0],
+        "a new shell, said as one"
+    );
+    Ok(())
+}
+
+/// Dies with an unpaired device's command still running on the host: `yi daemon unpair` ends
+/// that device's shell and its jobs at once, not when its session or the daemon next ends.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn unpairing_a_device_kills_the_command_it_started() -> TestResult {
+    let mut host = host("yp-unpair")?;
+    let pids = stubborn(&mut host)?;
+    let (name, socket) = (host.pair.name.clone(), host.pair.socket.clone());
+    let said = run(
+        &host.pair.host,
+        &["daemon", "unpair", &name, "--socket", &socket],
+    )?;
+    assert!(said.contains(&format!("unpaired {name}")), "{said}");
     gone(&pids)
 }

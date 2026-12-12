@@ -930,5 +930,6 @@ daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_sp
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_output` (T2)
-daemon (ACP-router supervisor + worker/root) | `serve_pty::a_client_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_client_on_the_hosts_own_socket_is_refused_a_terminal_even_when_attached` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::unpairing_a_device_kills_the_command_it_started` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
