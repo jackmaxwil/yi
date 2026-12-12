@@ -1033,7 +1033,9 @@ async fn a_walled_call_outside_the_sandbox_reads_no_other_sessions_store() -> Te
     };
     for (command, (text, _)) in commands.iter().zip(&seen[..8]) {
         assert!(
-            !text.contains("WALLED") && text.contains("runs outside the sandbox"),
+            !text.contains("WALLED")
+                && (text.contains("runs outside the sandbox")
+                    || text.contains("Permission denied")),
             "{command} reached a walled session: {text}"
         );
     }

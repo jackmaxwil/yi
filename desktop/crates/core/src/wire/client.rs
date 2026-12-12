@@ -55,8 +55,8 @@ pub trait Link: Send {
     /// The error is what the app is told while there is no connection.
     fn open(&mut self) -> Result<Stream, Down>;
 
-    /// The host's name when the link reaches another machine, a Unix socket forwarded from one
-    /// included; none for this machine's own daemon. No default: far fails toward sending late.
+    /// The host's name when the link reaches another machine, a forwarded socket included;
+    /// none for this machine's own daemon. No default: far fails toward sending late.
     fn far(&self) -> Option<String>;
 }
 
@@ -137,7 +137,7 @@ impl Link for UnixLink {
         })
     }
 
-    /// The socket the daemon on this machine listens on.
+    /// The socket the daemon on this machine listens on; a forwarded socket overrides far.
     fn far(&self) -> Option<String> {
         None
     }

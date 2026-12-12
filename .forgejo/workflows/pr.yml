@@ -134,6 +134,7 @@ jobs:
           FORGEJO_REPOSITORY: ${{ github.repository }}
           FORGEJO_PR: ${{ github.event.pull_request.number }}
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_EXTERNAL: ${{ contains(github.event.pull_request.labels.*.name, 'external') }}
         run: python3 scripts/guardrails/check_pr_metadata.py
       # Was its own `size-report` job: a whole runner slot and clone for a
       # few seconds of python. Runs even when the title check above fails.

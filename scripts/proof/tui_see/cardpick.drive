@@ -1,0 +1,4 @@
+#! solo --size 100x30 --seed scripts/proof/tui_see/cardpick.jsonl
+wait-frame 6000 211 passed
+snap card
+quit

@@ -1,4 +1,5 @@
 ---
+version: 0.1422.0
 issue: Closes #2836
 ---
 The phone app keeps the last state of each opened session and shows it with no link, read only,

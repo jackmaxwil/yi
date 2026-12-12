@@ -4,7 +4,8 @@ wait-frame 5000 faux-1
 tick 1
 type plan the greet change
 key enter
-wait-frame 30000 run the greeter (dropped
+wait-frame 30000 Dropped  run the greeter
+snap drops
 wait-frame 30000 Composing
 tick 8000
 wait-idle 30000
