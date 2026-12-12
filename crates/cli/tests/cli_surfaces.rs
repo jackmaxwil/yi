@@ -1280,12 +1280,12 @@ fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
         stdout(&allowed)
     );
 
-    let asked = workspace.yi(&["gate", "rm -rf target"])?;
-    assert_eq!(asked.status.code(), Some(1));
+    let refused = workspace.yi(&["gate", "rm -rf target"])?;
+    assert_eq!(refused.status.code(), Some(1));
     assert!(
-        stdout(&asked).starts_with("auto: ask"),
+        stdout(&refused).starts_with("auto: deny"),
         "{}",
-        stdout(&asked)
+        stdout(&refused)
     );
 
     let denied = workspace.yi(&["gate", "rm -rf /"])?;
@@ -1306,7 +1306,7 @@ fn gate_json_names_every_segment_and_its_class() -> TestResult {
     let workspace = Workspace::new("gate-json")?;
     let out = workspace.yi(&["gate", "--json", "cargo test && rm -rf target"])?;
     let report: Value = serde_json::from_str(&stdout(&out))?;
-    assert_eq!(report["decision"], "ask");
+    assert_eq!(report["decision"], "deny");
     assert_eq!(report["mode"], "auto");
     assert_eq!(report["unparsed"], false);
     let segments = report["segments"].as_array().ok_or("segments")?;
@@ -4174,7 +4174,7 @@ fn the_gate_says_what_a_desktop_command_would_do() -> TestResult {
     let workspace = Workspace::new("yi-gate-desktop")?;
     for (command, first_line) in [
         ("agent-desktop status", "auto: allow"),
-        ("agent-desktop snapshot --app TextEdit -i", "auto: ask"),
+        ("agent-desktop snapshot --app TextEdit -i", "auto: deny"),
         ("agent-desktop press cmd+q", "auto: deny"),
         ("agent-desktop session start --cursor", "auto: allow"),
         ("agent-desktop snapshot --app Safari", "auto: deny"),
@@ -4207,9 +4207,9 @@ fn the_gate_says_what_a_browser_command_would_do() -> TestResult {
         ("agent-browser open http://localhost:3000", "auto: allow"),
         (
             "agent-browser --session web open https://x.dev",
-            "auto: ask",
+            "auto: deny",
         ),
-        ("agent-browser read https://x.dev", "auto: ask"),
+        ("agent-browser read https://x.dev", "auto: deny"),
         ("agent-browser connect 9222", "auto: deny"),
         ("agent-browser --headed open x", "auto: deny"),
     ] {
@@ -4217,13 +4217,9 @@ fn the_gate_says_what_a_browser_command_would_do() -> TestResult {
         let shown = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_eq!(shown.lines().next(), Some(first_line), "{command}: {shown}");
     }
-    // Contained where the host has a sandbox and asked where it has none, never let out.
     let prefixed = workspace.yi(&["gate", "X=1 agent-browser open x"])?;
     let shown = String::from_utf8_lossy(&prefixed.stdout).into_owned();
-    assert!(
-        matches!(shown.lines().next(), Some("auto: contain" | "auto: ask")),
-        "{shown}"
-    );
+    assert!(shown.starts_with("auto: uncertain"), "{shown}");
     Ok(())
 }
 

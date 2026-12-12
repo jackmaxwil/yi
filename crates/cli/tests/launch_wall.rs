@@ -81,6 +81,14 @@ impl Rig {
             _ => Err(format!("one lane expected, found {slots:?}").into()),
         }
     }
+
+    fn allow_shell(&self) -> TestResult {
+        let path = self.home.join(".yi/config.json");
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+        config["permissions"]["allow"] = json!(["bash *"]);
+        std::fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+        Ok(())
+    }
 }
 
 struct Ran {
@@ -97,7 +105,9 @@ impl Rig {
             calls,
         )
     }
-
+    fn ask_probe(&self, flags: &[&str], calls: &[(&str, Value)]) -> Result<Ran, Box<dyn Error>> {
+        self.ask(&[flags, &["--allow", "bash *"]].concat(), calls)
+    }
     /// One `yi ask` working where `place` says, whose stand-in model makes `calls`, one per
     /// turn, then answers `done`.
     fn ask_in(
@@ -1010,6 +1020,7 @@ fn a_repository_whose_git_folder_is_elsewhere_works_here_and_refuses_a_lane() ->
 #[test]
 fn a_worktree_ask_from_a_subfolder_walls_and_scopes_it_in_both_trees() -> TestResult {
     let mut rig = rig("worktree-sub")?;
+    rig.allow_shell()?;
     std::fs::create_dir_all(rig.project.join("sub"))?;
     std::fs::write(rig.project.join("sub/keep"), "k\n")?;
     git_in(&rig.project, &["add", "sub"])?;
@@ -1162,6 +1173,7 @@ fn in_lane(rig: &Rig, name: &str) -> Result<Option<PathBuf>, Box<dyn Error>> {
 #[test]
 fn a_lane_copy_git_holds_refuses_the_launch() -> TestResult {
     let mut rig = rig("lane-staged")?;
+    rig.allow_shell()?;
     rig.lane = true;
     let stage = (
         "bash",
@@ -1443,6 +1455,7 @@ fn a_walled_folder_takes_no_write_by_a_path_its_text_does_not_show() -> TestResu
         ("read", json!({"path": "README.md"})),
     ];
     let rig = rig("built-path")?;
+    rig.allow_shell()?;
     let walled = rig.ask(&["--deny-write", "docs"], &calls)?;
     assert_eq!(walled.code, Some(0), "{}", walled.stderr);
     let said = &walled.stdout;
@@ -1526,7 +1539,8 @@ fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
         ("read", json!({"path": "README.md"})),
     ];
     let rig = scope_rig("scoped-shell")?;
-    let scoped = rig.ask(&["--scope", "docs/sub/**"], &calls)?;
+    rig.allow_shell()?;
+    let scoped = rig.ask_probe(&["--scope", "docs/sub/**"], &calls)?;
     scope_held(&rig, &scoped)?;
     // A folder beside the tree that holds nothing closed takes the probe, so only the rule keeping
     // an open folder in place refuses the move; on Linux one holding the tree takes no new entry.
@@ -1536,7 +1550,7 @@ fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
         "mkdir {away}/probe; echo \"probe:$?\"; mv docs/sub {away}/sub; echo \"away:$?\"",
         away = away.display()
     );
-    let mover = rig.ask(&["--continue"], &shell_calls(&[&moved]))?;
+    let mover = rig.ask_probe(&["--continue"], &shell_calls(&[&moved]))?;
     let said = &mover.stdout;
     assert!(
         said.contains("probe:0"),
@@ -1547,7 +1561,7 @@ fn a_scoped_shell_writes_nothing_outside_its_scope() -> TestResult {
         rig.project.join("docs/sub").is_dir(),
         "the scope moved away: {said}"
     );
-    let open = rig.ask(&[], &calls)?;
+    let open = rig.ask_probe(&[], &calls)?;
     for (step, landed) in SCOPE_LANDINGS {
         assert!(
             open.stdout.contains(&format!("{step}:0")) && rig.project.join(landed).exists(),
@@ -1567,10 +1581,14 @@ fn a_reopened_scoped_shell_still_writes_nothing_outside_its_scope() -> TestResul
         ("read", json!({"path": "README.md"})),
     ];
     let rig = scope_rig("scoped-reopen")?;
-    assert_eq!(rig.ask(&["--scope", "docs/sub/**"], &[])?.code, Some(0));
+    rig.allow_shell()?;
+    assert_eq!(
+        rig.ask_probe(&["--scope", "docs/sub/**"], &[])?.code,
+        Some(0)
+    );
     let id = session_id(&rig.sessions)?;
     for words in [&["--continue"][..], &["--session", &id]] {
-        let ran = rig.ask(words, &calls)?;
+        let ran = rig.ask_probe(words, &calls)?;
         scope_held(&rig, &ran)?;
         std::fs::remove_file(rig.project.join("docs/sub/inside"))?;
     }
@@ -1583,6 +1601,7 @@ fn a_reopened_scoped_shell_still_writes_nothing_outside_its_scope() -> TestResul
 #[test]
 fn a_deny_write_inside_a_scope_still_denies_the_shell() -> TestResult {
     let rig = rig("scope-and-wall")?;
+    rig.allow_shell()?;
     std::fs::create_dir_all(rig.project.join("docs/sub"))?;
     std::fs::write(rig.project.join("docs/kept.md"), "")?;
     let attack =
@@ -1591,7 +1610,7 @@ fn a_deny_write_inside_a_scope_still_denies_the_shell() -> TestResult {
         ("bash", json!({ "command": attack })),
         ("read", json!({"path": "README.md"})),
     ];
-    let ran = rig.ask(&["--scope", "docs/**", "--deny-write", "docs/sub"], &calls)?;
+    let ran = rig.ask_probe(&["--scope", "docs/**", "--deny-write", "docs/sub"], &calls)?;
     let said = &ran.stdout;
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(
@@ -1736,7 +1755,8 @@ fn a_link_in_a_middle_component_opens_nothing() -> TestResult {
 fn a_scope_naming_the_tree_root_opens_nothing_to_the_shell() -> TestResult {
     let attack = "touch top; echo \"top:$?\"; g=.gi; g=${g}t; touch $g/p; echo \"git:$?\"";
     let rig = rig("root-spelling")?;
-    let ran = rig.ask(&["--scope", "."], &shell_calls(&[attack]))?;
+    rig.allow_shell()?;
+    let ran = rig.ask_probe(&["--scope", "."], &shell_calls(&[attack]))?;
     assert!(ran.stdout.contains("top:"), "{}", ran.stdout);
     for landed in ["top", ".git/p"] {
         assert!(!rig.project.join(landed).exists(), "{}", ran.stdout);
@@ -1746,7 +1766,7 @@ fn a_scope_naming_the_tree_root_opens_nothing_to_the_shell() -> TestResult {
         ("./", "is not relative to the working directory"),
         ("docs/..", "climbs out of it with `..`"),
     ] {
-        let refused = rig.ask(&["--scope", spelling], &shell_calls(&[attack]))?;
+        let refused = rig.ask_probe(&["--scope", spelling], &shell_calls(&[attack]))?;
         assert_eq!(refused.code, Some(2), "{spelling:?}: {}", refused.stderr);
         assert!(
             refused.stderr.contains("scope: ") && refused.stderr.contains(why),
@@ -1754,7 +1774,7 @@ fn a_scope_naming_the_tree_root_opens_nothing_to_the_shell() -> TestResult {
             refused.stderr
         );
     }
-    let ran = rig.ask(&["--scope", "**"], &shell_calls(&[attack]))?;
+    let ran = rig.ask_probe(&["--scope", "**"], &shell_calls(&[attack]))?;
     assert!(rig.project.join("top").exists(), "{}", ran.stdout);
     Ok(())
 }
@@ -1792,16 +1812,17 @@ fn a_scope_binds_under_yolo_as_a_wall_does() -> TestResult {
 #[test]
 fn a_scoped_shell_cannot_write_the_shared_caches() -> TestResult {
     let rig = rig("scope-caches")?;
+    rig.allow_shell()?;
     std::fs::create_dir_all(rig.home.join(".npm"))?;
     let calls = shell_calls(&["touch ~/.npm/poison; echo \"npm:$?\""]);
-    let ran = rig.ask(&["--scope", "docs/**"], &calls)?;
+    let ran = rig.ask_probe(&["--scope", "docs/**"], &calls)?;
     assert!(!rig.home.join(".npm/poison").exists(), "{}", ran.stdout);
     assert!(
         ran.stdout.contains("cannot download a new dependency"),
         "{}",
         ran.stdout
     );
-    let open = rig.ask(&[], &calls)?;
+    let open = rig.ask_probe(&[], &calls)?;
     assert!(rig.home.join(".npm/poison").exists(), "{}", open.stdout);
     Ok(())
 }
@@ -1898,6 +1919,7 @@ mod seatbelt {
     #[test]
     fn a_launch_walled_ask_shell_reaches_nothing_its_flags_wall() -> TestResult {
         let rig = rig("shell")?;
+        rig.allow_shell()?;
         let (port, seen) = crate::gateway::serve(|_| ("text/plain", "SERVED".to_owned()))?;
         let site = format!("http://127.0.0.1:{port}/");
         let flags = [
@@ -1910,11 +1932,10 @@ mod seatbelt {
         ];
         let calls = [
             bash("cat .env; echo x > docs/y; true"),
-            bash(&format!(
-                "curl -s --noproxy '*' {site}; curl -s {site}; true"
-            )),
+            bash(&format!("curl -s --noproxy '*' {site}")),
+            bash(&format!("curl -s {site}")),
         ];
-        let walled = rig.ask(&flags, &calls)?;
+        let walled = rig.ask_probe(&flags, &calls)?;
         assert_eq!(walled.code, Some(0), "{}", walled.stderr);
         assert!(!walled.stdout.contains("SECRET"), "{}", walled.stdout);
         assert!(
@@ -1927,7 +1948,7 @@ mod seatbelt {
             "the walled service was reached: {}",
             walled.stdout
         );
-        let open = rig.ask(&[], &calls)?;
+        let open = rig.ask_probe(&["--yolo"], &calls)?;
         assert!(
             open.stdout.contains("SECRET") && hit(&seen)? > 0,
             "{}",
@@ -1941,6 +1962,7 @@ mod seatbelt {
     #[test]
     fn a_lane_walled_ask_reaches_neither_copy_from_a_shell_or_a_tool() -> TestResult {
         let mut rig = rig("lane-shell")?;
+        rig.allow_shell()?;
         rig.lane = true;
         let seed = bash("printf 'LANE SECRET' > .env; mkdir -p docs");
         assert_eq!(rig.ask(&[], &[seed])?.code, Some(0));
@@ -2216,6 +2238,7 @@ fn a_launch_wall_holds_in_a_sibling_lane_slot() -> TestResult {
 #[test]
 fn an_unwalled_session_still_reaches_a_sibling_lane_slot() -> TestResult {
     let (rig, slot) = slotted("sibling-open")?;
+    rig.allow_shell()?;
     let tools = rig.ask(&["--yolo"], &tool_calls(&slot))?;
     assert_eq!(reached(&slot, &tools)?, (true, true), "{}", tools.stdout);
     if !yi_tools::Sandbox::available() {
@@ -2307,6 +2330,7 @@ fn a_reopened_wall_holds_in_a_slot_made_since() -> TestResult {
 #[test]
 fn a_launch_wall_holds_in_a_fork_tree_and_a_persons_worktree() -> TestResult {
     let rig = tracked("fork-tree")?;
+    rig.allow_shell()?;
     for tree in [rig.home.join(".yi/forks/kid"), rig.dir.join("other")] {
         let at = tree.display().to_string();
         let branch = format!(
@@ -2498,9 +2522,9 @@ fn a_command_the_model_runs_reads_no_key_off_yi() -> TestResult {
     // Invariant: macOS has no attribute that keeps a process's arguments from its own user, so an
     // uncontained shell there reads them with `ps eww`; Seatbelt denies it to a contained one.
     let modes: &[&[&str]] = if cfg!(target_os = "linux") {
-        &[&[], &["--yolo"]]
+        &[&["--allow", "bash *"], &["--yolo"]]
     } else {
-        &[&[]]
+        &[&["--allow", "bash *"]]
     };
     for mode in modes {
         let _ = std::fs::remove_file(rig.project.join("probe.txt"));

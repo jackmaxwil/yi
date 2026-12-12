@@ -486,13 +486,12 @@ fn framed(
     };
     let from = shown.len().saturating_sub(keep);
     let (above, tail) = shown.split_at_checked(from).unwrap_or((shown, &[]));
-    let omitted = above.iter().find_map(|row| {
-        let hidden = row.strip_prefix("… ")?.strip_suffix(" more lines")?;
-        hidden.parse::<usize>().ok()?.checked_sub(1)
-    });
+    let omitted = above
+        .iter()
+        .find_map(|row| crate::transcript::hidden_count(row)?.checked_sub(1));
     let hidden = above.len().saturating_add(omitted.unwrap_or(0));
     if hidden > 0 && keep > 0 {
-        let more = format!("… {hidden} more lines");
+        let more = crate::transcript::hidden_notice(hidden);
         rows.push(Line::from(Span::styled(more, theme.dim_style())));
     }
     let inner = width.saturating_sub(INDENT.len()).max(1);
