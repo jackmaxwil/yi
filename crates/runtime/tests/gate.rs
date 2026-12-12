@@ -16,7 +16,7 @@ fn ask() -> Decision {
 #[test]
 fn a_detached_childs_ask_compiles_to_deny_and_an_attached_ones_stays_a_question()
 -> Result<(), String> {
-    let Decision::Deny { reason } = compile_ask(ask(), false) else {
+    let Decision::Deny { reason, .. } = compile_ask(ask(), false) else {
         return Err("a detached child's ask must be denied".to_owned());
     };
     assert!(

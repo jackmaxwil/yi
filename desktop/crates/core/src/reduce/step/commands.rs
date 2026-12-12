@@ -10,12 +10,17 @@ use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
 use crate::reduce::state::{Asked, Later, Link, Wire};
+use crate::reduce::step::rewrite;
+use crate::reduce::step::suggest::Suggestion;
 use crate::reduce::threads::Thread;
 use crate::wire::replay::Sync;
 use crate::wire::request::{self, Request, RequestId};
 
 /// A new thread in the folder a `place` address names; the text, if any, is its first prompt.
 pub const NEW: CommandId = CommandId("thread.new");
+/// Aimed at a project's `place`: the next new thread there works in the checkout the text
+/// names, on its branch and with no checkout of its own; no text drops the pick.
+pub const CHECKOUT: CommandId = CommandId("thread.checkout");
 /// A view starts showing a thread: it is resumed once, however many views show it.
 pub const OPEN: CommandId = CommandId("thread.open");
 /// A view stops showing a thread; when the last one does, its asks are answered `cancelled`.
@@ -32,6 +37,10 @@ pub const STEER: CommandId = CommandId("thread.steer");
 pub const SLASH: CommandId = CommandId("thread.slash");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
+/// Takes the next prompt Yi offered away: shown, taken or typed over.
+pub const SUGGEST_DROP: CommandId = CommandId("thread.suggest-drop");
+/// The text is [`rewrite::rewrite_text`]: a length word, a space, then the draft to rewrite.
+pub const REWRITE: CommandId = CommandId("thread.rewrite");
 /// Pins a thread, or takes its pin off.
 pub const PIN: CommandId = CommandId("thread.pin");
 pub const SEEN: CommandId = CommandId("thread.seen");
@@ -39,6 +48,10 @@ pub const SEEN: CommandId = CommandId("thread.seen");
 pub const FORK: CommandId = CommandId("thread.fork");
 /// Back to before a message; the text `files` puts the files back too.
 pub const REWIND: CommandId = CommandId("thread.rewind");
+/// Asks for the thread's plan ledger, which `/plantree` draws.
+pub const PLAN_READ: CommandId = CommandId("thread.plan-read");
+/// The text is a note this app puts in the thread itself, as it shows a slash line's answer.
+pub const SAY: CommandId = CommandId("thread.say");
 pub const ALLOW: CommandId = CommandId("approval.allow");
 pub const ALWAYS: CommandId = CommandId("approval.always");
 pub const DENY: CommandId = CommandId("approval.deny");
@@ -86,7 +99,7 @@ pub const COMMANDS: &[Command] = &[
     row(NEW, "New Chat", Some("cmd+n"), &[Kind::Place]),
     row(OPEN, "Open Thread", None, &[Kind::Thread]),
     row(CANCEL, "Stop", None, &[Kind::Thread]),
-    row(PIN, "Pin Thread", None, &[Kind::Thread]),
+    row(PIN, "Pin Thread", Some("cmd+shift+p"), &[Kind::Thread]),
     row(SEEN, "Mark as Seen", None, &[Kind::Thread]),
     row(FORK, "Fork from Here", None, &[Kind::Message]),
     row(REWIND, "Rewind to Here", None, &[Kind::Message]),
@@ -160,9 +173,21 @@ impl Wire {
         match run.command {
             NEW => {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
-                    let id = self.call(request::NEW, request::new_thread(cwd), at, out);
+                    let picked = self.checkout.take().filter(|(project, _)| project == cwd);
+                    let params = match picked {
+                        Some((_, checkout)) => request::new_here(&checkout),
+                        None => request::new_thread(cwd),
+                    };
+                    let id = self.call(request::NEW, params, at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
-                    self.first_prompt(&id, first);
+                    let set = std::mem::take(&mut self.starting);
+                    self.first_prompt(&id, first, set);
+                }
+            }
+            CHECKOUT => {
+                if let Some(project) = aimed(&run.target, Kind::Place) {
+                    let picked = text.map(|path| (project.to_owned(), path.to_owned()));
+                    self.checkout = picked;
                 }
             }
             RECONNECT => {
@@ -181,6 +206,8 @@ impl Wire {
                 }
             }
             SETTINGS_WRITE => {
+                // Invariant: a saved default may change what a new thread starts on; unknown again.
+                self.defaults.clear();
                 if let (Some(setting), Some(text)) = (aimed(&run.target, Kind::Setting), text) {
                     // A value that is not JSON is the text itself: `high`, not `"high"`.
                     let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));
@@ -226,6 +253,13 @@ impl Wire {
                 }
             }
             CHILD_ANSWER => self.answer_child(&run.target, text, at, out),
+            // Aimed at no thread: New chat's pick, kept for the thread its words make.
+            SET_OPTION if run.target == Target::App => {
+                if let Some((option, value)) = text.and_then(|text| text.split_once('=')) {
+                    self.starting.retain(|(kept, _)| kept != option);
+                    self.starting.push((option.to_owned(), value.to_owned()));
+                }
+            }
             _ => {
                 if let Some(thread) = aimed(&run.target, Kind::Thread).map(ThreadId::new) {
                     self.aim(run.command, &thread, text, attached, at, out);
@@ -248,6 +282,7 @@ impl Wire {
             (OPEN, _) => return self.open(thread, at, out),
             (CLOSE, _) => return self.close(thread, out),
             (PROMPT, Some(text)) => {
+                self.thread(thread).suggestion = Suggestion::Quiet;
                 let blocks = blocks(text, attached);
                 if self.busy(thread) {
                     let (thread, text) = (thread.clone(), text.to_owned());
@@ -273,6 +308,24 @@ impl Wire {
                 return self.release(at, out);
             }
             (SEEN, _) => (request::SEEN, request::of_thread(thread)),
+            (PLAN_READ, _) => (request::PLAN, request::of_thread(thread)),
+            (SAY, Some(text)) => {
+                if let Some(told) = self.threads.get_mut(thread) {
+                    told.answer(at, text.to_owned());
+                }
+                return;
+            }
+            (SUGGEST_DROP, _) => {
+                self.thread(thread).suggestion = Suggestion::Quiet;
+                return;
+            }
+            (REWRITE, Some(text)) => match rewrite::rewrite_params(thread, text) {
+                Some(params) => {
+                    self.thread(thread).rewritten = None;
+                    (request::REWRITE, params)
+                }
+                None => return,
+            },
             (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SET_OPTION, Some(text)) => match text.split_once('=') {
@@ -283,8 +336,10 @@ impl Wire {
                 None => return,
             },
             (PIN, _) => {
-                let pinned = self.threads.get(thread).and_then(|thread| thread.pinned);
-                (request::PIN, request::pin(thread, pinned.is_none()))
+                let known = self.threads.get(thread);
+                let pinned = known.and_then(|thread| thread.pinned);
+                let cwd = known.map_or("", |thread| thread.cwd.as_str());
+                (request::PIN, request::pin(thread, pinned.is_none(), cwd))
             }
             // A command this table lacks, or one that needs words and has none.
             _ => return,
@@ -363,12 +418,15 @@ impl Wire {
         self.call(request::CHILD_ANSWER, params, at, out);
     }
 
-    /// Remembers the prompt a new thread is to be given as soon as the server has made it.
-    fn first_prompt(&mut self, id: &RequestId, first: Vec<Value>) {
-        if let Some(Asked::New { first: slot, .. }) =
-            self.pending.get_mut(id).map(|pending| &mut pending.asked)
+    /// Remembers the options and prompt a new thread is given as soon as the server made it.
+    fn first_prompt(&mut self, id: &RequestId, first: Vec<Value>, set: Vec<(String, String)>) {
+        if let Some(Asked::New {
+            first: slot,
+            set: options,
+            ..
+        }) = self.pending.get_mut(id).map(|pending| &mut pending.asked)
         {
-            *slot = first;
+            (*slot, *options) = (first, set);
         }
     }
 }

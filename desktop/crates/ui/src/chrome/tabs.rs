@@ -132,7 +132,7 @@ pub fn icon_of(kind: PaneKind) -> &'static Icon {
         | PaneKind::IPython => &FILE,
         PaneKind::Agents => &BRANCH,
         PaneKind::Findings => &SHIELD,
-        PaneKind::Containers | PaneKind::Plugins | PaneKind::PluginKit => &PANEL,
+        PaneKind::Containers | PaneKind::Hosts | PaneKind::Plugins | PaneKind::PluginKit => &PANEL,
         PaneKind::Daemons => &PLAY,
         PaneKind::Debugger => &TARGET,
         PaneKind::Design

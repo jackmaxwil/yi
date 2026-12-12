@@ -10,7 +10,7 @@ use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Attribution};
 
 use crate::approval::{ApprovalView, AskChoice, AskRequest};
-use crate::cell::{Cell, TaskStatus, ToolCell, ToolStatus, TranscriptMode};
+use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use crate::colors::Theme;
 use crate::composer::Composer;
 use crate::focus::set_focus;
@@ -64,12 +64,15 @@ pub struct App {
     pub(crate) keymap: Keymap,
     pub(crate) scheduler: FrameScheduler,
     pub(crate) composer: Composer,
+    /// The completion rows the last paint drew: each rectangle and its row in the offer.
+    pub(crate) assist_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub(crate) bottom: Option<Bottom>,
     pub(crate) asked: Vec<crate::question::Question>,
     pub(crate) tree: Option<TreeView>,
     pub(crate) plan_tree: Option<crate::plantree::PlanTreeView>,
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
+    pub(crate) dropped_at: HashMap<crate::planpanel::DropKey, Option<Instant>>,
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
@@ -86,7 +89,9 @@ pub struct App {
     pub(crate) pending_summary: Option<yi_runtime::BranchStub>,
     pub(crate) pending_stop: Option<String>,
     pub(crate) pending_focus: Option<String>,
+    pub(crate) pending_open_session: Option<crate::hits::SessionAction>,
     pub(crate) clip_read: Option<ClipRead>,
+    pub(crate) model_discovery: Option<Receiver<Vec<yi_types::model::Model>>>,
     pub selection: crate::model::Selection,
     pub(crate) pending_repaint: bool,
     pub(crate) answer: AnswerTrack,
@@ -209,6 +214,7 @@ pub struct App {
 }
 
 mod asks;
+mod assist;
 mod bridge;
 mod children;
 mod command;
@@ -240,11 +246,13 @@ impl App {
             keymap,
             scheduler: FrameScheduler::default(),
             composer: Composer::default(),
+            assist_hits: Vec::new(),
             bottom: None,
             tree: None,
             plan_tree: None,
             plan_progress: None,
             todos: None,
+            dropped_at: HashMap::new(),
             plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
@@ -260,7 +268,9 @@ impl App {
             pending_summary: None,
             pending_stop: None,
             pending_focus: None,
+            pending_open_session: None,
             clip_read: None,
+            model_discovery: None,
             selection: crate::model::Selection::new(options.model.clone()),
             pending_repaint: false,
             answer: AnswerTrack::default(),
@@ -478,17 +488,6 @@ impl App {
 
     pub fn set_context_window(&mut self, size: u64) {
         self.options.context_window = size;
-    }
-
-    /// The HUD's plan and todo state, read from whichever port hosts this chat; the console
-    /// paints through `paint_pane`, which never saw the port, so its HUD stayed empty.
-    pub fn sync_port(&mut self, port: Option<&dyn SessionPort>) {
-        self.plan_progress = port.and_then(|port| port.plan_progress());
-        let todos = port.and_then(|port| port.todo_list());
-        if let Some(claims) = port.and_then(|port| port.claims(todos != self.todos)) {
-            self.claims = claims;
-        }
-        self.todos = todos;
     }
 
     pub fn mode(&self) -> TranscriptMode {
@@ -803,8 +802,15 @@ pub fn run_tui(
     theme: Option<&yi_types::config::ThemeConfig>,
 ) -> i32 {
     crate::highlight::prewarm();
-    let (ui_rx, cmd_tx, runtime_thread) =
-        spawn_runtime_bridge(runtime, &session, &host, ask_rx, Duration::from_millis(300));
+    let notice = options.start_notice.clone();
+    let (ui_rx, cmd_tx, runtime_thread) = spawn_runtime_bridge(
+        runtime,
+        &session,
+        &host,
+        ask_rx,
+        Duration::from_millis(300),
+        notice,
+    );
     let mut port = Arc::clone(&session);
 
     let mut writer = match term::terminal_writer() {
@@ -869,18 +875,15 @@ pub fn run_tui(
             .min(
                 app.reveal_wake()
                     .min(app.assist_wake())
-                    .min(app.suggest_wake()),
+                    .min(app.suggest_wake())
+                    .min(app.drops_wake()),
             )
             .min(
                 control
                     .as_ref()
                     .map_or(Duration::MAX, |_| crate::drive::CONTROL_POLL),
             );
-        let animating = app.running
-            || app
-                .tasks
-                .values()
-                .any(|state| state.cell.status == TaskStatus::Running);
+        let animating = app.animating();
         let orb_moving =
             app.kitty && app.orb_placement.is_some() && !app.orb.at_rest(app.orb_state());
         let mut timeout = if orb_moving {
@@ -919,7 +922,7 @@ pub fn run_tui(
         }
         crate::editor::process_pending_editor(&mut app, &mut terminal, true);
         crate::render::step_frame(&mut app, &mut terminal, Some(&port), &mut images);
-        let want_mouse = app.bottom_open();
+        let want_mouse = app.bottom_open() || app.has_actions();
         if want_mouse != mouse_captured {
             crate::term::set_mouse_capture(terminal.backend_mut(), want_mouse);
             mouse_captured = want_mouse;

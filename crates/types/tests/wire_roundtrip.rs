@@ -272,6 +272,32 @@ fn an_undo_checkpoint_recorded_before_after_still_round_trips_byte_identical()
     Ok(())
 }
 
+/// The `leaf` anchor is additive: an old line (no `leaf`) still decodes, a new line still decodes
+/// for a reader whose shape has no `leaf` field, and both re-emit the bytes they arrived as.
+#[test]
+fn a_checkpoint_with_a_leaf_anchor_round_trips_and_an_older_reader_still_accepts_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    struct OlderReader {
+        tree: String,
+        after: Option<String>,
+    }
+    let path = fixtures()?.join("checkpoint-turn-start-v1.json");
+    let stored = fs::read_to_string(path)?;
+    let data: yi_types::checkpoint::CheckpointData = serde_json::from_str(&stored)?;
+    assert_eq!(data.at, yi_types::checkpoint::CheckpointAt::TurnStart);
+    assert_eq!(data.leaf.as_deref(), Some("e_01H8ZQ"));
+    assert_eq!(serde_json::to_string(&data)?, stored.trim_end());
+    let older: OlderReader = serde_json::from_str(&stored)?;
+    assert_eq!(older.tree, data.tree);
+    assert_eq!(older.after, None);
+    let old = fs::read_to_string(fixtures()?.join("checkpoint-undo-v1.json"))?;
+    let before: yi_types::checkpoint::CheckpointData = serde_json::from_str(&old)?;
+    assert_eq!(before.leaf, None, "an old line decodes with no anchor");
+    assert_eq!(serde_json::to_string(&before)?, old.trim_end());
+    Ok(())
+}
+
 /// Dies with a session a newer build or Pi wrote refused whole: an unknown mutation kind, fact
 /// and entry type each decode to `Other`, re-emit as written, and keep their seq and parent.
 #[test]
@@ -741,4 +767,33 @@ fn a_setting_kind_this_build_does_not_know_round_trips_verbatim() -> Result<(), 
 fn a_known_event_kind_that_does_not_decode_is_an_error_not_other() {
     let broken = r#"{"type":"agent_end","messages":"not a list"}"#;
     assert!(serde_json::from_str::<yi_types::event::AgentEvent>(broken).is_err());
+}
+
+/// Written by `yi bind forge` in one checkout and `yi bind local` in another: `local` is this
+/// machine and any other word a host, byte for byte.
+#[test]
+fn client_bindings_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use yi_types::workspace::{Bindings, Home};
+    let stored = fs::read_to_string(fixtures()?.join("bindings-v1.json"))?;
+    let bindings: Bindings = serde_json::from_str(&stored)?;
+    let homes: Vec<&Home> = bindings.0.values().collect();
+    assert_eq!(homes, [&Home::Host("forge".into()), &Home::Local]);
+    assert_eq!(serde_json::to_string_pretty(&bindings)?, stored.trim_end());
+    Ok(())
+}
+
+/// Written by the same two binds on the daemon's side (the scratch prefix scrubbed): each
+/// workspace id maps to its checkout's absolute path on this machine.
+#[test]
+fn daemon_workspaces_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("workspaces-v1.json"))?;
+    let workspaces: yi_types::workspace::Workspaces = serde_json::from_str(&stored)?;
+    let paths: Vec<&str> = workspaces.0.values().map(String::as_str).collect();
+    assert_eq!(paths, ["/home/dev/yi", "/home/dev/notes"]);
+    assert!(workspaces.0.keys().all(|id| id.as_str().len() == 32));
+    assert_eq!(
+        serde_json::to_string_pretty(&workspaces)?,
+        stored.trim_end()
+    );
+    Ok(())
 }

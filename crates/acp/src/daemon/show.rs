@@ -10,6 +10,14 @@ impl Supervisor {
     /// Sends a worker's show to every client watching its session; with none, the worker is
     /// told at once. True when `frame` was a show and is dealt with.
     pub(super) fn worker_asked(&mut self, root: &str, frame: &Value, line: &str) -> bool {
+        if frame.get("method").and_then(Value::as_str) == Some("_yi/worker_replace") {
+            let id = frame.get("id").cloned().unwrap_or(Value::Null);
+            let error =
+                json!({"code": -32603, "message": "a worker may not replace its own build"});
+            let reply = json!({"jsonrpc": "2.0", "id": id, "error": error});
+            let _ = self.input.send(Input::WorkerReply(root.to_owned(), reply));
+            return true;
+        }
         let method = frame.get("method").and_then(Value::as_str);
         if method != Some(SHOW_METHOD) && method != Some(HANDOFF_METHOD) {
             return self.ask_requester(root, frame) || self.ask_lender(root, frame, line);
@@ -87,6 +95,25 @@ mod tests {
         assert!(reply.get("error").is_some(), "{reply}");
         assert!(sent.try_recv().is_err(), "and no client was sent it");
         assert!(supervisor.parked.is_empty() && supervisor.worker_requests.is_empty());
+        Ok(())
+    }
+
+    /// A worker that asks to replace its own build is refused under its id, and nothing is
+    /// queued: only a trial the person approved may move a project onto another build.
+    #[tokio::test]
+    async fn a_workers_own_replace_is_refused_to_the_worker() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (input, mut inputs) = mpsc::unbounded_channel();
+        supervisor.input = input;
+        let params = json!({"cwd": "/elsewhere", "binary": "/bin/sh", "trial": "abc123"});
+        let frame = json!({"jsonrpc": "2.0", "id": "trial_s_0", "method": "_yi/worker_replace", "params": params});
+        supervisor.handle_worker_line("/repo".to_owned(), frame.clone(), frame.to_string());
+        let Ok(Input::WorkerReply(root, reply)) = inputs.try_recv() else {
+            return Err("the worker's replace was not answered at once".to_owned());
+        };
+        assert_eq!((root.as_str(), &reply["id"]), ("/repo", &frame["id"]));
+        assert!(reply.get("error").is_some(), "{reply}");
+        assert!(inputs.try_recv().is_err(), "and no replace was queued");
         Ok(())
     }
 

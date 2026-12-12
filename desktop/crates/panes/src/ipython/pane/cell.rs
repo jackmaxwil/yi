@@ -227,7 +227,10 @@ impl Drawn<'_> {
             Output::Display { mime, body } => self.display(key, n, mime, body, false),
             Output::Value(Mime::Markdown, said) => {
                 let style = MarkdownStyle::neutral(true).body_font(BODY);
-                let body = Markdown::new(*said).selectable(true).render(&style);
+                let body = Markdown::new(*said)
+                    .selectable(true)
+                    .wrap_anywhere(true)
+                    .render(&style);
                 let value = col().key(format!("{key}.value")).w_full().child(body);
                 self.beside("Out", value)
             }

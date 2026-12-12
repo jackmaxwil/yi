@@ -68,18 +68,24 @@ impl Hold {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoverableBy {
+    Agent,
+    Operator,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow {
         reason: String,
     },
-    /// Run it, but inside the platform sandbox. The broker downgrades this to Ask where no
-    /// sandbox exists, so policy stays here and capability with the caller.
-    Contain {
+    Uncertain {
         reason: String,
     },
     Deny {
         reason: String,
+        recoverable_by: RecoverableBy,
+        remedy: String,
     },
     Ask {
         title: String,
@@ -88,6 +94,16 @@ pub enum Decision {
         /// only for auto-mode fallback asks, false for holds, rules and catastrophic targets.
         reviewable: bool,
     },
+}
+
+impl RecoverableBy {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Operator => "operator",
+        }
+    }
 }
 
 pub struct ToolCall<'a> {
@@ -102,6 +118,14 @@ pub struct ToolCall<'a> {
     pub display: &'a str,
     pub targets: &'a [PathBuf],
     pub command: Option<&'a str>,
+}
+
+fn denial(reason: impl Into<String>, recoverable_by: RecoverableBy, remedy: &str) -> Decision {
+    Decision::Deny {
+        reason: reason.into(),
+        recoverable_by,
+        remedy: remedy.to_owned(),
+    }
 }
 
 /// Invariant: catastrophic denylist (every mode, yolo included) > write scope > configured deny >
@@ -123,23 +147,34 @@ pub fn decide(
         if read_is_catastrophic(&opened, catastrophic_context)
             || (!reads && write_is_catastrophic(&target, catastrophic_context))
         {
-            return Decision::Deny {
-                reason: format!(
+            return denial(
+                format!(
                     "{} targets a protected path ({}); this is denied in every mode.",
                     call.tool_name,
                     target.display()
                 ),
-            };
+                RecoverableBy::Agent,
+                "Use an unprotected path inside the working tree.",
+            );
         }
     }
     if let Some(command) = call.command
         && let Some(hit) = command_targets_catastrophic(command, catastrophic_context)
     {
-        return Decision::Deny {
-            reason: format!(
-                "command targets a protected path ({hit}); this is denied in every mode."
-            ),
+        // Incident: three sessions read this refusal of their own leftover lock and could only
+        // ask the user. The wall holds; the verb that can clear such a lock is named.
+        let unlock = if hit.ends_with("/index.lock") {
+            " `yi lanes unlock` removes a git index lock once no git holds it."
+        } else {
+            ""
         };
+        return denial(
+            format!(
+                "command targets a protected path ({hit}); this is denied in every mode.{unlock}"
+            ),
+            RecoverableBy::Agent,
+            "Use an unprotected path inside the working tree.",
+        );
     }
 
     // A store read is refused in every mode, matching the sandbox; a public key, known_hosts or an
@@ -147,25 +182,36 @@ pub fn decide(
     if let Some(command) = call.command
         && let Some(hit) = command_reads_credentials(command, catastrophic_context)
         && !spared_store_read(&hit)
-        && names_a_store_file(&hit, catastrophic_context)
     {
-        return Decision::Deny {
-            reason: format!(
-                "command reads a credential store ({hit}); this is denied in every mode."
-            ),
-        };
+        if names_a_store_file(&hit, catastrophic_context) {
+            return denial(
+                format!("command reads a credential store ({hit}); this is denied in every mode."),
+                RecoverableBy::Agent,
+                "Use the tool that owns the credential instead of reading its store.",
+            );
+        }
+        return ask(
+            call,
+            &format!("the command may read a credential store ({hit})"),
+        );
     }
 
     if !session_rules.state().rules.is_empty()
         && let Some(reason) = crate::scope::outside(session_rules, call, catastrophic_context)
     {
-        return Decision::Deny { reason };
+        return denial(
+            reason,
+            RecoverableBy::Agent,
+            "Keep writes inside the session's write scope.",
+        );
     }
 
     if let Some(why) = call.command.and_then(crate::desktop::refused) {
-        return Decision::Deny {
-            reason: format!("{why}. This is denied in every mode."),
-        };
+        return denial(
+            format!("{why}. This is denied in every mode."),
+            RecoverableBy::Agent,
+            "Use a command that does not cross this boundary.",
+        );
     }
 
     let subject = call.command.unwrap_or(call.display);
@@ -173,14 +219,16 @@ pub fn decide(
         .iter()
         .find(|rule| rule.action == ConfigRuleAction::Deny && rule.matches(call.tool_name, subject))
     {
-        return Decision::Deny {
-            reason: format!(
+        return denial(
+            format!(
                 "denied by configured rule `{}` for {}: {}",
                 rule.pattern.glob(),
                 call.tool_name,
                 call.display
             ),
-        };
+            RecoverableBy::Operator,
+            "Do not retry this call; only the operator can change its configured deny rule.",
+        );
     }
 
     match session_rules.decision_for(call.rule_kind, call.canonical) {
@@ -190,9 +238,11 @@ pub fn decide(
             };
         }
         Some(RuleDecision::Deny) => {
-            return Decision::Deny {
-                reason: format!("denied by session rule for {}", call.display),
-            };
+            return denial(
+                format!("denied by session rule for {}", call.display),
+                RecoverableBy::Operator,
+                "Do not retry this call; only the operator can change its session deny rule.",
+            );
         }
         None if session_rules.scoped_allow(call, catastrophic_context) => {
             return Decision::Allow {
@@ -213,7 +263,11 @@ pub fn decide(
                 };
             }
             ConfigRuleAction::Ask => {
-                return ask(call, "a configured rule requires confirmation");
+                let why = format!(
+                    "configured rule `{}` requires confirmation",
+                    rule.pattern.glob()
+                );
+                return ask(call, &why);
             }
             ConfigRuleAction::Deny => {}
         }
@@ -224,9 +278,11 @@ pub fn decide(
         .and_then(|command| command_reads_alias(command, catastrophic_context))
     {
         if hit.contains("cd targets") {
-            return Decision::Deny {
-                reason: format!("the command may read a credential store ({hit})."),
-            };
+            return denial(
+                format!("the command may read a credential store ({hit})."),
+                RecoverableBy::Agent,
+                "Use a directory change that cannot reach a credential store.",
+            );
         }
         return ask(
             call,
@@ -293,7 +349,11 @@ fn auto(call: &ToolCall<'_>) -> Decision {
                     reason: "write inside the working tree; the turn checkpoint can undo it"
                         .to_owned(),
                 },
-                false => reviewable_ask(call, "the target is outside the working tree"),
+                false => denial(
+                    "the target is outside the working tree",
+                    RecoverableBy::Agent,
+                    "Keep the target inside the working tree or use Ask mode.",
+                ),
             };
         }
         // A call naming no path is judged by the tool that made it: the kernel screens its
@@ -320,7 +380,7 @@ fn auto(call: &ToolCall<'_>) -> Decision {
         crate::safety::Verdict::Allow => Decision::Allow {
             reason: "every part of the command is read-only".to_owned(),
         },
-        crate::safety::Verdict::Contain { reason } => Decision::Contain { reason },
+        crate::safety::Verdict::Uncertain { reason } => Decision::Uncertain { reason },
         crate::safety::Verdict::Ask { reason } => reviewable_ask(call, &reason),
     }
 }

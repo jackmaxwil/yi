@@ -303,10 +303,7 @@ fn refresh_antigravity(
     let key = key.ok_or("antigravity: no credential")?;
     let list = post_json(
         crate::cloudcode::MODELS_URL,
-        &[
-            ("authorization", format!("Bearer {key}")),
-            ("user-agent", yi_oauth::antigravity::user_agent()),
-        ],
+        &yi_oauth::clients::antigravity_headers(key),
         "{}",
         proxy,
         CAP_BYTES,

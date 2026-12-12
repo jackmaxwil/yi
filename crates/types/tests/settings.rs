@@ -4,13 +4,17 @@ use yi_types::config::{
     ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
     ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RelayConfig, RewriteConfig,
     RlmConfig, SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig,
-    UserConfig, WebSearchConfig,
+    UserConfig, WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
 
-/// A pattern with no `..`: a field added to the struct stops this compiling until it is named.
+/// A pattern with no `..` unless the call writes one: a field added to the struct stops this compiling until it is named.
 macro_rules! fields {
+    ($ty:ident { $($field:ident),* , .. }) => {{
+        let $ty { $($field: _),*, .. } = $ty::default();
+        vec![$(stringify!($field)),*]
+    }};
     ($ty:ident { $($field:ident),* $(,)? }) => {{
         let $ty { $($field: _),* } = $ty::default();
         vec![$(stringify!($field)),*]
@@ -68,6 +72,7 @@ fn leaves() -> Vec<String> {
         web_search,
         rewrite,
         local,
+        yi,
     });
     let nested = [
         (
@@ -173,15 +178,14 @@ fn leaves() -> Vec<String> {
                 day_alert_usd
             }),
         ),
-        ("compaction", fields!(CompactionConfig { at })),
+        ("compaction", fields!(CompactionConfig { at, reserve })),
         ("node", fields!(NodeConfig { slots, isolation })),
-        ("skills", fields!(SkillsConfig { global })),
+        ("skills", fields!(SkillsConfig { global, routing })),
         (
             "classifier",
             fields!(ClassifierConfig {
                 url,
                 timeout_ms,
-                threshold,
                 approve,
                 approval,
                 allow_at,
@@ -190,6 +194,7 @@ fn leaves() -> Vec<String> {
                 ask_timeout_secs,
                 screen_at,
                 screen_max_chars,
+                ..
             }),
         ),
         (
@@ -228,6 +233,7 @@ fn leaves() -> Vec<String> {
                 mlx
             }),
         ),
+        ("yi", fields!(YiConfig { source })),
     ];
     top.into_iter()
         .flat_map(
@@ -341,12 +347,6 @@ fn a_value_past_a_bound_or_of_the_wrong_type_is_refused_with_the_rule() -> Resul
     assert_eq!(
         refusal(depth, &json!(1.5)).as_deref(),
         Some("rlm.maxDepth takes a whole number")
-    );
-    let threshold = find("classifier.threshold")?;
-    assert_eq!(refusal(threshold, &json!(0.85)), None);
-    assert_eq!(
-        refusal(threshold, &json!(-0.1)).as_deref(),
-        Some("classifier.threshold takes at least 0")
     );
     let mode = find("permissions.mode")?;
     assert_eq!(

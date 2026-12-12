@@ -241,8 +241,17 @@ fn the_claude_login_sends_the_beta_header_and_the_identity_line() -> Res {
         lower.contains("authorization: bearer claude-tok"),
         "{request}"
     );
+    let beta = lower
+        .lines()
+        .find(|line| line.starts_with("anthropic-beta:"))
+        .ok_or("anthropic-beta header missing")?;
+    assert!(beta.contains("claude-code-20250219"), "{request}");
+    assert!(beta.contains("oauth-2025-04-20"), "{request}");
+    assert!(lower.contains("user-agent: claude-cli/"), "{request}");
+    assert!(lower.contains("x-app: cli"), "{request}");
+    assert!(request.contains("?beta=true"), "{request}");
     assert!(
-        lower.contains("anthropic-beta: oauth-2025-04-20"),
+        request.contains("x-anthropic-billing-header: cc_version="),
         "{request}"
     );
     let identity = request
@@ -250,6 +259,42 @@ fn the_claude_login_sends_the_beta_header_and_the_identity_line() -> Res {
         .ok_or("identity line missing")?;
     let prompt = request.find("Be brief.").ok_or("system prompt missing")?;
     assert!(identity < prompt, "{request}");
+    Ok(())
+}
+
+/// Dies with a block that always says prompt 0, turn 1: the client counts the prompts the
+/// session has had and the assistant turns since the last one.
+#[test]
+fn the_billing_block_counts_the_contexts_prompts_and_turns() -> Res {
+    let _serial = serial();
+    let _home = home("claude-count")?;
+    save_oauth_credential("claude-tok", None, None)?;
+    let resolved = auth::resolve("anthropic").ok_or("expected the stored credential")?;
+    let (port, handle) = serve_once(EMPTY_REPLY.to_owned())?;
+    let model = model(port)?;
+    let mut context = context();
+    let user = |text: &str| -> Result<yi_types::message::AgentMessage, serde_json::Error> {
+        serde_json::from_value(json!({"role": "user", "content": text, "timestamp": 1}))
+    };
+    let reply = || {
+        yi_ai::faux::faux_assistant_message(
+            vec![yi_ai::faux::faux_text("ok")],
+            yi_types::message::StopReason::Stop,
+        )
+    };
+    context.messages = vec![user("a")?, reply(), user("b")?, reply(), reply()];
+    let options = yi_ai::anthropic::AnthropicOptions {
+        oauth: true,
+        claude_code: true,
+        extra_headers: resolved.headers.clone(),
+        ..yi_ai::anthropic::AnthropicOptions::default()
+    };
+    drain(|| yi_ai::anthropic::stream(&model, &context, &options, resolved.secret.expose()))?;
+    let request = handle.join().map_err(|_| "server thread")?;
+    assert!(
+        request.contains("cc_prompt_index=1; cc_turn_index=3;"),
+        "{request}"
+    );
     Ok(())
 }
 
@@ -312,5 +357,43 @@ fn an_expired_claude_login_is_refreshed_before_it_is_sent() -> Res {
     assert_eq!(resolved.kind, AuthKind::Oauth);
     let request = server.join().map_err(|_| "server thread")?;
     assert!(request.contains("old-refresh"), "{request}");
+    Ok(())
+}
+
+fn cloudcode_model(port: u16) -> Result<Model, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_value(json!({
+        "id": "gemini-4-neon-medium",
+        "name": "probe",
+        "api": "cloudcode",
+        "provider": "antigravity",
+        "baseUrl": format!("http://127.0.0.1:{port}"),
+        "reasoning": false,
+        "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 1000,
+        "maxTokens": 16
+    }))?)
+}
+
+#[test]
+fn an_antigravity_request_carries_the_recorded_client_identity() -> Res {
+    let _serial = serial();
+    let _home = home("antigravity-wire")?;
+    let (port, handle) = serve_once(EMPTY_REPLY.to_owned())?;
+    let model = cloudcode_model(port)?;
+    let options = yi_ai::cloudcode::CloudcodeOptions::default();
+    drain(|| yi_ai::cloudcode::stream(&model, &context(), "ag-tok", Some("proj"), &options))?;
+    let request = handle.join().map_err(|_| "server thread")?;
+    let lower = request.to_ascii_lowercase();
+    let expected = format!(
+        "user-agent: {}",
+        yi_oauth::clients::antigravity_user_agent()
+    )
+    .to_ascii_lowercase();
+    assert!(lower.contains(&expected), "{request}");
+    assert!(lower.contains("; cl="), "{request}");
+    assert!(lower.contains("authorization: bearer ag-tok"), "{request}");
+    assert!(!lower.contains("accept-encoding"), "{request}");
+    assert!(!lower.contains("yi/0."), "{request}");
     Ok(())
 }

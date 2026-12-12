@@ -261,6 +261,9 @@ pub struct ChatLayout {
     working: Vec<Line<'static>>,
     hud: Vec<Line<'static>>,
     bottom: Option<Vec<Line<'static>>>,
+    /// Each selectable completion row after the screen cap, as `(line, row)`: its line
+    /// within `bottom` and its place in the offer.
+    assist_labels: Vec<(usize, usize)>,
     status: Option<Line<'static>>,
     composer_height: u16,
     composer_too: bool,
@@ -354,25 +357,36 @@ pub fn layout_chat(
 
     let mut live_lines = live_lines(app, spinner, &theme);
     let status_input = status_input(app);
-    let bottom_lines: Option<Vec<Line<'static>>> = if let Some(tree) = &app.tree {
-        Some(tree.lines(width, &theme, tree_rows(app.rows)))
-    } else if let Some(plan_tree) = &app.plan_tree {
-        Some(plan_tree.lines(width, &theme, tree_rows(app.rows)))
-    } else {
-        match &app.bottom {
-            Some(Bottom::Approval(view, _)) => Some(view.lines(width, &theme)),
-            Some(Bottom::Question(view)) => Some(view.lines(width, &theme)),
-            Some(Bottom::Agents(popup)) => Some(popup.lines(width, &theme)),
-            Some(Bottom::Pick(pick)) => Some(pick.lines(width, &theme)),
-            Some(Bottom::Manage(page)) => Some(page.lines(width, &theme)),
-            Some(Bottom::Quota(page)) => Some(page.lines(width, &theme)),
-            Some(Bottom::Model(popup)) => Some(popup.lines(width, &theme)),
-            Some(Bottom::Theme(picker)) => Some(picker.list.lines(width, &theme)),
-            Some(Bottom::Secret(view)) => Some(view.lines(width, &theme)),
-            None => app.composer.assist_lines(width),
-        }
-    };
-    let show_working = app.running || matches!(app.bottom, Some(Bottom::Approval(..)));
+    let (bottom_lines, mut assist_labels): (Option<Vec<Line<'static>>>, Vec<(usize, usize)>) =
+        if let Some(tree) = &app.tree {
+            (
+                Some(tree.lines(width, &theme, tree_rows(app.rows))),
+                Vec::new(),
+            )
+        } else if let Some(plan_tree) = &app.plan_tree {
+            (
+                Some(plan_tree.lines(width, &theme, tree_rows(app.rows))),
+                Vec::new(),
+            )
+        } else {
+            match &app.bottom {
+                Some(Bottom::Approval(view, _)) => (Some(view.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Question(view)) => (Some(view.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Agents(popup)) => (Some(popup.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Pick(pick)) => (Some(pick.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Manage(page)) => (Some(page.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Quota(page)) => (Some(page.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Model(popup)) => (Some(popup.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Theme(picker)) => (Some(picker.list.lines(width, &theme)), Vec::new()),
+                Some(Bottom::Secret(view)) => (Some(view.lines(width, &theme)), Vec::new()),
+                None => (
+                    app.composer.assist_lines(width),
+                    app.composer.assist.label_lines(width),
+                ),
+            }
+        };
+    let show_working =
+        app.running || app.condensing() || matches!(app.bottom, Some(Bottom::Approval(..)));
     let orb_state = app.orb_state();
     // On kitty the mark is always on screen, spelling `Yi` at rest and rearranging into
     // the orb for the turn. Elsewhere the plain spinner line appears only while a turn runs.
@@ -400,7 +414,7 @@ pub fn layout_chat(
         vec![working_line(
             app.working_label().as_deref(),
             spinner,
-            esc_armed,
+            app.running.then_some(esc_armed),
             &theme,
         )]
     } else {
@@ -460,6 +474,7 @@ pub fn layout_chat(
         let existed = lines.len();
         if room == 0 {
             lines.clear();
+            assist_labels.clear();
         } else if existed > room {
             let keep = room - 1;
             let from = (app.composer.assist_selected_line() + 1)
@@ -471,6 +486,14 @@ pub fn layout_chat(
                 "[… {} of {existed} list rows · screen cap {room} rows · type to narrow]",
                 lines.len()
             )));
+            assist_labels = assist_labels
+                .into_iter()
+                .filter_map(|(line, row)| {
+                    line.checked_sub(from)
+                        .filter(|line| *line < keep)
+                        .map(|line| (line, row))
+                })
+                .collect();
         }
     }
     let composer_too = app.tree.is_none()
@@ -495,6 +518,7 @@ pub fn layout_chat(
         working,
         hud: hud_lines,
         bottom: bottom_lines,
+        assist_labels,
         status: (!on_rule).then_some(status_row),
         composer_height,
         composer_too,
@@ -697,6 +721,29 @@ fn follow_column(app: &mut App, live: Vec<Line<'static>>, above: usize, height: 
     Followed { rows, cells, more }
 }
 
+fn ordinal_rows(
+    shown: &[Line<'_>],
+    cells: &[(usize, Chip)],
+    matches: impl Fn(&Span<'_>) -> bool,
+) -> Vec<Option<(usize, usize)>> {
+    let mut ordinals = std::collections::BTreeMap::<usize, usize>::new();
+    let mut rows: Vec<_> = shown
+        .iter()
+        .zip(cells)
+        .map(|(line, (cell, _))| {
+            if !line.spans.iter().any(&matches) {
+                return None;
+            }
+            let ordinal = ordinals.entry(*cell).or_insert(0);
+            let row = Some((*cell, *ordinal));
+            *ordinal = ordinal.saturating_add(1);
+            row
+        })
+        .collect();
+    rows.resize(shown.len(), None);
+    rows
+}
+
 /// Transcript and live frame scroll as one column; `scroll` zero follows the turn, above holds.
 pub fn paint_pane(
     app: &mut App,
@@ -783,6 +830,43 @@ pub fn paint_pane(
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
+    let session_rows = ordinal_rows(&shown, &cells, |span| {
+        span.content.contains(crate::hits::SESSION_ACTION_PREFIX)
+    });
+    let offer_style = if theme.result_color {
+        theme.user_style().patch(theme.accent_style())
+    } else {
+        theme.accent_style()
+    };
+    // A scrolled window starts mid-card, so an offer's place is read from the number its own row
+    // carries ([n], two rows an offer), not counted from the first row shown.
+    let mut offer_rows: Vec<Option<(usize, usize)>> = shown
+        .iter()
+        .zip(&cells)
+        .map(|(line, (cell, _))| {
+            let span = line.spans.iter().find(|span| {
+                span.style == offer_style
+                    && (span.content.starts_with(crate::hits::OFFER_HERE_PREFIX)
+                        || span.content.starts_with(crate::hits::OFFER_NEW_PREFIX))
+            })?;
+            let number: usize = span
+                .content
+                .rsplit_once('[')?
+                .1
+                .strip_suffix(']')?
+                .parse()
+                .ok()?;
+            let new = span.content.starts_with(crate::hits::OFFER_NEW_PREFIX);
+            Some((
+                *cell,
+                number
+                    .saturating_sub(1)
+                    .saturating_mul(2)
+                    .saturating_add(usize::from(new)),
+            ))
+        })
+        .collect();
+    offer_rows.resize(shown.len(), None);
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {
@@ -790,6 +874,8 @@ pub fn paint_pane(
         left: area.left(),
         blank: shown.is_empty().then(|| u16::try_from(above).unwrap_or(0)),
         rows,
+        sessions: session_rows,
+        offers: offer_rows,
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {
@@ -820,6 +906,26 @@ pub fn paint_pane(
         .bottom
         .filter(|_| matches!(app.bottom, Some(Bottom::Question(_))))
         .map(|rect| (rect.x, rect.y));
+    app.assist_hits.clear();
+    if app.bottom.is_none()
+        && app.tree.is_none()
+        && app.plan_tree.is_none()
+        && app.composer.assist_open()
+        && let Some(bottom) = placed.bottom
+    {
+        for &(line, row) in &layout.assist_labels {
+            let Ok(offset) = u16::try_from(line) else {
+                continue;
+            };
+            if offset < bottom.height {
+                let y = bottom.y.saturating_add(offset);
+                if y < area.bottom() {
+                    app.assist_hits
+                        .push((Rect::new(area.left(), y, area.width, 1), row));
+                }
+            }
+        }
+    }
     thumb
 }
 

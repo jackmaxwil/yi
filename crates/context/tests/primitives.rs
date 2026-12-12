@@ -3,14 +3,16 @@ use std::error::Error;
 use serde_json::json;
 use yi_context::details::FILE_LIST_CAP;
 use yi_context::{
-    Attributed, BRIEF_LINE_CHARS, BriefLine, Bytes, CompiledView, EARLIER_CAP, FileOps, KEY_ROWS,
-    OUTSTANDING_CAP, Settings, Tokens, VALUES_CARRIED_CAP, attribute_child_usage, compile_view,
-    compose_summary, context_tokens, convert_to_llm, drop_internal, estimate_context, fit,
-    internal_source, keep_values, mark_unmatched_quotes, prepare_compaction, project, retain_floor,
-    select_cut, serialize_conversation, should_compact, user_key, wrap_internal,
+    Attributed, BRIEF_LINE_CHARS, BriefLine, Bytes, CompiledView, ContextUsage, EARLIER_CAP,
+    FileOps, KEY_ROWS, OUTSTANDING_CAP, Settings, Tokens, VALUES_CARRIED_CAP,
+    attribute_child_usage, compile_view, compose_summary, context_tokens, convert_to_llm,
+    drop_internal, estimate_context, fit, internal_source, keep_values, mark_unmatched_quotes,
+    prepare_compaction, project, retain_floor, select_cut, serialize_conversation, should_compact,
+    should_compact_with, usage_level, user_key, wrap_internal,
 };
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Content, Cost, StopReason, Usage, UserContent};
+use yi_types::model::{Model, ModelCost};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -251,6 +253,93 @@ fn should_compact_triggers_inside_the_reserve() -> TestResult {
     };
     assert!(!should_compact(Tokens(120_000), Tokens(128_000), &disabled));
     Ok(())
+}
+
+fn window(context_window: u64, max_tokens: u64) -> Model {
+    Model {
+        id: "test".to_owned(),
+        name: "Test".to_owned(),
+        api: "test".to_owned(),
+        provider: "test".to_owned(),
+        base_url: String::new(),
+        reasoning: false,
+        input: Vec::new(),
+        cost: ModelCost::free(),
+        context_window,
+        max_tokens,
+        compat: None,
+        thinking_level_map: None,
+        headers: None,
+        read_timeout_secs: None,
+    }
+}
+
+/// Dies with a reserve that leaves the model no room to answer: the summary request is the
+/// largest one a session makes, and a five-minute answer does not fit a 16,384-token reserve
+/// on a model that writes 20,000.
+#[test]
+fn the_reserve_is_the_output_ceiling_plus_the_summary_gap() {
+    let settings = Settings::default();
+    assert_eq!(
+        settings.reserve_for(&window(200_000, 20_000)),
+        Tokens(33_000)
+    );
+    assert_eq!(
+        settings.reserve_for(&window(200_000, 20_001)),
+        Tokens(33_000)
+    );
+    assert_eq!(
+        settings.reserve_for(&window(200_000, 3_384)),
+        Tokens(16_384)
+    );
+    assert_eq!(
+        settings.reserve_for(&window(200_000, 3_385)),
+        Tokens(16_385)
+    );
+    assert_eq!(settings.reserve_for(&window(200_000, 0)), Tokens(16_384));
+    let raised = Settings {
+        reserve_tokens: Tokens(40_000),
+        ..Settings::default()
+    };
+    assert_eq!(raised.reserve_for(&window(200_000, 8_000)), Tokens(40_000));
+    assert!(should_compact_with(
+        Tokens(167_001),
+        &window(200_000, 20_000),
+        &settings
+    ));
+    assert!(!should_compact_with(
+        Tokens(167_000),
+        &window(200_000, 20_000),
+        &settings
+    ));
+}
+
+/// Dies with a surface that cannot say a request is close to the wall, or that says so only
+/// once it is already past it: the warning, the trigger and the refusal are three sizes.
+#[test]
+fn the_usage_level_names_the_warning_the_trigger_and_the_wall() {
+    let settings = Settings::default();
+    let model = window(200_000, 20_000);
+    let level = |sent: u64| usage_level(Tokens(sent), &model, &settings);
+    assert_eq!(level(100_000), ContextUsage::Ok);
+    assert_eq!(level(146_999), ContextUsage::Ok);
+    assert_eq!(level(147_000), ContextUsage::Ok);
+    assert_eq!(level(147_001), ContextUsage::Warn);
+    assert_eq!(level(166_999), ContextUsage::Warn);
+    assert_eq!(level(167_000), ContextUsage::Warn);
+    assert_eq!(level(167_001), ContextUsage::Compact);
+    assert_eq!(level(197_000), ContextUsage::Compact);
+    assert_eq!(level(197_001), ContextUsage::Blocked);
+    assert_eq!(level(200_000), ContextUsage::Blocked);
+    let off = Settings {
+        enabled: false,
+        ..Settings::default()
+    };
+    assert_eq!(usage_level(Tokens(200_000), &model, &off), ContextUsage::Ok);
+    assert_eq!(
+        usage_level(Tokens(200_000), &window(0, 20_000), &settings),
+        ContextUsage::Ok
+    );
 }
 
 #[test]

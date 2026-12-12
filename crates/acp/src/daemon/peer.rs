@@ -212,9 +212,6 @@ impl super::Supervisor {
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.
     fn pair_code(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
-        if let Some(refused) = self.refuse_peer(client, "_yi/pair_code", "pairs new devices") {
-            return self.send_client(client, super::error_frame(id, -32002, &refused));
-        }
         let Some(peers) = self.peers.clone() else {
             let why =
                 "this daemon dials no relay; start it with `yi serve --relay`, as yi-host does";

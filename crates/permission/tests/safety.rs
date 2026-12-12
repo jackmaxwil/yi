@@ -87,11 +87,11 @@ fn destructive_verbs_ask_rather_than_contain() -> TestResult {
 }
 
 #[test]
-fn an_unknown_command_is_contained_not_allowed() -> TestResult {
+fn an_unknown_command_is_uncertain_not_allowed() -> TestResult {
     for command in ["just check", "make build", "./deploy.sh", "git commit -m x"] {
         match verdict(command) {
-            Verdict::Contain { .. } => {}
-            other => return Err(format!("{command:?} must be contained, got {other:?}").into()),
+            Verdict::Uncertain { .. } => {}
+            other => return Err(format!("{command:?} must be uncertain, got {other:?}").into()),
         }
     }
     Ok(())
@@ -464,12 +464,19 @@ fn scope_names_program_and_subcommand() {
         assert_eq!(refused_scopes(command), expected, "{command:?}");
     }
 }
+#[test]
+fn a_sed_expression_is_not_an_in_place_write_target() {
+    assert_eq!(
+        write_targets("sed -i 's,/tmp/owned,x,g' /home/user/project/file"),
+        vec!["/home/user/project/file".to_owned()]
+    );
+}
 
 /// Where a refused write went: the splitter skips redirect targets, which is how the dogfood
 /// hint blamed `yes` for `echo y > ~/yidog_probe`. File verbs name theirs too.
 #[test]
 fn write_targets_keep_what_the_splitter_skips() {
-    let cases: [(&str, &[&str]); 11] = [
+    let cases: [(&str, &[&str]); 12] = [
         (
             "yes | head -5; echo y > ~/yidog_probe && echo wrote-home",
             &["~/yidog_probe"],
@@ -485,7 +492,8 @@ fn write_targets_keep_what_the_splitter_skips() {
         ("echo x >/outside/f; echo y >| g", &["/outside/f", "g"]),
         ("cmd >&2 2> /dev/null", &["/dev/null"]),
         ("git log --oneline | head", &[]),
-        ("sed -I.bak s/a/b/ f", &["s/a/b/", "f"]),
+        ("sed -I.bak s/a/b/ f", &["f"]),
+        (r#"touch "/outside/x""#, &["/outside/x"]),
         ("x=`touch /outside/b`", &["/outside/b"]),
     ];
     for (command, expected) in cases {
@@ -559,7 +567,7 @@ fn a_redirect_to_a_file_stays_whole() {
         );
         assert!(matches!(
             verdict(command),
-            Verdict::Ask { .. } | Verdict::Contain { .. }
+            Verdict::Ask { .. } | Verdict::Uncertain { .. }
         ));
     }
 }
@@ -659,7 +667,7 @@ fn a_ripwire_read_is_query_flags_over_at_most_one_local_root() {
 fn verdict_name(command: &str) -> &'static str {
     match verdict(command) {
         Verdict::Allow => "allow",
-        Verdict::Contain { .. } => "contain",
+        Verdict::Uncertain { .. } => "uncertain",
         Verdict::Ask { .. } => "ask",
     }
 }
@@ -667,25 +675,25 @@ fn verdict_name(command: &str) -> &'static str {
 /// Each spelling with the verdict the auto prompt promises: a flag or script that runs a program
 /// asks or is contained, one that writes is contained, and a short flag counts inside a cluster.
 const FLAG_SPELLINGS: [(&str, &str); 64] = [
-    ("awk 'BEGIN{system(\"rm -rf x\")}'", "contain"),
-    ("awk '{print > \"out.txt\"}' data.txt", "contain"),
-    ("awk '{print | \"sh\"}' data.txt", "contain"),
-    ("awk -f prog.awk data.txt", "contain"),
-    ("sed -ri 's/a/b/' f", "contain"),
-    ("sed -Ei 's/a/b/' f", "contain"),
-    ("sed -ni 's/a/b/p' f", "contain"),
-    ("sed --in-place 's/a/b/' f", "contain"),
-    ("sed 's/a/b/w out.txt' f", "contain"),
-    ("sed 's/x/date/e' f", "contain"),
-    ("sed '1e date' f", "contain"),
-    ("sed -n -e 'p;w out.txt' f", "contain"),
-    ("sed -n 'W out.txt' f", "contain"),
-    ("sed -n 's/a;b/c/w out.txt' f", "contain"),
-    ("sed -n '/x/Iw out.txt' f", "contain"),
-    ("sed -n '/x/M,/y/w out.txt' f", "contain"),
-    ("sed -I '' 's/a/b/' f", "contain"),
-    ("awk -i inplace '{print}' f", "contain"),
-    ("awk -E prog.awk f", "contain"),
+    ("awk 'BEGIN{system(\"rm -rf x\")}'", "uncertain"),
+    ("awk '{print > \"out.txt\"}' data.txt", "uncertain"),
+    ("awk '{print | \"sh\"}' data.txt", "uncertain"),
+    ("awk -f prog.awk data.txt", "uncertain"),
+    ("sed -ri 's/a/b/' f", "uncertain"),
+    ("sed -Ei 's/a/b/' f", "uncertain"),
+    ("sed -ni 's/a/b/p' f", "uncertain"),
+    ("sed --in-place 's/a/b/' f", "uncertain"),
+    ("sed 's/a/b/w out.txt' f", "uncertain"),
+    ("sed 's/x/date/e' f", "uncertain"),
+    ("sed '1e date' f", "uncertain"),
+    ("sed -n -e 'p;w out.txt' f", "uncertain"),
+    ("sed -n 'W out.txt' f", "uncertain"),
+    ("sed -n 's/a;b/c/w out.txt' f", "uncertain"),
+    ("sed -n '/x/Iw out.txt' f", "uncertain"),
+    ("sed -n '/x/M,/y/w out.txt' f", "uncertain"),
+    ("sed -I '' 's/a/b/' f", "uncertain"),
+    ("awk -i inplace '{print}' f", "uncertain"),
+    ("awk -E prog.awk f", "uncertain"),
     ("find . -fprint out.txt", "ask"),
     ("find . -fprint0 out.txt", "ask"),
     ("find . -okdir rm \\;", "ask"),
@@ -695,21 +703,21 @@ const FLAG_SPELLINGS: [(&str, &str); 64] = [
     ("fd --exec-batch rm", "ask"),
     ("rg --pre ./decode pattern", "ask"),
     ("rg --pre=./decode pattern", "ask"),
-    ("sort -o out.txt in.txt", "contain"),
-    ("sort -uo out.txt in.txt", "contain"),
-    ("sort --output=out.txt in.txt", "contain"),
-    ("sort --out=out.txt in.txt", "contain"),
-    ("tree -o out.txt", "contain"),
-    ("uniq in.txt out.txt", "contain"),
-    ("cat secret | uniq - notes.txt", "contain"),
-    ("awk -pout '{print}' f", "contain"),
-    ("awk --pretty-print=out '{print}' f", "contain"),
-    ("awk -d '{print}' f", "contain"),
-    ("git diff --output=out.txt", "contain"),
-    ("git log --output=out.txt", "contain"),
-    ("git -c core.fsmonitor=./hook status", "contain"),
-    ("git -c core.pager=./pager log", "contain"),
-    ("git -c core.sshCommand=./ssh status", "contain"),
+    ("sort -o out.txt in.txt", "uncertain"),
+    ("sort -uo out.txt in.txt", "uncertain"),
+    ("sort --output=out.txt in.txt", "uncertain"),
+    ("sort --out=out.txt in.txt", "uncertain"),
+    ("tree -o out.txt", "uncertain"),
+    ("uniq in.txt out.txt", "uncertain"),
+    ("cat secret | uniq - notes.txt", "uncertain"),
+    ("awk -pout '{print}' f", "uncertain"),
+    ("awk --pretty-print=out '{print}' f", "uncertain"),
+    ("awk -d '{print}' f", "uncertain"),
+    ("git diff --output=out.txt", "uncertain"),
+    ("git log --output=out.txt", "uncertain"),
+    ("git -c core.fsmonitor=./hook status", "uncertain"),
+    ("git -c core.pager=./pager log", "uncertain"),
+    ("git -c core.sshCommand=./ssh status", "uncertain"),
     ("git clean -df", "ask"),
     ("git clean -xdf", "ask"),
     ("git clean -fxd", "ask"),
@@ -728,9 +736,9 @@ const FLAG_SPELLINGS: [(&str, &str); 64] = [
     ("git push -f origin main", "ask"),
     ("chmod -R 777 .", "ask"),
     ("rsync -a src host:dst", "ask"),
-    ("git pull", "contain"),
+    ("git pull", "uncertain"),
     ("sh -c ls", "ask"),
-    ("ls > out.txt", "contain"),
+    ("ls > out.txt", "uncertain"),
 ];
 
 #[test]
@@ -769,11 +777,11 @@ fn a_read_spelled_with_flags_stays_a_read() {
         ("uniq -c f", "allow"),
         ("fd -e rs crates", "allow"),
         ("timeout 30 cargo test", "allow"),
-        ("git clean -n", "contain"),
-        ("git checkout main~1", "contain"),
-        ("git -C . checkout origin/main", "contain"),
-        ("nice -n 5 cargo build", "contain"),
-        ("FOO=1 ls", "contain"),
+        ("git clean -n", "uncertain"),
+        ("git checkout main~1", "uncertain"),
+        ("git -C . checkout origin/main", "uncertain"),
+        ("nice -n 5 cargo build", "uncertain"),
+        ("FOO=1 ls", "uncertain"),
     ] {
         assert_eq!(verdict_name(command), expected, "{command:?}");
     }

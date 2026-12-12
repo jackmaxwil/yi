@@ -539,7 +539,7 @@ fn design_mode_starts_stops_and_is_off_until_asked() -> Check {
     };
     assert_eq!(on(&rt), Some((false, false)));
     let empty = words(&rt, "design-0.state")?;
-    let how = "Choose Design in the web app's bar, then press an element of the page.";
+    let how = "Choose Design in the Browser's bar, then press an element of the page.";
     assert_eq!(empty, ["Nothing picked yet", how]);
     for (command, want) in [
         ("design.start", (true, true)),

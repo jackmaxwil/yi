@@ -208,6 +208,40 @@ fn a_capped_read_names_the_next_offset_and_the_next_page_continues_it() -> TestR
     Ok(())
 }
 
+/// A history read from an offset with no limit is cut at whole entries, and its `next` counts
+/// from the offset asked: following it from 100 meets each entry once, where it went back to 44.
+#[test]
+fn following_next_from_an_offset_reads_each_history_entry_once() -> TestResult {
+    let workspace = Scratch::new("yi-fetch-history-offset")?;
+    let store = memory_store();
+    for n in 0..400 {
+        let pad = serde_json::json!({ "n": format!("<{n}>"), "pad": "x".repeat(1000) });
+        yi_session::lock_session(&store).append_custom("main", "note", Some(pad))?;
+    }
+    let resolver =
+        Resolver::new(workspace.to_path_buf(), Wall::default()).with_session("main", store);
+    let (events, _events) = tokio::sync::broadcast::channel(8);
+    let mode = yi_runtime::PermissionMode::Auto;
+    let broker =
+        yi_runtime::PermissionBroker::new(mode, workspace.to_path_buf(), Vec::new(), None, events);
+    let (mut seen, mut next) = (Vec::new(), Some(100_u64));
+    while let Some(at) = next.filter(|_| seen.len() <= 400) {
+        let asked = serde_json::json!({ "address": "history://main", "offset": at });
+        let page = yi_runtime::fetch::read_for_client(&resolver, &asked, Some(&broker))?;
+        let body = match page.next {
+            Some(_) => page.text.rsplit_once('\n').map_or("", |(body, _)| body),
+            None => &page.text,
+        };
+        let marks = body
+            .lines()
+            .filter_map(|line| line.split_once("<")?.1.split_once('>'));
+        seen.extend(marks.filter_map(|(n, _)| n.parse::<usize>().ok()));
+        next = page.next;
+    }
+    assert_eq!(seen, (99..400).collect::<Vec<_>>());
+    Ok(())
+}
+
 /// The listing a walk reads is the listing the walk grows, so a page of one entry used to
 /// stay one entry behind the end for ever: a paged read of this session's own history
 /// appends no log row, and the pages rebuild exactly the listing the walk started from.
@@ -313,7 +347,11 @@ fn a_page_the_host_cannot_honour_is_refused_not_clamped() -> TestResult {
         page(serde_json::json!({"offset": 3, "limit": u64::MAX}))?,
         Some(rest)
     );
-    assert_eq!(page(serde_json::json!({"offset": 3}))?, Some(rest));
+    let capped = Page {
+        limit: 50 * 1024,
+        ..rest
+    };
+    assert_eq!(page(serde_json::json!({"offset": 3}))?, Some(capped));
     // Only a listing or a text has pages: one entry and a plan refuse the keys outright.
     let (_workspace, resolver, store) = paged_workspace()?;
     let id = yi_session::lock_session(&store).append_custom("main", "note", None)?;
@@ -934,6 +972,7 @@ async fn the_wired_resolver_reads_names_until_a_history_wall_turns_them_off() ->
         let _host = yi_runtime::attach_runtime(
             &mut session,
             yi_runtime::RuntimeWiring {
+                compact: Default::default(),
                 provider,
                 system_prompt: String::new(),
                 tool_execution: yi_loop::ExecutionMode::Sequential,

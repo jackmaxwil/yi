@@ -113,3 +113,37 @@ pub fn append(result: &mut yi_types::event::ToolResult, line: &str) {
         }),
     }
 }
+
+pub(crate) fn command_notices(command: &str) -> Vec<&'static str> {
+    let segments = yi_permission::command_segments(command);
+    let mut notices = Vec::new();
+    if segments.iter().any(|arguments| {
+        arguments.first().map(String::as_str) == Some("git")
+            && arguments.get(1).map(String::as_str) == Some("add")
+            && arguments
+                .iter()
+                .skip(2)
+                .any(|argument| matches!(argument.as_str(), "-A" | "--all" | "."))
+    }) {
+        notices.push("git add -A stages everything; stage the paths you changed by name.");
+    }
+    let gate = segments.iter().any(|arguments| {
+        (arguments.first().map(String::as_str) == Some("just")
+            && arguments.get(1).map(String::as_str) == Some("check"))
+            || (arguments.first().map(String::as_str) == Some("cargo")
+                && matches!(
+                    arguments.get(1).map(String::as_str),
+                    Some("test" | "nextest")
+                ))
+    });
+    if gate && command.contains('|') {
+        if command.contains("pipefail") {
+            notices.push(
+                "pipefail is set here; check the gate's own status before reading the pipeline's.",
+            );
+        } else {
+            notices.push("a piped gate reports the last command's exit code; run the gate alone and read its exit code.");
+        }
+    }
+    notices
+}

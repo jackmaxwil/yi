@@ -1,0 +1,8 @@
+{"dir":"send","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"clientInfo":{"name":"pin-recorder","version":"0"}}}}
+{"dir":"recv","frame":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1299.0"},"capabilities":{"session":{"delete":{}}},"authMethods":[]}}}
+{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"$OTHER","mcpServers":[],"_meta":{"yi":{"shows":true}}}}}
+{"dir":"recv","frame":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"01a25461-3c03-7361-aa23-276449c940f1","configOptions":[{"configId":"model","name":"Model","type":"select","currentValue":"faux/faux-1","options":[{"value":"faux/faux-1","name":"Faux"}]},{"configId":"thought_level","name":"Thinking level","type":"select","currentValue":"off","options":[{"value":"off","name":"off"}]},{"configId":"mode","name":"Permission mode","type":"select","currentValue":"ask","options":[{"value":"ask","name":"ask"},{"value":"auto","name":"auto"},{"value":"yolo","name":"yolo"}]}],"_meta":{"yi":{}}}}}
+{"dir":"send","frame":{"jsonrpc":"2.0","id":3,"method":"_yi/pin","params":{"sessionId":"01a25461-3c03-7361-aa23-276449c940f1","pinned":true,"cwd":"$OTHER"}}}
+{"dir":"recv","frame":{"jsonrpc":"2.0","id":3,"result":{"pinnedMs":1796711988233}}}
+{"dir":"send","frame":{"jsonrpc":"2.0","id":4,"method":"_yi/pin","params":{"sessionId":"01a25461-3c03-7361-aa23-276449c940f1","pinned":false,"cwd":"$OTHER"}}}
+{"dir":"recv","frame":{"jsonrpc":"2.0","id":4,"result":{"pinnedMs":null}}}

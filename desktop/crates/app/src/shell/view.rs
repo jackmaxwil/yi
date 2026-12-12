@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 use rune::{Cx, El, Tx, col, el, row};
 use yd_core::address::attach::PICK;
-use yd_core::address::uri::Address;
 use yd_core::command::by_kind::VM_SCREEN;
 use yd_core::command::table::{
     ACTUAL_SIZE, CYCLE_WINDOWS, OPEN_FOLDER, Run, TOGGLE_NOTIFICATIONS, TOGGLE_SIDEBAR, Target,
@@ -16,13 +15,10 @@ use yd_core::command::table::{
 };
 use yd_core::command::tools::{container, plugin, service};
 use yd_core::ids::{CommandId, PaneId, WindowId};
-use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::state::Wire;
 use yd_core::reduce::step::commands::NEW;
-use yd_core::reduce::threads::{Status, Thread};
-use yd_core::row::{Dot, Row, Rows};
+use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_panes::chat_doc::view as chat_doc;
 use yd_panes::new_chat::view as new_chat;
@@ -79,8 +75,6 @@ pub const WINDOWED: &[CommandId] = &[
 
 /// The saved layout that is the conversation alone: no sidebar, no status bar.
 pub const JUST_CHAT: &str = "just-chat";
-/// New chat's title row, which the sidebar beside it leaves to the traffic lights.
-const NEW_TOP: f32 = 30.0;
 
 /// One window's shell: whether its sidebar is hidden (open or gone, never folded), the width
 /// a drag of its edge left it (none: the default) and the width while a drag is under way.
@@ -150,6 +144,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::settings::pane::pane_word(win, tx, command, target)
         || yd_panes::agents::pane::carry(win, tx, command, target)
         || yd_panes::chat::pane::child::carry(win, tx, command, target)
+        || yd_panes::chat::pane::moves::carry(win, tx, command, target)
         || yd_panes::trace::pane::carry(win, tx, command, target)
         || yd_panes::logs::pane::carry(win, tx, command, target)
         || yd_panes::settings::pane::carry(win, tx, command, target)
@@ -168,26 +163,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::chat::pane::carry(win, tx, command, target)
 }
 
-pub fn thing(kind: Kind, id: &str) -> Option<Target> {
-    Address::new(kind, id).ok().map(Target::Thing)
-}
-
-/// The project a thread belongs to: the last folder of where it runs.
-pub fn project(cwd: &str) -> &str {
-    cwd.rsplit('/').find(|part| !part.is_empty()).unwrap_or(cwd)
-}
-
-/// A thread's dot: a held approval needs you, a question asked without one is a ring.
-pub fn dot(wire: &Wire, thread: &Thread) -> Dot {
-    match wire.status(&thread.id) {
-        Status::NeedsYou if wire.asks.iter().any(|ask| ask.thread == thread.id) => Dot::Need,
-        Status::NeedsYou => Dot::Ask,
-        Status::Working => Dot::Work,
-        Status::Failed => Dot::Fail,
-        Status::Done => Dot::Done,
-        Status::Idle => Dot::Idle,
-    }
-}
+pub use yd_panes::thread_list::{project, thing};
 
 fn git_rows(model: &Model) -> impl Iterator<Item = &Row> {
     let table = model.tables.get(yd_sources::git::FEED);
@@ -200,6 +176,12 @@ fn git_rows(model: &Model) -> impl Iterator<Item = &Row> {
 pub fn repo<'a>(model: &'a Model, project: &str) -> Option<&'a Row> {
     let named = git_rows(model).find(|row| row.words("project") == Some(project));
     named.or_else(|| git_rows(model).find(|row| row.id.as_str() == "repo"))
+}
+
+/// Paths the git feed's own repository has changed: its `change:` rows, which name no project.
+pub fn changed(model: &Model) -> usize {
+    let changes = git_rows(model).filter(|row| row.id.as_str().starts_with("change:"));
+    changes.count()
 }
 
 /// The branch `project`'s repository is based on, when the git feed names the project.
@@ -220,30 +202,25 @@ fn chat_pane(model: &Model, window: WindowId) -> Option<PaneId> {
     panes.find(|pane| model.grid.kind(*pane) == Some(PaneKind::Chat))
 }
 
-/// What a window draws in place of its bars and grid: New chat while it is asked for or no
-/// thread exists, and in Just chat the document alone (plan default 12).
+/// What a window draws in place of its bars and grid: in Just chat the document alone (plan
+/// default 12).
 fn whole(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Option<El> {
-    if yd_ui::shown::fresh(hub, win.window) {
-        // The owner's first look: New chat keeps the sidebar, unless it was hidden.
-        let side = (!shell(hub, win.window).hidden).then(|| sidebar::view(win, hub, cx, NEW_TOP));
-        let page = col().grow(1.0).min_w(0.0).h_full();
-        let page = page.child(new_chat::page(win, hub, cx));
-        return Some(row().w_full().h_full().children(side).child(page));
-    }
     let chat = chat_pane(&hub.model, win.window).filter(|_| just_chat(&hub.model, win.window));
     chat.map(|pane| chat_doc::page_of(win, hub, cx, pane))
 }
 
-fn bars_and_grid(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+/// The top bar over the sidebar and the grid, or New chat in the grid's place while it is
+/// asked for or no thread exists; New chat has no thread for a status bar to read.
+fn bars_and_grid(win: &Win, hub: &Hub, cx: &mut Cx<Win>, fresh: bool) -> El {
     // The grid fills this slot: every pane of the window's layout, where `place` puts it.
-    let grid = col()
-        .key("shell.grid")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .h_full()
-        .child(grid_view::view::grid(win, hub, cx));
-    let side = (!shell(hub, win.window).hidden).then(|| sidebar::view(win, hub, cx, 0.0));
+    let grid = col().grow(1.0).min_w(0.0).min_h(0.0).h_full();
+    let grid = match fresh {
+        true => grid.child(new_chat::body(win, hub, cx)),
+        false => grid
+            .key("shell.grid")
+            .child(grid_view::view::grid(win, hub, cx)),
+    };
+    let side = (!shell(hub, win.window).hidden).then(|| sidebar::view(win, hub, cx));
     let body = row()
         .w_full()
         .grow(1.0)
@@ -255,7 +232,7 @@ fn bars_and_grid(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .h_full()
         .child(top_bar::view(win, hub, cx))
         .child(body)
-        .child(status_bar::view(win, hub))
+        .children((!fresh).then(|| status_bar::view(win, hub)))
 }
 
 /// One hue of the wash: an ellipse `radii` of the window across, centred at `at`, that fades
@@ -305,9 +282,11 @@ fn wash(tokens: &Tokens, size: [f32; 2]) -> Vec<El> {
 }
 
 pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
-    let frame = match whole(win, hub, cx) {
+    let fresh = yd_ui::shown::fresh(hub, win.window);
+    let page = (!fresh).then(|| whole(win, hub, cx)).flatten();
+    let frame = match page {
         Some(page) => page,
-        None => bars_and_grid(win, hub, cx),
+        None => bars_and_grid(win, hub, cx, fresh),
     };
     let layers = std::iter::once(frame).chain(notifications::layer(hub));
     backdrop(hub, cx, "shell", layers)
