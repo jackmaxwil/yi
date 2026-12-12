@@ -680,6 +680,9 @@ pub fn run_console_command(args: &Args) -> i32 {
             workspace: workspace_id(&effective_cwd(args)),
         }),
         theme: config().theme.clone(),
+        mode: args
+            .mode_explicit
+            .then(|| yi_runtime::gate::mode_label(args.mode).to_owned()),
         ensure_daemon: ensure,
         restart: Some(restart_check(&due)),
     };

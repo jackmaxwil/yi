@@ -178,6 +178,10 @@ pub struct ReplayFrame<'a> {
 /// Invariant: totals that do not encode are left out, as the old builder left them out.
 pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
     let encodes = |stats: &&_| serde_json::to_writer(std::io::sink(), stats).is_ok();
+    let mut extra = Map::new();
+    if !frame.last {
+        extra.insert("last".to_owned(), Value::Bool(false));
+    }
     yi(&AcpYiUpdate::Replay(Box::new(AcpReplay {
         child_id: frame.child.cloned(),
         context_window: frame.context_window,
@@ -189,7 +193,7 @@ pub fn replay_update(frame: &ReplayFrame<'_>) -> acp::SessionUpdate {
         replayed_to: frame.replayed_to,
         stats: frame.stats.filter(|_| frame.last).filter(encodes).cloned(),
         todos: frame.todos.cloned(),
-        extra: Map::new(),
+        extra,
     })))
 }
 

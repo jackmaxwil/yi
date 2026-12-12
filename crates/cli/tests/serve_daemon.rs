@@ -259,6 +259,82 @@ pub(crate) fn new_session(
     )?;
     session_id_from(&new)
 }
+/// A dynamic provider's model list must not hold the worker's request loop: the new session and
+/// the session list answer while that lookup is still in flight.
+#[test]
+fn a_hanging_model_list_does_not_hold_up_session_new_or_list() -> TestResult {
+    let dir = Scratch::new("yi-startup-discovery")?;
+    let home = dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let request = crate::loopback::read_request(&mut reader);
+        assert!(request.starts_with("GET /v1/models "), "{request}");
+        seen_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        let body = r#"{"data":[{"id":"m1","object":"model","limit":{"context":64000,"output":16000},"reasoning":true,"capabilities":{"image_input":true}}]}"#;
+        stream
+            .write_all(crate::loopback::reply("200 OK", "application/json", body).as_bytes())
+            .unwrap();
+    });
+    let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"),
+        "apiKey": "slow", "models": []});
+    std::fs::write(
+        home.join(".yi/config.json"),
+        json!({"kernel": {"prewarm": false}, "model": "slow/m1",
+            "providers": {"slow": provider}})
+        .to_string(),
+    )?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &[])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request(
+        "n",
+        "session/new",
+        json!({"cwd": root.display().to_string()}),
+    )?;
+    let session = session_id_from(&new)?;
+    assert!(new["result"].get("configOptions").is_none(), "{new}");
+    seen_rx.recv_timeout(Duration::from_secs(5))?;
+    let listed = client.request(
+        "l",
+        "session/list",
+        json!({"cwd": root.display().to_string()}),
+    )?;
+    assert!(
+        listed["result"]["sessions"]
+            .as_array()
+            .is_some_and(|sessions| sessions.iter().any(|row| row["sessionId"] == session)),
+        "{listed}"
+    );
+    release_tx.send(())?;
+    let frames = client.read_until(|frame| {
+        frame["params"]["sessionId"] == session
+            && frame["params"]["update"]["sessionUpdate"] == "_yi/config"
+    })?;
+    assert!(
+        frames
+            .last()
+            .is_some_and(|frame| frame["params"]["update"]["configOptions"]
+                .as_array()
+                .is_some_and(|options| options
+                    .iter()
+                    .any(|option| option["currentValue"] == "slow/m1"))),
+        "{frames:?}"
+    );
+    server.join().unwrap();
+    Ok(())
+}
 
 /// A user who edits `model` or `permissions.mode` and opens a new root must get the edit, not
 /// the values the daemon read at its own start; only a flag on the daemon's own command line wins.

@@ -51,7 +51,7 @@ impl App {
             self.pending_prompt_mark = true;
         }
         // Incident: a console replay rendered every cell for scrollback the pane drops (1.3 s).
-        if !self.pane {
+        if !self.pane && !self.resume_quiet {
             if let Cell::Assistant { markdown } = cell {
                 self.commit_visuals(markdown);
             }

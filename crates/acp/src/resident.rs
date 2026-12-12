@@ -304,7 +304,7 @@ mod tests {
             opened: crate::turn::Opened::default(),
             lent: HashMap::new(),
             wake: sender.downgrade(),
-            defaults: Arc::new(|| None),
+            defaults: Arc::new(|| Ok(None)),
             notice: Arc::new(|| None),
             build: Arc::new(|_, _, _, _| Err("not built".to_owned())),
             admit: Arc::new(|_| Ok(crate::Admitted::default())),
