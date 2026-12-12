@@ -289,6 +289,11 @@ impl App {
             }
             Some((_, crate::render::Hit::Title(_))) | None => {}
         }
+        self.press_background(outbound, x, y);
+    }
+
+    fn press_background(&mut self, outbound: &Outbound, x: u16, y: u16) {
+        let Some(hits) = &self.hits else { return };
         if x < hits.sidebar_width {
             return;
         }
@@ -323,7 +328,6 @@ impl App {
             self.dirty = true;
         }
     }
-
     fn press_assist(&mut self, pane: PaneId, index: usize) {
         let accepted = match self
             .state
