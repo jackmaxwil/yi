@@ -89,7 +89,7 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
                 input.refusal.as_ref(),
                 input.width,
                 theme,
-                input.drops,
+                input.drops.clone(),
             )
         })
         .unwrap_or_default();

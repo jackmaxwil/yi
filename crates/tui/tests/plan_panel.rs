@@ -614,6 +614,141 @@ fn a_drop_closes_on_the_clock_with_no_input() -> TestResult {
     );
     Ok(())
 }
+#[test]
+fn replayed_drops_are_closed() -> TestResult {
+    let todos = list(vec![phase(
+        "Fix",
+        vec![
+            row("working", TodoStateName::Pending)?,
+            row("old drop", TodoStateName::Abandoned)?,
+        ],
+    )?]);
+    let mut port = common::ListPort {
+        todos: Some(todos),
+        ..Default::default()
+    };
+    let mut app = common::app();
+    app.load_history(&mut port);
+    app.sync_port(Some(&port));
+    assert_eq!(
+        app.drops(),
+        yi_tui::planpanel::Drops::Closed,
+        "replayed drops are not new"
+    );
+    Ok(())
+}
+#[test]
+fn independent_drop_windows() -> TestResult {
+    use std::time::{Duration, Instant};
+    use yi_tui::motion::Clock;
+    use yi_tui::planpanel::DROPS_FOR;
+    use yi_types::todo::TodoId;
+
+    let mut running = row("working", TodoStateName::Pending)?;
+    running.id = Some(TodoId::minted(1));
+    let mut old = row("old drop", TodoStateName::Abandoned)?;
+    old.id = Some(TodoId::minted(2));
+    let mut later = row("new drop", TodoStateName::Pending)?;
+    later.id = Some(TodoId::minted(3));
+    let mut port = common::ListPort {
+        todos: Some(list(vec![phase("Fix", vec![running, old, later])?])),
+        ..Default::default()
+    };
+    let mut app = common::app();
+    app.set_clock(Clock::Fixed(Instant::now()));
+    app.sync_port(Some(&port));
+    app.advance_clock(Duration::from_secs(4));
+    if let Some(todos) = &mut port.todos {
+        todos.for_each_mut(|item| {
+            if item.label.as_str() == "working" {
+                item.state = TodoState::Running {
+                    by: AgentId::owner(),
+                };
+            }
+        });
+    }
+    app.sync_port(Some(&port));
+    assert_eq!(
+        app.drops_wake(),
+        Duration::from_secs(1),
+        "unrelated moves do not extend the old drop"
+    );
+    app.advance_clock(Duration::from_secs(1));
+    let (_events_tx, events) = std::sync::mpsc::channel();
+    let (commands, _commands_rx) = yi_tui::app::command_channel();
+    let mut phase = 0;
+    app.take_redraw(&mut phase);
+    yi_tui::tick(&mut app, &mut port, &events, &commands);
+    assert!(
+        app.take_redraw(&mut phase),
+        "expiry requests a frame without input"
+    );
+    let todos = port.todos.as_ref().ok_or("missing list")?;
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  old drop")),
+        "{shown:?}"
+    );
+    if let Some(todos) = &mut port.todos {
+        todos.for_each_mut(|item| {
+            if item.label.as_str() == "new drop" {
+                item.state = TodoState::Abandoned;
+            }
+        });
+    }
+    app.sync_port(Some(&port));
+    let todos = port.todos.as_ref().ok_or("missing list")?;
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  old drop")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|line| line.contains("Dropped  new drop")),
+        "{shown:?}"
+    );
+    assert_eq!(app.drops_wake(), DROPS_FOR);
+    app.advance_clock(DROPS_FOR);
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  new drop")),
+        "{shown:?}"
+    );
+    assert_eq!(app.drops_wake(), Duration::MAX);
+    let update = |port: &mut common::ListPort, label: &str, state: TodoState| {
+        if let Some(todos) = &mut port.todos {
+            todos.for_each_mut(|item| {
+                if item.label.as_str() == label {
+                    item.state = state.clone();
+                }
+            });
+        }
+    };
+    update(&mut port, "old drop", TodoState::Pending);
+    update(&mut port, "new drop", TodoState::Pending);
+    app.sync_port(Some(&port));
+    update(&mut port, "old drop", TodoState::Abandoned);
+    app.sync_port(Some(&port));
+    app.advance_clock(Duration::from_secs(3));
+    update(&mut port, "new drop", TodoState::Abandoned);
+    app.sync_port(Some(&port));
+    assert_eq!(app.drops_wake(), Duration::from_secs(2));
+    app.advance_clock(Duration::from_secs(2));
+    let todos = port.todos.as_ref().ok_or("missing list")?;
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  old drop")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|line| line.contains("Dropped  new drop")),
+        "{shown:?}"
+    );
+    assert_eq!(app.drops_wake(), Duration::from_secs(3));
+    app.advance_clock(Duration::from_secs(3));
+    assert_eq!(app.drops_wake(), Duration::MAX);
+    Ok(())
+}
 /// Dies with the panel's step left on screen after the refusal is answered: a later plan call
 /// that refuses nothing clears it from the screen a session draws.
 #[test]
