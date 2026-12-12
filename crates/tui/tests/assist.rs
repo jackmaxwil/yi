@@ -554,7 +554,7 @@ fn the_spelling_mark_reaches_the_terminal_as_a_curl() -> TestResult {
     Ok(())
 }
 
-fn assist_hits(app: &mut App, area: Rect) -> Vec<(Rect, usize)> {
+fn assist_hits(app: &mut App, area: Rect) -> Vec<(Rect, yi_tui::assist::AssistHit)> {
     let mut buffer = Buffer::empty(area);
     let mut scroll = 0;
     let _ = yi_tui::render::paint_pane(app, None, &mut buffer, area, &mut scroll);
@@ -573,13 +573,14 @@ fn a_click_takes_a_completion_row_and_a_repaint_clears_its_hits() -> TestResult 
     assert_eq!(hits.len(), 10, "the slash list draws ten selectable rows");
     assert!(hits.iter().all(|(rect, _)| rect.width == area.width));
     assert!(hits.iter().all(|(rect, _)| rect.height == 1));
-    assert!(app.click_assist(hits[1].1), "the drawn row accepts a click");
+    let stale = hits[1].1.clone();
+    assert!(app.click_assist(&stale), "the drawn row accepts a click");
     assert_eq!(app.composer_text(), "/undo ");
     assert!(
         assist_hits(&mut app, area).is_empty(),
         "a repaint after the list closed kept hit targets"
     );
-    assert!(!app.click_assist(0), "a closed list accepted a click");
+    assert!(!app.click_assist(&stale), "a closed list accepted a click");
     assert_eq!(app.composer_text(), "/undo ");
     Ok(())
 }
@@ -597,11 +598,31 @@ fn a_hit_on_a_scrolled_completion_list_keeps_its_row_index() -> TestResult {
     let area = Rect::new(0, 0, 80, 6);
     let hits = assist_hits(&mut app, area);
     assert_eq!(
-        hits.iter().map(|(_, row)| *row).collect::<Vec<_>>(),
+        hits.iter().map(|(_, hit)| hit.index).collect::<Vec<_>>(),
         vec![6, 7],
         "the cap shows rows 6 and 7"
     );
-    assert!(app.click_assist(hits[1].1), "the visible row accepts");
+    assert!(app.click_assist(&hits[1].1), "the visible row accepts");
     assert_eq!(app.composer_text(), "/plantree ");
+    Ok(())
+}
+
+/// A hit painted over one editor state takes nothing once the user has typed since: the row it
+/// names belongs to the old list, not the one on screen now.
+#[test]
+fn a_click_from_before_an_edit_takes_nothing() -> TestResult {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = app_in("/tmp", assist(&[], false));
+    type_text(&mut app, &tx, "/");
+    let area = Rect::new(0, 0, 80, 24);
+    let hits = assist_hits(&mut app, area);
+    let stale = hits[1].1.clone();
+    type_text(&mut app, &tx, "u");
+    assert_eq!(app.composer_text(), "/u");
+    assert!(
+        !app.click_assist(&stale),
+        "a hit from before the edit still took a row"
+    );
+    assert_eq!(app.composer_text(), "/u", "the stale hit changed the draft");
     Ok(())
 }

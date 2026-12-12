@@ -189,16 +189,7 @@ impl App {
             Some((_, crate::render::Hit::Button(action))) => {
                 return self.apply_action(outbound, action);
             }
-            Some((_, crate::render::Hit::Gear)) => {
-                let Some(pane) = self.open_settings_pane() else {
-                    return self.apply_action(outbound, Action::Settings);
-                };
-                if let Some(tab) = self.state.tab_mut() {
-                    tab.layout.focus_pane(pane);
-                }
-                self.dirty = true;
-                return self.apply_action(outbound, Action::ClosePane);
-            }
+            Some((_, crate::render::Hit::Gear)) => return self.press_gear(outbound),
             Some((_, crate::render::Hit::New(root))) => {
                 if let Some(root) = root {
                     if let Some(pane) = self.state.focused_pane_id() {
@@ -259,10 +250,8 @@ impl App {
                 self.pending_close = None;
                 return self.press_chip(pane, cell, ordinal);
             }
-            Some((_, crate::render::Hit::Assist(pane, index))) => {
-                self.pending_close = None;
-                self.press_assist(pane, index);
-                return;
+            Some((_, crate::render::Hit::Assist(pane, hit))) => {
+                return self.press_assist(pane, hit);
             }
             Some((_, crate::render::Hit::Fold(root))) => {
                 self.state.fold_from_header(&root);
@@ -323,7 +312,19 @@ impl App {
         }
     }
 
-    fn press_assist(&mut self, pane: PaneId, index: usize) {
+    fn press_gear(&mut self, outbound: &Outbound) {
+        let Some(pane) = self.open_settings_pane() else {
+            return self.apply_action(outbound, Action::Settings);
+        };
+        if let Some(tab) = self.state.tab_mut() {
+            tab.layout.focus_pane(pane);
+        }
+        self.dirty = true;
+        self.apply_action(outbound, Action::ClosePane);
+    }
+
+    fn press_assist(&mut self, pane: PaneId, hit: yi_tui::assist::AssistHit) {
+        self.pending_close = None;
         let accepted = match self
             .state
             .panes
@@ -332,7 +333,7 @@ impl App {
         {
             Some(PaneContent::Session {
                 chat: Some(chat), ..
-            }) => chat.app.click_assist(index),
+            }) => chat.app.click_assist(&hit),
             _ => false,
         };
         if accepted {
@@ -779,7 +780,7 @@ mod tests {
         let mut scroll = 0;
         yi_tui::render::paint_pane(chat_app, None, &mut buffer, area, &mut scroll);
         let hits = chat_app.take_assist_hits();
-        let (rect, row) = *hits.get(1).ok_or("the slash list drew rows")?;
+        let (rect, hit) = hits.get(1).cloned().ok_or("the slash list drew rows")?;
         if let Some(slot) = app.state.panes.get_mut(&pane) {
             slot.content = PaneContent::Session {
                 session: Some(session),
@@ -789,7 +790,7 @@ mod tests {
         app.state.zone = Zone::Sidebar;
         app.hits = Some(crate::render::Hits {
             panes: vec![(pane, area)],
-            controls: vec![(rect, crate::render::Hit::Assist(pane, row))],
+            controls: vec![(rect, crate::render::Hit::Assist(pane, hit))],
             ..crate::render::Hits::default()
         });
         mouse(&mut app, MouseKind::Down, rect.x + 1, rect.y);

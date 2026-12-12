@@ -30,8 +30,8 @@ pub enum Hit {
     /// A scope chip or file row in a review pane's pinned header.
     Review(PaneId, crate::panes::ReviewPick),
     EditorClose(PaneId, usize),
-    /// A chat pane's completion row. A press inserts that row.
-    Assist(PaneId, usize),
+    /// A chat pane's completion row: the pane and the row the frame drew.
+    Assist(PaneId, yi_tui::assist::AssistHit),
 }
 /// Every pane the last frame drew, in draw order: the ids the offer passes and the snap zone walk.
 pub(crate) fn drawn(app: &App) -> Vec<PaneId> {

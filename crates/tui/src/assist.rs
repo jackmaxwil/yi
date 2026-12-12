@@ -108,6 +108,17 @@ pub struct Assist {
 
 type Painted = (Vec<Line<'static>>, Vec<(usize, usize)>);
 
+/// What a painted completion row hands back to a press: the row's place in the offer, what
+/// accepting it would insert, and the editor it was drawn over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistHit {
+    pub index: usize,
+    pub insert: String,
+    pub text: String,
+    pub row: usize,
+    pub col: usize,
+}
+
 impl Assist {
     pub fn new(
         settings: AssistSettings,
@@ -250,23 +261,59 @@ impl Assist {
         self.painted(width).map(|(lines, _)| lines)
     }
 
-    /// Each selectable row [`Assist::lines`] draws, as `(line, row)`: the line's place in the
-    /// list and the row's place in the offer.
-    pub(crate) fn label_lines(&self, width: usize) -> Vec<(usize, usize)> {
-        self.painted(width)
-            .map(|(_, labels)| labels)
-            .unwrap_or_default()
+    /// Each selectable row [`Assist::lines`] draws, as `(line, hit)`: the line's place in the
+    /// list and what a press on it would take, bound to the editor it was drawn over.
+    pub(crate) fn label_lines(
+        &self,
+        width: usize,
+        text: &str,
+        row: usize,
+        col: usize,
+    ) -> Vec<(usize, AssistHit)> {
+        let Some((_, labels)) = self.painted(width) else {
+            return Vec::new();
+        };
+        let Some(pick) = self.pick.as_ref() else {
+            return Vec::new();
+        };
+        labels
+            .into_iter()
+            .filter_map(|(line, index)| {
+                let entry = pick.rows.get(index)?;
+                Some((
+                    line,
+                    AssistHit {
+                        index,
+                        insert: entry.insert.clone(),
+                        text: text.to_owned(),
+                        row,
+                        col,
+                    },
+                ))
+            })
+            .collect()
     }
 
-    /// Puts the highlight on a drawn row, so a caller can accept it as the keyboard would.
-    pub(crate) fn select(&mut self, index: usize) -> bool {
+    /// Takes a painted row only while it still names the same entry and the editor it was
+    /// drawn over is unchanged. A repopulated list, a moved cursor or a typed character
+    /// between paint and press makes the old hit stale, and it does nothing.
+    pub(crate) fn click(&mut self, hit: &AssistHit, text: &str, row: usize, col: usize) -> bool {
+        if text != hit.text || (row, col) != (hit.row, hit.col) {
+            return false;
+        }
         let Some(pick) = self.pick.as_mut() else {
             return false;
         };
-        if index >= pick.rows.len().min(LIST_ROWS) {
+        if hit.index >= pick.rows.len().min(LIST_ROWS) {
             return false;
         }
-        pick.selected = index;
+        let Some(entry) = pick.rows.get(hit.index) else {
+            return false;
+        };
+        if entry.insert != hit.insert {
+            return false;
+        }
+        pick.selected = hit.index;
         true
     }
 

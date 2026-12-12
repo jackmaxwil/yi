@@ -756,7 +756,7 @@ fn paint_chat_pane(
     crate::hit::offer_chat(app, view.id, found);
     let assist = assist
         .into_iter()
-        .map(|(rect, row)| (rect, Hit::Assist(view.id, row)))
+        .map(|(rect, hit)| (rect, Hit::Assist(view.id, hit)))
         .collect();
     crate::hit::offer(app, assist);
     crate::start::chat(app, buffer, inner, view.id, blank, theme);
