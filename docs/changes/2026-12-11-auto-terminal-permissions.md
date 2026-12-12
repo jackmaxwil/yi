@@ -1,4 +1,6 @@
 ---
+version: 0.1437.0
+decisions: D869
 issue: Closes #2903
 growth: +530 src, terminal auto decisions, recovery metadata, egress judgment and turn control; repeated interactive approval plumbing and obsolete auto-delay test lines were deleted
 raise: crate loop +4, crate permission +103, crate runtime +417, tests +353
