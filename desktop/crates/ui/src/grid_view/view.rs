@@ -1,8 +1,8 @@
 //! Places every pane of a window's layout and glides it on a layout change.
 
 use rune::{
-    Chord, Curve, Cx, Easing, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Spring, Tx,
-    WheelEvent, col, el,
+    Curve, Cx, Easing, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Spring, Tx, WheelEvent, col,
+    el,
 };
 use yd_core::address::uri::Address;
 use yd_core::command::run::PREVIEW;
@@ -722,10 +722,9 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     // Incident: ⌘, in a pane's window docked Settings there; the window opens it apart.
     let apart = [picker::SHOW_SETTINGS, picker::SHOW_THEMES];
     let pressed = |(key, id): &(&str, CommandId)| {
-        let chord = key.parse::<Chord>().ok();
         commands().any(|command| command.id == *id)
             && !apart.contains(id)
-            && chord.is_some_and(|chord| chord.matches_tx(event, tx))
+            && command_box::bound(key, event, tx)
     };
     let hit = map.bound().find(pressed).map(|(_, id)| id);
     hit.is_some_and(|command| run(win, tx, command))
