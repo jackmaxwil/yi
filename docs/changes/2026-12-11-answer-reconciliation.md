@@ -1,4 +1,5 @@
 ---
+issue: Closes #2910
 raise: crate runtime +339, crate tui +242, tests +443
 decision: a turn has one projected answer candidate, and corrections or owned asynchronous completions replace it in place | the owner showed duplicate answers from refused plain-text drafts and post-answer watcher turns; existing held drafts, queues, and custom-message replay carry the behavior | remove the answer_projection custom-message handling and restore per-turn appended answers
 ledger~: final answer (`answer`) | a turn ends with `answer {summary, text}` | a turn ends with `answer {summary, text}`; candidates, corrections, and watcher or job results replace one projected answer
