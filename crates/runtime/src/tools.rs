@@ -30,7 +30,7 @@ pub fn is_deferred(name: &str) -> bool {
 
 /// The session's own tool table behind `yi://tools`; the handle is live, so a tool registered
 /// after the resolver was built still appears in the index.
-pub struct SessionToolIndex {
+pub(crate) struct SessionToolIndex {
     tools: crate::kernel_tools::ToolsFn,
 }
 
@@ -39,7 +39,7 @@ impl SessionToolIndex {
         Self { tools }
     }
 
-    pub fn row(definition: &ToolDef) -> crate::fetch::ToolRow {
+    fn row(definition: &ToolDef) -> crate::fetch::ToolRow {
         crate::fetch::ToolRow {
             whole: !is_deferred(&definition.name),
             name: definition.name.clone(),
@@ -858,6 +858,7 @@ mod options;
 mod secret;
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::path::{Path, PathBuf};
 
     fn large_print(tool: &str, chars: usize, code: &str, is_error: bool) -> bool {
@@ -953,5 +954,58 @@ mod tests {
         assert_eq!(crate::affordance::command_notices("git add -A").len(), 1);
         assert!(crate::affordance::command_notices("git add crates/").is_empty());
         assert!(crate::affordance::command_notices("grep -r ~/.yi/sessions").is_empty());
+    }
+    struct Stub(ToolDef);
+
+    impl AgentTool for Stub {
+        fn definition(&self) -> ToolDef {
+            self.0.clone()
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _tool_call_id: &'a str,
+            _args: Map<String, Value>,
+            _signal: &'a InterruptSignal,
+        ) -> ToolFuture<'a> {
+            Box::pin(async move {
+                ToolOutcome {
+                    result: error_tool_result("stub"),
+                    is_error: true,
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn the_index_serves_the_builder_row() -> Result<(), Box<dyn std::error::Error>> {
+        let def = ToolDef {
+            name: "wait".to_owned(),
+            description: "First line of the guide.\nThe paragraphs below it.".to_owned(),
+            parameters: Value::Object(Map::new()),
+            freeform: None,
+        };
+        let tool: Arc<dyn AgentTool> = Arc::new(Stub(def.clone()));
+        let index = SessionToolIndex::new(Arc::new(move || vec![Arc::clone(&tool)]));
+        let rows = crate::fetch::ToolIndex::rows(&index);
+        let served = rows.first().ok_or("one tool, one row")?;
+        let built = SessionToolIndex::row(&def);
+        assert_eq!(
+            served.name, built.name,
+            "the index serves the builder's row"
+        );
+        assert_eq!(served.summary, "First line of the guide.");
+        assert_eq!(served.summary, built.summary);
+        assert_eq!(served.whole, built.whole);
+        assert!(!built.whole, "a deferred tool's entry is shape-only");
+        let core = ToolDef {
+            name: "read".to_owned(),
+            ..def.clone()
+        };
+        assert!(
+            SessionToolIndex::row(&core).whole,
+            "a core tool's entry is whole"
+        );
+        Ok(())
     }
 }

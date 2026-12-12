@@ -1584,28 +1584,25 @@ fn a_live_session_serves_its_own_tool_index() -> TestResult {
     let text = resolver.fetch(&"yi://tools".parse()?)?.text;
     let (whole, shaped) = text.split_once("Shape only:").ok_or("no shape-only")?;
     for def in tools.iter().map(|tool| tool.definition()) {
-        let row = yi_runtime::tools::SessionToolIndex::row(&def);
-        let half = if yi_runtime::is_deferred(&row.name) {
+        let half = if yi_runtime::is_deferred(&def.name) {
             shaped
         } else {
             whole
         };
-        let line = format!("- {}: {}\n", row.name, row.summary);
         assert!(
-            half.contains(&line),
+            half.contains(&format!("- {}: ", def.name)),
             "{} is not in its half:\n{text}",
-            row.name
+            def.name
         );
     }
     let keep = tools.first().cloned().ok_or("no tools")?;
     session.set_tools(vec![keep.clone()]);
     let live = resolver.fetch(&"yi://tools".parse()?)?.text;
-    let row = yi_runtime::tools::SessionToolIndex::row(&keep.definition());
-    let line = format!("- {}: {}\n", row.name, row.summary);
-    assert!(live.contains(&line), "{live}");
+    let kept = keep.definition().name;
+    assert!(live.contains(&format!("- {kept}: ")), "{live}");
     let rows = live.lines().filter(|line| line.starts_with("- ")).count();
     assert_eq!(rows, 1, "{live}");
-    let gone = tools.iter().find(|tool| tool.definition().name != row.name);
+    let gone = tools.iter().find(|tool| tool.definition().name != kept);
     let prefix = format!("- {}: ", gone.ok_or("one tool")?.definition().name);
     assert!(!live.contains(&prefix), "{live}");
     Ok(())
