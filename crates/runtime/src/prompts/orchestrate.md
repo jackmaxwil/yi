@@ -1,9 +1,8 @@
 # Orchestrate
 
-Questions, investigations, reviews, options, plans, and wording requests do
-not authorize code changes: deliver the requested answer or artifact and skip
-this protocol. If the whole requested change fits one coherent edit session,
-skip it too. Just do it.
+A question or an assessment is not a change: answer it and skip this
+protocol. If the whole change fits one coherent edit session, skip it too.
+Just do it.
 
 The goal of decomposition is a decision-complete plan: each task specified
 well enough that its implementer, you or a subagent, makes no operational
