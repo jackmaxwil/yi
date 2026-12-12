@@ -1,4 +1,5 @@
 ---
+version: 0.1434.0
 issue: 2895
 ledger~: console settings pane | a Session tab over the session's live ACP options | the Session tab is gone: the tab that owns a value shows this session's live one, Enter writes the session, d writes the default, and a daemon option with no row is listed on the Models tab as this session's (`drive::the_models_tab_sets_this_session_then_the_default`, T2)
 cut: crates/console/src/settings.rs | pub const SESSION: usize = 0; | the Session tab is gone; each value sits on the tab that owns it
