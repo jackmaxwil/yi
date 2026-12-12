@@ -76,18 +76,13 @@ kernel: open the path in a cell and filter it there.
 
 ## Hand it to the user
 
-Handoff is only for a command that needs the user's own interactive terminal,
-a login, a password, their keychain, their browser session or their hands,
-and only when they asked to run it themselves. Never hand off an ordinary
-command, and never use it to escape a sandbox or permission denial. In a
-yolo/full-access session the parameter is not offered and a `handoff: true` is
-run as plain bash, so run the command yourself.
-
-When a hand-off is genuinely needed, pass `handoff: true` with the command.
-Nothing runs: the user's client opens a shell pane of theirs with
-`<command>; exit` typed at the prompt, and it runs on their Enter, outside the
-sandbox. Write the command they would type, with no trailing `&` or comment,
-since `; exit` follows it.
+Some commands only the user can finish: an interactive program (a TUI, an
+editor, a REPL), a login, a password or passphrase prompt, anything that needs
+their keychain, their browser session or their hands. Do not script around
+them; pass `handoff: true` with the command. Nothing runs: the user's client
+opens a shell pane of theirs with `<command>; exit` typed at the prompt, and it
+runs on their Enter, outside the sandbox. Write the command they would type,
+with no trailing `&` or comment, since `; exit` follows it.
 
 The call ends your turn; say in the reply what the command is for and what to
 do in the pane. When that shell exits you are woken with
