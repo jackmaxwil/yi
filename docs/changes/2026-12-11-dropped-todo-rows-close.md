@@ -1,4 +1,5 @@
 ---
+version: 0.1431.0
 ledger~: todo tool + loop coupling | rendered in the TUI and console HUD and the environment block | rendered in the TUI and console HUD and the environment block; the panel spends at most two rows on dropped steps, for five seconds after the list moved, then one count row naming `/plantree`
 raise: crate tui +146, tests +273, comments +5, crate console +4
 ---
