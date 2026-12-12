@@ -1,6 +1,6 @@
 //! The shell's scenes, built by playing the mockup's threads through the wire reducer.
 
-use rune::{Cx, El, col, row};
+use rune::{Cx, El};
 use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
@@ -236,11 +236,7 @@ fn ipad_wide(hub: &mut Hub) {
 }
 
 fn ipad(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
-    let list = yd_panes::thread_list::view(win, hub, hub.model.tokens.row, |_| None);
-    let beside = col().grow(1.0).min_w(0.0).h_full();
-    let list = col().w(280.0).h_full().child(list);
-    let grid = beside.child(yd_ui::grid_view::view::grid(win, hub, cx));
-    row().w_full().h_full().child(list).child(grid)
+    yd_panes::thread_list::beside(win, hub, cx, "shell.ipad.list")
 }
 
 /// The thread list, a phone's home.

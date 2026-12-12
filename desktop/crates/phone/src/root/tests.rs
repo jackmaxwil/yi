@@ -308,7 +308,7 @@ fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let shown = runtime.elements();
     let keyed = |key: &str| shown.iter().find(|e| e.key.as_deref() == Some(key));
     let list = keyed("phone.list").ok_or("no list")?.rect;
-    assert_eq!((list[0], list[2]), (0.0, LIST_W));
+    assert_eq!((list[0], list[2]), (0.0, thread_list::LIST_W));
     assert!(keyed(compact::KEY).is_none(), "the grid needs no way back");
     Ok(())
 }

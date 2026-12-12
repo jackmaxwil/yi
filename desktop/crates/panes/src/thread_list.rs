@@ -1,11 +1,11 @@
-//! The thread list: threads grouped by project, forks under their parent. The Mac's sidebar
-//! and a narrow window both draw it; the git feed reaches it only through `base`.
+//! The thread list: threads grouped by project, forks under their parent. A Mac's sidebar, a
+//! narrow window's home and a wide window's column draw it; `base` names a project's branch.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use rune::{Cursor, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Run, Target};
 use yd_core::ids::{Millis, ThreadId};
@@ -16,7 +16,7 @@ use yd_core::reduce::threads::{Status, Thread};
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
-use yd_ui::grid_view::view::narrow;
+use yd_ui::grid_view::view::{grid, narrow};
 use yd_ui::kit::icons::glyph;
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
@@ -428,6 +428,26 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
             stick_bottom: false,
         })
         .child(list)
+}
+
+/// The thread list's width beside the grid, in a wide window.
+pub const LIST_W: f32 = 280.0;
+
+/// The wide window's body: the thread list a finger's column wide, the grid in the rest of the
+/// row. The phone's root and the shell's iPad scene draw this one body.
+pub fn beside(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &str) -> El {
+    let list =
+        col()
+            .key(key)
+            .w(LIST_W)
+            .h_full()
+            .child(view(win, hub, hub.model.tokens.row, |_| None));
+    let rest = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(grid(win, hub, cx));
+    row().w_full().h_full().child(list).child(rest)
 }
 
 pub fn thing(kind: Kind, id: &str) -> Option<Target> {

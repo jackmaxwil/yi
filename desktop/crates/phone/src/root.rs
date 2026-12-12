@@ -1,7 +1,7 @@
 //! The one window's root: the narrow view under 720 points, the grid beside the thread list at
 //! or over it, inside the safe area and above the keyboard.
 
-use rune::{App, AppSpec, Cx, El, KeyEvent, Tx, col, row};
+use rune::{App, AppSpec, Cx, El, KeyEvent, Tx, col};
 use yd_core::command::table::Target;
 use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
@@ -11,7 +11,6 @@ use yd_core::msg::{Msg, step};
 use yd_core::reduce::step::commands::NEW;
 use yd_core::tokens::Tokens;
 use yd_panes::{compact, thread_list};
-use yd_ui::grid_view::view::grid;
 use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
@@ -28,8 +27,6 @@ mod tests;
 pub const MAIN: WindowId = WindowId(0);
 /// The faces the window names: plain text and code, as Desktop's.
 const FAMILIES: (&str, &str) = ("System Font", "ui-monospace");
-/// The thread list's width beside the grid.
-const LIST_W: f32 = 280.0;
 
 pub fn init() -> Win {
     let hub = Hub::new(yd_panes::registry::PANES, Vec::new());
@@ -56,16 +53,6 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
     yd_panes::chat::pane::child::carry(win, tx, command, target)
         || yd_panes::chat::pane::moves::carry(win, tx, command, target)
         || yd_panes::chat::pane::carry(win, tx, command, target)
-}
-
-/// The thread list beside the grid, its rows as tall as a finger.
-fn list(win: &Win, hub: &Hub) -> El {
-    col().key("phone.list").h_full().child(thread_list::view(
-        win,
-        hub,
-        hub.model.tokens.row,
-        |_| None,
-    ))
 }
 
 /// The theme the window opened with and the shape it was last fitted to. The touch sizes are
@@ -137,12 +124,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         (compact::view(win, &hub, cx), [0.0; 4])
     } else {
         cx.zoom(1.0);
-        let beside = col().grow(1.0).min_w(0.0).h_full();
-        let body = row()
-            .w_full()
-            .h_full()
-            .child(list(win, &hub).w(LIST_W))
-            .child(beside.child(grid(win, &hub, cx)));
+        let body = thread_list::beside(win, &hub, cx, "phone.list");
         (body, [top, right, under, left])
     };
     yd_ui::a11y::focus(cx, &hub.model.tokens);
