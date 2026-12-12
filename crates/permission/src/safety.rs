@@ -788,7 +788,10 @@ pub fn write_targets(command: &str) -> Vec<String> {
         .map(|target| target.path)
         .collect();
     for segment in command.split(crate::catastrophic::SEPARATORS) {
-        let words = crate::operands::command_path_arguments(segment);
+        let words: Vec<String> = crate::operands::command_path_arguments(segment)
+            .into_iter()
+            .map(|word| word.trim_matches(['\'', '"']).to_owned())
+            .collect();
         let Some((head, args)) = words.split_first() else {
             continue;
         };

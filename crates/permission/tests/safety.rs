@@ -476,7 +476,7 @@ fn a_sed_expression_is_not_an_in_place_write_target() {
 /// hint blamed `yes` for `echo y > ~/yidog_probe`. File verbs name theirs too.
 #[test]
 fn write_targets_keep_what_the_splitter_skips() {
-    let cases: [(&str, &[&str]); 11] = [
+    let cases: [(&str, &[&str]); 12] = [
         (
             "yes | head -5; echo y > ~/yidog_probe && echo wrote-home",
             &["~/yidog_probe"],
@@ -493,6 +493,7 @@ fn write_targets_keep_what_the_splitter_skips() {
         ("cmd >&2 2> /dev/null", &["/dev/null"]),
         ("git log --oneline | head", &[]),
         ("sed -I.bak s/a/b/ f", &["f"]),
+        (r#"touch "/outside/x""#, &["/outside/x"]),
         ("x=`touch /outside/b`", &["/outside/b"]),
     ];
     for (command, expected) in cases {
