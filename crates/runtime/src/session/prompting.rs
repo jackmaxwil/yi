@@ -7,6 +7,7 @@ use crate::SessionError;
 
 impl AgentSession {
     pub fn prompt(&self, text: &str) -> Result<(), SessionError> {
+        self.clear_mcp_tail();
         self.prompt_message(task(text))
     }
 

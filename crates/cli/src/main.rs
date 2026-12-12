@@ -14,6 +14,7 @@ mod fetch;
 mod host;
 mod lanes;
 mod local;
+mod mcp_child;
 mod memory;
 mod models;
 mod plan;
@@ -34,6 +35,7 @@ mod watch;
 mod why;
 mod worker;
 
+use mcp_child::{run_yi_mcp, run_yi_mcp_child};
 use std::sync::Arc;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 
@@ -412,33 +414,10 @@ impl yi_runtime::fetch::McpResourceRead for McpOneShot {
         let reference = format!("{}:{entry}", config.display());
         run_yi_mcp(&["connect", &reference, &format!("@{session}")])
     }
-}
 
-/// `yi mcp --json <args>` as a child of this binary; its `error:` line is the failure text.
-fn run_yi_mcp(args: &[&str]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "every MCP call goes out through the one-shot CLI, never a held socket"
-    )]
-    let output = std::process::Command::new(exe)
-        .args(["mcp", "--json"])
-        .args(args)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        let raw = String::from_utf8_lossy(&output.stderr);
-        let trimmed = raw.trim();
-        let message = trimmed.strip_prefix("error: ").unwrap_or(trimmed);
-        return Err(if message.is_empty() {
-            format!("yi mcp exited {:?}", output.status.code())
-        } else {
-            message.to_owned()
-        });
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        run_yi_mcp_child(false, args)
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_owned())
 }
 
 /// A preview unless `--fix`, as `yi doctor` is: deleting is the act the user asks for.

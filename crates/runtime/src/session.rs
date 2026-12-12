@@ -98,6 +98,8 @@ struct Shared {
     answer: Mutex<answer::Answering>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
+    /// Fenced MCP prompt text for the current turn's request tail only.
+    mcp_tail: Mutex<Option<String>>,
     reuse: Mutex<yi_types::model::Reuse>,
     reclaimed: Arc<Mutex<crate::reclaim::Cut>>,
     #[cfg(debug_assertions)]
@@ -245,6 +247,7 @@ impl AgentSession {
                 signal: InterruptSignal::default(),
                 on_turn_start: Mutex::new(None),
                 environment: Mutex::new(None),
+                mcp_tail: Mutex::new(None),
                 reuse: Mutex::new(yi_types::model::Reuse::Loop),
                 reclaimed: Arc::default(),
                 #[cfg(debug_assertions)]
@@ -782,6 +785,11 @@ impl AgentSession {
         }
     }
 
+    pub(crate) fn clear_mcp_tail(&self) {
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = None;
+        }
+    }
     fn reserve_compaction(&self) -> Option<CompactionRun> {
         let mut status = self.shared.status.lock().ok()?;
         if *status == Status::Running {
