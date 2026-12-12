@@ -1,4 +1,6 @@
 ---
+version: 0.1430.0
+decisions: D868
 decision: a tool result with `theme.resultColor` off is drawn in the palette's muted role, not the quiet chrome tone | the quiet tone is 7.2:1 on TokyoNight Moon's ground, which puts it inside a third of the prose's lightness, and the owner read the card as white instead of grey; muted is 4.6:1, still past WCAG AA, at 41% of the prose's luminance | reversible by returning `Theme::tool_text`'s grey side to `quiet_style`
 raise: comments +3
 raise: crate tui +10
