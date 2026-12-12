@@ -1363,11 +1363,10 @@ mod tests {
         Ok(())
     }
 
-    /// Dies when a paired device can mint a pairing code and so keep a way in after it is
-    /// unpaired: only the host's own machine pairs new devices.
+    /// Dies when a paired device is refused a pairing code: a paired phone or Mac pairs the next
+    /// device, so its `_yi/pair_code` goes as far as a local client's does.
     #[tokio::test]
-    async fn a_peer_may_not_mint_a_pairing_code_and_a_local_client_is_not_refused_for_it()
-    -> Result<(), String> {
+    async fn a_peer_mints_a_pairing_code_as_a_local_client_does() -> Result<(), String> {
         let mut supervisor = supervisor_with_rows();
         let ((far, mut far_seen), (near, mut near_seen)) = (mpsc::channel(4), mpsc::channel(4));
         supervisor.clients.extend([(7, far), (8, near)]);
@@ -1377,13 +1376,10 @@ mod tests {
         let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/pair_code"});
         supervisor.handle_client_line(7, ask.clone()).await;
         supervisor.handle_client_line(8, ask).await;
-        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
-        assert!(
-            refused.contains("pairs new devices, so it is refused for phone"),
-            "{refused}"
-        );
+        let peer = far_seen.try_recv().map_err(|error| error.to_string())?;
         let local = near_seen.try_recv().map_err(|error| error.to_string())?;
         assert!(local.contains("dials no relay"), "{local}");
+        assert_eq!(peer, local, "the peer was answered differently");
         Ok(())
     }
 

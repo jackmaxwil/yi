@@ -34,9 +34,11 @@ paired laptops is `~/.yi/paired.json`.
   (Noise KK). The relay sees only ciphertext and which keys talk when; it cannot read, change or
   pair. Whoever reads the host's screen within the ten minutes can pair.
 - "_yi/open starts an app on this host's own screen, so it is refused for <name>, a paired device":
-  a client that came through the relay may not start an app, nor mint a pairing code
-  (`_yi/pair_code`); run those on the host itself. This is not a boundary: a paired device can
-  still call `_yi/shutdown` and prompt the agent, which has a shell.
+  a client that came through the relay may not start an app; run it on the host itself. This is
+  not a boundary: a paired device can still call `_yi/shutdown` and prompt the agent, which has a
+  shell.
+- A paired device may mint a pairing code (`_yi/pair_code`), so a paired phone or Mac pairs the
+  next device. Unpairing a device does not unpair the devices it paired; unpair each by name.
 - "a device named <name> is already paired; unpair it first or pair under another name": pairing
   never replaces a device. `yi daemon unpair <name>` first, or pair under another name.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
