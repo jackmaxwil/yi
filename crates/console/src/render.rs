@@ -11,14 +11,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use yi_tui::SessionPort;
-use yi_tui::colors::{ColorTier, Theme, leaf_name, name_tile, tile_style_at};
+use yi_tui::colors::{ColorTier, Theme, name_tile, tile_style_at};
 use yi_tui::diffview::{self, DiffBudget};
 
 use crate::app::App;
 use crate::header::{header_buttons, render_header, tab_hits};
 use crate::keys;
 use crate::layout::{PaneId, SplitBorder, pane_margin, split_off_bottom, split_off_top};
-use crate::model::{Mode, Pane, PaneContent, SessionStatus, Zone};
+use crate::model::{Mode, Pane, PaneContent, Zone};
 
 pub(crate) const NAME_WIDTH: usize = 20;
 
@@ -454,7 +454,6 @@ struct PaneData<'a> {
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
-    use yi_tui::port::SessionPort;
     let Some(chat) = state.chat(session) else {
         return String::new();
     };
@@ -583,21 +582,9 @@ fn pane_view_content(
     }
 }
 
-pub(crate) fn short_path(path: &str) -> String {
-    leaf_name(path).to_owned()
-}
+pub(crate) use yi_tui::colors::leaf_name as short_path;
 
-pub(crate) fn status_style(theme: &Theme, status: SessionStatus) -> Style {
-    match status {
-        SessionStatus::Blocked => Style::default().fg(theme.error),
-        SessionStatus::Working => Style::default().fg(theme.warning),
-        SessionStatus::DoneUnseen => Style::default()
-            .fg(theme.success)
-            .add_modifier(Modifier::BOLD),
-        SessionStatus::Idle => theme.muted_style(),
-        SessionStatus::Unknown => theme.dim_style(),
-    }
-}
+pub(crate) use crate::chrome::status_style;
 
 pub fn render(app: &mut App, frame: &mut Frame<'_>, view: &mut ViewState, theme: &Theme) {
     if view.sidebar.width > 0 {
@@ -755,8 +742,14 @@ fn paint_chat_pane(
     view.scroll = yi_tui::render::paint_pane(&mut chat.app, goal, buffer, inner, &mut scroll);
     let blank = chat.app.blank_above();
     pane.scroll_from_bottom = scroll;
+    let assist = chat.app.take_assist_hits();
     let found = chat.app.chat_hits();
     crate::hit::offer_chat(app, view.id, found);
+    let assist = assist
+        .into_iter()
+        .map(|(rect, row)| (rect, Hit::Assist(view.id, row)))
+        .collect();
+    crate::hit::offer(app, assist);
     crate::start::chat(app, buffer, inner, view.id, blank, theme);
     if dim {
         crate::chrome::soften(buffer, inner, theme);

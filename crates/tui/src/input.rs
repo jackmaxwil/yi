@@ -521,16 +521,37 @@ enum Slash {
 /// Invariant: `/word` is a command, a typo'd one included, and `//word` sends `/word` as a
 /// prompt. A `/usr/...` path or a `/*` comment is no word, so it still prompts.
 fn slash_line(text: String) -> Slash {
+    fn head_of(rest: &str) -> &str {
+        rest.split(char::is_whitespace).next().unwrap_or_default()
+    }
     let word = |rest: &str| {
-        let head = rest.split(char::is_whitespace).next().unwrap_or_default();
+        let head = head_of(rest);
         !head.is_empty()
             && head
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
     };
+    let prompt_name = |rest: &str| {
+        let Some((server, name)) = head_of(rest).split_once(':') else {
+            return false;
+        };
+        let ok = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        ok(server) && ok(name)
+    };
     match text.trim().strip_prefix('/') {
-        Some(rest) if word(rest) => Slash::Command(rest.trim().to_owned()),
-        Some(rest) if rest.strip_prefix('/').is_some_and(word) => Slash::Prompt(rest.to_owned()),
+        Some(rest) if word(rest) || prompt_name(rest) => Slash::Command(rest.trim().to_owned()),
+        Some(rest)
+            if rest
+                .strip_prefix('/')
+                .is_some_and(|escaped| word(escaped) || prompt_name(escaped)) =>
+        {
+            Slash::Prompt(rest.to_owned())
+        }
         _ => Slash::Prompt(text),
     }
 }
@@ -551,6 +572,7 @@ pub(crate) fn handle_slash(
         "agents" => app.open_agents(),
         "mcp" | "plugins" if args.is_empty() => app.open_manage(command == "mcp"),
         "mcp" | "plugins" => app.pending_slash = Some(line.trim().to_owned()),
+        other if other.contains(':') => app.pending_slash = Some(line.trim().to_owned()),
         "quota" => app.open_quota(args),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
@@ -633,5 +655,46 @@ impl App {
             Some(_) => true,
             None => !self.composer.textarea.is_empty(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Slash, slash_line};
+
+    fn command(text: &str) -> Option<String> {
+        match slash_line(text.to_owned()) {
+            Slash::Command(command) => Some(command),
+            Slash::Prompt(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_server_prompt_line_is_a_command() {
+        assert_eq!(
+            command("/fixture:review path=src/app.ts"),
+            Some("fixture:review path=src/app.ts".to_owned())
+        );
+        assert_eq!(command("/mcp"), Some("mcp".to_owned()));
+    }
+
+    #[test]
+    fn an_escaped_server_prompt_is_sent_as_a_prompt() {
+        assert!(
+            matches!(slash_line("//fixture:review".to_owned()), Slash::Prompt(text) if text == "/fixture:review"),
+            "an escaped prompt is not a command"
+        );
+    }
+
+    #[test]
+    fn a_path_or_a_second_colon_is_not_a_server_prompt() {
+        assert!(matches!(
+            slash_line("/usr/local".to_owned()),
+            Slash::Prompt(_)
+        ));
+        assert!(matches!(
+            slash_line("/one:two:three".to_owned()),
+            Slash::Prompt(_)
+        ));
     }
 }

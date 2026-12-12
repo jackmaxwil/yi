@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use yi_orb::OrbState;
-use yi_tui::app::{App, TuiOptions};
+use yi_tui::app::App;
 use yi_tui::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use yi_tui::colors::{ColorTier, Theme};
 use yi_types::event::{AgentEvent, AssistantMessageEvent, Wait};
@@ -18,15 +18,7 @@ use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent};
 type TestResult = Result<(), Box<dyn Error>>;
 
 fn running() -> App {
-    let mut app = App::new(
-        TuiOptions {
-            session_name: "waits".to_owned(),
-            ..common::options()
-        },
-        Theme::new(ColorTier::TrueColor, true),
-        yi_tui::keymap::default_keymap(),
-        80,
-    );
+    let mut app = common::app();
     app.reduce_agent(AgentEvent::AgentStart);
     app
 }
@@ -51,7 +43,51 @@ fn update(event: AssistantMessageEvent) -> AgentEvent {
     }
 }
 
-/// Dies with the waits unnamed: a provider's backoff, a compaction and a kernel boot all read
+/// Dies with a manual `/compact` silent: the session reports the wait, but with no turn running
+/// the screen drew nothing until the compaction finished.
+#[test]
+fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult {
+    let mut app = common::app();
+    assert!(!app.is_running(), "the case under test has no turn");
+    app.reduce_agent(AgentEvent::Wait {
+        wait: Some(Wait::Compaction { tokens: 103_212 }),
+    });
+    assert_eq!(app.orb_state(), Some(OrbState::Condensing));
+    assert!(app.animating(), "the elapsed seconds never tick");
+    let shown = screen(&mut app);
+    assert!(
+        !shown.contains("[esc]"),
+        "the row offered an interrupt no key can perform off a turn"
+    );
+    assert!(shown.contains("Condensing · 103K tokens · 0 s"), "{shown}");
+    app.reduce_agent(AgentEvent::Wait { wait: None });
+    assert_eq!(app.orb_state(), None);
+    let shown = screen(&mut app);
+    assert!(!shown.contains("Condensing"), "{shown}");
+    Ok(())
+}
+
+/// Dies with the tab title counting a manual compaction from the turn before it: nine minutes of
+/// the last turn would pass for the compaction's own first second.
+#[test]
+fn a_manual_compaction_times_the_tab_title_from_its_own_start() -> TestResult {
+    let mut app = common::app();
+    app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
+    app.advance_clock(Duration::from_millis(250));
+    app.reduce_agent(AgentEvent::Wait {
+        wait: Some(Wait::Compaction { tokens: 1 }),
+    });
+    let title = app.refresh_title().unwrap_or_default();
+    assert!(
+        title.contains('◌'),
+        "the title counted the turn before it: {title}"
+    );
+    app.advance_clock(Duration::from_millis(250));
+    let title = app.refresh_title().unwrap_or_default();
+    assert!(title.contains('◍'), "{title}");
+    Ok(())
+}
+
 /// "Working…" or "Waiting…", however long they held the turn.
 #[test]
 fn each_wait_names_its_cause_and_puts_its_own_state_on_the_orb() -> TestResult {

@@ -20,6 +20,31 @@ pub(crate) struct PaneRows {
     pub(crate) children: Vec<(Rect, String)>,
 }
 impl App {
+    pub fn child_spot(&self, id: &str) -> (String, usize, usize) {
+        let name = self
+            .tasks
+            .get(id)
+            .map(|state| state.cell.description.clone())
+            .unwrap_or_default();
+        let of = self
+            .task_order
+            .iter()
+            .position(|each| each.as_str() == id)
+            .map_or(1, |at| at.saturating_add(1));
+        (name, of, self.task_order.len())
+    }
+
+    /// Invariant: the rule line names the child, so a transcript opened beside the parent still
+    /// says whose branch it shows; the entries arrive afterwards as [`crate::port::Reply::ChildHistory`].
+    pub fn bind_child(&mut self, id: &str, name: &str, of: usize, total: usize) {
+        self.focused = Some(id.to_owned());
+        self.commit_cell(&crate::cell::Cell::Rule {
+            text: format!("subagent {name} ({of} of {total})"),
+            accent_name: id.to_owned(),
+        });
+        self.scheduler.request();
+    }
+
     /// What a pinned view's rows were measured at: the width, and the card budget heights read.
     pub(crate) fn pane_key(&self) -> (usize, usize) {
         (

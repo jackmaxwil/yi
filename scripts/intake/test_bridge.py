@@ -716,6 +716,8 @@ def selfcheck() -> int:
         check_signed_object()
     valid = valid_case()
     assert bridge.evaluate(valid) == bridge.ALLOW
+    mixed = dataclasses.replace(valid, commits=[dataclasses.replace(valid.commits[0], author="Mazac@Chapman.EDU")])
+    assert bridge.evaluate(mixed) == bridge.ALLOW, "a pinned address in another case is the same address"
     check_caps()
     red = []
     with second_contributor():

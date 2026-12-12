@@ -227,10 +227,12 @@ pub(crate) fn child_of(
 /// as a notice; the render thread never waits on it.
 pub(crate) fn slash_off_thread(
     session: &Arc<AgentSession>,
+    host: &Arc<yi_runtime::SubagentHost>,
     line: String,
     reply_tx: &std::sync::mpsc::Sender<crate::app::UiEvent>,
 ) {
     let session = Arc::clone(session);
+    let host = Arc::clone(host);
     let reply_tx = reply_tx.clone();
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
@@ -256,7 +258,8 @@ pub(crate) fn slash_off_thread(
             return;
         } else {
             let _entered = runtime.enter();
-            yi_runtime::slash::run(&session, command, args)
+            yi_runtime::slash::mcp_prompt(&session, &host, command, args)
+                .or_else(|| yi_runtime::slash::run(&session, command, args))
         }
         .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
@@ -557,31 +560,6 @@ impl App {
                 self.composer.seed_history(&user_text(content));
             }
         }
-    }
-
-    pub fn child_spot(&self, id: &str) -> (String, usize, usize) {
-        let name = self
-            .tasks
-            .get(id)
-            .map(|state| state.cell.description.clone())
-            .unwrap_or_default();
-        let of = self
-            .task_order
-            .iter()
-            .position(|each| each.as_str() == id)
-            .map_or(1, |at| at.saturating_add(1));
-        (name, of, self.task_order.len())
-    }
-
-    /// Invariant: the rule line names the child, so a transcript opened beside the parent still
-    /// says whose branch it shows; the entries arrive afterwards as [`Reply::ChildHistory`].
-    pub fn bind_child(&mut self, id: &str, name: &str, of: usize, total: usize) {
-        self.focused = Some(id.to_owned());
-        self.commit_cell(&Cell::Rule {
-            text: format!("subagent {name} ({of} of {total})"),
-            accent_name: id.to_owned(),
-        });
-        self.scheduler.request();
     }
 
     pub fn replay_entries(&mut self, entries: &[Entry]) {
@@ -901,6 +879,7 @@ pub fn tick(
     app.poll_manage();
     app.poll_suggest(cmd_tx);
     app.poll_quota();
+    app.poll_model_picker();
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {
         // The end waits behind the reveal, and everything after it waits too, so a tool row
