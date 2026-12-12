@@ -1,7 +1,8 @@
 //! What decides a domain for a contained spawn's network: the seed, the person's config, a kept
 //! grant, then a person (#601).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use yi_permission::PermissionMode;
@@ -32,6 +33,7 @@ const SEED: [&str; 13] = [
 pub(super) struct Named {
     pub(super) config: OnceLock<Vec<Domain>>,
     recorded: Mutex<HashSet<Domain>>,
+    verdicts: Mutex<HashMap<String, bool>>,
 }
 
 impl crate::wiring::RuntimeWiring {
@@ -67,11 +69,11 @@ impl PermissionBroker {
     ) -> yi_tools::SpawnFn {
         let broker = Arc::clone(self);
         Arc::new(move |command: &str| {
-            let lease = broker.egress_lease(wall.clone()).map_err(|error| {
-                yi_tools::SpawnRefused::Egress {
+            let lease = broker
+                .egress_lease(wall.clone(), command)
+                .map_err(|error| yi_tools::SpawnRefused::Egress {
                     why: error.to_string(),
-                }
-            })?;
+                })?;
             let lane = crate::lane::remote::GitLane::for_tree(&cwd);
             let (lane, walled) = crate::lane::remote::GitLane::kept(lane, &wall);
             let walled = (walled.filter(|_| crate::lane::remote::reaches_a_remote(command))).map(|host| format!(
@@ -98,8 +100,9 @@ impl PermissionBroker {
     pub(crate) fn egress_lease(
         self: &Arc<Self>,
         wall: crate::wall::Wall,
+        command: &str,
     ) -> Result<crate::egress::Lease, crate::egress::Error> {
-        crate::egress::Proxy::shared()?.lease(Arc::clone(self), wall)
+        crate::egress::Proxy::shared()?.lease_for(Arc::clone(self), wall, command)
     }
 
     /// Allowed with no ask: seeded, named in config, kept by an earlier "always", or yolo.
@@ -120,6 +123,66 @@ impl PermissionBroker {
         };
         self.first_egress(domain, true, Answerer::Other(by.to_owned()));
         true
+    }
+
+    pub fn begin_turn(&self) {
+        self.consecutive_refusals.store(0, Ordering::SeqCst);
+        if let Ok(mut verdicts) = self.egress.verdicts.lock() {
+            verdicts.clear();
+        }
+    }
+
+    pub(crate) fn auto_egress(
+        &self,
+        domain: &Domain,
+        port: u16,
+        command: &str,
+    ) -> Result<(), String> {
+        let refusal = |reason: &str| {
+            let circuit = self.note_auto_refusal();
+            format!(
+                "{reason}\nrecoverable_by: operator\nremedy: The operator can add \"{domain}\" to sandbox.egress in ~/.yi/config.json. Do not retry it or edit that configuration yourself.{circuit}"
+            )
+        };
+        let Some(approver) = self.approver.get() else {
+            return Err(refusal("no classifier is configured for this domain"));
+        };
+        let cwd = self.cwd.to_string_lossy();
+        let reason = format!("contained command requests egress to {domain}:{port}");
+        let call = crate::classifier::Call {
+            tool: "bash",
+            display: command,
+            command: Some(command),
+            reason: &reason,
+            cwd: &cwd,
+        };
+        let key = approver
+            .decision_key(&call, domain, port)
+            .map_err(|error| refusal(&error))?;
+        if let Some(allowed) = self
+            .egress
+            .verdicts
+            .lock()
+            .ok()
+            .and_then(|verdicts| verdicts.get(&key).copied())
+        {
+            return allowed
+                .then_some(())
+                .ok_or_else(|| refusal("the classifier refused this domain earlier in the turn"));
+        }
+        let allowed = matches!(
+            approver.judge(&call),
+            crate::classifier::Judgement::Allow(_)
+        );
+        if let Ok(mut verdicts) = self.egress.verdicts.lock() {
+            verdicts.insert(key, allowed);
+        }
+        self.first_egress(domain, allowed, Answerer::Classifier);
+        if allowed {
+            Ok(())
+        } else {
+            Err(refusal("the classifier did not approve this domain"))
+        }
     }
 
     /// Blocks until a person answers; a headless session has none, and that is a refusal.

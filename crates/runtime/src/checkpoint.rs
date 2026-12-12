@@ -60,11 +60,14 @@ pub fn wire_turn_checkpoints(
                 last: None,
             },
         );
-    session.set_turn_start_hook(capture_hook(
-        session,
-        Arc::clone(&shadow),
-        CheckpointAt::TurnStart,
-    ));
+    let capture = capture_hook(session, Arc::clone(&shadow), CheckpointAt::TurnStart);
+    let broker = session.permission_broker();
+    session.set_turn_start_hook(Arc::new(move || {
+        if let Some(broker) = &broker {
+            broker.begin_turn();
+        }
+        capture();
+    }));
     session.set_turn_end_hook(capture_hook(
         session,
         Arc::clone(&shadow),

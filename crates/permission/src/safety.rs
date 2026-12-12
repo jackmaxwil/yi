@@ -10,14 +10,8 @@ pub enum Class {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
-    /// Run it inside the platform sandbox where one exists, ask where it does
-    /// not. Phase 1 has no sandbox, so every caller asks.
-    Contain {
-        reason: String,
-    },
-    Ask {
-        reason: String,
-    },
+    Uncertain { reason: String },
+    Ask { reason: String },
 }
 
 const SAFE: [&str; 44] = [
@@ -647,7 +641,7 @@ fn sed_script_acts(script: &str) -> bool {
 pub fn verdict(command: &str) -> Verdict {
     match parse(command) {
         Parsed::Segments(segments) => verdict_of(&segments),
-        Parsed::Unparsed => Verdict::Contain {
+        Parsed::Unparsed => Verdict::Uncertain {
             reason: "the command uses shell expansion, redirection, or control flow that Yi does not read statically".to_owned(),
         },
     }
@@ -692,7 +686,7 @@ pub fn verdict_of(segments: &[Vec<String>]) -> Verdict {
         }
     }
     match unknown {
-        Some(reason) => Verdict::Contain { reason },
+        Some(reason) => Verdict::Uncertain { reason },
         None => Verdict::Allow,
     }
 }
@@ -794,10 +788,9 @@ pub fn write_targets(command: &str) -> Vec<String> {
         .map(|target| target.path)
         .collect();
     for segment in command.split(crate::catastrophic::SEPARATORS) {
-        let words: Vec<&str> = segment
-            .split_whitespace()
-            .map(|word| word.trim_matches(['\'', '"']))
-            .skip_while(|word| crate::catastrophic::wraps(word))
+        let words: Vec<String> = crate::operands::command_path_arguments(segment)
+            .into_iter()
+            .map(|word| word.trim_matches(['\'', '"']).to_owned())
             .collect();
         let Some((head, args)) = words.split_first() else {
             continue;
@@ -808,8 +801,8 @@ pub fn write_targets(command: &str) -> Vec<String> {
             .map(|word| (*word).to_owned())
             .collect();
         let program = head.rsplit('/').next().unwrap_or(head);
-        let in_place = args.iter().any(|word| {
-            *word == "--in-place"
+        let in_place = segment.split_whitespace().any(|word| {
+            word == "--in-place"
                 || (word.starts_with('-') && !word.starts_with("--") && word.contains('i'))
                 || (program == "sed" && word.starts_with('-') && word.contains('I'))
         });

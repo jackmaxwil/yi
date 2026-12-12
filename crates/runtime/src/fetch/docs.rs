@@ -114,6 +114,11 @@ fn guide_text(doc: &ToolDoc) -> String {
 }
 
 impl Resolver {
+    pub fn with_home(mut self, home: std::path::PathBuf) -> Self {
+        self.home = Some(home);
+        self
+    }
+
     pub fn with_tool_index(mut self, index: std::sync::Arc<dyn ToolIndex>) -> Self {
         self.tool_index = Some(index);
         self

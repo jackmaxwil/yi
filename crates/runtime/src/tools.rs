@@ -292,7 +292,7 @@ pub fn refuse_armed(
             "it runs later on the host",
         ));
     }
-    let outcome = broker?.decide_call(
+    let outcome = broker?.decide_client_call(
         "bash",
         yi_tools::ToolKind::Exec,
         true,
@@ -745,8 +745,26 @@ impl ToolAdapter {
                             .and_then(yi_tools::SandboxRefusal::from_json)
                         && !named
                         && !matches!(&refusal, yi_tools::SandboxRefusal::Path(path) if own(path))
+                        && let Some(notice) = broker.note_containment_failure(refusal)
                     {
-                        broker.note_containment_failure(refusal);
+                        let mut replaced = false;
+                        for block in &mut output.result.content {
+                            if let yi_types::message::Content::Text { text, .. } = block
+                                && text.starts_with("next: the sandbox refused")
+                            {
+                                *text = notice.clone();
+                                replaced = true;
+                            }
+                        }
+                        if !replaced {
+                            output
+                                .result
+                                .content
+                                .push(yi_types::message::Content::Text {
+                                    text: notice,
+                                    text_signature: None,
+                                });
+                        }
                     }
                     verdict_is_a_result(&mut output);
                     if let (Some(store), Some(usage)) = (&ledger, &output.result.usage) {

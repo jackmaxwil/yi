@@ -137,7 +137,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search current public facts through OpenRouter with Exa as the default engine; the query leaves this machine and a call costs about $0.01; returns cited sources. Guide: read(\"yi://tools/web_search\")."
+        "Search current public facts with the configured search model: its provider's own search (Anthropic, OpenAI) or OpenRouter with Exa as the default engine; the query leaves this machine and a call costs about $0.01; returns cited sources. Guide: read(\"yi://tools/web_search\")."
     }
 
     fn schema(&self) -> Value {

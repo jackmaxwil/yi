@@ -90,6 +90,10 @@ pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
 pub const SUGGEST: &str = "_yi/suggest";
 pub const REWRITE: &str = "_yi/rewrite";
+/// A file's text or a folder's entries, through the session's own resolver and wall.
+pub const READ: &str = yi_types::acp_method::READ_METHOD;
+/// A session's committed branch against its base: the files, their counts and the patch.
+pub const BRANCH_DIFF: &str = "_yi/branch_diff";
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})
@@ -102,14 +106,14 @@ pub fn new_here(cwd: &str) -> Value {
     params
 }
 
-/// The whole stored branch again, as `_yi/replay` frames only: the standard replay would
-/// send every message a second time.
-pub fn resume(thread: &ThreadId, cwd: &str) -> Value {
+/// The stored entries from offset `from` on, as `_yi/replay` frames only: the standard replay
+/// would send every message a second time. From 0 it is the whole branch again.
+pub fn resume(thread: &ThreadId, cwd: &str, from: u64) -> Value {
     let mut params = json!({"sessionId": thread});
     if !cwd.is_empty() {
         params["cwd"] = Value::from(cwd);
     }
-    params["replayFrom"] = Value::from(0);
+    params["replayFrom"] = Value::from(from);
     params["_meta"] = json!({"yi": {"replayUpdates": false, "shows": true}});
     params
 }

@@ -135,7 +135,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
         .get("openrouter", "deepseek/deepseek-v4-flash")
         .cloned()
         .and_then(|model| {
-            yi_ai::search::OpenRouterSearch::new(
+            yi_ai::search::SideSearch::new(
                 model,
                 Some(yi_ai::auth::Secret::new("x".to_owned())),
                 yi_ai::search::SearchEngine::default(),
@@ -599,6 +599,7 @@ fn frozen_block(cwd: &std::path::Path, home: &std::path::Path) -> Result<String,
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.start(None, false);
@@ -719,6 +720,7 @@ fn two_fresh_sessions_send_the_same_system_prompt_and_tools() -> TestResult {
             context_window: 128_000,
             global_skills: Vec::new(),
             pointer: None,
+            source: None,
             can_delegate: true,
         });
         host.start(None, false);
@@ -1485,6 +1487,7 @@ fn a_project_that_is_not_yis_is_taught_nothing_of_yis_repository() -> TestResult
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.start(None, false);

@@ -247,7 +247,7 @@ pub fn snapshot(root: &Path) -> Result<Vec<Row>, GitError> {
 const LANE: &str = "yi/";
 
 /// A file only a commit on the branch changed: new, gone, or changed.
-fn committed_letter(patch: &str) -> &'static str {
+pub fn committed_letter(patch: &str) -> &'static str {
     if patch.contains("\nnew file mode") {
         "A"
     } else if patch.contains("\ndeleted file mode") {
@@ -358,7 +358,7 @@ fn letter(xy: &str) -> &'static str {
 }
 
 /// The whole-tree patch split by file, keyed by the path it changes.
-fn split_patch(patch: &str) -> BTreeMap<String, String> {
+pub fn split_patch(patch: &str) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     for block in patch
         .split("\ndiff --git ")
@@ -421,7 +421,7 @@ pub fn counts(patch: &str) -> (usize, usize) {
 }
 
 /// A patch kept whole up to [`MAX_TEXT`], else cut after its last whole line.
-fn cut(patch: String) -> String {
+pub fn cut(patch: String) -> String {
     if patch.len() <= MAX_TEXT {
         return patch;
     }

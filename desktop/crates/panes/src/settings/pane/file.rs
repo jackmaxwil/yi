@@ -2,7 +2,7 @@
 //! stores on one file rewrite each other's keys away.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rune::prefs::{Prefs, PrefsError};
@@ -60,6 +60,10 @@ impl Disk {
 
     pub fn at(file: impl Into<PathBuf>) -> Self {
         Self::with(Prefs::at(file))
+    }
+
+    pub fn in_folder(folder: &Path) -> Self {
+        Self::at(folder.join("settings.json"))
     }
 
     /// The folder the file is in, where the app keeps its other files beside it.

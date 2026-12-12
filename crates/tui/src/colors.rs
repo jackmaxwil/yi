@@ -187,8 +187,8 @@ impl Theme {
         hasher.finish()
     }
 
-    /// Invariant: the quiet tone is 7.2:1 on TokyoNight Moon's ground, measured; the dim a grey
-    /// card's result had was 2.5:1 on the band it sat on.
+    /// Invariant: the quiet tone is 7.2:1 on TokyoNight Moon's ground, measured, for the chrome
+    /// that sits beside prose.
     pub fn quiet_style(&self) -> Style {
         let ours = self.tier == ColorTier::TrueColor && self.dark;
         if ours && self.from_file(Over::Muted).is_none() {
@@ -198,11 +198,12 @@ impl Theme {
         }
     }
 
+    /// Invariant: a grey result is the muted tone, 4.6:1 on the moon ground where prose is 10.3:1.
     pub fn tool_text(&self) -> Style {
         if self.result_color {
             Style::default().fg(self.text)
         } else {
-            self.quiet_style()
+            self.muted_style()
         }
     }
 

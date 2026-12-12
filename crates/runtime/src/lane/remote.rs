@@ -346,6 +346,22 @@ impl GitLane {
                     || (self.own.as_ref() != Some(branch) && tracked(repo, branch).is_some())
             }
         };
+        if held && broker.mode() == yi_permission::PermissionMode::Auto {
+            let remedy = match wanted {
+                Wanted::Branch(_) => {
+                    let branch = self
+                        .own
+                        .as_ref()
+                        .map_or("the current lane branch", |branch| branch.as_str());
+                    format!("Push HEAD to {branch} and open a pull request")
+                }
+                Wanted::Tag(tag) => format!("Publish tag {tag} in Ask or Yolo"),
+            };
+            let circuit = broker.note_auto_refusal();
+            return format!(
+                "[not pushed: {label} is protected in auto]\nrecoverable_by: operator\nremedy: {remedy}{circuit}"
+            );
+        }
         let stat = if held {
             self.diffstat(wanted, sha)
         } else {
