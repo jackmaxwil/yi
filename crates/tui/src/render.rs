@@ -372,7 +372,8 @@ pub fn layout_chat(
             None => app.composer.assist_lines(width),
         }
     };
-    let show_working = app.running || matches!(app.bottom, Some(Bottom::Approval(..)));
+    let show_working =
+        app.running || app.condensing() || matches!(app.bottom, Some(Bottom::Approval(..)));
     let orb_state = app.orb_state();
     // On kitty the mark is always on screen, spelling `Yi` at rest and rearranging into
     // the orb for the turn. Elsewhere the plain spinner line appears only while a turn runs.
@@ -400,7 +401,7 @@ pub fn layout_chat(
         vec![working_line(
             app.working_label().as_deref(),
             spinner,
-            esc_armed,
+            app.running.then_some(esc_armed),
             &theme,
         )]
     } else {
