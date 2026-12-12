@@ -905,11 +905,10 @@ impl Tool for BashTool {
         let note = (context.sandbox.as_ref())
             .and_then(|_| crate::sandbox::outcome_note(&raw, command, exit_code));
         sections.extend(note);
-        let mut text = if sections.is_empty() {
-            "(no output)".to_owned()
-        } else {
-            sections.join("\n")
-        };
+        let mut text = sections.join("\n");
+        if sections.is_empty() {
+            text = "(no output)".to_owned();
+        }
         let viewed = exit_code == 0 && !capture.cancelled;
         let bridge = self.bridge(
             command,
@@ -924,7 +923,8 @@ impl Tool for BashTool {
         let details = json!({
             "exitCode": exit_code,
             "truncated": capture.truncated,
-            "cancelled": capture.cancelled, "timedOut": timed_out,
+            "cancelled": capture.cancelled,
+            "timedOut": timed_out,
             "rawBytes": reduced.raw_bytes,
             "outBytes": reduced.out_bytes,
             "category": command_category(command),

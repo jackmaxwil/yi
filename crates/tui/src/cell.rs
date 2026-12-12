@@ -672,11 +672,12 @@ impl ToolCell {
                 .get("card")
                 .and_then(|card| card.get("windows"))
                 .and_then(Value::as_array)
-                .and_then(|windows| windows.first())
-                .and_then(|window| window.get("lines"))
-                .and_then(Value::as_array)
-                .and_then(|lines| lines.first())
-                .and_then(Value::as_str);
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.get("lines").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(|line| !line.trim().is_empty());
             return picked.or_else(first).map(|line| {
                 crate::result_paint::strip_escapes(&crate::transcript::show_controls(
                     crate::rows::strip_hashline(line),
@@ -858,6 +859,15 @@ impl Cell {
 mod tests {
     use super::*;
     use crate::colors::ColorTier;
+
+    #[test]
+    fn a_failed_calls_digest_skips_a_blank_pick() {
+        let details = serde_json::json!({"card": {"windows": [{"gap": 3, "lines": ["", "FAILED tests::x"]}], "tail": 0}});
+        assert_eq!(
+            ToolCell::digest_of("bash", "", &details, true).as_deref(),
+            Some("FAILED tests::x")
+        );
+    }
 
     fn read_cell() -> ToolCell {
         ToolCell {

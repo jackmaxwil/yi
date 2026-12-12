@@ -70,7 +70,7 @@ fn card_rows(details: &Value) -> Option<Vec<String>> {
     for window in card.get("windows")?.as_array()? {
         let gap = window.get("gap").and_then(Value::as_u64).unwrap_or(0);
         if gap > 0 {
-            rows.push(format!("⋯ {gap} lines hidden"));
+            rows.push(hidden_notice(gap));
         }
         for line in window.get("lines")?.as_array()? {
             if let Some(line) = line.as_str() {
@@ -80,9 +80,13 @@ fn card_rows(details: &Value) -> Option<Vec<String>> {
     }
     let tail = card.get("tail").and_then(Value::as_u64).unwrap_or(0);
     if tail > 0 {
-        rows.push(format!("⋯ {tail} lines hidden"));
+        rows.push(hidden_notice(tail));
     }
     Some(rows)
+}
+
+fn hidden_notice(hidden: impl std::fmt::Display) -> String {
+    format!("… {hidden} more lines")
 }
 
 /// The tool whose call ends a turn; its draft becomes the reply, so it draws no card.
@@ -114,7 +118,7 @@ pub(crate) fn preview_lines(text: &str, head: usize, tail: usize) -> Vec<String>
         .iter()
         .take(head)
         .map(|line| show_controls(line))
-        .chain(std::iter::once(format!("… {omitted} more lines")))
+        .chain(std::iter::once(hidden_notice(omitted)))
         .chain(
             lines
                 .iter()
@@ -571,7 +575,7 @@ mod card_tests {
             vec![
                 "FAILED tests/test_card.py::test_rows",
                 "E       AssertionError: 1 != 2",
-                "⋯ 226 lines hidden",
+                "… 226 more lines",
                 "3 failed, 211 passed in 42.10s",
             ]
         );
@@ -580,10 +584,7 @@ mod card_tests {
     #[test]
     fn a_trailing_gap_is_counted_after_the_last_window() {
         let details = json!({"card": {"windows": [{"gap": 0, "lines": ["ok"]}], "tail": 17}});
-        assert_eq!(
-            result_preview("", &details),
-            vec!["ok", "⋯ 17 lines hidden"]
-        );
+        assert_eq!(result_preview("", &details), vec!["ok", "… 17 more lines"]);
     }
 
     #[test]
