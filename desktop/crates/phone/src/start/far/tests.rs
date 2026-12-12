@@ -1,6 +1,8 @@
 //! The phone joined to a recorded far host: Files, Code and Changes filled over the wire, checked
 //! against git run in the host's checkout, made again here from the recorder's own recipe.
 
+mod direct;
+
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
@@ -8,34 +10,39 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::{Env, Runtime};
-use serde_json::Value;
+use serde_json::{Value, json};
 use yd_core::feed::{CHANGES, FILES, FeedStatus, LSP, SourceCmd, Table};
-use yd_core::ids::{RowId, ThreadId};
+use yd_core::ids::{FeedId, Millis, RowId, ThreadId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
-use yd_core::row::{Row, Rows, Value as Cell};
+use yd_core::reduce::threads::Run;
+use yd_core::reduce::turns::{CallId, ToolCall};
+use yd_core::row::{Row, Rows};
 use yd_core::wire::client::{Link, Stream};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::shown;
 use yd_ui::win::{Win, dispatch};
 
-use crate::root::{init, poll, view};
+use crate::root::{MAIN, init, poll, view};
 use crate::start::{self, FAR};
 
 type Check = Result<(), Box<dyn Error>>;
 
 /// Written by `tools/fixtures/far_sources.py` against `yi serve` on `faux/faux-1`.
-const RECORDED: &str = include_str!("../../../../../fixtures/wire/far-sources.jsonl");
-const SESSION: &str = "01a2637f-0ba1-7ed2-8dba-14c781a35fc7";
-/// The commit `main` is at in the recorded checkout, as `_yi/branch_diff` named it.
+const FILES_RECORDED: &str = include_str!("../../../../../fixtures/wire/far-sources.jsonl");
+const CHANGES_RECORDED: &str = include_str!("../../../../../fixtures/wire/far-changes.jsonl");
+/// The commit `main` is at in the recorded files project, as `_yi/branch_diff` named it.
 const BASE: &str = "7201399a";
 const DATE: &str = "2026-12-01T12:00:00Z";
 const PATIENCE: Duration = Duration::from_secs(20);
+const LINES: [&str; 10] = [
+    "line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9",
+    "line 10",
+];
 
 /// `git` in `at` as the recorder ran it, with no config of this machine's.
 fn git(at: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
@@ -65,13 +72,19 @@ fn git(at: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
-/// The recorder's project: `main` with a seed, then `rate-limit` with its changes committed.
-fn project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+fn scratch(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     let work = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch");
-    let at = work.join(name).join("project");
+    let at = work.join(name);
     if at.exists() {
         std::fs::remove_dir_all(&at)?;
     }
+    std::fs::create_dir_all(&at)?;
+    Ok(at)
+}
+
+/// The recorder's files project: `rate-limit` committed on `main`, then edits left loose.
+fn files_project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let at = scratch(name)?.join("far-sources");
     std::fs::create_dir_all(at.join("src"))?;
     std::fs::create_dir_all(at.join("docs"))?;
     let write = |path: &str, text: &str| std::fs::write(at.join(path), text);
@@ -90,35 +103,75 @@ fn project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     write("src/limit.rs", "pub const PER_MINUTE: u32 = 60;\n")?;
     std::fs::remove_file(at.join("docs/old.md"))?;
     write("docs/read me.md", "Uploads are limited.\n")?;
+    write("docs/.gitignore", "drafts/\n")?;
     let notes = (0..2_280).map(|n| format!("line {n:05}: rate limits é\n"));
-    write(
-        "notes.txt",
-        &["# The log\n".to_owned()]
-            .into_iter()
-            .chain(notes)
-            .collect::<String>(),
-    )?;
+    let notes: String = ["# The log\n".to_owned()]
+        .into_iter()
+        .chain(notes)
+        .collect();
+    write("notes.txt", &notes)?;
     git(&at, &["add", "-A"])?;
     git(&at, &["commit", "-qm", "Limit uploads"])?;
+    write("README", "seed\nand more\n")?;
+    write("scratch.txt", "loose\n")?;
     std::fs::create_dir_all(at.join("target"))?;
     write("target/junk.o", "x")?;
+    std::fs::create_dir_all(at.join("docs/drafts"))?;
+    write("docs/drafts/wip.md", "not yet\n")?;
     Ok(at)
 }
 
-/// The recorded host over a socket pair: `initialize`, then the session's own updates, then each
-/// call answered as the recording answered the same call, in whatever order it comes.
+/// The recorder's changes project: renames, a C-quoted name, and loose edits.
+fn changes_project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let at = scratch(name)?.join("far-changes");
+    std::fs::create_dir_all(at.join("src"))?;
+    std::fs::create_dir_all(at.join("docs"))?;
+    let write = |path: &str, text: &str| std::fs::write(at.join(path), text);
+    let lines = |five: &str, more: &str| {
+        let body = LINES.map(|line| if line == "line 5" { five } else { line });
+        [body.join("\n").as_str(), "\n", more].concat()
+    };
+    git(&at, &["init", "-q", "-b", "main"])?;
+    write("src/a.rs", &lines("line 5", ""))?;
+    write("src/same.rs", "unchanged\n")?;
+    write("docs/naïve.txt", "hi\n")?;
+    git(&at, &["add", "-A"])?;
+    git(&at, &["commit", "-qm", "Seed"])?;
+    git(&at, &["checkout", "-qb", "topic"])?;
+    git(&at, &["mv", "src/a.rs", "src/b.rs"])?;
+    write("src/b.rs", &lines("line five", ""))?;
+    git(&at, &["mv", "src/same.rs", "src/moved.rs"])?;
+    write("café.md", "neu\n")?;
+    write("docs/naïve.txt", "hi\nbye\n")?;
+    git(&at, &["add", "-A"])?;
+    git(&at, &["commit", "-qm", "Rename and add"])?;
+    write("src/b.rs", &lines("line five", "line 11\n"))?;
+    write("loose.txt", "untracked\n")?;
+    Ok(at)
+}
+
+/// A call's params without the session it names: a test's session is not the recorded one.
+fn unsessioned(params: &Value) -> Value {
+    let mut params = params.clone();
+    if let Some(params) = params.as_object_mut() {
+        params.remove("sessionId");
+    }
+    params
+}
+
+/// The recorded host over a socket pair: `initialize`, then each call answered as the recording
+/// answered the same call, in whatever order it comes. What it was asked is kept.
 #[derive(Clone)]
 struct Host {
     hello: Value,
-    told: Vec<Value>,
-    answers: Vec<(Value, Value)>,
+    answers: Arc<Vec<(Value, Value)>>,
     far: Option<String>,
-    heard: Sender<Value>,
+    heard: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Host {
-    fn recorded(at: &Path, far: Option<&str>) -> Result<(Self, Receiver<Value>), Box<dyn Error>> {
-        let text = RECORDED.replace("$PROJECT", &at.display().to_string());
+    fn recorded(recording: &str, at: &Path, far: Option<&str>) -> Result<Self, Box<dyn Error>> {
+        let text = recording.replace("$PROJECT", &at.display().to_string());
         let frames = text.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
             Ok((row["dir"] == "send", row["frame"].clone()))
@@ -131,43 +184,63 @@ impl Host {
             found.map(|(_, frame)| frame.clone())
         };
         let calls = frames.iter().filter(|(sent, _)| *sent);
-        let answers = calls.filter_map(|(_, call)| Some((call.clone(), answer(&call["id"])?)));
+        let answers = calls.filter_map(|(_, call)| {
+            let asked = json!({"method": call["method"], "params": unsessioned(&call["params"])});
+            Some((asked, answer(&call["id"])?))
+        });
         let mut answers: Vec<(Value, Value)> = answers.collect();
         let hello = answers.remove(0).1;
-        let told = frames
-            .iter()
-            .filter(|(sent, f)| !sent && f["method"] == "session/update");
-        let (heard, said) = channel();
-        let host = Self {
+        Ok(Self {
             hello,
-            told: told.map(|(_, frame)| frame.clone()).collect(),
-            answers,
+            answers: Arc::new(answers),
             far: far.map(str::to_owned),
-            heard,
-        };
-        Ok((host, said))
+            heard: Arc::default(),
+        })
+    }
+
+    /// The session the recording made, from its `session/new` answer.
+    fn session(&self) -> Option<ThreadId> {
+        let made = self
+            .answers
+            .iter()
+            .find_map(|(_, answer)| answer.pointer("/result/sessionId"));
+        made.and_then(Value::as_str).map(ThreadId::new)
+    }
+
+    /// Answers `call` with `result` instead of what the recording holds.
+    fn with(mut self, method: &str, params: Value, result: Value) -> Self {
+        let mut answers = (*self.answers).clone();
+        let call = json!({"method": method, "params": params});
+        answers.retain(|(asked, _)| *asked != call);
+        answers.insert(0, (call, json!({"jsonrpc": "2.0", "result": result})));
+        self.answers = Arc::new(answers);
+        self
+    }
+
+    fn heard(&self) -> Vec<Value> {
+        self.heard
+            .lock()
+            .map(|heard| heard.clone())
+            .unwrap_or_default()
     }
 
     fn serve(&self, stream: &UnixStream) -> Option<()> {
         let mut to = stream.try_clone().ok()?;
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             let asked: Value = serde_json::from_str(&line).ok()?;
-            self.heard.send(asked.clone()).ok();
-            let same = |(call, _): &&(Value, Value)| {
-                call["method"] == asked["method"] && call["params"] == asked["params"]
-            };
-            let (mut answer, told) = match asked["method"].as_str() {
-                Some("initialize") => (self.hello.clone(), self.told.as_slice()),
-                _ => match self.answers.iter().find(same) {
-                    Some((_, answer)) => (answer.clone(), &[][..]),
+            if let Ok(mut heard) = self.heard.lock() {
+                heard.push(asked.clone());
+            }
+            let call = json!({"method": asked["method"], "params": unsessioned(&asked["params"])});
+            let mut answer = match asked["method"].as_str() {
+                Some("initialize") => self.hello.clone(),
+                _ => match self.answers.iter().find(|(recorded, _)| *recorded == call) {
+                    Some((_, answer)) => answer.clone(),
                     None => continue,
                 },
             };
             answer["id"] = asked["id"].clone();
             writeln!(to, "{answer}").ok()?;
-            for frame in told {
-                writeln!(to, "{frame}").ok()?;
-            }
         }
         Some(())
     }
@@ -195,16 +268,24 @@ impl Link for Host {
     }
 }
 
-/// The app at phone size joined to `host`, showing the recorded session once the host names it.
-fn joined(host: Host) -> Result<Runtime<Win>, Box<dyn Error>> {
+/// A session working in `folder`, as the host's `_yi/workdir` update names it.
+fn workdir(id: &ThreadId, folder: &Path) -> Msg {
+    let update = json!({"sessionUpdate": "_yi/workdir", "cwd": folder, "lane": null});
+    let params = json!({"sessionId": id.as_str(), "update": update});
+    let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": params});
+    Msg::Wire(WireEvent::Line(line.to_string()))
+}
+
+/// The app at phone size joined to `host`, showing session `id` in `folder`.
+fn joined(host: &Host, id: &ThreadId, folder: &Path) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut app = Runtime::new(init(), view, (390.0, 844.0), Env::new(true, 3.0));
     app.poll = Some(poll);
-    start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
-    let id = ThreadId::new(SESSION);
-    until(&mut app, "the host names the session", |model| {
-        model.wire.threads.contains_key(&id)
+    start::connect(&mut app.state, Box::new(host.clone()), Arc::new(|| {}));
+    until(&mut app, "the link is up", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
-    shown::show(&mut app.state, id);
+    dispatch(&mut app.state, workdir(id, folder));
+    shown::show(&mut app.state, id.clone());
     Ok(app)
 }
 
@@ -223,6 +304,15 @@ fn until(app: &mut Runtime<Win>, what: &str, done: impl Fn(&Model) -> bool) -> C
     }
 }
 
+/// Draws frames for a while, for a test that waits to see nothing more asked.
+fn idle(app: &mut Runtime<Win>) {
+    for _ in 0..60 {
+        app.update(|_, _| {});
+        app.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn rows(table: Option<&Table>) -> Vec<Row> {
     let table = table
         .into_iter()
@@ -230,7 +320,7 @@ fn rows(table: Option<&Table>) -> Vec<Row> {
     table.cloned().collect()
 }
 
-fn find(model: &Model, feed: yd_core::ids::FeedId, id: &str) -> Option<Row> {
+fn find(model: &Model, feed: FeedId, id: &str) -> Option<Row> {
     model.tables.get(feed)?.find(&RowId::new(id)).cloned()
 }
 
@@ -239,15 +329,110 @@ fn read(app: &mut Runtime<Win>, path: &str) {
     dispatch(&mut app.state, Msg::Source(FILES, ask));
 }
 
-/// Dies when the tree, a file's text or a change differs from what git and the disk say on the
-/// host: a page boundary inside a character, a name with a space, a deleted file's letter.
+/// How many times `heard` asked for `address`, by `_yi/read` from `offset` when one is named.
+fn asked(heard: &[Value], address: &str, offset: Option<u64>) -> usize {
+    let same = |call: &&Value| {
+        call["params"]["address"] == address
+            && offset.is_none_or(|from| call["params"]["offset"] == from)
+    };
+    heard.iter().filter(same).count()
+}
+
+fn diffs(heard: &[Value]) -> usize {
+    heard
+        .iter()
+        .filter(|call| call["method"] == "_yi/branch_diff")
+        .count()
+}
+
+/// Each file `git diff` names over `range`, read with `-z` so no name is quoted:
+/// `(old, new, added, removed, letter)`.
+type Truth = Vec<(String, String, String, String, String)>;
+
+fn truth(at: &Path, range: &[&str]) -> Result<Truth, Box<dyn Error>> {
+    let numstat = git(
+        at,
+        &[["diff", "-z", "--numstat"].as_slice(), range].concat(),
+    )?;
+    let status = git(
+        at,
+        &[["diff", "-z", "--name-status"].as_slice(), range].concat(),
+    )?;
+    let (mut counts, mut fields) = (Vec::new(), numstat.split('\0'));
+    while let Some(head) = fields.next().filter(|head| !head.is_empty()) {
+        let mut cells = head.splitn(3, '\t');
+        let (added, removed) = (cells.next().unwrap_or(""), cells.next().unwrap_or(""));
+        let (old, new) = match cells.next().filter(|path| !path.is_empty()) {
+            Some(path) => (path.to_owned(), path.to_owned()),
+            None => (
+                fields.next().unwrap_or("").to_owned(),
+                fields.next().unwrap_or("").to_owned(),
+            ),
+        };
+        counts.push((old, new, added.to_owned(), removed.to_owned()));
+    }
+    let mut letters = status.split('\0').filter(|field| !field.is_empty());
+    let mut files = Vec::new();
+    for (old, new, added, removed) in counts {
+        let letter = letters.next().unwrap_or("?");
+        let paths = if letter.starts_with(['R', 'C']) { 2 } else { 1 };
+        letters.nth(paths - 1);
+        files.push((
+            old,
+            new,
+            added,
+            removed,
+            letter.get(..1).unwrap_or("?").to_owned(),
+        ));
+    }
+    Ok(files)
+}
+
+/// Holds Changes rows to `git diff` over `range` in `at`: one row a file under its new name, its
+/// counts, its letter and its own patch, and the repo row.
+fn matches_git(rows: &[Row], at: &Path, range: &[&str]) -> Check {
+    let files = truth(at, range)?;
+    assert!(!files.is_empty(), "git names no change");
+    for (old, new, added, removed, letter) in &files {
+        let id = ["change:", new].concat();
+        let row = rows.iter().find(|row| row.id.as_str() == id);
+        let row = row.ok_or(format!("no change row for {new}"))?;
+        let counts = (row.words("added"), row.words("removed"));
+        assert_eq!(
+            counts,
+            (Some(added.as_str()), Some(removed.as_str())),
+            "{new}"
+        );
+        assert_eq!(row.words("status"), Some(letter.as_str()), "{new}");
+        let mut args = vec!["diff", "--no-color"];
+        args.extend(range);
+        args.push("--");
+        args.extend(if old == new {
+            vec![new.as_str()]
+        } else {
+            vec![old.as_str(), new.as_str()]
+        });
+        let patch = git(at, &args)?;
+        assert_eq!(row.words("patch"), Some(patch.as_str()), "{new}");
+    }
+    assert_eq!(
+        rows.len(),
+        files.len() + 1,
+        "a row a file, and the repo row"
+    );
+    Ok(())
+}
+
+/// Dies when the tree or a file's text differs from what git and the disk say on the host: a
+/// page boundary inside a character, a name with a space, a nested `.gitignore` not read.
 #[test]
 fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
-    let at = project("journey")?;
+    let at = files_project("journey")?;
     let base = git(&at, &["rev-parse", "--short=8", "main"])?;
     assert_eq!(base.trim(), BASE, "the checkout is not the one recorded");
-    let (host, heard) = Host::recorded(&at, Some("studio"))?;
-    let mut app = joined(host)?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
     for path in [
         "notes.txt",
         "docs/read me.md",
@@ -256,16 +441,38 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
     ] {
         read(&mut app, path);
     }
-    until(&mut app, "the files and changes arrive", |model| {
-        let text = |path| find(model, FILES, path).and_then(|row| row.words("text").map(str::len));
-        let changed = rows(model.tables.get(CHANGES)).len();
-        text("file:notes.txt").is_some() && text("file:docs/read me.md").is_some() && changed > 1
-    })?;
     until(&mut app, "every read is answered", |model| {
-        let error =
-            |path| find(model, FILES, path).and_then(|row| row.words("error").map(str::len));
-        error("file:missing.txt").is_some() && error("file:../outside.txt").is_some()
+        let has =
+            |id: &str, cell| find(model, FILES, id).is_some_and(|row| row.get(cell).is_some());
+        has("file:notes.txt", "text")
+            && has("file:docs/read me.md", "text")
+            && has("file:missing.txt", "error")
+            && has("file:../outside.txt", "error")
+            && rows(model.tables.get(CHANGES)).len() > 1
     })?;
+    read(&mut app, "notes.txt");
+    until(&mut app, "the kept file is checked", |_| {
+        asked(&host.heard(), "local://notes.txt", Some(61_570)) == 1
+    })?;
+    idle(&mut app);
+    let heard = host.heard();
+    assert_eq!(
+        asked(&heard, "local://notes.txt", Some(1)),
+        1,
+        "an unchanged file is not read again"
+    );
+    assert_eq!(
+        asked(&heard, "local://notes.txt", Some(51_200)),
+        1,
+        "the cut row says where to page on"
+    );
+    assert_eq!(asked(&heard, "local://.", None), 1, "one walk");
+    assert!(
+        !heard
+            .iter()
+            .any(|call| call.to_string().contains("outside")),
+        "a path outside was sent"
+    );
     let hub = app.state.hub.try_borrow()?;
     let model = &hub.model;
 
@@ -276,23 +483,7 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
         Some(whole.as_str()),
         "the pages joined are the file"
     );
-    assert_eq!(
-        notes.words("lines"),
-        Some(whole.lines().count().to_string().as_str())
-    );
     assert_eq!(notes.get("truncated"), None);
-    let asked: Vec<Value> = heard.try_iter().collect();
-    let paged = asked
-        .iter()
-        .filter(|call| call["params"]["address"] == "local://notes.txt");
-    let offsets: Vec<u64> = paged
-        .filter_map(|call| call["params"]["offset"].as_u64())
-        .collect();
-    // A refresh as the session is named may read the file again, from offset 1.
-    assert!(
-        offsets.starts_with(&[1, 51_200]),
-        "the first page's cut row says where to page on: {offsets:?}"
-    );
     let spaced = find(model, FILES, "file:docs/read me.md").ok_or("no spaced row")?;
     assert_eq!(spaced.words("text"), Some("Uploads are limited.\n"));
     let missing = find(model, FILES, "file:missing.txt").ok_or("no missing row")?;
@@ -306,68 +497,38 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
         outside.words("error"),
         Some("the path is outside the working folder")
     );
-    assert!(
-        !asked
-            .iter()
-            .any(|call| call.to_string().contains("outside")),
-        "a path outside was sent"
-    );
 
     let files = rows(model.tables.get(FILES));
     let kind = |kind: &str| -> BTreeSet<String> {
         let of = files.iter().filter(|row| row.words("kind") == Some(kind));
         of.map(|row| row.id.as_str().to_owned()).collect()
     };
-    let tracked: BTreeSet<String> = git(&at, &["ls-files"])?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let seen = git(
+        &at,
+        &["ls-files", "--cached", "--others", "--exclude-standard"],
+    )?;
+    let seen: BTreeSet<String> = seen.lines().map(str::to_owned).collect();
     assert_eq!(
         kind("file"),
-        tracked,
-        "the tree is what git sees, target/ left out"
+        seen,
+        "the tree is what git sees, both .gitignores read"
     );
     assert_eq!(
         kind("folder"),
         BTreeSet::from(["docs".to_owned(), "src".to_owned()])
     );
-    let cut = find(model, FILES, "tree").ok_or("no tree row")?;
-    assert_eq!(cut.get("truncated"), Some(&Cell::Flag(true)));
-    let hidden = ".: 6 of 7 entries listed · 1 behind this session's deny_read or the read gate";
-    assert!(
-        cut.words("cut")
-            .is_some_and(|said| said.starts_with(hidden)),
-        "{cut:?}"
+    assert_eq!(
+        find(model, FILES, "tree"),
+        None,
+        "the top's hidden .git is not news"
     );
 
     let changes = rows(model.tables.get(CHANGES));
-    let change = |path: &str| {
-        changes
-            .iter()
-            .find(|row| row.id.as_str() == ["change:", path].concat())
-    };
-    let numstat = git(&at, &["diff", "--numstat", BASE, "HEAD"])?;
-    let letters = git(&at, &["diff", "--name-status", BASE, "HEAD"])?;
-    for (line, named) in numstat.lines().zip(letters.lines()) {
-        let mut cells = line.splitn(3, '\t');
-        let (added, removed, path) = (cells.next(), cells.next(), cells.next().ok_or(line)?);
-        let row = change(path).ok_or(format!("no change row for {path}"))?;
-        assert_eq!(
-            (row.words("added"), row.words("removed")),
-            (added, removed),
-            "{path}"
-        );
-        assert_eq!(row.words("status"), named.split('\t').next(), "{path}");
-        let patch = git(&at, &["diff", "--no-color", BASE, "HEAD", "--", path])?;
-        assert_eq!(row.words("patch"), Some(patch.as_str()), "{path}");
-    }
-    assert_eq!(
-        changes.len(),
-        numstat.lines().count() + 1,
-        "a row a file, and the repo row"
-    );
+    matches_git(&changes, &at, &[BASE])?;
     let repo = find(model, CHANGES, "repo").ok_or("no repo row")?;
     assert_eq!(repo.words("base"), Some(BASE));
+    let held = "with uncommitted edits · 1 untracked file not shown";
+    assert_eq!(repo.words("commit"), Some(held));
     let wanted = Some(FeedStatus::Error(FAR.to_owned()));
     assert_eq!(
         model.tables.get(LSP).map(|t| t.status().clone()),
@@ -377,37 +538,86 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
     Ok(())
 }
 
-/// Dies when a turn's end leaves Changes as it was before the turn, the agent's edits unseen.
+/// Dies when a turn that wrote is not read again once it ends, when one that only read is, or
+/// when the link coming back leaves the feeds as they were before it fell.
 #[test]
-fn a_turns_end_asks_the_host_for_its_changes_again() -> Check {
-    let at = project("turn")?;
-    let (host, heard) = Host::recorded(&at, Some("studio"))?;
-    let mut app = joined(host)?;
+fn a_turn_that_wrote_and_a_link_back_up_read_the_host_again() -> Check {
+    let at = files_project("turn")?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
     until(&mut app, "the changes arrive", |model| {
         rows(model.tables.get(CHANGES)).len() > 1
     })?;
-    let diffs = |heard: &Receiver<Value>| {
-        heard
-            .try_iter()
-            .filter(|c| c["method"] == "_yi/branch_diff")
-            .count()
+    idle(&mut app);
+    let walks = |host: &Host| asked(&host.heard(), "local://.", None);
+    assert_eq!((walks(&host), diffs(&host.heard())), (1, 1));
+    for (name, wrote) in [("read", false), ("edit", true)] {
+        {
+            let mut hub = app.state.hub.try_borrow_mut()?;
+            let now = Millis(hub.model.now.0.saturating_add(1_000));
+            let thread = hub.model.wire.threads.get_mut(&id).ok_or("no thread")?;
+            let call = ToolCall {
+                id: CallId::new(name),
+                name: name.to_owned(),
+                ended: Some(now),
+                ..ToolCall::default()
+            };
+            thread.transcript.tools.insert(call.id.clone(), call);
+            thread.state = Run::Idle { stop: None };
+        }
+        idle(&mut app);
+        let again = usize::from(wrote);
+        assert_eq!(
+            (walks(&host), diffs(&host.heard())),
+            (1 + again, 1 + again),
+            "{name}"
+        );
+    }
+    let at_ = Millis(0);
+    dispatch(
+        &mut app.state,
+        Msg::Wire(WireEvent::Down {
+            at: at_,
+            why: Down::NoServer,
+        }),
+    );
+    idle(&mut app);
+    let up = WireEvent::Up {
+        at: at_,
+        server: String::new(),
+        latency: None,
     };
-    assert_eq!(diffs(&heard), 1);
-    for state in ["running", "idle"] {
-        let update = serde_json::json!({"sessionUpdate": "state_update", "state": state});
-        let params = serde_json::json!({"sessionId": SESSION, "update": update});
-        let line =
-            serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": params});
-        dispatch(&mut app.state, Msg::Wire(WireEvent::Line(line.to_string())));
-        until(&mut app, state, |_| true)?;
+    dispatch(&mut app.state, Msg::Wire(up));
+    until(&mut app, "the link back up reads again", |_| {
+        diffs(&host.heard()) == 3
+    })?;
+    Ok(())
+}
+
+/// Dies when showing a session in another folder walks the old folder for it first, then the new.
+#[test]
+fn a_session_in_another_folder_is_walked_once() -> Check {
+    let at = files_project("switch")?;
+    let other = scratch("switch-other")?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    until(&mut app, "the first walk", |_| {
+        asked(&host.heard(), "local://.", None) == 1
+    })?;
+    idle(&mut app);
+    let second = ThreadId::new("01a26400-0000-7000-8000-000000000002");
+    dispatch(&mut app.state, workdir(&second, &other));
+    if let Ok(mut hub) = app.state.hub.try_borrow_mut() {
+        shown::pick(&mut hub, MAIN, second.clone());
     }
-    let began = Instant::now();
-    while diffs(&heard) == 0 {
-        app.update(|_, _| {});
-        app.frame(1.0 / 60.0);
-        assert!(began.elapsed() < PATIENCE, "the turn's end asked nothing");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    idle(&mut app);
+    let heard = host.heard();
+    let walked = heard.iter().filter(|call| {
+        call["params"]["address"] == "local://." && call["params"]["sessionId"] == second.as_str()
+    });
+    assert_eq!(walked.count(), 1, "the new session's folder is walked once");
     Ok(())
 }
 
@@ -415,9 +625,10 @@ fn a_turns_end_asks_the_host_for_its_changes_again() -> Check {
 /// the host must send the feed, as it did before there were far sources.
 #[test]
 fn a_local_link_starts_no_far_source() -> Check {
-    let at = project("local")?;
-    let (host, heard) = Host::recorded(&at, None)?;
-    let mut app = joined(host)?;
+    let at = files_project("local")?;
+    let host = Host::recorded(FILES_RECORDED, &at, None)?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
     let refused = Some(FeedStatus::Error(FAR.to_owned()));
     until(&mut app, "files are refused", |model| {
         model.tables.get(FILES).map(|t| t.status().clone()) == refused
@@ -427,6 +638,6 @@ fn a_local_link_starts_no_far_source() -> Check {
         hub.model.tables.get(CHANGES).map(|t| t.status().clone()),
         refused
     );
-    assert!(!heard.try_iter().any(|call| call["method"] == "_yi/read"));
+    assert!(!host.heard().iter().any(|call| call["method"] == "_yi/read"));
     Ok(())
 }

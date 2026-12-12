@@ -4,25 +4,27 @@ pub mod far;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
+use serde_json::Value;
 use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd};
-use yd_core::ids::{FeedId, ThreadId};
+use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
-use yd_core::reduce::threads::Run;
+use yd_core::reduce::state::Link as State;
+use yd_core::reduce::threads::{Run, Thread};
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::file;
 use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
-use crate::root::MAIN;
 use crate::cache;
+use crate::root::MAIN;
 
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
@@ -33,6 +35,8 @@ pub const FAR: &str = "This needs the host to send it.";
 const POLL: Duration = Duration::from_secs(5);
 /// Asks a far source holds before one more is refused, as Desktop's sources do.
 const ASKS: usize = 256;
+/// The tools that may change the session's files, as the host's own git summary counts them.
+const WRITERS: [&str; 4] = ["bash", "edit", "write", "ipython"];
 
 /// The client and what the sink could not step itself.
 pub struct Running {
@@ -47,8 +51,13 @@ pub struct Running {
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
     inbox: Sender,
     hub: Weak<RefCell<Hub>>,
-    /// Whether the shown thread was running at the last settle, so its turn's end is seen.
-    busy: bool,
+    /// The folder last sent to the far sources: a session shown in it sends no new one.
+    root: Option<PathBuf>,
+    /// When the far feeds were last read for: a writing tool that ends later reads them again.
+    read_at: Millis,
+    /// When the link last came up, and whether it fell since: its coming back reads the far
+    /// feeds again, while its first coming up finds no source to read.
+    up: (Option<Millis>, bool),
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -120,7 +129,9 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         sources: HashMap::new(),
         inbox: sender.clone(),
         hub: Rc::downgrade(&win.hub),
-        busy: false,
+        root: None,
+        read_at: Millis(0),
+        up: (None, false),
     };
     let config = Config {
         link,
@@ -150,24 +161,17 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     }
 }
 
-/// Steps what the sink could not step itself, and reads the far feeds again when the window
-/// shows another session or the shown one's turn ends; true when there was anything to step.
+/// Steps what the sink could not step itself, and reads the far feeds again when they went
+/// stale; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
-    let (running, busy) = match win.hub.try_borrow() {
-        Ok(hub) => {
-            let thread = shown::thread(&hub, MAIN);
-            let busy = thread.is_some_and(|thread| !matches!(thread.state, Run::Idle { .. }));
-            (
-                hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
-                busy,
-            )
-        }
-        Err(_) => (None, false),
+    let running = match win.hub.try_borrow() {
+        Ok(hub) => hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
+        Err(_) => None,
     };
     if let Some(run) = &running
         && let Ok(mut run) = run.try_borrow_mut()
     {
-        run.follow(busy);
+        run.follow();
     }
     let pending = running
         .and_then(|run| Some(std::mem::take(&mut run.try_borrow_mut().ok()?.pending)))
@@ -205,8 +209,12 @@ impl Running {
     /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder is the
     /// shown thread's, so its session is the one whose files the host is asked for from then on.
     fn ask(&mut self, host: far::Host, feed: FeedId, run: far::Source, ask: SourceCmd) {
-        if let SourceCmd::Root(_) = &ask {
-            host.aim(self.shown());
+        if let SourceCmd::Root(folder) = &ask {
+            let (session, now) = self.shown();
+            if host.aim(session) {
+                self.read_at = now;
+            }
+            self.root = Some(folder.clone());
         }
         if ask == SourceCmd::Close {
             self.sources.remove(&feed);
@@ -228,12 +236,17 @@ impl Running {
         }
     }
 
-    /// The thread the window shows; none in New chat, whose folder has no session yet.
-    fn shown(&self) -> Option<ThreadId> {
-        let hub = self.hub.upgrade()?;
-        let hub = hub.try_borrow().ok()?;
-        let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN))?;
-        Some(thread.id.clone())
+    /// The thread the window shows, none in New chat, whose folder has no session yet; and the
+    /// model's time.
+    fn shown(&self) -> (Option<ThreadId>, Millis) {
+        let Some(hub) = self.hub.upgrade() else {
+            return (None, Millis(0));
+        };
+        let Ok(hub) = hub.try_borrow() else {
+            return (None, Millis(0));
+        };
+        let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
+        (thread.map(|thread| thread.id.clone()), hub.model.now)
     }
 
     fn fail(&mut self, feed: FeedId, why: String) {
@@ -241,15 +254,44 @@ impl Running {
         self.pending.push(Msg::Feed(feed, status));
     }
 
-    /// Reads the far feeds again for a session newly shown in the same folder, which sent no new
-    /// folder, and once the shown session's turn ends, for what the turn changed.
-    fn follow(&mut self, busy: bool) {
-        let ended = std::mem::replace(&mut self.busy, busy) && !busy;
-        let moved = self
-            .host
-            .as_ref()
-            .is_some_and(|host| host.aim(self.shown()));
-        if ended || moved {
+    /// Reads the far feeds again after a writing turn, a link back up, or a session shown in the
+    /// folder they read; a session in another folder waits for that folder, so it walks once.
+    fn follow(&mut self) {
+        let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
+            return;
+        };
+        let (session, here, wrote, up, now) = {
+            let Ok(hub) = hub.try_borrow() else {
+                return;
+            };
+            let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
+            let root = self.root.as_deref();
+            let here = thread.is_some_and(|t| {
+                let folders = [shown::works_in(&hub, t), t.cwd.as_str()];
+                folders.iter().any(|folder| Some(Path::new(folder)) == root)
+            });
+            let up = match hub.model.wire.link {
+                State::Up { since, .. } => (Some(since), false),
+                State::Down { .. } => (None, true),
+                State::Starting => (None, false),
+            };
+            let id = thread.map(|thread| thread.id.clone());
+            (id, here, thread.and_then(written), up, hub.model.now)
+        };
+        let mut again = false;
+        if host.aim(session) {
+            (self.read_at, again) = (now, here);
+        }
+        if let Some(wrote) = wrote.filter(|wrote| *wrote > self.read_at) {
+            (self.read_at, again) = (wrote, true);
+        }
+        let back = match (self.up, up.0) {
+            ((Some(was), _), Some(now)) => was != now,
+            ((None, fell), Some(_)) => fell,
+            (_, None) => false,
+        };
+        self.up = (up.0, (self.up.1 || up.1) && up.0.is_none());
+        if again || back {
             for feed in [FILES, CHANGES] {
                 if let Some(tx) = self.sources.get(&feed) {
                     tx.try_send(SourceCmd::Refresh).ok();
@@ -257,6 +299,19 @@ impl Running {
             }
         }
     }
+}
+
+/// When the last tool of `thread` that may write ended, once the thread is idle: what a turn that
+/// wrote changed is read when the turn is over, and a turn that wrote nothing reads nothing.
+fn written(thread: &Thread) -> Option<Millis> {
+    if !matches!(thread.state, Run::Idle { .. }) {
+        return None;
+    }
+    let applied = |details: &Value| details.get("applied").and_then(Value::as_u64) > Some(0);
+    let tools = thread.transcript.tools.values();
+    let wrote =
+        tools.filter(|call| WRITERS.contains(&call.name.as_str()) || applied(&call.details));
+    wrote.filter_map(|call| call.ended).max()
 }
 
 #[cfg(test)]
