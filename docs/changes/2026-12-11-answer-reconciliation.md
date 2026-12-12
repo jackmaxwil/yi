@@ -2,6 +2,7 @@
 raise: crate runtime +339, crate tui +242, tests +443
 decision: a turn has one projected answer candidate, and corrections or owned asynchronous completions replace it in place | the owner showed duplicate answers from refused plain-text drafts and post-answer watcher turns; existing held drafts, queues, and custom-message replay carry the behavior | remove the answer_projection custom-message handling and restore per-turn appended answers
 ledger~: final answer (`answer`) | a turn ends with `answer {summary, text}` | a turn ends with `answer {summary, text}`; candidates, corrections, and watcher or job results replace one projected answer
+cut: crates/runtime/src/answer.rs |     fn hold_file(&self, draft: &str, context: &ToolContext) -> Option<(PathBuf, String)> { | the draft hold moved to the shared free function so plain-text refusals receive the same editable file
 ---
 
 A plain-text refusal now holds an editable draft, so a correction is a small edit and a summary-only answer. The runtime records candidate, unchanged, and revised projections for those corrections and for session-owned job or watcher completions. Valid answer calls return typed outcomes instead of tool errors when the gate holds them.
