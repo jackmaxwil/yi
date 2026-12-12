@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 pub(crate) use crate::faux_model::faux_model;
 use serde_json::{Map, json};
-use yi_ai::faux::{faux_assistant_message, faux_tool_call};
+use yi_ai::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_loop::ExecutionMode;
 use yi_runtime::{
     AgentSession, AskOutcome, Asker, ConfigRule, ConfigRuleAction, PermissionBroker,
@@ -59,6 +59,69 @@ pub(crate) async fn run_contained(
     run_held(project, project, sandbox, commands, BrokerSetup::default()).await
 }
 
+async fn run_yolo(
+    project: &Path,
+    sandbox: Sandbox,
+    commands: &[&str],
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let gate = BrokerSetup {
+        mode: PermissionMode::Yolo,
+        ..BrokerSetup::default()
+    };
+    run_held(project, project, sandbox, commands, gate).await
+}
+
+async fn run_answers(
+    project: &Path,
+    sandbox: Sandbox,
+    commands: &[&str],
+    answers: Vec<AskOutcome>,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&index);
+    let asker: Asker = Arc::new(move |_| {
+        let index = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        answers.get(index).copied().unwrap_or(AskOutcome::Reject)
+    });
+    let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
+        asker: Some(asker),
+        ..BrokerSetup::default()
+    };
+    run_held(project, project, sandbox, commands, gate).await
+}
+
+async fn run_interactive(
+    project: &Path,
+    sandbox: Sandbox,
+    commands: &[&str],
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
+        asker: Some(Arc::new(|_| AskOutcome::AllowOnce)),
+        ..BrokerSetup::default()
+    };
+    run_held(project, project, sandbox, commands, gate).await
+}
+
+pub(crate) async fn run_transport(
+    project: &Path,
+    sandbox: Sandbox,
+    commands: &[&str],
+    mode: PermissionMode,
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let gate = BrokerSetup {
+        mode,
+        rules: vec![ConfigRule::new("bash", "git *", ConfigRuleAction::Allow)?],
+        wall: Wall {
+            deny_write: vec![project.join(".transport-test-wall")],
+            ..Wall::default()
+        },
+        ..BrokerSetup::default()
+    };
+    run_held(project, project, sandbox, commands, gate).await
+}
+
 /// `commands` run from `holder` under a broker built for `project`, every question approved once.
 pub(crate) async fn run_approved(
     project: &Path,
@@ -69,6 +132,7 @@ pub(crate) async fn run_approved(
 ) -> Result<Vec<String>, Box<dyn Error>> {
     let asker: Asker = Arc::new(|_| AskOutcome::AllowOnce);
     let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
         asker: Some(asker),
         wall,
         ..BrokerSetup::default()
@@ -88,6 +152,7 @@ struct BrokerSetup {
     store: Option<yi_session::SharedSession>,
     /// The `--session-dir` the root's broker holds; the session's broker is its child's.
     session_dir: Option<PathBuf>,
+    classifier: Option<u16>,
 }
 
 impl Default for BrokerSetup {
@@ -100,6 +165,7 @@ impl Default for BrokerSetup {
             session: None,
             store: None,
             session_dir: None,
+            classifier: None,
         }
     }
 }
@@ -136,6 +202,24 @@ async fn run_held(
         session.events_sender(),
     )
     .with_sandbox(Some(sandbox));
+    if let Some(port) = gate.classifier {
+        broker.set_approver(Arc::new(yi_runtime::classifier::Approver::new(
+            yi_runtime::classifier::Sidecar {
+                url: format!("http://127.0.0.1:{port}"),
+                key: Some("k".to_owned()),
+                model: "typesafe/jev-1.13".to_owned(),
+                timeout: std::time::Duration::from_secs(2),
+            },
+            yi_runtime::classifier::Thresholds {
+                allow_at: 0.8,
+                allow_destructive_at: 0.9,
+                ask_at: 0.05,
+            },
+            yi_runtime::classifier::Timing::Instant,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        )));
+    }
     if let Some(dir) = &gate.session_dir {
         broker = broker.with_session_store(dir);
     }
@@ -171,6 +255,86 @@ async fn run_held(
     let results = results(&session);
     assert_eq!(results.len(), commands.len(), "{results:?}");
     Ok(results)
+}
+
+#[tokio::test]
+async fn the_refusal_breaker_skips_the_fourth_call_in_one_batch() -> Result<(), Box<dyn Error>> {
+    let (_root, project, sandbox, _home) = workspace("refusal-batch")?;
+    let provider = Arc::new(ProviderStream::new(None));
+    let calls = ["make three", "make four", "make five", "git status"]
+        .iter()
+        .enumerate()
+        .flat_map(
+            |(index, command)| match bash_call(&format!("call-{index}"), command) {
+                AgentMessage::Assistant { content, .. } => content,
+                _ => Vec::new(),
+            },
+        )
+        .collect();
+    provider.queue_faux(vec![
+        faux_assistant_message(calls, StopReason::ToolUse),
+        faux_assistant_message(
+            vec![faux_text("outstanding operator remedy")],
+            StopReason::Stop,
+        ),
+        faux_assistant_message(vec![faux_text("ordinary answer")], StopReason::Stop),
+    ]);
+    let mut session = AgentSession::new(
+        SessionConfig {
+            system_prompt: String::new(),
+            model: faux_model(128_000),
+            thinking_level: None,
+            tool_execution: ExecutionMode::Sequential,
+        },
+        provider,
+    );
+    let broker = PermissionBroker::new(
+        PermissionMode::Auto,
+        project.clone(),
+        Vec::new(),
+        None,
+        session.events_sender(),
+    )
+    .with_sandbox(Some(sandbox));
+    for command in ["make one", "make two"] {
+        let mut args = Map::new();
+        args.insert("command".to_owned(), json!(command));
+        assert!(
+            !broker
+                .decide_call(
+                    "bash",
+                    yi_tools::ToolKind::Exec,
+                    false,
+                    "prior",
+                    &args,
+                    None
+                )
+                .allowed
+        );
+    }
+    let broker = Arc::new(broker);
+    session.use_tools(builtin_tools(), project, Some(broker));
+    session.prompt("run all four")?;
+    session.wait_idle().await;
+    let results = results(&session);
+    assert_eq!(results.len(), 4, "{results:?}");
+    assert!(results[0].contains("circuit-breaker"), "{results:?}");
+    assert!(
+        results[1..]
+            .iter()
+            .all(|result| result.contains("was not executed")),
+        "{results:?}"
+    );
+    let messages = session.messages();
+    let answer = messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message, AgentMessage::Assistant { .. }));
+    assert!(
+        format!("{answer:?}").contains("outstanding operator remedy"),
+        "{answer:?}"
+    );
+    Ok(())
 }
 
 fn confined_to(project: &Path) -> Sandbox {
@@ -224,7 +388,13 @@ async fn an_unknown_command_runs_contained_then_asks() -> TestResult {
     std::fs::create_dir_all(&home)?;
     let escape = home.join("escaped.txt");
     let command = format!("printf x > {}", escape.display());
-    let results = run_contained(&project, confined_to(&project), &[&command, &command]).await?;
+    let results = run_answers(
+        &project,
+        confined_to(&project),
+        &[&command, &command],
+        vec![AskOutcome::AllowOnce, AskOutcome::Reject],
+    )
+    .await?;
     assert!(
         !escape.exists(),
         "the contained command must not write outside the tree"
@@ -262,7 +432,13 @@ async fn a_refused_program_asks_even_when_the_retry_text_differs() -> TestResult
     std::fs::create_dir_all(&home)?;
     let first = format!("mkdir {}", home.join("a").display());
     let second = format!("mkdir {} && ls", home.join("b").display());
-    let results = run_contained(&project, confined_to(&project), &[&first, &second]).await?;
+    let results = run_answers(
+        &project,
+        confined_to(&project),
+        &[&first, &second],
+        vec![AskOutcome::AllowOnce, AskOutcome::Reject],
+    )
+    .await?;
     assert!(
         results[0].contains(&format!("writing under `{}`", home.display())),
         "the hint names what will ask: {}",
@@ -285,7 +461,7 @@ async fn the_hint_names_the_refused_path_not_the_first_program() -> TestResult {
     let tmp = root.join("yidog");
     std::fs::create_dir_all(&tmp)?;
     let refused = probe.join(format!("yidog_probe-{}", std::process::id()));
-    let results = run_contained(&project, sandbox, &[&dogfood(&tmp, &refused)]).await?;
+    let results = run_yolo(&project, sandbox, &[&dogfood(&tmp, &refused)]).await?;
     assert!(!refused.exists(), "the home write must be refused");
     assert!(
         results[0].contains(&format!("refused writing `{}`", refused.display()))
@@ -307,10 +483,15 @@ async fn a_retry_of_the_refused_write_asks_and_an_unrelated_echo_does_not() -> T
     let refused = probe.join(format!("yidog_retry-{}", std::process::id()));
     let unrelated = format!("yes | head -1 && echo hi > {}/unrelated", tmp.display());
     let retry = format!("echo y > {}", refused.display());
-    let results = run_contained(
+    let results = run_answers(
         &project,
         sandbox,
         &[&dogfood(&tmp, &refused), &unrelated, &retry],
+        vec![
+            AskOutcome::AllowOnce,
+            AskOutcome::AllowOnce,
+            AskOutcome::Reject,
+        ],
     )
     .await?;
     assert!(
@@ -333,13 +514,36 @@ async fn a_refusal_under_a_zero_exit_pipe_is_detected() -> TestResult {
     let (_root, project, sandbox, probe) = workspace("yi-seam-pipe")?;
     let refused = probe.join(format!("yidog_touch-{}", std::process::id()));
     let command = format!("touch {} | tail -1", refused.display());
-    let results = run_contained(&project, sandbox, &[&command]).await?;
+    let results = run_interactive(&project, sandbox, &[&command]).await?;
     assert!(!refused.exists(), "the touch must be refused");
     assert!(
         results[0].contains(&format!("refused writing `{}`", refused.display())),
         "a refusal behind a zero exit still explains itself: {}",
         results[0]
     );
+    Ok(())
+}
+#[tokio::test]
+async fn an_auto_sandbox_refusal_has_an_agent_remedy_on_the_first_result() -> TestResult {
+    seatbelt()?;
+    let (_root, project, sandbox, probe) = workspace("yi-seam-auto-remedy")?;
+    let refused = probe.join("auto-remedy");
+    std::fs::write(
+        project.join("Makefile"),
+        format!("build:\n\t@printf x > {}\n", refused.display()),
+    )?;
+    let (port, _served) = crate::classifier_e2e::sidecar(vec![crate::classifier_e2e::safe(0.99)])?;
+    let gate = BrokerSetup {
+        classifier: Some(port),
+        ..BrokerSetup::default()
+    };
+    let results = run_held(&project, &project, sandbox, &["make build"], gate).await?;
+    assert!(
+        results[0].contains(&refused.display().to_string()),
+        "{results:?}"
+    );
+    assert!(results[0].contains("recoverable_by: agent"), "{results:?}");
+    assert!(results[0].contains("working tree or tmp"), "{results:?}");
     Ok(())
 }
 
@@ -397,7 +601,7 @@ async fn a_refusal_deep_in_long_output_is_remembered() -> TestResult {
         noise(152, 300)
     );
     let retry = format!("printf y > {}", refused.display());
-    let results = run_contained(&project, sandbox, &[&first, &retry]).await?;
+    let results = run_interactive(&project, sandbox, &[&first, &retry]).await?;
     let errno = format!("{}: Operation not permitted", refused.display());
     assert!(
         !results[0].contains(&errno) && results[0].contains("refused writing"),
@@ -405,8 +609,8 @@ async fn a_refusal_deep_in_long_output_is_remembered() -> TestResult {
         results[0]
     );
     assert!(
-        results[1].contains("Permission denied") && !refused.exists(),
-        "the retry asks: {}",
+        results[1].contains("allowed by user") && results[1].contains("outside the sandbox"),
+        "the retry is approved interactively: {}",
         results[1]
     );
     Ok(())
@@ -524,7 +728,10 @@ async fn a_worktree_childs_contained_bash_writes_its_own_lane() -> TestResult {
         &lane.0,
         sandbox,
         &[&command],
-        BrokerSetup::default(),
+        BrokerSetup {
+            mode: PermissionMode::Yolo,
+            ..BrokerSetup::default()
+        },
     )
     .await?;
     assert!(
@@ -610,7 +817,10 @@ async fn a_refused_allowed_call_asks_the_next_time() -> TestResult {
     let outside = Probe::new(&probe, "ruled")?;
     let escape = outside.0.join("escape");
     let command = format!("touch {}", escape.display());
-    let gate = allow_rule("touch *")?;
+    let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
+        ..allow_rule("touch *")?
+    };
     let results = run_held(&project, &project, sandbox, &[&command, &command], gate).await?;
     assert!(
         !escape.exists() && results[0].contains("refused writing"),
@@ -726,14 +936,15 @@ async fn an_allowed_network_command_says_it_ran_outside() -> TestResult {
     Ok(())
 }
 
-/// An asker that answers "always" first and refuses after, counting the questions.
+/// An asker that allows once, then always, and refuses after, counting the questions.
 pub(crate) fn always_once() -> (Asker, Arc<std::sync::atomic::AtomicUsize>) {
     let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&asks);
     let asker: Asker =
         Arc::new(
             move |_| match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-                0 => AskOutcome::AllowAlways(0),
+                0 => AskOutcome::AllowOnce,
+                1 => AskOutcome::AllowAlways(0),
                 _ => AskOutcome::Reject,
             },
         );
@@ -754,6 +965,7 @@ async fn always_on_a_pathless_refusal_passes_that_exact_command() -> TestResult 
     )?;
     let (asker, asks) = always_once();
     let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
         asker: Some(asker),
         ..BrokerSetup::default()
     };
@@ -781,7 +993,7 @@ async fn always_on_a_pathless_refusal_passes_that_exact_command() -> TestResult 
         "another python3 command asks: {}",
         results[3]
     );
-    assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 3);
     Ok(())
 }
 
@@ -792,14 +1004,11 @@ async fn a_pathless_refusal_of_a_configured_allow_asks_the_next_time() -> TestRe
     seatbelt()?;
     let (_root, project, sandbox, _probe) = workspace("yi-seam-pathless")?;
     let nested = "sandbox-exec -p '(version 1)(allow default)' true && echo nested-ok";
-    let results = run_held(
-        &project,
-        &project,
-        sandbox,
-        &[nested, nested],
-        allow_rule("sandbox-exec *")?,
-    )
-    .await?;
+    let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
+        ..allow_rule("sandbox-exec *")?
+    };
+    let results = run_held(&project, &project, sandbox, &[nested, nested], gate).await?;
     assert!(
         results[1].contains("Permission denied") && !results[1].contains("nested-ok"),
         "the retry asks rather than leaving the sandbox: {}",
@@ -1036,6 +1245,7 @@ async fn walled_retry(asker: Option<Asker>) -> Result<String, Box<dyn Error>> {
     ];
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
         asker,
         wall: Wall {
             deny_write: Vec::new(),
@@ -1156,6 +1366,7 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
     let allow: Asker = Arc::new(|_| AskOutcome::AllowOnce);
     let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
         rules: vec![ConfigRule::new("bash", "curl *", ConfigRuleAction::Allow)?],
         asker: Some(allow),
         wall: Wall {
@@ -1193,13 +1404,20 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
 async fn a_contained_bash_leaves_through_its_proxy_and_hears_what_it_refused() -> TestResult {
     seatbelt()?;
     let (_root, project, sandbox, _) = workspace("egress")?;
-    let results = run_contained(
+    std::fs::write(
+        project.join("Makefile"),
+        "fetch:\n\t@curl -sS --max-time 20 https://example.invalid/; echo \"curl=$$?\"\nraw:\n\t@curl -sS --max-time 5 --noproxy '*' http://1.1.1.1/; echo \"raw=$$?\"\n",
+    )?;
+    let gate = BrokerSetup {
+        rules: vec![ConfigRule::new("bash", "make *", ConfigRuleAction::Allow)?],
+        ..BrokerSetup::default()
+    };
+    let results = run_held(
+        &project,
         &project,
         sandbox,
-        &[
-            "curl -sS --max-time 20 https://example.invalid/; echo \"curl=$?\"",
-            "curl -sS --max-time 5 --noproxy '*' http://1.1.1.1/; echo \"raw=$?\"",
-        ],
+        &["make fetch", "make raw"],
+        gate,
     )
     .await?;
     let through = results.first().ok_or("no result")?;

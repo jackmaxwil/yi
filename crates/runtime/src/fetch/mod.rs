@@ -60,6 +60,13 @@ pub trait McpResourceRead: Send + Sync {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
     }
+
+    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
+    /// child; this trait only carries the request across the crate boundary.
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
+    }
 }
 
 /// Invariant: `agent://` serves a live child alone — a reaped one is reached
@@ -654,7 +661,11 @@ impl Resolver {
     ) -> Result<(String, String, Option<usize>), FetchError> {
         let url = &self.admitted(url)?;
         let whole = |served: Result<(String, String), FetchError>| {
-            served.map(|(text, served_by)| (text, served_by, None))
+            let (text, served_by) = served?;
+            match page.map(|page| page.bytes(&text)) {
+                Some((text, next)) => Ok((text, served_by, next)),
+                None => Ok((text, served_by, None)),
+            }
         };
         match url.scheme() {
             Scheme::Local => {
@@ -670,9 +681,9 @@ impl Resolver {
             Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
                 self.resolve_tree_rows(url, page)
             }
-            _ if page.is_some() => Err(FetchError::BadAddress {
+            Scheme::Plan if page.is_some() => Err(FetchError::BadAddress {
                 url: url.to_string(),
-                detail: "offset and limit page local://, history:// and kernel:// only".to_owned(),
+                detail: "offset and limit page a listing or a text, not a plan".to_owned(),
             }),
             Scheme::Plan => whole(self.resolve_plan(url)),
             Scheme::Agent => whole(self.resolve_agent(url)),
@@ -800,6 +811,13 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

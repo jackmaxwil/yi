@@ -95,6 +95,7 @@ pub(crate) fn root_at(
             context_window,
             global_skills: Vec::new(),
             pointer: None,
+            source: None,
             can_delegate: true,
         });
         let slot = yi_runtime::ext::Slot::new(yi_runtime::ext::Rank::Mode, "unattended");

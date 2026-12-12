@@ -90,6 +90,10 @@ pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
 pub const SUGGEST: &str = "_yi/suggest";
 pub const REWRITE: &str = "_yi/rewrite";
+/// A file's text or a folder's entries, through the session's own resolver and wall.
+pub const READ: &str = yi_types::acp_method::READ_METHOD;
+/// A session's committed branch against its base: the files, their counts and the patch.
+pub const BRANCH_DIFF: &str = "_yi/branch_diff";
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})

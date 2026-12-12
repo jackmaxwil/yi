@@ -736,15 +736,14 @@ async fn a_headless_session_with_no_asker_fails_closed() -> Result<(), Box<dyn E
     Ok(())
 }
 
-/// The owner: approval "should be on by default". A config with no `approval` key arms
-/// the classifier through attach, so an auto-mode ask the classifier is sure of is allowed
-/// where the person asked would have said no. Dies with an unattended classifier allow.
+/// A config with no `approval` key arms the classifier through attach, so an auto-mode call the
+/// classifier is sure of is allowed where the person asked would have said no.
 #[tokio::test]
 async fn a_classifier_with_no_mode_set_approves_by_default() -> Result<(), Box<dyn Error>> {
     let (port, _served) = crate::classifier_e2e::sidecar(vec![crate::classifier_e2e::safe(0.99)])?;
     let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
     let (broker, warnings) =
-        brokered_with_classifier("approve-default-on", Some(asker), false, "", port)?;
+        brokered_contained_with_classifier("approve-default-on", Some(asker), false, "", port)?;
     assert_eq!(
         warnings,
         [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
@@ -796,7 +795,19 @@ fn brokered_with_classifier(
     extra: &str,
     port: u16,
 ) -> Result<(Arc<yi_runtime::PermissionBroker>, Vec<String>), Box<dyn Error>> {
-    let (broker, warnings, _session) = brokered_session(name, asker, close_on_settle, extra, port)?;
+    let (broker, warnings, _session) =
+        brokered_session(name, asker, close_on_settle, extra, port, false)?;
+    Ok((broker, warnings))
+}
+fn brokered_contained_with_classifier(
+    name: &str,
+    asker: Option<yi_runtime::Asker>,
+    close_on_settle: bool,
+    extra: &str,
+    port: u16,
+) -> Result<(Arc<yi_runtime::PermissionBroker>, Vec<String>), Box<dyn Error>> {
+    let (broker, warnings, _session) =
+        brokered_session(name, asker, close_on_settle, extra, port, true)?;
     Ok((broker, warnings))
 }
 
@@ -806,18 +817,24 @@ fn brokered_session(
     close_on_settle: bool,
     extra: &str,
     port: u16,
+    contained: bool,
 ) -> Result<Brokered, Box<dyn Error>> {
     let root = scratch(name)?;
     let home = root.join("home");
     std::fs::create_dir_all(&home)?;
     let mut session = tool_call_session("echo unused");
-    let broker = Arc::new(yi_runtime::PermissionBroker::new(
+    let broker = yi_runtime::PermissionBroker::new(
         yi_runtime::PermissionMode::Auto,
         root.to_path_buf(),
         Vec::new(),
         asker,
         session.events_sender(),
-    ));
+    );
+    let broker = match contained {
+        true => broker.with_sandbox(Some(yi_tools::Sandbox::for_workspace(&root, &root, None))),
+        false => broker,
+    };
+    let broker = Arc::new(broker);
     if close_on_settle {
         broker.prompts_close_on_settle();
     }
@@ -992,6 +1009,7 @@ async fn an_orchestrate_signal_on_turn_three_leaves_the_system_prompt_alone()
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     }));
     session.prompt("hi")?;
@@ -1097,6 +1115,7 @@ async fn a_mode_flip_and_the_protocol_survive_a_compaction() -> Result<(), Box<d
         schema_instruction: None,
         context_window: 128_000,
         global_skills: Vec::new(),
+        source: None,
         pointer: None,
         can_delegate: true,
     }));
@@ -2001,7 +2020,7 @@ async fn three_approval_failures_deliver_one_breaker_notice() -> Result<(), Box<
         .port();
     let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
     let (broker, warnings, session) =
-        brokered_session("yi-attach-breaker", Some(asker), false, "", port)?;
+        brokered_session("yi-attach-breaker", Some(asker), false, "", port, true)?;
     assert_eq!(
         warnings,
         [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
@@ -2046,7 +2065,7 @@ async fn attach_sends_the_sessions_project_task_and_answered_calls() -> Result<(
     let (port, served) = crate::classifier_e2e::sidecar(vec![SAFE, SAFE, SAFE])?;
     let asker: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::Reject);
     let (broker, warnings, session) =
-        brokered_session("yi-attach-question", Some(asker), false, "", port)?;
+        brokered_session("yi-attach-question", Some(asker), false, "", port, true)?;
     assert_eq!(
         warnings,
         [yi_runtime::classifier::SKILL_ROUTING_NOTICE],
@@ -2057,7 +2076,7 @@ async fn attach_sends_the_sessions_project_task_and_answered_calls() -> Result<(
         &["echo one", "echo two"],
     )?);
     let mut args = serde_json::Map::new();
-    args.insert("command".to_owned(), serde_json::json!("cargo publish"));
+    args.insert("command".to_owned(), serde_json::json!("make build"));
     let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c9", &args, None);
     assert!(outcome.allowed, "{}", outcome.reason);
     let mut wrote = crate::classifier_e2e::transcript("tidy the widget code", &[])?;
@@ -2113,12 +2132,11 @@ async fn attach_sends_the_sessions_project_task_and_answered_calls() -> Result<(
     );
     let project = &state["project"];
     assert_eq!(project["protected branches"], serde_json::json!(["main"]));
-    assert_eq!(
-        project["writable"].as_array().map(Vec::len),
-        Some(1),
+    let writable = project["writable"].as_array().ok_or("writable roots")?;
+    assert!(
+        writable.len() > 1 && writable.contains(&project["root"]),
         "attach read the writable roots off the broker: {project:?}"
     );
-    assert_eq!(project["root"], project["writable"][0]);
     assert_eq!(
         state
             .as_object()

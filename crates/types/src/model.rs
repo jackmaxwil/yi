@@ -199,13 +199,13 @@ pub struct Model {
     pub read_timeout_secs: Option<u64>,
 }
 
-/// The read deadline a model without `readTimeoutSecs` keeps: one bound on the whole response
-/// read, which a gateway that answers only when its first token is ready outlives.
-pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
+/// One read's deadline for a model without `readTimeoutSecs`: 900 s, so a slow first token or a
+/// thinking model's gap does not end a live stream.
+pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 900;
 
-/// What a child's model waits for one read when its entry names no `readTimeoutSecs`: a child
-/// writes whole documents in one response, and a thinking model's gap past 60 s is not a dead stream.
-pub const CHILD_READ_TIMEOUT_SECS: u64 = 300;
+/// A child's one-read deadline when its entry names no `readTimeoutSecs`: the same 900 s as a root,
+/// because a child writes whole documents in one response.
+pub const CHILD_READ_TIMEOUT_SECS: u64 = 900;
 
 impl Model {
     pub fn read_timeout(&self) -> std::time::Duration {
