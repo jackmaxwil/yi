@@ -974,6 +974,20 @@ fn tab_and_right_take_the_marker_where_the_left_side_keys_refuse_it() -> TestRes
         vec!["prompt - a\n- b\n- c".to_owned()],
         "a refused marker stayed refused, so Enter sent the list"
     );
+    type_text(&mut app, &tx, "- x");
+    press(&mut app, &tx, KeyCode::Left, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "- x",
+        "Right did not take the item Left refused"
+    );
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt - x".to_owned()],
+        "Enter sent the draft, the refused item never taken"
+    );
     Ok(())
 }
 

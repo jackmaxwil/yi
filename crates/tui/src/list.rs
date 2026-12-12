@@ -23,10 +23,7 @@ pub(crate) fn fenced(lines: &[&str], row: usize) -> bool {
     let fences = lines
         .iter()
         .take(row)
-        .filter(|line| {
-            let line = line.trim_start();
-            line.starts_with("```") || line.starts_with("~~~")
-        })
+        .filter(|line| crate::markdown::fence_line(line))
         .count();
     fences % 2 == 1
 }

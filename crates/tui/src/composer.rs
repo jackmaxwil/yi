@@ -612,10 +612,6 @@ impl Composer {
         let text = self.text();
         let sent = crate::list::strip_end(&text);
         if sent.trim().is_empty() {
-            if text.trim().is_empty() {
-                return None;
-            }
-            self.set_text("");
             return None;
         }
         let expanded = self.expand_markers(sent);
