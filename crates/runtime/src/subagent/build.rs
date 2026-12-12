@@ -244,16 +244,17 @@ impl SubagentHost {
             super::Isolation::None => None,
             super::Isolation::Worktree => Some((Effect::Fork, "isolation=worktree".to_owned())),
             super::Isolation::Container(image) => {
+                let tag = image.tag();
                 // Invariant: a scope binds only a sandbox, and a container child's commands meet
                 // none, so a scoped session starts no container child, as no root holds both.
                 let scope = self.checker().scope_globs();
                 if !scope.is_empty() {
                     return Err(format!(
-                        "isolation=container:{image} cannot hold this session's write scope ({}): a command in the container writes anywhere in its tree, and nothing there reads a scope; spawn with isolation=\"worktree\"",
+                        "isolation={tag} cannot hold this session's write scope ({}): a command in the container writes anywhere in its tree, and nothing there reads a scope; spawn with isolation=\"worktree\"",
                         scope.join(", ")
                     ));
                 }
-                Some((Effect::Container, format!("isolation=container:{image}")))
+                Some((Effect::Container, format!("isolation={tag}")))
             }
         };
         if let Some((effect, shown)) = spawned {
@@ -474,7 +475,7 @@ pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, 
             other => match crate::node::image_of(other) {
                 Some(image) => Ok(Isolation::Container(image?)),
                 None => Err(format!(
-                    "rlm.run isolation must be \"none\", \"worktree\" or \"container:<image>\", got {other}"
+                    "rlm.run isolation must be \"none\", \"worktree\", \"container:<image>\" or \"boxlite:<image>\", got {other}"
                 )),
             },
         },

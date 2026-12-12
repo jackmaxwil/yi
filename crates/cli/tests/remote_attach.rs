@@ -1,0 +1,371 @@
+//! `yi attach` and `yi --on HOST`: a client reaches a daemon through a byte stream instead of its
+//! socket. Here the stream is local, so `ssh` is a script that runs `yi attach` on this machine.
+
+use std::error::Error;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::daemon::spawn_daemon;
+use crate::scratch::Scratch;
+use crate::serve_daemon::DaemonClient;
+use crate::yi_bin::{bin, yi_command};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// One `yi attach` process, spoken to over its stdin and stdout as ssh would.
+struct Attached {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    stderr: std::path::PathBuf,
+}
+
+impl Attached {
+    fn spawn(home: &Path, socket: &Path) -> Result<Self, Box<dyn Error>> {
+        let stderr = socket.with_extension(format!("attach-{}.err", std::process::id()));
+        let mut child = yi_command(home)
+            .args(["attach", "--socket", &socket.display().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&stderr)?,
+            )
+            .spawn()?;
+        let stdin = child.stdin.take().ok_or("attach stdin")?;
+        let stdout = child.stdout.take().ok_or("attach stdout")?;
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut attached = Self {
+            child,
+            stdin,
+            lines,
+            stderr,
+        };
+        attached.request("init", "initialize", json!({"protocolVersion": 2}))?;
+        Ok(attached)
+    }
+
+    fn send(&mut self, id: &str, method: &str, params: Value) -> TestResult {
+        let frame = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(self.stdin, "{frame}")?;
+        Ok(())
+    }
+
+    /// Every frame up to and including the response to `id`; a frame that never comes fails.
+    fn until_answer(&mut self, id: &str) -> Result<Vec<Value>, Box<dyn Error>> {
+        self.until(|frame| frame["id"] == id && frame.get("method").is_none())
+    }
+
+    fn until(&mut self, stop: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Box<dyn Error>> {
+        let mut frames = Vec::new();
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(30))
+                .map_err(|error| {
+                    let said = std::fs::read_to_string(&self.stderr).unwrap_or_default();
+                    format!("{error}; attach stderr: {said:?}")
+                })?;
+            let frame: Value = serde_json::from_str(&line)?;
+            let done = stop(&frame);
+            frames.push(frame);
+            if done {
+                return Ok(frames);
+            }
+        }
+    }
+
+    fn request(&mut self, id: &str, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
+        self.send(id, method, params)?;
+        let answer = self.until_answer(id)?.pop().ok_or("no answer")?;
+        match answer.get("result") {
+            Some(_) => Ok(answer),
+            None => Err(format!("{method} refused: {answer}").into()),
+        }
+    }
+
+    /// The committed messages a replay from the first entry carries, in order.
+    fn messages(
+        &mut self,
+        id: &str,
+        session_id: &str,
+        cwd: &Path,
+    ) -> Result<Vec<Value>, Box<dyn Error>> {
+        let resume =
+            json!({"sessionId": session_id, "cwd": cwd.display().to_string(), "replayFrom": 0});
+        self.send(id, "session/resume", resume)?;
+        let frames = self.until_answer(id)?;
+        let replayed = frames
+            .iter()
+            .filter(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/replay")
+            .flat_map(|frame| {
+                frame["params"]["update"]["entries"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            });
+        Ok(replayed
+            .filter(|entry| entry["type"] == "message")
+            .collect())
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn new_session(client: &mut Attached, root: &Path) -> Result<String, Box<dyn Error>> {
+    let new = client.request(
+        "new",
+        "session/new",
+        json!({"cwd": root.display().to_string()}),
+    )?;
+    Ok(new["result"]["sessionId"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned())
+}
+
+fn prompt(client: &mut Attached, (id, session_id): (&str, &str), request_id: &str) -> TestResult {
+    let params = json!({"sessionId": session_id, "prompt": [{"type": "text", "text": request_id}],
+        "_meta": {"yi": {"requestId": request_id}}});
+    client.send(id, "session/prompt", params)
+}
+
+/// The user messages the session file holds, by their text, in order.
+fn saved_prompts(sessions: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    let text = crate::session_files::first_session_text(sessions)?;
+    Ok(text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+        .filter_map(|entry| {
+            let content = &entry["message"]["content"];
+            (content.as_str())
+                .or_else(|| content[0]["text"].as_str())
+                .map(str::to_owned)
+        })
+        .collect())
+}
+
+/// Dies with `yi attach` reaching a daemon of its own or a copy of the stream: a second client
+/// that attaches later replays the same twelve committed messages the first one wrote.
+#[test]
+fn two_attached_clients_see_the_same_twelve_messages() -> TestResult {
+    let dir = Scratch::new("yi-attach-two")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let home = dir.join("home");
+    let mut first = Attached::spawn(&home, &socket)?;
+    let session_id = new_session(&mut first, &dir)?;
+    for turn in 0..6 {
+        let id = format!("p{turn}");
+        prompt(&mut first, (&id, &session_id), &format!("turn {turn}"))?;
+        first.until(|frame| {
+            frame["params"]["update"]["sessionUpdate"] == "state_update"
+                && frame["params"]["update"]["state"] == "idle"
+        })?;
+    }
+    let mut second = Attached::spawn(&home, &socket)?;
+    let seen = second.messages("r2", &session_id, &dir)?;
+    assert_eq!(seen.len(), 12, "six prompts and six answers: {seen:?}");
+    assert_eq!(
+        first.messages("r1", &session_id, &dir)?,
+        seen,
+        "both clients replay one branch"
+    );
+    Ok(())
+}
+
+/// Dies with a prompt lost or run twice when the link drops under it: each of twenty prompts is
+/// written, its link killed at once, and sent again with its request id on a new link.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_link_killed_under_each_of_twenty_prompts_loses_and_repeats_none() -> TestResult {
+    let dir = Scratch::new("yi-attach-kill")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let home = dir.join("home");
+    let session_id = new_session(&mut Attached::spawn(&home, &socket)?, &dir)?;
+    let resume = json!({"sessionId": session_id, "cwd": dir.display().to_string()});
+    for turn in 0..20 {
+        let request_id = format!("turn {turn}");
+        let mut doomed = Attached::spawn(&home, &socket)?;
+        doomed.request("r", "session/resume", resume.clone())?;
+        prompt(&mut doomed, ("p", &session_id), &request_id)?;
+        drop(doomed);
+        let mut again = Attached::spawn(&home, &socket)?;
+        again.request("r", "session/resume", resume.clone())?;
+        prompt(&mut again, ("p", &session_id), &request_id)?;
+        let answer = again.until_answer("p")?.pop().ok_or("no answer")?;
+        assert!(
+            answer.get("result").is_some(),
+            "{request_id} refused: {answer}"
+        );
+    }
+    let expected: Vec<String> = (0..20).map(|turn| format!("turn {turn}")).collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut saved = saved_prompts(&dir.join("sessions"))?;
+    while saved.len() < expected.len() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        saved = saved_prompts(&dir.join("sessions"))?;
+    }
+    assert_eq!(saved, expected, "each prompt once, in order");
+    Ok(())
+}
+
+/// Dies with `--on` dialing the local socket, or ssh run without the options that keep a dead
+/// link from hanging: the console's session lives on the daemon `ssh <host> yi attach` reaches.
+#[test]
+fn the_console_on_a_host_works_through_ssh_yi_attach() -> TestResult {
+    let dir = Scratch::new("yi-console-on")?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let tools = dir.join("bin");
+    std::fs::create_dir_all(&tools)?;
+    let argv = dir.join("ssh.argv");
+    let ssh = tools.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{}' attach --socket '{}'\n",
+            argv.display(),
+            bin().display(),
+            socket.display()
+        ),
+    )?;
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let keys = dir.join("script.keys");
+    std::fs::write(
+        &keys,
+        "wait-frame 8000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 8000 untitled\n\
+         type hello forge\n\
+         key enter\n\
+         wait-frame 15000 faux:\n\
+         wait-idle 15000\n\
+         quit\n",
+    )?;
+    let path = format!(
+        "{}:{}",
+        tools.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let frames = dir.join("frames");
+    let status = yi_command(&dir.join("home"))
+        .args(["console", "--headless", "--on", "forge", "--cwd"])
+        .arg(&root)
+        .arg("--keys")
+        .arg(&keys)
+        .arg("--frames")
+        .arg(&frames)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .status()?;
+    if !status.success() {
+        let shown = crate::session_files::frames_text(&frames).unwrap_or_default();
+        let last: Vec<&str> = shown.lines().rev().take(24).collect();
+        let ledger = std::fs::read_to_string(socket.with_extension("ledger.json"));
+        let worker = std::fs::read_to_string(socket.with_extension("worker.log"));
+        return Err(format!("console exited {status}: {last:#?}\n{ledger:?}\n{worker:?}").into());
+    }
+    let options = std::fs::read_to_string(&argv)?;
+    let options: Vec<&str> = options.lines().collect();
+    for wanted in [
+        "BatchMode=yes",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+        "forge",
+    ] {
+        assert!(
+            options.contains(&wanted),
+            "ssh ran without {wanted}: {options:?}"
+        );
+    }
+    assert!(
+        !options
+            .iter()
+            .any(|option| option.contains("StrictHostKeyChecking")),
+        "{options:?}"
+    );
+    let saved = saved_prompts(&dir.join("sessions"))?;
+    assert_eq!(
+        saved,
+        ["hello forge"],
+        "the prompt reached the daemon behind ssh"
+    );
+    Ok(())
+}
+
+/// The `initialize` answer to a client naming `revisions` and `version` in its `_meta.yi`.
+fn hello(client: &mut DaemonClient, id: &str, meta: Value) -> Result<Value, Box<dyn Error>> {
+    let params = json!({"protocolVersion": 2, "_meta": {"yi": meta}});
+    client.request(id, "initialize", params)
+}
+
+/// Dies with a console one `_yi/*` revision away from its daemon meeting "method not found" mid
+/// session: a client a revision newer or older is refused at `initialize`, by both versions and the
+/// side `yi update` must run on, and a client that names no revision is served as before.
+#[test]
+fn a_client_a_revision_away_is_refused_by_name_at_initialize() -> TestResult {
+    let dir = Scratch::new("yi-revisions")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    let served = hello(
+        &mut client,
+        "same",
+        json!({"version": "0.1.0", "revisions": [1]}),
+    )?;
+    assert_eq!(
+        served["result"]["_meta"]["yi"]["revisions"],
+        json!([1]),
+        "{served}"
+    );
+    let old = client.request("old", "initialize", json!({"protocolVersion": 2}))?;
+    assert!(
+        old.get("result").is_some(),
+        "a client from before revisions: {old}"
+    );
+    let newer = hello(
+        &mut client,
+        "new",
+        json!({"version": "9.0.0", "revisions": [2]}),
+    )?;
+    let said = newer["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("yi 9.0.0") && said.contains("run `yi update` where the daemon runs"),
+        "{newer}"
+    );
+    let older = hello(
+        &mut client,
+        "older",
+        json!({"version": "0.0.1", "revisions": [0]}),
+    )?;
+    let said = older["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("yi 0.0.1") && said.contains("run `yi update` where the client runs"),
+        "{older}"
+    );
+    Ok(())
+}

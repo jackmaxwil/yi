@@ -1,7 +1,7 @@
 ---
 issue: Closes #2835
 growth: +313 the client origin, the `_yi/open` and `_yi/pair_code` refusals, `_yi/unpair`, the registration check and the pairing verdict frame; weighed for deletion: a peer allow-list of methods (refused, the owner wants one verb refused and no other) and a per-client capability record (refused, a name and a verb check are all #2845 and the refusal need)
-raise: comments +12, crate acp +364, crate cli +23, crate types +16, tests +310
+raise: comments +14, crate acp +364, crate cli +35, crate types +6, tests +309
 shares: #2817 the relay stack this branch stands on; its pairing and daemon files are the ones edited here
 shares: #2822 the base of this branch; it adds the relay dial and the peer path the origin rides on
 shares: #2824 its daemon.rs hunks are apart from the client record, the `_yi/open` check and the `_yi/unpair` route added here

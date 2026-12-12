@@ -3889,6 +3889,24 @@ fn wired_root(
         0,
         1,
         vec![child_reply(PROTOCOL_ANSWER); 8],
+        None,
+    )
+}
+
+fn wired_probe_root(
+    root: &std::path::Path,
+    wall: yi_runtime::Wall,
+    sandbox: Option<yi_tools::Sandbox>,
+) -> (AgentSession, Arc<ProviderStream>, Arc<SubagentHost>) {
+    let approve: yi_runtime::Asker = Arc::new(|_| yi_runtime::AskOutcome::AllowOnce);
+    wired_scripted(
+        root,
+        wall,
+        sandbox,
+        0,
+        1,
+        vec![child_reply(PROTOCOL_ANSWER); 8],
+        Some(approve),
     )
 }
 
@@ -3899,6 +3917,7 @@ fn wired_scripted(
     depth: u8,
     max_depth: u8,
     script: Vec<AgentMessage>,
+    asker: Option<yi_runtime::Asker>,
 ) -> (AgentSession, Arc<ProviderStream>, Arc<SubagentHost>) {
     let provider = Arc::new(ProviderStream::new(None));
     provider.queue_faux(script);
@@ -3911,15 +3930,19 @@ fn wired_scripted(
         },
         Arc::clone(&provider),
     );
-    let mode = match sandbox {
-        Some(_) => yi_permission::PermissionMode::Auto,
-        None => yi_permission::PermissionMode::Yolo,
+    let mode = if asker.is_some() {
+        yi_permission::PermissionMode::Ask
+    } else {
+        match sandbox {
+            Some(_) => yi_permission::PermissionMode::Auto,
+            None => yi_permission::PermissionMode::Yolo,
+        }
     };
     let broker = yi_runtime::PermissionBroker::new(
         mode,
         root.join("project"),
         Vec::new(),
-        None,
+        asker,
         session.events_sender(),
     )
     .with_sandbox(sandbox);
@@ -3938,6 +3961,7 @@ pub(crate) fn root_wiring(
     (depth, max_depth): (u8, u8),
 ) -> yi_runtime::RuntimeWiring {
     yi_runtime::RuntimeWiring {
+        compact: Default::default(),
         provider,
         system_prompt: String::new(),
         tool_execution: ExecutionMode::Sequential,
@@ -4140,7 +4164,8 @@ async fn a_sandboxed_session_admits_a_check_it_would_only_contain() -> TestResul
         scope: None,
         loopback: None,
     };
-    let (_session, _provider, host) = wired_root(&root, yi_runtime::Wall::default(), Some(sandbox));
+    let (_session, _provider, host) =
+        wired_probe_root(&root, yi_runtime::Wall::default(), Some(sandbox));
     let outside = root.join("outside-marker");
     let address = root.join("project/escape-target");
     std::fs::write(&address, outside.display().to_string())?;
@@ -4188,7 +4213,7 @@ async fn a_wired_sessions_check_runs_in_its_sandbox_under_its_wall() -> TestResu
         deny_write: vec![walled.clone()],
         ..yi_runtime::Wall::default()
     };
-    let (_session, _provider, host) = wired_root(&root, wall, Some(sandbox));
+    let (_session, _provider, host) = wired_probe_root(&root, wall, Some(sandbox));
     let outside = root.join("outside-marker");
     let inside = walled.join("marker");
     for (name, target) in [("escape", &outside), ("walled", &inside)] {
@@ -5825,7 +5850,7 @@ async fn a_childs_host_expires_its_grandchilds_lease() -> TestResult {
         StopReason::ToolUse,
     )];
     let (session, _provider, host) =
-        wired_scripted(&root, yi_runtime::Wall::default(), None, 1, 3, script);
+        wired_scripted(&root, yi_runtime::Wall::default(), None, 1, 3, script, None);
     let store = support::memory_store("yi-lease-depth");
     session.attach_store(Arc::clone(&store))?;
     host.spawn("hold the lane".to_owned(), protocol_kwargs("held", &[]))?;

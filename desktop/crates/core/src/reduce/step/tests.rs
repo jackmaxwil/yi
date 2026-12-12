@@ -7,6 +7,8 @@ mod approvals;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]
+mod cursor;
+#[cfg(test)]
 mod handoff;
 #[cfg(test)]
 mod lists;
@@ -16,6 +18,11 @@ mod parts;
 mod pointed;
 #[cfg(test)]
 mod resume;
+mod rewrite;
+#[cfg(test)]
+mod suggest;
+#[cfg(test)]
+mod tree;
 #[cfg(test)]
 mod turn;
 #[cfg(test)]

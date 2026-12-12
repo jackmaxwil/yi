@@ -300,7 +300,7 @@ pub(crate) fn prewarm_on_attach(
         return;
     };
     let mut warm = Some(Arc::clone(service));
-    session.on_attach(move |_, _, _| {
+    session.on_attach(move |_, _, _, _| {
         if let Some(warm) = warm.take() {
             runtime.spawn(async move { warm.prewarm().await });
         }

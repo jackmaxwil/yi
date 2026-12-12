@@ -11,8 +11,10 @@ use yd_ui::win::{Hub, Win};
 use super::{DEF, scenes};
 
 mod agents;
+mod ask;
 mod composer;
 mod plan;
+mod tree;
 
 fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     let Ok(hub) = win.hub.try_borrow() else {
@@ -926,6 +928,105 @@ fn the_plan_panel_above_the_composer_says_the_step_in_hand_and_goes_with_the_lis
         inside(&none.elements(), "chat-0.plan-panel").is_err(),
         "a thread with no list has no panel"
     );
+    Ok(())
+}
+
+/// An earlier turn is kept between frames; opening its thought must still draw the whole.
+#[test]
+fn a_thought_in_an_earlier_turn_opens_on_a_press() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::thought_earlier, (480.0, 1400.0))?;
+    let face = "chat-0.message.1.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(
+        has(&rt.elements(), "Did you finish?"),
+        "the second turn is drawn"
+    );
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    assert!(
+        has(&rt.elements(), end),
+        "a press opens the earlier turn's thought"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+#[test]
+fn a_press_opens_a_long_thought_whole_in_place_and_a_second_folds_it() -> Result<(), Box<dyn Error>>
+{
+    let mut rt = draw(scenes::thought, (480.0, 900.0))?;
+    let face = "chat-0.message.0.thought.0";
+    let end = "Write the answer now, mark todos done.";
+    assert!(!has(&rt.elements(), end), "folded, the thought is one line");
+    press(&mut rt, face)?;
+    let whole = inside(&rt.elements(), &format!("{face}.whole"))?;
+    assert!(
+        whole.starts_with("The unwraps: 53 in runtime/src") && whole.ends_with(end),
+        "a press shows all of it: {whole:?}"
+    );
+    press(&mut rt, face)?;
+    assert!(!has(&rt.elements(), end), "a second press folds it");
+    Ok(())
+}
+
+/// The rows built over `frames` frames that each move the clock, by call id.
+fn rebuilt(rt: &mut Runtime<Win>, frames: u64) -> Vec<String> {
+    use crate::chat::tools::BUILT;
+    BUILT.with_borrow_mut(Vec::clear);
+    for _ in 0..frames {
+        rt.update(|win: &mut Win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                hub.model.now = yd_core::ids::Millis(hub.model.now.0.saturating_add(1_000));
+            }
+        });
+        rt.frame(0.016);
+    }
+    BUILT.with_borrow_mut(std::mem::take)
+}
+
+/// Dies when a finished row is built again each frame, or a row still moving is kept.
+#[test]
+fn a_finished_tool_row_is_built_once_and_a_live_one_every_frame() -> Result<(), Box<dyn Error>> {
+    crate::chat::tools::BUILT.with_borrow_mut(Vec::clear);
+    let mut rt = draw(scenes::tools, (1400.0, 900.0))?;
+    let mut built = crate::chat::tools::BUILT.with_borrow(Vec::clone);
+    built.extend(rebuilt(&mut rt, 5));
+    built.sort();
+    let once: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
+    assert_eq!(built, once, "each finished row once");
+    let mut rt = draw(scenes::dogfood, (1400.0, 900.0))?;
+    let built = rebuilt(&mut rt, 5);
+    let asking = built.iter().filter(|id| *id == "e1").count();
+    assert_eq!(asking, 5, "the step its ask holds, every frame: {built:?}");
+    Ok(())
+}
+
+/// Dies when a running wait's row is kept and its clock stops.
+#[test]
+fn a_running_waits_clock_still_moves() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::waits, (1400.0, 900.0))?;
+    assert!(has(&rt.elements(), "job 27 · 0:12 of 4:00"));
+    rebuilt(&mut rt, 5);
+    let tree = rt.elements();
+    assert!(has(&tree, "job 27 · 0:17 of 4:00"), "{}", texts(&tree));
+    Ok(())
+}
+
+/// Dies when a kept finished row misses that the reader opened or closed it.
+#[test]
+fn a_press_on_a_finished_row_opens_and_closes_it() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::tools, (1400.0, 900.0))?;
+    let opened = |rt: &Runtime<Win>| {
+        let tree = rt.elements();
+        let key = Some("chat-0.step.t3.detail");
+        tree.iter().any(|e| !e.exiting && e.key.as_deref() == key)
+    };
+    assert!(!opened(&rt), "t3 starts closed");
+    press(&mut rt, "chat-0.step.t3")?;
+    assert!(opened(&rt), "a press opens it");
+    press(&mut rt, "chat-0.step.t3")?;
+    assert!(!opened(&rt), "a second press closes it");
     Ok(())
 }
 

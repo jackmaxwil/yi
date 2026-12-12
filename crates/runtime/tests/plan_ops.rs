@@ -1991,6 +1991,37 @@ mod refusals {
         Ok(())
     }
 
+    /// Dies with the plan's own list losing the pointer the todo tool gives: a block on the user
+    /// under an open plan is the same hand-over.
+    #[test]
+    fn a_plain_block_on_the_user_under_a_plan_points_at_the_unblock_skill() -> TestResult {
+        let (_temp, tool) = tool()?;
+        let call = |args: serde_json::Value| {
+            let input = args.as_object().cloned().unwrap_or_default();
+            let output = tool.execute(input, &ToolContext::new(std::env::temp_dir()));
+            (output.is_error, format!("{:?}", output.result.content))
+        };
+        let (is_error, opened) = call(serde_json::json!(
+            {"op": "init", "goal": "ship it", "todos": [{"label": "commit"}, {"label": "wait"}]}
+        ));
+        assert!(!is_error, "{opened}");
+        let (is_error, plain) = call(serde_json::json!(
+            {"op": "block", "label": "commit", "on": {"user": null}, "note": "rm the lock"}
+        ));
+        assert!(
+            !is_error && plain.contains("yi://skills/unblock"),
+            "{plain}"
+        );
+        let (is_error, external) = call(serde_json::json!(
+            {"op": "block", "label": "wait", "on": {"external": {}}, "note": "the gate is red"}
+        ));
+        assert!(
+            !is_error && !external.contains("yi://skills/unblock"),
+            "{external}"
+        );
+        Ok(())
+    }
+
     /// Dies with "output ... contains whitespace" on a done whose output was prose: three dogfood
     /// sessions sent one; the todo closes and the reply says where the text stays.
     #[test]
@@ -3447,7 +3478,6 @@ mod contracts {
                 key: Some("k".to_owned()),
                 model: "english".to_owned(),
                 timeout: std::time::Duration::from_secs(2),
-                threshold: 0.9,
             };
             let thresholds = Thresholds {
                 allow_at: 0.9,
@@ -3573,7 +3603,6 @@ mod contracts {
                 key: Some("k".to_owned()),
                 model: "english".to_owned(),
                 timeout: std::time::Duration::from_secs(2),
-                threshold: 0.9,
             },
             Thresholds {
                 allow_at: 0.9,

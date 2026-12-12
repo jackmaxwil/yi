@@ -37,6 +37,7 @@ pub enum Icon {
     Panel,
     Out,
     X,
+    Pin,
 }
 
 /// What an item shows at its right.
@@ -257,6 +258,7 @@ pub fn items(kind: Kind) -> &'static [Item] {
                     plain(THREAD_FORK, "Fork from here", Icon::Branch),
                     plain(THREAD_PAUSE, "Pause it", Icon::Stop),
                     plain(THREAD_TRACE, "Show its trace", Icon::Sliders),
+                    item(wire::PIN, "Pin to the top", Icon::Pin, Hint::Key),
                 ]
             }
         }

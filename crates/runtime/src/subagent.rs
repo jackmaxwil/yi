@@ -18,6 +18,7 @@ use crate::session::AgentSession;
 use self::report::{child_entry, note};
 
 mod build;
+mod invoke;
 mod memo;
 pub(crate) mod tree;
 pub use build::{Fork, Isolation};
@@ -332,6 +333,10 @@ impl SubagentHost {
         let _first_wins = self.resolver.set(resolver);
     }
 
+    pub fn resolver(&self) -> Option<Arc<crate::fetch::Resolver>> {
+        self.resolver.get().cloned()
+    }
+
     pub fn capacity(&self) -> Arc<crate::plan::capacity::Capacity> {
         Arc::clone(&self.capacity)
     }
@@ -532,8 +537,7 @@ impl SubagentHost {
         let (trail, rows) =
             self.trail_admission(&session_name, &child_id, &child, &prompt, role, &standing);
 
-        let window = child.model().context_window;
-        let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, window);
+        let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, &model);
         reader::seed(&child, forked, seed);
         let session = Arc::new(child);
         self.options.family_live.enroll(&session);

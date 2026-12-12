@@ -7,6 +7,7 @@ mod notices;
 pub mod pane;
 mod pictures;
 pub(crate) mod plan;
+pub mod question;
 pub mod states;
 pub mod tools;
 pub mod tray;

@@ -11,7 +11,6 @@ use yi_types::mail::Envelope;
 
 use crate::method::params_of;
 use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
-
 mod client;
 pub(crate) mod handover;
 mod host;
@@ -27,7 +26,6 @@ mod show;
 mod turns;
 use mail::SUPERVISOR;
 use turns::{opt_in, readers, without_turn};
-
 pub struct DaemonOptions {
     pub socket: PathBuf,
     /// Arguments forwarded to every worker after `acp` (model, session-dir,
@@ -174,7 +172,6 @@ impl SessionEntry {
         }
     }
 }
-
 fn ledger_path(socket: &std::path::Path) -> PathBuf {
     socket.with_extension("ledger.json")
 }
@@ -278,7 +275,7 @@ pub(crate) struct Supervisor {
     pub(crate) options: DaemonOptions,
     ledger: std::sync::mpsc::Sender<DaemonLedger>,
     pub(crate) workers: HashMap<String, Worker>,
-    clients: HashMap<ClientId, mpsc::Sender<String>>,
+    pub(crate) clients: HashMap<ClientId, mpsc::Sender<String>>,
     origins: HashMap<ClientId, Origin>,
     pub(crate) sessions: HashMap<String, SessionEntry>,
     woken: HashSet<(String, String)>,
@@ -469,6 +466,9 @@ impl Supervisor {
                     }
                     return;
                 };
+                if method == "session/new" && self.refuses_missing(client, id.as_ref(), &root) {
+                    return;
+                }
                 if let Err(error) = self.worker_for(&root).await {
                     if let Some(id) = id {
                         self.send_client(client, error_frame(id, -32603, &error));
@@ -527,10 +527,12 @@ impl Supervisor {
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
+            yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
-            "_yi/worker_replace" => self.replace(client, id, &frame).await,
+            "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
             "_yi/unpair" => self.unpair(client, id, &frame),
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -584,11 +586,13 @@ impl Supervisor {
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;
+                } else if self.swap_restoring(&root, generation) {
+                    self.fall_back(&root, "it exited before restoring").await;
                 } else if self.serves(&root, generation) {
                     self.handle_worker_closed(root);
                 }
             }
-            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage),
+            Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage).await,
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
             Input::Upgrade(_) | Input::Shutdown => {}
@@ -858,6 +862,7 @@ impl Supervisor {
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
         self.origins.remove(&client);
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -990,7 +995,6 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         code
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1494,7 +1498,7 @@ mod tests {
         supervisor.clients.insert(7, sink);
         let binary = std::env::current_exe().map_err(|error| error.to_string())?;
         let frame = json!({"params": {"cwd": "/repo/", "binary": binary.display().to_string()}});
-        supervisor.replace(7, Some(json!(1)), &frame).await;
+        supervisor.replace(7, Some(json!(1)), &frame, false).await;
         let reply = replies.try_recv().map_err(|error| error.to_string())?;
         assert!(reply.contains("no worker serves /repo/"), "{reply}");
         assert!(supervisor.workers.is_empty(), "a worker was spawned");
@@ -1502,6 +1506,27 @@ mod tests {
             supervisor.swap.binaries.is_empty(),
             "the binary was adopted"
         );
+        Ok(())
+    }
+
+    /// Dies with a `session/new` for a folder that is not on this host starting a worker and a
+    /// session in nothing, instead of answering the client with the folder's name.
+    #[tokio::test]
+    async fn a_new_session_in_a_folder_this_host_lacks_is_refused_by_name() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (sink, mut replies) = mpsc::channel(4);
+        supervisor.clients.insert(7, sink);
+        let params = json!({"cwd": "/srv/nope-2840", "mcpServers": []});
+        let frame = json!({"jsonrpc": "2.0", "id": 5, "method": "session/new", "params": params});
+        supervisor.handle_client_line(7, frame).await;
+        let reply = replies.try_recv().map_err(|error| error.to_string())?;
+        let reply: Value = serde_json::from_str(&reply).map_err(|error| error.to_string())?;
+        assert_eq!(reply["id"], 5);
+        assert_eq!(
+            reply["error"]["message"],
+            "/srv/nope-2840 is not a folder on this host"
+        );
+        assert!(supervisor.workers.is_empty(), "a worker was spawned");
         Ok(())
     }
 

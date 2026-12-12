@@ -472,6 +472,7 @@ pub fn options() -> yi_tui::app::TuiOptions {
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
         assist: None,
+        start_notice: None,
     }
 }
 

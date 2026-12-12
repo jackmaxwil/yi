@@ -1,9 +1,10 @@
 //! Daemon-handled config, local engine and app-launch requests (`_yi/settings`,
-//! `_yi/set_default`, `_yi/local`, `_yi/open`).
+//! `_yi/set_default`, `_yi/local`, `_yi/open`, `_yi/workspaces`).
 use std::process::Stdio;
 
 use serde_json::{Value, json};
 use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
+use yi_types::workspace::{WorkspacesParams, WorkspacesResult};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
 
@@ -70,6 +71,27 @@ impl Supervisor {
                 .map(|engine| yi_runtime::local::status(&home, engine).json())
                 .collect();
             let line = result_frame(id, json!({"text": text, "engines": engines}));
+            let _ = input.send(Input::Answer(client, line));
+        });
+    }
+
+    /// `_yi/workspaces`: the checkouts this machine is home to, after recording one if asked.
+    pub(super) fn workspaces(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+        let Some(id) = id else { return };
+        let yi = self.options.home.join(".yi");
+        let params: WorkspacesParams = crate::method::parse(crate::method::params_of(frame));
+        let input = self.input.clone();
+        tokio::task::spawn_blocking(move || {
+            let listed = (params.record.as_ref())
+                .map_or(Ok(()), |row| yi_runtime::workspace::record(row, &yi))
+                .and_then(|()| yi_runtime::workspace::listing(&yi));
+            let line = match listed {
+                Ok(workspaces) => {
+                    let listed = serde_json::to_value(WorkspacesResult { workspaces });
+                    result_frame(id, listed.unwrap_or_default())
+                }
+                Err(why) => error_frame(id, -32603, &why),
+            };
             let _ = input.send(Input::Answer(client, line));
         });
     }

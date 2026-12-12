@@ -220,6 +220,18 @@ impl App {
                 return self.review_pick(pane, pick);
             }
             Some((_, crate::render::Hit::Search)) => return self.begin_search(),
+            Some((_, crate::render::Hit::SessionOpen(pane, action))) => {
+                self.pending_close = None;
+                self.open_session_action(outbound, pane, action);
+                self.dirty = true;
+                return;
+            }
+            Some((_, crate::render::Hit::Offer(pane, action))) => {
+                self.pending_close = None;
+                self.choose_offer(outbound, pane, action);
+                self.dirty = true;
+                return;
+            }
             Some((_, crate::render::Hit::Improve(pane, position))) => {
                 self.pending_close = None;
                 return self.pick_rewrite(pane, position);
@@ -247,6 +259,12 @@ impl App {
                 self.pending_close = None;
                 return self.press_chip(pane, cell, ordinal);
             }
+            Some((_, crate::render::Hit::Assist(pane, index))) => {
+                self.pending_close = None;
+                self.press_assist(pane, index);
+                self.mark_focused_seen(outbound);
+                return;
+            }
             Some((_, crate::render::Hit::Fold(root))) => {
                 self.state.fold_from_header(&root);
                 self.state.zone = Zone::Sidebar;
@@ -271,6 +289,11 @@ impl App {
             }
             Some((_, crate::render::Hit::Title(_))) | None => {}
         }
+        self.press_background(outbound, x, y);
+    }
+
+    fn press_background(&mut self, outbound: &Outbound, x: u16, y: u16) {
+        let Some(hits) = &self.hits else { return };
         if x < hits.sidebar_width {
             return;
         }
@@ -302,6 +325,23 @@ impl App {
                 return;
             }
             self.mark_focused_seen(outbound);
+            self.dirty = true;
+        }
+    }
+    fn press_assist(&mut self, pane: PaneId, index: usize) {
+        let accepted = match self
+            .state
+            .panes
+            .get_mut(&pane)
+            .map(|pane| &mut pane.content)
+        {
+            Some(PaneContent::Session {
+                chat: Some(chat), ..
+            }) => chat.app.click_assist(index),
+            _ => false,
+        };
+        if accepted {
+            self.focus_pane(pane);
             self.dirty = true;
         }
     }
@@ -711,6 +751,79 @@ mod tests {
         assert!(
             app.selection.is_none(),
             "the click did not start a chat drag selection"
+        );
+        Ok(())
+    }
+
+    /// A press on a chat pane's completion row focuses the pane and takes that row. A hit left
+    /// over from before the list closed does nothing at all.
+    #[test]
+    fn a_completion_row_click_focuses_the_pane_and_takes_the_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let pane = app.state.focused_pane_id().ok_or("a pane")?;
+        let session = crate::model::SessionId("s-assist".to_owned());
+        let mut chat = app.make_chat(&session);
+        let slash = ratatui::crossterm::event::KeyEvent::new(
+            ratatui::crossterm::event::KeyCode::Char('/'),
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        );
+        let crate::model::Chat {
+            app: chat_app,
+            commands,
+            ..
+        } = &mut *chat;
+        yi_tui::input::handle_terminal_event(
+            chat_app,
+            &commands.0,
+            ratatui::crossterm::event::Event::Key(slash),
+        );
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        let mut scroll = 0;
+        yi_tui::render::paint_pane(chat_app, None, &mut buffer, area, &mut scroll);
+        let hits = chat_app.take_assist_hits();
+        let (rect, row) = *hits.get(1).ok_or("the slash list drew rows")?;
+        if let Some(slot) = app.state.panes.get_mut(&pane) {
+            slot.content = PaneContent::Session {
+                session: Some(session),
+                chat: Some(chat),
+            };
+        }
+        app.state.zone = Zone::Sidebar;
+        app.hits = Some(crate::render::Hits {
+            panes: vec![(pane, area)],
+            controls: vec![(rect, crate::render::Hit::Assist(pane, row))],
+            ..crate::render::Hits::default()
+        });
+        mouse(&mut app, MouseKind::Down, rect.x + 1, rect.y);
+        let text = match app.state.panes.get(&pane).map(|pane| &pane.content) {
+            Some(PaneContent::Session {
+                chat: Some(chat), ..
+            }) => chat.app.composer_text(),
+            _ => String::new(),
+        };
+        assert_eq!(text, "/undo ");
+        assert_eq!(
+            app.state.zone,
+            Zone::Panes,
+            "the click did not focus the pane"
+        );
+
+        app.state.zone = Zone::Sidebar;
+        mouse(&mut app, MouseKind::Down, rect.x + 1, rect.y);
+        let after = match app.state.panes.get(&pane).map(|pane| &pane.content) {
+            Some(PaneContent::Session {
+                chat: Some(chat), ..
+            }) => chat.app.composer_text(),
+            _ => String::new(),
+        };
+        assert_eq!(after, "/undo ", "a closed list still took a stale hit");
+        assert_eq!(
+            app.state.zone,
+            Zone::Sidebar,
+            "a closed list's stale hit moved focus"
         );
         Ok(())
     }

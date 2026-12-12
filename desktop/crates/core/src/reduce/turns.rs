@@ -2,6 +2,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 
 use serde_json::Value;
@@ -67,7 +68,7 @@ pub enum Body {
 }
 
 /// Where a tool call stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ToolState {
     /// Written by the model, not started.
     #[default]
@@ -127,6 +128,32 @@ pub struct ToolCall {
     pub gate: Option<Gate>,
 }
 
+/// Strings longer than this are hashed by their length in [`ToolCall::version`].
+const LONG: usize = 200;
+
+/// A JSON value hashed for [`ToolCall::version`].
+struct Shape<'a>(&'a Value);
+
+impl Hash for Shape<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self.0 {
+            Value::String(words) if words.len() > LONG => words.len().hash(state),
+            Value::Array(items) => {
+                items.len().hash(state);
+                items.iter().for_each(|item| Shape(item).hash(state));
+            }
+            Value::Object(fields) => {
+                fields.len().hash(state);
+                for (name, value) in fields {
+                    name.hash(state);
+                    Shape(value).hash(state);
+                }
+            }
+            other => other.hash(state),
+        }
+    }
+}
+
 /// One prompt from the user and everything the agent did in answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
@@ -152,6 +179,36 @@ pub(crate) enum Fact {
 }
 
 impl ToolCall {
+    /// What it printed: its text blocks, a line apart.
+    pub fn printed(&self) -> String {
+        join_text(&self.output, "\n")
+    }
+
+    /// What its row shows, hashed: who it is, where it stands, its ask, and its arguments,
+    /// facts and output, each long string by its length alone, which a call that ended keeps.
+    pub fn version(&self) -> u64 {
+        let mut state = DefaultHasher::new();
+        let at = |at: Option<Millis>| at.map(|at| at.0);
+        (self.id.as_str(), &self.name, self.state).hash(&mut state);
+        (at(self.started), at(self.ended)).hash(&mut state);
+        let gate = self.gate.map(|g| (g.asked.0, at(g.answered), g.allowed));
+        (gate, Shape(&self.args), Shape(&self.details)).hash(&mut state);
+        self.printed_len().hash(&mut state);
+        state.finish()
+    }
+
+    /// The length of [`ToolCall::printed`] in bytes, read without joining its blocks.
+    fn printed_len(&self) -> usize {
+        let texts = self.output.iter().filter_map(|block| match block {
+            Content::Text { text, .. } => Some(text.len()),
+            _ => None,
+        });
+        let (blocks, bytes) = texts.fold((0usize, 0usize), |(n, sum), len| {
+            (n.saturating_add(1), sum.saturating_add(len))
+        });
+        bytes.saturating_add(blocks.saturating_sub(1))
+    }
+
     /// How long it ran: the server's own measure when the result carries one.
     pub fn duration(&self) -> Option<Millis> {
         let measured = self.details.get("durationMs").and_then(Value::as_u64);
