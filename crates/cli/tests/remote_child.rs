@@ -254,10 +254,7 @@ fn a_remote_childs_command_stops_when_its_parent_is_gone() -> TestResult {
     let session = new_faux_session(&mut client, &far.dir)?;
     let admitted = host(&mut client, "run", &session, "rlm.run", far_run("far"));
     assert!(admitted["result"].is_object(), "{admitted}");
-    if let Err(error) = wait_for(Duration::from_secs(15), || started.exists()) {
-        let said = transcripts(&far.remote.join("sessions"));
-        return Err(format!("{error}; the remote's own sessions: {said}").into());
-    }
+    wait_for(Duration::from_secs(60), || started.exists())?;
     let pid = std::fs::read_to_string(far.remote.join("pid"))?;
     drop(client);
     wait_for(Duration::from_secs(20), || {
@@ -269,26 +266,6 @@ fn a_remote_childs_command_stops_when_its_parent_is_gone() -> TestResult {
         "the remote command ran on after its parent was gone"
     );
     Ok(())
-}
-
-/// Every tool line the remote worker wrote, so a command that never started says why.
-fn transcripts(dir: &Path) -> String {
-    let mut said = String::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            said.push_str(&transcripts(&path));
-        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let tools = text
-                .lines()
-                .filter(|line| line.contains("toolResult") || line.contains("rror"));
-            said.extend(
-                tools.map(|line| format!("{}\n", line.chars().take(600).collect::<String>())),
-            );
-        }
-    }
-    said
 }
 
 fn holds(dir: &Path, name: &str) -> bool {

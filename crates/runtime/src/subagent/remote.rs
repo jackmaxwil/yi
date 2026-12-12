@@ -18,17 +18,6 @@ const CANCEL_POLL: Duration = Duration::from_millis(200);
 /// Invariant: the worker stops its turn, commands and boxes when its input closes; this is how
 /// long it gets to do so before the ssh client is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(10);
-/// Never `StrictHostKeyChecking=no`: an unknown host key stops the dial, as ssh words it.
-const SSH_OPTIONS: [&str; 7] = [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-];
-
 /// An ssh destination as the person's own ssh config names it, never read as an ssh option.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Dest(String);
@@ -162,7 +151,8 @@ impl Placement {
     ) -> (ChildExit, Option<String>) {
         let dest = self.dest.0.clone();
         let mut ssh = match tokio::process::Command::new("ssh")
-            .args(SSH_OPTIONS)
+            .arg("-T")
+            .args(crate::tailnet::SSH_OPTIONS)
             .args(["--", &dest, &self.command])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
