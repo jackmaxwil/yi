@@ -14,6 +14,9 @@ shares: #2866 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs mov
 shares: #2868 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
 shares: #2869 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
 shares: #2926 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2911 desktop/crates/core/src/reduce/turns.rs gains a tool-end counter in its own hunks (ToolCall field, settle, rebuild), apart from that PR's reconciliation
+shares: #2920 desktop/crates/core/src/reduce/turns.rs gains a tool-end counter in its own hunks, apart from that PR's transcript pane
+shares: #2928 this branch moves desktop/crates/phone/src/far.rs to start/far.rs to keep lib.rs frozen; that PR's far.rs edits land in start/far.rs when it meets this one
 ---
 The review fixes for the phone's far Files, Code and Changes (#2884, merged before them).
 
