@@ -56,7 +56,7 @@ pub(crate) fn input(
         plan: app.plan_progress.clone(),
         todos: app.todos.clone(),
         refusal: app.plan_rows.refusal.clone(),
-        drops: crate::planpanel::drops_state(app.todos_at.map(|at| app.clock.since(at))),
+        drops: app.drops(),
         width: app.width,
         live: app.running,
         steering: app.steering.clone(),

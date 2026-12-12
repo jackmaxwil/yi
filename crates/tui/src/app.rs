@@ -500,17 +500,22 @@ impl App {
         self.todos = todos;
     }
 
+    /// The panel's state for dropped steps; the wake below is the time left in that same window.
+    pub fn drops(&self) -> crate::planpanel::Drops {
+        crate::planpanel::drops_state(self.drops_age())
+    }
     /// The wake that gives a dropped row's place back; none once the window is out, so an idle
     /// screen is never polled for a frame nothing changes.
     pub fn drops_wake(&self) -> Duration {
-        let Some(at) = self.todos_at else {
-            return Duration::MAX;
-        };
-        let age = self.clock.since(at);
-        match age < crate::planpanel::DROPS_FOR {
-            true => crate::planpanel::DROPS_FOR.saturating_sub(age),
-            false => Duration::MAX,
+        match self.drops() {
+            crate::planpanel::Drops::Fresh => self.drops_age().map_or(Duration::MAX, |age| {
+                crate::planpanel::DROPS_FOR.saturating_sub(age)
+            }),
+            crate::planpanel::Drops::Closed => Duration::MAX,
         }
+    }
+    fn drops_age(&self) -> Option<Duration> {
+        self.todos_at.map(|at| self.clock.since(at))
     }
     pub fn mode(&self) -> TranscriptMode {
         self.mode

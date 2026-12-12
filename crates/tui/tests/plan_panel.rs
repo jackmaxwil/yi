@@ -561,6 +561,59 @@ fn dropped_rows_close_at_the_window() {
         "at the window the rows are gone"
     );
 }
+
+#[test]
+fn a_drop_closes_on_the_clock_with_no_input() -> TestResult {
+    use std::time::{Duration, Instant};
+
+    use yi_tui::motion::Clock;
+    use yi_tui::planpanel::{DROPS_FOR, Drops};
+
+    let mut items = fix(0, TodoStateName::Pending)?;
+    let mut gone = row("Close step 1 of the old list", TodoStateName::Abandoned)?;
+    gone.note = Some(Note::new("Waits on step 1".to_owned())?);
+    items.push(gone);
+    let todos = list(vec![phase("Fix", items)?]);
+    let mut app = common::app();
+    app.set_clock(Clock::Fixed(Instant::now()));
+    app.sync_port(Some(&common::ListPort {
+        todos: Some(todos),
+        ..Default::default()
+    }));
+    assert_eq!(
+        app.drops(),
+        Drops::Fresh,
+        "a list that just moved shows its drops"
+    );
+    assert_eq!(
+        app.drops_wake(),
+        DROPS_FOR,
+        "the frame wakes at the window's end"
+    );
+    app.advance_clock(DROPS_FOR.saturating_sub(Duration::from_millis(1)));
+    assert_eq!(
+        app.drops(),
+        Drops::Fresh,
+        "a moment before the window the rows stay"
+    );
+    assert_eq!(
+        app.drops_wake(),
+        Duration::from_millis(1),
+        "one moment left to the close"
+    );
+    app.advance_clock(Duration::from_millis(1));
+    assert_eq!(
+        app.drops(),
+        Drops::Closed,
+        "the window is out with no key pressed"
+    );
+    assert_eq!(
+        app.drops_wake(),
+        Duration::MAX,
+        "an idle screen is not polled"
+    );
+    Ok(())
+}
 /// Dies with the panel's step left on screen after the refusal is answered: a later plan call
 /// that refuses nothing clears it from the screen a session draws.
 #[test]
