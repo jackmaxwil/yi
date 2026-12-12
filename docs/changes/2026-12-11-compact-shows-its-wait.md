@@ -1,6 +1,6 @@
 ---
 issue: Refs #1768
-raise: comments +4, tests +60, crate tui +27
+raise: comments +4, tests +48, crate tui +27
 shares: #2891 both touch the TUI's app loop: this one the frame timer, that one the row drop clock
 ledger+: TUI | a compaction a person asked for with no turn running draws its own working row until it ends, naming the tokens and the seconds, and that row offers no interrupt hint, which no key can act on there
 cut: crates/tui/src/app/working.rs | the second wait-to-state match inside orb_state | one wait_state() now feeds both the in-turn state and the off-turn condensing check, so the two can never disagree

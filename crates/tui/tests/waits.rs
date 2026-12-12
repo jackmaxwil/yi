@@ -17,8 +17,8 @@ use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn running() -> App {
-    let mut app = App::new(
+fn idle() -> App {
+    App::new(
         TuiOptions {
             session_name: "waits".to_owned(),
             ..common::options()
@@ -26,7 +26,11 @@ fn running() -> App {
         Theme::new(ColorTier::TrueColor, true),
         yi_tui::keymap::default_keymap(),
         80,
-    );
+    )
+}
+
+fn running() -> App {
+    let mut app = idle();
     app.reduce_agent(AgentEvent::AgentStart);
     app
 }
@@ -55,15 +59,7 @@ fn update(event: AssistantMessageEvent) -> AgentEvent {
 /// the screen drew nothing until the compaction finished.
 #[test]
 fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult {
-    let mut app = App::new(
-        TuiOptions {
-            session_name: "waits".to_owned(),
-            ..common::options()
-        },
-        Theme::new(ColorTier::TrueColor, true),
-        yi_tui::keymap::default_keymap(),
-        80,
-    );
+    let mut app = idle();
     assert!(!app.is_running(), "the case under test has no turn");
     app.reduce_agent(AgentEvent::Wait {
         wait: Some(Wait::Compaction { tokens: 103_212 }),
@@ -87,15 +83,7 @@ fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult 
 /// the last turn would pass for the compaction's own first second.
 #[test]
 fn a_manual_compaction_times_the_tab_title_from_its_own_start() -> TestResult {
-    let mut app = App::new(
-        TuiOptions {
-            session_name: "waits".to_owned(),
-            ..common::options()
-        },
-        Theme::new(ColorTier::TrueColor, true),
-        yi_tui::keymap::default_keymap(),
-        80,
-    );
+    let mut app = idle();
     app.set_clock(yi_tui::motion::Clock::Fixed(Instant::now()));
     app.advance_clock(Duration::from_millis(250));
     app.reduce_agent(AgentEvent::Wait {
