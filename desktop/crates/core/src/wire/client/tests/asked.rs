@@ -1,5 +1,5 @@
 //! Calls sources make on the client's connection: each answer reaches the one call that waits on
-//! it, a call given up drops its late answer, and a lost link fails every call still waiting.
+//! it, a call given up frees its slot, and a lost or absent link fails every call at once.
 
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::net::Shutdown;
@@ -15,6 +15,7 @@ use crate::reduce::state::Link as State;
 use crate::wire::client::{Link, Stream};
 use crate::wire::event::Down;
 use crate::wire::frame::Refusal;
+use crate::wire::request::RequestId;
 
 /// A far link over a socket pair whose other half goes to the test, to answer as it likes.
 struct Paired(Sender<UnixStream>);
@@ -106,13 +107,23 @@ fn two_sources_waiting_at_once_each_get_their_own_answer() -> Check {
     rig.finish()
 }
 
+/// The id the client gives its `n`th source call.
+fn nth(n: u64) -> RequestId {
+    RequestId::of(&Value::from(format!("source-{n}")))
+}
+
 #[test]
-fn an_answer_to_a_call_given_up_is_dropped_and_the_next_call_gets_its_own() -> Check {
+fn a_call_given_up_frees_its_slot_and_the_next_call_gets_its_own_answer() -> Check {
     let (peers, peer) = channel();
     let mut rig = Rig::over(Box::new(Paired(peers)), None, None, "yd-core-test")?;
     let mut host = joined(&peer, &mut rig)?;
     let asker = rig.client()?.asker();
     drop(asker.send("_yi/read", json!({"address": "local://gone"}))?);
+    let waiting = &rig.client()?.waiting;
+    assert!(
+        !waiting.waits(&nth(0)),
+        "a given-up call still holds its slot"
+    );
     let late = host.next()?;
     let next = asker.send("_yi/read", json!({"address": "local://next"}))?;
     host.answer(&late)?;
@@ -135,6 +146,48 @@ fn a_link_lost_while_a_call_waits_fails_it_at_once() -> Check {
     let asked = Instant::now();
     host.to.shutdown(Shutdown::Both)?;
     assert_eq!(pending.wait(until()), Err(Refusal::Lost));
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    let mut second = joined(&peer, &mut rig)?;
+    let pending = rig
+        .client()?
+        .asker()
+        .send("_yi/read", json!({"address": "local://b"}))?;
+    let asked = second.next()?;
+    second.answer(&asked)?;
+    assert_eq!(
+        pending.wait(until())?["text"],
+        "local://b",
+        "answered on the second link"
+    );
+    rig.finish()
+}
+
+/// A host with no route: every attempt to open it fails.
+struct Gone;
+
+impl Link for Gone {
+    fn open(&mut self) -> Result<Stream, Down> {
+        Err(Down::Closed("no route to host".to_owned()))
+    }
+
+    fn far(&self) -> Option<String> {
+        Some("studio".to_owned())
+    }
+}
+
+#[test]
+fn a_call_made_while_the_link_is_down_is_told_unsent_at_once() -> Check {
+    let rig = Rig::over(Box::new(Gone), None, None, "yd-core-test")?;
+    let asked = Instant::now();
+    let pending = rig
+        .client()?
+        .asker()
+        .send("_yi/read", json!({"address": "local://a"}))?;
+    assert_eq!(pending.wait(until()), Err(Refusal::Unsent));
     assert!(
         asked.elapsed() < Duration::from_secs(2),
         "{:?}",

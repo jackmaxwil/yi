@@ -61,12 +61,22 @@ pub fn tracked(root: &Path, paths: &[String]) -> Vec<bool> {
 }
 
 pub fn branch_diff(root: &Path) -> Option<yi_types::lane::BranchDiff> {
-    branch_diff_capped(root, 4 << 20)
+    branch_diff_of(root, false)
+}
+
+/// `worktree` diffs the base against the working tree: a far client sees the agent's edits
+/// before they are committed, while `/land`'s review keeps to the commits it would push.
+pub fn branch_diff_of(root: &Path, worktree: bool) -> Option<yi_types::lane::BranchDiff> {
+    diffed(root, 4 << 20, worktree)
 }
 
 /// The committed branch only: `/land` pushes commits, so an uncommitted edit is not in it.
 /// `cap` bounds the patch in bytes, and a cut ends it on a whole file with a `[…]` row.
 pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::BranchDiff> {
+    diffed(root, cap, false)
+}
+
+fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::BranchDiff> {
     let git = |args: &[&str]| crate::lane::capture(root, "git", args, PROBE).ok();
     let whole = |args: &[&str]| {
         let label = format!("git {}", args.join(" "));
@@ -86,7 +96,13 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
         .or_else(|| git(&["merge-base", "HEAD", trunk.as_str()]))?
         .trim()
         .to_owned();
-    let numstat = whole(&["diff", "--numstat", &base, "HEAD"])?;
+    let to = if worktree { None } else { Some("HEAD") };
+    let numstat = whole(
+        &["diff", "--numstat", &base]
+            .into_iter()
+            .chain(to)
+            .collect::<Vec<_>>(),
+    )?;
     let listed = if numstat.truncated {
         let head = prefix(&numstat.stdout, cap);
         head.rfind('\n')
@@ -102,7 +118,13 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
                 .map(|(path, added, removed)| (path.to_owned(), added, removed))
         })
         .collect();
-    let mut patch = whole(&["diff", "--no-color", &base, "HEAD"])?.stdout;
+    let mut patch = whole(
+        &["diff", "--no-color", &base]
+            .into_iter()
+            .chain(to)
+            .collect::<Vec<_>>(),
+    )?
+    .stdout;
     if patch.len() > cap {
         // Invariant: a patch line is prefixed, so only a file header starts a line with `diff --git `.
         let head = prefix(&patch, cap);
@@ -115,8 +137,9 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
             .filter(|line| line.starts_with("diff --git "))
             .count();
         let over = if numstat.truncated { "over " } else { "" };
+        let ran = to.map_or_else(|| base.clone(), |head| format!("{base} {head}"));
         patch = format!(
-            "{head}[… {shown} of {over}{} files shown: the review's patch cap is {cap} bytes; `git diff {base} HEAD` in the lane has the rest]\n",
+            "{head}[… {shown} of {over}{} files shown: the review's patch cap is {cap} bytes; `git diff {ran}` in the lane has the rest]\n",
             files.len()
         );
     }
@@ -126,6 +149,7 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
         patch,
         untracked: git(&["ls-files", "--others", "--exclude-standard"])
             .map_or(0, |listed| listed.lines().count()),
+        worktree,
     })
 }
 
