@@ -5428,32 +5428,6 @@ fn the_models_tab_sets_this_session_then_the_default() -> TestResult {
     Ok(())
 }
 
-/// The page owns three session options; one it has no row for must still be visible rather
-/// than vanish with the tab that used to list it.
-#[test]
-fn a_session_option_the_page_does_not_own_still_shows() -> TestResult {
-    let frame = run_frames_with(
-        "session-extra-option",
-        vec![
-            Step::Expect("initialize", init_reply),
-            Step::Expect("session/list", two_session_list),
-            Step::Expect("session/list", empty_list),
-            Step::Expect("session/resume", resume_with_efforts),
-            Step::Expect("_yi/seen", seen_ok),
-            Step::Expect("_yi/settings", settings_rows),
-        ],
-        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-,\nwait-frame 3000 Main model\nwait-frame 3000 Verbosity\nquit\n",
-        SidebarMode::Full,
-        160,
-    )?;
-    assert!(
-        frame.contains("terse"),
-        "the option the page has no row for was dropped: {frame}"
-    );
-    Ok(())
-}
-
 fn refuse(frame: &Value, why: &str) -> Vec<Value> {
     vec![json!({"jsonrpc": "2.0", "id": frame["id"], "error": {"code": -32602, "message": why}})]
 }

@@ -370,7 +370,7 @@ pub fn key(settings: &mut Settings, key: KeyEvent, options: &[acp::SessionConfig
             };
             let value = option_for(&row.id, options)
                 .map(|option| Value::String(current_of(option)))
-                .unwrap_or_else(|| row.value.clone());
+                .unwrap_or_else(|| effective(settings, row).clone());
             Intent::SaveDefault {
                 id: primary_over(settings, &row.id).to_owned(),
                 value,
@@ -597,12 +597,7 @@ pub(crate) fn hits(
         else {
             continue;
         };
-        let options = settings
-            .session
-            .as_ref()
-            .and_then(|id| app.state.session_options.get(id));
-        let picks = options.map_or(&[][..], Vec::as_slice);
-        for (rect, target) in targets(settings, picks, view.rect.inner(view.margin)) {
+        for (rect, target) in targets(settings, view.rect.inner(view.margin)) {
             hits.push((rect, view.id, target));
         }
     }
@@ -610,11 +605,7 @@ pub(crate) fn hits(
 }
 
 /// Where every target sits inside the pane: the strip's tabs, then every row the frame draws.
-pub(crate) fn targets(
-    settings: &Settings,
-    _options: &[acp::SessionConfigOption],
-    inner: Rect,
-) -> Vec<(Rect, Target)> {
+pub(crate) fn targets(settings: &Settings, inner: Rect) -> Vec<(Rect, Target)> {
     let mut out = Vec::new();
     let mut x = 0_u16;
     for (text, tab) in strip(settings, usize::from(inner.width)) {
@@ -1030,7 +1021,7 @@ mod tests {
     #[test]
     fn a_tab_target_never_reaches_past_its_pane() {
         let inner = Rect::new(5, 0, 6, 10);
-        let hits = targets(&Settings::new(None, 1), &[], inner);
+        let hits = targets(&Settings::new(None, 1), inner);
         assert!(!hits.is_empty(), "the narrow pane lost its tab targets");
         for (rect, _) in hits {
             assert!(
@@ -1295,7 +1286,7 @@ mod theme_rows {
             .map(|row| row.label.clone())
             .collect();
         let mut below = 0;
-        for (rect, target) in targets(&settings, &[], inner) {
+        for (rect, target) in targets(&settings, inner) {
             let Target::Row(row) = target else { continue };
             let drawn = lines.get(usize::from(rect.y)).map(text).unwrap_or_default();
             let label = labels.get(row).ok_or("a target past the rows")?;
@@ -1628,7 +1619,7 @@ mod theme_rows {
                     .ok_or("selected card title is not visible")?;
                 let inner = Rect::new(0, 0, u16::try_from(width)?, u16::try_from(height)?);
                 assert!(
-                    targets(&settings, &[], inner)
+                    targets(&settings, inner)
                         .iter()
                         .any(|(rect, target)| usize::from(rect.y) == y
                             && *target == Target::Row(cursor)),
@@ -1651,6 +1642,32 @@ mod theme_rows {
         }
         let then = commit(&settings, &[], Value::String("a/b".to_owned()));
         assert!(matches!(&then, Intent::SaveDefault { id, .. } if id == "models.primary"));
+    }
+
+    #[test]
+    fn default_key_saves_displayed_model() {
+        let mut settings = on_models();
+        if let Some(rows) = settings.rows.as_mut() {
+            for row in rows {
+                match row.id.as_str() {
+                    "model" => row.value = Value::String("old/model".to_owned()),
+                    "models.primary" => row.value = Value::String("shown/model".to_owned()),
+                    _ => {}
+                }
+            }
+        }
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let drawn: Vec<String> = view(&settings, &[], false, 80, 40, &theme)
+            .iter()
+            .map(text)
+            .collect();
+        assert!(
+            drawn.iter().any(|line| line.contains("shown/model")),
+            "{drawn:?}"
+        );
+        let saved = press(&mut settings, KeyCode::Char('d'));
+        assert!(matches!(saved, Intent::SaveDefault { id, value }
+            if id == "models.primary" && value == "shown/model"));
     }
 
     #[test]

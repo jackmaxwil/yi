@@ -7,8 +7,7 @@ use yi_tui::colors::Theme;
 use yi_types::settings::{OFF_WHEN_UNSET, SettingRow, off_when_unset};
 
 use super::{
-    Control, Edit, Settings, clip, control, current_of, effective, live_of, search, shown,
-    shown_value,
+    Control, Edit, Settings, clip, control, effective, live_of, search, shown, shown_value,
 };
 
 use agent_client_protocol_schema::v2 as acp;
@@ -623,13 +622,6 @@ pub(super) fn body(
     visible: usize,
 ) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
-    for option in options
-        .iter()
-        .filter(|option| super::default_of(&option.config_id.0).is_none())
-    {
-        let text = format!(" this session · {} {}", option.name, current_of(option));
-        out.push(Line::styled(clip(&text, width), theme.dim_style()));
-    }
     out.extend(match &settings.edit {
         Some(Edit::Search { query, cursor }) => {
             picker(settings, theme, (width, visible), (query, *cursor))
