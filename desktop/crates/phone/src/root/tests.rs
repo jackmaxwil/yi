@@ -335,7 +335,7 @@ fn the_new_row_opens_new_chat_under_a_way_back_to_the_list() -> Check {
         runtime,
         heard: channel().1,
     };
-    phone.frame();
+    phone.answer(Ok(()))?;
     assert!(phone.rect("phone.back").is_err(), "the list shows first");
     phone.press("shell.new")?;
     phone.frame();
@@ -470,7 +470,7 @@ fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
 const TICK: f64 = 1.0 / 60.0;
 
 /// The app at phone size, opened past its first check.
-fn opened() -> Result<Runtime<Win>, Box<dyn Error>> {
+fn unlocked() -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
     runtime.frame(TICK);
     runtime.resolve_user_presence(Ok(()))?;
@@ -501,7 +501,7 @@ fn leave(runtime: &mut Runtime<Win>) {
 
 #[test]
 fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
-    let mut runtime = opened()?;
+    let mut runtime = unlocked()?;
     runtime.window_focus(false);
     runtime.frame(TICK);
     assert!(shows(&runtime, "phone.lock") && !shows(&runtime, "phone.list"));
@@ -510,7 +510,7 @@ fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check 
 
 #[test]
 fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
-    let mut runtime = opened()?;
+    let mut runtime = unlocked()?;
     leave(&mut runtime);
     runtime.set_live_visible(true);
     runtime.frame(TICK);

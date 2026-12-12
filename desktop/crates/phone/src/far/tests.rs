@@ -199,6 +199,8 @@ impl Link for Host {
 fn joined(host: Host) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut app = Runtime::new(init(), view, (390.0, 844.0), Env::new(true, 3.0));
     app.poll = Some(poll);
+    app.frame(1.0 / 60.0);
+    app.resolve_user_presence(Ok(()))?;
     start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
     let id = ThreadId::new(SESSION);
     until(&mut app, "the host names the session", |model| {
