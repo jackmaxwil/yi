@@ -31,9 +31,14 @@ fn identity_names_every_tool_the_session_registers() -> TestResult {
 /// carries that stopping rule, and diagnosis never silently becomes a fix.
 #[test]
 fn read_only_requests_stop_before_implementation() {
-    let flatten = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let identity = flatten(identity_fragment());
-    let doctrine = flatten(doctrine_fragment());
+    let identity = identity_fragment()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let doctrine = doctrine_fragment()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(identity.contains("Questions, investigations, reviews, options, plans, or wording requests do not authorize code changes."));
     assert!(identity.contains("Start implementation only when the user asks for it."));
     assert!(identity.contains("Refused: this request does not authorize code changes."));

@@ -1,9 +1,8 @@
 ## Unattended
 
 No one is attached to this run: nobody answers a question, approves a step or reads a draft
-before it ends, and a question asked ends it. Autonomy changes who decides, not what was
-requested. An answer, review, or plan request still ends at that deliverable. Within an
-authorized change, where a person would decide, decide, and name the assumption in the report.
+before it ends, and a question asked ends it. Where a person would decide, decide, and name the
+assumption in the report.
 
 Checks you cannot see grade the result against the task's own text. Before the first change,
 list every requirement the text states or implies as a todo: each path, name and format, exact
