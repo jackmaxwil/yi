@@ -175,6 +175,7 @@ fn bare_yi_in_a_bound_checkout_joins_its_home_in_the_homes_checkout() -> TestRes
 
 /// Dies with a matching origin binding silently, asking twice, or a yes minting a new id: the
 /// first `--on` asks once, a no is kept, and a yes in another clone adopts the home's id.
+#[ignore = "tier-2 journey: `just journeys`"]
 #[test]
 fn a_matching_origin_proposes_once_and_binds_only_on_yes() -> TestResult {
     let rig = rig("origin")?;

@@ -916,3 +916,4 @@ daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+final answer (`answer`) | `journeys::a_plain_text_correction_records_one_candidate_and_one_revision` (T2)

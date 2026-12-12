@@ -450,9 +450,42 @@ pub(crate) struct AnswerTrack {
     message: Vec<usize>,
     /// Invariant: only uncut cells of this run's drafts: replies beside an `answer` or plain stops.
     withheld: Vec<usize>,
+    canonical: Vec<usize>,
+    candidate: Vec<usize>,
+    reconciling: bool,
 }
 
 impl AnswerTrack {
+    pub(crate) fn reconciling(&self) -> bool {
+        self.reconciling
+    }
+    pub(crate) fn reconcile(&mut self) {
+        if !self.canonical.is_empty() {
+            self.reconciling = true;
+        }
+    }
+
+    pub(crate) fn seal(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn canonical(&self) -> &[usize] {
+        &self.canonical
+    }
+
+    pub(crate) fn projection(&mut self, outcome: &str) -> Option<(Vec<usize>, Vec<usize>, bool)> {
+        self.reconciling = false;
+        let candidate = std::mem::take(&mut self.candidate);
+        if outcome == "candidate" {
+            self.canonical = candidate;
+            return None;
+        }
+        if matches!(outcome, "revised" | "unchanged") {
+            return Some((self.canonical.clone(), candidate, outcome == "revised"));
+        }
+        None
+    }
+
     pub(super) fn turn(&mut self) {
         (self.turned, self.spoke) = (true, false);
     }
@@ -492,6 +525,7 @@ impl AnswerTrack {
     }
 
     pub(crate) fn close_message(&mut self, message: &AgentMessage) {
+        self.candidate = self.message.clone();
         if let AgentMessage::Assistant {
             content,
             stop_reason,

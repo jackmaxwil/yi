@@ -73,6 +73,8 @@ pub struct App {
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
+    pub(crate) answer_commit: Vec<Line<'static>>,
+    pub(crate) answer_start: Option<usize>,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
     pub(crate) pending_rewind: Option<String>,
@@ -93,6 +95,7 @@ pub struct App {
     pub(crate) answer: AnswerTrack,
     pub(crate) pending_prompt_mark: bool,
     pub(crate) pane: bool,
+    pub(crate) headless: bool,
     /// §17.3: the `Yi` mark at rest and one looping pose per agent state; one orb, never two.
     pub(crate) orb: yi_orb::Orb,
     pub(crate) history: crate::history::History,
@@ -223,6 +226,7 @@ pub(crate) use crate::transcript::AnswerTrack;
 pub(crate) use pane::PaneRows;
 mod commit;
 mod options;
+pub(crate) mod projection;
 mod steps;
 mod stream;
 mod working;
@@ -249,6 +253,8 @@ impl App {
             plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
+            answer_commit: Vec::new(),
+            answer_start: None,
             pending_open_tree: false,
             pending_open_plan_tree: false,
             pending_rewind: None,
@@ -268,6 +274,7 @@ impl App {
             answer: AnswerTrack::default(),
             pending_prompt_mark: false,
             pane: false,
+            headless: false,
             orb: yi_orb::Orb::default(),
             history: crate::history::History::default(),
             reflow: crate::reflow::ReflowState::default(),
@@ -367,7 +374,17 @@ impl App {
         app
     }
 
+    pub(crate) fn mark_headless(&mut self) {
+        self.headless = true;
+    }
     pub fn take_commits(&mut self) -> Vec<Line<'static>> {
+        self.flush_answer_commit();
+        std::mem::take(&mut self.pending_commit)
+    }
+    pub(crate) fn drain_commits(&mut self) -> Vec<Line<'static>> {
+        if self.headless || self.pane {
+            self.flush_answer_commit();
+        }
         std::mem::take(&mut self.pending_commit)
     }
 
@@ -455,6 +472,8 @@ impl App {
     }
 
     pub(crate) fn open_user_turn(&mut self) {
+        self.flush_answer_commit();
+        self.answer.seal();
         if self.user_turns > 0 {
             self.commit_cell(&Cell::Divider);
         }
@@ -583,14 +602,7 @@ impl App {
                 let text = user_text(&content);
                 match attribution {
                     Attribution::Unproven | Attribution::Host(_) => {
-                        let carded = text.starts_with("[subagent ")
-                            && (self.tasks.keys().chain(&self.retired_tasks))
-                                .any(|id| text.contains(&format!("({id})")));
-                        if !carded {
-                            let cell =
-                                crate::port::user_cell(&self.history, text, false, &attribution);
-                            self.commit_cell(&cell);
-                        }
+                        projection::host_message(self, &attribution, &text);
                     }
                     Attribution::User | Attribution::Task => {
                         if let Some(at) = self.steering.iter().position(|queued| *queued == text) {
