@@ -262,6 +262,7 @@ impl App {
             Some((_, crate::render::Hit::Assist(pane, index))) => {
                 self.pending_close = None;
                 self.press_assist(pane, index);
+                self.mark_focused_seen(outbound);
                 return;
             }
             Some((_, crate::render::Hit::Fold(root))) => {

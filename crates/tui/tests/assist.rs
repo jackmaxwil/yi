@@ -569,7 +569,10 @@ fn a_click_takes_a_completion_row_and_a_repaint_clears_its_hits() -> TestResult 
     let mut app = app_in("/tmp", assist(&[], false));
     type_text(&mut app, &tx, "/");
     let area = Rect::new(0, 0, 80, 24);
-    let hits = assist_hits(&mut app, area);
+    let mut buffer = Buffer::empty(area);
+    let mut scroll = 0;
+    let _ = yi_tui::render::paint_pane(&mut app, None, &mut buffer, area, &mut scroll);
+    let hits = app.take_assist_hits();
     assert_eq!(hits.len(), 10, "the slash list draws ten selectable rows");
     assert!(hits.iter().all(|(rect, _)| rect.width == area.width));
     assert!(hits.iter().all(|(rect, _)| rect.height == 1));
