@@ -199,7 +199,6 @@ pub struct AgentSession {
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
     memory: Mutex<Option<Arc<crate::memory::Activity>>>,
     wall: Mutex<crate::wall::Wall>,
-    spills: Mutex<Option<std::path::PathBuf>>,
     tool_cwd: Mutex<Option<std::path::PathBuf>>,
     pub(crate) selector: Mutex<Option<Arc<crate::select::Selector>>>,
     pub(crate) front: crate::show::FrontEnd,
@@ -297,7 +296,6 @@ impl AgentSession {
             plan: Mutex::new(None),
             memory: Mutex::new(None),
             wall: Mutex::new(crate::wall::Wall::default()),
-            spills: Mutex::new(None),
             tool_cwd: Mutex::new(None),
             selector: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
@@ -483,9 +481,6 @@ impl AgentSession {
     }
 
     pub fn set_spills(&self, dir: std::path::PathBuf) {
-        if let Ok(mut slot) = self.spills.lock() {
-            *slot = Some(dir.clone());
-        }
         if let Ok(mut slot) = self.shared.spills.lock() {
             *slot = Some(dir);
         }

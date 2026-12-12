@@ -170,7 +170,7 @@ pub(crate) fn restore(shared: &Arc<Shared>, entries: &[Entry]) {
         .collect();
     let mut current: Option<Candidate> = None;
     for entry in entries {
-        let Entry::Message { id, message, .. } = entry else {
+        let Entry::Message { message, .. } = entry else {
             continue;
         };
         match message {
@@ -212,7 +212,6 @@ pub(crate) fn restore(shared: &Arc<Shared>, entries: &[Entry]) {
                     "unchanged" | "attention" => {}
                     _ => {}
                 }
-                let _ = id;
             }
             AgentMessage::Custom { custom_type, .. } if custom_type == "heartbeat_prompt" => {
                 if !message.plain_text().contains("<watcher") {
