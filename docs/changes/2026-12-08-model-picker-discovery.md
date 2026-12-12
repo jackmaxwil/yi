@@ -1,4 +1,5 @@
 ---
+issue: Refs #2902
 raise: tests +94, comments +2, crate runtime +15, crate tui +57
 ledger+: TUI | opening the model picker reads the catalog and any already-discovered custom models without waiting, then refreshes the open picker from one background discovery while preserving the typed filter and selected row (`model_picker::a_slow_provider_does_not_hold_the_picker_open`, T0)
 ---
