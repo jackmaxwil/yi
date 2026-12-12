@@ -7,6 +7,9 @@ raise: tests +166
 ledger+: TUI | a press on a tool card or a folded thought opens it where it stands and a second press folds it, and the row under the pointer carries the selection ground while its cell can open
 ledger+: console notebook pane | a press on a cut row shows every row, as `v` does, and the cut row lights under the pointer
 cut: desktop/crates/panes/src/ipython/pane/cell.rs | .color(colour(faint)) | the cap notice takes the tokens, so its ink and its hover ground come from one place
+shares: #2907 this branch's press arm sits in the mouse event handler; the offer-into-composer work is key and composer state, so the two hunks do not meet
+shares: #2867 this branch adds one hover attribute to the step row's builder; the iPad floor work changes how the grid seats that row
+shares: #2862 same file and same line as #2867: the narrow-view layout, not the step row's hover
 ---
 
 # A cut result opens on a press, and lights under the pointer
