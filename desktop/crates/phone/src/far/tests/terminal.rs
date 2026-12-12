@@ -161,9 +161,8 @@ impl Tab {
     }
 }
 
-/// Dies with a terminal that runs on the phone, or one that types into nothing: the typed line
-/// goes to the host as bytes for this tab's shell in the shown session, the host's own output
-/// is what the screen shows, and the command made nothing on this machine.
+/// Dies with a terminal that runs on the phone, or one that types into nothing: the typed bytes
+/// go to this tab's shell on the host, whose output is drawn, and nothing is made on this machine.
 #[test]
 fn what_is_typed_goes_to_the_hosts_shell_and_runs_nothing_here() -> Check {
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch/terminal");
