@@ -1,10 +1,19 @@
 ---
 issue: Closes #2925
-raise: comments +3
+raise: comments +4
 raise: crate acp +2
-raise: crate runtime +24
-raise: crate types +12
-raise: tests +30
+raise: crate runtime +48
+raise: crate types +22
+raise: tests +99
+shares: #2817 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2822 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2823 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2861 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2865 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2866 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2868 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2869 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
+shares: #2926 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
 ---
 The review fixes for the phone's far Files, Code and Changes (#2884, merged before them).
 
@@ -24,3 +33,12 @@ The review fixes for the phone's far Files, Code and Changes (#2884, merged befo
   top folder's one hidden entry, the workspace's `.git`, is not news.
 - The link coming back up reads Files and Changes again; a turn's end no longer depends on which
   of the poll's steps saw it first.
+- With `worktree`, `_yi/branch_diff` also sends `numstat_z` and `name_status_z`, git's `-z` output as
+  written, so a far client reads a file named `a => b`, a rename under a braced folder, a copy
+  (`C`) and a binary file (`-` counts, shown as "binary") without undoing git's display spelling.
+  An old client reads `files` as before. `untracked_cut` says the untracked listing hit its byte or
+  time cap, and the phone then says "at least N untracked".
+- A patch the host cut at its cap says so on the Changes bar ("patch cut at 4 MiB; N files have no
+  patch here"), and each file past the cut keeps git's letter.
+- A tool's end is ordered by a count the reducer keeps (`ToolCall::order`), not by its timestamp:
+  history the host stamped with its own clock no longer decides whether a turn's end re-reads Files.

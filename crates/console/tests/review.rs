@@ -75,7 +75,7 @@ fn a_branch_review_names_the_todo_of_a_file_its_edit_named_absolutely() {
         files: vec![("src/a.rs".to_owned(), 1, 0)],
         patch: String::new(),
         untracked: 0,
-        worktree: false,
+        ..Default::default()
     });
     let (_, lines) =
         yi_console::render::review_view(Some(&diff), ReviewScope::Branch, "", 80, &theme);

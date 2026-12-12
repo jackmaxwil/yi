@@ -143,13 +143,37 @@ fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::Bra
             files.len()
         );
     }
+    // Invariant: the NUL forms are read whole or not sent; a cut one would misname the last file.
+    let raw = |args: &[&str]| {
+        whole(args)
+            .filter(|out| !out.truncated)
+            .map(|out| out.stdout)
+    };
+    let z = |form: &str| {
+        worktree
+            .then(|| raw(&["diff", form, "-z", &base]))
+            .flatten()
+    };
+    let listing = ["ls-files", "--others", "--exclude-standard"];
+    let untracked = crate::lane::hostgit::capture_named(
+        root,
+        "git ls-files",
+        "git",
+        &listing,
+        PROBE,
+        yi_tools::OUTPUT_CAP,
+        None,
+    );
+    let untracked_cut = untracked.as_ref().map_or(true, |out| out.truncated);
     Some(yi_types::lane::BranchDiff {
         base: base.chars().take(8).collect(),
         files,
         patch,
-        untracked: git(&["ls-files", "--others", "--exclude-standard"])
-            .map_or(0, |listed| listed.lines().count()),
+        untracked: untracked.map_or(0, |out| out.stdout.lines().count()),
         worktree,
+        numstat_z: z("--numstat"),
+        name_status_z: z("--name-status"),
+        untracked_cut,
     })
 }
 

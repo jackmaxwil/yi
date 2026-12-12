@@ -133,6 +133,16 @@ pub struct BranchDiff {
     /// The diff runs to the working tree, uncommitted edits in it; else to the branch's last commit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
+    /// `git diff --numstat -z` as git wrote it, sent with `worktree`: names unquoted and never
+    /// joined by ` => `, `-` counts for a binary file. Absent when the listing passed its cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numstat_z: Option<String>,
+    /// `git diff --name-status -z` as git wrote it, sent with `worktree`: each file's letter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_status_z: Option<String>,
+    /// The untracked listing stopped at its byte or time cap: `untracked` is a floor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untracked_cut: bool,
 }
 
 /// `_yi/branch_diff` params: `worktree` asks for the working tree's edits beside the commits.
