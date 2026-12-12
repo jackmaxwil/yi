@@ -389,7 +389,7 @@ impl ToolCell {
                     let [span] = row.spans.as_slice() else {
                         return false;
                     };
-                    span.content.starts_with("… ") && span.content.ends_with(" more lines")
+                    crate::transcript::hidden_count(&span.content).is_some()
                 };
                 let marker = body.iter().position(elision);
                 crate::metrics::cut_card();
@@ -400,7 +400,7 @@ impl ToolCell {
                         let mut rows: Vec<Line<'static>> =
                             body.get(..head).unwrap_or_default().to_vec();
                         rows.push(Line::from(Span::styled(
-                            format!("… {hidden} more lines"),
+                            crate::transcript::hidden_notice(hidden),
                             theme.dim_style(),
                         )));
                         rows.extend(
@@ -480,7 +480,7 @@ impl ToolCell {
             }
             if shown && hidden > 0 {
                 body.push(Line::from(Span::styled(
-                    format!("… {hidden} more lines"),
+                    crate::transcript::hidden_notice(hidden),
                     theme.dim_style(),
                 )));
             }
@@ -647,28 +647,28 @@ impl ToolCell {
 
     /// The result's line count, read back from the preview and its elision marker.
     fn lines_total(&self) -> usize {
-        let omitted = self.preview.iter().find_map(|row| {
-            row.strip_prefix("… ")?
-                .strip_suffix(" more lines")?
-                .parse::<usize>()
-                .ok()
-        });
-        match omitted {
-            Some(n) => self.preview.len().saturating_sub(1).saturating_add(n),
-            None => self.preview.len(),
-        }
+        self.preview.iter().fold(0usize, |total, row| {
+            total.saturating_add(crate::transcript::hidden_count(row).unwrap_or(1))
+        })
     }
 
     /// Yi showed no result lines, so a finished call left no trace of its
     /// outcome unless the reader had switched to verbose before it ran.
     pub fn digest_of(name: &str, text: &str, details: &Value, failed: bool) -> Option<String> {
-        let first = || {
-            text.lines()
-                .map(str::trim_end)
-                .find(|line| !line.trim().is_empty())
-        };
+        let filled = |line: &&str| !line.trim().is_empty();
+        let first = || text.lines().map(str::trim_end).find(filled);
         if failed {
-            return first().map(|line| {
+            let picked = details
+                .get("card")
+                .and_then(|card| card.get("windows"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.get("lines").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(filled);
+            return picked.or_else(first).map(|line| {
                 crate::result_paint::strip_escapes(&crate::transcript::show_controls(
                     crate::rows::strip_hashline(line),
                 ))
@@ -849,6 +849,15 @@ impl Cell {
 mod tests {
     use super::*;
     use crate::colors::ColorTier;
+
+    #[test]
+    fn a_failed_calls_digest_skips_a_blank_pick() {
+        let details = serde_json::json!({"card": {"windows": [{"gap": 3, "lines": ["", "FAILED tests::x"]}], "tail": 0}});
+        assert_eq!(
+            ToolCell::digest_of("bash", "", &details, true).as_deref(),
+            Some("FAILED tests::x")
+        );
+    }
 
     fn read_cell() -> ToolCell {
         ToolCell {

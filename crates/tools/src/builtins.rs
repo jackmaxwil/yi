@@ -905,11 +905,10 @@ impl Tool for BashTool {
         let note = (context.sandbox.as_ref())
             .and_then(|_| crate::sandbox::outcome_note(&raw, command, exit_code));
         sections.extend(note);
-        let mut text = if sections.is_empty() {
-            "(no output)".to_owned()
-        } else {
-            sections.join("\n")
-        };
+        let mut text = sections.join("\n");
+        if sections.is_empty() {
+            text = "(no output)".to_owned();
+        }
         let viewed = exit_code == 0 && !capture.cancelled;
         let bridge = self.bridge(
             command,
@@ -931,6 +930,7 @@ impl Tool for BashTool {
             "category": command_category(command),
             "bridge": bridge,
             "sandboxRefusal": refusal.as_ref().map(crate::sandbox::SandboxRefusal::to_json),
+            "card": card_detail(&text, exit_code),
         });
         let unfinished = capture.cancelled || timed_out || refusal.is_some();
         let mut output = crate::tool::ran_output(text, details, unfinished);
@@ -977,6 +977,17 @@ pub fn list_files(root: &Path, cap: usize) -> Vec<String> {
     });
     out.sort();
     out
+}
+
+fn card_detail(text: &str, exit_code: i32) -> serde_json::Value {
+    let (windows, tail) = crate::reduce::card_picks(text, exit_code);
+    json!({
+        "windows": windows.iter().map(|window| json!({
+            "gap": window.gap,
+            "lines": window.lines,
+        })).collect::<Vec<_>>(),
+        "tail": tail,
+    })
 }
 
 #[cfg(test)]
