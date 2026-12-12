@@ -7,11 +7,20 @@ use std::time::Duration;
 
 use yi_types::url::Url;
 
-use super::{FetchError, Page, Resolver};
+use super::{DOCS, FAMILY, FetchError, JOB, Page, Resolver, TREE};
 
 pub(super) const LOG: &str = "log";
 pub(super) const DOCKER: &str = "docker";
 pub(super) const SERVICE: &str = "service";
+
+/// The schemes the resolver serves beyond [`yi_types::url::Scheme`]'s own: Yi's stores and this machine's own
+/// facts, which name no host.
+pub(crate) const OWN_SCHEMES: [&str; 6] = [FAMILY, TREE, DOCS, LOG, DOCKER, SERVICE];
+
+/// Whether `scheme` is one [`Resolver::machine`] answers: a job or a fact of this machine.
+pub(super) fn serves(scheme: &str) -> bool {
+    [JOB, LOG, DOCKER, SERVICE].contains(&scheme)
+}
 
 /// Bytes an unpaged `log://worker` keeps from the end of the file.
 pub const LOG_TAIL: usize = 64 * 1024;
@@ -49,6 +58,25 @@ fn whole(bytes: &[u8]) -> &[u8] {
 }
 
 impl Resolver {
+    /// A job's output, the host's log, its containers or its services, paged as any text is.
+    pub(super) fn machine(
+        &self,
+        url: &Url,
+        scheme: &str,
+        page: Option<Page>,
+    ) -> Result<Served, FetchError> {
+        let (text, by) = match scheme {
+            LOG => return self.resolve_log(url, page),
+            DOCKER => self.resolve_docker(url)?,
+            SERVICE => self.resolve_service(url)?,
+            _ => self.resolve_job(url)?,
+        };
+        Ok(match page.map(|page| page.bytes(&text)) {
+            Some((text, next)) => (text, by, next),
+            None => (text, by, None),
+        })
+    }
+
     /// The worker's log: its last [`LOG_TAIL`] bytes under a header naming the file's size, or
     /// from an `offset` in bytes, at most [`LOG_PAGE`] a read, which a client follows by size.
     // ponytail: the default socket's log only; a daemon on another socket has its log elsewhere.

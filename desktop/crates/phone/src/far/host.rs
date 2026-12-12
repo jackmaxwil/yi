@@ -181,9 +181,8 @@ fn headed(text: &str) -> Option<(u64, &str)> {
     Some((size.parse().ok()?, body))
 }
 
-/// The worker's log, a line a row, as `logs` makes them: the last 64 KiB on the first look, then
-/// each page from where the last one ended, kept to whole lines.
-// ponytail: a log that shrank is not noticed (the worker only appends); size it again if one does.
+/// The worker's log, a line a row: its last 64 KiB on the first look, then each page from where
+/// the last ended, whole lines only. A log that shrank is not noticed: the worker only appends.
 pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let clock = yd_sources::server::clock();
     let (mut seen, mut first, mut seq) = (false, true, 0_u64);

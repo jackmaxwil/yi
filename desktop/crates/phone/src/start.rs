@@ -249,9 +249,8 @@ impl Running {
         self.pending.push(Msg::Feed(feed, status));
     }
 
-    /// Tells each watched feed's source when a window starts or stops showing a pane of it, so
-    /// the host is read on a timer only while someone looks. A source never started is not
-    /// started to be told nobody looks.
+    /// Tells a watched feed's source when a window starts or stops showing a pane of it, so the
+    /// host is read on a timer only while someone looks; a source never started stays so.
     fn watch(&mut self, open: BTreeSet<FeedId>) {
         let Some(host) = self.host.clone() else {
             return;

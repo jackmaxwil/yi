@@ -1,13 +1,12 @@
 mod docs;
 mod grep;
-mod host;
+pub(crate) mod host;
 mod job;
 mod log;
 mod read;
 mod schemes;
 mod transcripts;
 
-pub use host::{LOG_PAGE, LOG_TAIL, MAX_CONTAINERS, MAX_SERVICES};
 pub use job::job_output;
 
 use std::path::{Path, PathBuf};
@@ -450,9 +449,6 @@ const FAMILY: &str = "family";
 const TREE: &str = "tree";
 const DOCS: &str = "yi";
 const JOB: &str = "job";
-/// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
-pub(crate) const OWN_SCHEMES: [&str; 6] =
-    [FAMILY, TREE, DOCS, host::LOG, host::DOCKER, host::SERVICE];
 
 /// Invariant: read-only, always — there is no write path through a URL; every
 /// effect stays a tool call under permission.
@@ -684,7 +680,6 @@ impl Resolver {
             Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
                 self.resolve_tree_rows(url, page)
             }
-            Scheme::External(scheme) if scheme == host::LOG => self.resolve_log(url, page),
             Scheme::Plan if page.is_some() => Err(FetchError::BadAddress {
                 url: url.to_string(),
                 detail: "offset and limit page a listing or a text, not a plan".to_owned(),
@@ -697,9 +692,7 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
-            Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
-            Scheme::External(scheme) if scheme == host::DOCKER => whole(self.resolve_docker(url)),
-            Scheme::External(scheme) if scheme == host::SERVICE => whole(self.resolve_service(url)),
+            Scheme::External(scheme) if host::serves(scheme) => self.machine(url, scheme, page),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),

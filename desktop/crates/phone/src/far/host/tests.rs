@@ -114,9 +114,8 @@ fn worker_log() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Dies with a tail that starts inside a line, a followed log that skips or repeats a byte, or
-/// a half line shown before its rest comes: each page the host's file grew by is read from the
-/// byte the last ended at, and the line the first page left unfinished is whole on the next.
+/// Dies with a tail that starts inside a line, a log followed past or short of a byte, or a half
+/// line shown before its rest: each page is read from the byte the last ended at.
 #[test]
 fn the_hosts_log_is_followed_by_bytes_and_a_half_line_waits_for_its_rest() -> Check {
     let (mut app, heard) = app(RECORDED)?;

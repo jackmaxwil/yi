@@ -5,7 +5,6 @@ use rune::{El, row, text};
 use yd_core::feed::Table;
 use yd_core::ids::RowId;
 use yd_core::model::Model;
-use yd_core::row::Rows;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{META, colour};
 
@@ -39,7 +38,7 @@ pub fn line(pane: &PaneCx<'_>, key: &str, say: &str) -> El {
 #[cfg(test)]
 mod tests {
     use yd_core::feed::FeedEvent;
-    use yd_core::row::Row;
+    use yd_core::row::{Row, Rows};
 
     use super::*;
 
