@@ -117,8 +117,9 @@ FINDINGS_SCHEMA = {
 NEW_FILE = re.compile(r"^(?!.*(^|/)target[^/]*/)(crates|desktop|python|docs|evals)/.+\.(rs|py|md|toml|txt|json|jsonl|xml)$")
 SIGNED = "The fixer's answer to review round"
 GATE_SIGNED = "The fixer's answer to the gate on"
-# A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass.
-LANE_SECS = 900
+# A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass. A fix gives a lane what
+# the gate job gives it (DESKTOP_JOB). Incident: at 900, #2879's box lost a guardrails lane the forge's own gate ran in 818 s.
+LANE_SECS = 1200
 # Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
 # 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
 LANE_LIMITS = {"desktop": 1800}
@@ -236,6 +237,15 @@ class BaseRed(RuntimeError):
     def __init__(self, base_ref, tests):
         super().__init__(f"{', '.join(sorted(t for _, t in tests))} fail(s) in the fixer's clone of origin/{base_ref} too")
         self.base_ref, self.tests = base_ref, tests
+
+
+class MainRed(RuntimeError):
+    """Incident: #2822 and #2823 paid about $1.2 an attempt, six times, to meet main's own fn_size and public_surface refusals."""
+
+    def __init__(self, gates):
+        super().__init__("origin/main fails these itself on the same items, so the commit hook refuses any commit here until main passes "
+                         "them: " + "; ".join(f"{gate} ({', '.join(paths)})" for gate, paths in sorted(gates.items())))
+        self.gates = gates
 
 
 def spent_key(err):
@@ -1634,14 +1644,83 @@ def doomed(clone, base_ref, kind):
     certain = lambda gate: kind == "findings" or not moved(gate, fork, base)
     probes = [(gate, path) for gate in READS if certain(gate) and (not READS[gate] or moved(gate, fork, "HEAD"))
               for path in sorted(clone.glob(f"scripts/guardrails/check_{gate}*.py"))[:1] if path.name in hooked_]
-    runs = [subprocess.Popen([sys.executable, str(path.relative_to(clone))], cwd=clone, env=scrubbed(), text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _, path in probes]
-    said = [out for run in runs for out in [run.communicate()[0]] if run.returncode]
-    refused = "\n".join(out.strip() for out in said if hopeless(out))
+    refused = "\n".join(out.strip() for out in run_gates(clone, [path.name for _, path in probes]).values() if hopeless(out))
     print(f"{time.strftime('%H:%M:%S')} autofix: the free check ran {len(probes)} probe(s) ({', '.join(g for g, _ in probes) or 'none'}) in "
           f"{time.time() - began:.1f}s: {'refused: ' + refused.splitlines()[0][:SCAN] if refused else 'nothing no model can change'}", file=sys.stderr)
     if refused:
         raise Handoff("this branch as found, before any model was asked, fails a check no model can change:\n" + refused)
+
+
+def run_gates(tree, scripts, secs=LANE_SECS):
+    """{script: output} of those of these guardrail `scripts` that fail in `tree`, run at once; one past `secs` is killed."""
+    runs = {name: subprocess.Popen([sys.executable, f"scripts/guardrails/{name}"], cwd=tree, env=scrubbed(), text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in scripts if (tree / "scripts/guardrails" / name).is_file()}
+    said = {}
+    for name, run in runs.items():
+        try:
+            out = run.communicate(timeout=secs)[0]
+        except subprocess.TimeoutExpired:
+            run.kill()
+            out = run.communicate()[0]
+        if run.returncode:
+            said[name] = out
+    return said
+
+
+@functools.cache
+def main_fails(clone):
+    """{script: output} of each guardrail origin/main fails in a scratch tree of it, but one that runs cargo, which builds or fetches."""
+    runner = sh(clone, "git", "show", "origin/main:scripts/guardrails/check_guardrails.sh", check=False).stdout
+    scripts = re.findall(r'^run "\$PY" scripts/guardrails/(check_\w+\.py)$', runner, re.M)
+    if not scripts:
+        return {}
+    try:
+        with scratch_worktree(clone, "origin/main") as tree:
+            return run_gates(tree, [name for name in scripts if '"cargo"' not in (tree / "scripts/guardrails" / name).read_text(errors="replace")])
+    except (RuntimeError, OSError) as err:
+        print(f"autofix: origin/main's own gates went unread, so it reads green: {err}"[:300], file=sys.stderr)
+        return {}
+
+
+# A refusal's item: a detail line that opens with the path it names. A gate's advice under its items opens with none.
+ITEM = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.\w+(?=:)")
+
+
+def items(refused):
+    """{(gate, item line with its numbers blanked): the path it names}: a line number or a count moves while the item stays."""
+    return {(gate, re.sub(r"\d+", "#", line)): m.group(0) for gate, lines in refusal_blocks(refused)[0].items()
+            for line in lines if (m := ITEM.match(line))}
+
+
+def from_main(refused, main):
+    """{gate: paths} for each gate `refused` fails on an item that `main()`, main's own failures, names too."""
+    mine, shared = items(refused), {}
+    theirs = items("\n".join(main().values())) if mine else {}
+    for gate, line in sorted(mine.keys() & theirs.keys()):
+        shared.setdefault(gate, set()).add(theirs[gate, line])
+    return {gate: sorted(paths) for gate, paths in shared.items()}
+
+
+def main_red(answer, refused):
+    """Raise MainRed when `refused` holds an item origin/main fails itself: no commit passes the hook until main does."""
+    shared = from_main(refused or "", answer.main) if hasattr(answer, "main") else {}
+    if shared:
+        raise MainRed(shared)
+
+
+def main_red_first(clone, base_ref, kind, answer):
+    """Before any paid turn, main's failing gates run on the tree this fix starts from: the head, or its merge with the base."""
+    main = answer.main()
+    if not main:
+        return
+    if kind != "conflict":
+        main_red(answer, "\n".join(run_gates(clone, main).values()))
+        return
+    with scratch_worktree(clone, "HEAD") as tree:
+        sh(tree, "git", "-c", "user.name=yi-bot", "-c", "user.email=yi-bot@noreply.example.invalid", "merge", "--no-edit", "--no-commit",
+           f"origin/{base_ref}", env=scrubbed(), check=False)
+        said = "\n".join(run_gates(tree, main).values())
+    main_red(answer, said)
 
 
 def ratcheted_down(clone, refused):
@@ -1704,6 +1783,7 @@ def climbed(answer, model, refused, prompt, check, ends, need=0, schema=None, wh
     last answer); raises Missed naming each turn once the attempt's turns or time run out, and lets a cap's Capped through."""
     log, said = [], {}
     while refused:
+        main_red(answer, refused)
         if hopeless(refused):
             raise Handoff(f"{who} refused what no model can change:\n" + refused)
         left, up = ends - time.time() - need, tier_up(answer, model)
@@ -2093,7 +2173,8 @@ def lane_failures(clone, lanes, base_ref="main", alike=None):
     Returns the refusal text, those (binary, test) pairs, and the ones only the head fails; `alike`, a list, gets their rows."""
     found, shared, own = [], set(), set()
     for lane in lanes:
-        command = TEST_LANE if lane == "test" else ["just", "lane", lane]
+        # Incident: a green bot selfcheck's chatter (`error: answer contains no JSON value`) was handed to models as a refusal.
+        command = TEST_LANE if lane == "test" else ["just", "lane", "guardrails --quiet" if lane == "guardrails" else lane]
         ran = subprocess.run(command, cwd=clone, capture_output=True, text=True, env=scrubbed(), timeout=lane_secs(lane))
         if not ran.returncode:
             continue
@@ -2722,6 +2803,7 @@ CROSSING = {Missed: None, Handoff: None, Unsettled: None, Slow: None, Unready: (
 
 
 CROSSING[Refused] = None
+CROSSING[MainRed] = (lambda err: [err.gates], lambda args: args)
 
 
 def sent(err):
@@ -3033,8 +3115,10 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
     sha, base_ref, ends = pr["head"]["sha"], pr["base"]["ref"], ends or time.time() + PASS_SECS
     clone, sessions = work / "clone", work / "sessions"
     answer = asker(ask, clone, sessions, meter, rooms)
+    answer.main = lambda: main_fails(clone)
     if kind != "gate":
         doomed(clone, base_ref, kind)
+        main_red_first(clone, base_ref, kind, answer)
     # The head as found, measured before any edit: the fixer prices only the growth its own fix adds.
     answer.books = measure(clone, sh(clone, "git", "merge-base", f"origin/{base_ref}", "HEAD").stdout.strip())
     declined_highs, arm, edits, whole, flaked, dec = [], "", [], "", set(), {}
@@ -3151,7 +3235,7 @@ def render(n, fields, verdict, reason="", status="", meter=None):
     meter = bot_meter.meta((meter or bot_meter.Meter()).fields())
     # Invariant: a field is one word of the meta line or it is left out: a worker's answer is the PR's code's to forge, and a
     # space or a newline in one would write fields, or a whole row, of its own.
-    head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price", "ev", "shadow", "owed", "flk")
+    head = " ".join(f"{k}={fields[k]}" for k in ("kind", "from", "to", "base", "stop", "model", "tier", "round", "arm", "lanes", "price", "ev", "shadow", "owed", "flk", "gates")
                     if fields.get(k) not in (None, "") and WORD.fullmatch(str(fields[k])))
     lines = [ledger.head("yi-autofix"), ledger.line("yi-autofix", f"pr={n}", head, meter, f"verdict={verdict}")]
     if isinstance(fields.get("dec"), dict) and fields["dec"]:
@@ -3199,6 +3283,9 @@ def render(n, fields, verdict, reason="", status="", meter=None):
     elif verdict == "unread":
         lines += ["**Autofix cannot read this PR's changed files**, so it neither fixes nor hands it off yet: the rule that keeps "
                   "bot changes from the fixer needs them.", "", reason.strip()]
+    elif verdict == "base-red" and fields.get("gates"):
+        lines += ["**Autofix is waiting on main**, not stopped: main fails these checks itself, so the commit hook refuses any fix here. "
+                  "No label is set and no retry is spent; the first pass after main passes them tries again.", "", reason.strip()]
     elif verdict == "base-red":
         lines += ["**Autofix is waiting on the base**, not stopped: this gate cannot go green until its base does. No label is "
                   "set and no retry is spent; once the base is green the gate reruns here once, and a lane still red is fixed like any other.", "", reason.strip()]
@@ -3739,6 +3826,11 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         # Incident: the PR still lacked the fix main landed, and a model would be paid to write it again.
         if not forge_pr.ancestor(f"origin/{pr['base']['ref']}", sha, ROOT):
             kind = "conflict"
+    # A head main's own red stopped waits, unpaid and silent, while main still fails one of those gates; main's code, so run here.
+    # Invariant: no ask passes it, the queue's re-added label included: no commit passes the hook until main does.
+    waits_on = {gate for row in head_rows(notes, sha, "base-red") for gate in (row.get("gates") or "").split(",") if gate}
+    if waits_on and waits_on & set(refusal_blocks("\n".join(main_fails(ROOT).values()))[0]):
+        return "waiting"
     # The `autofix` label asks for a try now, and a hand-off below takes it off so it asks once.
     # Invariant: only a person's ask passes a failed head's hold; the label is a person's when the forge says who added it.
     if failed_on(notes, sha, time.time()) and not person():
@@ -3831,6 +3923,12 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
         if lane != "worker" and slow_run(notes, sha) + 1 >= 3:
             reason += f"\n\nThis is the third time in a row; the alarm {BOX_TITLE!r} names the lane for a person."
             alarm_row(repo, ids, BOX_TITLE, f"- `{lane}` outran its limit three passes in a row on #{number}", "Gate lanes the fixer's runner cannot finish in time.\n")
+    except MainRed as err:
+        fields, verdict, reason = {"kind": kind, "from": sha[:12], "gates": ",".join(sorted(err.gates))}, "base-red", str(err)
+        # Invariant: main read green here and red in the worker, or red again and again around one head, is a person's.
+        if len([row for row in head_rows(notes, sha, "base-red") if row.get("gates")]) > RETRIES:
+            fields, verdict, reason = ({"kind": kind, "from": sha[:12], "stop": kind, **({"round": rnd["n"]} if rnd and kind == "findings" else {})},
+                                       "handoff", f"{err}, again after {RETRIES + 1} waits on it")
     except (Flaky, BaseRed) as err:
         flakes(repo, ids, err.tests if isinstance(err, Flaky) else None, number)
         # One rerun per head: a lane that fails again on the same head is a person's to read. A base that keeps
@@ -5395,7 +5493,7 @@ def box_selfcheck(tmp):
                 both = boxed(work, ["lint", "desktop"])["red"]
         finally:
             globals()["lane_failures"] = real_lanes
-        if "`just lane lint` did not finish in the 900 seconds" not in both or "the app gate ran" not in both:
+        if f"`just lane lint` did not finish in the {LANE_SECS} seconds" not in both or "the app gate ran" not in both:
             errs.append(f"a lane that outlasted its limit hid itself or the lane after it: {both[:300]!r}")
         # The limit a lane's own run is given is the lane's, not the one every lane had.
         given, real_run = {}, subprocess.run
@@ -5437,6 +5535,8 @@ def box_selfcheck(tmp):
     for name in ("pr.yml", "candidate.yml"):
         if (ROOT / WORKFLOWS / name).read_text().count(DESKTOP_JOB) != 1:
             errs.append(f"{name}'s gate job does not give the desktop lane its own limit: {DESKTOP_JOB.strip()!r}")
+    if [60 * int(n) for n in re.findall(r"\d+", DESKTOP_JOB)] != [lane_secs("desktop"), lane_secs("guardrails")]:
+        errs.append(f"a fix's lane limits are not the gate job's own: {DESKTOP_JOB.strip()!r}")
     listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
     if not listed or sorted(json.loads(listed.group(1))) != box_globs(forge_pr.BOX_PATHS):
         errs.append(f"box.yml starts on {listed and listed.group(1)}, not on forge_pr.BOX_PATHS: {box_globs(forge_pr.BOX_PATHS)}")
@@ -5919,52 +6019,6 @@ def conflict_price_selfcheck():
             errs.append(f"a fifteen-hunk conflict ran the {asked} tier under a cap only the cheap tier fits: {err}"[:300])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return errs
-
-
-def foreign_status_cases():
-    """A `yi/*` status no gate names, the fixer's own `yi/autofix` or one unknown, in any state, moves no reader of a head."""
-    errs, at = [], "2026-11-24T10:00:00Z"
-    base = [{"context": f"pr / gate ({lane}) (pull_request)", "status": status, "description": "Failing after 9m", "updated_at": at}
-            for lane, status in (("lint", "success"), ("test", "failure"), ("guardrails", "pending"))]
-    pr = {"number": 1, "title": "t", "state": "open", "labels": [], "updated_at": at, "head": {"sha": "a" * 40}, "base": {"ref": "main"}}
-
-    def reads(rows):
-        with mock.patch.object(forge_pr, "fgj_api", lambda *a, **k: {"statuses": rows}):
-            found = pr_queue.facts(pr, [], rows, pr_review.on_head, {"jack"})
-            return (forge_pr.decide(pr, forge_pr.job_states(forge_pr.as_jobs(rows)), [*pr_queue.LANES, "title"], False), found["gate"],
-                    found["since"], pr_queue.state_of(found)[0], red_lanes("o/r", pr["head"]["sha"]), forge_pr.rerun_waits(pr))
-    want = reads(base)
-    for context, status in itertools.product((FILES_CONTEXT, "yi/unknown"), ("success", "pending", "failure", "error")):
-        if (got := reads([{"context": context, "status": status, "description": "x", "updated_at": "2026-11-24T11:00:00Z"}] + base)) != want:
-            errs.append(f"a {status} `{context}` status moved a reader: {got}, not {want}")
-    return errs
-
-
-def day_sign_selfcheck():
-    """The day cap's sign: opened once with the day it names, kept that day, closed by a later day's first pass."""
-    errs, issues = [], []
-
-    def api(method, path, payload=None, timeout=None):
-        if method == "POST":
-            issues.append(dict(payload, number=70 + len(issues), user={"login": pr_review.BOT}))
-            return issues[-1]
-        if method == "PATCH" and refused:
-            return {"message": "database is locked"}
-        if method == "PATCH":
-            return issues[int(re.search(r"/issues/(\d+)$", path).group(1)) - 70].update(payload) or issues[-1]
-        return [i for i in issues if i.get("state") != "closed"] if "page=1" in path else []
-    refused = False
-    with mock.patch.object(forge_pr, "fgj_api", api), contextlib.redirect_stdout(io.StringIO()):
-        steps = (day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24"), day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24", 59.9),
-                 day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24", 60.1), day_sign("o/r", {"area:forge-ci": 9}, "2026-11-25"))
-        # A later day whose close of the earlier alarm is refused keeps that one alarm, and opens none beside it.
-        closed, refused = issues[0].pop("state", None), True
-        stale = day_sign("o/r", {"area:forge-ci": 9}, "2026-11-26", 60.1)
-    if steps != (False, True, True, False) or closed != "closed" or issues[0]["labels"] != [9]:
-        errs.append(f"the day cap's sign read {steps} over {issues}")
-    if stale or len(issues) != 1:
-        errs.append(f"a refused close of an earlier day's sign read {stale} and left {len(issues)} alarm(s)")
     return errs
 
 
@@ -6454,7 +6508,7 @@ def checks():
         PASSWD = box / "passwd"
         errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(sys.modules[__name__])
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + day_sign_selfcheck() + foreign_status_cases()
+        errs += outage_cases() + streak_cases() + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + pr_autofix_cases.main_red_selfcheck(sys.modules[__name__]) + pr_autofix_cases.chatter_selfcheck(sys.modules[__name__]) + pr_autofix_cases.day_sign_selfcheck(sys.modules[__name__]) + pr_autofix_cases.foreign_status_cases(sys.modules[__name__])
         errs += books_selfcheck()
         errs += refusals_selfcheck()
         module = sys.modules[__name__]
@@ -7083,6 +7137,7 @@ def checks():
         if said != "deferred" or ("autofix:failed", True) in labelled:
             errs.append(f"a provider 429 read {said} with labels {labelled}, not deferred and unlabelled")
         errs += __import__("pr_autofix_cases").spent_selfcheck(module, labelled)
+        errs += __import__("pr_autofix_cases").main_red_flow_selfcheck(module, labelled)
         # The label clears itself inside attempt(), where it runs: an aged failure row releases the PR
         # and an 11-hour one does not. Delete that branch and the first case reads stopped.
         module.conflicts = lambda pr, push=False: []

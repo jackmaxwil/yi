@@ -1353,6 +1353,201 @@ def free_handoff_selfcheck(m):
     return errs
 
 
+def main_red_selfcheck(m):
+    """#2822, #2823: a fix whose tree fails a gate on an item origin/main fails itself buys no turn, before the first or after a
+    hook refusal; an item of the PR's own, or a gate's advice alone, still goes to the model. The fixtures are #2822's hook
+    refusal (its fixer comment of 2026-12-12 08:32Z) and main's own guardrails at bee8ca2e1, the contributor's identity scrubbed."""
+    errs, tmp = [], m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-main-red-"))
+    hook, main = ((m.STOPS / name).read_text() for name in ("hook-main-red.txt", "main-red.txt"))
+    want = {"fn_size": ["crates/console/src/app/mouse.rs"], "public_surface": ["docs/CHANGELOG.md", "docs/changes/2026-12-07-intake-goes-live.md"]}
+    if m.from_main(hook, lambda: {"guardrails": main}) != want:
+        errs.append(f"#2822's hook refusal read {m.from_main(hook, lambda: {'guardrails': main})} against main's own, not {want}")
+    moved = hook.replace("mouse.rs:171", "mouse.rs:172").replace("live.md:15:", "live.md:14:")
+    if sorted(m.from_main(moved, lambda: {"guardrails": main})) != sorted(want):
+        errs.append("a main item one line lower in the fix's tree read as the PR's own")
+    own = "FAIL public_surface\n  docs/mine.md:3: Someone.Else@corp.example\n" + main.split("\n", 6)[6]
+    if m.from_main(own, lambda: {"guardrails": main}):
+        errs.append(f"a refusal sharing only a gate's advice with main read as main's: {m.from_main(own, lambda: {'guardrails': main})}")
+    # The guard in the repair loop, on the recorded refusal: no turn is bought.
+    calls = []
+    answer = lambda prompt, model, *rest: calls.append(model) or {"summary": "s"}
+    for have, bought in (({"g": main}, 0), ({}, 1)):
+        answer.main, calls[:] = (lambda have=have: have), []
+        try:
+            m.climbed(answer, m.TIERS[0], hook, lambda refused: "fix it", lambda said: None, m.time.time() + 3600, who="the commit hook")
+            got = "returned"
+        except m.MainRed as err:
+            got = err
+        if len(calls) != bought or isinstance(got, m.MainRed) == bool(bought):
+            errs.append(f"the recorded refusal with main's own failures {'known' if have else 'green'} bought {len(calls)} turn(s) and read {got!r}")
+    bare = tmp.parent / (tmp.name + "-remote.git")
+    git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+    advice = ("\n  the mirror would publish these: drop the path in scripts/mirror/exclude.txt, reword"
+              "\n  a commit's message, or substitute the text in replace.txt (docs/FORGE.md, D172)")
+    fn_size = ("import pathlib, sys\nlines = pathlib.Path('crates/console/src/app/mouse.rs').read_text().splitlines()\n"
+               "at = next(i for i, l in enumerate(lines, 1) if l.startswith('fn press'))\nn = len(lines) - at + 1\n"
+               "print(f'FAIL fn_size\\n  crates/console/src/app/mouse.rs:{at} fn press: {n} lines > 150' if n > 150 else 'ok   fn_size')\nsys.exit(n > 150)\n")
+    surface = ("import pathlib, sys\nhits = [f'{p}:{i}: {l[:120]}' for p in sorted(pathlib.Path('docs').rglob('*.md'))\n"
+               "        for i, l in enumerate(p.read_text().splitlines(), 1) if '@corp.example' in l]\n"
+               f"print('FAIL public_surface' + ''.join(f'\\n  {{h}}' for h in hits) + {advice!r} if hits else 'ok   public_surface')\nsys.exit(bool(hits))\n")
+    runner = (f"PY={m.sys.executable}\nfail=0\nrun() {{ \"$@\" || fail=1; }}\nrun \"$PY\" scripts/guardrails/check_fn_size.py\n"
+              "run \"$PY\" scripts/guardrails/check_public_surface.py\nexit $fail\n")
+    press = lambda above, n: "".join(f"// {i}\n" for i in range(above)) + "fn press() {\n" + "    x();\n" * (n - 2) + "}\n"
+    leak = "The identity check compared commit addresses as exact strings, so a commit authored `Someone.Else@corp.example` was refused\n"
+
+    def commit(name, files, base=None):
+        if base:
+            git("checkout", "-q", "-f", "-B", name, base)
+        for path, text in files.items():
+            (tmp / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / path).write_text(text)
+            (tmp / path).chmod(0o755 if path.startswith("scripts/hooks/") else 0o644)
+        git("add", "-A"); git("commit", "-qm", f"Commit {name}"); git("push", "-q", "-f", "origin", name)
+    try:
+        git("init", "-q", "-b", "main")
+        m.sh(tmp.parent, "git", "init", "-q", "--bare", str(bare)); git("remote", "add", "origin", str(bare))
+        commit("main", {"f.txt": "a\n", "crates/console/src/app/mouse.rs": press(2, 20), "docs/x.md": "fine\n",
+                        "scripts/guardrails/check_fn_size.py": fn_size, "scripts/guardrails/check_public_surface.py": surface,
+                        "scripts/guardrails/check_guardrails.sh": runner, "scripts/hooks/pre-commit": "#!/bin/sh\nexec sh scripts/guardrails/check_guardrails.sh\n"})
+        commit("old", {"f.txt": "mine\n"}, "main")
+        commit("own", {"f.txt": "mine\n", "docs/mine.md": "a\nb\nSomeone.Else@corp.example\n"}, "main")
+        commit("main", {"f.txt": "theirs\n", "crates/console/src/app/mouse.rs": press(170, 155),
+                        "docs/changes/2026-12-07-intake-goes-live.md": "\n" * 14 + leak}, "main")
+        commit("new", {"f.txt": "mine\n"}, "main")
+        commit("moved", {"f.txt": "mine\n", "crates/console/src/app/mouse.rs": press(171, 155)}, "main")
+        git("fetch", "-q", "origin")
+
+        def run(ref, kind):
+            asked = []
+
+            def model(prompt, schema, cwd, **_):
+                asked.append(prompt)
+                cwd = m.pathlib.Path(cwd)
+                if "FAIL public_surface" in prompt and (cwd / "docs/mine.md").exists():
+                    (cwd / "docs/mine.md").write_text("a\nb\nc\n")
+                else:
+                    (cwd / "f.txt").write_text(f"resolved {kind} {len(asked)}\n")
+                return {"summary": "resolved", "declined": []}
+            head = m.sh(tmp, "git", "rev-parse", f"origin/{ref}").stdout.strip()
+            rnd = {"n": 3, "verdict": "blocked", "findings": [{"lens": "correctness", "severity": "high", "claim": "say mine", "path": "f.txt", "line": 1}]}
+            try:
+                got = m.fix({"number": 7, "title": "t", "body": "Closes #1.", "head": {"sha": head, "ref": ref}, "base": {"ref": "main"}},
+                            ask=model, root=tmp, kind=kind, rnd=rnd if kind == "findings" else None)
+            except RuntimeError as err:
+                got = err
+            return got, asked
+        # Main's red rides into a merge, and into a head that forked after it, a line lower or not: stopped before any turn.
+        for ref, kind in (("old", "conflict"), ("new", "findings"), ("moved", "findings")):
+            got, asked = run(ref, kind)
+            if asked or not isinstance(got, m.MainRed) or got.gates != {"fn_size": want["fn_size"], "public_surface": [want["public_surface"][1]]}:
+                errs.append(f"a {kind} fix on {ref}, whose tree carries main's own red, asked {len(asked)} turn(s) and read {got!r}")
+        # A head that forked before main went red fails public_surface on its own file alone: the model fixes it, hook repair and all.
+        got, asked = run("own", "findings")
+        if not (isinstance(got, dict) and got["kind"] == "findings") or len(asked) != 2 or "docs/mine.md" not in asked[1]:
+            errs.append(f"a findings fix whose own file fails a gate main fails elsewhere read {got!r} after {len(asked)} turn(s)")
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+        m.shutil.rmtree(bare, ignore_errors=True)
+    return errs
+
+
+def chatter_selfcheck(m):
+    """#2907: a guardrails lane's refusal handed a model a green bot selfcheck's chatter, `error: answer contains no JSON value`
+    and a canned `error[E0308]`, beside its FAIL rows. The fixer runs that lane quiet, as `just check` does, so only failures show."""
+    tmp = m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-chatter-"))
+    chatter = "\n".join(m.STOPS.joinpath("hook-main-red.txt").read_text().splitlines()[9:])
+    (tmp / "just").write_text(f"#!/bin/sh\necho 'FAIL fn_size'\necho '  a.rs:1 fn f: 151 lines > 150'\n"
+                              f"[ \"$2\" = 'guardrails --quiet' ] || cat <<'EOF'\n{chatter}\nEOF\nexit 1\n")
+    (tmp / "just").chmod(0o755)
+    try:
+        with m.mock.patch.dict(m.os.environ, {"PATH": f"{tmp}:{m.os.environ['PATH']}"}):
+            refused = m.lane_failures(tmp, ["guardrails"])[0]
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+    return [] if "FAIL fn_size" in refused and "error" not in refused else [f"a guardrails lane's refusal carried a green gate's chatter: {refused!r}"]
+
+
+def main_red_flow_selfcheck(m, labelled):
+    """What attempt() does with main's own red: a base-red row naming the gates, no label and no retry spent; silence while
+    main still fails one of them, whoever asks, a new try once it passes them all; a person past the retries when it keeps coming back."""
+    errs, posted, notes, pr_review, forge_pr, calls = [], [], [], m.pr_review, m.forge_pr, []
+    pr = {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}], "head": {"sha": "abc", "repo": {"full_name": "o/r"}},
+          "base": {"ref": "main"}}
+    api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
+    red = m.MainRed({"fn_size": ["crates/console/src/app/mouse.rs"], "public_surface": ["docs/x.md"]})
+
+    def fixing(pr, **kw):
+        calls.append(kw["kind"])
+        raise red
+    still = {"main": {"check_fn_size.py": "FAIL fn_size\n  a.rs:1 fn f: 151 lines > 150\n"}}
+    with m.mock.patch.object(forge_pr, "fgj_api", api), m.mock.patch.object(pr_review, "comments", lambda repo, n: notes), \
+            m.mock.patch.object(m, "fix", fixing), m.mock.patch.object(m, "main_fails", lambda root: still["main"]):
+        labelled[:] = []
+        said = m.attempt("o/r", pr, {})
+        if said != "base-red" or ("autofix:failed", True) in labelled or ("autofix", False) not in labelled or len(posted) != 1 \
+                or "verdict=base-red" not in posted[0] or "gates=fn_size,public_surface" not in posted[0] or "waiting on main" not in posted[0]:
+            errs.append(f"main's own red read {said} with labels {labelled}: {posted[-1][:300] if posted else 'no row'!r}")
+        notes.append({"user": {"login": pr_review.BOT}, "body": posted[-1], "created_at": m.ISO(m.time.time() - 60)})
+        if m.attempt("o/r", pr, {}) != "waiting" or len(calls) != 1 or len(posted) != 1:
+            errs.append(f"a head waiting on main's red fixed again ({len(calls)} call(s)) or spoke ({len(posted)} row(s))")
+        if m.misses(notes) or m.stops(notes):
+            errs.append("main's own red counted as a miss or a stop, so a later try climbs or the label stays")
+        still["main"] = {}
+        m.attempt("o/r", pr, {})
+        if len(calls) != 2:
+            errs.append("a head whose main passes the gates it waited on was not tried again")
+        notes[:] = [notes[0]] * (m.RETRIES + 1)
+        if m.attempt("o/r", pr, {}) != "handoff" or "again after" not in posted[-1]:
+            errs.append(f"main's red that keeps coming back around one head was not handed to a person: {posted[-1][:200]!r}")
+    return errs
+
+
+def foreign_status_cases(m):
+    """A `yi/*` status no gate names, the fixer's own `yi/autofix` or one unknown, in any state, moves no reader of a head."""
+    errs, at = [], "2026-11-24T10:00:00Z"
+    base = [{"context": f"pr / gate ({lane}) (pull_request)", "status": status, "description": "Failing after 9m", "updated_at": at}
+            for lane, status in (("lint", "success"), ("test", "failure"), ("guardrails", "pending"))]
+    pr = {"number": 1, "title": "t", "state": "open", "labels": [], "updated_at": at, "head": {"sha": "a" * 40}, "base": {"ref": "main"}}
+
+    def reads(rows):
+        with m.mock.patch.object(m.forge_pr, "fgj_api", lambda *a, **k: {"statuses": rows}):
+            found = m.pr_queue.facts(pr, [], rows, m.pr_review.on_head, {"jack"})
+            return (m.forge_pr.decide(pr, m.forge_pr.job_states(m.forge_pr.as_jobs(rows)), [*m.pr_queue.LANES, "title"], False), found["gate"],
+                    found["since"], m.pr_queue.state_of(found)[0], m.red_lanes("o/r", pr["head"]["sha"]), m.forge_pr.rerun_waits(pr))
+    want = reads(base)
+    for context, status in m.itertools.product((m.FILES_CONTEXT, "yi/unknown"), ("success", "pending", "failure", "error")):
+        if (got := reads([{"context": context, "status": status, "description": "x", "updated_at": "2026-11-24T11:00:00Z"}] + base)) != want:
+            errs.append(f"a {status} `{context}` status moved a reader: {got}, not {want}")
+    return errs
+
+
+def day_sign_selfcheck(m):
+    """The day cap's sign: opened once with the day it names, kept that day, closed by a later day's first pass."""
+    errs, issues = [], []
+
+    def api(method, path, payload=None, timeout=None):
+        if method == "POST":
+            issues.append(dict(payload, number=70 + len(issues), user={"login": m.pr_review.BOT}))
+            return issues[-1]
+        if method == "PATCH" and refused:
+            return {"message": "database is locked"}
+        if method == "PATCH":
+            return issues[int(m.re.search(r"/issues/(\d+)$", path).group(1)) - 70].update(payload) or issues[-1]
+        return [i for i in issues if i.get("state") != "closed"] if "page=1" in path else []
+    refused = False
+    with m.mock.patch.object(m.forge_pr, "fgj_api", api), m.contextlib.redirect_stdout(m.io.StringIO()):
+        steps = (m.day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24"), m.day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24", 59.9),
+                 m.day_sign("o/r", {"area:forge-ci": 9}, "2026-11-24", 60.1), m.day_sign("o/r", {"area:forge-ci": 9}, "2026-11-25"))
+        # A later day whose close of the earlier alarm is refused keeps that one alarm, and opens none beside it.
+        closed, refused = issues[0].pop("state", None), True
+        stale = m.day_sign("o/r", {"area:forge-ci": 9}, "2026-11-26", 60.1)
+    if steps != (False, True, True, False) or closed != "closed" or issues[0]["labels"] != [9]:
+        errs.append(f"the day cap's sign read {steps} over {issues}")
+    if stale or len(issues) != 1:
+        errs.append(f"a refused close of an earlier day's sign read {stale} and left {len(issues)} alarm(s)")
+    return errs
+
+
 def batch_books_selfcheck(m, branch, attempt, landed):
     """#2690, #2691: four misses where a complete fix grew a ratchet by a line or two the fixer may price, and a model turn
     was bought to shrink it, or none was left. The host prices it the first time on every path."""
