@@ -30,7 +30,7 @@ pub fn is_deferred(name: &str) -> bool {
 
 /// The session's own tool table behind `yi://tools`; the handle is live, so a tool registered
 /// after the resolver was built still appears in the index.
-pub(crate) struct SessionToolIndex {
+pub struct SessionToolIndex {
     tools: crate::kernel_tools::ToolsFn,
 }
 
@@ -38,26 +38,26 @@ impl SessionToolIndex {
     pub(crate) fn new(tools: crate::kernel_tools::ToolsFn) -> Self {
         Self { tools }
     }
+
+    pub fn row(definition: &ToolDef) -> crate::fetch::ToolRow {
+        crate::fetch::ToolRow {
+            whole: !is_deferred(&definition.name),
+            name: definition.name.clone(),
+            summary: definition
+                .description
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
 }
 
 impl crate::fetch::ToolIndex for SessionToolIndex {
     fn rows(&self) -> Vec<crate::fetch::ToolRow> {
         (self.tools)()
             .iter()
-            .map(|tool| {
-                let definition = tool.definition();
-                let summary = definition
-                    .description
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
-                crate::fetch::ToolRow {
-                    whole: !is_deferred(&definition.name),
-                    name: definition.name,
-                    summary,
-                }
-            })
+            .map(|tool| Self::row(&tool.definition()))
             .collect()
     }
 }

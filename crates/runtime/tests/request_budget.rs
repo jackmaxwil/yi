@@ -5,6 +5,7 @@ mod upstream;
 use scratch::Scratch;
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use yi_ai::anthropic::{AnthropicOptions, Thinking, build_params};
@@ -96,7 +97,7 @@ const RECORDED_DOCUMENT_FORMATS: [&str; 11] = [
 /// the gate that exists to catch prefix growth, and the surface lock must pin
 /// what a model call can actually name.
 fn session_tool_defs() -> Result<Vec<ToolDef>, Box<dyn Error>> {
-    let (_root, tools) = session_tools()?;
+    let (_root, _, tools, _) = session_tools()?;
     Ok(tools.iter().map(|tool| tool.definition()).collect())
 }
 
@@ -117,9 +118,14 @@ fn recorded_tools(home: &std::path::Path) -> upstream::Tools {
     std::sync::Arc::new(move || yi_runtime::session_tools(false, Some(fixed.clone()), None))
 }
 
-fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
-    use std::sync::Arc;
+type LiveSession = (
+    Scratch,
+    Arc<yi_runtime::SubagentHost>,
+    SessionTools,
+    AgentSession,
+);
 
+fn session_tools() -> Result<LiveSession, Box<dyn Error>> {
     // attach_runtime spawns nothing with prewarm off, but lanes and hooks touch
     // tokio primitives that insist a reactor exists.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -157,7 +163,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
     );
     session.set_shower(Some(std::sync::Arc::new(|_| None)));
     yi_runtime::admission::fix_roomy_sample();
-    yi_runtime::attach_runtime(
+    let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
             compact: Default::default(),
@@ -189,7 +195,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
         },
     );
     let tools = session.tools().to_vec();
-    Ok((root, tools))
+    Ok((root, host, tools, session))
 }
 
 fn tool_defs() -> Result<Vec<ToolDef>, Box<dyn Error>> {
@@ -1252,7 +1258,7 @@ fn described(tools: &[std::sync::Arc<dyn yi_loop::tool::AgentTool>]) -> Vec<Stri
 /// address it names; the edit guide is the grammar file itself, byte for byte.
 #[test]
 fn every_deferred_guide_is_one_read_away() -> TestResult {
-    let (root, tools) = session_tools()?;
+    let (root, _, tools, _) = session_tools()?;
     let mut pointed: Vec<String> = Vec::new();
     for description in described(&tools) {
         for rest in description.split("yi://tools/").skip(1) {
@@ -1315,7 +1321,7 @@ fn every_deferred_guide_body_is_locked() -> TestResult {
     let lock = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tool_guides.txt"),
     )?;
-    let (_, tools) = session_tools()?;
+    let (_, _, tools, _) = session_tools()?;
     let mut moved: Vec<String> = Vec::new();
     let mut pointed = 0;
     for description in described(&tools) {
@@ -1520,7 +1526,7 @@ fn repo() -> std::path::PathBuf {
 /// provider still validates the same keys, and only the prose moves to `yi://tools/<name>`.
 #[test]
 fn a_deferred_tool_keeps_the_shape_the_provider_validates() -> TestResult {
-    let (_, tools) = session_tools()?;
+    let (_, _, tools, _) = session_tools()?;
     let resolver = yi_runtime::fetch::Resolver::new(repo(), yi_runtime::Wall::default());
     for tool in &tools {
         let def = tool.definition();
@@ -1543,7 +1549,7 @@ fn a_deferred_tool_keeps_the_shape_the_provider_validates() -> TestResult {
 /// agrees: a tool that starts deferring undeclared, or a declared name no tool carries, fails.
 #[test]
 fn the_deferred_set_is_the_one_the_census_names() -> TestResult {
-    let (_, tools) = session_tools()?;
+    let (_, _, tools, _) = session_tools()?;
     let resolver = yi_runtime::fetch::Resolver::new(repo(), yi_runtime::Wall::default());
     let mut named: Vec<String> = Vec::new();
     for tool in &tools {
@@ -1570,44 +1576,38 @@ fn the_deferred_set_is_the_one_the_census_names() -> TestResult {
     Ok(())
 }
 
-/// The index names every tool and marks each one whole or shape-only, so the model can see
-/// which tools it must read a guide for.
+/// A live session serves its own `yi://tools`, whole and shape-only, from the table it has now.
 #[test]
-fn the_index_marks_whole_and_shaped_tools() -> TestResult {
-    struct Table(Vec<std::sync::Arc<dyn yi_loop::tool::AgentTool>>);
-    impl yi_runtime::fetch::ToolIndex for Table {
-        fn rows(&self) -> Vec<yi_runtime::fetch::ToolRow> {
-            (self.0.iter())
-                .map(|tool| {
-                    let def = tool.definition();
-                    yi_runtime::fetch::ToolRow {
-                        whole: !yi_runtime::is_deferred(&def.name),
-                        name: def.name,
-                        summary: def
-                            .description
-                            .lines()
-                            .next()
-                            .unwrap_or_default()
-                            .to_owned(),
-                    }
-                })
-                .collect()
-        }
-    }
-    let (_, tools) = session_tools()?;
-    let resolver = yi_runtime::fetch::Resolver::new(repo(), yi_runtime::Wall::default())
-        .with_tool_index(std::sync::Arc::new(Table(tools)));
+fn a_live_session_serves_its_own_tool_index() -> TestResult {
+    let (_, host, tools, session) = session_tools()?;
+    let resolver = host.resolver().ok_or("no resolver")?;
     let text = resolver.fetch(&"yi://tools".parse()?)?.text;
-    let (whole, shaped) = text
-        .split_once("Shape only:")
-        .ok_or("no shape-only section")?;
-    assert!(whole.contains("- read: "), "{text}");
-    for tool in yi_runtime::DEFERRED {
+    let (whole, shaped) = text.split_once("Shape only:").ok_or("no shape-only")?;
+    for def in tools.iter().map(|tool| tool.definition()) {
+        let row = yi_runtime::tools::SessionToolIndex::row(&def);
+        let half = if yi_runtime::is_deferred(&row.name) {
+            shaped
+        } else {
+            whole
+        };
+        let line = format!("- {}: {}\n", row.name, row.summary);
         assert!(
-            shaped.contains(&format!("- {tool}: ")),
-            "{tool} is not marked shape-only:\n{text}"
+            half.contains(&line),
+            "{} is not in its half:\n{text}",
+            row.name
         );
     }
+    let keep = tools.first().cloned().ok_or("no tools")?;
+    session.set_tools(vec![keep.clone()]);
+    let live = resolver.fetch(&"yi://tools".parse()?)?.text;
+    let row = yi_runtime::tools::SessionToolIndex::row(&keep.definition());
+    let line = format!("- {}: {}\n", row.name, row.summary);
+    assert!(live.contains(&line), "{live}");
+    let rows = live.lines().filter(|line| line.starts_with("- ")).count();
+    assert_eq!(rows, 1, "{live}");
+    let gone = tools.iter().find(|tool| tool.definition().name != row.name);
+    let prefix = format!("- {}: ", gone.ok_or("one tool")?.definition().name);
+    assert!(!live.contains(&prefix), "{live}");
     Ok(())
 }
 
@@ -1615,7 +1615,7 @@ fn the_index_marks_whole_and_shaped_tools() -> TestResult {
 /// refusal names nothing, because its description is already whole.
 #[test]
 fn a_deferred_tools_refusal_names_the_address() -> TestResult {
-    let (_, tools) = session_tools()?;
+    let (_, _, tools, _) = session_tools()?;
     let validate = |name: &str, args: Value| -> Result<(), String> {
         let tool = tools
             .iter()
