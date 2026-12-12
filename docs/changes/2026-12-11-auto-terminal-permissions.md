@@ -23,6 +23,15 @@ cut: none crates/runtime/tests/permission_scope.rs
 cut: none crates/runtime/tests/sandbox_seam.rs
 cut: none crates/runtime/tests/session_faux.rs
 cut: none docs/YI_DESIGN.md
+shares: #2885 the runtime tools edit adds one contained-refusal result block, independent of its tools work
+shares: #2869 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2868 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2866 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2865 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2861 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2823 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2822 the YI_DESIGN section 8 rewrite is independent of its documentation edit
+shares: #2817 the YI_DESIGN section 8 rewrite is independent of its documentation edit
 ---
 
 Auto no longer turns uncertainty, a sandbox failure, an unlisted domain or a protected push into a
