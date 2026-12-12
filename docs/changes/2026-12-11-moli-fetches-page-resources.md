@@ -1,4 +1,5 @@
 ---
+version: 0.1432.0
 issue: Refs #2481
 raise: comments +1, crate browser +3, crate runtime +32, tests +33
 cut: crates/runtime/src/browser_host.rs | let origin = yi_browser::Origin::page(html)?; | rewritten as a page served beside the 3x2 PNG's own origin, the only shape where the test can prove the engine fetches the picture
