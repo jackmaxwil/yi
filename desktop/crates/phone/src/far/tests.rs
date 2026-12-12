@@ -27,7 +27,7 @@ use yd_ui::win::{Win, dispatch};
 use crate::root::{init, poll, view};
 use crate::start::{self, FAR};
 
-type Check = Result<(), Box<dyn Error>>;
+pub(super) type Check = Result<(), Box<dyn Error>>;
 
 /// Written by `tools/fixtures/far_sources.py` against `yi serve` on `faux/faux-1`.
 const RECORDED: &str = include_str!("../../../../fixtures/wire/far-sources.jsonl");
@@ -108,7 +108,7 @@ fn project(name: &str) -> Result<PathBuf, Box<dyn Error>> {
 /// The recorded host over a socket pair: `initialize`, then the session's own updates, then each
 /// call answered as the recording answered the same call, in whatever order it comes.
 #[derive(Clone)]
-struct Host {
+pub(super) struct Host {
     hello: Value,
     told: Vec<Value>,
     answers: Vec<(Value, Value)>,
@@ -118,7 +118,16 @@ struct Host {
 
 impl Host {
     fn recorded(at: &Path, far: Option<&str>) -> Result<(Self, Receiver<Value>), Box<dyn Error>> {
-        let text = RECORDED.replace("$PROJECT", &at.display().to_string());
+        Self::replay(RECORDED, at, far)
+    }
+
+    /// The host of any recording whose `$PROJECT` is `at`.
+    pub(super) fn replay(
+        recording: &str,
+        at: &Path,
+        far: Option<&str>,
+    ) -> Result<(Self, Receiver<Value>), Box<dyn Error>> {
+        let text = recording.replace("$PROJECT", &at.display().to_string());
         let frames = text.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
             Ok((row["dir"] == "send", row["frame"].clone()))
@@ -197,10 +206,19 @@ impl Link for Host {
 
 /// The app at phone size joined to `host`, showing the recorded session once the host names it.
 fn joined(host: Host) -> Result<Runtime<Win>, Box<dyn Error>> {
-    let mut app = Runtime::new(init(), view, (390.0, 844.0), Env::new(true, 3.0));
+    joined_as(host, SESSION, (390.0, 844.0))
+}
+
+/// The app of `size` joined to `host`, showing the session its recording made.
+pub(super) fn joined_as(
+    host: Host,
+    session: &str,
+    size: (f32, f32),
+) -> Result<Runtime<Win>, Box<dyn Error>> {
+    let mut app = Runtime::new(init(), view, size, Env::new(true, 3.0));
     app.poll = Some(poll);
     start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
-    let id = ThreadId::new(SESSION);
+    let id = ThreadId::new(session);
     until(&mut app, "the host names the session", |model| {
         model.wire.threads.contains_key(&id)
     })?;
@@ -208,7 +226,7 @@ fn joined(host: Host) -> Result<Runtime<Win>, Box<dyn Error>> {
     Ok(app)
 }
 
-fn until(app: &mut Runtime<Win>, what: &str, done: impl Fn(&Model) -> bool) -> Check {
+pub(super) fn until(app: &mut Runtime<Win>, what: &str, done: impl Fn(&Model) -> bool) -> Check {
     let began = Instant::now();
     loop {
         app.update(|_, _| {});
@@ -223,7 +241,7 @@ fn until(app: &mut Runtime<Win>, what: &str, done: impl Fn(&Model) -> bool) -> C
     }
 }
 
-fn rows(table: Option<&Table>) -> Vec<Row> {
+pub(super) fn rows(table: Option<&Table>) -> Vec<Row> {
     let table = table
         .into_iter()
         .flat_map(|t| (0..t.len()).filter_map(|at| t.get(at)));

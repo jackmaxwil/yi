@@ -1,7 +1,7 @@
 //! Joining a host: the inbox, the wire client over a link, and the sink that carries effects.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -46,6 +46,8 @@ pub struct Running {
     hub: Weak<RefCell<Hub>>,
     /// Whether the shown thread was running at the last settle, so its turn's end is seen.
     busy: bool,
+    /// The watched feeds a window showed a pane of at the last settle, as their sources were told.
+    shown: BTreeSet<FeedId>,
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -103,6 +105,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         inbox: sender.clone(),
         hub: Rc::downgrade(&win.hub),
         busy: false,
+        shown: BTreeSet::new(),
     };
     let config = Config {
         link,
@@ -111,7 +114,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
-            run.host = far.map(|_| far::Host::new(client.asker()));
+            run.host = far.map(|name| far::Host::new(client.asker(), name));
             run.client = Some(client);
         }
         Err(error) => {
@@ -135,21 +138,28 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
 /// Steps what the sink could not step itself, and reads the far feeds again when the window
 /// shows another session or the shown one's turn ends; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
-    let (running, busy) = match win.hub.try_borrow() {
+    let (running, busy, open) = match win.hub.try_borrow() {
         Ok(hub) => {
             let thread = shown::thread(&hub, MAIN);
             let busy = thread.is_some_and(|thread| !matches!(thread.state, Run::Idle { .. }));
+            let grid = &hub.model.grid;
+            let open = far::WATCHED.iter().filter(|(_, kind)| {
+                let mut panes = grid.panes.iter().filter(|pane| pane.kind == *kind);
+                panes.any(|pane| grid.window_of(pane.id).is_some())
+            });
             (
                 hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
                 busy,
+                open.map(|(feed, _)| *feed).collect::<BTreeSet<_>>(),
             )
         }
-        Err(_) => (None, false),
+        Err(_) => (None, false, BTreeSet::new()),
     };
     if let Some(run) = &running
         && let Ok(mut run) = run.try_borrow_mut()
     {
         run.follow(busy);
+        run.watch(open);
     }
     let pending = running
         .and_then(|run| Some(std::mem::take(&mut run.try_borrow_mut().ok()?.pending)))
@@ -223,6 +233,22 @@ impl Running {
         self.pending.push(Msg::Feed(feed, status));
     }
 
+    /// Tells each watched feed's source when a window starts or stops showing a pane of it, so
+    /// the host is read on a timer only while someone looks. A source never started is not
+    /// started to be told nobody looks.
+    fn watch(&mut self, open: BTreeSet<FeedId>) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        for (feed, _) in far::WATCHED {
+            let (was, now) = (self.shown.contains(&feed), open.contains(&feed));
+            if let (true, Some(run)) = (was != now, far::source(feed)) {
+                self.ask(host.clone(), feed, run, SourceCmd::Seen(now));
+            }
+        }
+        self.shown = open;
+    }
+
     /// Reads the far feeds again for a session newly shown in the same folder, which sent no new
     /// folder, and once the shown session's turn ends, for what the turn changed.
     fn follow(&mut self, busy: bool) {
@@ -232,7 +258,10 @@ impl Running {
             .as_ref()
             .is_some_and(|host| host.aim(self.shown()));
         if ended || moved {
-            for feed in [FILES, CHANGES] {
+            for feed in [FILES, CHANGES]
+                .into_iter()
+                .chain(far::WATCHED.map(|(feed, _)| feed))
+            {
                 if let Some(tx) = self.sources.get(&feed) {
                     tx.try_send(SourceCmd::Refresh).ok();
                 }

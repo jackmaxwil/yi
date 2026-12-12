@@ -31,6 +31,7 @@ fn unit(url: &Url) -> &'static str {
     match url.scheme() {
         Scheme::Local => "bytes",
         Scheme::History => "entries",
+        Scheme::External(scheme) if scheme == super::host::LOG => "bytes",
         _ => "chars",
     }
 }

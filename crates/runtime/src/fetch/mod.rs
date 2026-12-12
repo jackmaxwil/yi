@@ -1,11 +1,13 @@
 mod docs;
 mod grep;
+mod host;
 mod job;
 mod log;
 mod read;
 mod schemes;
 mod transcripts;
 
+pub use host::{LOG_PAGE, LOG_TAIL, MAX_CONTAINERS, MAX_SERVICES};
 pub use job::job_output;
 
 use std::path::{Path, PathBuf};
@@ -442,7 +444,8 @@ const TREE: &str = "tree";
 const DOCS: &str = "yi";
 const JOB: &str = "job";
 /// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
-pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
+pub(crate) const OWN_SCHEMES: [&str; 6] =
+    [FAMILY, TREE, DOCS, host::LOG, host::DOCKER, host::SERVICE];
 
 /// Invariant: read-only, always — there is no write path through a URL; every
 /// effect stays a tool call under permission.
@@ -670,9 +673,11 @@ impl Resolver {
             Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
                 self.resolve_tree_rows(url, page)
             }
+            Scheme::External(scheme) if scheme == host::LOG => self.resolve_log(url, page),
             _ if page.is_some() => Err(FetchError::BadAddress {
                 url: url.to_string(),
-                detail: "offset and limit page local://, history:// and kernel:// only".to_owned(),
+                detail: "offset and limit page local://, history://, kernel:// and log:// only"
+                    .to_owned(),
             }),
             Scheme::Plan => whole(self.resolve_plan(url)),
             Scheme::Agent => whole(self.resolve_agent(url)),
@@ -683,6 +688,8 @@ impl Resolver {
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
             Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
+            Scheme::External(scheme) if scheme == host::DOCKER => whole(self.resolve_docker(url)),
+            Scheme::External(scheme) if scheme == host::SERVICE => whole(self.resolve_service(url)),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),

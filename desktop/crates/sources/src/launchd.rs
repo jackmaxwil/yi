@@ -165,7 +165,7 @@ fn parse_disabled(text: &str) -> BTreeSet<String> {
 }
 
 /// The last exit status as a sentence: a signal by name, an exit code as a number.
-fn exit_words(status: i32) -> Option<String> {
+pub fn exit_words(status: i32) -> Option<String> {
     let signal = status.unsigned_abs();
     let name = SIGNALS
         .get(usize::try_from(signal).ok()?)

@@ -2758,6 +2758,44 @@ fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
     client.finish()
 }
 
+/// A far client's Logs pane reads the host's worker log as an address: whole under a header that
+/// names the file's size, or paged by byte, and any other name under `log://` is refused by name.
+#[test]
+fn a_far_client_reads_the_hosts_worker_log_by_address() -> TestResult {
+    let dir = temp_dir("read-log")?;
+    std::fs::create_dir_all(dir.join("home/.yi"))?;
+    std::fs::write(dir.join("home/.yi/daemon.worker.log"), "one\ntwo\nthree\n")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut read = |id: &str, address: &str, page: Value| -> Result<Value, Box<dyn Error>> {
+        let mut asked = json!({"sessionId": session_id, "address": address});
+        asked
+            .as_object_mut()
+            .ok_or("params")?
+            .extend(page.as_object().cloned().unwrap_or_default());
+        let frames = client.request(id, "_yi/read", asked)?;
+        Ok(frames.last().ok_or("no reply")?.clone())
+    };
+    let whole = read("3", "log://worker", json!({}))?;
+    assert_eq!(
+        whole["result"]["text"], "log worker · daemon.worker.log · 14 bytes\none\ntwo\nthree\n",
+        "{whole}"
+    );
+    let page = read("4", "log://worker", json!({"offset": 5, "limit": 4}))?;
+    assert_eq!(
+        page["result"]["text"], "two\n\n[more from offset 9; offset and limit count bytes here]",
+        "{page}"
+    );
+    assert_eq!(page["result"]["next"], 9, "{page}");
+    let other = read("5", "log://daemon", json!({}))?;
+    let refused = other["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("the worker's log is log://worker"),
+        "{other}"
+    );
+    client.finish()
+}
+
 /// The `read` result recorded in tui fixture session 01a129b6, its text repeated past `bytes`.
 fn recorded_result(bytes: usize) -> Result<yi_types::message::AgentMessage, Box<dyn Error>> {
     let result = crate::recorded_read::recorded_read(|t| t.repeat(bytes / t.len().max(1) + 1));
