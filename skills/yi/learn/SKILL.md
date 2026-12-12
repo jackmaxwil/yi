@@ -34,7 +34,8 @@ description: >
    `{"patch": "<unified diff against Yi's repository>", "target": "<what it should change, one line>", "quote": "<the backing line>", "entry": "history://self/<id>"}`.
    A variant with no patch (the session ran outside Yi's repository) keeps
    `"patch": ""`; the refine round skips it and a person reads it. The queue
-   holds 64 rows: if it already does, write none and say so.
+   holds 64 rows: if it already does, write none and say so. The unblock
+   skill writes this same row, mid-session, for a fault in Yi it cannot fix.
 5. Reply with what was saved, what was queued and what was dropped, one line each.
 
 **Recover**

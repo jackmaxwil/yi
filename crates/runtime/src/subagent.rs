@@ -18,6 +18,7 @@ use crate::session::AgentSession;
 use self::report::{child_entry, note};
 
 mod build;
+mod invoke;
 mod memo;
 pub(crate) mod tree;
 pub use build::{Fork, Isolation};

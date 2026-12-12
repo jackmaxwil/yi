@@ -175,3 +175,16 @@ fn a_provider_typo_refuses_at_load_naming_the_key() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with `yi.source` refused as an unknown key, which fails the whole config at load.
+#[test]
+fn the_source_of_yi_itself_is_a_config_key() -> Result<(), Box<dyn std::error::Error>> {
+    let config: UserConfig = serde_json::from_str(r#"{"yi": {"source": "~/Development/yi"}}"#)?;
+    let source = config.yi.and_then(|yi| yi.source);
+    assert_eq!(source.as_deref(), Some("~/Development/yi"));
+    let refused = serde_json::from_str::<UserConfig>(r#"{"yi": {"sauce": "x"}}"#)
+        .err()
+        .ok_or("taken")?;
+    assert!(refused.to_string().contains("sauce"), "{refused}");
+    Ok(())
+}
