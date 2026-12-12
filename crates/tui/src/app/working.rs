@@ -5,16 +5,32 @@ use crate::cell::{TaskStatus, ToolStatus};
 use crate::motion::TabMark;
 
 impl App {
+    /// Incident: `/compact` in an idle session reports its wait with no turn running, and the
+    /// display drew nothing until it finished, so a slow compaction looked like a dropped command.
+    pub fn condensing(&self) -> bool {
+        !self.running
+            && matches!(
+                self.wait.as_ref().map(|(wait, _)| wait),
+                Some(yi_types::event::Wait::Compaction { .. })
+            )
+    }
+
+    /// Whether a frame timer is owed: a turn, a running child, or work the row is timing.
+    pub fn animating(&self) -> bool {
+        self.running
+            || self.wait.is_some()
+            || self
+                .tasks
+                .values()
+                .any(|state| state.cell.status == TaskStatus::Running)
+    }
+
     pub fn working_label(&self) -> Option<String> {
         let state = self.orb_state()?;
-        let waiting = self
-            .wait
-            .as_ref()
-            .filter(|_| self.running)
-            .map(|(wait, since)| {
-                let now = self.clock.now();
-                crate::pen::wait_label(wait, *since, now, &self.selection.model.provider)
-            });
+        let waiting = self.wait.as_ref().map(|(wait, since)| {
+            let now = self.clock.now();
+            crate::pen::wait_label(wait, *since, now, &self.selection.model.provider)
+        });
         Some(waiting.unwrap_or_else(|| state.label().to_owned()))
     }
 
@@ -24,6 +40,9 @@ impl App {
             Some(Bottom::Approval(..) | Bottom::Question(..))
         ) {
             return Some(OrbState::Listening);
+        }
+        if self.condensing() {
+            return Some(OrbState::Condensing);
         }
         if !self.running {
             return self.armed_wait.then_some(OrbState::Awaiting);
@@ -115,8 +134,14 @@ impl App {
             Some(OrbState::Listening) => TabMark::Attention,
             Some(_) => TabMark::Working,
         };
-        let elapsed = self.clock.since(self.turn_started);
-        let title = crate::motion::tab_title(&self.base_title, mark, elapsed);
+        let started = if self.condensing() {
+            self.wait
+                .as_ref()
+                .map_or(self.turn_started, |(_, since)| *since)
+        } else {
+            self.turn_started
+        };
+        let title = crate::motion::tab_title(&self.base_title, mark, self.clock.since(started));
         (title != self.shown_title).then(|| {
             self.shown_title.clone_from(&title);
             title

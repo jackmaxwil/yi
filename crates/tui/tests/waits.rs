@@ -51,7 +51,38 @@ fn update(event: AssistantMessageEvent) -> AgentEvent {
     }
 }
 
-/// Dies with the waits unnamed: a provider's backoff, a compaction and a kernel boot all read
+/// Dies with a manual `/compact` silent: the session reports the wait, but with no turn running
+/// the screen drew nothing until the compaction finished.
+#[test]
+fn a_manual_compact_draws_its_working_line_with_no_turn_running() -> TestResult {
+    let mut app = App::new(
+        TuiOptions {
+            session_name: "waits".to_owned(),
+            ..common::options()
+        },
+        Theme::new(ColorTier::TrueColor, true),
+        yi_tui::keymap::default_keymap(),
+        80,
+    );
+    assert!(!app.is_running(), "the case under test has no turn");
+    app.reduce_agent(AgentEvent::Wait {
+        wait: Some(Wait::Compaction { tokens: 103_212 }),
+    });
+    assert_eq!(app.orb_state(), Some(OrbState::Condensing));
+    assert!(app.animating(), "the elapsed seconds never tick");
+    let shown = screen(&mut app);
+    assert!(
+        !shown.contains("[esc]"),
+        "the row offered an interrupt no key can perform off a turn"
+    );
+    assert!(shown.contains("Condensing · 103K tokens · 0 s"), "{shown}");
+    app.reduce_agent(AgentEvent::Wait { wait: None });
+    assert_eq!(app.orb_state(), None);
+    let shown = screen(&mut app);
+    assert!(!shown.contains("Condensing"), "{shown}");
+    Ok(())
+}
+
 /// "Working…" or "Waiting…", however long they held the turn.
 #[test]
 fn each_wait_names_its_cause_and_puts_its_own_state_on_the_orb() -> TestResult {
