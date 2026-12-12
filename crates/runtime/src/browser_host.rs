@@ -388,19 +388,36 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with any lever unreachable on the real engine: a file page opened past the sandbox, a raw
-    /// method's answer lost, a page script error unreported, or a closed page still listed.
+    /// A 3x2 PNG as Pillow writes it: the size a page's picture decodes to only when the resource is fetched.
+    const PICTURE_PNG: [u8; 78] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00, 0x12,
+        0x16, 0xf1, 0x4d, 0x00, 0x00, 0x00, 0x15, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x3c,
+        0x21, 0x27, 0xc7, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc4, 0x00, 0x03, 0x00, 0x13, 0x2e,
+        0x01, 0x08, 0xdb, 0x1b, 0x58, 0xa2, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+        0x42, 0x60, 0x82,
+    ];
+    /// Dies with any lever unreachable on the real engine: a file page, a raw method's answer, a
+    /// page's picture never fetched, or a closed page still listed.
+    /// closed page still listed.
     #[test]
     #[ignore = "tier-2 journey: `just journeys`"]
     fn a_cell_drives_a_real_page_through_any_cdp_method() -> TestResult {
         let home = PathBuf::from(std::env::var("HOME")?);
         let yi = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/yi");
-        let html = "<!doctype html><body><button id=b onclick=\"document.title='hit'\">Go</button>\
-                    <script>setTimeout(()=>missing(),10)</script></body>";
-        let origin = yi_browser::Origin::page(html)?;
+        let picture = std::env::temp_dir().join(format!("yi-picture-{}.png", std::process::id()));
+        std::fs::write(&picture, PICTURE_PNG)?;
+        let served = yi_browser::Origin::serve(&picture)?;
+        let html = format!(
+            "<!doctype html><body><button id=b onclick=\"document.title='hit'\">Go</button>\
+             <img id=picture src=\"{}\">\
+             <script>setTimeout(()=>missing(),10)</script></body>",
+            served.url()
+        );
+        let page_file = yi_browser::page_file(&html)?;
+        let origin = yi_browser::Origin::serve(&page_file)?;
         let pages: Shared = Arc::default();
-        let file =
-            map(json!({"url": format!("file://{}", yi_browser::page_file(html)?.display())}));
+        let file = map(json!({"url": format!("file://{}", page_file.display())}));
         assert!(
             open(&pages, (&home, &yi), &file).is_err(),
             "a file read past the sandbox"
@@ -423,6 +440,20 @@ mod tests {
             json!({"expression": "document.getElementById('b').click(); document.title", "returnByValue": true}),
         )?;
         assert_eq!(click["result"]["result"]["value"], "hit");
+        let mut drawn = 0;
+        for _ in 0..100 {
+            let seen = ask(
+                "Runtime.evaluate",
+                json!({"expression": "document.getElementById('picture').naturalWidth",
+                       "returnByValue": true}),
+            )?;
+            drawn = seen["result"]["result"]["value"].as_u64().unwrap_or(0);
+            if drawn > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(drawn, 3, "the page's PNG never decoded");
         let shot = ask(
             "Page.captureScreenshot",
             json!({"format": "png", "clip": {"x": 0, "y": 0, "width": 400, "height": 200, "scale": 0.5}}),
@@ -444,6 +475,7 @@ mod tests {
         assert!(!errors.is_empty(), "{seen:?}");
         close(&pages, &map(json!({"page": page})))?;
         assert_eq!(list(&pages)?["pages"], json!([]));
+        std::fs::remove_file(&picture)?;
         Ok(())
     }
 }
