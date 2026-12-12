@@ -1,5 +1,4 @@
 ---
-issue: Refs #2201
 raise: tests +76, crate cli +33, crate types +6
 ledger+: custom providers | model discovery runs off the worker's request loop, so an unreachable provider does not hold up session/new or session/list
 ---
