@@ -27,6 +27,8 @@ use yd_ui::win::{Win, dispatch};
 use crate::root::{init, poll, view};
 use crate::start::{self, FAR};
 
+mod terminal;
+
 type Check = Result<(), Box<dyn Error>>;
 
 /// Written by `tools/fixtures/far_sources.py` against `yi serve` on `faux/faux-1`.

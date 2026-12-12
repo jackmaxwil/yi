@@ -70,6 +70,7 @@ impl Supervisor {
     }
 
     pub(super) fn tell_exited(&mut self, root: &str) {
+        self.pty_end_root(root);
         let owed: Vec<Envelope> = (self.sessions.values_mut())
             .filter(|entry| entry.root == root)
             .flat_map(|entry| std::mem::take(&mut entry.owed))

@@ -20,6 +20,7 @@ mod mail;
 mod manage;
 mod peer;
 mod pending;
+mod pty;
 mod replay;
 use client::{Origin, spawn_client};
 mod settings;
@@ -294,6 +295,7 @@ pub(crate) struct Supervisor {
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
     peers: Option<peer::Peers>,
+    terminals: pty::Terminals,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
@@ -533,6 +535,7 @@ impl Supervisor {
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
             "_yi/unpair" => self.unpair(client, id, &frame),
+            method if self.pty(client, id.as_ref(), method, &frame) => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -931,6 +934,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            terminals: pty::Terminals::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -1068,6 +1072,7 @@ mod tests {
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            terminals: pty::Terminals::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {

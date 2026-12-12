@@ -78,6 +78,7 @@ mod secret_verbs;
 mod secret_wire;
 mod serve_daemon;
 mod serve_handover;
+mod serve_pty;
 mod serve_signals;
 mod tool_import;
 mod tui_cells;

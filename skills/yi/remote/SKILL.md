@@ -28,3 +28,13 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   model's `read` takes (`local://src/lib.rs`; `local://.` lists the workspace, folders first with a
   `/`) under that session's wall and the same permission decision as the model's `read`, which never asks a far client: a read that would ask is refused, naming why. Past 51,200 bytes the text ends in the
   model's `[…]` cut row, and `next` is the `offset` that reads on.
+- A client attached to a session may run the person's own shell on the host, in that session's
+  folder: `_yi/pty_open {sessionId, terminalId?, cols, rows, after?}` answers `{terminalId, seq}`,
+  then `_yi/pty_input {sessionId, terminalId, data}` (base64), `_yi/pty_resize` and
+  `_yi/pty_close`; output arrives as `_yi/pty {sessionId, terminalId, seq, data, gap?, ended?}`,
+  `seq` counting the shell's bytes. It is the person's shell, outside the sandbox, and no tool:
+  the agent cannot open, read or type into it. A dropped link leaves it running; open again with
+  the same `terminalId` and `after` to read on, and a `gap` says how many bytes fell out of the
+  256 KiB the host keeps. Refused (-32002) for a client not attached to the session (resume it
+  first) and for a fifth shell on one session (close one). Closing or deleting the session, its
+  worker exiting, or stopping the daemon ends its shells and their foreground jobs.
