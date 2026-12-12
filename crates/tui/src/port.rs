@@ -726,6 +726,8 @@ impl App {
                 }
             }
             Reply::Fresh { name } => {
+                self.todos = None;
+                self.dropped_at.clear();
                 self.options.session_name = name;
                 self.spent = crate::status::Money::default();
                 self.session_tokens = crate::status::TokenTally::default();
@@ -804,6 +806,7 @@ impl App {
         if let Answer::Now(reply) = port.history() {
             self.apply(*reply);
         }
+        self.replay_todos(port);
         if let Some(stats) = port.ledger() {
             self.seed_ledger(&stats);
         }
@@ -868,6 +871,7 @@ pub fn tick(
     events: &std::sync::mpsc::Receiver<crate::app::UiEvent>,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<crate::app::Command>,
 ) {
+    app.expire_drops();
     app.poll_assist();
     app.poll_manage();
     app.poll_suggest(cmd_tx);
