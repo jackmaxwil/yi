@@ -101,7 +101,16 @@ fn earlier() -> Result<Vec<TodoPhase>, Box<dyn Error>> {
 }
 
 fn panel(list: &TodoList, refusal: Option<&Change>, width: usize) -> Vec<String> {
-    let lines = yi_tui::planpanel::lines(list, refusal, width, &theme());
+    panel_at(list, refusal, width, yi_tui::planpanel::Drops::Fresh)
+}
+
+fn panel_at(
+    list: &TodoList,
+    refusal: Option<&Change>,
+    width: usize,
+    drops: yi_tui::planpanel::Drops,
+) -> Vec<String> {
+    let lines = yi_tui::planpanel::lines(list, refusal, width, &theme(), drops);
     common::flat_trimmed(&lines)
 }
 
@@ -477,6 +486,269 @@ fn a_dropped_row_of_an_open_group_says_why() -> TestResult {
     Ok(())
 }
 
+/// Dies with a bulk drop holding the screen: past two rows the panel names what it kept and the
+/// call that lists the rest, and once the drop is no longer news the rows go and the count stays.
+#[test]
+fn a_bulk_drop_stops_at_two_rows_and_closes_on_its_own() -> TestResult {
+    let mut items = fix(0, TodoStateName::Pending)?;
+    for at in 0..5_usize {
+        let mut gone = row(
+            format!("Close step {at} of the old list").as_str(),
+            TodoStateName::Abandoned,
+        )?;
+        gone.note = Some(Note::new(format!("Waits on step {at}"))?);
+        items.push(gone);
+    }
+    let list = list(vec![phase("Fix", items)?]);
+    let shown = panel(&list, None, 120);
+    assert_eq!(
+        shown.iter().filter(|row| row.contains("Dropped")).count(),
+        2,
+        "{shown:#?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.contains("[…] 2 of 5 dropped · drops cap 2 · /plantree")),
+        "{shown:#?}"
+    );
+    let closed = panel_at(&list, None, 120, yi_tui::planpanel::Drops::Closed);
+    assert_eq!(
+        closed.iter().filter(|row| row.contains("Dropped")).count(),
+        0,
+        "{closed:#?}"
+    );
+    assert!(
+        closed
+            .iter()
+            .any(|row| row.contains("[…] 0 of 5 dropped · closed after 5s · /plantree")),
+        "{closed:#?}"
+    );
+    assert_eq!(
+        closed.len(),
+        2,
+        "a closed drop costs the header one row: {closed:#?}"
+    );
+    Ok(())
+}
+
+/// Dies with the window off by a moment: a drop keeps its rows until `DROPS_FOR` and never past
+/// it, and a list that arrived before this frame keeps none.
+#[test]
+fn dropped_rows_close_at_the_window() {
+    use std::time::Duration;
+
+    use yi_tui::planpanel::{DROPS_FOR, Drops, drops_state};
+
+    assert_eq!(
+        drops_state(None),
+        Drops::Closed,
+        "a replayed list has no window"
+    );
+    assert_eq!(
+        drops_state(Some(Duration::from_millis(1))),
+        Drops::Fresh,
+        "a drop a moment old is news"
+    );
+    assert_eq!(
+        drops_state(Some(DROPS_FOR.saturating_sub(Duration::from_millis(1)))),
+        Drops::Fresh,
+        "the last moment of the window still shows the rows"
+    );
+    assert_eq!(
+        drops_state(Some(DROPS_FOR)),
+        Drops::Closed,
+        "at the window the rows are gone"
+    );
+}
+
+#[test]
+fn a_drop_closes_on_the_clock_with_no_input() -> TestResult {
+    use std::time::{Duration, Instant};
+
+    use yi_tui::motion::Clock;
+    use yi_tui::planpanel::{DROPS_FOR, Drops};
+
+    let mut items = fix(0, TodoStateName::Pending)?;
+    let mut gone = row("Close step 1 of the old list", TodoStateName::Abandoned)?;
+    gone.note = Some(Note::new("Waits on step 1".to_owned())?);
+    items.push(gone);
+    let todos = list(vec![phase("Fix", items)?]);
+    let mut app = common::app();
+    app.set_clock(Clock::Fixed(Instant::now()));
+    app.sync_port(Some(&common::ListPort {
+        todos: Some(todos),
+        ..Default::default()
+    }));
+    assert_eq!(
+        app.drops(),
+        Drops::Fresh,
+        "a list that just moved shows its drops"
+    );
+    assert_eq!(
+        app.drops_wake(),
+        DROPS_FOR,
+        "the frame wakes at the window's end"
+    );
+    app.advance_clock(DROPS_FOR.saturating_sub(Duration::from_millis(1)));
+    assert_eq!(
+        app.drops(),
+        Drops::Fresh,
+        "a moment before the window the rows stay"
+    );
+    assert_eq!(
+        app.drops_wake(),
+        Duration::from_millis(1),
+        "one moment left to the close"
+    );
+    app.advance_clock(Duration::from_millis(1));
+    assert_eq!(
+        app.drops(),
+        Drops::Closed,
+        "the window is out with no key pressed"
+    );
+    assert_eq!(
+        app.drops_wake(),
+        Duration::MAX,
+        "an idle screen is not polled"
+    );
+    Ok(())
+}
+#[test]
+fn replayed_drops_are_closed() -> TestResult {
+    let todos = list(vec![phase(
+        "Fix",
+        vec![
+            row("working", TodoStateName::Pending)?,
+            row("old drop", TodoStateName::Abandoned)?,
+        ],
+    )?]);
+    let mut port = common::ListPort {
+        todos: Some(todos),
+        ..Default::default()
+    };
+    let mut app = common::app();
+    app.load_history(&mut port);
+    app.sync_port(Some(&port));
+    assert_eq!(
+        app.drops(),
+        yi_tui::planpanel::Drops::Closed,
+        "replayed drops are not new"
+    );
+    Ok(())
+}
+#[test]
+fn independent_drop_windows() -> TestResult {
+    use std::time::{Duration, Instant};
+    use yi_tui::motion::Clock;
+    use yi_tui::planpanel::DROPS_FOR;
+    use yi_types::todo::TodoId;
+
+    let mut running = row("working", TodoStateName::Pending)?;
+    running.id = Some(TodoId::minted(1));
+    let mut old = row("old drop", TodoStateName::Abandoned)?;
+    old.id = Some(TodoId::minted(2));
+    let mut later = row("new drop", TodoStateName::Pending)?;
+    later.id = Some(TodoId::minted(3));
+    let mut port = common::ListPort {
+        todos: Some(list(vec![phase("Fix", vec![running, old, later])?])),
+        ..Default::default()
+    };
+    let mut app = common::app();
+    app.set_clock(Clock::Fixed(Instant::now()));
+    app.sync_port(Some(&port));
+    app.advance_clock(Duration::from_secs(4));
+    if let Some(todos) = &mut port.todos {
+        todos.for_each_mut(|item| {
+            if item.label.as_str() == "working" {
+                item.state = TodoState::Running {
+                    by: AgentId::owner(),
+                };
+            }
+        });
+    }
+    app.sync_port(Some(&port));
+    assert_eq!(
+        app.drops_wake(),
+        Duration::from_secs(1),
+        "unrelated moves do not extend the old drop"
+    );
+    app.advance_clock(Duration::from_secs(1));
+    let (_events_tx, events) = std::sync::mpsc::channel();
+    let (commands, _commands_rx) = yi_tui::app::command_channel();
+    let mut phase = 0;
+    app.take_redraw(&mut phase);
+    yi_tui::tick(&mut app, &mut port, &events, &commands);
+    assert!(
+        app.take_redraw(&mut phase),
+        "expiry requests a frame without input"
+    );
+    let todos = port.todos.as_ref().ok_or("missing list")?;
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  old drop")),
+        "{shown:?}"
+    );
+    if let Some(todos) = &mut port.todos {
+        todos.for_each_mut(|item| {
+            if item.label.as_str() == "new drop" {
+                item.state = TodoState::Abandoned;
+            }
+        });
+    }
+    app.sync_port(Some(&port));
+    let todos = port.todos.as_ref().ok_or("missing list")?;
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  old drop")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|line| line.contains("Dropped  new drop")),
+        "{shown:?}"
+    );
+    assert_eq!(app.drops_wake(), DROPS_FOR);
+    app.advance_clock(DROPS_FOR);
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  new drop")),
+        "{shown:?}"
+    );
+    assert_eq!(app.drops_wake(), Duration::MAX);
+    let update = |port: &mut common::ListPort, label: &str, state: TodoState| {
+        if let Some(todos) = &mut port.todos {
+            todos.for_each_mut(|item| {
+                if item.label.as_str() == label {
+                    item.state = state.clone();
+                }
+            });
+        }
+    };
+    update(&mut port, "old drop", TodoState::Pending);
+    update(&mut port, "new drop", TodoState::Pending);
+    app.sync_port(Some(&port));
+    update(&mut port, "old drop", TodoState::Abandoned);
+    app.sync_port(Some(&port));
+    app.advance_clock(Duration::from_secs(3));
+    update(&mut port, "new drop", TodoState::Abandoned);
+    app.sync_port(Some(&port));
+    assert_eq!(app.drops_wake(), Duration::from_secs(2));
+    app.advance_clock(Duration::from_secs(2));
+    let todos = port.todos.as_ref().ok_or("missing list")?;
+    let shown = panel_at(todos, None, 120, app.drops());
+    assert!(
+        !shown.iter().any(|line| line.contains("Dropped  old drop")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|line| line.contains("Dropped  new drop")),
+        "{shown:?}"
+    );
+    assert_eq!(app.drops_wake(), Duration::from_secs(3));
+    app.advance_clock(Duration::from_secs(3));
+    assert_eq!(app.drops_wake(), Duration::MAX);
+    Ok(())
+}
 /// Dies with the panel's step left on screen after the refusal is answered: a later plan call
 /// that refuses nothing clears it from the screen a session draws.
 #[test]

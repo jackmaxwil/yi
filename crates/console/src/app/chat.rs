@@ -371,6 +371,9 @@ impl App {
         for chat in self.state.chats_mut(id) {
             if replay.child.is_none() {
                 chat.port.absorb_replay(replay, entries.clone());
+                if replay.from == 0 {
+                    chat.app.replay_todos(&chat.port);
+                }
             }
             if let Some(stats) = replay.stats.as_ref().filter(|_| replay.child.is_none()) {
                 chat.app.seed_ledger(stats);
