@@ -143,9 +143,9 @@ def check_02_signatures(case: Case) -> Any:
 
 
 def check_03_identities(case: Case) -> Any:
-    emails = set(case.contributor["emails"])
+    emails = {email.casefold() for email in case.contributor["emails"]}
     for commit in case.commits:
-        if commit.author not in emails or commit.committer not in emails:
+        if commit.author.casefold() not in emails or commit.committer.casefold() not in emails:
             return refusal("identity", f"commit {commit.sha} author '{commit.author}' or committer '{commit.committer}' is not pinned to {case.login}")
     return ALLOW
 
