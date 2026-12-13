@@ -1,4 +1,4 @@
-use crate::user_config::{config, configured_mode, configured_model};
+use crate::user_config::{config, configured_mode, configured_mode_name, configured_model};
 use crate::{debug, stats};
 use yi_runtime::wall::table::Effect;
 use yi_types::model::{Effort, UnknownEffort};
@@ -22,7 +22,10 @@ pub(crate) struct Args {
     pub(crate) no_deltas: bool,
     pub(crate) no_tools: bool,
     pub(crate) mode: yi_runtime::PermissionMode,
+    /// `--yolo`, `--auto` or `--confirm`: the mode outranks a resumed session's own.
     pub(crate) mode_pinned: bool,
+    /// A mode named on the command line or in `permissions.mode`: this run started in it.
+    pub(crate) mode_explicit: bool,
     pub(crate) tls_host: Option<String>,
     pub(crate) allow_write: Vec<String>,
     pub(crate) scope: Vec<String>,
@@ -715,6 +718,7 @@ pub(super) fn parse_from(
         no_tools,
         mode: mode.unwrap_or_else(configured_mode),
         mode_pinned: mode.is_some(),
+        mode_explicit: mode.is_some() || configured_mode_name().is_some(),
         tls_host,
         allow_write,
         scope,

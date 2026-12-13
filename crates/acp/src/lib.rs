@@ -37,7 +37,9 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
-use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
+use yi_runtime::{
+    AgentSession, Asker, Shower, SubagentHost, pickable_models_offline, select_model,
+};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
@@ -85,7 +87,7 @@ pub struct AcpOptions {
     pub agent_version: String,
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
-    pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    pub defaults: Arc<dyn Fn() -> Result<Option<SessionDefaults>, String> + Send + Sync>,
     /// Asked as each session opens: what it must say first about how this worker started.
     pub notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
@@ -161,7 +163,7 @@ struct AcpState {
     opened: crate::turn::Opened,
     lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
-    defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    defaults: Arc<dyn Fn() -> Result<Option<SessionDefaults>, String> + Send + Sync>,
     notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     build: SessionBuilder,
     admit: Admit,
@@ -196,7 +198,7 @@ fn options_for(
     mode: &str,
 ) -> Vec<acp::SessionConfigOption> {
     let choice = |value: String, name: String| acp::SessionConfigSelectOption::new(value, name);
-    let mut offered = pickable_models(model);
+    let mut offered = pickable_models_offline(model);
     if offered.is_empty() {
         offered.push(model.clone());
     }
@@ -235,26 +237,6 @@ fn options_for(
 }
 
 impl AcpState {
-    fn attach(&mut self, store: &SharedSession) -> Result<String, String> {
-        let session_id = lock_session(store).metadata().id.clone();
-        let asker = bridge_asker(
-            session_id.clone(),
-            Arc::clone(&self.sink),
-            Arc::clone(&self.pending),
-        );
-        let built = {
-            let _span = yi_types::trace::span("acp.build_session");
-            let words = self.launched.get(&session_id);
-            (self.build)(
-                Some(asker),
-                self.shower(&session_id),
-                Some(&session_id),
-                words,
-            )
-        };
-        self.adopt(store, built)
-    }
-
     fn adopt(&mut self, store: &SharedSession, built: attach::Built) -> Result<String, String> {
         let session_id = lock_session(store).metadata().id.clone();
         let answered = crate::turn::answered_in(store);
@@ -789,7 +771,12 @@ impl AcpState {
         self.sessions
             .get(session_id)
             .map(|handle| handle.session.model().context_window)
-            .or_else(|| (self.defaults)().map(|defaults| defaults.model.context_window))
+            .or_else(|| {
+                (self.defaults)()
+                    .ok()
+                    .flatten()
+                    .map(|defaults| defaults.model.context_window)
+            })
             .unwrap_or(0)
     }
 }

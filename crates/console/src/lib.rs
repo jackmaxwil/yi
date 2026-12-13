@@ -80,6 +80,7 @@ pub struct ConsoleOptions {
     pub remote: Option<crate::model::RemoteHome>,
     pub theme: Option<yi_types::config::ThemeConfig>,
     pub assist: Option<(yi_tui::assist::AssistSettings, PathBuf)>,
+    pub mode: Option<String>,
     pub ensure_daemon: Option<client::RespawnDaemon>,
     pub restart: Option<Restart>,
 }
@@ -860,6 +861,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
         options.browser.clone(),
         options.chrome_pin.clone(),
     );
+    app.launch_mode.clone_from(&options.mode);
 }
 
 /// What the console wrote outside the grid (clipboard, title), kept beside the frames; the

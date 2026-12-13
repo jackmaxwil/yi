@@ -49,21 +49,68 @@ impl App {
                 "The line holds a line break, which would run it before the user's Enter.",
             );
         }
+        if self.live_handoff_pane(&params.session_id).is_some() {
+            return refused(
+                "A hand-off is already open for this session; finish or close it first.",
+            );
+        }
         match self.spawn_shell(&params.cwd) {
             Ok(pty) => self.hand(from, pty, params),
             Err(error) => refused(&format!("The shell did not start: {error}.")),
         }
     }
 
+    fn live_handoff_pane(&self, session: &str) -> Option<PaneId> {
+        self.handoff_panes.iter().find_map(|(pane, owner)| {
+            let live = owner == session
+                && self.state.panes.get(pane).is_some_and(
+                    |pane| matches!(&pane.content, PaneContent::Terminal(pty) if !pty.exited()),
+                );
+            live.then_some(*pane)
+        })
+    }
+
+    fn reusable_handoff_pane(&self, session: &str) -> Option<PaneId> {
+        let tab = self.state.tab()?;
+        let ids = tab.layout.pane_ids();
+        self.handoff_panes.iter().find_map(|(pane, owner)| {
+            let reusable = owner == session
+                && ids.contains(pane)
+                && self.state.panes.get(pane).is_some_and(
+                    |pane| matches!(&pane.content, PaneContent::Terminal(pty) if pty.exited()),
+                );
+            reusable.then_some(*pane)
+        })
+    }
+
     /// Invariant: the line is pasted with no carriage return; only the user's Enter runs it.
     fn hand(&mut self, from: PaneId, mut pty: Pty, params: &AcpHandoffParams) -> AcpHandoffResult {
+        if self.live_handoff_pane(&params.session_id).is_some() {
+            return refused(
+                "A hand-off is already open for this session; finish or close it first.",
+            );
+        }
         pty.set_title(format!("⇄ hand-off {}", params.handoff));
         if let Err(error) = pty.paste(&params.line) {
             return refused(&format!("The line was not typed: {error}."));
         }
         let screen = pty.screen();
-        let Some(pane) = self.place_terminal(from, pty) else {
-            return refused("There is no room for another pane.");
+        let pane = match self.reusable_handoff_pane(&params.session_id) {
+            Some(pane) => {
+                if let Some(slot) = self.state.panes.get_mut(&pane) {
+                    slot.content = PaneContent::Terminal(Box::new(pty));
+                    slot.scroll_from_bottom = 0;
+                }
+                self.focus_pane(pane);
+                pane
+            }
+            None => {
+                let Some(pane) = self.place_terminal(from, pty) else {
+                    return refused("There is no room for another pane.");
+                };
+                self.handoff_panes.insert(pane, params.session_id.clone());
+                pane
+            }
         };
         self.handoffs.push(Handoff {
             pane,
@@ -114,6 +161,12 @@ impl App {
             .into_iter()
             .partition(|handoff| handoff.done.is_some());
         self.handoffs = open;
+        let panes = &self.state.panes;
+        self.handoff_panes.retain(|pane, _| {
+            panes
+                .get(pane)
+                .is_some_and(|pane| matches!(&pane.content, PaneContent::Terminal(_)))
+        });
         for done in done.into_iter().filter_map(|handoff: Handoff| handoff.done) {
             let params = serde_json::to_value(done).unwrap_or_default();
             self.send_request(outbound, RequestKind::Handoff, HANDOFF_DONE_METHOD, params);
@@ -274,6 +327,37 @@ mod tests {
         app.pump_handoffs(&outbound);
         let want = json!({"sessionId": "s1", "handoff": 8, "output": "Password:"});
         assert_eq!(reported(&sent), [want], "a closed pane has no status");
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_hand_off_refuses_another_and_an_exited_one_is_reused() -> TestResult {
+        let (mut app, home) = console()?;
+        let (outbound, _sent) = crate::client::Outbound::capture();
+        let _first = handed_over(&mut app, home, &ask(7, "seq 30; exit"))?;
+        let pane = app.state.focused_pane_id().ok_or("a hand-off pane")?;
+        assert_eq!(app.state.panes.len(), 2);
+
+        let (pty, _written) = crate::pty::tests::queued_terminal()?;
+        let refused = app.hand(home, pty, &ask(8, "ssh host; exit"));
+        assert_eq!(
+            refused.note.as_deref(),
+            Some("A hand-off is already open for this session; finish or close it first.")
+        );
+        assert!(!refused.opened);
+        assert_eq!(app.state.panes.len(), 2, "a live hand-off opens no pane");
+
+        shown(focused_pty(&mut app)?, "done", Some(0));
+        app.state.link = crate::model::Link::Connected;
+        app.pump_handoffs(&outbound);
+        assert!(app.handoffs.is_empty());
+
+        let _second = handed_over(&mut app, home, &ask(9, "ssh host; exit"))?;
+        assert_eq!(app.state.panes.len(), 2, "the exited pane was reused");
+        assert_eq!(app.state.focused_pane_id(), Some(pane));
+        let (title, _) =
+            focused_pty(&mut app)?.view(ratatui::layout::Rect::new(0, 0, 60, 6), &mut 0);
+        assert_eq!(title, "⇄ hand-off 9");
         Ok(())
     }
 }

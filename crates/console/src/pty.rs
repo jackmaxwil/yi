@@ -270,11 +270,12 @@ impl Pty {
     pub fn view(&mut self, inner: Rect, scroll: &mut usize) -> (String, Vec<Line<'static>>) {
         self.resize(inner.height, inner.width);
         let mut parser = lock(&self.parser);
-        parser.set_scrollback(*scroll);
-        let screen = parser.screen();
-        *scroll = screen.scrollback();
-        let (rows, cols) = screen.size();
-        let lines = (0..rows).map(|row| row_line(screen, row, cols)).collect();
+        let (rows, cols) = parser.screen().size();
+        let (actual, lines) = with_scrollback(&mut parser, *scroll, |screen, actual| {
+            let lines = (0..rows).map(|row| row_line(screen, row, cols)).collect();
+            (actual, lines)
+        });
+        *scroll = actual;
         let mut title = self.title.clone();
         if *scroll > 0 {
             title.push_str(&format!(" · ↑{scroll}"));
@@ -314,16 +315,11 @@ impl Drop for Pty {
 pub fn text(parser: &Mutex<vt100::Parser>) -> String {
     let mut parser = lock(parser);
     let (was, (rows, cols)) = (parser.screen().scrollback(), parser.screen().size());
-    parser.set_scrollback(usize::MAX);
-    let mut back = parser.screen().scrollback();
-    let mut lines = Vec::new();
-    while back > 0 {
-        let take = back.min(usize::from(rows)).max(1);
-        lines.extend(parser.screen().rows(0, cols).take(take));
-        back = back.saturating_sub(take);
-        parser.set_scrollback(back);
-    }
-    lines.extend(parser.screen().rows(0, cols));
+    let (_, mut lines) = with_scrollback(&mut parser, usize::MAX, |screen, back| {
+        (back, screen.rows(0, cols).take(back).collect::<Vec<_>>())
+    });
+    parser.set_scrollback(0);
+    lines.extend(parser.screen().rows(0, cols).take(usize::from(rows)));
     parser.set_scrollback(was);
     let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
     let kept = lines
@@ -331,6 +327,26 @@ pub fn text(parser: &Mutex<vt100::Parser>) -> String {
         .rposition(|line| !line.is_empty())
         .map_or(0, |at| at.saturating_add(1));
     lines.get(..kept).unwrap_or_default().join("\n")
+}
+
+fn with_scrollback<T>(
+    parser: &mut vt100::Parser,
+    offset: usize,
+    read: impl FnOnce(&vt100::Screen, usize) -> T,
+) -> T {
+    let (rows, cols) = parser.screen().size();
+    parser.set_scrollback(offset);
+    let actual = parser.screen().scrollback();
+    let needed = u16::try_from(actual).unwrap_or(u16::MAX).max(rows);
+    let grew = needed > rows;
+    if grew {
+        parser.set_size(needed, cols);
+    }
+    let out = read(parser.screen(), actual);
+    if grew {
+        parser.set_size(rows, cols);
+    }
+    out
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -591,6 +607,45 @@ pub(crate) mod tests {
             .ok_or("a dead writer accepted the next key")?;
         assert_eq!(faulted.kind(), ErrorKind::BrokenPipe);
         assert_eq!(faulted.to_string(), "writer gone");
+        Ok(())
+    }
+
+    #[test]
+    fn text_reads_scrollback_deeper_than_the_screen() -> Result<(), Box<dyn Error>> {
+        let (pty, _pending) = queued_terminal()?;
+        {
+            let mut parser = lock(&pty.parser);
+            for n in 0..100 {
+                parser.process(format!("line {n}\r\n").as_bytes());
+            }
+        }
+        let text = super::text(&pty.parser);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 100);
+        assert_eq!(lines.first(), Some(&"line 0"));
+        assert_eq!(lines.last(), Some(&"line 99"));
+        Ok(())
+    }
+
+    #[test]
+    fn viewing_deep_scrollback_does_not_underflow() -> Result<(), Box<dyn Error>> {
+        let (mut pty, _pending) = queued_terminal()?;
+        {
+            let mut parser = lock(&pty.parser);
+            for n in 0..100 {
+                parser.process(format!("line {n}\r\n").as_bytes());
+            }
+        }
+        let mut scroll = usize::MAX;
+        let (_, lines) = pty.view(ratatui::layout::Rect::new(0, 0, 80, 24), &mut scroll);
+        assert_eq!(scroll, 77);
+        let first = lines
+            .first()
+            .and_then(|line| line.spans.first())
+            .map(|span| span.content.as_ref())
+            .unwrap_or_default();
+        assert_eq!(first.trim_end(), "line 0");
+        assert_eq!(lock(&pty.parser).screen().size(), (24, 80));
         Ok(())
     }
 }

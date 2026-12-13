@@ -133,6 +133,20 @@ pub fn available_models() -> Vec<Model> {
 pub fn listed_models() -> Vec<Model> {
     available_models()
 }
+pub fn pickable_models_offline(current: &Model) -> Vec<Model> {
+    let mut models = Catalog::shared().models();
+    let declared = CUSTOM_PROVIDERS.get().into_iter().flat_map(|providers| {
+        (providers.iter())
+            .filter(|(_, provider)| provider.models.is_empty())
+            .map(|(id, _)| id)
+    });
+    for id in declared.chain(built_in("lyber").then_some("lyber")) {
+        if let Some(Ok(discovered)) = cached(id) {
+            models.extend(discovered.iter().cloned());
+        }
+    }
+    crate::subagent::models::usable_models(models, Some(current), yi_ai::auth::has_credential)
+}
 
 /// Every `provider/id` a model search may offer: the catalog's models whose provider has a key.
 pub fn usable_routes() -> Vec<String> {
