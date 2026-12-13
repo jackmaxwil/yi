@@ -1,6 +1,6 @@
 ---
 issue: Refs #2927
-raise: crate cli +18, tests +37, comments +2
+raise: crate cli +33, tests +49, comments +3
 shares: #2934 both edit docs/YI_DESIGN.md: this branch changes only the rustix row of the dependency table, #2934 leaves that row alone
 shares: #2931 both edit docs/YI_DESIGN.md: this branch changes only the rustix row of the dependency table, #2931 leaves that row alone
 shares: #2926 both edit docs/YI_DESIGN.md: this branch changes only the rustix row of the dependency table, #2926 leaves that row alone
