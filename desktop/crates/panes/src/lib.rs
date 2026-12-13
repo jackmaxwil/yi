@@ -15,6 +15,7 @@ pub mod copy;
 pub mod daemons;
 pub mod debugger;
 pub mod design;
+pub mod far;
 pub mod files;
 pub mod findings;
 pub mod has;

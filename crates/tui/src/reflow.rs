@@ -98,3 +98,56 @@ impl ReflowState {
         self.last_reflow_width.replace(width) != Some(width)
     }
 }
+
+/// A width change invalidates every wrapped row in scrollback. Each event pushes the
+/// deadline out, so a drag rebuilds once at the settled width.
+pub(crate) fn schedule_reflow(app: &mut crate::app::App) {
+    let width = u16::try_from(app.width).unwrap_or(u16::MAX);
+    let change = app.reflow.note_width(width);
+    if change.initialized {
+        return;
+    }
+    if !change.changed && !app.reflow.reflow_needed_for_width(width) {
+        return;
+    }
+    app.reflow
+        .schedule_debounced(Some(width), std::time::Instant::now());
+}
+
+/// §17.3: clear scrollback and the visible screen, then re-emit the retained transcript at the
+/// current width. Row-capped at render, so rows the terminal would not retain are not written.
+pub(crate) fn run_reflow<B>(
+    app: &mut crate::app::App,
+    terminal: &mut crate::terminal::Terminal<B>,
+    width: usize,
+    theme: &crate::colors::Theme,
+) where
+    B: ratatui::backend::Backend + std::io::Write,
+{
+    let now = std::time::Instant::now();
+    if !app.reflow.pending_is_due(now) {
+        return;
+    }
+    app.reflow.clear_pending_reflow();
+    let target = u16::try_from(app.width).unwrap_or(u16::MAX);
+    app.reflow.mark_reflowed_width(target);
+    if app.history.is_empty() {
+        return;
+    }
+    let lines = app
+        .history
+        .replay(width, theme, app.mode(), reflow_max_rows());
+    if terminal.clear_scrollback_and_visible_screen().is_err() {
+        return;
+    }
+    // The mark went with the screen; the next tick has to place it again.
+    app.mark_orb_stale();
+    // Invariant: the next append measures its separator from what scrollback now ends with.
+    (
+        app.last_commit_rows,
+        app.last_commit_blank,
+        app.last_commit_rule,
+    ) = app.history.last_rows(width, theme, app.mode());
+    let _ = crate::term::commit_lines(terminal, lines);
+    terminal.invalidate_viewport();
+}

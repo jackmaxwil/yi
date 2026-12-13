@@ -9,10 +9,11 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use yi_types::acp_method::AcpUnpairParams;
 use yi_types::pairing::{PairCodeResult, PairHello, PairingCode};
 
-use super::Input;
 use super::client::spawn_client;
+use super::{Input, Origin};
 use crate::pair::{self, Pairing, Served, Side, Slot};
 use crate::relay::{self, Purpose, Role};
 
@@ -147,10 +148,10 @@ impl Peers {
         let slot = code.map_or(Slot::Connect, |code| Slot::Pair(&self.pairing, code));
         match pair::host(stream, &self.home, slot, &me).await {
             Ok(Served::Paired(name)) => eprintln!("relay: paired with {name}"),
-            Ok(Served::Admitted(_, plain)) => {
+            Ok(Served::Admitted(name, plain)) => {
                 let client = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                 let (read, write) = tokio::io::split(plain);
-                spawn_client(read, write, client, self.input);
+                spawn_client(read, write, client, Origin::Peer(name), self.input);
             }
             Err(why) => eprintln!("relay: refused a connection: {why}"),
         }
@@ -184,6 +185,51 @@ impl super::Supervisor {
             client,
             super::result_frame(id, serde_json::Value::String(row)),
         );
+    }
+
+    /// `_yi/unpair`: closes every live connection of the named device; the CLI has already
+    /// dropped its key, so the next connect is refused at the handshake.
+    pub(super) fn unpair(
+        &mut self,
+        client: super::ClientId,
+        id: Option<serde_json::Value>,
+        frame: &serde_json::Value,
+    ) {
+        let Some(id) = id else { return };
+        let params = crate::method::params_of(frame).clone();
+        let Ok(asked) = serde_json::from_value::<AcpUnpairParams>(params) else {
+            let why = "_yi/unpair needs the name of a paired device";
+            return self.send_client(client, super::error_frame(id, -32602, why));
+        };
+        let doomed: Vec<super::ClientId> = self
+            .origins
+            .iter()
+            .filter(|(_, origin)| matches!(origin, Origin::Peer(peer) if *peer == asked.name))
+            .map(|(client, _)| *client)
+            .collect();
+        for gone in &doomed {
+            let _ = self.input.send(Input::ClientClosed(*gone));
+        }
+        let closed = u64::try_from(doomed.len()).unwrap_or(u64::MAX);
+        self.send_client(
+            client,
+            super::result_frame(id, crate::method::unpair(closed)),
+        );
+    }
+
+    /// The sentence a paired device is told when it asks for a verb only the host's own machine may use.
+    pub(super) fn refuse_peer(
+        &self,
+        client: super::ClientId,
+        method: &str,
+        why: &str,
+    ) -> Option<String> {
+        let Origin::Peer(name) = self.origin(client) else {
+            return None;
+        };
+        Some(format!(
+            "{method} {why}, so it is refused for {name}, a paired device; run it from the host itself"
+        ))
     }
 
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.

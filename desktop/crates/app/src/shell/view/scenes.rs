@@ -116,7 +116,7 @@ pub const SCENES: &[Scene] = &[
     Scene {
         name: "shell/thread-list",
         stage: Stage::View(thread_list),
-        setup: listed_only,
+        setup: phone,
     },
     Scene {
         name: "shell/new-chat",
@@ -133,10 +133,12 @@ fn listed_only(hub: &mut Hub) {
 
 /// The list alone, filling its window; `tools/harness/scenes.py` renders it at 390 by 844.
 fn thread_list(win: &Win, hub: &Hub, _: &mut Cx<Win>) -> El {
-    col()
-        .w_full()
-        .h_full()
-        .child(yd_panes::thread_list::view(win, hub, |_| None))
+    col().w_full().h_full().child(yd_panes::thread_list::view(
+        win,
+        hub,
+        hub.model.tokens.row,
+        |_| None,
+    ))
 }
 
 /// The status bar's git row and the mockup's repositories, as the git feed reports them.
@@ -176,6 +178,12 @@ fn played(hub: &mut Hub, recording: &str) {
 pub fn mockup(hub: &mut Hub) {
     played(hub, MOCKUP);
     git(hub);
+}
+
+/// The mockup's threads in tokens sized for a finger, as a phone draws them.
+fn phone(hub: &mut Hub) {
+    listed_only(hub);
+    hub.model.tokens = hub.model.tokens.clone().touch(1.0);
 }
 
 /// The repositories' rows, beside whatever changes the feed already holds.

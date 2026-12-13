@@ -20,6 +20,12 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   same request id, any prompt the daemon had not answered.
 - The status line names why a link ended: ssh's exit and its last stderr line, such as
   `ssh: connect to host forge port 22: Connection refused (link exit status: 255)`.
+- A host ssh reaches at a Tailscale address (after `~/.ssh/config`, read with `ssh -G`) is a
+  tailnet peer: ssh trusts the host keys `tailscale status` lists for it, with no prompt, and one
+  `ssh <host> true` runs first, bounded at 15 s. A Tailscale check then prints its approval address
+  and `yi` exits: open it, approve, rerun. A policy refusal, a stopped or logged-out Tailscale, an
+  offline peer or an expired key exits with ssh's words and one line on what to run. While the link
+  is up the status line names its path: `forge · direct`, `forge · relay (lax)` or `peer relay`.
 - The host's own `~/.yi/workspaces.json` names its checkout of this workspace, so `--cwd` is needed
   only the first time: then the path is the host's, and a yes to "Bind this checkout to PATH on
   HOST?" records it on both machines (the `bind` skill). The solo TUI and other verbs refuse `--on`.

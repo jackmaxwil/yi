@@ -110,7 +110,7 @@ where
     let mark = std::mem::take(&mut app.pending_prompt_mark);
     let mut commits: Vec<Line<'static>> = std::mem::take(&mut app.pending_commit);
     let mode_changed = app.take_pending_repaint();
-    schedule_reflow(app);
+    crate::reflow::schedule_reflow(app);
     if mark {
         let _ = terminal.backend_mut().write_all(b"\x1b]133;A\x07");
     }
@@ -126,7 +126,7 @@ where
         app.reflow.schedule_immediate(std::time::Instant::now());
     }
     let reflow_theme = app.theme;
-    run_reflow(app, terminal, app.content_width(), &reflow_theme);
+    crate::reflow::run_reflow(app, terminal, app.content_width(), &reflow_theme);
     let goal = port.and_then(|port| port.goal());
     let memory = port
         .and_then(|port| port.memory())
@@ -756,9 +756,7 @@ pub fn paint_pane(
     // A pane never scrolls anything off: `History` keeps every cell, so the
     // terminal-bound commits and the clear are drained here and dropped.
     let _ = app.take_commits();
-    if app.take_pending_clear() {
-        *scroll = 0;
-    }
+    let _ = app.take_pending_clear();
     let _ = app.take_pending_repaint();
     app.set_width(usize::from(area.width));
     app.set_rows(usize::from(area.height));
@@ -826,7 +824,7 @@ pub fn paint_pane(
             (total > usize::from(area.height)).then_some((total, before.saturating_add(start)));
         (shown, cells, thumb)
     };
-    let (shown, mut cells, thumb) = result;
+    let (mut shown, mut cells, thumb) = result;
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
@@ -867,6 +865,22 @@ pub fn paint_pane(
         })
         .collect();
     offer_rows.resize(shown.len(), None);
+    let lit = app.open_row_at(app.hover).map(|(row, _)| row);
+    if let Some(line) = lit.and_then(|row| shown.get_mut(row)) {
+        let ground = Style::default().bg(theme.selection_bg());
+        for span in &mut line.spans {
+            span.style = span.style.patch(ground);
+        }
+        let used: usize = line
+            .spans
+            .iter()
+            .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+            .sum();
+        line.spans.push(Span::styled(
+            " ".repeat(usize::from(area.width).saturating_sub(used)),
+            ground,
+        ));
+    }
     let mut rows: Vec<Option<(usize, Chip)>> = cells.into_iter().map(Some).collect();
     rows.resize(shown.len(), None);
     app.pane_rows = crate::app::PaneRows {
@@ -951,58 +965,5 @@ where
         width: area.width,
         height: area.height,
     });
-    terminal.invalidate_viewport();
-}
-
-/// A width change invalidates every wrapped row in scrollback. Each event pushes the
-/// deadline out, so a drag rebuilds once at the settled width.
-fn schedule_reflow(app: &mut App) {
-    let width = u16::try_from(app.width).unwrap_or(u16::MAX);
-    let change = app.reflow.note_width(width);
-    if change.initialized {
-        return;
-    }
-    if !change.changed && !app.reflow.reflow_needed_for_width(width) {
-        return;
-    }
-    app.reflow
-        .schedule_debounced(Some(width), std::time::Instant::now());
-}
-
-/// §17.3: clear scrollback and the visible screen, then re-emit the retained transcript at the
-/// current width. Row-capped at render, so rows the terminal would not retain are not written.
-fn run_reflow<B>(
-    app: &mut App,
-    terminal: &mut crate::terminal::Terminal<B>,
-    width: usize,
-    theme: &crate::colors::Theme,
-) where
-    B: ratatui::backend::Backend + std::io::Write,
-{
-    let now = std::time::Instant::now();
-    if !app.reflow.pending_is_due(now) {
-        return;
-    }
-    app.reflow.clear_pending_reflow();
-    let target = u16::try_from(app.width).unwrap_or(u16::MAX);
-    app.reflow.mark_reflowed_width(target);
-    if app.history.is_empty() {
-        return;
-    }
-    let lines = app
-        .history
-        .replay(width, theme, app.mode(), crate::reflow::reflow_max_rows());
-    if terminal.clear_scrollback_and_visible_screen().is_err() {
-        return;
-    }
-    // The mark went with the screen; the next tick has to place it again.
-    app.mark_orb_stale();
-    // Invariant: the next append measures its separator from what scrollback now ends with.
-    (
-        app.last_commit_rows,
-        app.last_commit_blank,
-        app.last_commit_rule,
-    ) = app.history.last_rows(width, theme, app.mode());
-    let _ = crate::term::commit_lines(terminal, lines);
     terminal.invalidate_viewport();
 }

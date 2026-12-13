@@ -6,7 +6,8 @@ description: >
 ---
 
 Usage on the host: `yi serve --relay` (yi-host starts it so), `yi daemon pair` prints
-`Pairing code:  7K4M-2P9Q     (expires in 10 minutes)`, `yi daemon unpair <name>`,
+`Pairing code:  7K4M-2P9Q     (expires in 10 minutes)`, `yi daemon unpair <name>` (drops the
+key and cuts that device's open connections; prints how many),
 `yi daemon status` prints one row: `relay: waiting at <address> for paired laptops`, or the last
 error and when it tries again (1 s doubling to 60 s), or `relay: off`.
 On the laptop: `yi host pair [code]` (asks for the code when it is not given), `yi host forget
@@ -44,7 +45,15 @@ paired laptops is `~/.yi/paired.json`.
   within 5 s. Read the reply to message 1 as message 2 first and as a refusal (`01` then its
   reason) only if that fails: message 2 opens with a random byte, so one in 256 begins `01`.
   After the handshake the host speaks first, and the laptop pins the host's key only once it has
-  read the host's hello. Comes with #2865: the host then ends the pairing with one more
-  encrypted frame, empty on success, else the reason it refused.
+  read the host's hello. The host then ends the pairing with one more encrypted frame, empty
+  on success, else the reason it refused.
+- "_yi/open starts an app on this host's own screen, so it is refused for <name>, a paired device":
+  a client that came through the relay may not start an app; run it on the host itself. This is
+  not a boundary: a paired device can still call `_yi/shutdown` and prompt the agent, which has a
+  shell.
+- A paired device may mint a pairing code (`_yi/pair_code`), so a paired phone or Mac pairs the
+  next device. Unpairing a device does not unpair the devices it paired; unpair each by name.
+- "a device named <name> is already paired; unpair it first or pair under another name": pairing
+  never replaces a device. `yi daemon unpair <name>` first, or pair under another name.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
   command.

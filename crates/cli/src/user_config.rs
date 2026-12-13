@@ -201,15 +201,19 @@ pub(crate) fn reload_config() {
 }
 
 pub(crate) fn configured_mode() -> yi_runtime::PermissionMode {
-    match config()
-        .permissions
-        .as_ref()
-        .and_then(|permissions| permissions.mode)
-    {
+    match configured_mode_name() {
         Some(yi_types::config::ModeName::Ask) => yi_runtime::PermissionMode::Ask,
         Some(yi_types::config::ModeName::Yolo) => yi_runtime::PermissionMode::Yolo,
         Some(yi_types::config::ModeName::Auto) | None => yi_runtime::PermissionMode::Auto,
     }
+}
+
+/// Whether the config names a mode at all, so a console run can tell a started mode from the fallback.
+pub(crate) fn configured_mode_name() -> Option<yi_types::config::ModeName> {
+    config()
+        .permissions
+        .as_ref()
+        .and_then(|permissions| permissions.mode)
 }
 
 /// The flags the command line did not pin, read again from the config [`reload_config`] left.

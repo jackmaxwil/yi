@@ -74,13 +74,16 @@ fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>>
     Ok(said)
 }
 
-/// Dies when a host and a laptop, two processes on this machine, cannot pair and speak ACP
-/// through a local `yi relay`, which is the road a host made from yi-host has to the laptop.
-#[test]
-fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<(), Box<dyn Error>>
-{
-    use std::io::{BufRead, Write};
-    let short = Scratch::new("yh-p")?;
+/// A host daemon and a paired laptop, two homes on this machine, joined by a local `yi relay`.
+struct Pair {
+    laptop: std::path::PathBuf,
+    host: std::path::PathBuf,
+    socket: String,
+    name: String,
+    _guards: [crate::reaped::Reaped; 2],
+}
+
+fn paired_through_a_local_relay(short: &Scratch) -> Result<Pair, Box<dyn Error>> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
@@ -99,8 +102,8 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
         .spawn()?;
     let relay = crate::reaped::Reaped(relay);
     let flags = ["--model", "faux/faux-1", "--relay"];
-    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &host, &flags)?;
-    let _daemon = crate::reaped::Reaped(daemon);
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(short, &host, &flags)?;
+    let daemon = crate::reaped::Reaped(daemon);
     let socket = socket.display().to_string();
     let status = ["daemon", "status", "--socket", &socket];
     let soon = || std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -129,7 +132,7 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
         .stdout(quiet())
         .stderr(quiet())
         .spawn()?;
-    let _relay = crate::reaped::Reaped(relay);
+    let relay = crate::reaped::Reaped(relay);
     let mut paired = None;
     let again = || {
         paired = run(&laptop, &["host", "pair", code]).ok();
@@ -140,29 +143,117 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
     let name = paired
         .strip_prefix("Paired with ")
         .and_then(|rest| rest.split(" (").next())
-        .ok_or(format!("not paired: {paired}"))?;
-    let mut connect = yi_command(&laptop)
-        .args(["host", "connect", name])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()?;
-    let mut stdin = connect.stdin.take().ok_or("no stdin")?;
-    let stdout = connect.stdout.take().ok_or("no stdout")?;
-    let _connect = crate::reaped::Reaped(connect);
-    writeln!(
-        stdin,
-        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":2}}}}"#
-    )?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
-        let _ = tx.send(line);
-    });
-    let line = rx.recv_timeout(std::time::Duration::from_secs(20))?;
+        .ok_or(format!("not paired: {paired}"))?
+        .to_owned();
+    Ok(Pair {
+        laptop,
+        host,
+        socket,
+        name,
+        _guards: [relay, daemon],
+    })
+}
+
+/// The laptop's `yi host connect`: lines in on stdin, lines out through a channel.
+struct Connection {
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+    _child: crate::reaped::Reaped,
+}
+
+impl Connection {
+    fn open(pair: &Pair) -> Result<Self, Box<dyn Error>> {
+        let mut connect = yi_command(&pair.laptop)
+            .args(["host", "connect", &pair.name])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let stdin = connect.stdin.take().ok_or("no stdin")?;
+        let stdout = connect.stdout.take().ok_or("no stdout")?;
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            stdin,
+            lines,
+            _child: crate::reaped::Reaped(connect),
+        })
+    }
+
+    fn ask(&mut self, id: u32, method: &str, params: &str) -> Result<String, Box<dyn Error>> {
+        use std::io::Write;
+        let request =
+            format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#);
+        writeln!(self.stdin, "{request}")?;
+        let line = self
+            .lines
+            .recv_timeout(std::time::Duration::from_secs(20))?;
+        Ok(line)
+    }
+}
+
+/// Dies when a host and a laptop, two processes on this machine, cannot pair and speak ACP
+/// through a local `yi relay`, which is the road a host made from yi-host has to the laptop.
+#[test]
+fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<(), Box<dyn Error>>
+{
+    let short = Scratch::new("yh-p")?;
+    let pair = paired_through_a_local_relay(&short)?;
+    let line = Connection::open(&pair)?.ask(1, "initialize", r#"{"protocolVersion":2}"#)?;
     assert!(
         line.contains(r#""id":1"#) && line.contains(r#""result""#),
         "{line}"
     );
+    Ok(())
+}
+
+/// Dies when a paired device can make the host start an app on its own screen, or when
+/// `yi daemon unpair` leaves the device's open connection alive or its next connect allowed.
+#[test]
+fn a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection()
+-> Result<(), Box<dyn Error>> {
+    let short = Scratch::new("yh-u")?;
+    let pair = paired_through_a_local_relay(&short)?;
+    let mut live = Connection::open(&pair)?;
+    let opened = live.ask(1, "_yi/open", r#"{"name":"copier","text":"x"}"#)?;
+    let sentence = format!("refused for {}, a paired device", pair.name);
+    assert!(opened.contains(&sentence), "{opened}");
+    let said = run(
+        &pair.host,
+        &["daemon", "unpair", &pair.name, "--socket", &pair.socket],
+    )?;
+    assert!(said.contains("closed 1 open connection"), "{said}");
+    // A local client is answered to any `_yi/open`, so no answer means the line was never run.
+    let request =
+        r#"{"jsonrpc":"2.0","id":2,"method":"_yi/open","params":{"name":"copier","text":"x"}}"#;
+    std::io::Write::write_all(&mut live.stdin, format!("{request}\n").as_bytes())?;
+    let wait = std::time::Duration::from_secs(5);
+    let heard: Vec<String> = std::iter::from_fn(|| live.lines.recv_timeout(wait).ok()).collect();
+    assert!(
+        !heard.iter().any(|line| line.contains(r#""id":2"#)),
+        "the unpaired device still hears the host: {heard:?}"
+    );
+    let twice = yi_command(&pair.host)
+        .args(["daemon", "unpair", &pair.name, "--socket", &pair.socket])
+        .output()?;
+    let said = text(&twice);
+    assert!(!twice.status.success(), "{said}");
+    assert!(
+        said.contains(&format!("no client named {} is paired", pair.name)),
+        "{said}"
+    );
+    assert!(said.contains("closed 0 open connection"), "{said}");
+    let again = yi_command(&pair.laptop)
+        .args(["host", "connect", &pair.name])
+        .output()?;
+    assert!(!again.status.success(), "{}", text(&again));
     Ok(())
 }
