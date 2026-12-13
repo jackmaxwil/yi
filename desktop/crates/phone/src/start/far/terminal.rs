@@ -141,11 +141,13 @@ pub fn terminal(
             Ok(opened) => {
                 let replaced = matches!(shell, Shell::Ended(_));
                 if replaced {
-                    drawn.store(seq(&opened), Ordering::Relaxed);
                     ended.store(false, Ordering::Relaxed);
                     screen.take(NEW_ROW.as_bytes());
                 }
+                // A shell found running is drawn from the byte the host starts at: what it wrote
+                // before that was never this client's to draw, so no row says it was dropped.
                 if !reads_on {
+                    drawn.store(seq(&opened), Ordering::Relaxed);
                     out.send(FeedEvent::Status(FeedStatus::Live))?;
                 }
                 let first = matches!(shell, Shell::Unopened);

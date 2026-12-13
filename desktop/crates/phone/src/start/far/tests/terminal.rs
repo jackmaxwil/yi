@@ -43,6 +43,8 @@ struct Shelled {
     after_input: Vec<usize>,
     /// The host no longer runs the shell: an open that reads on is refused as it was recorded.
     gone: bool,
+    /// The byte a plain open is answered from: past 0 for a shell found already running.
+    from: u64,
     heard: Sender<Value>,
 }
 
@@ -83,6 +85,10 @@ impl Shelled {
             return Some(());
         };
         answer["id"] = asked["id"].clone();
+        if method == "_yi/pty_open" && !reads_on && self.from > 0 {
+            (answer["result"]["seq"], answer["result"]["started"]) =
+                (self.from.into(), false.into());
+        }
         writeln!(to, "{answer}").ok()?;
         let output = (self.frames.iter()).filter(|(_, frame)| frame["method"] == "_yi/pty");
         let output: Vec<&Value> = output.map(|(_, frame)| frame).collect();
@@ -128,6 +134,14 @@ impl Drop for Tab {
 }
 
 fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Error>> {
+    tab_from(after_input, gone, 0)
+}
+
+fn tab_from(
+    after_input: &[usize],
+    gone: bool,
+    from: u64,
+) -> Result<Tab, Box<dyn std::error::Error>> {
     let (heard, said) = channel();
     let hello = Host::recorded(FILES_RECORDED, Path::new("/nowhere"), Some("studio"))?.hello;
     let host = Shelled {
@@ -135,6 +149,7 @@ fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Err
         frames: recorded()?,
         after_input: after_input.to_vec(),
         gone,
+        from,
         heard,
     };
     let socket = listening(host)?;
@@ -334,5 +349,67 @@ fn the_hosts_gap_and_this_clients_own_drop_are_each_said_as_what_they_are() -> C
     assert!(shown.contains(kept), "{shown}");
     assert!(shown.contains(dropped), "{shown}");
     assert_eq!(drawn.load(Ordering::Relaxed), 100);
+    Ok(())
+}
+
+/// Dies with a shell found already running drawn under a row that blames this client: the host
+/// answers the first open from byte 61, its next frame starts there, and nothing was dropped.
+#[test]
+fn a_shell_found_running_is_drawn_from_where_the_host_starts_with_no_drop_row() -> Check {
+    let mut tab = tab_from(&[3], false, 61)?;
+    tab.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    tab.cmds.send(SourceCmd::Input(b"x".to_vec()))?;
+    tab.until("the frame at byte 61 is drawn", |screen, _| {
+        screen.contains('$')
+    })?;
+    let shown = tab.screen.text();
+    assert!(!shown.contains("dropped here"), "{shown}");
+    assert!(!shown.contains("were not kept"), "{shown}");
+    Ok(())
+}
+
+/// Dies with a closed tab's shell left running on the host, where four of them fill a session:
+/// closing the tab asks the host to close its shell, and a tab that merely went away asks nothing.
+#[test]
+fn closing_a_tab_closes_its_shell_on_the_host_and_going_away_does_not() -> Check {
+    let closes = |tab: &Tab| -> Vec<Value> {
+        let calls = tab.heard.try_iter();
+        calls
+            .filter(|call| call["method"] == "_yi/pty_close")
+            .collect()
+    };
+    let opened = |tab: &mut Tab| {
+        tab.until("the shell is open", |_, model| {
+            let table = model.tables.get(TERMINAL.instance(TAB));
+            table.is_some_and(|t| *t.status() == FeedStatus::Live)
+        })
+    };
+    let mut closed = tab(&[], false)?;
+    closed.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    opened(&mut closed)?;
+    closed.cmds.send(SourceCmd::Close)?;
+    let began = Instant::now();
+    let asked = loop {
+        if let Some(call) = closes(&closed).pop() {
+            break call;
+        }
+        if began.elapsed() > Duration::from_secs(20) {
+            return Err("closing the tab never reached the host".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(asked["params"]["terminalId"], "tab-3");
+    assert_eq!(asked["params"]["sessionId"], SESSION);
+    let mut away = tab(&[], false)?;
+    away.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    opened(&mut away)?;
+    // The tab's source goes away with its last sender: nobody closed the tab.
+    let (spare, _unread) = std::sync::mpsc::sync_channel::<SourceCmd>(1);
+    drop(std::mem::replace(&mut away.cmds, spare));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        closes(&away).is_empty(),
+        "a tab that went away closed its shell"
+    );
     Ok(())
 }
