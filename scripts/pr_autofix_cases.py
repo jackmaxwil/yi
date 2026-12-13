@@ -1353,6 +1353,92 @@ def free_handoff_selfcheck(m):
     return errs
 
 
+def classes_selfcheck(m):
+    """The 2026-12-10..13 failure classes, each from its recorded comment. A runner-broken build (#2907's guardrails lane, a
+    build script running a deleted scratch tree's path) and a commit hook past its time (#2888) wait unpaid as `deferred`; a
+    first turn the lanes squeezed under ten minutes (#2867's 379 s) is `slow` at $0; a file_size refusal (#2822's daemon.rs,
+    1003 against 1000) is named before turn one and handed off after one turn, never climbed; a cut past SPLIT is handed off free."""
+    errs, tmp = [], m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-classes-"))
+    infra = (m.STOPS / "lane-infra.txt").read_text()
+    try:
+        for name, text, broken in (("#2907's lane", infra, True), ("a build script failing in the clone itself",
+                                                                       infra.replace("tmp/yi-autofix-tree-kxo7a9uq/w/", "clone/"), False)):
+            (tmp / "just").write_text(f"#!/bin/sh\ncat <<'EOF'\n{text}EOF\nexit 1\n")
+            (tmp / "just").chmod(0o755)
+            with m.mock.patch.dict(m.os.environ, {"PATH": f"{tmp}:{m.os.environ['PATH']}"}):
+                try:
+                    got = m.lane_failures(tmp, ["guardrails"])[0]
+                except RuntimeError as err:
+                    got = err
+            if broken != isinstance(got, RuntimeError) or broken and m.verdict_of(got, []) != "deferred":
+                errs.append(f"{name} read {got!r}, not {'a deferred stop' if broken else 'a refusal for the model'}")
+        crossed = lambda err: m.rebuilt(m.sent(err)["raised"], m.sent(err)["args"])
+        hook = crossed(m.subprocess.TimeoutExpired(("git", "-c", "core.hooksPath=scripts/hooks", "commit", "-q", "-F", "-"), 1200))
+        lane = crossed(m.subprocess.TimeoutExpired(["just", "lane", "test"], 1200))
+        if (m.verdict_of(hook, []), m.verdict_of(lane, [])) != ("deferred", "missed"):
+            errs.append(f"#2888's hook timeout and a lane timeout read {m.verdict_of(hook, [])} and {m.verdict_of(lane, [])}, not deferred and missed")
+        calls = []
+        answer = lambda prompt, model, *rest: calls.append(prompt) or {"summary": "s"}
+        desk = "`just lane desktop` failed:\nerror: test failed, to rerun pass `-p yi-phone --lib`"
+        for room, want in ((379 + 120, "Slow"), (1200 + 120, "returned")):
+            calls[:] = []
+            answer.__dict__.pop("used", None)
+            try:
+                m.climbed(answer, m.TIERS[0], desk, lambda refused: "fix it", lambda said: None, m.time.time() + 1299 + room, need=1299, first=True)
+                got = "returned"
+            except m.Slow:
+                got = "Slow"
+            if got != want or len(calls) != (want == "returned"):
+                errs.append(f"a first turn with {room} s left read {got} after {len(calls)} turn(s), not {want}")
+        size = ("FAIL file_size\n  crates/acp/src/daemon.rs: 1003 production lines, 996 at the fork; a file past 1000 may not grow, split it "
+                "at a seam first\n")
+        firsts = {}
+        for refused, want in ((size, "Handoff"), (size.replace("file_size", "fn_size"), "Missed")):
+            calls[:] = []
+            answer.__dict__.pop("used", None)
+            try:
+                m.climbed(answer, m.TIERS[0], refused, lambda refused: "fix it", lambda said: refused, m.time.time() + 36000, who="the commit hook")
+                got = "returned"
+            except (m.Handoff, m.Missed) as err:
+                got = type(err).__name__
+            if got != want or (len(calls) == 1) != (want == "Handoff"):
+                errs.append(f"a {refused.split()[1]} refusal no turn met read {got} after {len(calls)} turn(s), not {want}")
+            firsts[want] = calls[0] if calls else ""
+        if "a file may not grow on a branch" not in firsts["Handoff"] or "a file may not grow on a branch" in firsts["Missed"]:
+            errs.append("a turn at a file_size refusal was not given the gate's own rule, or another gate's turn was")
+        git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
+        fns = lambda n: "".join(f"fn f{i}() {{}}\n" for i in range(n))
+        big = tmp / "crates/acp/src/daemon.rs"
+        big.parent.mkdir(parents=True)
+
+        def commit(n):
+            big.write_text(fns(n))
+            git("add", "-A"); git("commit", "-qm", f"{n} lines")
+            return git("rev-parse", "HEAD")
+        git("init", "-q", "-b", "main")
+        fork = commit(989)
+        main = commit(996)
+        git("checkout", "-q", "-b", "pr", fork)
+        commit(996)
+        got = m.ceilings(tmp, main, fork)
+        answer.ceilings = got
+        m.turned(answer, "p", m.TIERS[0])
+        if got != [("crates/acp/src/daemon.rs", 1003, 1000)] or "net lines in it are at most -3" not in calls[-1]:
+            errs.append(f"#2822's merge, its own seven lines on main's 996, read {got} and told the turn {calls[-1][-300:]!r}")
+        if m.ceilings(tmp, fork, fork) != [("crates/acp/src/daemon.rs", 996, 1000)]:
+            errs.append(f"a head at 996 lines, four under its limit, read {m.ceilings(tmp, fork, fork)}")
+        commit(996 + 56)
+        try:
+            m.ceilings(tmp, main, fork)
+            errs.append("a merge 59 lines past file_size, a cut past SPLIT, bought a turn")
+        except m.Handoff as err:
+            if "1059 production lines, 59 past its 1000" not in str(err):
+                errs.append(f"a merge past SPLIT was handed off saying {err}")
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+    return errs
+
+
 def main_red_selfcheck(m):
     """#2822, #2823: a fix whose tree fails a gate on an item origin/main fails itself buys no turn, before the first or after a
     hook refusal; an item of the PR's own, or a gate's advice alone, still goes to the model. The fixtures are #2822's hook
@@ -1519,6 +1605,59 @@ def foreign_status_cases(m):
         if (got := reads([{"context": context, "status": status, "description": "x", "updated_at": "2026-11-24T11:00:00Z"}] + base)) != want:
             errs.append(f"a {status} `{context}` status moved a reader: {got}, not {want}")
     return errs
+
+
+def streak_cases(m):
+    """The red-streak rule over #2653's m.recorded outage: where five heads in a row starts, where the six-hour listing loses
+    it and the open alarm keeps it, and the one more rerun once the lane is green elsewhere."""
+    bad, module, guard = [], m, "`gate (guardrails)` failed on 20 heads in a row"
+    for name, piece, at, prefix, want in (("#2657's second red, twelve heads in", "streak-12-05", "2026-12-05T00:10:00Z", "69726210", 12),
+                                          ("#2659's first red, two heads in after #2656's green", "streak-12-05", "2026-12-04T20:00:00Z", "177da49f", 2),
+                                          ("#2662's red, the fifth head", "streak-12-05", "2026-12-04T21:30:00Z", "617739df", 5),
+                                          ("#2656's second red, the fourth head", "streak-12-05", "2026-12-04T21:05:00Z", "72040f83", 4)):
+        records, heads = m.recorded(piece, at)
+        got, back = m.red_streak(records, next(sha for sha in heads if sha.startswith(prefix)), "guardrails")
+        if len(got) != want or back is not None:
+            bad.append(f"{name}: {len(got)} heads, back {back}, not {want} and none")
+    # A stand-in moved from #2657's m.recorded red to before #2656's green, which the streak must stop at.
+    first = next(r for r in m.json.loads((m.OUTAGE / "tasks.json").read_text())["slices"]["streak-12-05"]
+                 if r["name"] == "gate (guardrails)" and r["status"] == "failure")
+    records, heads = m.recorded("streak-12-05", "2026-12-04T20:00:00Z", [dict(first, id=1, head_sha="f" * 40, created_at="2026-12-04T18:20:00Z",
+                                                                            updated_at="2026-12-04T18:30:00Z")])
+    if len(m.red_streak(records, next(sha for sha in heads if sha.startswith("177da49f")), "guardrails")[0]) != 2:
+        bad.append("a red before #2656's green guardrails counted into the streak after it")
+    rows, opened, closed, waits = [], [], [], []
+    stubs = {"alarm_of": lambda repo, title: {"number": 5, "body": guard} if opened else None,
+             "alarm": lambda repo, ids, title, body: opened.append(body), "rerun_waits": lambda pr: waits}
+    saved = {k: getattr(m.forge_pr, k) for k in stubs}
+    try:
+        m.forge_pr.__dict__.update(stubs)
+        with m.mock.patch.object(module, "head_rows", lambda notes, sha, verdict: rows if verdict == "rerun" else []), \
+                m.mock.patch.object(module, "cleared", lambda repo, title, why, still=None: closed.append(title)):
+            ask = lambda piece, at, prefix, err=m.Flaky("x"): m.fleet_red("o/r", {}, {"number": 1, "head": {"sha": next(
+                sha for sha in m.recorded(piece, at)[1] if sha.startswith(prefix))}}, [], ["guardrails"],
+                dict(zip(("records", "heads"), m.recorded(piece, at))), err)
+            if ask("streak-12-05", "2026-12-04T21:05:00Z", "72040f83") is not None or opened:
+                bad.append("four heads red in a row held a PR or opened the alarm")
+            if ask("streak-12-05", "2026-12-04T21:30:00Z", "617739df", m.BaseRed("main", set())) is not None:
+                bad.append("a red the fixer's clone fails too read as the streak's")
+            if ask("streak-12-05", "2026-12-04T21:30:00Z", "617739df") != "waiting" or len(opened) != 1:
+                bad.append(f"the fifth head red in a row was not held under one alarm: {opened}")
+            if ask("streak-heal-12-06", "2026-12-06T02:10:00Z", "3e17993c") != "waiting" or len(opened) != 1:
+                bad.append("#2668's red, past the six-hour listing, was not held by the open alarm")
+            rows[:] = [{"at": "2026-12-06T02:00:00Z"}]
+            said = ask("streak-heal-12-06", "2026-12-06T07:00:00Z", "3e17993c")
+            if not (said or "").endswith("reruns once more") or closed != [m.STREAK_TITLE]:
+                bad.append(f"#2668 was not rerun once after #2671's green guardrails: {said!r}, closed {closed}")
+            waits.append("gate (test)")
+            if ask("streak-heal-12-06", "2026-12-06T07:00:00Z", "3e17993c") != "waiting":
+                bad.append("a rerun owed while the gate's jobs were pending was handed off")
+            rows[:] = [{"at": "2026-12-06T07:00:00Z"}]
+            if ask("streak-heal-12-06", "2026-12-06T07:30:00Z", "3e17993c") is not None:
+                bad.append("a head rerun after the green was rerun again rather than taking today's path")
+    finally:
+        m.forge_pr.__dict__.update(saved)
+    return bad
 
 
 def day_sign_selfcheck(m):
