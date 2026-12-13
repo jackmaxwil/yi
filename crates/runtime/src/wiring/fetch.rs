@@ -36,7 +36,10 @@ pub(super) fn wire_fetch(
     .with_family_dir(wiring.family_dir())
     .with_member_trees(Arc::clone(host) as Arc<dyn crate::fetch::MemberTrees>)
     .with_home(wiring.home.clone())
-    .with_screen(session.screeners());
+    .with_screen(session.screeners())
+    .with_tool_index(Arc::new(crate::tools::SessionToolIndex::new(
+        session.tools_handle(),
+    )));
     resolver = resolver.with_checkpoint_show(checkpoint_show);
     resolver = resolver.with_mcp_read(wiring.mcp_read.clone());
     let resolver = Arc::new(resolver);
