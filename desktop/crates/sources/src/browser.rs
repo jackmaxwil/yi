@@ -13,7 +13,7 @@ use yd_core::feed::{
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::row::Row;
 use yi_browser::Browser;
-pub use yi_browser::{Update, file_path};
+pub use yi_browser::Update;
 use yi_types::cdp::MouseButton;
 pub use yi_types::cdp::{KeyInput, KeyKind, MouseInput, MouseKind};
 

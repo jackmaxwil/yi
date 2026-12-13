@@ -243,7 +243,7 @@ pub struct Browser {
 const ORIGINS: usize = 4;
 
 /// The file a `file://` address names, its `%XX` escapes read back.
-pub fn file_path(url: &str) -> Option<PathBuf> {
+fn file_path(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix("file://")?;
     let path = path.split(['?', '#']).next()?;
     let mut bytes = Vec::with_capacity(path.len());

@@ -11,9 +11,8 @@ use yd_core::inbox::{Closed, FeedTx};
 use yd_core::wire::client::Heard;
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{MAX_HTML, PAGE, PAGE_CLOSE, PAGE_INPUT, PAGE_OPEN};
-use yd_sources::browser::{
-    KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, file_path, serve,
-};
+use yd_sources::browser::{KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, serve};
+use yd_sources::lsp::protocol::path_of;
 
 use super::{Host, until};
 
@@ -45,7 +44,7 @@ struct FarPage {
 /// What `_yi/page_open` is sent for `url`: the address, or a page file of this client's as `html`,
 /// since the host cannot read this client's disk.
 fn asked(url: &str) -> Result<Value, Missing> {
-    let Some(path) = file_path(url) else {
+    let Some(path) = url.split(['?', '#']).next().and_then(path_of) else {
         return Ok(json!({ "url": url }));
     };
     let too_big = || Missing::Host(format!("the page is over {MAX_HTML} bytes (MAX_HTML)"));
