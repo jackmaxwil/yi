@@ -21,6 +21,7 @@ use yd_ui::win::{Hub, Win, drain};
 
 use crate::{cache, start};
 
+mod lock;
 #[cfg(test)]
 mod tests;
 
@@ -97,7 +98,7 @@ fn list(win: &Win, hub: &Hub) -> El {
         .key("phone.list")
         .h_full()
         .children(saved(hub))
-        .child(thread_list::view(win, hub, |_| None))
+        .child(thread_list::view(win, hub, hub.model.tokens.row, |_| None))
 }
 
 /// The line under the header that says the view is the saved one, or what the cache let go.
@@ -150,8 +151,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let narrow = cx.window_size().0 < MIN_WINDOW.w;
+    let open = lock::open(win);
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let body = if shown::fresh(&hub, win.window) && !listing {
+    let body = if !open {
+        // No box or command layer over the lock: nothing under it can be reached.
+        lock::view(win, &hub)
+    } else if shown::fresh(&hub, win.window) && !listing {
         let under = col().w_full().grow(1.0).min_h(0.0);
         let page = under.child(new_chat::view::body(win, &hub, cx));
         col().w_full().h_full().child(back(&hub)).child(page)
@@ -168,8 +173,14 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
             .child(beside.child(grid(win, &hub, cx)))
     };
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = boxes::over(body, &hub, cx);
-    let body = rune_kit::root(body, command_box::layer(win, &hub, cx));
+    let body = if open {
+        rune_kit::root(
+            boxes::over(body, &hub, cx),
+            command_box::layer(win, &hub, cx),
+        )
+    } else {
+        body
+    };
     col()
         .key("root")
         .w_full()
@@ -185,6 +196,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    let asked = lock::poll(win, tx);
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && !shown::fresh(&hub, win.window)
     {
@@ -194,7 +206,7 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    settled || drained || shown || rested
+    asked || settled || drained || shown || rested
 }
 
 pub fn app() -> App<Win> {
@@ -205,4 +217,6 @@ pub fn app() -> App<Win> {
         poll: Some(poll),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
     })
+    .on_visibility(lock::away)
+    .on_focus(lock::active)
 }
