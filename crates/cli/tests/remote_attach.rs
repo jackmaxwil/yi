@@ -193,6 +193,12 @@ fn two_attached_clients_see_the_same_twelve_messages() -> TestResult {
         )
     });
     assert_eq!(talk.count(), 12, "six prompts and six answers: {seen:?}");
+    let mut hidden = seen.iter().map(|entry| &entry["message"]);
+    let hidden = hidden.all(|m| m["role"] != "custom" || m["customType"] == "answer_projection");
+    assert!(
+        hidden,
+        "the only other replayed entries are answer projections: {seen:?}"
+    );
     assert_eq!(
         first.messages("r1", &session_id, &dir)?,
         seen,
