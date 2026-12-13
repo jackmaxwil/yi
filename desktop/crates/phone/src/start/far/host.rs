@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd};
 use yd_core::inbox::{Closed, FeedTx};
-use yd_core::row::{Dot, Row, Value};
+use yd_core::row::{Dot, Row};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::READ;
 use yd_panes::far::NOTE;
 use yd_sources::docker;
-use yd_sources::launchd::exit_words;
-use yd_sources::logs::line_row;
+use yd_sources::launchd;
+use yd_sources::logs::{line_row, whole_lines};
 
 use super::{Host, failed, paged};
 
@@ -21,8 +21,6 @@ use super::{Host, failed, paged};
 pub const PAGE: u64 = 64 * 1024;
 /// Pages one look reads; a log further behind than that is caught up on the next look.
 const PAGES: usize = 16;
-/// Bytes of an unfinished line held back; past it the line is taken as it stands.
-const HELD: usize = 64 * 1024;
 const LOG: &str = "log://worker";
 /// What a pane says when no session is shown, to be followed by what it would read.
 const NO_SESSION: &str = "no session is shown: open one to read";
@@ -174,45 +172,20 @@ pub fn daemons(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
     Ok(())
 }
 
-/// `launchctl list`'s own columns, `pid`, `status` and `label`, as the rows `launchd` makes.
+/// `launchctl list`'s own columns as the rows `launchd` makes of them: a failed service says how
+/// it exited.
 fn services(lines: &[&str]) -> Vec<Row> {
     let row = |line: &&str| {
-        let mut cols = line.splitn(3, '\t');
-        let (pid, status, label) = (cols.next()?, cols.next()?, cols.next()?);
-        let (pid, status) = (pid.parse::<u32>().ok(), status.parse::<i32>().ok()?);
-        let state = match (pid, status) {
-            (Some(_), _) => Dot::Run,
-            (None, 0) => Dot::Stop,
-            (None, _) => Dot::Fail,
-        };
-        let mut row = Row::new(label)
-            .cell("state", Value::Dot(state))
-            .text("name", label);
-        row.dim = state == Dot::Stop;
-        if let Some(pid) = pid {
-            row = row.text("pid", pid.to_string());
-        }
-        Some(match exit_words(status).filter(|_| state == Dot::Fail) {
-            Some(said) => row.text("last_line", said),
-            None => row,
+        let (pid, status, label) = launchd::list_columns(line)?;
+        let (row, state) = launchd::listed_row(label, pid, status);
+        Some(match state {
+            Dot::Fail => launchd::failure(row, status, None),
+            _ => row,
         })
     };
     let mut rows: Vec<Row> = lines.iter().filter_map(row).collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows
-}
-
-/// The whole lines of `held` once `text` is added; the unfinished one stays held, unless it is
-/// past [`HELD`], and is taken as it stands.
-fn whole_lines(held: &mut String, text: &str) -> Vec<String> {
-    held.push_str(text);
-    let end = held.rfind('\n').map_or(0, |end| end.saturating_add(1));
-    let done: String = held.drain(..end).collect();
-    let mut lines: Vec<String> = done.lines().map(str::to_owned).collect();
-    if held.len() > HELD {
-        lines.push(std::mem::take(held));
-    }
-    lines
 }
 
 /// The size a first look's header names and the text under it: `log worker · <file> · <N> bytes`.
@@ -227,7 +200,7 @@ fn headed(text: &str) -> Option<(u64, &str)> {
 #[derive(Default)]
 struct Follow {
     at: Option<u64>,
-    held: String,
+    held: Vec<u8>,
 }
 
 /// What one answer of the host's log gave: the lines it held, and whether to ask again at once.
@@ -273,7 +246,8 @@ impl Follow {
         } else {
             text
         };
-        lines.extend(whole_lines(&mut self.held, body));
+        self.held.extend_from_slice(body.as_bytes());
+        lines.extend(whole_lines(&mut self.held));
         let more = next.is_some();
         match (next, first) {
             (Some(next), _) => self.at = Some(next.saturating_sub(1)),

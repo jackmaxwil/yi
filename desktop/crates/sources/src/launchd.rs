@@ -165,7 +165,7 @@ fn parse_disabled(text: &str) -> BTreeSet<String> {
 }
 
 /// The last exit status as a sentence: a signal by name, an exit code as a number.
-pub fn exit_words(status: i32) -> Option<String> {
+fn exit_words(status: i32) -> Option<String> {
     let signal = status.unsigned_abs();
     let name = SIGNALS
         .get(usize::try_from(signal).ok()?)
@@ -215,7 +215,7 @@ fn tail(path: &Path, bytes: u64, lines: usize) -> Option<Tail> {
 
 /// What a failed service says: its exit status and the last line of its error log, and the
 /// log's tail as the note.
-fn failure(row: Row, status: i32, errors: Option<&Path>) -> Row {
+pub fn failure(row: Row, status: i32, errors: Option<&Path>) -> Row {
     let why = exit_words(status).unwrap_or_default();
     let kept = errors.and_then(|path| tail(path, TAIL_BYTES, TAIL_LINES));
     let Some(kept) = kept.filter(|t| !t.lines.is_empty()) else {
@@ -238,8 +238,10 @@ fn failure(row: Row, status: i32, errors: Option<&Path>) -> Row {
         .text("note", head + &kept.lines.join("\n"))
 }
 
-fn service_row(label: &str, svc: &Service, login: bool) -> (Row, Known) {
-    let state = match (svc.pid, svc.status) {
+/// What `launchctl list` says of one service, as a row: its state from the pid and the last exit
+/// status, its name and its pid. The Mac's rows add what its property lists say.
+pub fn listed_row(label: &str, pid: Option<u32>, status: i32) -> (Row, Dot) {
+    let state = match (pid, status) {
         (Some(_), _) => Dot::Run,
         (None, 0) => Dot::Stop,
         (None, _) => Dot::Fail,
@@ -248,9 +250,22 @@ fn service_row(label: &str, svc: &Service, login: bool) -> (Row, Known) {
         .cell("state", Value::Dot(state))
         .text("name", label);
     row.dim = state == Dot::Stop;
-    if let Some(pid) = svc.pid {
+    if let Some(pid) = pid {
         row = row.text("pid", pid.to_string());
     }
+    (row, state)
+}
+
+/// One `launchctl list` line: its pid (none for a service that is not running), last exit
+/// status and label.
+pub fn list_columns(line: &str) -> Option<(Option<u32>, i32, &str)> {
+    let mut cols = line.splitn(3, '\t');
+    let (pid, status, label) = (cols.next()?, cols.next()?, cols.next()?);
+    Some((pid.parse().ok(), status.parse().ok()?, label))
+}
+
+fn service_row(label: &str, svc: &Service, login: bool) -> (Row, Known) {
+    let (mut row, state) = listed_row(label, svc.pid, svc.status);
     let logs = svc
         .plist
         .as_ref()
@@ -308,14 +323,12 @@ fn gather(
     let list = runner("launchctl", &["list"])?;
     let (mut all, mut skipped): (BTreeMap<String, Service>, usize) = (BTreeMap::new(), 0);
     for line in String::from_utf8_lossy(&list).lines() {
-        let mut cols = line.splitn(3, '\t');
-        let (Some(pid), Some(status), Some(label)) = (cols.next(), cols.next(), cols.next()) else {
+        let Some((pid, status, label)) = list_columns(line) else {
             continue;
         };
-        let Ok(status) = status.parse() else { continue };
         if valid_label(label) {
             let svc = all.entry(label.to_owned()).or_default();
-            (svc.pid, svc.status, svc.loaded) = (pid.parse().ok(), status, true);
+            (svc.pid, svc.status, svc.loaded) = (pid, status, true);
         } else {
             skipped += 1;
         }
