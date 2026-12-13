@@ -22,7 +22,7 @@ use yd_ui::theme::look::{BODY, LABEL, META, colour};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::agents::Table;
-use crate::chat::composer::{Composer, Form, Send, drawn};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{Frame, line, model_name};
 
 /// Opens a chat pane on a child agent beside its parent's, or brings the open one forward.
@@ -358,6 +358,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         thread: None,
         starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: Vec::new(),
         held: false,
         files: None,
