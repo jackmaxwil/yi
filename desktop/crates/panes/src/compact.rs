@@ -160,8 +160,8 @@ fn bar_button(
         .child(text(name).font(WORD).color(colour(ink)).truncate())
 }
 
-/// The bar: Chat, the two panels this session used last, All. An empty slot keeps its room, so
-/// Chat and All never move.
+/// The bar: Chat, the two panels this session used last, All, sharing its width evenly as an
+/// iOS tab bar's do; an empty slot takes no room.
 fn bar(look: &Look<'_>, under: f32) -> El {
     let tokens = look.tokens;
     let lit = look.lit();
@@ -175,19 +175,16 @@ fn bar(look: &Look<'_>, under: f32) -> El {
     )
     .on_press_tx(|win: &mut Win, tx: &mut Tx| go(win, tx, PaneKind::Chat));
     let slots = look.slots();
-    let middle = slots.map(|slot| match slot {
-        Some(kind) => {
-            let dot = look.news(kind).then_some(tokens.accent);
-            bar_button(
-                look,
-                (kind.slug(), kind.title()),
-                icon_of(kind),
-                lit == Some(kind),
-                dot,
-            )
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
-        }
-        None => el().grow(1.0).w(0.0),
+    let middle = slots.into_iter().flatten().map(|kind| {
+        let dot = look.news(kind).then_some(tokens.accent);
+        bar_button(
+            look,
+            (kind.slug(), kind.title()),
+            icon_of(kind),
+            lit == Some(kind),
+            dot,
+        )
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
     });
     // All carries a dot for news the bar has no button for.
     let outside = |kind: &&PaneKind| !slots.contains(&Some(**kind)) && **kind != PaneKind::Chat;

@@ -510,3 +510,22 @@ fn a_child_the_server_does_not_hold_reads_ended_with_no_stop() -> Check {
     assert!(ending(&shown, ".spawned.no-such-child.stop").is_none());
     Ok(())
 }
+
+/// Dies with Chat at the left quarter and All at the right, two empty slots between: the bar
+/// shares its width among the buttons it has, as an iOS tab bar does.
+#[test]
+fn the_bar_spreads_its_buttons_evenly_across_a_phone() -> Check {
+    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let bar = ending(&shown, "narrow.bar").ok_or("no bar")?.rect;
+    let tabs: Vec<[f32; 4]> = shown
+        .iter()
+        .filter(|e| !e.exiting && e.role == "tab")
+        .map(|e| e.rect)
+        .collect();
+    assert_eq!(tabs.len(), 2, "Chat and All");
+    for tab in &tabs {
+        assert!((tab[2] - bar[2] / 2.0).abs() < 1.0, "{tab:?} of {bar:?}");
+    }
+    Ok(())
+}
