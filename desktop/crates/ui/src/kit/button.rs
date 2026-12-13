@@ -23,8 +23,8 @@ pub enum Button {
     Ghost,
 }
 
-/// A 20 tall button, or as tall as a finger needs; a keyboard hint rides at .55 in the button's own ink. The caller adds
-/// the press handler.
+/// A 20 tall button, or as tall as a finger needs; a keyboard hint rides at .55 in the button's own
+/// ink, and a finger's theme, which has no keys to press, draws none. The caller adds the handler.
 pub fn button(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>) -> El {
     shaped(tokens, kind, label, hint, false)
 }
@@ -71,7 +71,10 @@ fn shaped(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>, wraps:
         .press(colour(PRESS.of(tokens)))
         .press_scale(PRESS_SCALE)
         .child(words)
-        .children(hint.map(|keys| key_hint_in(tokens, ink, ink, keys).opacity(0.55)));
+        .children(
+            (hint.filter(|_| hit == 0.0))
+                .map(|keys| key_hint_in(tokens, ink, ink, keys).opacity(0.55)),
+        );
     match kind {
         Button::Plain | Button::Primary => body.box_shadow(Shadow {
             y: 1.0,

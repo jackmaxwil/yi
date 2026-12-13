@@ -381,6 +381,29 @@ fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check 
     Ok(())
 }
 
+/// Dies with a Mac's key chords on the glass: the improve row's ⌘I and the ask's ↵ and ⌘↵ name
+/// keys a phone has no way to press. The row's lengths are still there to tap.
+#[test]
+fn a_phone_draws_no_key_chords() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    if let Ok(mut hub) = phone.runtime.state.hub.try_borrow_mut()
+        && let Some(thread) = hub.model.wire.threads.get_mut(&ThreadId::new(THREAD))
+    {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+    phone.frame();
+    phone.rect(".composer.rewrite")?;
+    let shown = phone.runtime.elements();
+    let chords: Vec<String> = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.clone())
+        .filter(|words| words.contains('⌘') || words.contains('↵'))
+        .collect();
+    assert_eq!(chords, [""; 0], "chords on a phone");
+    Ok(())
+}
+
 /// Dies with a send from the phone's New chat leaving New chat up: the session is made, the
 /// words go to it as its first prompt, and its conversation fills the window.
 #[test]
