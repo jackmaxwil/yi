@@ -931,6 +931,15 @@ fn a_phones_settings_cards_are_quiet_and_say_what_a_person_reads() -> Check {
     Ok(())
 }
 
+/// Dies with Trace, Settings and Themes drawn as one sliders glyph side by side in All, where a
+/// finger finds a panel by its picture before its name.
+#[test]
+fn trace_settings_and_themes_each_have_their_own_glyph() {
+    let names = [Trace, PaneKind::Settings, PaneKind::Themes]
+        .map(|kind| yd_ui::chrome::tabs::icon_of(kind).name);
+    assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{names:?}");
+}
+
 /// Dies with the code 66 points in, past a 38-point `In` column, then with the digest on two
 /// lines, past the edge: a cell's prompt sits over its code, and a long word breaks inside.
 #[test]
