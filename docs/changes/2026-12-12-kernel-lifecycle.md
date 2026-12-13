@@ -1,4 +1,6 @@
 ---
+version: 0.1467.0
+decisions: D878
 issue: Refs #2927
 growth: +224 a kernel idle clock in yi-kernel (cells and host requests), the lifecycle loop with its host measurement and choice in yi-runtime, a race-safe sleep on KernelService, and the worker tick in yi-acp; weighed for deletion and deleted: the fixed session count and its pinned-log loop in resident.rs and KernelService::unsaved, whose one reader was that pin; the real-kernel test moved to crates/runtime/tests so it costs no source lines; the variable that lets a test rig shorten the idle time is the one way the worker journeys can watch an unload without waiting ten minutes
 raise: comments +15, tests +185, crate acp +30, crate kernel +27, crate runtime +163, crate types +4
