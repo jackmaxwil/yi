@@ -528,6 +528,11 @@ fn swipe(
 /// The narrow window: every point is the view's, zoomed so its body text is the size a
 /// phone's tokens ask for. `win` must be narrow ([`narrow::set`]) for a press to change it.
 pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    noted(win, hub, cx, None)
+}
+
+/// [`view`] with `note`, a line of the host app's own, under the top row or over the list.
+pub fn noted(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>) -> El {
     let tokens = &hub.model.tokens;
     let k = zoom(tokens);
     cx.zoom(k);
@@ -549,7 +554,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     };
     let root = col().key(KEY).w_full().h_full().pt(over);
     if look.kept.screen == Screen::Threads {
-        return root.child(threads(win, &look, under));
+        return root.children(note).child(threads(win, &look, under));
     }
     let body = match (look.kept.screen, pane) {
         (Screen::Pane, Some((pane, kind))) => bare(win, hub, cx, pane, kind),
@@ -582,6 +587,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         },
     )
     .child(top(&look))
+    .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(body))
     .child(bar(&look, under))
 }

@@ -24,6 +24,9 @@ use yd_ui::win::dispatch;
 
 use super::*;
 
+mod far;
+mod saved;
+
 type Check = Result<(), Box<dyn Error>>;
 
 /// A bash call asks and is answered `allow_once`, recorded from `yi serve` on `faux/faux-1`.
@@ -42,6 +45,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct Recorded {
     rows: Vec<(bool, Value)>,
     heard: Sender<Value>,
+    /// The host's name when the recording plays a machine other than this one.
+    far: Option<&'static str>,
 }
 
 impl Link for Recorded {
@@ -59,6 +64,10 @@ impl Link for Recorded {
                 shut.shutdown(Shutdown::Both).ok();
             }),
         })
+    }
+
+    fn far(&self) -> Option<String> {
+        self.far.map(str::to_owned)
     }
 }
 
@@ -103,6 +112,11 @@ struct Phone {
 
 impl Phone {
     fn start(recording: &str) -> Result<Self, Box<dyn Error>> {
+        Self::start_on(recording, None)
+    }
+
+    /// The recording played by a host named `far`, another machine, or this one.
+    fn start_on(recording: &str, far: Option<&'static str>) -> Result<Self, Box<dyn Error>> {
         let rows = recording.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
             Ok((row["dir"] == "recv", row["frame"].clone()))
@@ -113,7 +127,7 @@ impl Phone {
         runtime.poll = Some(poll);
         runtime.on_key = Some(on_key);
         runtime.set_safe_area(INSETS);
-        let link = Box::new(Recorded { rows, heard });
+        let link = Box::new(Recorded { rows, heard, far });
         start::connect(&mut runtime.state, link, Arc::new(|| {}));
         Ok(Self {
             runtime,
@@ -183,8 +197,8 @@ fn ended(model: &Model, thread: &str) -> bool {
     matches!(state(model, thread), Some(Run::Idle { stop: Some(_) }))
 }
 
-/// From the thread list to the ask: the session picked, a prompt typed and sent, the card up.
-fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
+/// From the thread list to the conversation: the session made, listed and picked.
+fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
     let mut phone = Phone::start(recording)?;
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
@@ -213,7 +227,12 @@ fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>>
     phone.frame();
     assert!(phone.rect(&row).is_err(), "the list gave way to the thread");
     phone.rect("narrow.back")?;
+    Ok(phone)
+}
 
+/// From the thread list to the ask: the session picked, a prompt typed and sent, the card up.
+fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>> {
+    let mut phone = opened(recording, thread)?;
     phone.press(".composer.input")?;
     let typed = KeyEvent::from(Key::Text("run the command".into()));
     phone.runtime.key(typed);
@@ -294,6 +313,35 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
     let answer = heard.get(4).ok_or("no answer")?;
     assert_eq!(answer["id"], row(30)?["id"]);
     assert_eq!(answer["result"], row(30)?["result"]);
+    Ok(())
+}
+
+/// Dies with the list's New row doing nothing: the window shows New chat and the list stays.
+#[test]
+fn the_new_row_opens_new_chat_under_a_way_back_to_the_list() -> Check {
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
+    phone.frame();
+    assert!(phone.rect("phone.back").is_err(), "the list shows first");
+    phone.press("shell.new")?;
+    phone.frame();
+    phone.rect("new-chat.composer.input")?;
+    phone.rect("phone.back")?;
+    assert!(
+        phone.rect("narrow.threads").is_err(),
+        "New chat took the list's place"
+    );
+    phone.press("phone.back")?;
+    phone.rect("narrow.threads")?;
+    assert!(
+        phone.rect("new-chat.composer.input").is_err(),
+        "back is the list"
+    );
     Ok(())
 }
 
@@ -450,14 +498,11 @@ const LONG: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
 /// floor and back: the grid does not draw it from its newest line.
 #[test]
 fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Check {
-    let win = init();
-    {
-        let mut hub = win.hub.try_borrow_mut()?;
-        yd_core::wire::replay::play(&mut hub.model, LONG)?;
-        let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
-        let id = LONG.get(at..at + 36).ok_or("short id")?;
-        shown::pick(&mut hub, MAIN, ThreadId::new(id));
-    }
+    let mut win = init();
+    yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LONG)?;
+    let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
+    let id = LONG.get(at..at + 36).ok_or("short id")?;
+    shown::show(&mut win, ThreadId::new(id));
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);

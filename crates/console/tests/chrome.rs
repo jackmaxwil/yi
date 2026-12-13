@@ -169,13 +169,13 @@ fn page_with_targets(
 #[test]
 fn a_press_on_a_settings_row_works_the_control_it_names() -> TestResult {
     let (mut app, pane) = console()?;
-    let mut settings = Settings::new(None, yi_types::settings::TABS.len());
+    let mut settings = Settings::new(None, yi_types::settings::TABS.len() - 1);
     settings.rows = Some(yi_types::settings::rows());
     app.state.panes.get_mut(&pane).ok_or("no pane")?.content =
         PaneContent::Settings(Box::new(settings));
     let mut terminal = Terminal::new(TestBackend::new(140, 34))?;
     draw(&mut app, &mut terminal)?;
-    let tab = tab_name(yi_types::settings::TABS.len());
+    let tab = tab_name(yi_types::settings::TABS.len() - 1);
     let page: Vec<_> = yi_types::settings::rows()
         .into_iter()
         .filter(|row| row.tab == tab)
@@ -341,7 +341,7 @@ fn a_pane_with_no_session_titles_itself_without_a_status_dot() -> TestResult {
 fn the_pane_says_a_console_restart_applies_the_reveal_pace() -> TestResult {
     let (mut app, pane) = console()?;
     let mut terminal = Terminal::new(TestBackend::new(140, 30))?;
-    let mut settings = Settings::new(None, yi_types::settings::TABS.len());
+    let mut settings = Settings::new(None, yi_types::settings::TABS.len() - 1);
     settings.rows = Some(yi_types::settings::rows());
     app.state.panes.get_mut(&pane).ok_or("no pane")?.content =
         PaneContent::Settings(Box::new(settings));

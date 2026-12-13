@@ -108,6 +108,10 @@ impl Link for Memory {
             }),
         })
     }
+
+    fn far(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Answers `initialize`, if it names this client and its revisions, and every `session/list`,

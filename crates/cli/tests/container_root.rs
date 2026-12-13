@@ -409,7 +409,11 @@ fn an_acp_session_removes_its_container_before_its_lane_settles() -> TestResult 
 #[test]
 fn a_reopen_keeps_the_image_and_refuses_another_place() -> TestResult {
     let rig = rig("reopen")?;
-    let first = rig.ask(&["--isolation", "container:alpine:3.20"], &[])?;
+    let command = ("bash", json!({"command": "git status"}));
+    let first = rig.ask(
+        &["--isolation", "container:alpine:3.20"],
+        std::slice::from_ref(&command),
+    )?;
     assert_eq!(first.code, Some(0), "{}", first.stderr);
     let id = session_id(&rig.sessions)?;
     let journal = std::fs::read_to_string(&journals(&rig.sessions)?[0])?;
@@ -418,15 +422,15 @@ fn a_reopen_keeps_the_image_and_refuses_another_place() -> TestResult {
         "the image was not journaled: {journal}"
     );
     rig.calls()?;
-    let kept = rig.ask(&["--session", &id], &[("bash", json!({"command": BASH}))])?;
+    let kept = rig.ask(&["--session", &id], &[command])?;
     assert_eq!(kept.code, Some(0), "{}", kept.stderr);
-    let (lane, _) = rig.slot()?;
-    let lines = ran(&lane);
-    assert!(
-        lines.len() == 1 && !lines[0].starts_with("HOST"),
-        "the reopen ran here: {lines:?}"
-    );
     let docker = rig.docker()?;
+    assert!(
+        docker
+            .iter()
+            .any(|call| { call.starts_with("docker exec") && call.contains("git status") }),
+        "the reopen did not run in the container: {docker:?}"
+    );
     assert!(
         docker
             .iter()
