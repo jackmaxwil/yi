@@ -13,8 +13,10 @@ pub mod host;
 mod launch;
 pub use launch::{Admit, Admitted};
 pub mod method;
+pub mod pair;
 mod quota;
 mod read;
+pub mod relay;
 pub mod replay;
 mod resident;
 pub mod review;
@@ -683,12 +685,7 @@ impl AcpState {
                     .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
                 Ok(method::empty())
             }
-            "_yi/branch_diff" => {
-                let (session, _) = found?;
-                let root = crate::review::root(&session, &self.cwd);
-                let value = serde_json::to_value(yi_runtime::environment::branch_diff(&root));
-                Ok(value.unwrap_or(Value::Null))
-            }
+            "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
             "_yi/slash" => {
                 let (session, session_id) = found?;
                 let asked: AcpSlashParams = method::parse(params);
