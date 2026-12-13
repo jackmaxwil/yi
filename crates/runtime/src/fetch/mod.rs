@@ -1,4 +1,5 @@
 mod docs;
+pub use docs::{ToolIndex, ToolRow};
 mod grep;
 pub(crate) mod host;
 mod job;
@@ -469,6 +470,7 @@ pub struct Resolver {
     member_trees: Option<Arc<dyn MemberTrees>>,
     home: Option<PathBuf>,
     screen: crate::classifier::Screeners,
+    tool_index: Option<Arc<dyn ToolIndex>>,
     log: Arc<FetchLog>,
 }
 
@@ -489,6 +491,7 @@ impl Resolver {
             transcripts: None,
             family_dir: None,
             member_trees: None,
+            tool_index: None,
             home: None,
             screen: crate::classifier::Screeners::default(),
             log: Arc::new(FetchLog::new()),
@@ -590,11 +593,6 @@ impl Resolver {
 
     pub fn with_member_trees(mut self, trees: Arc<dyn MemberTrees>) -> Self {
         self.member_trees = Some(trees);
-        self
-    }
-
-    pub fn with_home(mut self, home: PathBuf) -> Self {
-        self.home = Some(home);
         self
     }
 
