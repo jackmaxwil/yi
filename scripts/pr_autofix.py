@@ -92,9 +92,9 @@ TIER_AT = (10, 15)
 # Medium sits above high on purpose: Terra at high thinking read more and ran longer per attempt than Opus did, and a
 # price is that tier's measured cost, not its rank. Nine turns cost at most 3 x (0.25 + 1.87 + 1.29) before overshoot.
 PRICE = {"low": 0.25, "medium": 1.87, "high": 1.29}
-# A turn's `yi ask --tokens` limit: its price over the tier's dearest rate per fresh token, output (0.5, 5 and 20 dollars a
-# million, the catalog's of 2026-12-03), so the tokens a turn's lease counts cost at most its price.
-TURN_TOKENS = {"low": 500_000, "medium": 374_000, "high": 64_500}
+# A turn's `yi ask --tokens` limit, which counts fresh input, cache writes and output: its price over the output rate on low
+# and medium (0.5 and 5 dollars a million), and on Opus over its measured $6 a million (1.29 / 6 = 215,000, rounded down).
+TURN_TOKENS = {"low": 500_000, "medium": 374_000, "high": 200_000}
 SPENT_LIMIT = "token limit (--tokens)"
 MARKER = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)", re.M)
 RAISE = re.compile(r"says `raise: ([^`]+)`")
@@ -117,12 +117,12 @@ FINDINGS_SCHEMA = {
 NEW_FILE = re.compile(r"^(?!.*(^|/)target[^/]*/)(crates|desktop|python|docs|evals)/.+\.(rs|py|md|toml|txt|json|jsonl|xml)$")
 SIGNED = "The fixer's answer to review round"
 GATE_SIGNED = "The fixer's answer to the gate on"
-# A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass. A fix gives a lane what
-# the gate job gives it (DESKTOP_JOB). Incident: at 900, #2879's box lost a guardrails lane the forge's own gate ran in 818 s.
+# A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass. A fix gives a lane
+# at least what the gate job gives it (DESKTOP_JOB). Incident: at 900, #2879's box lost a lane the forge's gate ran in 818 s.
 LANE_SECS = 1200
-# Incident: the desktop lane's own gate job took 1,060 s cold, so in the fixer's worker it never finished inside
-# 900: the box job's first run (#2448) timed out there, and every desktop gate fix before it could only fail.
-LANE_LIMITS = {"desktop": 1800}
+# Incident: the desktop lane's own gate job took 1,060 s cold and the guardrails lane's p90 is 706 s, so in the fixer's
+# worker both ran past 900: #2448's box timed out on desktop, and #2882's on guardrails, as every scripts/ pull request.
+LANE_LIMITS = {"desktop": 1800, "guardrails": 1500}
 # What each lane takes: measured 2026-12-06, the p90 of the gate job's successful runs 2026-12-04..06 in the forge's
 # actions/tasks table (61 desktop, 131 test, 154 lint, 94 guardrails runs): what a loop's turn leaves room for after
 # it, and what a gate attempt must fit twice before it starts.
@@ -5498,11 +5498,13 @@ def box_selfcheck(tmp):
         # The limit a lane's own run is given is the lane's, not the one every lane had.
         given, real_run = {}, subprocess.run
         with mock.patch.object(subprocess, "run", lambda command, *a, **kw: given.update({command[-1]: kw.get("timeout")}) or real_run(["true"], capture_output=True, text=True)):
-            lane_failures(repo, ["desktop always", "lint"])
-        if given != {"desktop always": 1800, "lint": LANE_SECS}:
-            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds and {LANE_SECS} for the rest")
+            lane_failures(repo, ["desktop always", "guardrails", "lint"])
+        if given != {"desktop always": 1800, "guardrails --quiet": 1500, "lint": LANE_SECS}:
+            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds, the guardrails lane's 1500 and {LANE_SECS} for the rest")
         if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
             errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
+        if lane_secs("guardrails") != 1500:
+            errs.append(f"the guardrails lane's own limit reads {lane_secs('guardrails')}, not 1500")
         # The side that may install readies the runner first, and the command is red for whatever stops the run.
         (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
         NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
@@ -5535,8 +5537,9 @@ def box_selfcheck(tmp):
     for name in ("pr.yml", "candidate.yml"):
         if (ROOT / WORKFLOWS / name).read_text().count(DESKTOP_JOB) != 1:
             errs.append(f"{name}'s gate job does not give the desktop lane its own limit: {DESKTOP_JOB.strip()!r}")
-    if [60 * int(n) for n in re.findall(r"\d+", DESKTOP_JOB)] != [lane_secs("desktop"), lane_secs("guardrails")]:
-        errs.append(f"a fix's lane limits are not the gate job's own: {DESKTOP_JOB.strip()!r}")
+    desk, rest = [60 * int(n) for n in re.findall(r"\d+", DESKTOP_JOB)]
+    if lane_secs("desktop") != desk or min(LANE_SECS, lane_secs("guardrails")) < rest:
+        errs.append(f"a fix gives a lane less time than the gate job does: {DESKTOP_JOB.strip()!r}")
     listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
     if not listed or sorted(json.loads(listed.group(1))) != box_globs(forge_pr.BOX_PATHS):
         errs.append(f"box.yml starts on {listed and listed.group(1)}, not on forge_pr.BOX_PATHS: {box_globs(forge_pr.BOX_PATHS)}")
