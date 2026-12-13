@@ -2,6 +2,7 @@
 issue: Refs #2951
 shares: #2986 scripts/lane_scope.py: this branch narrows desktop_inputs and decide's desktop branch, #2986 the pass reuse after scope()
 shares: #2989 scripts/lane_scope.py: this branch narrows desktop_inputs and decide's desktop branch, #2989 adds the crate narrowing before CASES; #2989's desktop crate set reads desktop_inputs, which this narrows
+shares: #2990 scripts/lane_scope.py: this branch narrows desktop_inputs and adds refutes before selfcheck(), #2990 adds the draft hold before scope() and its refute at the same spot; whichever lands second keeps both statements
 ---
 The desktop lane no longer runs for a change to another crate's tests. The app builds the library of each crate it reaches outside desktop/ (today crates/types and crates/browser), never that crate's tests, benches or examples. Before this change, `scripts/lane_scope.py` counted the whole crate directory as a desktop input, and it also scanned those test files for paths they name. So a change to crates/types/tests/, or to a file that only those tests read, ran the desktop lane. Two such paths were in the set, crates/runtime/src/todo/mod.rs and evals/fixtures/graph/structural.json, so a yi-runtime change to the todo module built and tested the whole app.
 
