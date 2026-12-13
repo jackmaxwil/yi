@@ -1,6 +1,8 @@
 //! The one window's root: the narrow view under 720 points, the grid beside the thread list at
 //! or over it, inside the safe area and above the keyboard.
 
+use std::cell::Cell;
+
 use rune::{App, AppSpec, Cursor, Cx, El, KeyEvent, Tx, col, row, text};
 use yd_core::command::table::Target;
 use yd_core::grid::layout::MIN_WINDOW;
@@ -98,6 +100,8 @@ struct Fit {
     theme: Option<Tokens>,
     narrow: Option<bool>,
     text: u32,
+    /// The zoom the last run drew at; 0 before the first.
+    zoom: Cell<f32>,
     /// The pane the person had filled on the wide side, while the window is narrow: the narrow
     /// view fills a pane of its own, and widening gives this one back.
     filled: Option<PaneId>,
@@ -178,7 +182,11 @@ fn back(hub: &Hub) -> El {
 }
 
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
-    let narrow = cx.window_size().0 < MIN_WINDOW.w;
+    // Incident: the size is in the last run's zoomed points; read as it is, a narrow window had
+    // to grow past the floor times the narrow view's zoom (about 1,000 points) to get the grid.
+    let kept = win.hub.try_borrow().ok();
+    let zoomed = kept.and_then(|hub| hub.panes.get::<Fit>(None).map(|fit| fit.zoom.get()));
+    let narrow = cx.window_size().0 * zoomed.unwrap_or(1.0).max(1.0) < MIN_WINDOW.w;
     fit(win, narrow, cx.system_text_scale());
     let Ok(hub) = win.hub.try_borrow() else {
         return col();
@@ -186,21 +194,25 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let (body, pad) = if shown::fresh(&hub, win.window) && !listing {
+    let (body, pad, zoom) = if shown::fresh(&hub, win.window) && !listing {
         cx.zoom(1.0);
         let page = col().w_full().grow(1.0).min_h(0.0);
         let page = page.child(new_chat::view::body(win, &hub, cx));
         let body = col().w_full().h_full().child(back(&hub)).child(page);
-        (body, [top, right, under, left])
+        (body, [top, right, under, left], 1.0)
     } else if narrow {
         // The narrow view zooms its own text and keeps clear of the insets itself.
-        (compact::noted(win, &hub, cx, saved(&hub)), [0.0; 4])
+        let body = compact::noted(win, &hub, cx, saved(&hub));
+        (body, [0.0; 4], scale::zoom(&hub.model.tokens))
     } else {
         cx.zoom(1.0);
         let beside = thread_list::beside(win, &hub, cx, "phone.list");
         let body = col().w_full().h_full().children(saved(&hub)).child(beside);
-        (body, [top, right, under, left])
+        (body, [top, right, under, left], 1.0)
     };
+    if let Some(fit) = hub.panes.get::<Fit>(None) {
+        fit.zoom.set(zoom);
+    }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
     let body = boxes::over(body, &hub, cx);
     let body = rune_kit::root(body, command_box::layer(win, &hub, cx));

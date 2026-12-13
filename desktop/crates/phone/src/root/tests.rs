@@ -363,6 +363,8 @@ fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
 
 /// An iPad's window at its full width.
 const WIDE: (f32, f32) = (1024.0, 768.0);
+/// The least window the grid draws in, the grid's floor.
+const FLOOR: (f32, f32) = (MIN_WINDOW.w, MIN_WINDOW.h);
 
 /// The panes, the session shown, the asks up and the composer's words.
 type Kept = (String, Option<ThreadId>, usize, Option<String>);
@@ -494,10 +496,8 @@ fn fresh(phone: &Phone) -> Result<bool, Box<dyn Error>> {
 /// A session of 207 recorded lines, many tool calls: the conversation is longer than a phone.
 const LONG: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
 
-/// The reader scrolled up a long conversation stays where they were when the window crosses the
-/// floor and back: the grid does not draw it from its newest line.
-#[test]
-fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Check {
+/// The long conversation opened in a phone's window, settled on its newest line.
+fn long() -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut win = init();
     yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LONG)?;
     let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
@@ -506,20 +506,36 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);
-    let frames = |runtime: &mut Runtime<Win>, size: (f32, f32)| {
-        runtime.set_viewport(size, 3.0);
-        for _ in 0..6 {
-            runtime.update(|_, _| {});
-            runtime.frame(1.0 / 60.0);
-        }
-    };
     frames(&mut runtime, SIZE);
-    let place = |runtime: &Runtime<Win>, end: &str| -> Result<[f32; 4], Box<dyn Error>> {
-        let shown = runtime.elements();
-        let mut found = shown.iter().filter(|e| !e.exiting);
-        let found = found.find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(end)));
-        Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
-    };
+    Ok(runtime)
+}
+
+fn frames(runtime: &mut Runtime<Win>, size: (f32, f32)) {
+    runtime.set_viewport(size, 3.0);
+    for _ in 0..6 {
+        runtime.update(|_, _| {});
+        runtime.frame(1.0 / 60.0);
+    }
+}
+
+fn place(runtime: &Runtime<Win>, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    let shown = runtime.elements();
+    let mut found = shown.iter().filter(|e| !e.exiting);
+    let found = found.find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(end)));
+    Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
+}
+
+/// How far down the conversation the window shows: its timeline's own offset.
+fn offset(runtime: &Runtime<Win>) -> Result<f32, Box<dyn Error>> {
+    let conversation = place(runtime, ".conversation")?;
+    Ok(conversation[1] - place(runtime, ".timeline")?[1])
+}
+
+/// The reader scrolled up a long conversation stays where they were when the window crosses the
+/// floor and back: the grid does not draw it from its newest line.
+#[test]
+fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Check {
+    let mut runtime = long()?;
     let [x, y, w, h] = place(&runtime, ".conversation")?;
     let bottom = |runtime: &Runtime<Win>| runtime.scroll_at_bottom("chat-1.conversation");
     assert_eq!(
@@ -527,11 +543,6 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
         Some(true),
         "a conversation opens on its newest line"
     );
-    // Partway up: how far down the conversation the window shows is its timeline's own offset.
-    let offset = |runtime: &Runtime<Win>| -> Result<f32, Box<dyn Error>> {
-        let conversation = place(runtime, ".conversation")?;
-        Ok(conversation[1] - place(runtime, ".timeline")?[1])
-    };
     let end = offset(&runtime)?;
     runtime.wheel(x + w / 2.0, y + h / 2.0, 150.0);
     frames(&mut runtime, SIZE);
@@ -561,6 +572,61 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
     Ok(())
 }
 
+/// Each tool step's row of the conversation and how far its top sits below the conversation's.
+fn steps(runtime: &Runtime<Win>) -> Result<Vec<(String, f32)>, Box<dyn Error>> {
+    let top = place(runtime, ".conversation")?[1];
+    let shown = runtime.elements();
+    let rows = shown.iter().filter(|e| !e.exiting).filter_map(|e| {
+        let key = e.key.as_deref()?;
+        let id = key.strip_prefix("chat-1.step.")?;
+        (!id.contains('.')).then(|| (key.to_owned(), e.rect[1] - top))
+    });
+    Ok(rows.collect())
+}
+
+/// Dies with the place kept in points: every row above the reader rewraps at the new width, so
+/// the same offset puts the row read wholly off the top of the grid's pane.
+#[test]
+fn a_resize_across_the_floor_keeps_the_row_read_at_the_top() -> Check {
+    let mut runtime = long()?;
+    // Read with the keyboard up, as the reply is being written: the conversation is a strip.
+    runtime.set_keyboard_inset(336.0);
+    frames(&mut runtime, SIZE);
+    let [x, y, w, h] = place(&runtime, ".conversation")?;
+    runtime.wheel(x + w / 2.0, y + h / 2.0, offset(&runtime)? + 100.0);
+    frames(&mut runtime, SIZE);
+    // The fourth step, its top 10 points over the window's: a row half read.
+    let (row, top) = steps(&runtime)?.get(3).cloned().ok_or("no fourth step")?;
+    runtime.wheel(x + w / 2.0, y + h / 2.0, -(top + 10.0));
+    frames(&mut runtime, SIZE);
+    let read = steps(&runtime)?;
+    let at = read.iter().find(|(key, _)| *key == row).map(|(_, at)| *at);
+    assert_eq!(at.map(f32::round), Some(-10.0), "{row} half read narrow");
+    // On the glass: the narrow view is zoomed, the grid is not.
+    let glass = -10.0 * runtime.zoom();
+
+    runtime.set_keyboard_inset(0.0);
+    runtime.set_viewport(FLOOR, 3.0);
+    // The first frame draws the offset in points; the row lands, placed from its own layout,
+    // on the next.
+    runtime.update(|_, _| {});
+    runtime.frame(1.0 / 60.0);
+    // At the floor in the glass's points, not the narrow view's zoomed ones: the grid is back.
+    place(&runtime, "phone.list")?;
+    for frame in 1..6 {
+        runtime.update(|_, _| {});
+        runtime.frame(1.0 / 60.0);
+        let wide = steps(&runtime)?;
+        let wide = wide.iter().find(|(key, _)| *key == row).map(|(_, at)| *at);
+        let wide = wide.ok_or("the row read is not drawn at the floor")?;
+        assert!(
+            (wide - glass).abs() < 1.0,
+            "frame {frame}: {row} {glass} narrow, {wide} at the floor"
+        );
+    }
+    Ok(())
+}
+
 /// The roles a press acts on, as Rune's focus table lists them.
 const PRESSED: [&str; 9] = [
     "button", "link", "tab", "checkbox", "switch", "radio", "combobox", "treeitem", "gridcell",
@@ -584,7 +650,7 @@ fn small_hits(phone: &Phone) -> Vec<String> {
 #[test]
 fn on_an_ipad_nothing_a_finger_must_hit_is_under_44_points() -> Check {
     let mut phone = asked(ALLOWED, THREAD)?;
-    phone.resize(WIDE);
+    phone.resize(FLOOR);
     for _ in 0..120 {
         phone.frame();
     }
