@@ -1,7 +1,7 @@
 ---
 issue: Closes #2841
 growth: +940 the three addresses are the whole host side (a log reader with a tail cap, a page cap and whole-character pages, a docker row list and a launchctl row list, each cut by one shared function); a tool per address, or a poll of `bash` from the phone, was weighed and lost, since a phone has neither a shell nor a disk of the host's, and deleting the bounds would be silent caps
-raise: crate runtime +918, crate tools +22, tests +556, comments +39
+raise: crate runtime +918, crate tools +22, tests +559, comments +39
 decision: the host's worker log, containers and Yi services are three addresses of the one resolver, `log://worker`, `docker://containers` and `service://yi`, served to a paired client's `_yi/read` alone (the model's own `read` of them is refused), each bounded and saying so in a `[…]` row | the owner's house rule that a new source of context is a scheme on the one resolver, not a tool, and #2841: a phone has no disk or docker of the host's to read, and Desktop's Logs, Containers and Daemons panes read this Mac | drop the three arms in `fetch/host.rs`; Desktop keeps reading its own disk and docker
 ledger+: ACP v2 server | `log://worker` reads the daemon's worker log, its last 64 KiB under a `log worker · <file> · <N> bytes` header or paged by byte at most 1 MiB a read, `docker://containers` lists up to 500 rows of `docker ps -a` and `service://yi` up to 200 `launchctl list` rows of Yi's services; each cut says kept of total, its cap and the call that gets the rest, and a host with no docker or launchctl answers one `[…]` row saying so (`acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`, T1)
 ---
