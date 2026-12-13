@@ -496,20 +496,15 @@ fn render_with(
     Line::from(spans)
 }
 
-/// Spinner + the working label + interrupt hint.
+/// Spinner + the working label + interrupt hint; `esc` is `None` for work no key can stop.
 pub fn working_line(
     label: Option<&str>,
     spinner_phase: usize,
-    esc_armed: bool,
+    esc: Option<bool>,
     theme: &Theme,
 ) -> Line<'static> {
     let glyph = spinner_frame(spinner_phase);
     let text = label.unwrap_or("Working…");
-    let hint = if esc_armed {
-        "esc again to interrupt"
-    } else {
-        "[esc] interrupt"
-    };
     let elapsed = crate::motion::elapsed_of(spinner_phase);
     let mut spans = vec![Span::styled(
         format!(" {glyph} "),
@@ -518,6 +513,13 @@ pub fn working_line(
     // The narration is the one row that is always in flight, so it carries the
     // sweep rather than a second animated glyph beside the spinner.
     spans.extend(crate::motion::shimmer(text, elapsed, theme));
-    spans.push(Span::styled(format!("  {hint}"), theme.dim_style()));
+    if let Some(armed) = esc {
+        let hint = if armed {
+            "esc again to interrupt"
+        } else {
+            "[esc] interrupt"
+        };
+        spans.push(Span::styled(format!("  {hint}"), theme.dim_style()));
+    }
     Line::from(spans)
 }

@@ -177,6 +177,7 @@ fn a_recorded_key_decides_over_the_prompt_state_write() -> Result<(), Box<dyn Er
 
 const CLAUDE: (&str, &str) = ("openrouter", "anthropic/claude-opus-5.5");
 const GLM: (&str, &str) = ("openrouter", "z-ai/glm-5.3-flash");
+const ERGO: (&str, &str) = ("openrouter", "amazon/ergo-1.0");
 
 /// One assistant record: `input` uncached, `read` and `write` cached, at `at` ms.
 fn request(
@@ -236,6 +237,21 @@ fn the_notice_fires_once_on_a_billed_route_and_never_on_an_implicit_cache()
     let (causes, notices) = fold(&misses(GLM)?);
     assert_eq!(causes, ["unexplained"; 4]);
     assert_eq!(notices, Vec::<String>::new());
+    Ok(())
+}
+
+/// The upstream prices writes and the route reads none back, so its engine prior is wrong: still one notice.
+#[test]
+fn an_implicit_route_that_bills_writes_raises_the_notice() -> Result<(), Box<dyn Error>> {
+    let entries: Vec<Entry> = (0..4)
+        .map(|n| request(ERGO, (0, 0, 40_000), n * 1000, "Amazon Bedrock"))
+        .collect::<Result<_, _>>()?;
+    let (causes, notices) = fold(&entries);
+    assert_eq!(causes, ["previous write not read"; 3]);
+    let notice = notices
+        .first()
+        .ok_or("no notice after four zero-read writes")?;
+    assert!(notice.contains("Amazon Bedrock"), "{notice}");
     Ok(())
 }
 

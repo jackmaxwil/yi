@@ -3,8 +3,8 @@ use std::path::Path;
 use crate::permission::CallOutcome;
 use serde_json::{Value, json};
 use yi_permission::{
-    CatastrophicContext, Class, Decision, Parsed, PermissionMode, SessionRules, ToolCall,
-    canonical_command_identity, classify, decide, parse,
+    CatastrophicContext, Class, Decision, Parsed, PermissionMode, RecoverableBy, SessionRules,
+    ToolCall, canonical_command_identity, classify, decide, parse,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +27,7 @@ impl Report {
     pub fn outcome(&self) -> &'static str {
         match self.decision {
             Decision::Allow { .. } => "allow",
-            Decision::Contain { .. } => "contain",
+            Decision::Uncertain { .. } => "uncertain",
             Decision::Deny { .. } => "deny",
             Decision::Ask { .. } => "ask",
         }
@@ -36,10 +36,15 @@ impl Report {
     /// Contained counts as running: the sandbox is what stands in for the
     /// question, and `explain` has already downgraded it where none exists.
     pub fn allowed(&self) -> bool {
-        matches!(
-            self.decision,
-            Decision::Allow { .. } | Decision::Contain { .. }
-        )
+        match self.mode {
+            PermissionMode::Auto => matches!(self.decision, Decision::Allow { .. }),
+            PermissionMode::Ask | PermissionMode::Yolo => {
+                matches!(
+                    self.decision,
+                    Decision::Allow { .. } | Decision::Uncertain { .. }
+                )
+            }
+        }
     }
 
     pub fn reason(&self) -> String {
@@ -49,8 +54,8 @@ impl Report {
     pub fn reason_of(decision: &Decision) -> String {
         match decision {
             Decision::Allow { reason }
-            | Decision::Contain { reason }
-            | Decision::Deny { reason } => reason.clone(),
+            | Decision::Uncertain { reason }
+            | Decision::Deny { reason, .. } => reason.clone(),
             Decision::Ask { description, .. } => description.clone(),
         }
     }
@@ -81,8 +86,12 @@ pub fn compile_ask(decision: Decision, attached: bool) -> Decision {
             reason: format!(
                 "Permission required but no interactive surface is available. {description} {MODEL_REMEDIES}"
             ),
+            recoverable_by: RecoverableBy::Operator,
+            remedy: "Ask the operator to approve this call or change the configured policy."
+                .to_owned(),
         },
-        other => other,
+        Decision::Allow { .. } | Decision::Uncertain { .. } | Decision::Deny { .. } => decision,
+        Decision::Ask { .. } => decision,
     }
 }
 
@@ -243,16 +252,28 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         command: Some(command),
     };
     let context = CatastrophicContext::detect(cwd);
-    let decision = match decide(&call, mode, &[], &SessionRules::new(), &[], &context) {
-        Decision::Contain { reason } if !yi_tools::Sandbox::available() => Decision::Ask {
-            title: format!("{} requires permission", call.tool_name),
-            description: format!("{reason}: {command}"),
-            reviewable: true,
+    let decision = decide(&call, mode, &[], &SessionRules::new(), &[], &context);
+    let decision = match (mode, decision) {
+        (PermissionMode::Auto, Decision::Ask { description, .. }) => Decision::Deny {
+            reason: description,
+            recoverable_by: RecoverableBy::Operator,
+            remedy: "Allow this exact call with permissions.allow or run it in Ask mode."
+                .to_owned(),
         },
-        other => other,
+        (PermissionMode::Auto, Decision::Uncertain { reason })
+            if !yi_tools::Sandbox::available() =>
+        {
+            Decision::Deny {
+                reason: format!("{reason}; no sandbox can contain this uncertain call"),
+                recoverable_by: RecoverableBy::Operator,
+                remedy: "Allow this exact call with permissions.allow or run it in Ask mode."
+                    .to_owned(),
+            }
+        }
+        (_, decision) => decision,
     };
     let sandboxed = match decision {
-        Decision::Contain { .. } => true,
+        Decision::Uncertain { .. } => true,
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
                 && mode != PermissionMode::Yolo

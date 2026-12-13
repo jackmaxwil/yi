@@ -45,7 +45,7 @@ Add to `~/.yi/config.json` (read once per process; restart after an edit):
 | 401 | key lacks access to that deployment, or is for another workspace |
 | 404 | base URL stops short of `/v1` or names a wrong model id; Yi appends `/chat/completions` |
 | 400 on tools or schema | the deployed server cannot enforce them; Yi sends no strict tools on a config provider |
-| timeout with no output | a scaled-to-zero deployment is cold; the 60 s read bound is fixed for config providers, so retry once warm |
+| timeout with no output | a scaled-to-zero deployment is cold; the default read bound is 900 s, so retry once warm or raise `readTimeoutSecs` on the model entry |
 
 A custom Truss model (`/predict`) or custom HTTP server that is not OpenAI-compatible has no chat
 wire: Yi cannot call it as a provider.

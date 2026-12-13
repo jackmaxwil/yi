@@ -1435,7 +1435,15 @@ fn every_well_formed_call_returns_mains_result() -> TestResult {
                 sequence.name
             );
             let recorded = respelled(&sequence, row["text"].as_str().unwrap_or_default());
-            assert_eq!(recorded, text, "{} call {index}", sequence.name);
+            // Main's recording predates the pointer a plain block on the user ends with; its own
+            // test pins it, and it is always the last line.
+            let text = text.split("\nnote: if what stopped you is Yi's own").next();
+            assert_eq!(
+                Some(recorded.as_str()),
+                text,
+                "{} call {index}",
+                sequence.name
+            );
             calls += 1;
         }
     }
@@ -2081,5 +2089,40 @@ fn an_evidence_only_call_is_shown_the_done_for_the_running_item() -> TestResult 
             && TodoStateName::of(&item.state) == TodoStateName::Done
     });
     assert!(running_done, "{:?}", states(&list));
+    Ok(())
+}
+
+/// Dies with a fault of Yi's own handed to the user as a chore: three sessions asked for an `rm`
+/// under `.git`. Only a plain block on the user carries the pointer; a picked question is theirs.
+#[test]
+fn a_plain_block_on_the_user_points_at_the_unblock_skill() -> TestResult {
+    let (_root, session) = session("own-fault")?;
+    let todos = store_for(&session);
+    let rows = vec![item("commit")?, item("wait")?, item("pick a name")?];
+    todos.apply(
+        Op::Init {
+            phases: vec![(PhaseName::new("Tasks")?, rows)],
+        },
+        None,
+    )?;
+    let tool = TodoTool::new(Arc::clone(&todos));
+    let pointer = "read(\"yi://skills/unblock\") before you ask";
+    let (is_error, plain) = call(
+        &tool,
+        json!({"op": "block", "id": "t1", "on": "user", "note": "rm the index.lock for me"}),
+    );
+    assert!(!is_error && plain.contains(pointer), "{plain}");
+    let (is_error, external) = call(
+        &tool,
+        json!({"op": "block", "id": "t2", "on": "external", "note": "the gate is red"}),
+    );
+    assert!(!is_error && !external.contains(pointer), "{external}");
+    let option = |id: &str| json!({"id": id, "label": format!("name {id}")});
+    let (is_error, asked) = call(
+        &tool,
+        json!({"op": "block", "id": "t3", "on": "user", "note": "which name?",
+            "options": [option("a"), option("b"), option("c")]}),
+    );
+    assert!(!is_error && !asked.contains(pointer), "{asked}");
     Ok(())
 }
