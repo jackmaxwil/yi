@@ -23,7 +23,7 @@ use yd_ui::theme::scale::{LINE_BAR, LINE_QUIET, LINE_SOFT, RADIUS_CARET, SEMIBOL
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
@@ -573,7 +573,7 @@ impl Page<'_> {
         removed: u64,
     ) -> El {
         let tokens = self.tokens();
-        let noun = if files == 1 { "file" } else { "files" };
+        let noun = crate::changes::pane::noun(files as u64);
         let mut counts = format!("+{added}");
         if removed > 0 {
             counts.push_str(&format!(" −{removed}"));
@@ -676,6 +676,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         thread: Some(thread),
         starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: model.wire.queued(&thread.id).collect(),
         held: model.wire.holds(&thread.id),
         files: model.tables.get(yd_core::feed::FILES),

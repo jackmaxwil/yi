@@ -85,7 +85,7 @@ echo "path=$d""#;
 
 pub(crate) fn early() {
     let words: Vec<String> = std::env::args().skip(1).collect();
-    if words.first().map(String::as_str) != Some("daemon") {
+    if words.first().map(String::as_str) != Some("daemon") || pairing(&words[1..]) {
         return;
     }
     let code = match run(&words[1..]) {
@@ -96,6 +96,19 @@ pub(crate) fn early() {
         }
     };
     std::process::exit(code);
+}
+
+/// `daemon pair`, `daemon unpair <name>` and `daemon status` with no machine named are this
+/// host's own daemon, asked over its socket once the flags are read; the rest are ssh's.
+fn pairing(words: &[String]) -> bool {
+    let (mut bare, mut words) = (Vec::new(), words.iter());
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--socket" => drop(words.next()),
+            word => bare.push(word),
+        }
+    }
+    matches!(bare.as_slice(), ["pair"] | ["unpair", _] | ["status"])
 }
 
 fn run(words: &[String]) -> Result<i32, String> {

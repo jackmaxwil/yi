@@ -50,4 +50,26 @@ pub struct ChatHits {
     pub sessions: Vec<(Rect, SessionAction)>,
     /// Each offer action row: where it stands and the choice it sends.
     pub offers: Vec<(Rect, OfferAction)>,
+    /// Each child row of the live roster: where it stands and the subagent it opens.
+    pub children: Vec<(Rect, String)>,
+}
+
+/// Where the live roster's child rows land on screen, given the painted layout.
+pub fn roster_rects(
+    roster: &[(usize, String)],
+    (live, shown, below): (usize, usize, usize),
+    area: Rect,
+) -> Vec<(Rect, String)> {
+    let offset = i64::try_from(shown.saturating_add(below))
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(live).unwrap_or(i64::MAX));
+    roster
+        .iter()
+        .filter_map(|(at, id)| {
+            let row = offset.saturating_add(i64::try_from(*at).ok()?);
+            let row = u16::try_from(usize::try_from(row).ok()?).ok()?;
+            let rect = Rect::new(area.left(), area.top().saturating_add(row), area.width, 1);
+            (row < area.height).then_some((rect, id.clone()))
+        })
+        .collect()
 }

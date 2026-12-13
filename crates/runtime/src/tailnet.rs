@@ -217,6 +217,12 @@ fn write_keys(dir: &Path, stem: &str, lines: &str) -> std::io::Result<PathBuf> {
     Ok(file)
 }
 
+/// The ssh a tailnet link runs, with no provider key in its environment.
+#[must_use]
+pub fn ssh() -> Command {
+    yi_tools::keyless_command("ssh")
+}
+
 /// Opens one ssh login to `dest` that runs `true`, bounded by `wait`. A check-mode approval is
 /// returned with its address rather than waited on.
 pub fn probe(

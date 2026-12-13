@@ -87,6 +87,17 @@ impl Work {
         groups.filter(|group| !group.rows.is_empty()).collect()
     }
 
+    /// [`Work::groups`] without its dropped rows, and without a group they leave empty: the plan
+    /// panel draws the steps still in the plan, and the side column lists every step.
+    pub fn live_groups(&self) -> Vec<Group<'_>> {
+        let mut groups = self.groups();
+        for group in &mut groups {
+            group.rows.retain(|item| !dropped(item));
+        }
+        groups.retain(|group| !group.rows.is_empty());
+        groups
+    }
+
     /// Done of total over the rows that count: an open plan's own where the list mirrors one,
     /// else every row; a dropped row never counts.
     pub fn count(&self) -> Option<(usize, usize)> {

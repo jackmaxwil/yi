@@ -16,14 +16,14 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `thiserror` | 2.0.21 (`std`) | yd-core, yd-sources, yd-mac | Typed errors at crate boundaries. Same version Rune's lock uses. |
 | `vt100` | 0.15 | yd-sources, yd-ui | Terminal escape-code parsing (the source) and the parsed screen the terminal surface draws (the UI). The crate Yi's console uses. |
 | `rustix` | 0.38 (`fs`, `process`, `std`, `stdio`; yd-sources adds `pty`, `termios`) | yd-sources | The PTY and its window size. The crate Yi's console uses. |
-| `base64` | 0.22 (`std`) | yd-sources, yd-panes | Decodes the browser's frames; in yd-panes, encodes a photo or pasted image a prompt carries whole, so a far host reads it. Already in the lock through Rune. |
+| `base64` | 0.22 (`std`) | yd-sources, yd-panes | Decodes the browser's frames, and carries a far terminal's bytes each way; in yd-panes, encodes a photo or pasted image a prompt carries whole, so a far host reads it. Already in the lock through Rune. |
 | `png` | 0.18 (no default features) | yd-ui | Decodes a browser frame to RGBA on the source's thread, into the one `Pixels` a screen draws. The version Rune itself depends on, so no crate enters the lock; Rune's own `ImageCache::load` decodes on a worker into a new image and cannot fill a screen's fixed `Pixels`. |
 | `objc2` | 0.5.2 | yd-mac | The Objective-C runtime binding Rune itself links for AppKit. |
 | `block2` | 0.5 | none | Declared for AppKit callbacks; the status items did not need it. |
 | `objc2-foundation` | 0.2.2 | yd-mac | Foundation types for the status items; Rune's version. |
 | `objc2-app-kit` | 0.2.2 | yd-mac | `NSStatusItem` and `NSMenu`; Rune's version. |
 | `yd-core` | `crates/core` | yd-sources, yd-ui, yd-panes, yi-desktop, yi-phone | Model, reducer, wire client; no pixels. |
-| `yd-sources` | `crates/sources` | yi-desktop, yi-phone | Feeds from outside the app; the only place a process is spawned. yi-phone links it for the wall clock alone (`server::clock`, the one place the `har` gate allows it) and starts none of its sources. |
+| `yd-sources` | `crates/sources` | yi-desktop, yi-phone | Feeds from outside the app; the only place a process is spawned. yi-phone links it for the wall clock (`server::clock`, the one place the `har` gate allows it), the terminal's `Screen` and the base64 of a far terminal's bytes, and starts none of its sources. |
 | `yd-ui` | `crates/ui` | yd-panes, yi-desktop, yi-phone | The window state, the pane contract and the engines on Rune. |
 | `yd-panes` | `crates/panes` | yi-desktop, yi-phone | One module per pane. |
 | `yd-mac` | `crates/mac` | yi-desktop | The one crate allowed `unsafe` (menu-bar status items). |
@@ -35,7 +35,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 | Source | Revision | What it is |
 |---|---|---|
-| the Rune fork | `039e60013a2e87d3e232ce238a9801d189f9d4df` | branch `yi-desktop`, rebased onto upstream `dev@f879114b5` (2026-12-08): the titlebar patch and the two pacing patches of `docs/rune-patches.md`. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
+| the Rune fork | `f574cf0f291580eee06b4247986735bf3b1b2b06` | branch `yi-desktop`: the fork at `039e60013a2e87d3e232ce238a9801d189f9d4df` (upstream `dev@f879114b5`, 2026-12-08, with the titlebar and the two pacing patches of `docs/rune-patches.md`) plus two commits, the iOS face check and the iOS touch through the zoom. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
 
 ## What later waves use instead of a new dependency
 

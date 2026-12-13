@@ -579,7 +579,7 @@ fn block(frame: &Frame, call: &ToolCall, record: &PlanCall, said: &Said) -> El {
     if record.listed() {
         rows.extend(listed(tokens, &key, record));
     }
-    let shown = frame.open(&call.id, false);
+    let shown = frame.opens(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let rows = col()
         .key(key.clone())

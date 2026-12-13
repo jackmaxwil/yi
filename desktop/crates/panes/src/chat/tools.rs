@@ -19,7 +19,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::{CONSOLE, HIT, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HIT, HOVER, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line};
@@ -396,7 +396,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
     // a key outside `.step.`, which pick mode reads as a step's own row.
     let kept = format!("{}.called.{}", frame.key, call.id.as_str());
     let reader = (
-        frame.open(&call.id, false),
+        frame.opens(&call.id, false),
         frame.folder,
         frame.pane,
         frame.stamp,
@@ -428,7 +428,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     };
     let ink = job.as_ref().map(|job| waits::tone(tokens, job.standing));
     let named = job.as_ref().map(|job| line(&job.command, MAX_LINE));
-    let shown = frame.open(&call.id, false);
+    let shown = frame.opens(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });
     let mut step = row()
@@ -439,6 +439,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)
+        .hover(colour(HOVER.of(tokens)))
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());
