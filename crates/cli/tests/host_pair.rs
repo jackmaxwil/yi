@@ -103,17 +103,12 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
     let _daemon = crate::reaped::Reaped(daemon);
     let socket = socket.display().to_string();
     let status = ["daemon", "status", "--socket", &socket];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !run(&host, &status)?.contains("relay: waiting at") {
-        if std::time::Instant::now() > deadline {
-            return Err(format!(
-                "the daemon never reached the relay: {}",
-                run(&host, &status)?
-            )
-            .into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    let soon = || std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let reached = || Ok(run(&host, &status)?.contains("relay: waiting at"));
+    crate::serve_daemon::wait_until(soon(), reached).map_err(|_| {
+        let row = run(&host, &status).unwrap_or_default();
+        format!("the daemon never reached the relay: {row}")
+    })?;
     let shown = run(&host, &["daemon", "pair", "--socket", &socket])?;
     let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
     let last = if code.ends_with('Z') { "Y" } else { "Z" };
@@ -135,16 +130,13 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
         .stderr(quiet())
         .spawn()?;
     let _relay = crate::reaped::Reaped(relay);
-    let back = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let paired = loop {
-        match run(&laptop, &["host", "pair", code]) {
-            Err(_) if std::time::Instant::now() < back => {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            Err(why) => return Err(format!("the host never waited again: {why}").into()),
-            Ok(paired) => break paired,
-        }
+    let mut paired = None;
+    let again = || {
+        paired = run(&laptop, &["host", "pair", code]).ok();
+        Ok(paired.is_some())
     };
+    crate::serve_daemon::wait_until(soon(), again).map_err(|_| "the host never waited again")?;
+    let paired = paired.ok_or("the host never waited again")?;
     let name = paired
         .strip_prefix("Paired with ")
         .and_then(|rest| rest.split(" (").next())
