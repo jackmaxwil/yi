@@ -10,6 +10,8 @@ cut: none desktop/crates/app/src/shell/view/scenes.rs
 cut: none desktop/crates/panes/src/thread_list.rs
 cut: none desktop/crates/phone/src/root/tests.rs
 cut: none desktop/crates/ui/src/chrome/tabs.rs
+cut: none desktop/crates/panes/src/chat/pane/agents.rs
+cut: desktop/crates/panes/src/compact.rs | None => el().grow(1.0).w(0.0), | an empty slot kept its room, which pinned Chat and All to the ends with nothing between; the buttons now share the bar
 ---
 Yi Desktop's chat fits a phone (the owner's read of real sessions on an iPhone 17 Pro, 402
 points wide, whose chat pane is about 289 of the view's points).

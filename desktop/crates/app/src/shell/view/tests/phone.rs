@@ -440,3 +440,17 @@ fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() ->
     assert_eq!(named.text.as_deref(), Some("ipython"));
     Ok(())
 }
+
+/// Dies with the child named "Sleeper", its host name in sentence case: a phone's row has no
+/// Now column, so the name is what the child was given to run.
+#[test]
+fn a_phones_child_row_says_what_the_child_ran() -> Check {
+    let runtime = phone_at(recording("child-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let name = ending(&shown, ".spawned.sub-cbcfaa6f.name").ok_or("no child row")?;
+    let ran = name.text.as_deref().unwrap_or_default();
+    assert!(ran.starts_with("Run the bash command `sleep 25"), "{ran:?}");
+    let row = ending(&shown, ".spawned.sub-cbcfaa6f").ok_or("no child row")?;
+    assert_eq!(row.label.as_deref(), Some("Open Sleeper's chat"));
+    Ok(())
+}
