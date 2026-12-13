@@ -1,4 +1,5 @@
 ---
+version: 0.1484.0
 issue: Closes #2969
 shares: #2968 one appended scene entry in chat/pane.rs and chat/pane/scenes.rs, apart from that PR's lines
 shares: #2966 one appended scene entry in chat/pane.rs, apart from that PR's lines
