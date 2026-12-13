@@ -930,6 +930,7 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_co
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
