@@ -58,6 +58,8 @@ pub struct Chat {
     pub anchor: Anchor,
     /// Earlier turns the reader folded to their one line, by number.
     pub folded: Vec<u32>,
+    /// The message a tap showed the line of, on a phone.
+    pub revealed: Option<usize>,
     /// Steps opened in place to show their whole command and what it printed.
     pub steps: Vec<CallId>,
     /// Finished plan steps opened in place to show the rows under them, by their row's key.
@@ -502,6 +504,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             asked: agents::Asked::of(pane),
             plan_calls: std::cell::OnceCell::new(),
             anchor: chat.map(|chat| &chat.anchor),
+            touch: yd_ui::theme::scale::HIT.of(tokens) > 0.0,
+            revealed: chat.and_then(|chat| chat.revealed),
             changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
                 && model
                     .grid

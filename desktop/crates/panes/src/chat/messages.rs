@@ -199,6 +199,11 @@ pub struct Frame<'a> {
     pub changes: bool,
     /// Where the pane's reader is, which each turn and its rows report to.
     pub anchor: Option<&'a crate::chat::pane::Anchor>,
+    /// A finger's theme: every turn open with no line over it, and a message's line under it
+    /// only once the message is tapped.
+    pub touch: bool,
+    /// The message whose line a tap showed, by its index.
+    pub revealed: Option<usize>,
 }
 
 impl Frame<'_> {
@@ -350,8 +355,11 @@ impl Frame<'_> {
     fn earlier(&self, turn: &Turn) -> El {
         let part = turn.number.to_string();
         let build = || {
-            let mut rows = vec![self.folded(turn)];
-            if !self.folded.contains(&turn.number) {
+            let mut rows: Vec<El> = (!self.touch)
+                .then(|| self.folded(turn))
+                .into_iter()
+                .collect();
+            if self.touch || !self.folded.contains(&turn.number) {
                 let end = turn.first.saturating_add(turn.len);
                 self.range(Some(*turn), turn.first..end, 0, &mut rows);
             }
@@ -385,7 +393,11 @@ impl Frame<'_> {
         );
         what.hash(&mut hasher);
         let reader = (
-            self.folded.contains(&turn.number),
+            (
+                self.folded.contains(&turn.number),
+                self.touch,
+                self.revealed,
+            ),
             self.plans,
             self.stamp,
             self.view,
@@ -636,7 +648,7 @@ impl Frame<'_> {
         if said.user {
             plan.said(self, steps);
             flush(steps, out);
-            out.extend(self.user(&key, message, said));
+            out.extend(self.user(&key, message, said, place.at));
             return;
         }
         if said.stopped {
@@ -655,7 +667,14 @@ impl Frame<'_> {
                 Block::Text(words) => {
                     plan.said(self, steps);
                     flush(steps, out);
-                    out.push(self.answer(&key, words, message.done.is_none()));
+                    let answer = self.answer(&key, words, message.done.is_none());
+                    out.push(match self.touch {
+                        true => {
+                            let line = self.meta_words(message, said, place);
+                            self.tapped(format!("{key}.said.{n}"), answer, place.at, line)
+                        }
+                        false => answer,
+                    });
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
                         && *at == place.at
                         && message.done.is_some()
@@ -704,12 +723,12 @@ impl Frame<'_> {
             }
         }
         let wrote = said.blocks.iter().any(|b| matches!(b, Block::Text(_)));
-        if wrote {
+        if wrote && (!self.touch || self.revealed == Some(place.at)) {
             out.push(self.meta(&key, message, said, place));
         }
     }
 
-    fn user(&self, key: &str, message: &Message, said: &Said) -> Vec<El> {
+    fn user(&self, key: &str, message: &Message, said: &Said, at: usize) -> Vec<El> {
         let words: Vec<&str> = said
             .blocks
             .iter()
@@ -726,7 +745,11 @@ impl Frame<'_> {
             .collect::<Vec<_>>();
         let typed = whole.split(" yi://").next().unwrap_or_default().trim();
         let (shown, total) = clean(typed, MAX_CHARS);
-        let mut meta = format!("you · {}", wall(message.at, self.local));
+        // A phone's bubble is the person's by its side alone.
+        let mut meta = match self.touch {
+            true => wall(message.at, self.local),
+            false => format!("you · {}", wall(message.at, self.local)),
+        };
         if !attached.is_empty() {
             let files = attached
                 .iter()
@@ -734,11 +757,17 @@ impl Frame<'_> {
             let noun = if files { "files" } else { "things" };
             meta.push_str(&format!(" · {} {noun} in context", attached.len()));
         }
-        let mut out = vec![self.bubble(key, &shown)];
+        let bubble = self.bubble(key, &shown);
+        let mut out = vec![match self.touch {
+            true => self.tapped(format!("{key}.said"), bubble, at, meta.clone()),
+            false => bubble,
+        }];
         if total > MAX_CHARS {
             out.push(self.cut(total));
         }
-        out.push(self.said_by_you(meta));
+        if !self.touch || self.revealed == Some(at) {
+            out.push(self.said_by_you(meta));
+        }
         out
     }
 
@@ -895,8 +924,32 @@ impl Frame<'_> {
         }
     }
 
+    /// `shown`, which a tap shows the line of message `at` under and a second tap hides; a
+    /// screen reader hears the line as its description all along.
+    fn tapped(&self, key: String, shown: El, at: usize, line: String) -> El {
+        let pane = self.pane;
+        col()
+            .key(key)
+            .w_full()
+            .min_h(HIT.of(self.tokens))
+            .justify_center()
+            .description(line)
+            .child(shown)
+            .on_press(move |win: &mut Win| {
+                chat_mut(win, pane, |chat| {
+                    chat.revealed = (chat.revealed != Some(at)).then_some(at);
+                });
+            })
+    }
+
     fn meta(&self, key: &str, message: &Message, said: &Said, place: Place) -> El {
-        let words = match message.done {
+        let words = self.meta_words(message, said, place);
+        self.meta_line(key, message, place, words)
+    }
+
+    /// The line under a reply: its model, when it ended, how long it took, what it spent.
+    fn meta_words(&self, message: &Message, said: &Said, place: Place) -> String {
+        match message.done {
             None => {
                 let secs = self.now.0.saturating_sub(message.at.0) / 1000;
                 let mut words = String::from("writing");
@@ -928,7 +981,10 @@ impl Frame<'_> {
                 }
                 words
             }
-        };
+        }
+    }
+
+    fn meta_line(&self, key: &str, message: &Message, place: Place, words: String) -> El {
         let tint = colour(self.tokens.faint);
         let line = text(words)
             .key(format!("{key}.meta"))

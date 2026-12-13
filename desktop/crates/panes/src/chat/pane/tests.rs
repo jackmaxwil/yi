@@ -745,6 +745,67 @@ fn an_answer_is_the_reply_and_draws_no_card() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The two-turn dogfood session in a finger's theme, as a phone draws it.
+fn phone_dogfood(hub: &mut Hub) {
+    scenes::dogfood(hub);
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+}
+
+/// Dies with "▾ Turn 1 · What does this project do? · 26.0 s" over the first turn on a phone:
+/// a phone reads a conversation whole, with nothing to fold.
+#[test]
+fn a_phone_draws_every_turn_open_with_no_turn_line() -> Result<(), Box<dyn Error>> {
+    let rt = draw(phone_dogfood, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let lines = tree
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.as_deref());
+    let turn_lines: Vec<&str> = lines.filter(|t| t.starts_with("Turn ")).collect();
+    assert!(turn_lines.is_empty(), "{turn_lines:?}");
+    assert!(has(&tree, "Tally sums CSV text."), "the first turn is open");
+    Ok(())
+}
+
+/// Dies with "you · 17:40:12" under the person's bubble and the model, time and usage under the
+/// reply on a phone: a tap on a message shows its line, a second tap hides it, and a screen
+/// reader hears it all along.
+#[test]
+fn a_phone_shows_a_messages_line_only_when_it_is_tapped() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(phone_dogfood, (336.0, 750.0))?;
+    let lines = |rt: &Runtime<Win>| -> Vec<String> {
+        let tree = rt.elements();
+        let live = tree.iter().filter(|e| !e.exiting && e.opacity > 0.0);
+        let meta = live.filter_map(|e| e.text.clone());
+        meta.filter(|t| t.starts_with("you") || t.contains("17:40:38"))
+            .collect()
+    };
+    assert_eq!(lines(&rt), Vec::<String>::new(), "no line until a tap");
+    let tree = rt.elements();
+    let reply = tree.iter().find(|e| {
+        e.description
+            .as_deref()
+            .is_some_and(|d| d.contains("17:40:38"))
+    });
+    let [x, y, w, h] = reply
+        .ok_or("no reply that says its line to a screen reader")?
+        .rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let shown = lines(&rt);
+    assert_eq!(shown.len(), 1, "the reply's line: {shown:?}");
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    assert_eq!(lines(&rt), Vec::<String>::new(), "a second tap hides it");
+    Ok(())
+}
+
 /// Dies with a prompt sent to an idle thread reading "queued · …" until the server shows it
 /// took it, a second on a phone while the session's worker starts: the words are the person's.
 #[test]
