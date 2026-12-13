@@ -10,6 +10,7 @@ use crate::wire::replay::play_line;
 const TURN: &str = include_str!("../../../../../fixtures/wire/turn.jsonl");
 const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
 const CHILD: &str = include_str!("../../../../../fixtures/wire/child-turn.jsonl");
+const RESUME: &str = include_str!("../../../../../fixtures/wire/resume.jsonl");
 
 /// The state of the one thread once `recording` has played through the `nth` line holding
 /// `needle`, or to its end when `needle` is empty.
@@ -24,7 +25,7 @@ fn nth(recording: &str, needle: &str, nth: usize) -> Result<Option<OrbState>, Bo
         }
     }
     let thread = model.wire.threads.values().next().ok_or("no thread")?;
-    Ok(thread.orb(&model.wire.asks))
+    Ok(thread.orb(&model.wire))
 }
 
 fn at(recording: &str, needle: &str) -> Result<Option<OrbState>, Box<dyn Error>> {
@@ -63,5 +64,22 @@ fn a_kernel_boot_outranks_the_tool_it_holds() -> Result<(), Box<dyn Error>> {
     assert_eq!(at(CHILD, todo)?, Some(OrbState::KernelBoot));
     let booted = r#""type":"wait","wait":null"#;
     assert_eq!(at(CHILD, booted)?, Some(OrbState::Computing));
+    Ok(())
+}
+
+/// Dies when a step left waiting by a closed app, whose ask nobody holds, keeps the orb
+/// listening and its window drawing frames forever.
+#[test]
+fn a_step_whose_ask_was_lost_rests_the_orb() -> Result<(), Box<dyn Error>> {
+    let lines: Vec<&str> = RESUME.lines().collect();
+    let waits = lines.get(28).ok_or("no requires_action row")?;
+    let second = lines.get(29..34).ok_or("no second connection")?;
+    let mut model = Model::default();
+    for line in std::iter::once(waits).chain(second) {
+        play_line(&mut model, line).map_err(|_| format!("line did not play: {line}"))?;
+    }
+    let thread = model.wire.threads.values().next().ok_or("no thread")?;
+    assert!(thread.lost(), "the recording no longer leaves a step lost");
+    assert_eq!(thread.orb(&model.wire), None);
     Ok(())
 }

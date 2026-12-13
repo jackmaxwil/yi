@@ -41,59 +41,31 @@ impl App {
     }
 
     pub fn orb_state(&self) -> Option<OrbState> {
-        if matches!(
-            self.bottom,
-            Some(Bottom::Approval(..) | Bottom::Question(..))
-        ) {
-            return Some(OrbState::Listening);
-        }
-        if self.condensing() {
-            return Some(OrbState::Condensing);
-        }
-        if !self.running {
-            return self.armed_wait.then_some(OrbState::Awaiting);
-        }
-        if let Some(state) = self.wait_state() {
-            return Some(state);
-        }
-        if let Some(tool) = self
-            .live_tools
-            .iter()
-            .rev()
-            .find(|t| t.status == ToolStatus::Running)
-        {
-            return Some(self.tool_state(&tool.name));
-        }
-        if let Some(pen) = &self.pen {
-            return Some(self.tool_state(&pen.name));
-        }
-        let children = self
-            .tasks
-            .values()
-            .filter(|s| s.cell.status == TaskStatus::Running)
-            .count();
-        if children > 0 {
-            return Some(OrbState::Delegating {
-                children: u8::try_from(children).unwrap_or(u8::MAX),
-            });
-        }
-        if !self.live_markdown.is_empty() {
-            return Some(OrbState::Composing);
-        }
-        if !self.live_thought.is_empty() {
-            return Some(OrbState::Thinking);
-        }
-        // Incident: a read or a todo update ends in milliseconds, far inside one exit's lead, so
-        // its state never showed; the last tool holds the orb until the model streams again.
-        Some(
-            self.last_tool
-                .as_deref()
-                .map_or(OrbState::Awaiting, |name| self.tool_state(name)),
-        )
-    }
-
-    fn tool_state(&self, name: &str) -> OrbState {
-        OrbState::of_tool(name, || {
+        let running = |t: &&crate::cell::ToolCell| t.status == ToolStatus::Running;
+        let tasks = self.tasks.values();
+        let turn = yi_orb::Turn {
+            asked: matches!(
+                self.bottom,
+                Some(Bottom::Approval(..) | Bottom::Question(..))
+            ),
+            running: self.running,
+            wait: self.wait_state(),
+            armed: self.armed_wait,
+            running_tool: self
+                .live_tools
+                .iter()
+                .rev()
+                .find(running)
+                .map(|t| t.name.as_str()),
+            writing_tool: self.pen.as_ref().map(|pen| pen.name.as_str()),
+            children: tasks
+                .filter(|s| s.cell.status == TaskStatus::Running)
+                .count(),
+            composing: !self.live_markdown.is_empty(),
+            thinking: !self.live_thought.is_empty(),
+            last_tool: self.last_tool.as_deref(),
+        };
+        OrbState::of_turn(&turn, || {
             let progress = self.todos.as_ref().map(|todos| todos.progress());
             progress.map_or((0, 0), |p| (p.done, p.total))
         })

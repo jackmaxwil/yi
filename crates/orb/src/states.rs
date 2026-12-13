@@ -83,6 +83,56 @@ impl OrbState {
             _ => Self::Working,
         }
     }
+
+    /// The one order every client reads a session in; `None` rests the orb as the `Yi` mark.
+    pub fn of_turn(turn: &Turn<'_>, plan: impl Fn() -> (usize, usize)) -> Option<Self> {
+        if turn.asked {
+            return Some(Self::Listening);
+        }
+        if turn.wait == Some(Self::Condensing) {
+            return Some(Self::Condensing);
+        }
+        if !turn.running {
+            return turn.armed.then_some(Self::Awaiting);
+        }
+        if let Some(wait) = turn.wait {
+            return Some(wait);
+        }
+        let tool = |name: &str| Self::of_tool(name, &plan);
+        if let Some(name) = turn.running_tool.or(turn.writing_tool) {
+            return Some(tool(name));
+        }
+        if turn.children > 0 {
+            let children = u8::try_from(turn.children).unwrap_or(u8::MAX);
+            return Some(Self::Delegating { children });
+        }
+        if turn.composing {
+            return Some(Self::Composing);
+        }
+        if turn.thinking {
+            return Some(Self::Thinking);
+        }
+        // Incident: a read ends in milliseconds, far inside one exit's lead, so its state never
+        // showed; the last tool holds the orb until the model streams again.
+        Some(turn.last_tool.map_or(Self::Awaiting, tool))
+    }
+}
+
+/// What a client reads of a session's newest turn, for [`OrbState::of_turn`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Turn<'a> {
+    pub asked: bool,
+    pub running: bool,
+    /// The wait the session reports, as its state: `Stalled`, `Condensing` or `KernelBoot`.
+    pub wait: Option<OrbState>,
+    /// A wait the last turn armed before it ended, which the orb shows as `Awaiting`.
+    pub armed: bool,
+    pub running_tool: Option<&'a str>,
+    pub writing_tool: Option<&'a str>,
+    pub children: usize,
+    pub composing: bool,
+    pub thinking: bool,
+    pub last_tool: Option<&'a str>,
 }
 
 /// Seconds per loop and the phases a state may be left from; the still mark leaves at once.

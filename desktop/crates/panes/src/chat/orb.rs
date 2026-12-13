@@ -46,6 +46,8 @@ fn tone(tokens: &Tokens) -> Tone {
 thread_local! {
     // ponytail: a closed window's entry stays; its poll no longer runs, so it never wakes.
     static LIT: RefCell<HashMap<WindowId, Lit>> = RefCell::default();
+    // The resting mark by side in points, for the theme on show only.
+    static MARKS: RefCell<Vec<(u32, Tone, LiveShape)>> = RefCell::default();
 }
 
 impl Lit {
@@ -66,6 +68,10 @@ impl Lit {
     /// the next frame. At rest nothing is painted and nothing wakes.
     pub(crate) fn step(&mut self, want: Option<OrbState>, now: f64, tokens: &Tokens) -> bool {
         if self.still {
+            let shown = want.map_or(self.orb.at_rest(None), |state| self.orb.holding(state));
+            if shown {
+                return false;
+            }
             self.orb = Orb::showing(want);
             self.at = None;
             self.shape.set(paint(
@@ -127,7 +133,7 @@ fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32) -> Shape {
 pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, still: bool) -> Option<El> {
     let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
     let tokens = &hub.model.tokens;
-    let want = thread.orb(&hub.model.wire.asks);
+    let want = thread.orb(&hub.model.wire);
     let (shape, resting) = LIT.with(|windows| {
         let mut windows = windows.try_borrow_mut().ok()?;
         let lit = windows
@@ -152,11 +158,30 @@ pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, still: bool) 
     )
 }
 
-/// The `Yi` mark at rest, `side` points square, drawn once.
+/// The `Yi` mark at rest, `side` points square, painted once a size and theme.
 pub fn mark(tokens: &Tokens, side: f32) -> El {
-    let mut orb = Orb::default();
-    let frame = orb.frame(Duration::ZERO, None);
-    canvas(paint(&frame, tone(tokens), side)).size(side, side)
+    let tone = tone(tokens);
+    let shape = MARKS.with(|marks| {
+        let mut marks = marks.try_borrow_mut().ok()?;
+        marks.retain(|(_, kept, _)| *kept == tone);
+        let kept = marks.iter().find(|(at, _, _)| *at == side.to_bits());
+        let shape = kept.map(|(_, _, shape)| shape.clone()).unwrap_or_else(|| {
+            let frame = Orb::default().frame(Duration::ZERO, None);
+            let shape = LiveShape::new(paint(&frame, tone, side));
+            marks.push((side.to_bits(), tone, shape.clone()));
+            shape
+        });
+        Some(shape)
+    });
+    let mark = match shape {
+        Some(shape) => canvas_live(&shape),
+        None => canvas(paint(
+            &Orb::default().frame(Duration::ZERO, None),
+            tone,
+            side,
+        )),
+    };
+    mark.size(side, side)
 }
 
 /// Steps the orb of the window's shown thread one frame and asks for the next while it moves.
@@ -168,7 +193,7 @@ pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
     let window = win.window;
     let fresh = yd_ui::shown::fresh(&hub, window);
     let thread = yd_ui::shown::thread(&hub, window).filter(|_| !fresh);
-    let want = thread.and_then(|thread| thread.orb(&hub.model.wire.asks));
+    let want = thread.and_then(|thread| thread.orb(&hub.model.wire));
     let (moving, settled) = LIT
         .with(|windows| {
             let mut windows = windows.try_borrow_mut().ok()?;

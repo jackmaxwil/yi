@@ -7,7 +7,7 @@ mod finder;
 pub mod moves;
 pub(crate) mod scenes;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod tree;
 
 use std::cell::RefCell;

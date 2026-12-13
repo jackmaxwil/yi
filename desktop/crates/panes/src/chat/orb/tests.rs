@@ -3,11 +3,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use rune::{Env, Runtime};
-use yd_core::ids::WindowId;
 use yd_core::tokens::Tokens;
-use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE};
-use yd_ui::win::{Hub, Win};
 use yi_orb::OrbState;
 
 use super::{FRAME, Lit};
@@ -74,31 +70,11 @@ fn a_theme_change_repaints_the_resting_mark() {
     assert!(lit.shape() != before, "the mark kept the old theme's ink");
 }
 
-fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
-    let Ok(hub) = win.hub.try_borrow() else {
-        return rune::col();
-    };
-    let pane = PaneCx {
-        hub: &hub,
-        pane: SCENE_PANE,
-        focused: true,
-        edits: Some(&win.edits),
-    };
-    (crate::chat::DEF.view)(&pane, cx)
-}
-
 /// Dies when the orb scrolls with the transcript, or slips under the card it should ride on.
 #[test]
 fn the_orb_rides_on_the_card_over_the_composer_outside_the_transcript() -> Result<(), Box<dyn Error>>
 {
-    static DEFS: [&PaneDef; 1] = [&crate::chat::DEF];
-    let hub = Hub::new(&DEFS, Vec::new());
-    crate::chat::pane::scenes::asked(&mut *hub.try_borrow_mut()?);
-    let win = Win::new(hub, WindowId(0));
-    let mut rt = Runtime::new(win, root, (390.0, 844.0), Env::new(true, 1.0));
-    for _ in 0..4 {
-        rt.frame(0.016);
-    }
+    let rt = crate::chat::pane::tests::draw(crate::chat::pane::scenes::asked, (390.0, 844.0))?;
     let all = rt.elements();
     let rect = |key: &str| {
         let live = all.iter().filter(|e| !e.exiting);
