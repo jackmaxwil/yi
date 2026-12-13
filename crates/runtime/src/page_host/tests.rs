@@ -374,6 +374,8 @@ fn inputs_reach_the_page_in_order_and_a_frame_counts_those_before_its_paint() ->
     assert_eq!(unknown, "this host does not know that kind of page input");
     let refused = page.notes.recv_timeout(WAIT)?.note.unwrap_or_default();
     assert!(refused.contains("deny_url"), "{refused}");
+    // The poll that wrote the key has ended: a frame read in it would count only the tap.
+    page.settled("written")?;
     for n in 0..5 {
         page.updates.send(Update::Frame(format!("after {n}")))?;
     }
