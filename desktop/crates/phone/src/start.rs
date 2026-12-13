@@ -78,7 +78,7 @@ pub fn socket(args: &[String], home: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 /// The app's start: joins the Mac's own daemon when run in a simulator, whose apps are Mac
-/// processes told the Mac's home, or the socket it was told. A test or a scene is told neither.
+/// processes told the Mac's home, or the socket it was told. A scene is told neither.
 pub fn setup(win: &mut Win, wake: Waker) {
     keep_settings(win);
     let home = std::env::var_os("SIMULATOR_HOST_HOME").map(PathBuf::from);

@@ -4,7 +4,7 @@
 use yd_core::row::ShapeError;
 use yd_core::tokens::{Rgba, ThemeFile, ThemeValue, TokenError, Tokens, rgb, rgba};
 
-use crate::theme::look::{black, white};
+use crate::theme::look::{BODY, black, white};
 
 /// Weights in use (record 1.3.2).
 pub const REGULAR: f32 = 400.0;
@@ -31,6 +31,31 @@ impl Ink {
     pub fn of(self, tokens: &Tokens) -> Rgba {
         tokens.colour_or(self.0, self.1)
     }
+}
+
+/// The least a thing a finger presses measures, in the view's points. A Mac's theme has none.
+pub const HIT: Num = Num("space.hit", 0.0);
+
+/// How far a window drawn in `tokens` zooms: its body size over the one every view is set in.
+pub fn zoom(tokens: &Tokens) -> f32 {
+    let k = tokens.size_body / BODY.size;
+    if k.is_finite() { k.max(1.0) } else { 1.0 }
+}
+
+/// `theme` for a phone: [`Tokens::touch`], its spaces in the points of a view zoomed by
+/// [`zoom`], so a row is 44 points on the glass, and [`HIT`] the same 44.
+pub fn phone(theme: Tokens) -> Tokens {
+    let touch = theme.touch(1.0);
+    let k = zoom(&touch);
+    let mut phone = Tokens {
+        row: touch.row / k,
+        bar: touch.bar / k,
+        line: touch.line / k,
+        ..touch
+    };
+    let hit = ThemeValue::Number(f64::from(phone.row));
+    phone.extra.insert(HIT.0.to_owned(), hit);
+    phone
 }
 
 pub const RADIUS_CARET: Num = Num("radius.caret", 1.0);

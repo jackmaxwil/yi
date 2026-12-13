@@ -1844,7 +1844,7 @@ FLAKED = "{} test(s) failed once in the fixer's worker and passed when run again
 ALIKE = "{} test(s) fail in the fixer's worker at origin/main too, so the worker and not this change fails them: {}"
 
 
-def boxed(work, lanes):
+def boxed(work, lanes, runs=None):
     """What the worker cannot do with `lanes` over its clone, as a gate fix would meet it. `red`: what it lacks, else what
     the lanes refuse and the tests that fail at the base here too. `said`: tests that failed once and passed when run
     again, which a fix calls a flake too. The desktop lane never skips."""
@@ -1855,7 +1855,7 @@ def boxed(work, lanes):
     found, shared, flaked, alike = [], set(), set(), []
     names = lambda tests: ", ".join(sorted(test for _, test in tests))
     # One lane at a time, so a lane that outlasts its limit is said and the lanes after it still run.
-    for lane in ("desktop always" if lane == "desktop" else lane for lane in lanes):
+    for lane in ("desktop always" if lane == "desktop" else lane for lane in runs or lanes):
         try:
             refused, theirs, own = lane_failures(clone, [lane], alike=alike)
             # Incident: two timing tests failed once in the worker on #2448's fourth run and had passed there the run before.
@@ -1872,14 +1872,15 @@ def boxed(work, lanes):
             "said": FLAKED.format(len(flaked), names(flaked)) if flaked else ""}
 
 
-def box(root, lanes):
+def box(root, lanes, runs=None):
     """`boxed` through the real worker once the side that may install has readied the runner: a gate fix's path, no model."""
     ready(lanes)
     with workspace(root, sh(root, "git", "rev-parse", "HEAD").stdout.strip()) as work:
-        return in_worker(work, "box", {"lanes": list(lanes)})
+        return in_worker(work, "box", {"lanes": list(lanes), "runs": runs})
 
 
 BOX_YML = ROOT / ".forgejo/workflows/box.yml"
+BOX_RUNS = ("lint",)
 GATE_JOB = re.compile(r"^  gate:\n(?:(?:    .*)?\n)*?    timeout-minutes: (\d+)$", re.M)
 
 
@@ -1895,17 +1896,17 @@ def box_globs(paths):
 
 
 def cmd_box(args):
-    """Every gate lane over this checkout in the fixer's worker. Incident: #2344's desktop lane first met that worker
-    after it merged, and 42 paid fixes followed; this is that first run, before the merge."""
+    """Every gate lane's needs over this checkout in the fixer's worker, and a run of BOX_RUNS. Incident: #2344's desktop lane
+    first met that worker after it merged, and 42 paid fixes followed."""
     lock_job()
     try:
-        got = box(ROOT, LANES)
+        got = box(ROOT, LANES, BOX_RUNS)
     except (RuntimeError, subprocess.TimeoutExpired) as err:
         got = {"red": str(err), "said": ""}
     if got["said"]:
         print(f"box: {got['said']}")
     print(f"box: the fixer's worker cannot run every gate lane over this tree:\n{got['red']}" if got["red"]
-          else f"box: the fixer's worker ran the {', '.join(LANES)} lanes over this tree")
+          else f"box: the fixer's worker ran the {', '.join(BOX_RUNS)} lanes over this tree")
     return 1 if got["red"] else 0
 
 
@@ -3271,7 +3272,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
 
 OPS = {"fix": lambda work, pr, **job: attempt_fix(pathlib.Path(work), pr, pr_review.ask, bot_meter.Meter(), **job),
        "filter": lambda work, expr: run_filtered(pathlib.Path(work) / "clone", expr).returncode,
-       "box": lambda work, lanes: boxed(pathlib.Path(work), lanes)}
+       "box": lambda work, **job: boxed(pathlib.Path(work), **job)}
 
 
 WORD = re.compile(r"[\w.,:#/+@][\w.,:#/+@-]*")
@@ -5527,6 +5528,7 @@ def box_selfcheck(tmp):
             forced = boxed(work, ["desktop"])["red"]
         if "the app gate ran" not in forced:
             errs.append(f"the box job let the desktop lane skip itself: {forced[:200]!r}")
+        errs += __import__("pr_autofix_cases").box_runs_cases(sys.modules[__name__], repo, git)
         # A lane that outlasts its limit is said, and the lanes after it still run; the desktop lane's limit is its own.
         real_lanes = lane_failures
 

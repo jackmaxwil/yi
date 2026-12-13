@@ -79,6 +79,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::mockup,
         },
         Scene {
+            name: "chat/four-answers",
+            stage: Stage::View(framed),
+            setup: scenes::four_answers,
+        },
+        Scene {
             name: "chat/streaming",
             stage: Stage::View(framed),
             setup: scenes::streaming,
@@ -127,6 +132,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/plan-dropped",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-swamped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_swamped,
         },
         Scene {
             name: "chat/plan-groups",
@@ -417,6 +427,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             live,
             asked: agents::Asked::of(pane),
             plan_calls: std::cell::OnceCell::new(),
+            changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
+                && model
+                    .grid
+                    .home_of(id)
+                    .is_some_and(|window| crate::has::shows(pane.hub, window, PaneKind::Changes)),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],

@@ -59,6 +59,114 @@ fn result(id: &str, tool: &str, text: &str) -> Result<AgentMessage, Box<dyn Erro
         "content": [{"type": "text", "text": text}], "timestamp": 0,
     }))?)
 }
+fn projection(seq: u64, target: u64, base: u64, candidate: u64, outcome: &str) -> Entry {
+    entry(
+        seq,
+        AgentMessage::Custom {
+            custom_type: "answer_projection".to_owned(),
+            display: false,
+            content: UserContent::Text(String::new()),
+            details: Some(json!({
+                "target": format!("e{target}"),
+                "base": format!("e{base}"),
+                "candidate": format!("e{candidate}"),
+                "outcome": outcome,
+            })),
+            timestamp: ATTRIBUTED_SINCE_MS + seq,
+        },
+    )
+}
+
+#[test]
+fn a_reconciled_answer_replaces_the_refused_draft_in_replay() -> TestResult {
+    let mut app = app();
+    app.replay_entries(&[
+        entry(1, typed("check the count")),
+        entry(
+            2,
+            reply(
+                json!([{"type": "text", "text": "The count is 336."}]),
+                900,
+                false,
+            )?,
+        ),
+        projection(3, 2, 2, 2, "candidate"),
+        entry(
+            4,
+            reply(
+                json!([{"type": "text", "text": "The count is 356."}]),
+                430,
+                false,
+            )?,
+        ),
+        projection(5, 2, 2, 4, "revised"),
+        entry(6, typed("seal the turn")),
+    ]);
+    let lines = flat(&app.take_commits());
+    assert!(
+        !lines.iter().any(|line| line.contains("336")),
+        "refused draft reached scrollback: {lines:#?}"
+    );
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("356")).count(),
+        1,
+        "{lines:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_live_reconciliation_replaces_the_answer_once() -> TestResult {
+    let first = reply(
+        json!([{"type": "text", "text": "The count is 336."}]),
+        900,
+        false,
+    )?;
+    let second = reply(
+        json!([{"type": "text", "text": "The count is 356."}]),
+        430,
+        false,
+    )?;
+    let candidate = match projection(3, 2, 2, 2, "candidate") {
+        Entry::Message { message, .. } => message,
+        _ => return Err("projection fixture is not a message".into()),
+    };
+    let revised = match projection(5, 2, 2, 4, "revised") {
+        Entry::Message { message, .. } => message,
+        _ => return Err("projection fixture is not a message".into()),
+    };
+    let mut app = app();
+    app.reduce_agent(AgentEvent::AgentStart);
+    for message in [
+        typed("check the count"),
+        first,
+        candidate,
+        second,
+        revised,
+        typed("seal the turn"),
+    ] {
+        app.reduce_agent(AgentEvent::MessageStart {
+            message: message.clone(),
+        });
+        for event in yi_runtime::faux::stream_with_deltas(&message) {
+            app.reduce_agent(AgentEvent::MessageUpdate {
+                assistant_message_event: event,
+            });
+        }
+        app.reduce_agent(AgentEvent::MessageEnd { message });
+    }
+    let lines = flat(&app.take_commits());
+    assert!(
+        !lines.iter().any(|line| line.contains("336")),
+        "live refused draft reached scrollback: {lines:#?}"
+    );
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("356")).count(),
+        1,
+        "{lines:#?}"
+    );
+    Ok(())
+}
 fn status_row(app: &mut App) -> Result<String, Box<dyn Error>> {
     let area = Rect::new(0, 0, 100, 12);
     let mut buffer = Buffer::empty(area);

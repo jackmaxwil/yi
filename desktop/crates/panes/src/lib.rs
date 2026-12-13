@@ -10,6 +10,7 @@ pub mod changes;
 pub mod chat;
 pub mod chat_doc;
 pub mod code_view;
+pub mod compact;
 pub mod containers;
 pub mod copy;
 pub mod daemons;

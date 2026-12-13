@@ -5,7 +5,7 @@ use yd_core::tokens::Tokens;
 
 use crate::kit::key_hint::key_hint_in;
 use crate::theme::look::{LABEL, NONE, colour};
-use crate::theme::scale::{MEDIUM, ON_PRIMARY, PRESS, RADIUS_BUTTON, SHADOW_BUTTON};
+use crate::theme::scale::{HIT, MEDIUM, ON_PRIMARY, PRESS, RADIUS_BUTTON, SHADOW_BUTTON};
 
 /// 10.5 at weight 500.
 pub const WORDS: TextStyle = TextStyle {
@@ -23,7 +23,7 @@ pub enum Button {
     Ghost,
 }
 
-/// A 20 tall button; a keyboard hint rides at .55 in the button's own ink. The caller adds
+/// A 20 tall button, or as tall as a finger needs; a keyboard hint rides at .55 in the button's own ink. The caller adds
 /// the press handler.
 pub fn button(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>) -> El {
     shaped(tokens, kind, label, hint, false)
@@ -34,6 +34,15 @@ pub fn wrapping(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>) 
     shaped(tokens, kind, label, hint, true)
 }
 
+/// `el` no smaller either way than a finger needs. A Mac's theme asks nothing, and `el` is
+/// returned as it came.
+pub fn finger(el: El, tokens: &Tokens) -> El {
+    match HIT.of(tokens) {
+        hit if hit > 0.0 => el.min_h(hit).min_w(hit),
+        _ => el,
+    }
+}
+
 fn shaped(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>, wraps: bool) -> El {
     let (fill, line, ink) = match kind {
         Button::Plain => (tokens.panel, tokens.control_line, tokens.fg),
@@ -41,12 +50,15 @@ fn shaped(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>, wraps:
         Button::Ghost => (NONE, NONE, tokens.dim),
     };
     let words = text(label).font(WORDS).color(colour(ink));
+    let hit = HIT.of(tokens);
+    let tall = hit.max(20.0);
     let (words, body) = match wraps {
         true => (
             words.wrap().min_w(0.0).shrink(),
-            row().min_h(20.0).min_w(0.0).shrink().py(2.0),
+            row().min_h(tall).min_w(0.0).shrink().py(2.0),
         ),
-        false => (words, row().h(20.0)),
+        false if hit > 0.0 => (words, row().h(tall).min_w(hit).justify_center()),
+        false => (words, row().h(tall)),
     };
     let body = body
         .px(7.0)
