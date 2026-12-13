@@ -2045,9 +2045,13 @@ fn a_pane_ending_on_a_run_of_boxes_still_ends_on_the_status_row() -> TestResult 
             let late = reader("reader-late", ChildStatus::Completed, 1);
             app.adopt(&late, None, None);
             let held = pane_rows_scrolled(&mut app, height, &mut at);
-            assert_eq!(
+            assert_ne!(
                 held, rows,
-                "a box landing below a scrolled view moves nothing"
+                "an ended child landing keeps its row, so the table grows by one"
+            );
+            assert!(
+                ends_on_status(&held),
+                "and the view still ends on the status row: {held:#?}"
             );
         }
     }
@@ -2094,11 +2098,11 @@ fn a_pane_keeps_one_blank_between_its_history_and_a_table_with_a_finished_child(
     Ok(())
 }
 
-/// The dependent finishes first: a reader that ends before its sibling stays a row of their
-/// live table, `Done`, and lands with the sibling as one table once that one ends too. Dies
-/// with the family split: one child in scrollback, the other left alone on the live rows.
+/// The dependent finishes first: a reader that ends before its sibling keeps its live row, `Done`,
+/// and its card lands with the sibling's as one table once that one ends too. Dies with the family
+/// split: one child in scrollback and the other left alone on the live rows.
 #[test]
-fn a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends() -> TestResult {
+fn a_reader_that_finishes_first_keeps_its_row_after_its_sibling_ends() -> TestResult {
     use yi_runtime::ChildStatus;
     const ROWS: u16 = 30;
     let backend = VT100Backend::with_scrollback(80, ROWS, 200);
@@ -2172,8 +2176,13 @@ fn a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends()
         .collect();
     assert_eq!(
         names,
-        ["● Reader g1 Done", "● Reader g2 Done"],
-        "each drawn once, in scrollback, with no live row left: {landed:#?}"
+        [
+            "● Reader g1 Done",
+            "● Reader g2 Done",
+            "● Reader g1 Done",
+            "● Reader g2 Done",
+        ],
+        "each draws its card and keeps its live row: {landed:#?}"
     );
     Ok(())
 }
@@ -2255,11 +2264,11 @@ fn eight_running_readers_share_one_table_each_row_naming_its_call() -> TestResul
     Ok(())
 }
 
-/// A child that finished and landed leaves only its row in scrollback: a one-row cell committed
-/// under it (a footer, a one-row card) follows the one blank row that closes the block, and no
-/// live row for the child stays behind.
+/// A child that finished and landed draws its card in scrollback and keeps its row in the live
+/// table, so a mouse can still open it; a one-row cell committed under it follows the blank row
+/// that closes the block.
 #[test]
-fn a_committed_child_end_has_no_live_row_before_a_one_row_cell() -> TestResult {
+fn a_committed_child_end_keeps_its_row_beside_its_card() -> TestResult {
     use yi_runtime::ChildStatus;
     for pane in [false, true] {
         let mut app = app();
@@ -2302,8 +2311,8 @@ fn a_committed_child_end_has_no_live_row_before_a_one_row_cell() -> TestResult {
             .collect();
         assert_eq!(
             drawn,
-            ["● Reader g1 Done"],
-            "a landed child is drawn once, in scrollback (pane {pane}): {rows:#?}"
+            ["● Reader g1 Done", "● Reader g1 Done"],
+            "the card lands in scrollback and the row stays to be clicked (pane {pane}): {rows:#?}"
         );
     }
     Ok(())
@@ -3636,7 +3645,11 @@ fn a_kernel_cell_that_spawns_and_deletes_leaves_no_live_card() -> TestResult {
     let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let live = terminal.backend().contents();
-    assert!(!live.contains("Trace sub"), "no card is left live:\n{live}");
+    assert_eq!(
+        live.matches("Trace sub").count(),
+        1,
+        "the card lands and its row stays to be clicked:\n{live}"
+    );
     Ok(())
 }
 

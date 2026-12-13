@@ -24,6 +24,17 @@ const MAX_WORDS: usize = 200;
 /// What one more content block counts for against a streaming message's size.
 const BLOCK: usize = 64;
 
+/// How much of a branch a transcript holds, and how many changes have moved it since: a pane
+/// keys what it kept by this, and asks the server for the branch only while `whole` is false.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Freshness {
+    /// Every stored message of the branch is in: set by a replay from the branch's start and by
+    /// the frame naming its leaf, cleared when a resume leaves the branch unread.
+    pub whole: bool,
+    /// Changes drawn since: every live event and every stored entry folded after them.
+    pub revision: u64,
+}
+
 /// What one agent said and did, in order: a thread's own, or a child agent's. Messages the
 /// server has stored come first, each with its entry id; those seen live and unstored follow.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -43,6 +54,12 @@ pub struct Transcript {
     pub since: Spend,
     /// Compactions stored on this branch, each counted once by its entry.
     pub compactions: u32,
+    /// Whether the whole branch is in and how many changes have moved it since.
+    pub fresh: Freshness,
+    /// Tool ends taken in so far, the count each [`ToolCall::order`] is read against.
+    pub ends: u64,
+    /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
+    pub wrote: u64,
     stored: BTreeSet<EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
@@ -106,6 +123,33 @@ impl CallId {
     }
 }
 
+impl Message {
+    /// The bytes of the words it draws, which a pane's byte budget counts: read without building
+    /// what would be drawn, so a cap costs no more than what it keeps.
+    pub fn bytes(&self) -> usize {
+        let Body::Message(body) = &self.body else {
+            return 0;
+        };
+        match body.as_ref() {
+            AgentMessage::User { content, .. } => match content {
+                UserContent::Text(words) => words.len(),
+                UserContent::Blocks(blocks) => words(blocks),
+            },
+            AgentMessage::Assistant { content, .. } => words(content),
+            _ => 0,
+        }
+    }
+}
+
+fn words(blocks: &[Content]) -> usize {
+    let sizes = blocks.iter().filter_map(|block| match block {
+        Content::Text { text, .. } => Some(text.len()),
+        Content::Thinking { thinking, .. } => Some(thinking.len()),
+        Content::ToolCall { .. } | Content::Image { .. } | Content::Other(_) => None,
+    });
+    sizes.fold(0usize, usize::saturating_add)
+}
+
 impl Borrow<str> for CallId {
     fn borrow(&self) -> &str {
         &self.0
@@ -126,6 +170,9 @@ pub struct ToolCall {
     pub started: Option<Millis>,
     pub ended: Option<Millis>,
     pub gate: Option<Gate>,
+    /// Where its end falls among the transcript's [`Transcript::ends`]: 0 until it ends, and for
+    /// a call a whole replay first brought. It orders ends whose clocks are the host's and ours.
+    pub order: u64,
 }
 
 /// Strings longer than this are hashed by their length in [`ToolCall::version`].
@@ -301,6 +348,55 @@ impl Transcript {
         turns
     }
 
+    /// The first turn of `turns` whose messages to the newest fit `budget` bytes of drawn words;
+    /// the turn being written is kept whatever it weighs.
+    pub fn kept(&self, turns: &[Turn], budget: usize) -> usize {
+        let mut bytes = 0usize;
+        let mut kept = turns.len();
+        for (at, turn) in turns.iter().enumerate().rev() {
+            let words = self.words(turn);
+            if at + 1 < turns.len() && bytes.saturating_add(words) > budget {
+                break;
+            }
+            bytes = bytes.saturating_add(words);
+            kept = at;
+        }
+        kept
+    }
+
+    /// The bytes of the words a turn draws.
+    fn words(&self, turn: &Turn) -> usize {
+        let end = turn.first.saturating_add(turn.len);
+        let messages = self.messages.get(turn.first..end).unwrap_or_default();
+        let sizes = messages.iter().map(Message::bytes);
+        sizes.fold(0usize, usize::saturating_add)
+    }
+
+    /// Each fold moves the revision, so a view that keys what it drew on it draws again.
+    fn moved(&mut self) {
+        self.fresh.revision = self.fresh.revision.saturating_add(1);
+    }
+
+    /// The server named this branch's last stored entry: nothing of it is missing.
+    pub(crate) fn complete(&mut self) {
+        self.fresh.whole = true;
+        self.moved();
+    }
+
+    /// A resume: the branch may have grown while nothing read it, so no more of it is known
+    /// whole until the server names its end again and its pane asks for the whole of it.
+    pub(crate) fn lapsed(&mut self) {
+        self.fresh.whole = false;
+        self.moved();
+    }
+
+    /// Drops the messages seen live that no entry stored: a resume from past zero brings the
+    /// stored form of what streamed before the link fell.
+    pub(crate) fn keep_stored(&mut self) {
+        self.messages.retain(|message| message.entry.is_some());
+        self.moved();
+    }
+
     /// The stored user messages that begin with `text`. The server stores a prompt's
     /// blocks as one text, so a prompt with things attached begins with the words typed.
     pub(crate) fn prompted<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a EntryId> {
@@ -371,19 +467,32 @@ impl Transcript {
 
     /// A call's result, from the event that ends it or the message that stores it.
     fn settle(&mut self, id: String, name: &str, result: Settled, at: Millis) {
+        let next = self.ends.saturating_add(1);
         let call = self.call(id, name);
+        let first = call.ended.is_none();
+        if first {
+            call.order = next;
+        }
         call.state = if shown_failed(result.failed, &result.details) {
             ToolState::Failed
         } else {
             ToolState::Done
         };
         call.output = result.output;
+        let writes = first && yi_types::event::writes(&call.name, &result.details);
         call.details = result.details;
         call.ended.get_or_insert(at);
+        if first {
+            self.ends = next;
+        }
+        if writes {
+            self.wrote = next;
+        }
     }
 
     /// Folds one event of this agent's own stream.
     pub(crate) fn event(&mut self, event: AgentEvent, at: Millis) {
+        self.moved();
         match event {
             AgentEvent::MessageStart { message } => self.start(message, at),
             AgentEvent::MessageUpdate {
@@ -471,6 +580,7 @@ impl Transcript {
         if self.unread.len() >= MAX_UNREAD {
             self.unread.remove(0);
         }
+        self.moved();
         self.unread.push(raw);
     }
 
@@ -496,6 +606,7 @@ impl Transcript {
             Some(true) if call.state == ToolState::Asking => call.state = ToolState::Running,
             None | Some(_) => {}
         }
+        self.moved();
         true
     }
 
@@ -576,6 +687,7 @@ impl Transcript {
     /// Takes in one stored entry: a message joins the transcript once, under its entry id.
     /// `fresh` says the server just stored it, so a reply not seen live is new spending.
     pub(crate) fn absorb(&mut self, entry: Kept<Entry>, fresh: bool) -> Option<Fact> {
+        self.moved();
         let entry = match entry {
             Kept::Known(entry) => entry,
             Kept::Raw(raw) => {
@@ -712,6 +824,10 @@ impl Transcript {
         let old = mem::take(self);
         (self.wait, self.ended, self.dropped) = (old.wait, old.ended, old.dropped);
         self.unread = old.unread;
+        self.fresh = Freshness {
+            whole: true,
+            revision: old.fresh.revision.saturating_add(1),
+        };
         let facts = entries
             .into_iter()
             .filter_map(|entry| self.absorb(entry, false))
@@ -727,9 +843,18 @@ impl Transcript {
                 (message.at, message.done) = (*at, *done);
             }
         }
+        self.ends = old.ends;
+        self.tools.values_mut().for_each(|call| call.order = 0);
         for (id, was) in old.tools {
             let Some(call) = self.tools.get_mut(&id) else {
                 continue;
+            };
+            call.order = match (was.ended, call.ended) {
+                (None, Some(_)) => {
+                    self.ends = self.ends.saturating_add(1);
+                    self.ends
+                }
+                _ => was.order,
             };
             call.started = was.started.or(call.started);
             call.gate = was.gate.or(call.gate);
@@ -738,6 +863,11 @@ impl Transcript {
                 None => (call.state, call.output) = (was.state, was.output),
             }
         }
+        let writers = self
+            .tools
+            .values()
+            .filter(|c| yi_types::event::writes(&c.name, &c.details));
+        self.wrote = writers.map(|call| call.order).max().unwrap_or(0);
         facts
     }
 
@@ -823,6 +953,84 @@ mod tests {
             first.body,
             super::Body::Message(Box::new(oldest)),
             "the oldest messages are the ones that went"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pane_budget_keeps_the_newest_turns_and_the_one_being_written() -> Result<(), Box<dyn Error>>
+    {
+        let mut transcript = Transcript::default();
+        let words = |n: usize| AgentMessage::user_input(UserContent::Text("x".repeat(n)), 0);
+        for _ in 0..3 {
+            let message = words(100);
+            transcript.event(AgentEvent::MessageStart { message }, Millis(1));
+            let message = words(100);
+            transcript.event(AgentEvent::MessageEnd { message }, Millis(2));
+        }
+        let turns = transcript.turns();
+        assert_eq!(turns.len(), 3, "a prompt opens a turn");
+        let first = transcript.messages.first().ok_or("no message")?;
+        assert_eq!(first.bytes(), 100, "the words a message draws");
+        assert_eq!(transcript.kept(&turns, 300), 0, "at the budget, every turn");
+        let past = transcript.kept(&turns, 299);
+        assert_eq!(past, 1, "one byte past it, the oldest turn goes");
+        let writing = transcript.kept(&turns, 1);
+        assert_eq!(
+            writing, 2,
+            "the turn being written stays whatever it weighs"
+        );
+        Ok(())
+    }
+
+    /// Dies when a tool's end is ordered by the clock that stamped it: history the host stored an
+    /// hour ahead of this app must not hide an end seen live after it.
+    #[test]
+    fn tool_ends_are_ordered_as_they_arrive_whatever_clock_stamped_them()
+    -> Result<(), Box<dyn Error>> {
+        let ahead = 1_788_000_000_000 + 3_600_000;
+        let stored = |id: &str, call: &str, at: u64| {
+            let message = serde_json::json!({"role": "toolResult", "toolCallId": call, "toolName": "edit",
+                "content": [], "isError": false, "timestamp": at});
+            let entry = serde_json::json!({"type": "message", "id": id, "parentId": null, "seq": 1,
+                "timestamp": at, "message": message});
+            crate::wire::frame::Kept::read(entry)
+        };
+        let mut transcript = Transcript::default();
+        transcript.absorb(stored("e1", "host", ahead), false);
+        let message: AgentMessage = serde_json::from_value(
+            serde_json::json!({"role": "toolResult",
+            "toolCallId": "live", "toolName": "edit", "content": [], "isError": false, "timestamp": 5}),
+        )?;
+        transcript.event(AgentEvent::MessageEnd { message }, Millis(5));
+        let order = |t: &Transcript, id: &str| t.tools.get(id).map(|call| call.order);
+        assert_eq!(
+            (order(&transcript, "host"), order(&transcript, "live")),
+            (Some(1), Some(2))
+        );
+        assert_eq!(transcript.wrote, 2, "the live edit is the last write");
+        let replay = vec![
+            stored("e1", "host", ahead),
+            stored("e2", "live", 5),
+            stored("e3", "old", 1),
+        ];
+        transcript.rebuild(replay);
+        let orders = ["host", "live", "old"].map(|id| order(&transcript, id));
+        assert_eq!(
+            orders,
+            [Some(1), Some(2), Some(0)],
+            "a replay keeps orders; history brings none"
+        );
+        assert_eq!((transcript.ends, transcript.wrote), (2, 2));
+        let message: AgentMessage = serde_json::from_value(
+            serde_json::json!({"role": "toolResult",
+            "toolCallId": "look", "toolName": "read", "content": [], "isError": false, "timestamp": 6}),
+        )?;
+        transcript.event(AgentEvent::MessageEnd { message }, Millis(6));
+        assert_eq!(
+            (transcript.ends, transcript.wrote),
+            (3, 2),
+            "a read is an end, not a write"
         );
         Ok(())
     }

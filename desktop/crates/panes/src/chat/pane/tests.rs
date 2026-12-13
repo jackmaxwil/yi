@@ -1097,3 +1097,82 @@ fn a_tool_results_picture_draws_under_its_step() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+/// A thread of six turns, each a prompt and its answer.
+fn six_turns(hub: &mut Hub) {
+    scenes::long(hub, 6);
+}
+
+fn bubbles(rt: &Runtime<Win>) -> usize {
+    let shown = rt.elements();
+    let rows = shown.iter().filter(|e| !e.exiting);
+    rows.filter(|e| e.key.as_deref().is_some_and(|k| k.contains(".message.")))
+        .count()
+}
+
+/// Past the pane's byte budget it draws the tail and a row naming what it let go, the cap and
+/// the one press that draws the rest; under it, nothing is said.
+#[test]
+fn a_thread_past_the_panes_byte_budget_draws_its_tail_and_offers_the_rest()
+-> Result<(), Box<dyn Error>> {
+    let mut rt = draw(six_turns, (600.0, 750.0))?;
+    let whole = bubbles(&rt);
+    assert!(whole > 2, "the scene has one turn only: {whole}");
+    let tree = rt.elements();
+    assert!(has(&tree, "Question 0"), "the oldest turn is missing");
+    assert!(
+        !has(&tree, "MAX_BYTES"),
+        "a thread under the budget said something"
+    );
+    rt.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut()
+            && let Some(chat) = hub.panes.get_mut::<super::Chat>(Some(SCENE_PANE))
+        {
+            chat.budget = crate::chat::messages::Budget(1);
+        }
+    });
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    let tail = bubbles(&rt);
+    assert!(tail < whole, "the budget cut nothing: {tail} of {whole}");
+    assert!(!has(&tree, "Question 0"), "the oldest turn is drawn");
+    assert!(has(&tree, "Question 5"), "the newest turn is missing");
+    assert!(
+        has(&tree, "MAX_BYTES, 2 MiB"),
+        "no row naming the cap: {}",
+        texts(&tree)
+    );
+    assert!(
+        has(&tree, "messages drawn (MAX_BYTES"),
+        "no kept of total: {}",
+        texts(&tree)
+    );
+    assert!(
+        has(&tree, "press to draw them all"),
+        "no one action: {}",
+        texts(&tree)
+    );
+    let row = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.budget"))
+        .ok_or("no budget row")?;
+    let [x, y, w, h] = row.rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.pointer_up(x + 4.0, y + 4.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    assert_eq!(bubbles(&rt), whole, "the press drew every turn");
+    assert!(
+        has(&tree, "lifted here"),
+        "no row saying the budget is lifted: {}",
+        texts(&tree)
+    );
+    Ok(())
+}

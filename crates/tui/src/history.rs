@@ -287,10 +287,17 @@ impl History {
         blanked
     }
 
+    /// Whether a press on the cell at `index` opens it: a call and a thought hold more than they show.
+    pub fn can_open(&self, index: usize) -> bool {
+        matches!(
+            self.cells.get(index),
+            Some(Cell::Tool(_) | Cell::Thought { .. })
+        )
+    }
+
     /// Opens the cell at `index` whole where it stands, or folds it back; every row is redrawn.
     pub fn toggle(&mut self, index: usize) {
-        let cell = self.cells.get(index);
-        if !matches!(cell, Some(Cell::Tool(_) | Cell::Thought { .. })) {
+        if !self.can_open(index) {
             return;
         }
         if !self.opened.remove(&index) {

@@ -24,6 +24,7 @@ use yd_ui::win::{Hub, Win, drain};
 
 use crate::{cache, start};
 
+mod lock;
 #[cfg(test)]
 mod tests;
 
@@ -194,8 +195,13 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     };
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
+    let open = lock::open(win);
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let (body, pad, zoom) = if shown::fresh(&hub, win.window) && !listing && narrow {
+    let (body, pad, zoom) = if !open {
+        // No box or command layer over the lock: nothing under it can be reached.
+        cx.zoom(1.0);
+        (lock::view(win, &hub), [top, right, under, left], 1.0)
+    } else if shown::fresh(&hub, win.window) && !listing && narrow {
         let page = new_chat::view::body(win, &hub, cx);
         let page = col().w_full().h_full().child(back(&hub)).child(page);
         let body = compact::shell(win, &hub, cx, None, Some(page));
@@ -220,8 +226,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         fit.zoom.set(zoom);
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = boxes::over(body, &hub, cx);
-    let body = rune_kit::root(body, command_box::layer(win, &hub, cx));
+    let body = if open {
+        let body = boxes::over(body, &hub, cx);
+        rune_kit::root(body, command_box::layer(win, &hub, cx))
+    } else {
+        body
+    };
     let [pt, pr, pb, pl] = pad;
     col()
         .key("root")
@@ -244,6 +254,7 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    let asked = lock::poll(win, tx);
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && !shown::fresh(&hub, win.window)
     {
@@ -253,20 +264,24 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    settled || drained || shown || rested
+    asked || settled || drained || shown || rested
 }
 
-fn spec() -> AppSpec<Win> {
+fn spec(native: bool) -> AppSpec<Win> {
     AppSpec {
         min_size: Some((320.0, 480.0)),
         families: FAMILIES,
-        setup: Some(start::setup),
+        setup: native.then_some(start::setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
     }
 }
 
-pub fn app() -> App<Win> {
-    App::new(spec())
+/// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
+/// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
+pub fn app(native: bool) -> App<Win> {
+    App::new(spec(native))
+        .on_visibility(lock::away)
+        .on_focus(lock::active)
 }

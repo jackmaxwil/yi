@@ -94,6 +94,15 @@ pub const REWRITE: &str = "_yi/rewrite";
 pub const READ: &str = yi_types::acp_method::READ_METHOD;
 /// A session's committed branch against its base: the files, their counts and the patch.
 pub const BRANCH_DIFF: &str = "_yi/branch_diff";
+/// A shell on the host for a client attached to the session, and the frames its output comes in.
+pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
+pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;
+pub const PTY_RESIZE: &str = yi_types::acp_pty::PTY_RESIZE_METHOD;
+pub const PTY_CLOSE: &str = yi_types::acp_pty::PTY_CLOSE_METHOD;
+pub const PTY: &str = yi_types::acp_pty::PTY_METHOD;
+/// What the refusal of an open says when the host no longer runs that shell.
+pub const PTY_ENDED: &str = yi_types::acp_pty::PTY_ENDED;
+pub use yi_types::lane::BranchDiff;
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})
