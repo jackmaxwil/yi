@@ -1,4 +1,5 @@
 ---
+version: 0.1473.0
 issue: Refs #2959
 shares: #2943 edits other parts of messages.rs; this touches only the thought label
 shares: #2920 edits other parts of messages.rs; this touches only the thought label

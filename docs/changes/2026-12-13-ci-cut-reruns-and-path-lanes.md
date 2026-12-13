@@ -1,4 +1,5 @@
 ---
+version: 0.1472.0
 issue: Refs #2951
 cut: justfile | if [ -z "{{always}}" ] && git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then | the desktop lane's inputs are derived from the app's Cargo manifests by scripts/lane_scope.py; this hand list missed Cargo.toml and .cargo
 cut: none scripts/pr_queue.py
