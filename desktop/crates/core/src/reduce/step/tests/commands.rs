@@ -135,7 +135,12 @@ fn pair_a_phone_from_a_far_host_asks_that_host() -> Check {
     model.wire.far = Some("forge".to_owned());
     let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
     let asked = frames.first().map(|frame| frame["method"].clone());
-    assert_eq!(asked, Some(json!("_yi/pair_code")), "{:?}", model.wire.square);
+    assert_eq!(
+        asked,
+        Some(json!("_yi/pair_code")),
+        "{:?}",
+        model.wire.square
+    );
     Ok(())
 }
 
