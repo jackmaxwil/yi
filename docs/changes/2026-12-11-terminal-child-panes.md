@@ -1,4 +1,6 @@
 ---
+version: 0.1474.0
+decisions: D880
 issue: Closes #2919
 cut: crates/console/src/render.rs | format!("❯ {} · {child}", label_of(sessions, session, width)), | a tab names the task a person pressed, never a session label and an id
 cut: crates/console/src/app/chat.rs | self.fan_out(id, || { | the child branch's fan-out and pick handle moved to app/child_pane.rs, where the routing lives
