@@ -94,6 +94,11 @@ pub fn lacks(kind: PaneKind) -> Option<&'static str> {
 /// and a kind a far client [`lacks`] has rows of its own, not only a pane to open.
 pub fn shows(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let tables = &hub.model.tables;
+    // A cell with no picture seats no pane by itself, but it is something the list can open.
+    let thread = yd_ui::shown::thread(hub, window);
+    if kind == PaneKind::IPython && thread.is_some_and(|t| t.transcript.cells().next().is_some()) {
+        return true;
+    }
     let fed = |feed| rows(tables.get(feed));
     let fed = match kind {
         PaneKind::Logs => fed(crate::logs::pane::FEED),

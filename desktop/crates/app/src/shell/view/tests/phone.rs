@@ -159,8 +159,12 @@ fn a_session_with_no_name_yet_is_called_by_its_first_words() -> Check {
 fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Check {
     for (name, recording) in RECORDED {
         let child = recording.contains("\"_yi/subagent_update\"");
-        let picture = recording.contains("\"type\":\"image\"");
         let mut runtime = phone(recording)?;
+        let cells = {
+            let hub = runtime.state.hub.try_borrow()?;
+            let thread = yd_ui::shown::thread(&hub, root::MAIN);
+            thread.is_some_and(|thread| thread.transcript.cells().next().is_some())
+        };
         assert_eq!(filled(&runtime)?, Some(Chat), "{name}: the chat fills it");
         // A first launch: the defaults this host offers. A host sends no changes or logs yet;
         // a shell starts on it from any session.
@@ -171,7 +175,9 @@ fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Ch
         let tiles = tiles(&runtime);
         assert!(tiles.contains(&Chat), "{name}: {tiles:?}");
         assert_eq!(tiles.contains(&Agents), child, "{name}: a child agent");
-        assert_eq!(tiles.contains(&IPython), picture, "{name}: a picture");
+        // A cell is worth its own pane only with a picture, but All lists every panel with
+        // something in it, and a cell is something.
+        assert_eq!(tiles.contains(&IPython), cells, "{name}: a kernel cell");
         // A command the agent ran is on the wire with what it printed: the terminal shows that.
         assert_eq!(tiles.contains(&Terminal), ran, "{name}: a command run");
         let fed = |kind: &&PaneKind| yd_panes::has::lacks(**kind).is_some() && **kind != Terminal;
