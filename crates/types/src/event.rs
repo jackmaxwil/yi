@@ -5,6 +5,14 @@ use serde_json::Value;
 use crate::message::{AgentMessage, Content, StopReason};
 use crate::wire::{Unknown, UnknownTag};
 
+/// The tools that may change a workspace's files; any tool whose result counts `applied` edits does too.
+pub const WRITING_TOOLS: [&str; 4] = ["bash", "edit", "write", "ipython"];
+
+/// Whether a call of `tool` whose result carried `details` may have changed the workspace's files.
+pub fn writes(tool: &str, details: &Value) -> bool {
+    WRITING_TOOLS.contains(&tool) || details.get("applied").and_then(Value::as_u64) > Some(0)
+}
+
 /// A delta is a delta (D145): only `Start` carries the message; every other
 /// event carries its own bytes, and [`apply`] folds them into one accumulator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

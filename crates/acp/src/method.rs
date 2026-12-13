@@ -4,7 +4,7 @@ use yi_types::acp_method::{
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
     AcpListedYi, AcpOpenResult, AcpPinResult, AcpPlanResult, AcpRewindResult, AcpRewriteResult,
     AcpSessionList, AcpSettingsResult, AcpSuggestResult, AcpTextResult, AcpTodoResult,
-    AcpTrackedResult, AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
+    AcpTrackedResult, AcpUnpairResult, AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
 };
 use yi_types::plan::doc::Plan;
 use yi_types::settings::SettingRow;
@@ -182,6 +182,13 @@ pub fn settings(rows: Vec<SettingRow>, models: Vec<String>) -> Value {
 pub fn open(argv: Vec<String>) -> Value {
     reply!(&AcpOpenResult {
         argv,
+        extra: Map::new()
+    })
+}
+
+pub fn unpair(closed: u64) -> Value {
+    reply!(&AcpUnpairResult {
+        closed,
         extra: Map::new()
     })
 }

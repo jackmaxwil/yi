@@ -637,10 +637,16 @@ type Spawn<'a> =
 /// A private `yi acp` over the rig's stand-in model, with `more` flags, started from a shell that
 /// holds the served worker's mark: only the daemon's own child is served, so it is a launcher.
 fn private(rig: &Rig) -> Spawn<'_> {
+    private_after(rig, None)
+}
+
+/// [`private`] with every idle session cleaned up after `after_ms`, so a test can watch one unload.
+fn private_after<'a>(rig: &'a Rig, after_ms: Option<&'a str>) -> Spawn<'a> {
     Box::new(move |more: &[&str]| {
         let flags = [&["--model", "loop/m1", "--confirm"][..], more].concat();
         let mut command = crate::yi_bin::yi_command(&rig.dir.join("home"));
         command.env("YI_SERVED_WORKER", "1");
+        command.envs(after_ms.map(|ms| (yi_types::IDLE_UNLOAD_VAR, ms)));
         crate::acp_protocol::AcpClient::spawn_in(command, &rig.root, &flags)
     })
 }
@@ -893,14 +899,14 @@ fn a_word_and_the_flag_beside_it_hold_as_the_smaller_and_the_journal_says_so() -
 }
 
 /// Dies with a launcher's `--tokens` counted afresh by a rebuild inside its own launch, on the
-/// session it opened and on one it reopened with a larger budget: evicted as the ninth idle one
-/// opens, the session's reload keeps the replies spent.
+/// session it opened and on one it reopened with a larger budget: unloaded as another opens, the
+/// session's reload keeps the replies spent.
 #[test]
 fn a_rebuild_inside_one_launch_keeps_the_budgets_count() -> TestResult {
     let rig = rig("yi-words-reload")?;
     let mut first = None;
     for budget in ["1000", "1200"] {
-        let mut acp = private(&rig)(&["--here", "--tokens", budget])?;
+        let mut acp = private_after(&rig, Some("0"))(&["--here", "--tokens", budget])?;
         acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
         let id = match &first {
             None => id_of(&rig.open(&mut acp, None)?)?,
@@ -912,10 +918,8 @@ fn a_rebuild_inside_one_launch_keeps_the_budgets_count() -> TestResult {
         };
         run(&mut acp, &id, "hello")?;
         run(&mut acp, &id, "again")?;
-        for _ in 0..8 {
-            let other = id_of(&rig.open(&mut acp, None)?)?;
-            run(&mut acp, &other, "hello")?;
-        }
+        let other = id_of(&rig.open(&mut acp, None)?)?;
+        run(&mut acp, &other, "hello")?;
         let loaded = crate::acp_protocol::attached(&mut acp, "l")?;
         assert!(!loaded.contains(&id), "{budget}: the session stayed loaded");
         let before = rig.asked();
@@ -975,14 +979,12 @@ const LATE: std::time::Duration = std::time::Duration::from_secs(3);
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_title_landing_after_eviction_leaves_the_session_whole() -> TestResult {
     let rig = rig_with("yi-late-title", false, LATE)?;
-    let mut acp = private(&rig)(&["--here"])?;
+    let mut acp = private_after(&rig, Some("0"))(&["--here"])?;
     acp.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let first = id_of(&rig.open(&mut acp, None)?)?;
     run(&mut acp, &first, "hello")?;
-    for _ in 0..8 {
-        let other = id_of(&rig.open(&mut acp, None)?)?;
-        run(&mut acp, &other, "hello")?;
-    }
+    let other = id_of(&rig.open(&mut acp, None)?)?;
+    run(&mut acp, &other, "hello")?;
     let loaded = crate::acp_protocol::attached(&mut acp, "l")?;
     assert!(!loaded.contains(&first), "the session stayed loaded");
     run(&mut acp, &first, "again")?;

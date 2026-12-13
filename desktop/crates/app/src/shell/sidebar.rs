@@ -6,7 +6,7 @@ use yd_core::command::table::OPEN_FOLDER;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
 use yd_core::reduce::step::commands::NEW;
-use yd_panes::thread_list::{self, PLUS, ROW_H};
+use yd_panes::thread_list::{self, PLUS};
 use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
@@ -16,6 +16,8 @@ use yd_ui::win::{Hub, Win};
 
 use crate::shell::view::{self, Shell, base, change, current};
 
+/// A row of the heads and the list: fixed, whatever density the theme picks.
+const ROW_H: f32 = 20.0;
 /// The open tree's width (record 2.4), which a double-click on its edge gives back.
 pub const TREE_W: f32 = 196.0;
 /// The narrowest a drag leaves it: a row still shows its dot, a short name and its age.
@@ -129,6 +131,6 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .h_full()
         .border_sides([0.0, 1.0, 0.0, 0.0], colour(LINE_BAR.of(tokens)))
         .child(heads)
-        .child(thread_list::view(win, hub, bases))
+        .child(thread_list::view(win, hub, ROW_H, bases))
         .child(edge(wide, across))
 }

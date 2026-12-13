@@ -18,6 +18,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::desc::DESC;
 use super::feed::question;
+use crate::far;
 
 use super::states::WORDS;
 
@@ -75,6 +76,7 @@ pub fn listed(table: &Table) -> Table {
         (!lines.is_empty()).then(|| lines.join("\n"))
     };
     table.kept(|row| match (line(row), output(&row.id)) {
+        _ if row.id.as_str() == far::NOTE => None,
         (true, _) => None,
         (false, Some(lines)) => Some(row.clone().text("output", lines)),
         (false, None) => Some(row.clone()),
@@ -127,7 +129,13 @@ fn unbuilt(pane: &PaneCx<'_>, key: &str, name: &str, words: &str, what: &'static
 fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
     let tokens = pane.tokens();
     let left = vec![
-        unbuilt(pane, key, "host", "docker", "Choosing a Docker host"),
+        unbuilt(
+            pane,
+            key,
+            "host",
+            far::host(pane.model()).unwrap_or("docker"),
+            "Choosing a Docker host",
+        ),
         lead(tokens, &format!("{} running", count(table, Dot::Run))),
         text(format!("{} exited", count(table, Dot::Fail)))
             .font(LABEL)
@@ -145,10 +153,13 @@ fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
 fn under_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let said = pane.state::<Said>().and_then(|said| said.0.as_deref());
-    question(pane.hub, tokens).or_else(|| {
-        let line = text(said?).font(META).color(colour(tokens.faint));
-        Some(row().key(format!("{key}.said")).px(8.0).py(4.0).child(line))
-    })
+    let note = far::note(pane.model().tables.get(FEED));
+    question(pane.hub, tokens)
+        .or_else(|| note.map(|say| far::line(pane, key, say)))
+        .or_else(|| {
+            let line = text(said?).font(META).color(colour(tokens.faint));
+            Some(row().key(format!("{key}.said")).px(8.0).py(4.0).child(line))
+        })
 }
 
 fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {

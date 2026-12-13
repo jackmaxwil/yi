@@ -1,4 +1,6 @@
 ---
+version: 0.1465.0
+decisions: D877
 issue: Refs #2754
 cut: none scripts/pr_autofix.py
 shares: #2882 it raises the Opus turn limit and gives the guardrails lane 1500 s; this gives every lane but desktop the gate job's 1200 s and runs that lane quiet, so whichever lands second drops one guardrails limit and rereads the other's lane-limit selfcheck

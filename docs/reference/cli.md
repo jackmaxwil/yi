@@ -29,12 +29,14 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
 | `yi attach` | carry stdin and stdout to the daemon on this machine, for ssh |
+| `yi host` | pair with a host by its code, forget it, or connect to it |
+| `yi relay` | join paired hosts and laptops by rendezvous id; holds no keys |
 | `yi worker` | swap a running worker, or the whole server, for a fresh binary |
 | `yi bind` | bind this checkout to the machine its sessions live on |
 | `yi console` | open the workspace shell |
 | `yi tui` | open the solo terminal UI |
 | `yi version` | print the version |
-| `yi daemon` | put a daemon on a machine over ssh, upgrade it, show its state, or remove it |
+| `yi daemon` | put a daemon on a machine over ssh, upgrade, show or remove it; on a host, show a pairing code or the relay status, or unpair a client |
 | `yi update` | replace this install from the latest release |
 | `yi plugin` | list, add, remove or sync pinned programs |
 | `yi local` | install, start, stop or remove a local inference engine |
@@ -75,6 +77,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--fix` | let doctor or gc change what it reports |
 | `--socket <path>` | daemon socket path |
 | `--on <host>` | console: join the daemon on this ssh host, or local; needs --cwd there |
+| `--relay` | with serve: wait at the relay so paired laptops reach this daemon |
 | `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
 | `--lanes` | claim a lane in a headless or cassette run |
