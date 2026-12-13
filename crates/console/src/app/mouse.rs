@@ -123,6 +123,36 @@ impl App {
         changed
     }
 
+    /// Each chat under the pointer lights the row it could open; every other chat lets go.
+    fn hover_chat(&mut self, x: u16, y: u16) -> bool {
+        let under = self.hits.as_ref().and_then(|hits| hits.pane_at(x, y));
+        let mut moved = false;
+        for (id, pane) in self.state.panes.iter_mut() {
+            if let PaneContent::Session {
+                chat: Some(chat), ..
+            } = &mut pane.content
+            {
+                moved |= chat.app.hover_at((Some(*id) == under).then_some((x, y)));
+            }
+        }
+        moved
+    }
+
+    /// A press on a cut row shows every row, as `v` does: the notice names the whole.
+    fn show_every_row(&mut self, pane: PaneId) {
+        if let Some(tab) = self.state.tab_mut() {
+            tab.layout.focus_pane(pane);
+        }
+        if let Some(found) = self.state.panes.get_mut(&pane)
+            && let PaneContent::Notebook { full, drawn, .. } = &mut found.content
+        {
+            *full = !*full;
+            *drawn = None;
+            found.scroll_from_bottom = 0;
+            self.dirty = true;
+        }
+    }
+
     /// A drag copies without the user reaching for a key.
     pub(super) fn copy_out(&mut self, text: &str) {
         self.osc_out.push(crate::select::osc52(text));
@@ -299,6 +329,7 @@ impl App {
                 self.pending_close = None;
                 return self.press_chip(pane, cell, ordinal);
             }
+            Some((_, crate::render::Hit::Cut(pane))) => return self.show_every_row(pane),
             Some((_, crate::render::Hit::Assist(pane, index))) => {
                 self.pending_close = None;
                 self.press_assist(pane, index);
@@ -547,6 +578,7 @@ impl App {
                 let before = self.hovered();
                 self.pointer = Some((x, y));
                 self.dirty |= before != self.hovered();
+                self.dirty |= self.hover_chat(x, y);
                 self.dirty |= self.hover_children(x, y);
             }
             MouseKind::Drag => {

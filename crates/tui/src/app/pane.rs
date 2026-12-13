@@ -180,12 +180,31 @@ impl App {
             .collect()
     }
 
+    /// The drawn row under a pointer at `at`, with its cell, when that cell opens on a press.
+    pub fn open_row_at(&self, at: Option<(u16, u16)>) -> Option<(usize, usize)> {
+        let (x, y) = at?;
+        let rows = &self.pane_rows;
+        let across = usize::from(x.checked_sub(rows.left)?);
+        let down = usize::from(y.checked_sub(rows.top)?);
+        if across >= self.content_width() {
+            return None;
+        }
+        let (cell, _) = rows.rows.get(down).copied().flatten()?;
+        self.history.can_open(cell).then_some((down, cell))
+    }
+
+    /// Moves the pointer; true when the row it lights changed, so the caller paints again.
+    pub fn hover_at(&mut self, at: Option<(u16, u16)>) -> bool {
+        let moved = self.open_row_at(self.hover) != self.open_row_at(at);
+        self.hover = at;
+        moved
+    }
+
     /// A press on transcript cell `index` opens it whole where it stands, or folds it back.
     pub fn toggle_open(&mut self, index: usize) {
         self.history.toggle(index);
         self.scheduler.request();
     }
-
     pub fn history_stamp(&self) -> (u64, u64) {
         self.history.stamp()
     }

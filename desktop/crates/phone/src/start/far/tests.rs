@@ -292,6 +292,8 @@ fn workdir(id: &ThreadId, folder: &Path) -> Msg {
 fn joined(host: &Host, id: &ThreadId, folder: &Path) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut app = Runtime::new(init(), view, (390.0, 844.0), Env::new(true, 3.0));
     app.poll = Some(poll);
+    app.frame(1.0 / 60.0);
+    app.resolve_user_presence(Ok(()))?;
     start::connect(&mut app.state, Box::new(host.clone()), Arc::new(|| {}));
     until(&mut app, "the link is up", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })

@@ -25,9 +25,6 @@ use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
 use yd_ui::theme::scale::{DOT_HOLLOW, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
 use yd_ui::win::{Hub, Win};
 
-/// A row's height, which the Mac's heads share.
-pub const ROW_H: f32 = 20.0;
-
 pub static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 /// Tree connectors, drawn in a box as wide as the gutter and cut at the row's height.
 static STUB: Icon = Icon {
@@ -148,7 +145,7 @@ fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
     let id = ThreadId::new(id);
     let base = a11y::item(row(), tokens, picked)
         .key(key)
-        .h(ROW_H)
+        .h(tokens.row)
         .w_full()
         .center_y()
         .radius(RADIUS_CHIP.of(tokens))
@@ -181,7 +178,7 @@ fn gutter(tokens: &Tokens, place: Place, state: Dot) -> El {
     let filled = matches!(state, Dot::Need | Dot::Done);
     let fill = if filled { ink } else { DOT_HOLLOW.of(tokens) };
     let mark = el()
-        .absolute(centre - radius, ROW_H / 2.0 - radius)
+        .absolute(centre - radius, tokens.row / 2.0 - radius)
         .size(radius * 2.0, radius * 2.0)
         .radius(radius)
         .fill(colour(fill))
@@ -195,7 +192,7 @@ fn gutter(tokens: &Tokens, place: Place, state: Dot) -> El {
     let lines =
         lines.map(|drawing| glyph(drawing, width, LINE_BRANCH.of(tokens)).absolute(0.0, 0.0));
     el().w(width)
-        .h(ROW_H)
+        .h(tokens.row)
         .clip_rounded(0.0)
         .children(lines)
         .child(mark)
@@ -226,7 +223,7 @@ fn label(tokens: &Tokens, name: &str, count: usize, base: Option<&str>) -> El {
     };
     row()
         .key(["shell.group.", name, ".sidebar-label"].concat())
-        .h(ROW_H)
+        .h(tokens.row)
         .w_full()
         .pt(4.0)
         .px(5.0)
@@ -246,7 +243,7 @@ fn label(tokens: &Tokens, name: &str, count: usize, base: Option<&str>) -> El {
 fn new_row(tokens: &Tokens, place: Option<String>) -> El {
     row()
         .key("shell.new")
-        .h(ROW_H)
+        .h(tokens.row)
         .w_full()
         .px(5.0)
         .gap(5.0)
@@ -264,29 +261,35 @@ fn new_row(tokens: &Tokens, place: Option<String>) -> El {
 
 /// The Pinned group over the projects: Yi's pins in the order they were made, gone with the
 /// last. A thread Yi no longer lists leaves the wire, and the group with it.
-fn pinned(win: &Win, hub: &Hub) -> Vec<El> {
+fn pinned(win: &Win, hub: &Hub, tokens: &Tokens) -> Vec<El> {
     let listed = hub.model.wire.listed();
     let pins: Vec<&Thread> = listed.into_iter().filter(|t| t.pinned.is_some()).collect();
-    group(win, hub, "Pinned", "pinned", pins)
+    group(win, hub, tokens, "Pinned", "pinned", pins)
 }
 
 /// The Waits on you group: the threads the dot draws in the need colour, above the Pinned group.
-fn waiting(win: &Win, hub: &Hub) -> Vec<El> {
+fn waiting(win: &Win, hub: &Hub, tokens: &Tokens) -> Vec<El> {
     let wire = &hub.model.wire;
     let listed = wire.listed();
     let waits: Vec<&Thread> = listed
         .into_iter()
         .filter(|thread| dot(wire, thread).needs_you())
         .collect();
-    group(win, hub, "Waits on you", "waits", waits)
+    group(win, hub, tokens, "Waits on you", "waits", waits)
 }
 
 /// A group heading and its rows, keyed `shell.<slug>.…`; no rows, no heading.
-fn group(win: &Win, hub: &Hub, title: &str, slug: &str, threads: Vec<&Thread>) -> Vec<El> {
+fn group(
+    win: &Win,
+    hub: &Hub,
+    tokens: &Tokens,
+    title: &str,
+    slug: &str,
+    threads: Vec<&Thread>,
+) -> Vec<El> {
     if threads.is_empty() {
         return Vec::new();
     }
-    let tokens = &hub.model.tokens;
     let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| &thread.id);
     let head =
@@ -362,28 +365,32 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
     out
 }
 
-/// The list: Pinned over the projects, then New, in a scroll area. `base` names the branch a
-/// project's repository is based on; a window with no git feed passes `|_| None`.
-pub fn view(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> El {
-    let tokens = &hub.model.tokens;
+/// The list: Pinned over the projects, then New, each row `row` tall, in a scroll area. `base`
+/// names the branch a project's repository is based on; with no git feed, pass `|_| None`.
+pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String>) -> El {
+    let tokens = &Rc::new(Tokens {
+        row,
+        ..hub.model.tokens.clone()
+    });
     let place = current(hub, win.window).map(|thread| thread.cwd.clone());
     // Incident: 306 threads were built, laid out and drawn every view run, past half a frame.
     let entries = Rc::new(tree(win, hub, base));
     let order: Vec<(bool, &str)> = entries.iter().map(Entry::ident).collect();
     let (keyed, built, look) = (Rc::clone(&entries), Rc::clone(&entries), stamp(tokens));
+    let drawn = Rc::clone(tokens);
     let rows = col()
         .key("shell.sidebar.rows")
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(
             entries.len(),
-            ROW_H,
+            tokens.row,
             move |_: &Win, at| Cow::Owned(keyed.get(at).map(Entry::key).unwrap_or_default()),
-            move |win: &Win, at| {
-                let (Some(entry), Ok(hub)) = (built.get(at), win.hub.try_borrow()) else {
+            move |_: &Win, at| {
+                let Some(entry) = built.get(at) else {
                     return el();
                 };
-                memo(entry.key(), (look, entry), || entry.draw(&hub.model.tokens))
+                memo(entry.key(), (look, entry), || entry.draw(&drawn))
             },
         )
         .virtual_rows_version(&order);
@@ -391,8 +398,8 @@ pub fn view(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> El {
         .w_full()
         .px(2.0)
         .py(1.0)
-        .children(waiting(win, hub))
-        .children(pinned(win, hub))
+        .children(waiting(win, hub, tokens))
+        .children(pinned(win, hub, tokens))
         .child(rows)
         .child(new_row(tokens, place));
     col()
