@@ -1,4 +1,5 @@
 ---
+version: 0.1469.0
 issue: Closes #2835
 growth: +307 the client origin, the `_yi/open` refusal, `_yi/unpair`, the registration check and the pairing verdict frame; weighed for deletion: a peer allow-list of methods (refused, the owner wants one verb refused and no other) and a per-client capability record (refused, a name and a verb check are all #2845 and the refusal need)
 raise: comments +13, crate acp +356, crate cli +28, crate types +16, tests +306
