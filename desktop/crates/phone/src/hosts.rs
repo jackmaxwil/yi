@@ -155,7 +155,8 @@ pub struct State {
     /// The last refusal, in the words of whoever refused.
     pub said: Option<String>,
     places: Option<Places>,
-    pairing: Option<Receiver<Result<Host, String>>>,
+    /// The pairing in flight, and the link it answers when a link started it.
+    pairing: Option<(Receiver<Result<Host, String>>, Option<PairLink>)>,
     /// The joined link's standing refusal, if the host gave one.
     refused: Option<Refusal>,
     /// A square code's link, asked about over every other screen until a tap pairs or cancels.
@@ -288,7 +289,7 @@ fn submit(win: &mut Win) {
         .trim()
         .to_owned();
     match PairingCode::parse(&typed(win, CODE).unwrap_or_default()) {
-        Ok(code) => pair_under(win, relay, code),
+        Ok(code) => pair_under(win, relay, code, None),
         Err(error) => {
             edit(win, |state| state.said = Some(error.to_string()));
         }
@@ -299,12 +300,12 @@ fn submit(win: &mut Win) {
 fn confirm(win: &mut Win) {
     let asked = held(win).and_then(|state| state.asked.clone());
     if let Some(link) = asked {
-        pair_under(win, link.relay, link.code);
+        pair_under(win, link.relay.clone(), link.code.clone(), Some(link));
     }
 }
 
 /// Pairs under `code` at `relay` on a worker: the dial and the exchange block.
-fn pair_under(win: &mut Win, relay: String, code: PairingCode) {
+fn pair_under(win: &mut Win, relay: String, code: PairingCode, link: Option<PairLink>) {
     edit(win, |state| {
         let Some(places) = state.places.as_ref().filter(|_| state.pairing.is_none()) else {
             return;
@@ -324,7 +325,7 @@ fn pair_under(win: &mut Win, relay: String, code: PairingCode) {
             .name("pair".to_owned())
             .spawn(work)
         {
-            Ok(_) => (state.pairing, state.said) = (Some(pairing), None),
+            Ok(_) => (state.pairing, state.said) = (Some((pairing, link)), None),
             Err(error) => state.said = Some(format!("pairing could not start: {error}")),
         }
     });
@@ -347,16 +348,19 @@ fn admit(hosts: &mut Vec<Host>, mut host: Host) -> Host {
 /// second tap, or the refusal is kept to show. True when one landed.
 pub fn poll(win: &mut Win) -> bool {
     let landed = edit(win, |state| {
-        let done = match state.pairing.as_ref()?.try_recv() {
+        let done = match state.pairing.as_ref()?.0.try_recv() {
             Ok(done) => done,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("pairing stopped before it ended".to_owned()),
         };
-        state.pairing = None;
-        match (done, state.asked.take()) {
-            (Ok(host), Some(link)) => state.met = Some((host, link.host)),
+        let link = state.pairing.take().and_then(|(_, link)| link);
+        match (done, link) {
+            (Ok(host), Some(link)) => {
+                state.asked = state.asked.take().filter(|asked| *asked != link);
+                state.met = Some((host, link.host));
+            }
             (Ok(host), None) => return Some(Some(host)),
-            (Err(why), asked) => (state.said, state.asked) = (Some(why), asked),
+            (Err(why), _) => state.said = Some(why),
         }
         Some(None)
     });
@@ -602,7 +606,17 @@ pub fn view(win: &Win, hub: &Hub) -> El {
             .min_h(HIT)
             .px(24.0)
             .on_press(|win: &mut Win| {
-                edit(win, |state| state.asked = None);
+                edit(win, |state| {
+                    // Invariant: a cancelled link's pairing is dropped, so its late answer is never kept.
+                    let asked = state.asked.take();
+                    if state
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|(_, link)| *link == asked)
+                    {
+                        state.pairing = None;
+                    }
+                });
             });
         let through = format!("Through the relay at {}, from a link.", link.relay);
         return page

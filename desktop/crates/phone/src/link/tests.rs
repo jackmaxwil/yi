@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Cursor};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
 
 use serde_json::Value;
@@ -603,6 +604,27 @@ pub(crate) fn welcoming(code: String, hello: &'static str) -> Result<String, Box
         Ok::<_, io::Error>(())
     });
     Ok(at)
+}
+
+/// [`welcoming`] for one join, held until `go` is sent; `ended` is sent once the host is done.
+pub(crate) fn holding(
+    code: String,
+    hello: &'static str,
+) -> Result<(String, Sender<()>, Receiver<()>), Box<dyn Error>> {
+    let private = *Keys::make()?.private;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let at = listener.local_addr()?.to_string();
+    let ((go, gate), (done, ended)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept()?;
+        let mut joined = Joined(BufReader::new(stream.try_clone()?), stream);
+        joined.0.read_line(&mut String::new())?;
+        gate.recv().map_err(io::Error::other)?;
+        joined.write_all(b"ok\n")?;
+        let _ended = named_host(joined, private, code, hello, Some("")).join();
+        done.send(()).map_err(io::Error::other)
+    });
+    Ok((at, go, ended))
 }
 
 /// A relay with one host waiting under `id`, which refuses whoever joins with `why`.

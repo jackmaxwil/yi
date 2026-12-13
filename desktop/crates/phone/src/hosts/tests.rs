@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rune::{KeyEvent, Runtime};
 
 use super::*;
-use crate::link::tests::{UNPAIRED, refusing, welcoming};
+use crate::link::tests::{UNPAIRED, holding, refusing, welcoming};
 use crate::root::tests::{INSETS, Phone, SIZE};
 
 type Check = Result<(), Box<dyn Error>>;
@@ -408,5 +408,126 @@ fn a_links_host_is_kept_only_on_a_second_tap_under_the_name_it_gave_itself() -> 
     assert_eq!(state(&phone.runtime)?.joined.as_deref(), Some("evil"));
     let saved: Vec<String> = load(&dir).into_iter().map(|host| host.name).collect();
     assert_eq!(saved, ["evil"]);
+    Ok(())
+}
+
+const EVIL: &str = r#"{"name":"evil","os":"linux","arch":"x86_64"}"#;
+
+fn shown(phone: &Phone) -> Vec<String> {
+    phone
+        .runtime
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+/// Draws frames until the held host is done and the window has taken its answer, if any.
+fn landed(phone: &mut Phone, ended: &std::sync::mpsc::Receiver<()>) -> Check {
+    ended.recv_timeout(Duration::from_secs(10))?;
+    for _ in 0..20 {
+        phone.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// Dies when Cancel on a link whose pairing is in flight still saves and joins the host once the
+/// exchange finishes.
+#[test]
+fn cancel_during_a_links_pairing_keeps_nothing_it_brings_back() -> Check {
+    let code = PairingCode::square([0x33; 16]);
+    let (relay, go, ended) = holding(code.as_str().to_owned(), EVIL)?;
+    let url = format!("yi://pair/{}?relay={relay}&host=forge", code.as_str());
+    let dir = scratch("cancelled")?;
+    let mut phone = Phone::bare();
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            dir.clone(),
+            None,
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+        open_link(win, &url);
+    });
+    phone.frame();
+    phone.press("phone.hosts.confirm")?;
+    phone.press("phone.hosts.cancel")?;
+    go.send(())?;
+    landed(&mut phone, &ended)?;
+    let state = state(&phone.runtime)?;
+    assert!(state.met.is_none(), "a cancelled link was offered to keep");
+    assert!(
+        state.joined.is_none() && state.hosts.is_empty(),
+        "a cancelled link was joined"
+    );
+    assert!(load(&dir).is_empty(), "a cancelled link was saved");
+    Ok(())
+}
+
+/// Dies when a link that arrives while a typed code pairs takes over that pairing's answer: the
+/// typed host is held for a second tap under the link's name instead of saved and joined.
+#[test]
+fn a_link_arriving_during_a_typed_pairing_leaves_its_answer_alone() -> Check {
+    let code = PairingCode::parse("7K4M-2P9Q")?;
+    let (relay, go, ended) = holding(code.as_str().to_owned(), EVIL)?;
+    let dir = scratch("typed-then-link")?;
+    let mut phone = Phone::bare();
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            dir.clone(),
+            None,
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+        win.edits.insert(CODE, TextEdit::new(code.as_str()));
+        win.edits.insert(RELAY_FIELD, TextEdit::new(&relay));
+    });
+    phone.frame();
+    phone.press("phone.hosts.pair")?;
+    let other = PairingCode::square([0x34; 16]);
+    let url = format!("yi://pair/{}?relay=127.0.0.1:1&host=forge", other.as_str());
+    phone.runtime.update(|win, _| open_link(win, &url));
+    go.send(())?;
+    landed(&mut phone, &ended)?;
+    let state = state(&phone.runtime)?;
+    assert_eq!(state.joined.as_deref(), Some("evil"), "{:?}", shown(&phone));
+    assert!(state.met.is_none(), "the typed host was relabelled");
+    assert!(state.asked.is_some(), "the link's own question was dropped");
+    Ok(())
+}
+
+/// Dies when a second link that arrives during a link's pairing renames what the first link said.
+#[test]
+fn a_second_link_during_a_links_pairing_does_not_rename_the_first() -> Check {
+    let code = PairingCode::square([0x35; 16]);
+    let (relay, go, ended) = holding(code.as_str().to_owned(), EVIL)?;
+    let url = format!("yi://pair/{}?relay={relay}&host=forge", code.as_str());
+    let dir = scratch("two-links")?;
+    let mut phone = Phone::bare();
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            dir.clone(),
+            None,
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+        open_link(win, &url);
+    });
+    phone.frame();
+    phone.press("phone.hosts.confirm")?;
+    let other = PairingCode::square([0x36; 16]);
+    let second = format!("yi://pair/{}?relay=127.0.0.1:1&host=studio", other.as_str());
+    phone.runtime.update(|win, _| open_link(win, &second));
+    go.send(())?;
+    landed(&mut phone, &ended)?;
+    let named = state(&phone.runtime)?
+        .met
+        .as_ref()
+        .map(|(_, named)| named.clone());
+    assert_eq!(named.as_deref(), Some("forge"), "{:?}", shown(&phone));
     Ok(())
 }
