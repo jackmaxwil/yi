@@ -143,13 +143,10 @@ fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Ch
         let picture = recording.contains("\"type\":\"image\"");
         let mut runtime = phone(recording)?;
         assert_eq!(filled(&runtime)?, Some(Chat), "{name}: the chat fills it");
-        // A first launch: the defaults this host offers. A host sends no changes or logs yet.
+        // A first launch: the defaults this host offers. A host sends no changes or logs yet;
+        // a shell starts on it from any session.
         let ran = recording.contains("\"toolName\":\"bash\"");
-        let fresh: &[&str] = if ran {
-            &["chat", "terminal", "all"]
-        } else {
-            &["chat", "all"]
-        };
+        let fresh = ["chat", "terminal", "all"];
         assert_eq!(bar(&runtime), fresh, "{name}: a new bar");
         tap(&mut runtime, "narrow.bar.all")?;
         let tiles = tiles(&runtime);
@@ -226,7 +223,7 @@ fn a_childs_conversation_opens_over_the_chat_and_back_is_its_parents() -> Check 
     assert_ne!(title(&runtime)?, own, "the top row names the child");
     assert_eq!(
         bar(&runtime),
-        ["chat", "all"],
+        ["chat", "terminal", "all"],
         "a conversation takes no slot"
     );
     tap(&mut runtime, "narrow.back")?;
@@ -328,7 +325,7 @@ fn a_panel_that_arrives_behind_the_fill_carries_a_dot_until_it_is_in_front() -> 
     assert_eq!(filled(&runtime)?, Some(Trace), "what arrives takes nothing");
     assert_eq!(
         bar(&runtime),
-        ["chat", "all"],
+        ["chat", "terminal", "all"],
         "Trace came by no bar or All"
     );
     assert_eq!(
