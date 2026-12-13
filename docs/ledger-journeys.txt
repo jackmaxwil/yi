@@ -933,6 +933,7 @@ daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_sp
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+ACP v2 server | `acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
 MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
 MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)

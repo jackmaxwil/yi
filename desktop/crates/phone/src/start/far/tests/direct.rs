@@ -41,7 +41,7 @@ fn joined(host: &Host) -> Result<Joined, Box<dyn Error>> {
     };
     let client = Client::spawn(config, sender.clone(), yd_sources::server::clock())?;
     let session = host.session().ok_or("no session recorded")?;
-    let far = far::Host::new(client.asker());
+    let far = far::Host::new(client.asker(), "studio".to_owned());
     far.aim(Some(session.clone()));
     let mut joined = Joined {
         _client: client,
