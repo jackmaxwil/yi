@@ -64,6 +64,26 @@ pub mod service {
     pub const LOGIN: CommandId = CommandId("service.login");
 }
 
+/// Whether `command` acts on the machine a source reads, a container or a service on it. A client
+/// of a far host has no such machine to act on, so no menu or button offers these there.
+pub fn acts_on_machine(command: crate::ids::CommandId) -> bool {
+    use {container as c, service as s};
+    [
+        c::LOGS,
+        c::SHELL,
+        c::RESTART,
+        c::STOP,
+        c::START,
+        c::REMOVE,
+        s::START,
+        s::STOP,
+        s::RESTART,
+        s::LOGS,
+        s::LOGIN,
+    ]
+    .contains(&command)
+}
+
 /// The `browser` source's commands.
 pub mod web {
     use crate::ids::CommandId;

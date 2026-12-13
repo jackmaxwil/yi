@@ -1,10 +1,14 @@
-//! Files, Code and Changes on a client with no disk of its host's: `fs` and `git`'s asks,
-//! answered by calling the host, `_yi/read` for the tree and text, `_yi/branch_diff` for changes.
+//! Files, Code, Changes and the terminal on a client with no disk or shell of its host's: `fs`,
+//! `git` and `pty`'s asks, answered by calling the host.
 
 mod diff;
+mod host;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod walk;
+
+pub use terminal::{ATTACH_EVERY, ENDED_ROW, NEW_ROW, terminal};
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Component, Path};
@@ -13,9 +17,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd};
+use yd_core::feed::{CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
+use yd_core::pane::PaneKind;
 use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending};
@@ -29,6 +34,9 @@ pub const PAGE: u64 = 51_200;
 /// The words a `null` branch diff stands for: the host gives no reason, so none is guessed.
 const NO_BASE: &str = "no comparison: the host found no base commit, or git did not answer in time";
 
+/// The Logs feed, which `yd-sources` names and `yd-core` does not.
+const LOGS: FeedId = yd_sources::logs::FEED;
+
 /// A far source: the shape of a [`yd_core::feed::SourceFn`], with the host it calls.
 pub type Source = fn(&Host, FeedTx, Receiver<SourceCmd>) -> Result<(), Closed>;
 
@@ -37,23 +45,40 @@ pub fn source(feed: FeedId) -> Option<Source> {
     match feed {
         FILES => Some(files),
         CHANGES => Some(changes),
+        CONTAINERS => Some(host::containers),
+        DAEMONS => Some(host::daemons),
+        LOGS => Some(host::logs),
         _ => None,
     }
 }
+
+/// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
+pub const WATCHED: [(FeedId, PaneKind); 3] = [
+    (LOGS, PaneKind::Logs),
+    (CONTAINERS, PaneKind::Containers),
+    (DAEMONS, PaneKind::Daemons),
+];
 
 /// The host the far sources call, and the session whose folder they read.
 #[derive(Debug, Clone)]
 pub struct Host {
     asker: Asker,
+    name: String,
     session: Arc<Mutex<Option<ThreadId>>>,
 }
 
 impl Host {
-    pub fn new(asker: Asker) -> Self {
+    /// A host called `name`, the name its link gave.
+    pub fn new(asker: Asker, name: String) -> Self {
         Self {
             asker,
+            name,
             session: Arc::default(),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Names the session whose folder is read from now on; true when that changed it.

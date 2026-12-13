@@ -215,6 +215,9 @@ pub struct App {
     pub(crate) pane_follow: Option<((usize, usize), TranscriptMode, usize, usize)>,
     pub(crate) follow: yi_types::config::FollowMode,
     pub(crate) pane_rows: PaneRows,
+    /// Where the pointer last stood: the row under it lights when its cell can open.
+    pub(crate) hover: Option<(u16, u16)>,
+    pub(crate) hover_child: Option<String>,
 }
 
 mod asks;
@@ -374,6 +377,8 @@ impl App {
             pane_follow: None,
             follow,
             pane_rows: PaneRows::default(),
+            hover: None,
+            hover_child: None,
         };
         app.set_assist(crate::assist::Assist::native(app.options.assist.clone()));
         app.branch = crate::port::git_branch(&app.options.cwd);

@@ -1,4 +1,5 @@
 ---
+version: 0.1459.0
 issue: Refs #2948
 raise: crate console +67, tests +78, comments +11
 growth: +74 the replay frame's last marker, its decode, chunks kept per session and child and dropped on a resume, and three regressions; weighed inferring the final frame from leafId, and kept the final frame byte-identical for older clients

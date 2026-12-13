@@ -1,4 +1,6 @@
 ---
+version: 0.1461.0
+decisions: D876
 issue: Refs #2948
 decision: `Yolo` skips configured ask rules and holds but still meets every deny and the credential-store gate, which asks for a key read through a second name and refuses a cd chain past its cap (§8 order: configured allow/ask, credential-store deny/ask, hold, mode) | "yolo never asks" is for prompts a person configured; an early yolo allow placed before the credential-store gate let `cat key-copy` read a hard-linked ~/.ssh key and skipped a deny meant for every mode | return `Allow` for yolo after session rules, before configured allow/ask
 raise: crate permission +3, tests +50

@@ -1,0 +1,14 @@
+FAIL cargo doc --workspace --no-deps --document-private-items -q (exit 101, printed no FAIL line)
+  error: failed to run custom build command for `yi-runtime v0.2.0 (/workspace/apex/autofix-tmp/yi-autofix-vbzqc1qb/work/clone/crates/runtime)`
+  
+  Caused by:
+    process didn't exit successfully: `/workspace/apex/autofix-tmp/yi-autofix-vbzqc1qb/work/target/debug/build/yi-runtime-f6d9580df4284056/build-script-build` (exit status: 1)
+    --- stdout
+    cargo::rerun-if-changed=pack.rs
+    cargo::rerun-if-changed=pack_file.rs
+    cargo::rerun-if-changed=src/prompts
+    cargo::rerun-if-changed=src/goal/prompts
+    cargo::rerun-if-changed=/workspace/apex/autofix-tmp/yi-autofix-vbzqc1qb/work/tmp/yi-autofix-tree-kxo7a9uq/w/crates/runtime/../../skills/yi
+  
+    --- stderr
+guardrails: 1 failing
