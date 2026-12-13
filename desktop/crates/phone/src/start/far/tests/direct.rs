@@ -239,8 +239,8 @@ fn a_walk_stops_whole_at_its_entry_cap() -> Check {
     Ok(())
 }
 
-/// Dies with the host's model-facing row on a person's screen: a folder's hidden entries are
-/// counted in plain words, and the top's one hidden entry, the workspace's `.git`, is not news.
+/// Dies with the host's model-facing row on a person's screen, or a count it shrank by guessing:
+/// each folder's hidden entries are counted whole, in plain words.
 #[test]
 fn what_the_host_hid_is_said_in_a_persons_words() -> Check {
     let at = changes_project("hidden")?;
@@ -267,7 +267,9 @@ fn what_the_host_hid_is_said_in_a_persons_words() -> Check {
         .iter()
         .find(|row| row.id.as_str() == "tree")
         .ok_or("no tree row")?;
-    assert_eq!(cut.words("cut"), Some("keys: 2 hidden by the host's rules"));
+    let said = "the top folder: 1 hidden by the host's rules, such as a repository's .git; \
+                keys: 2 hidden by the host's rules";
+    assert_eq!(cut.words("cut"), Some(said));
     Ok(())
 }
 

@@ -74,7 +74,7 @@ fn listing(answer: &Value) -> (Vec<&str>, Option<&str>) {
 }
 
 /// The host's row under `folder`'s listing in a person's words: a listing cut short, or how many
-/// entries its rules hid. None at the top when the one hidden entry is the workspace's `.git`.
+/// entries its rules hid.
 fn told(folder: &str, row: &str, cut: bool) -> Option<String> {
     let shown = if folder.is_empty() {
         "the top folder"
@@ -91,17 +91,16 @@ fn told(folder: &str, row: &str, cut: bool) -> Option<String> {
         let total: usize = rest.split_once(' ')?.0.parse().ok()?;
         total.checked_sub(listed.parse().ok()?)
     });
-    // ponytail: the host names nothing it hid; at the top one hidden entry is taken for `.git`.
-    let hidden = hidden.map(|n| {
-        if folder.is_empty() {
-            n.saturating_sub(1)
-        } else {
-            n
-        }
-    });
+    // The host names nothing it hid, so its count is shown whole; at the top a repository's own
+    // `.git` may be one of them, which the words say rather than subtract.
+    let such = if folder.is_empty() {
+        ", such as a repository's .git"
+    } else {
+        ""
+    };
     match hidden {
         Some(0) => None,
-        Some(n) => Some(format!("{shown}: {n} hidden by the host's rules")),
+        Some(n) => Some(format!("{shown}: {n} hidden by the host's rules{such}")),
         None => Some(format!("{shown}: the host left some entries out")),
     }
 }

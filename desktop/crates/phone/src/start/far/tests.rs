@@ -557,10 +557,12 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
         kind("folder"),
         BTreeSet::from(["docs".to_owned(), "src".to_owned()])
     );
+    let top = "the top folder: 1 hidden by the host's rules, such as a repository's .git";
+    let tree = find(model, FILES, "tree").ok_or("no tree row")?;
     assert_eq!(
-        find(model, FILES, "tree"),
-        None,
-        "the top's hidden .git is not news"
+        tree.words("cut"),
+        Some(top),
+        "the host's count is shown whole"
     );
 
     let changes = rows(model.tables.get(CHANGES));
