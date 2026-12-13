@@ -919,6 +919,7 @@ impl App {
     }
 }
 
+mod asks;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
