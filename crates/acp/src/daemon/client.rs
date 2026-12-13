@@ -5,18 +5,63 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use super::{CLIENT_QUEUE, ClientId, Input, error_frame};
+use super::{CLIENT_QUEUE, ClientId, Input, Supervisor, error_frame};
+
+/// Where a connection came from: this machine's socket, or a paired device through the relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Local,
+    Peer(String),
+}
+
+impl Supervisor {
+    /// A client with no record is local: the unix socket registers no name.
+    pub(crate) fn origin(&self, client: ClientId) -> Origin {
+        self.origins.get(&client).cloned().unwrap_or(Origin::Local)
+    }
+
+    /// Invariant: a peer registers only while `paired.json` holds its name (the CLI drops the key
+    /// before `_yi/unpair`), and a line from an unregistered client is never handled.
+    pub(super) fn register(
+        &mut self,
+        client: ClientId,
+        sink: mpsc::Sender<String>,
+        origin: Origin,
+    ) {
+        let paired = match &origin {
+            Origin::Local => true,
+            Origin::Peer(name) => crate::pair::paired(&self.options.home)
+                .clients
+                .contains_key(name),
+        };
+        if paired {
+            self.clients.insert(client, sink);
+            self.origins.insert(client, origin);
+        }
+    }
+
+    /// A client that cannot keep up is dropped, never queued without bound; it heals on reconnect.
+    pub(crate) fn send_client(&self, client: ClientId, line: String) {
+        let Some(sink) = self.clients.get(&client) else {
+            return;
+        };
+        if let Err(mpsc::error::TrySendError::Full(_)) = sink.try_send(line) {
+            let _ = self.input.send(Input::ClientClosed(client));
+        }
+    }
+}
 
 pub(super) fn spawn_client(
     read: impl AsyncRead + Unpin + Send + 'static,
     mut write: impl AsyncWrite + Unpin + Send + 'static,
     client: ClientId,
+    origin: Origin,
     input: mpsc::UnboundedSender<Input>,
 ) {
     let (sink, mut outgoing) = mpsc::channel::<String>(CLIENT_QUEUE);
     // Invariant: weak, so dropping the daemon's sink still closes this client's socket.
     let refuse = sink.downgrade();
-    if input.send(Input::Client(client, sink)).is_err() {
+    if input.send(Input::Client(client, sink, origin)).is_err() {
         return;
     }
     tokio::spawn(async move {
@@ -27,10 +72,17 @@ pub(super) fn spawn_client(
                 break;
             }
         }
+        // Invariant: a relay tunnel closes only on shutdown, not on drop of this half.
+        let _ = write.shutdown().await;
     });
     tokio::spawn(async move {
         let mut lines = BufReader::new(read).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            // Incident: a relay tunnel keeps the device-to-host direction open after the daemon
+            // drops the client, so a dropped peer's later lines would otherwise run as local.
+            if refuse.upgrade().is_none() {
+                break;
+            }
             if line.trim().is_empty() {
                 continue;
             }

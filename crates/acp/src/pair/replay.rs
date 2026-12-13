@@ -236,7 +236,14 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
 async fn the_recorded_pairing_and_connect_replay_byte_for_byte() -> TestResult {
     let doc: Value = serde_json::from_str(FIXTURE)?;
     let (pairing_frames, connect_frames) = exchange(&doc).await?;
-    assert_eq!(pairing_frames, doc["pairing"]["frames"]);
+    // The fixtures predate the host's last word: one sealed empty frame, its 16-byte tag alone.
+    let mut pairing_frames = pairing_frames.as_array().cloned().unwrap_or_default();
+    let last = pairing_frames.pop().ok_or("no frames")?;
+    assert_eq!(
+        (&last["from"], last["hex"].as_str().map(str::len)),
+        (&json!("host"), Some(32))
+    );
+    assert_eq!(Value::Array(pairing_frames), doc["pairing"]["frames"]);
     assert_eq!(connect_frames, doc["connect"]["frames"]);
     let code = PairingCode::parse(text(&doc, "/code")?)?;
     assert_eq!(
