@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use yd_core::row::Row;
+use yd_panes::changes::pane::noun;
 use yd_sources::git::cut;
 
 /// A name as git writes it, its C quoting undone: `"na\303\257ve.txt"` is `naïve.txt`.
@@ -274,13 +275,9 @@ fn holds(diff: &Value, cut: Option<String>) -> String {
     ) {
         (0, false) => None,
         (0, true) => Some("untracked files not counted".to_owned()),
-        (n, true) => Some(format!("at least {n} untracked {} not shown", files(n))),
-        (n, false) => Some(format!("{n} untracked {} not shown", files(n))),
+        (n, true) => Some(format!("at least {n} untracked {} not shown", noun(n))),
+        (n, false) => Some(format!("{n} untracked {} not shown", noun(n))),
     };
     let parts = [Some(scope.to_owned()), cut, untracked];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-fn files(n: u64) -> &'static str {
-    if n == 1 { "file" } else { "files" }
 }
