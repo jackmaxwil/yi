@@ -1,5 +1,7 @@
-//! Controls drawn as kitty images: the settings gear, each pane's close button and the hint
-//! row's keycaps, rastered at the terminal's own cell pixels.
+//! Pane chrome: borders, title chips, scroll thumbs and close buttons, and the controls drawn as
+//! kitty images (gear, closers, keycaps) rastered at the terminal's own cell pixels.
+use std::collections::HashMap;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -10,7 +12,7 @@ use yi_tui::colors::{ColorTier, Theme};
 use crate::app::App;
 use crate::keys;
 use crate::model::{Link, SidebarMode};
-use crate::render::{GEAR, Hits, PaneView};
+use crate::render::{GEAR, Hits, PaneView, ViewState};
 
 const GEAR_COLS: u16 = 4;
 const GEAR_ROWS: u16 = 3;
@@ -297,4 +299,187 @@ fn rgb(color: Color) -> (u8, u8, u8) {
 /// 8×16 when the terminal does not report its pixel size.
 pub(crate) fn cell_pixels() -> (usize, usize) {
     yi_tui::chrome::cell_pixels().unwrap_or((8, 16))
+}
+
+/// Border cells with edge-bit union, so shared pane edges resolve to real
+/// junctions instead of doubled lines.
+pub(crate) fn borders(app: &mut App, frame: &mut Frame<'_>, view: &ViewState, theme: &Theme) {
+    #[derive(Default, Clone, Copy)]
+    struct EdgeCell {
+        up: bool,
+        down: bool,
+        left: bool,
+        right: bool,
+    }
+    let mut raster: HashMap<(u16, u16), EdgeCell> = HashMap::new();
+    if let Some(x) = view.rail_edge {
+        let screen = frame.area();
+        for y in screen.y..screen.bottom() {
+            let cell = raster.entry((x, y)).or_default();
+            (cell.up, cell.down) = (y > screen.y, true);
+        }
+    }
+    for pane in &view.panes {
+        let r = pane.rect;
+        if r.width < 2 || r.height < 2 {
+            continue;
+        }
+        let right = r.x.saturating_add(r.width).saturating_sub(1);
+        let bottom = r.y.saturating_add(r.height).saturating_sub(1);
+        for x in r.x..=right {
+            let left_arm = x > r.x;
+            let right_arm = x < right;
+            for y in [r.y, bottom] {
+                let cell = raster.entry((x, y)).or_default();
+                cell.left |= left_arm;
+                cell.right |= right_arm;
+            }
+        }
+        for y in r.y..=bottom {
+            let up_arm = y > r.y;
+            let down_arm = y < bottom;
+            for x in [r.x, right] {
+                let cell = raster.entry((x, y)).or_default();
+                cell.up |= up_arm;
+                cell.down |= down_arm;
+            }
+        }
+    }
+    let buffer = frame.buffer_mut();
+    for ((x, y), cell) in &raster {
+        let symbol = glyph(cell.up, cell.down, cell.left, cell.right);
+        if let Some(target) = buffer.cell_mut((*x, *y)) {
+            target.set_symbol(symbol);
+            target.set_style(theme.dim_style());
+        }
+    }
+    let closable = app
+        .state
+        .tab()
+        .is_some_and(|tab| tab.layout.pane_ids().len() > 1);
+    for pane in &view.panes {
+        let r = pane.rect;
+        if r.width < 8 {
+            continue;
+        }
+        let status = app
+            .state
+            .panes
+            .get(&pane.id)
+            .and_then(|p| p.session())
+            .and_then(|s| app.state.sessions.get(s))
+            .map(|row| row.status);
+        let text = match status {
+            Some(status) => format!("{}{} ", title_mark(status), pane.title),
+            None => format!(" {} ", pane.title),
+        };
+        let mut right = r.right().saturating_sub(1);
+        if closable {
+            let width = 3;
+            right = right.saturating_sub(width);
+            let button = if app.kitty {
+                Span::raw("   ")
+            } else {
+                Span::styled(" ✕ ", closer_style(pane, theme))
+            };
+            buffer.set_span(right, r.y, &button, width);
+            if let Some(hits) = app.hits.as_mut() {
+                hits.closers
+                    .push((pane.id, Rect::new(right, r.y, width, 1)));
+                if app.kitty {
+                    closer_image(hits, pane, Rect::new(right, r.y, width, 1), theme);
+                }
+            }
+        }
+        let x = r.x.saturating_add(2);
+        let max = right.saturating_sub(x).saturating_sub(1);
+        let text: String = text.chars().take(usize::from(max)).collect();
+        let chip = Style::default().fg(pane.hue);
+        let style = if pane.focused {
+            chip.add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else if matches!(theme.tier, ColorTier::Ansi16) {
+            theme.dim_style()
+        } else {
+            chip
+        };
+        let span = Span::styled(text, style);
+        let (end, _) = buffer.set_span(x, r.y, &span, max);
+        if let Some(hits) = app.hits.as_mut() {
+            hits.titles
+                .push((pane.id, Rect::new(x, r.y, end.saturating_sub(x), 1)));
+        }
+    }
+}
+
+fn closer_style(pane: &PaneView, theme: &Theme) -> Style {
+    if pane.focused {
+        theme.muted_style()
+    } else {
+        theme.dim_style()
+    }
+}
+
+pub(crate) fn thumbs(frame: &mut Frame<'_>, view: &ViewState, theme: &Theme) {
+    let buffer = frame.buffer_mut();
+    for pane in &view.panes {
+        let Some((total, top)) = pane.scroll else {
+            continue;
+        };
+        let track = usize::from(pane.rect.height).saturating_sub(2);
+        if track == 0 || pane.rect.width < 2 || total <= track {
+            continue;
+        }
+        let length = track
+            .saturating_mul(track)
+            .div_ceil(total)
+            .max(1)
+            .min(track);
+        let travel = track.saturating_sub(length);
+        let offset = travel
+            .saturating_mul(top)
+            .checked_div(total.saturating_sub(track))
+            .unwrap_or(0)
+            .min(travel);
+        let style = if pane.focused {
+            Style::default().fg(pane.hue)
+        } else {
+            theme.dim_style()
+        };
+        let x = pane
+            .rect
+            .x
+            .saturating_add(pane.rect.width)
+            .saturating_sub(1);
+        for row in 0..length {
+            let Ok(step) = u16::try_from(offset.saturating_add(row)) else {
+                break;
+            };
+            let y = pane.rect.y.saturating_add(1).saturating_add(step);
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_symbol("┃");
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
+fn glyph(up: bool, down: bool, left: bool, right: bool) -> &'static str {
+    match (up, down, left, right) {
+        (true, true, true, true) => "┼",
+        (true, true, true, false) => "┤",
+        (true, true, false, true) => "├",
+        (true, true, false, false) | (true, false, false, false) | (false, true, false, false) => {
+            "│"
+        }
+        (true, false, true, true) => "┴",
+        (false, true, true, true) => "┬",
+        (false, false, true, true) | (false, false, true, false) | (false, false, false, true) => {
+            "─"
+        }
+        (true, false, true, false) => "╯",
+        (true, false, false, true) => "╰",
+        (false, true, true, false) => "╮",
+        (false, true, false, true) => "╭",
+        (false, false, false, false) => " ",
+    }
 }

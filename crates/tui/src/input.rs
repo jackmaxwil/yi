@@ -65,10 +65,17 @@ pub fn handle_terminal_event(
                 _ => None,
             };
             if app.bottom_open() {
+                let _ = app.hover_at(None);
                 if let Some(event) = event {
                     app.handle_bottom_mouse(event);
                 }
-            } else if let Some(BottomMouse::Down(x, y)) = event {
+                return;
+            }
+            let moved = (mouse.kind == MouseEventKind::Moved).then_some((mouse.column, mouse.row));
+            if app.hover_at(moved) {
+                app.scheduler.request();
+            }
+            if let Some(BottomMouse::Down(x, y)) = event {
                 if let Some(action) = app.offer_action_at(x, y) {
                     submit_line(
                         app,
@@ -79,6 +86,11 @@ pub fn handle_terminal_event(
                 } else if let Some(action) = app.session_action_at(x, y) {
                     app.pending_open_session = Some(action);
                     app.scheduler.request();
+                } else if app.tree.is_none()
+                    && app.plan_tree.is_none()
+                    && let Some(cell) = app.pane_row(y).flatten().map(|row| row.0)
+                {
+                    app.toggle_open(cell);
                 }
             }
         }
