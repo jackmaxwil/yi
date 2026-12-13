@@ -573,7 +573,7 @@ impl Page<'_> {
         removed: u64,
     ) -> El {
         let tokens = self.tokens();
-        let noun = if files == 1 { "file" } else { "files" };
+        let noun = crate::changes::pane::noun(files as u64);
         let mut counts = format!("+{added}");
         if removed > 0 {
             counts.push_str(&format!(" −{removed}"));
