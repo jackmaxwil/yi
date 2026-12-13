@@ -8,6 +8,7 @@ any word but `skip` as run. The merge queue's candidate is a push, not a pull re
 test on the merged result whatever a PR's own run skipped.
 
     lane_scope.py <lane>        run | skip
+    lane_scope.py --crates <lane>   cargo's package arguments for test or desktop: -p per crate, or --workspace
     lane_scope.py --selfcheck   every rule, then each one disabled in turn
 """
 import os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
@@ -179,6 +180,111 @@ def scope(lane, base):
     return decide(lane, changed(ROOT, base or "main"))
 
 
+import functools, json  # noqa: E402  kept beside the crate narrowing it serves
+# The test lane's whole workspace runs when the gate's wiring or any workflow changes, whatever crate the PR touched.
+WHOLE = (*MACHINERY, ".forgejo/workflows")
+
+
+@functools.cache
+def members(workspace):
+    """{name: (dir, path-dependency dirs)} of the workspace's members, from cargo's own metadata."""
+    meta = json.loads(subprocess.run(("cargo", "metadata", "--format-version", "1", "--no-deps", "--manifest-path",
+                                      str(workspace / "Cargo.toml")), capture_output=True, text=True, timeout=120, check=True).stdout)
+    return {p["name"]: (pathlib.Path(p["manifest_path"]).parent.resolve(),
+                        frozenset(pathlib.Path(d["path"]).resolve() for d in p["dependencies"] if d.get("path")))
+            for p in meta["packages"]}
+
+
+@functools.cache
+def named_in(root, tree):
+    """`rust_named` for one crate, kept: the per-crate scan is the slow part and the tree does not change under a run."""
+    return frozenset(rust_named(root, tree))
+
+
+def shared(lane, path, root, reach):
+    """Whether `path`, in no member crate and named by none, reaches every crate: for the root workspace anything outside
+    the places its Rust does not read (Cargo.lock, a toolchain file, .cargo, python/, vendor/) or a script the lane runs;
+    for the desktop one anything its build reads from outside its members."""
+    return within(path, reach) if lane == "desktop" else not within(path, NOT_RUST) or within(path, reach)
+
+
+def owners(path, crates, root):
+    return {name for name, (d, _) in crates.items() if within(path, [str(d.relative_to(root))])}
+
+
+def dependents(picked, crates):
+    """`picked` and every member that depends on one of them, walked over path dependencies."""
+    by_dir = {d: name for name, (d, _) in crates.items()}
+    users = {}
+    for name, (_, deps) in crates.items():
+        for dep in deps & by_dir.keys():
+            users.setdefault(by_dir[dep], set()).add(name)
+    found, todo = set(picked), list(picked)
+    while todo:
+        for user in users.get(todo.pop(), set()) - found:
+            found.add(user)
+            todo.append(user)
+    return found
+
+
+def test_crates(lane, paths, root=ROOT):
+    """(members to test, why) for the `test` or `desktop` lane over a pull request's `paths`; None is the whole workspace.
+    A changed crate is tested with every member that depends on it; a non-crate path its Rust names, with the crates naming it."""
+    root = root.resolve()
+    crates = members(root / "desktop" if lane == "desktop" else root)
+    reach = desktop_inputs(root) if lane == "desktop" else lane_scripts(root)
+    picked = set()
+    for path in paths:
+        if within(path, WHOLE):
+            return None, f"{path} is the gate's wiring or a workflow"
+        own = owners(path, crates, root)
+        # python/ is named by yi-runtime's Rust, yet yi-kernel's build script reads it by a joined path no scan sees.
+        if not own and shared(lane, path, root, reach):
+            return None, f"{path} is in no member crate, and every one builds or tests from it"
+        named = {name for name, (d, _) in crates.items() if within(path, named_in(root, str(d.relative_to(root))))}
+        picked |= own | (named if lane != "desktop" else set())
+    picked = dependents(picked, crates)
+    return picked, f"{len(picked)} of {len(crates)} members changed or depend on one that did"
+
+
+def crate_args(lane, base):
+    """cargo's package arguments for `lane`: `--workspace` unless a pull request's changes prove a smaller set."""
+    if not base:
+        return "--workspace", "no pull request base, so the whole workspace"
+    picked, why = test_crates(lane, changed(ROOT, base))
+    whole = picked is None or not picked or picked >= set(members(ROOT / "desktop" if lane == "desktop" else ROOT))
+    return ("--workspace" if whole else " ".join(f"-p {name}" for name in sorted(picked))), why
+
+
+def crates_selfcheck():
+    """The narrowing over the real workspaces: yi-cli is a leaf, every member reaches yi-types, desktop/crates/mac feeds only the app."""
+    bad, every = [], set(members(ROOT.resolve()))
+    cases = (
+        ("test", ["crates/cli/src/leaf.rs"], {"yi-cli"}, "a leaf crate tests only itself"),
+        ("test", ["crates/types/src/lib.rs"], every, "yi-types tests itself and every crate that depends on it"),
+        ("test", ["Cargo.lock"], None, "the lock file tests everything"),
+        ("test", ["crates/cli/src/leaf.rs", ".forgejo/workflows/postmerge.yml"], None, "a workflow tests everything"),
+        ("test", ["crates/cli/src/leaf.rs", "docs/other.md"], {"yi-cli"}, "a doc no Rust names adds nothing"),
+        ("test", ["scripts/suite_home.sh"], None, "a script the test recipe runs tests everything"),
+        ("test", ["python/yi_runtime/src/yi/plan.py"], None, "a place outside the crates that one names tests everything"),
+        ("desktop", ["desktop/crates/mac/src/lib.rs"], {"yd-mac", "yi-desktop"}, "a desktop crate tests it and the app"),
+        ("desktop", ["crates/types/src/lib.rs"], None, "an outside crate the app builds from tests the whole app"),
+    )
+    for lane, paths, want, how in cases:
+        got, why = test_crates(lane, paths)
+        if got != want:
+            bad.append(f"{lane} over {paths} ({how}) picked {sorted(got) if got is not None else 'the whole workspace'}: {why}")
+    got, why = test_crates("test", ["docs/examples/oauth-profile.json"])
+    if got is None or "yi-oauth" not in got or "yi-types" in got:
+        bad.append(f"a doc only yi-oauth's Rust reads picked {sorted(got) if got is not None else 'everything'}, not yi-oauth and its dependents: {why}")
+    return bad
+
+
+CRATE_REFUTES = {"whole": ("WHOLE", ()), "owners": ("owners", lambda path, crates, root: set()),
+                 "dependents": ("dependents", lambda picked, crates: set(picked)), "shared": ("shared", lambda *args: False),
+                 "named_in": ("named_in", lambda root, tree: frozenset()), "not_rust": ("NOT_RUST", ())}
+
+
 def seed(root):
     files = {
         "justfile": "py := `scripts/py.sh`\ntest:\n    scripts/a.sh\nother:\n    scripts/b.py\n",
@@ -255,12 +361,22 @@ def selfcheck():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selfcheck"]:
         from unittest import mock
-        errs = selfcheck()
+        errs = selfcheck() + crates_selfcheck()
         for rule, (*where, name, stand_in) in REFUTES.items():
             with mock.patch.object(where[0] if where else sys.modules[__name__], name, stand_in):
                 errs += [] if selfcheck() else [f"selfcheck passes with the {rule} rule disabled, so it refutes nothing"]
+        for rule, (name, stand_in) in CRATE_REFUTES.items():
+            with mock.patch.object(sys.modules[__name__], name, stand_in):
+                errs += [] if crates_selfcheck() else [f"the crate selfcheck passes with {rule} disabled, so it refutes nothing"]
         print("\n".join(f"FAIL lane_scope: {err}" for err in errs) or "ok lane_scope selfcheck")
         sys.exit(1 if errs else 0)
+    if sys.argv[1:2] == ["--crates"] and len(sys.argv) == 3:
+        try:
+            args, why = crate_args(sys.argv[2], os.environ.get("PR_BASE", ""))
+        except Exception as err:  # a narrowing is proven or not taken
+            args, why = "--workspace", f"the crates were unreadable ({type(err).__name__}: {err})"
+        print(args)
+        sys.exit(print(f"lane_scope: {sys.argv[2]} tests {args}: {why}", file=sys.stderr))
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     lane = sys.argv[1]
