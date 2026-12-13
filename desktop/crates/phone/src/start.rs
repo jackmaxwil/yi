@@ -142,6 +142,8 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     hub.set_inbox(inbox);
     let far = link.far();
     hub.model.wire.far.clone_from(&far);
+    // A phone runs no daemon of its own: even its Mac's folders are another machine's.
+    hub.model.wire.host = Some(far.clone().unwrap_or_else(|| "this Mac".to_owned()));
     let served = far::SERVED.iter().map(|(kind, _)| *kind);
     hub.model.wire.served = Some(served.collect());
     let clock: Clock = yd_sources::server::clock();

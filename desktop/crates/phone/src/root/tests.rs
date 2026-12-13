@@ -515,14 +515,19 @@ fn the_bar_offers_terminal_before_any_command_ran() -> Check {
     Ok(())
 }
 
-/// Dies with a send from the phone's New chat leaving New chat up: the session is made, the
-/// words go to it as its first prompt, and its conversation fills the window.
+/// Dies with a send from the phone's New chat leaving New chat up: the session is made in the
+/// folder typed, the words are its first prompt, and its conversation fills the window.
 #[test]
 fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
     let mut phone = Phone::start(ALLOWED)?;
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
+    phone.press(yd_panes::new_chat::view::HOST_FOLDER)?;
+    let folder = KeyEvent::from(Key::Text("$PROJECT".into()));
+    phone.runtime.key(folder);
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.frame();
     phone.press("new-chat.composer.input")?;
     let typed = KeyEvent::from(Key::Text("run the command".into()));
     phone.runtime.key(typed);
@@ -550,6 +555,13 @@ fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
         .find(|frame| frame["method"] == "session/prompt");
     let prompt = prompt.ok_or("no prompt went")?;
     assert_eq!(prompt["params"]["prompt"][0]["text"], "run the command");
+    let made = heard.iter().find(|frame| frame["method"] == "session/new");
+    let cwd = made.map(|frame| frame["params"]["cwd"].clone());
+    assert_eq!(
+        cwd,
+        Some(Value::from("$PROJECT")),
+        "the Mac's folder, not the phone's"
+    );
     Ok(())
 }
 

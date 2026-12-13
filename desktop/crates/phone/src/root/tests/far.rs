@@ -130,3 +130,34 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
     assert!(has(&phone, "new-chat.composer.input"), "New opens it again");
     Ok(())
 }
+
+/// Dies with "Choose a folder…" in the project menu of a phone joined to its own Mac, which
+/// opened the iPhone's Files app and sent a phone folder as the session's `cwd`, and with the
+/// host's projects dropped because no such folder is on the phone: the Mac's folders are the
+/// host's, listed and typed as a far host's are.
+#[test]
+fn a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.back")?;
+    phone.press("shell.new")?;
+    phone.press(PROJECT)?;
+    let menu = phone
+        .runtime
+        .popup_menu()
+        .ok_or("the chip opened no menu")?;
+    let ids: Vec<&str> = menu
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) => Some(item.id()),
+            _ => None,
+        })
+        .collect();
+    assert!(ids.contains(&"$PROJECT"), "the host's project: {ids:?}");
+    let last = menu.find(CHOOSE).map(|item| item.title().to_owned());
+    assert_eq!(last.as_deref(), Some("Another folder on this Mac…"));
+    phone.runtime.resolve_popup(Some(CHOOSE))?;
+    phone.frame();
+    assert!(has(&phone, HOST_FOLDER), "a field for a folder on the Mac");
+    Ok(())
+}
