@@ -297,7 +297,7 @@ fn a_cancel_mid_check_ends_the_turn_and_leaves_no_process() -> TestResult {
 
 /// Incident: on a Linux runner whose pid 1 is `tail`, the killed orphan `sleep` stayed a zombie
 /// nobody reaps, and `kill -0` reads a zombie as alive. Where `/proc` exists, state Z is dead.
-fn alive(pid: &str) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn alive(pid: &str) -> Result<bool, Box<dyn Error>> {
     if std::path::Path::new("/proc/self/stat").exists() {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());

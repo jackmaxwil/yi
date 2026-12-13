@@ -10,7 +10,7 @@ def _key(self, key):
     return getattr(self, field)
 
 
-RLM_RUN_KWARGS = ('name', 'model', 'thinking', 'fork', 'isolation', 'carry', 'tree', 'deny_write', 'deny_read', 'deny_url', 'context', 'context_chars', 'check', 'deadline_s', 'tokens', 'parent_close', 'role', 'partition', 'tools', 'turns', 'schema', 'readers')
+RLM_RUN_KWARGS = ('name', 'model', 'thinking', 'fork', 'isolation', 'carry', 'tree', 'deny_write', 'deny_read', 'deny_url', 'context', 'context_chars', 'check', 'deadline_s', 'tokens', 'parent_close', 'role', 'partition', 'tools', 'turns', 'schema', 'readers', 'host')
 
 
 class AgentEvent:

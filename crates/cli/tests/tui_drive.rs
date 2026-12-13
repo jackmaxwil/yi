@@ -1133,11 +1133,14 @@ fn a_lane_session_commits_contained() -> TestResult {
     let cassette = dir.join("cassette.jsonl");
     std::fs::write(&cassette, cassette_lines(&[bash(command)], "committed"))?;
     let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-idle 30000\nquit\n")?;
+    std::fs::write(
+        &keys,
+        "wait-frame 30000 Allow once\nkey enter\nwait-idle 30000\nquit\n",
+    )?;
     let frames = dir.join("frames");
 
     let output = drive(&dir, &keys, &frames)?
-        .args(["--lanes", "--faux"])
+        .args(["--confirm", "--lanes", "--faux"])
         .arg(&cassette)
         .arg("commit it")
         .current_dir(&project)
@@ -1181,12 +1184,12 @@ fn a_reshaped_retry_of_a_refused_program_reaches_the_approval_view() -> TestResu
     let keys = dir.join("script.keys");
     std::fs::write(
         &keys,
-        "wait-frame 30000 Reject\nkey esc\nwait-idle 30000\nquit\n",
+        "wait-frame 30000 Allow once\nkey enter\nwait-frame 30000 Reject\nkey esc\nwait-idle 30000\nquit\n",
     )?;
     let frames = dir.join("frames");
 
     let output = drive(&dir, &keys, &frames)?
-        .args(["--faux"])
+        .args(["--confirm", "--faux"])
         .arg(&cassette)
         .arg("make the dirs")
         .current_dir(&*dir)
@@ -1549,13 +1552,27 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
     let sessions = dir.join("sessions");
     let swap = swap_command(&sessions);
     let cassette = dir.join("cassette.jsonl");
-    let calls = [("bash", serde_json::json!({ "command": swap }))];
+    let calls = [
+        ("bash", serde_json::json!({ "command": &swap })),
+        ("bash", serde_json::json!({ "command": swap })),
+    ];
     std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
     let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-frame 30000 reopen it to continue\nquit\n")?;
+    // Only the macOS sandbox refuses the swap and asks to run it outside; elsewhere it just runs.
+    let escalation = if cfg!(target_os = "macos") {
+        "wait-frame 30000 Always allow this exact command, outside the sandbox\nkey enter\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        &keys,
+        format!(
+            "wait-frame 30000 Allow once\nkey enter\n{escalation}wait-frame 30000 reopen it to continue\nquit\n"
+        ),
+    )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
-        .args(["--yolo", "--size", "900x40", "--cwd"])
+        .args(["--confirm", "--size", "900x40", "--cwd"])
         .arg(&*dir)
         .arg("--faux")
         .arg(&cassette)

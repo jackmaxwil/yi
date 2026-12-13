@@ -65,6 +65,7 @@ mod plan_cli;
 mod plan_ops;
 mod python_sdk;
 mod remote_attach;
+mod remote_child;
 mod remote_login;
 mod rewrite_drive;
 mod root_words;
@@ -79,6 +80,7 @@ mod serve_daemon;
 mod serve_handover;
 mod serve_signals;
 mod tool_import;
+mod trial_load;
 mod tui_cells;
 mod tui_drive;
 #[cfg(target_os = "linux")]
