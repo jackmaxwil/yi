@@ -11,7 +11,7 @@ use yi_tui::colors::{ColorTier, Theme};
 
 use crate::app::App;
 use crate::keys;
-use crate::model::{Link, SidebarMode};
+use crate::model::{Link, SessionStatus, SidebarMode};
 use crate::render::{GEAR, Hits, PaneView, ViewState};
 
 const GEAR_COLS: u16 = 4;
@@ -195,6 +195,18 @@ pub(crate) fn title_mark(status: crate::model::SessionStatus) -> String {
     match status {
         crate::model::SessionStatus::Idle => " ".to_owned(),
         other => format!(" {} ", other.glyph()),
+    }
+}
+
+pub(crate) fn status_style(theme: &Theme, status: SessionStatus) -> Style {
+    match status {
+        SessionStatus::Blocked => Style::default().fg(theme.error),
+        SessionStatus::Working => Style::default().fg(theme.warning),
+        SessionStatus::DoneUnseen => Style::default()
+            .fg(theme.success)
+            .add_modifier(Modifier::BOLD),
+        SessionStatus::Idle => theme.muted_style(),
+        SessionStatus::Unknown => theme.dim_style(),
     }
 }
 

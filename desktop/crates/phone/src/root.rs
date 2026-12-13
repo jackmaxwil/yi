@@ -209,11 +209,13 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     asked || settled || drained || shown || rested
 }
 
-pub fn app() -> App<Win> {
+/// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
+/// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
+pub fn app(native: bool) -> App<Win> {
     App::new(AppSpec {
         min_size: Some((320.0, 480.0)),
         families: FAMILIES,
-        setup: Some(start::setup),
+        setup: native.then_some(start::setup),
         poll: Some(poll),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
     })

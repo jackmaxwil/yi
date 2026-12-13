@@ -95,6 +95,34 @@ impl App {
         self.hits.as_ref()?.hover_at(x, y)
     }
 
+    /// Invariant: a row's tint is state on the chat app, so one pass lights the row under the
+    /// pointer and clears the last one; a hover is redrawn only when the answer changed.
+    fn hover_children(&mut self, x: u16, y: u16) -> bool {
+        let at = match self.hits.as_ref().and_then(|hits| hits.hit_at(x, y)) {
+            Some((_, crate::render::Hit::Child(pane, child))) => Some((pane, child)),
+            _ => None,
+        };
+        let mut changed = false;
+        for (id, pane) in self.state.panes.iter_mut() {
+            let chat = match &mut pane.content {
+                PaneContent::Session {
+                    chat: Some(chat), ..
+                } => &mut chat.app,
+                PaneContent::Child { chat, .. } => &mut chat.app,
+                _ => continue,
+            };
+            let want = at
+                .as_ref()
+                .filter(|(pane, _)| pane == id)
+                .map(|(_, child)| child.clone());
+            if chat.hover_child() != want.as_deref() {
+                chat.set_hover_child(want);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Each chat under the pointer lights the row it could open; every other chat lets go.
     fn hover_chat(&mut self, x: u16, y: u16) -> bool {
         let under = self.hits.as_ref().and_then(|hits| hits.pane_at(x, y));
@@ -211,13 +239,12 @@ impl App {
             Some((_, crate::render::Hit::Tab(index))) => {
                 self.state.select_tab(index);
                 self.dirty = true;
-                return;
             }
             Some((_, crate::render::Hit::Settings(pane, target))) => {
-                return self.settings_press(outbound, pane, target);
+                self.settings_press(outbound, pane, target);
             }
             Some((_, crate::render::Hit::Button(action))) => {
-                return self.apply_action(outbound, action);
+                self.apply_action(outbound, action);
             }
             Some((_, crate::render::Hit::Gear)) => {
                 let Some(pane) = self.open_settings_pane() else {
@@ -227,7 +254,7 @@ impl App {
                     tab.layout.focus_pane(pane);
                 }
                 self.dirty = true;
-                return self.apply_action(outbound, Action::ClosePane);
+                self.apply_action(outbound, Action::ClosePane);
             }
             Some((_, crate::render::Hit::New(root))) => {
                 if let Some(root) = root {
@@ -238,17 +265,24 @@ impl App {
                     self.new_session(outbound, (x, y));
                 }
                 self.dirty = true;
-                return;
             }
             Some((_, crate::render::Hit::EditorTab(pane, index))) => {
-                return self.show_tab(pane, index);
+                self.show_tab(pane, index);
             }
             Some((_, crate::render::Hit::EditorClose(pane, index))) => {
-                return self.close_tab(outbound, pane, index);
+                self.close_tab(outbound, pane, index);
             }
             Some((_, crate::render::Hit::Review(pane, pick))) => {
-                return self.review_pick(pane, pick);
+                self.review_pick(pane, pick);
             }
+            _ => self.press_more(outbound, x, y),
+        }
+    }
+
+    /// The rows, the side controls and the pane body, tried once no top control claimed it.
+    fn press_more(&mut self, outbound: &Outbound, x: u16, y: u16) {
+        let Some(hits) = &self.hits else { return };
+        match hits.hit_at(x, y) {
             Some((_, crate::render::Hit::Search)) => return self.begin_search(),
             Some((_, crate::render::Hit::SessionOpen(pane, action))) => {
                 self.pending_close = None;
@@ -259,6 +293,12 @@ impl App {
             Some((_, crate::render::Hit::Offer(pane, action))) => {
                 self.pending_close = None;
                 self.choose_offer(outbound, pane, action);
+                self.dirty = true;
+                return;
+            }
+            Some((_, crate::render::Hit::Child(pane, child))) => {
+                self.pending_close = None;
+                self.open(outbound, pane, &child);
                 self.dirty = true;
                 return;
             }
@@ -318,7 +358,7 @@ impl App {
                 self.dirty = true;
                 return;
             }
-            Some((_, crate::render::Hit::Title(_))) | None => {}
+            _ => {}
         }
         self.press_background(outbound, x, y);
     }
@@ -539,6 +579,7 @@ impl App {
                 self.pointer = Some((x, y));
                 self.dirty |= before != self.hovered();
                 self.dirty |= self.hover_chat(x, y);
+                self.dirty |= self.hover_children(x, y);
             }
             MouseKind::Drag => {
                 self.pending_close = None;
@@ -783,6 +824,154 @@ mod tests {
         assert!(
             app.selection.is_none(),
             "the click did not start a chat drag selection"
+        );
+        Ok(())
+    }
+
+    fn child_update(id: &str, name: &str) -> yi_types::subagent::ChildUpdate {
+        yi_types::subagent::ChildUpdate {
+            id: yi_types::subagent::ChildId(id.to_owned()),
+            name: name.to_owned(),
+            status: yi_types::subagent::ChildStatus::Running,
+            activity: yi_types::subagent::ChildActivity::Waiting,
+            tool_use_count: 0,
+            token_count: 0,
+            cost: None,
+            answer_preview: None,
+            error: None,
+            exit: None,
+            flag: None,
+            session: None,
+            role: None,
+            task: None,
+            elapsed_ms: None,
+        }
+    }
+
+    /// `chat` painted at 80 by 24 and handed to the focused pane, its roster offered as hits.
+    fn offer_roster(
+        app: &mut App,
+        session: crate::model::SessionId,
+        mut chat: Box<crate::model::Chat>,
+    ) -> Result<Rect, Box<dyn std::error::Error>> {
+        let home = app.state.focused_pane_id().ok_or("a pane")?;
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        let mut scroll = 0;
+        yi_tui::render::paint_pane(&mut chat.app, None, &mut buffer, area, &mut scroll);
+        let found = chat.app.chat_hits();
+        app.state.panes.get_mut(&home).ok_or("the pane")?.content = PaneContent::Session {
+            session: Some(session),
+            chat: Some(chat),
+        };
+        app.hits = Some(crate::render::Hits {
+            panes: vec![(home, area)],
+            ..crate::render::Hits::default()
+        });
+        crate::hit::offer_chat(app, home, found);
+        Ok(area)
+    }
+
+    fn child_row(app: &App, wanted: &str) -> Option<Rect> {
+        app.hits
+            .as_ref()?
+            .controls
+            .iter()
+            .find_map(|(rect, hit)| match hit {
+                crate::render::Hit::Child(_, child) if child == wanted => Some(*rect),
+                _ => None,
+            })
+    }
+
+    /// A roster row answers the mouse: a press opens that child's transcript beside the parent,
+    /// and a press on the row again focuses the pane already showing it.
+    #[test]
+    fn a_press_on_a_roster_row_opens_that_childs_pane() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let session = crate::model::SessionId("s-roster".to_owned());
+        let mut chat = app.make_chat(&session);
+        chat.app
+            .adopt(&child_update("c1", "First child"), None, None);
+        chat.app
+            .adopt(&child_update("c2", "Second child"), None, None);
+        let area = offer_roster(&mut app, session, chat)?;
+        let row = child_row(&app, "c1").ok_or("a child row")?;
+        let (x, y) = (row.x.saturating_add(1), row.y);
+        mouse(&mut app, MouseKind::Down, x, y);
+        let child_pane = app.state.panes.iter().find_map(|(id, pane)| {
+            matches!(&pane.content, PaneContent::Child { child, .. } if child == "c1")
+                .then_some(*id)
+        });
+        let child_pane = child_pane.ok_or("no pane opened for the child")?;
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        let mut scroll = 0;
+        if let Some(pane) = app.state.panes.get_mut(&child_pane)
+            && let PaneContent::Child { chat, .. } = &mut pane.content
+        {
+            yi_tui::render::paint_pane(&mut chat.app, None, &mut buffer, area, &mut scroll);
+        }
+        let drawn: String = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect();
+        assert!(
+            drawn.contains("subagent First child"),
+            "the opened pane's transcript does not name the child it shows: {drawn}"
+        );
+        mouse(&mut app, MouseKind::Down, x, y);
+        let panes = app
+            .state
+            .panes
+            .values()
+            .filter(|pane| matches!(pane.content, PaneContent::Child { .. }))
+            .count();
+        assert_eq!(panes, 1, "the second press opened a second pane");
+        Ok(())
+    }
+
+    /// A finished child and an errored one keep a row, and a press opens each.
+    #[test]
+    fn a_finished_and_an_errored_child_answer_the_mouse() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let session = crate::model::SessionId("s-ended".to_owned());
+        let mut chat = app.make_chat(&session);
+        let mut done = child_update("d1", "Finished child");
+        chat.app.adopt(&done, None, None);
+        done.status = yi_types::subagent::ChildStatus::Completed;
+        chat.app.adopt(&done, None, None);
+        let mut failed = child_update("f1", "Errored child");
+        chat.app.adopt(&failed, None, None);
+        failed.status = yi_types::subagent::ChildStatus::Error;
+        failed.error = Some("the tool call failed".to_owned());
+        chat.app.adopt(&failed, None, None);
+        offer_roster(&mut app, session, chat)?;
+        for wanted in ["d1", "f1"] {
+            let row = child_row(&app, wanted).ok_or("a row for a child that has ended")?;
+            mouse(&mut app, MouseKind::Down, row.x.saturating_add(1), row.y);
+        }
+        let opened: Vec<String> = app
+            .state
+            .panes
+            .values()
+            .filter_map(|pane| match &pane.content {
+                PaneContent::Child { child, .. } => Some(child.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opened.len(),
+            2,
+            "each ended child opened its own pane: {opened:?}"
+        );
+        assert!(
+            opened.iter().any(|id| id == "d1") && opened.iter().any(|id| id == "f1"),
+            "{opened:?}"
         );
         Ok(())
     }

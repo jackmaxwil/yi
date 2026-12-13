@@ -2744,6 +2744,7 @@ dependencies = [
  "agent-client-protocol-schema",
  "rand_core 0.6.4",
  "ring",
+ "rustix",
  "serde_json",
  "snow",
  "spake2",

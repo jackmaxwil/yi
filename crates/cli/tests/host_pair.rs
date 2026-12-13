@@ -65,7 +65,7 @@ fn a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code()
     Ok(())
 }
 
-fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
+pub(crate) fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
     let out = yi_command(home).args(words).output()?;
     let said = text(&out);
     if !out.status.success() {
@@ -75,15 +75,24 @@ fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>>
 }
 
 /// A host daemon and a paired laptop, two homes on this machine, joined by a local `yi relay`.
-struct Pair {
-    laptop: std::path::PathBuf,
-    host: std::path::PathBuf,
-    socket: String,
-    name: String,
-    _guards: [crate::reaped::Reaped; 2],
+pub(crate) struct Pair {
+    pub(crate) laptop: std::path::PathBuf,
+    pub(crate) host: std::path::PathBuf,
+    pub(crate) socket: String,
+    pub(crate) name: String,
+    /// The relay, then the daemon.
+    pub(crate) guards: [crate::reaped::Reaped; 2],
 }
 
 fn paired_through_a_local_relay(short: &Scratch) -> Result<Pair, Box<dyn Error>> {
+    paired_with(short, yi_command)
+}
+
+/// [`paired_through_a_local_relay`] with the host's daemon started by `daemon`, given its home.
+pub(crate) fn paired_with(
+    short: &Scratch,
+    daemon: impl FnOnce(&std::path::Path) -> std::process::Command,
+) -> Result<Pair, Box<dyn Error>> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
@@ -102,7 +111,7 @@ fn paired_through_a_local_relay(short: &Scratch) -> Result<Pair, Box<dyn Error>>
         .spawn()?;
     let relay = crate::reaped::Reaped(relay);
     let flags = ["--model", "faux/faux-1", "--relay"];
-    let (daemon, socket) = crate::daemon::spawn_daemon_with(short, &host, &flags)?;
+    let (daemon, socket) = crate::daemon::spawn_daemon_from(daemon(&host), short, &host, &flags)?;
     let daemon = crate::reaped::Reaped(daemon);
     let socket = socket.display().to_string();
     let status = ["daemon", "status", "--socket", &socket];
@@ -150,19 +159,19 @@ fn paired_through_a_local_relay(short: &Scratch) -> Result<Pair, Box<dyn Error>>
         host,
         socket,
         name,
-        _guards: [relay, daemon],
+        guards: [relay, daemon],
     })
 }
 
 /// The laptop's `yi host connect`: lines in on stdin, lines out through a channel.
-struct Connection {
-    stdin: std::process::ChildStdin,
-    lines: std::sync::mpsc::Receiver<String>,
+pub(crate) struct Connection {
+    pub(crate) stdin: std::process::ChildStdin,
+    pub(crate) lines: std::sync::mpsc::Receiver<String>,
     _child: crate::reaped::Reaped,
 }
 
 impl Connection {
-    fn open(pair: &Pair) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn open(pair: &Pair) -> Result<Self, Box<dyn Error>> {
         let mut connect = yi_command(&pair.laptop)
             .args(["host", "connect", &pair.name])
             .stdin(std::process::Stdio::piped())
