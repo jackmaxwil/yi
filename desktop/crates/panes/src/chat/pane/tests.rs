@@ -777,6 +777,14 @@ fn a_bare_number_and_full_stop_is_drawn_as_words_not_a_list() -> Result<(), Box<
     Ok(())
 }
 
+/// Dies with "turn 0 · 0 · $0.00": a context the server has not counted is no number, and a
+/// bare 0 between the turn and the cost names nothing.
+#[test]
+fn a_session_with_no_context_counted_says_no_bare_zero() {
+    let thread = yd_core::reduce::threads::Thread::new(yd_core::ids::ThreadId::new("t"));
+    assert_eq!(super::meta(&thread), "turn 0 · $0.00");
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")

@@ -371,8 +371,11 @@ pub fn meta(thread: &Thread) -> String {
     if thread.unreported() {
         return format!("turn {turns} · no usage reported");
     }
-    let used = count(thread.usage.used.0);
-    format!("turn {turns} · {used} · ${:.2}", thread.cost())
+    let cost = format!("${:.2}", thread.cost());
+    match thread.usage.used.0 {
+        0 => format!("turn {turns} · {cost}"),
+        used => format!("turn {turns} · {} · {cost}", count(used)),
+    }
 }
 
 /// Asks every scrolled-up conversation to open where its reader left it when next drawn anew:
