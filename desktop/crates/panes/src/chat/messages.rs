@@ -679,7 +679,12 @@ impl Frame<'_> {
                     out.extend(self.thought(&format!("{key}.thought.{n}"), id, words));
                 }
                 Block::Call(id) => {
-                    if let Some(call) = self.transcript.tools.get(id.as_str()) {
+                    let call = self.transcript.tools.get(id.as_str());
+                    // The answer is the reply the host appends after it, as the TUI draws it.
+                    if call.is_some_and(|call| call.name == ANSWER_TOOL) {
+                        continue;
+                    }
+                    if let Some(call) = call {
                         plan.call(self, call, steps, out);
                     }
                     // The link is its step's: under the children it would read as theirs.

@@ -713,6 +713,38 @@ fn an_answer_written_beside_its_call_is_drawn_once() -> Result<(), Box<dyn Error
     Ok(())
 }
 
+/// Dies with the answer drawn as a tool card: its row, its arguments as JSON and "Answer
+/// delivered", where the TUI draws the answer as the reply it is.
+#[test]
+fn an_answer_is_the_reply_and_draws_no_card() -> Result<(), Box<dyn Error>> {
+    for (scene, said) in [
+        (scenes::answered_beside as fn(&mut Hub), vec!["Four."]),
+        (scenes::answered_apart, vec!["Adding the two.", "Four."]),
+    ] {
+        let rt = draw(scene, (336.0, 750.0))?;
+        let tree = rt.elements();
+        let live: Vec<_> = tree.iter().filter(|e| !e.exiting).collect();
+        let prose: Vec<&str> = live
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .filter(|t| said.contains(t))
+            .collect();
+        assert_eq!(
+            prose,
+            said,
+            "the reply, once and in order: {}",
+            texts(&tree)
+        );
+        let card = live.iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Answer delivered") || t == "answer")
+        });
+        assert!(!card, "no card: {}", texts(&tree));
+    }
+    Ok(())
+}
+
 /// Dies with a prompt sent to an idle thread reading "queued · …" until the server shows it
 /// took it, a second on a phone while the session's worker starts: the words are the person's.
 #[test]

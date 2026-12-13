@@ -590,6 +590,18 @@ pub(crate) fn commanding(hub: &mut Hub) {
 /// appends the answer as a reply of its own. The messages are a real session file's.
 #[cfg(test)]
 pub(crate) fn answered_beside(hub: &mut Hub) {
+    answering(hub, "Four.", "Four.");
+}
+
+/// [`answered_beside`] with other words beside the call than the answer it gives.
+#[cfg(test)]
+pub(crate) fn answered_apart(hub: &mut Hub) {
+    answering(hub, "Adding the two.", "Four.");
+}
+
+/// The recorded answer turn, the call's text `beside` and its summary `summary`.
+#[cfg(test)]
+fn answering(hub: &mut Hub, beside: &str, summary: &str) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -604,23 +616,26 @@ pub(crate) fn answered_beside(hub: &mut Hub) {
         )))
         .event(r#"{"type":"agent_start"}"#);
     let asked = r#"{"role":"user","content":"Reply with one short sentence: what is 2+2?","timestamp":0,"attribution":"user"}"#;
-    let call = r#"{"role":"assistant","content":[{"type":"text","text":"Four."},{"type":"toolCall","id":"call_0","name":"answer","arguments":{"summary":"Four."}}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":32910,"output":39,"cacheRead":0,"cacheWrite":0,"reasoning":1,"totalTokens":32949,"cost":{"input":0.0006582,"output":7.8e-06,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0008658}},"stopReason":"toolUse","rawStopReason":"tool_calls","timestamp":1797192790829}"#;
+    let call = r#"{"role":"assistant","content":[{"type":"text","text":"BESIDE"},{"type":"toolCall","id":"call_0","name":"answer","arguments":{"summary":"SUMMARY"}}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":32910,"output":39,"cacheRead":0,"cacheWrite":0,"reasoning":1,"totalTokens":32949,"cost":{"input":0.0006582,"output":7.8e-06,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0008658}},"stopReason":"toolUse","rawStopReason":"tool_calls","timestamp":1797192790829}"#;
+    let call = call.replace("BESIDE", beside).replace("SUMMARY", summary);
     let result = r#"{"role":"toolResult","toolCallId":"call_0","toolName":"answer","content":[{"type":"text","text":"Answer delivered; the turn ends."}],"details":{"durationMs":0,"outBytes":32},"isError":false,"timestamp":0}"#;
-    let appended = r#"{"role":"assistant","content":[{"type":"text","text":"Four."}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"unknown":true},"stopReason":"stop","timestamp":1797192790829}"#;
-    for message in [asked, call] {
+    let appended = r#"{"role":"assistant","content":[{"type":"text","text":"SUMMARY"}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"unknown":true},"stopReason":"stop","timestamp":1797192790829}"#;
+    let appended = appended.replace("SUMMARY", summary);
+    for message in [asked, call.as_str()] {
         s.event(&format!(
             r#"{{"type":"message_start","message":{message}}}"#
         ))
         .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
     }
+    let args = format!(r#"{{"summary":"{summary}"}}"#);
     s.ran(
         ASKED + 12_000,
         0,
-        ["call_0", "answer", r#"{"summary":"Four."}"#],
+        ["call_0", "answer", args.as_str()],
         "Answer delivered; the turn ends.",
         "{}",
     );
-    for message in [result, appended] {
+    for message in [result, appended.as_str()] {
         s.event(&format!(
             r#"{{"type":"message_start","message":{message}}}"#
         ))
