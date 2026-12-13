@@ -1,4 +1,5 @@
 ---
+version: 0.1470.0
 issue: Closes #2923
 raise: tests +135, crate runtime +3
 cut: none crates/cli/src/shells.rs
