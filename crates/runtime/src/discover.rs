@@ -115,14 +115,18 @@ pub(crate) fn resolve_in(catalog: &Catalog, provider: &str, id: &str) -> Option<
     })
 }
 
-pub fn available_models() -> Vec<Model> {
-    let mut models = Catalog::shared().models();
+fn dynamic_provider_ids() -> impl Iterator<Item = &'static str> {
     let declared = CUSTOM_PROVIDERS.get().into_iter().flat_map(|providers| {
         (providers.iter())
             .filter(|(_, provider)| provider.models.is_empty())
             .map(|(id, _)| id)
     });
-    for id in declared.chain(built_in("lyber").then_some("lyber")) {
+    declared.chain(built_in("lyber").then_some("lyber"))
+}
+
+pub fn available_models() -> Vec<Model> {
+    let mut models = Catalog::shared().models();
+    for id in dynamic_provider_ids() {
         if let Ok(discovered) = discover_models(id) {
             models.extend(discovered.iter().cloned());
         }
@@ -150,6 +154,17 @@ pub fn pickable_models(current: &Model) -> Vec<Model> {
         Some(current),
         yi_ai::auth::has_credential,
     )
+}
+
+/// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
+pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
+    let mut models = Catalog::shared().models();
+    for id in dynamic_provider_ids() {
+        if let Some(Ok(discovered)) = cached(id) {
+            models.extend(discovered.iter().cloned());
+        }
+    }
+    crate::subagent::models::usable_models(models, Some(current), yi_ai::auth::has_credential)
 }
 
 pub fn dynamic_model_count(id: &str) -> Result<usize, String> {

@@ -77,7 +77,7 @@ pub fn make_connection(home: &Path, dir: Option<&Path>) -> Result<Connection, St
         .map_err(|error| format!("create {}: {error}", root.display()))?;
     set_mode(&root, 0o700)?;
     sweep_dead(&root);
-    let temp_dir = match dir {
+    let temp_dir = match dir.filter(|dir| !dir.is_symlink()) {
         Some(dir) => {
             let _ = std::fs::remove_dir_all(dir);
             std::fs::create_dir(dir)
@@ -93,7 +93,8 @@ pub fn make_connection(home: &Path, dir: Option<&Path>) -> Result<Connection, St
     Ok(Connection { path, temp_dir })
 }
 
-/// Directories named `<pid>-…` whose yi died without disposing its kernel; a live pid's stay.
+/// Incident: a link planted at a kernel's own directory outlived its pid and then refused every
+/// later session; a dead pid's entry goes unfollowed whether it is a directory or a link.
 fn sweep_dead(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -104,7 +105,12 @@ fn sweep_dead(root: &Path) {
             .and_then(|(pid, _)| pid.parse::<u32>().ok());
         let dead = |pid: u32| matches!(crate::lock::process_is_running(pid), Ok(false));
         if pid.is_some_and(|pid| pid != std::process::id() && dead(pid)) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let path = entry.path();
+            let _ = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
         }
     }
 }
@@ -197,5 +203,33 @@ mod tests {
         assert_eq!((stale.exists(), live.exists()), (false, true));
         assert!(connection.temp_dir.starts_with(&root));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::sweep_dead;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yi-sweep-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        dir
+    }
+
+    #[test]
+    fn a_dead_pids_link_is_swept_unfollowed_and_a_live_pids_directory_stays() {
+        let root = scratch("link");
+        let dead = root.join("4000000-0");
+        std::os::unix::fs::symlink("/nonexistent-target", &dead).expect("planted link");
+        let live = root.join(format!("{}-0", std::process::id()));
+        std::fs::create_dir_all(&live).expect("live directory");
+        sweep_dead(&root);
+        assert!(
+            dead.symlink_metadata().is_err(),
+            "a dead pid's link must not survive the sweep"
+        );
+        assert!(live.is_dir(), "a live pid's directory must stay");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
