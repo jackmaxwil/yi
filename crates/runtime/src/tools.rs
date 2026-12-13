@@ -903,6 +903,62 @@ mod tests {
     }
 
     #[test]
+    fn yolo_keeps_the_hand_off_parameter() {
+        let cwd = std::env::temp_dir();
+        let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd.clone(),
+            Vec::new(),
+            None,
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        let adapter = super::ToolAdapter::new(
+            std::sync::Arc::new(yi_tools::BashTool::default()),
+            cwd,
+            cancelled,
+            Some(broker),
+        );
+        let definition = <super::ToolAdapter as yi_loop::AgentTool>::definition(&adapter);
+        assert!(
+            definition
+                .parameters
+                .pointer("/properties/handoff")
+                .is_some(),
+            "a yolo session must still offer the user-only hand-off"
+        );
+    }
+
+    #[tokio::test]
+    async fn yolo_hands_off_instead_of_running_plain_bash() {
+        let cwd = std::env::temp_dir();
+        let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd.clone(),
+            Vec::new(),
+            None,
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        let adapter = super::ToolAdapter::new(
+            std::sync::Arc::new(yi_tools::BashTool::default()),
+            cwd,
+            cancelled,
+            Some(broker),
+        );
+        let args = serde_json::json!({"command": "echo ran", "handoff": true});
+        let args = args.as_object().cloned().unwrap_or_default();
+        let signal = yi_loop::interrupt::InterruptSignal::default();
+        let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
+        let said = yi_types::message::join_text(&outcome.result.content, "\n");
+        assert!(
+            outcome.is_error,
+            "the command ran instead of being handed off: {said}"
+        );
+        assert!(said.contains("Not handed off"), "{said}");
+    }
+
+    #[test]
     fn a_flag_after_cd_still_scopes_the_relative_paths_that_follow() {
         let roots = [PathBuf::from("/home/u/.yi/sessions")];
         let refused = |command: &str| {

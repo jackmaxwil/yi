@@ -121,8 +121,9 @@ guardrails *flags:
     bash scripts/guardrails/check_guardrails.sh "$@"
 
 # The build-free subset, which is what keeps pre-commit under two seconds.
+# Quiet: the fixer reads a hook's every `error` line as a refusal, and a green bot selfcheck's chatter was read as one.
 guardrails-fast:
-    bash scripts/guardrails/check_guardrails.sh --fast
+    bash scripts/guardrails/check_guardrails.sh --fast --quiet
 
 # Serial on purpose: beside the dist build, nextest's first exec of 134 fresh test binaries
 # queued behind Gatekeeper's per-binary scan, and the gate took 116-302s where serial took 135-151s.

@@ -76,6 +76,10 @@ pub struct App {
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
+    /// A resumed history keeps its earlier rows out of the terminal, so it opens at the last turn.
+    pub(crate) resume_quiet: bool,
+    /// Whether a resume lands on the last turn instead of printing every earlier row.
+    pub(crate) resume_tail: bool,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
     pub(crate) pending_rewind: Option<String>,
@@ -211,6 +215,8 @@ pub struct App {
     pub(crate) pane_follow: Option<((usize, usize), TranscriptMode, usize, usize)>,
     pub(crate) follow: yi_types::config::FollowMode,
     pub(crate) pane_rows: PaneRows,
+    /// Where the pointer last stood: the row under it lights when its cell can open.
+    pub(crate) hover: Option<(u16, u16)>,
 }
 
 mod asks;
@@ -276,6 +282,8 @@ impl App {
             answer: AnswerTrack::default(),
             pending_prompt_mark: false,
             pane: false,
+            resume_quiet: false,
+            resume_tail: false,
             orb: yi_orb::Orb::default(),
             history: crate::history::History::default(),
             reflow: crate::reflow::ReflowState::default(),
@@ -368,6 +376,7 @@ impl App {
             pane_follow: None,
             follow,
             pane_rows: PaneRows::default(),
+            hover: None,
         };
         app.set_assist(crate::assist::Assist::native(app.options.assist.clone()));
         app.branch = crate::port::git_branch(&app.options.cwd);
@@ -856,6 +865,7 @@ pub fn run_tui(
 
     let mut app = App::new(options, theme, keymap, usize::from(cols));
     app.set_rows(usize::from(rows));
+    app.resume_tail = true;
     app.kitty = yi_orb::kitty::supported();
     app.theme.visuals = app.kitty && crate::visual::engine_ready();
 

@@ -1,17 +1,10 @@
-//! The scale beyond the token table: spacing, weights, radii and a few part colours (record
+//! The scale beyond the token table: weights, radii and a few part colours (record
 //! 1.3, 1.4, 1.5), and Yi Dark's file read into tokens, falling back by name.
 
 use yd_core::row::ShapeError;
 use yd_core::tokens::{Rgba, ThemeFile, ThemeValue, TokenError, Tokens, rgb, rgba};
 
 use crate::theme::look::{black, white};
-
-/// The spacing ladder: nothing in between (record 1.4.1).
-pub const SPACE_2: f32 = 2.0;
-pub const SPACE_4: f32 = 4.0;
-pub const SPACE_8: f32 = 8.0;
-pub const SPACE_12: f32 = 12.0;
-pub const SPACE_16: f32 = 16.0;
 
 /// Weights in use (record 1.3.2).
 pub const REGULAR: f32 = 400.0;

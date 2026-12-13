@@ -1,4 +1,6 @@
 ---
+version: 0.1453.0
+decisions: D874
 issue: Closes #2905
 decision: the composer offers the next list item as a dim marker that a key takes, not as text Enter writes | Enter is the send in this box, so a marker written on every Enter makes one slip mid-list fire a half-written brief; nothing is written until the person takes it | reversible by dropping `crates/tui/src/list.rs` and the marker row, which no other path reads
 growth: +262 src, a marker rule, the row it draws and the keys that take or refuse it in two codebases; the row is a pure function of one line and reuses the box's existing dim style, and the four construction sites of the Desktop composer gained one field rather than a new pane

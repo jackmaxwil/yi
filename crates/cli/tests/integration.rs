@@ -77,6 +77,7 @@ mod secret_broker;
 mod secret_keep;
 mod secret_verbs;
 mod secret_wire;
+mod self_repair;
 mod serve_daemon;
 mod serve_handover;
 mod serve_signals;

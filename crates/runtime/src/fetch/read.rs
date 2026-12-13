@@ -31,6 +31,7 @@ fn unit(url: &Url) -> &'static str {
     match url.scheme() {
         Scheme::Local => "bytes",
         Scheme::History => "entries",
+        Scheme::External(scheme) if super::host::serves(scheme) => "bytes",
         _ => "chars",
     }
 }
@@ -341,5 +342,29 @@ pub fn route_urls(tools: &mut [Arc<dyn Tool>], resolver: &Arc<Resolver>) {
             resolver: Arc::clone(resolver),
             serve,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a cut row that says "chars" over text paged by byte: every paged address of
+    /// this machine counts bytes, as `local://` does, and only `kernel://` counts characters.
+    #[test]
+    fn the_unit_a_cut_row_names_is_what_the_page_counts() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (address, unit_named) in [
+            ("local://a", "bytes"),
+            ("log://worker", "bytes"),
+            ("docker://containers", "bytes"),
+            ("service://yi", "bytes"),
+            ("job://3", "bytes"),
+            ("history://main", "entries"),
+            ("kernel://main/x", "chars"),
+        ] {
+            assert_eq!(unit(&address.parse()?), unit_named, "{address}");
+        }
+        Ok(())
     }
 }

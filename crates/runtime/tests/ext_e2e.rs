@@ -1633,6 +1633,8 @@ fn a_skill_that_needs_the_source_lists_only_when_one_is_configured() -> TestResu
         checkout.display()
     );
     assert!(line.starts_with(&wanted), "{line}");
+    let config = serde_json::json!({"yi": {"source": checkout.display().to_string()}});
+    std::fs::write(home.join(".yi/config.json"), config.to_string())?;
     let sourced = with(Some(line.clone()));
     assert!(sourced.contains("self-repair: self-repair it"), "{sourced}");
     assert!(sourced.contains(&line), "{sourced}");

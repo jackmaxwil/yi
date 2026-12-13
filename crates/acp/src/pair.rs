@@ -10,18 +10,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream
 use yi_types::pairing::{
     KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode, PushDevices, hex,
 };
-
-const PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
-const KK: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
+pub use yi_types::pairing_wire::host_rendezvous;
+use yi_types::pairing_wire::{
+    CONNECT_PROLOGUE, FRAME_MAX as FRAME, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT,
+    NOISE_CONNECT as KK, NOISE_PAIR as PAIR, OPEN_CONNECT, OPEN_PAIR, PAIR_PROLOGUE, PSK_POSITION,
+    RELAY_FRAME_MARK, TAG_LEN as TAG, VERDICT_GO as GO, VERDICT_REFUSED as REFUSED,
+};
 pub const CODE_LIFE: Duration = Duration::from_secs(600);
 const HANDSHAKE: Duration = Duration::from_secs(30);
-const FRAME: usize = 65_535;
-const TAG: usize = 16;
-const OPEN_PAIR: u8 = 1;
-const OPEN_CONNECT: u8 = 2;
-const GO: u8 = 0;
 pub(crate) const RELAY_CUT: &str = "the relay cut the connection: ";
-const REFUSED: u8 = 1;
 
 #[derive(Clone, Copy)]
 pub enum Side {
@@ -139,8 +136,31 @@ fn noise<'a>(pattern: &str) -> Result<Builder<'a>, String> {
     Ok(Builder::new(params))
 }
 
+// Invariant: production draws its own ephemeral keys; only a test sets this (initiator,
+// responder) pair, so a recorded exchange replays byte for byte.
+#[cfg(test)]
+thread_local! {
+    static EPHEMERAL: std::cell::Cell<[Option<[u8; 32]>; 2]> = const { std::cell::Cell::new([None; 2]) };
+}
+
+fn start(builder: Builder<'_>, initiator: bool) -> Result<HandshakeState, String> {
+    #[cfg(test)]
+    let fixed = EPHEMERAL.with(|pair| pair.get()[usize::from(!initiator)]);
+    #[cfg(test)]
+    let builder = match fixed.as_ref() {
+        Some(key) => builder.fixed_ephemeral_key_for_testing_only(key),
+        None => builder,
+    };
+    let built = if initiator {
+        builder.build_initiator()
+    } else {
+        builder.build_responder()
+    };
+    built.map_err(|error| error.to_string())
+}
+
 fn derive(code: &PairingCode, info: &'static [u8]) -> Result<[u8; 32], String> {
-    let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, b"yi pairing v1");
+    let salt = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, HKDF_SALT);
     let mut out = [0u8; 32];
     let info = [info];
     salt.extract(code.as_str().as_bytes())
@@ -152,17 +172,7 @@ fn derive(code: &PairingCode, info: &'static [u8]) -> Result<[u8; 32], String> {
 
 /// The relay id a pairing waits under: only someone holding the code can name it.
 pub fn pairing_rendezvous(code: &PairingCode) -> Result<String, String> {
-    derive(code, b"rendezvous").map(|id| hex(&id))
-}
-
-/// The relay id a paired host waits under for every later connection.
-#[must_use]
-pub fn host_rendezvous(key: &NoiseKey) -> String {
-    let digest = ring::digest::digest(
-        &ring::digest::SHA256,
-        &[b"yi host v1".as_slice(), &key.0].concat(),
-    );
-    hex(digest.as_ref())
+    derive(code, HKDF_INFO_RENDEZVOUS).map(|id| hex(&id))
 }
 
 pub fn mint() -> Result<PairingCode, String> {
@@ -196,7 +206,7 @@ impl Pairing {
 
 async fn send<W: AsyncWrite + Unpin>(write: &mut W, bytes: &[u8]) -> Result<(), String> {
     let len = u16::try_from(bytes.len())
-        .map_err(|_| format!("a frame of {} bytes is past 65535", bytes.len()))?;
+        .map_err(|_| format!("a frame of {} bytes is past {FRAME}", bytes.len()))?;
     let framed = [len.to_be_bytes().as_slice(), bytes].concat();
     write
         .write_all(&framed)
@@ -210,7 +220,7 @@ pub(crate) async fn recv<R: AsyncRead + Unpin>(read: &mut R) -> Result<Vec<u8>, 
     read.read_exact(&mut len)
         .await
         .map_err(|_| "the other side closed the connection".to_owned())?;
-    let empty = len == [0, 0];
+    let empty = len == RELAY_FRAME_MARK;
     if empty {
         read.read_exact(&mut len)
             .await
@@ -325,12 +335,13 @@ where
                 Err(why) => return refuse(&mut stream, why).await,
             };
             send(&mut stream, &[GO]).await?;
-            let mut state = noise(PAIR)?
-                .local_private_key(&keys.private.0)
-                .psk(3, &derive(&code, b"psk")?)
-                .prologue(b"yi pair v1")
-                .build_responder()
-                .map_err(|error| error.to_string())?;
+            let mut state = start(
+                noise(PAIR)?
+                    .local_private_key(&keys.private.0)
+                    .psk(PSK_POSITION, &derive(&code, HKDF_INFO_PSK)?)
+                    .prologue(PAIR_PROLOGUE),
+                false,
+            )?;
             tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
                 .await
                 .map_err(|_| "the pairing handshake took too long".to_owned())??;
@@ -381,12 +392,13 @@ where
             };
             let name = name.clone();
             send(&mut stream, &[GO]).await?;
-            let mut state = noise(KK)?
-                .local_private_key(&keys.private.0)
-                .remote_public_key(&key.0)
-                .prologue(&[b"yi kk v1".as_slice(), &key.0].concat())
-                .build_responder()
-                .map_err(|error| error.to_string())?;
+            let mut state = start(
+                noise(KK)?
+                    .local_private_key(&keys.private.0)
+                    .remote_public_key(&key.0)
+                    .prologue(&[CONNECT_PROLOGUE, &key.0].concat()),
+                false,
+            )?;
             tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
                 .await
                 .map_err(|_| "the connection handshake took too long".to_owned())??;
@@ -429,12 +441,13 @@ where
     let keys = keys(home, Side::Client)?;
     send(&mut stream, &[OPEN_PAIR]).await?;
     verdict(&mut stream).await?;
-    let mut state = noise(PAIR)?
-        .local_private_key(&keys.private.0)
-        .psk(3, &derive(code, b"psk")?)
-        .prologue(b"yi pair v1")
-        .build_initiator()
-        .map_err(|error| error.to_string())?;
+    let mut state = start(
+        noise(PAIR)?
+            .local_private_key(&keys.private.0)
+            .psk(PSK_POSITION, &derive(code, HKDF_INFO_PSK)?)
+            .prologue(PAIR_PROLOGUE),
+        true,
+    )?;
     tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
         .await
         .map_err(|_| "the pairing handshake took too long".to_owned())??;
@@ -470,12 +483,13 @@ where
     )
     .await?;
     verdict(&mut stream).await?;
-    let mut state = noise(KK)?
-        .local_private_key(&keys.private.0)
-        .remote_public_key(&host.0)
-        .prologue(&[b"yi kk v1".as_slice(), &keys.public.0].concat())
-        .build_initiator()
-        .map_err(|error| error.to_string())?;
+    let mut state = start(
+        noise(KK)?
+            .local_private_key(&keys.private.0)
+            .remote_public_key(&host.0)
+            .prologue(&[CONNECT_PROLOGUE, &keys.public.0].concat()),
+        true,
+    )?;
     tokio::time::timeout(HANDSHAKE, handshake(&mut state, &mut stream))
         .await
         .map_err(|_| "the connection handshake took too long".to_owned())??;
@@ -562,12 +576,15 @@ pub async fn hello() -> PairHello {
 }
 
 #[cfg(test)]
+mod replay;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn home(name: &str) -> Result<PathBuf, std::io::Error> {
+    pub(super) fn home(name: &str) -> Result<PathBuf, std::io::Error> {
         let dir = std::env::temp_dir().join(format!("yi-pair-{name}-{}", std::process::id()));
         let _fresh = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
