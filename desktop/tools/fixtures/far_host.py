@@ -9,8 +9,8 @@ the 65,536-byte tail cap):
   `launchctl` that lists one running, one stopped and one failed Yi service beside two services
   that are not Yi's. The shims print what the real programs print (`docker ps --format
   '{{json .}}'`, `launchctl list`); the server, resolver and wire are the real ones.
-- far-host-bare.jsonl: PATH holds no docker, so the host has none, and a `launchctl` that lists
-  no Yi service.
+- far-host-bare.jsonl: PATH holds a `docker` that says its daemon is not running (the one case a
+  Mac with Docker Desktop installed can record), and a `launchctl` that lists no Yi service.
 
 One connection each: `session/new`, `_yi/read` of `log://worker` (the tail), then three pages as
 the phone follows the log while the file grows (a half line appended, then its rest, then
@@ -135,6 +135,9 @@ def main():
     record(work, "far-host", [str(shims)])
     bare = work / "bare"
     shim(bare, "launchctl", LAUNCHCTL[:1] + LAUNCHCTL[4:5])
+    down = bare / "docker"
+    down.write_text("#!/bin/sh\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n")
+    down.chmod(down.stat().st_mode | stat.S_IEXEC)
     record(work, "far-host-bare", [str(bare)])
 
 

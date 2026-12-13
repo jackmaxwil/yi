@@ -71,6 +71,12 @@ fn said(row: &str) -> &str {
 struct Sent(Option<Vec<Row>>);
 
 impl Sent {
+    /// Forgets what was sent, so the next good reading goes out whole even when it is the one
+    /// before the failure: a feed in error is made live again only by a `Reset` or an `Upsert`.
+    fn forget(&mut self) {
+        self.0 = None;
+    }
+
     /// `rows` and, when the host or this client left something out or had nothing, the one
     /// `far:note` row that says so. With no rows the note leads with "Nothing to show yet".
     fn publish(&mut self, out: &FeedTx, mut rows: Vec<Row>, said: &[&str]) -> Result<(), Closed> {
@@ -121,7 +127,10 @@ pub fn containers(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result
                 });
                 sent.publish(&out, rows.collect(), &said)?;
             }
-            Err(why) => failed(&out, &why)?,
+            Err(why) => {
+                sent.forget();
+                failed(&out, &why)?;
+            }
         }
     }
     Ok(())
@@ -144,7 +153,10 @@ pub fn daemons(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 let (lines, said) = split(&answer);
                 sent.publish(&out, services(&lines), &said)?;
             }
-            Err(why) => failed(&out, &why)?,
+            Err(why) => {
+                sent.forget();
+                failed(&out, &why)?;
+            }
         }
     }
     Ok(())
@@ -266,6 +278,7 @@ pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
     let clock = yd_sources::server::clock();
     let (mut seen, mut reset, mut seq) = (false, true, 0_u64);
     let (mut follow, mut told, mut waiting) = (Follow::default(), None::<String>, false);
+    let mut broke = false;
     while wait(&cmds, LOG_POLL, &mut seen) {
         let mut lines: Vec<String> = Vec::new();
         match host.session() {
@@ -287,10 +300,14 @@ pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
                         }
                         Err(why) => {
                             failed(&out, &why)?;
+                            broke = true;
                             break;
                         }
                     };
                     told = None;
+                    if std::mem::take(&mut broke) {
+                        out.send(FeedEvent::Status(FeedStatus::Live))?;
+                    }
                     let (text, next) = paged(&answer);
                     let Some(taken) = follow.take(text, next) else {
                         let why = "the host's log answered in a form this client does not read";

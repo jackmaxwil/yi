@@ -89,6 +89,32 @@ fn whole(bytes: &[u8]) -> &[u8] {
     bytes
 }
 
+/// Where an unpaged tail starts and how much it reads: the last [`LOG_TAIL`] bytes of the `total`
+/// the header names, never more, so a log that grew meanwhile is read from the header's size on.
+fn tail_window(total: u64) -> (u64, usize) {
+    let start = total.saturating_sub(LOG_TAIL as u64);
+    (
+        start,
+        usize::try_from(total.saturating_sub(start)).unwrap_or(LOG_TAIL),
+    )
+}
+
+/// `bytes` as text of the same length: an invalid byte is `?`, so a client that adds the text's
+/// length to its place in the file stays on the byte the host read to.
+fn same_length(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Err(error) = std::str::from_utf8(rest) {
+        let (good, bad) = rest.split_at(error.valid_up_to());
+        out.push_str(std::str::from_utf8(good).unwrap_or_default());
+        let skip = error.error_len().unwrap_or(bad.len());
+        out.extend(std::iter::repeat_n('?', skip));
+        rest = bad.get(skip..).unwrap_or_default();
+    }
+    out.push_str(std::str::from_utf8(rest).unwrap_or_default());
+    out
+}
+
 impl Resolver {
     /// A job's output, the host's log, its containers or its services, paged as any text is.
     pub(super) fn machine(
@@ -140,7 +166,7 @@ impl Resolver {
                 u64::try_from(page.offset).unwrap_or(u64::MAX),
                 page.limit.min(LOG_PAGE),
             ),
-            None => (total.saturating_sub(LOG_TAIL as u64), LOG_TAIL),
+            None => tail_window(total),
         };
         // An unpaged tail reads one byte early, so it can tell a cut at a line start from one inside.
         let from = if page.is_some() {
@@ -169,7 +195,7 @@ impl Resolver {
             }
         }
         let kept = whole(&bytes);
-        let mut text = String::from_utf8_lossy(kept).into_owned();
+        let mut text = same_length(kept);
         let end = from.saturating_add(kept.len() as u64);
         let next = (end < total).then(|| usize::try_from(end).unwrap_or(usize::MAX));
         if page.is_some() {
@@ -248,23 +274,53 @@ struct Ran {
     stderr: String,
     /// The exit status; none for a command stopped on its timeout or a signal.
     code: Option<i32>,
+    /// Whether this side stopped it for running past [`TIMEOUT`].
+    stopped: bool,
     /// Bytes kept over bytes the command wrote, when its output was cut at [`OUTPUT_CAP`].
     cut: Option<(usize, usize)>,
 }
 
+/// Where Docker Desktop and Homebrew put `docker` when a daemon started by launchd has a PATH
+/// that holds neither.
+const DOCKER_AT: [&str; 3] = [
+    "/usr/local/bin/docker",
+    "/opt/homebrew/bin/docker",
+    "/Applications/Docker.app/Contents/Resources/bin/docker",
+];
+
+/// The first of `paths` that exists.
+fn first_existing<'a>(paths: &[&'a str]) -> Option<&'a str> {
+    paths.iter().copied().find(|path| Path::new(path).exists())
+}
+
+/// Whether `len` stdout bytes mean stdout hit [`OUTPUT_CAP`] (a character may end a few bytes
+/// short of it): only a cut stdout cuts a list, a chatty stderr does not.
+fn stdout_was_cut(len: usize) -> bool {
+    len.saturating_add(3) >= OUTPUT_CAP
+}
+
 fn run(program: &str, args: &[&str]) -> Result<Ran, String> {
-    let command = yi_tools::host_command(program, Path::new(".")).map_err(|_| {
-        format!("{program} is not installed on this host, so there is nothing to list")
-    })?;
+    let here = Path::new(".");
+    let fixed = (program == "docker")
+        .then(|| first_existing(&DOCKER_AT))
+        .flatten();
+    let command = yi_tools::host_command(program, here)
+        .or_else(|error| fixed.map_or(Err(error), |path| yi_tools::host_command(path, here)))
+        .map_err(|_| match program {
+            "docker" => format!("docker was not found on the daemon's PATH or at {}, so there is nothing to list", DOCKER_AT.join(", ")),
+            _ => format!("{program} is not on this host (a Mac has it, a Linux host does not), so its Yi services are not listed here"),
+        })?;
     let mut command = command;
     command.args(args);
     let done = yi_tools::run_captured_until(command, None, None, TIMEOUT, OUTPUT_CAP)
         .map_err(|error| format!("{program} could not be run on this host: {error}"))?;
+    let stdout_cut = stdout_was_cut(done.stdout.len());
     Ok(Ran {
         code: done.exit_code,
+        stopped: done.cancelled,
         stdout: done.stdout,
         stderr: done.stderr,
-        cut: done.cut,
+        cut: done.cut.filter(|_| stdout_cut),
     })
 }
 
@@ -282,15 +338,25 @@ fn rows(
             let said = ran.stderr.lines().find(|line| !line.trim().is_empty());
             let why = match (said, ran.code) {
                 (Some(said), _) => {
+                    let said = said.trim();
+                    let more = said.chars().count().saturating_sub(160);
+                    let cut = if more > 0 {
+                        format!(" […+{more} characters, cap 160]")
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "did not answer on this host: {}",
-                        said.trim().chars().take(160).collect::<String>()
+                        "did not answer on this host: {}{cut}",
+                        said.chars().take(160).collect::<String>()
                     )
                 }
                 (None, Some(code)) => {
                     format!("failed on this host: it exited {code} and said nothing")
                 }
-                (None, None) => format!("did not answer on this host within {TIMEOUT:?}"),
+                (None, None) if ran.stopped => {
+                    format!("did not answer on this host within {TIMEOUT:?} and was stopped")
+                }
+                (None, None) => "was killed by a signal on this host".to_owned(),
             };
             return format!("[… {program} {why}]");
         }
@@ -512,9 +578,15 @@ mod tests {
     fn a_page_ends_before_a_cut_character_even_when_the_file_has_an_invalid_byte() -> Check {
         let (_home, resolver) = host_of(b"ab\xff\xc3\xa9cd")?;
         let (first, _, next) = log(&resolver, Some(0), 4)?;
-        assert_eq!((first.as_str(), next), ("ab\u{fffd}", Some(3)));
+        assert_eq!((first.as_str(), next), ("ab?", Some(3)));
         let (rest, _, next) = log(&resolver, Some(3), 4)?;
         assert_eq!((rest.as_str(), next), ("\u{e9}cd", None));
+        let (all, _, _) = log(&resolver, Some(0), 100)?;
+        assert_eq!(
+            all.len(),
+            7,
+            "the text is as long as the bytes it came from: {all:?}"
+        );
         Ok(())
     }
 
@@ -560,6 +632,7 @@ mod tests {
             stdout: stdout.to_owned(),
             stderr: String::new(),
             code: Some(0),
+            stopped: false,
             cut: None,
         }
     }
@@ -604,6 +677,66 @@ mod tests {
         );
     }
 
+    /// Dies with a command killed by a signal called a timeout, or a timeout called a signal.
+    #[test]
+    fn a_stopped_command_and_a_killed_one_are_told_apart() {
+        let said = |stopped| {
+            let gone = Ran {
+                code: None,
+                stopped,
+                ..ran("")
+            };
+            rows(Ok(gone), BOXES, "", |_| true)
+        };
+        assert_eq!(
+            said(true),
+            "[… docker did not answer on this host within 10s and was stopped]"
+        );
+        assert_eq!(
+            said(false),
+            "[… docker was killed by a signal on this host]"
+        );
+    }
+
+    #[test]
+    fn a_long_error_line_says_it_was_cut() {
+        let long = Ran {
+            code: Some(1),
+            stderr: "x".repeat(170),
+            ..ran("")
+        };
+        let said = rows(Ok(long), BOXES, "", |_| true);
+        assert_eq!(
+            said,
+            format!(
+                "[… docker did not answer on this host: {} […+10 characters, cap 160]]",
+                "x".repeat(160)
+            )
+        );
+    }
+
+    /// Dies with a tail read past the size its header names (the log grew meanwhile), which the
+    /// client then reads again from that size, and with a chatty stderr making a list "cut".
+    #[test]
+    fn a_tail_reads_no_more_than_the_size_it_names_and_only_stdout_cuts_a_list() {
+        assert_eq!(tail_window(100), (0, 100));
+        assert_eq!(tail_window(LOG_TAIL as u64 + 5), (5, LOG_TAIL));
+        assert!(stdout_was_cut(OUTPUT_CAP) && stdout_was_cut(OUTPUT_CAP - 3));
+        assert!(!stdout_was_cut(OUTPUT_CAP / 2));
+    }
+
+    /// Dies with `docker` called missing under launchd, whose PATH lacks the folder it lives in.
+    #[test]
+    fn a_program_is_found_at_a_fixed_path_when_it_is_not_on_the_path() -> Check {
+        let dir = Scratch::new("yi-fetch-fixed")?;
+        let there = dir.join("docker");
+        std::fs::write(&there, "")?;
+        let (gone, here) = ("/no/such/docker", there.to_string_lossy().into_owned());
+        assert_eq!(first_existing(&[gone, &here]), Some(here.as_str()));
+        assert_eq!(first_existing(&[gone]), None);
+        Ok(())
+    }
+
     #[test]
     fn a_command_that_failed_with_no_message_says_how() {
         let said = |code| {
@@ -613,10 +746,6 @@ mod tests {
         assert_eq!(
             said(Some(3)),
             "[… docker failed on this host: it exited 3 and said nothing]"
-        );
-        assert_eq!(
-            said(None),
-            "[… docker did not answer on this host within 10s]"
         );
     }
 
@@ -633,6 +762,7 @@ mod tests {
             stdout: String::new(),
             stderr: "Cannot connect to the Docker daemon at unix:///x\nIs it running?\n".to_owned(),
             code: Some(1),
+            stopped: false,
             cut: None,
         };
         let said = rows(Ok(stopped), BOXES, "", |_| true);

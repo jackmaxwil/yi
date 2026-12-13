@@ -9,6 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,8 @@ pub(super) struct Host {
     answers: Vec<(Value, Value)>,
     far: Option<String>,
     heard: Sender<Value>,
+    /// While set, every `_yi/read` is refused: the host failing a read, then answering again.
+    pub(super) refusing: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -153,6 +156,7 @@ impl Host {
             answers,
             far: far.map(str::to_owned),
             heard,
+            refusing: Arc::default(),
         };
         Ok((host, said))
     }
@@ -162,6 +166,11 @@ impl Host {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             let asked: Value = serde_json::from_str(&line).ok()?;
             self.heard.send(asked.clone()).ok();
+            if asked["method"] == "_yi/read" && self.refusing.load(Ordering::SeqCst) {
+                let said = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "error": {"code": -32602, "message": "the host is busy"}});
+                writeln!(to, "{said}").ok()?;
+                continue;
+            }
             let same = |(call, _): &&(Value, Value)| {
                 call["method"] == asked["method"] && call["params"] == asked["params"]
             };

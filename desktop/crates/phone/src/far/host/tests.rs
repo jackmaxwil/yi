@@ -25,7 +25,7 @@ use yd_sources::logs::FEED as LOGS;
 /// Written by `tools/fixtures/far_host.py`: PATH holds a `docker` of 501 containers and a
 /// `launchctl` of five services, two of them Yi's own and one failed.
 const RECORDED: &str = include_str!("../../../../../fixtures/wire/far-host.jsonl");
-/// The same, on a host with no docker and no Yi service.
+/// The same, on a host whose docker says its daemon is down and which has no Yi service.
 const BARE: &str = include_str!("../../../../../fixtures/wire/far-host-bare.jsonl");
 const WIDE: (f32, f32) = (1100.0, 800.0);
 const TAIL: usize = 64 * 1024;
@@ -335,8 +335,7 @@ fn the_hosts_yi_services_show_running_stopped_and_failed() -> Check {
 fn a_host_with_no_docker_says_nothing_to_show_yet_and_why() -> Check {
     let (mut app, _heard) = app(BARE)?;
     open(&mut app, PaneKind::Containers);
-    let why =
-        "Nothing to show yet: docker is not installed on this host, so there is nothing to list";
+    let why = "Nothing to show yet: docker did not answer on this host: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
     until(&mut app, "the note arrives", |model| {
         model
             .tables
@@ -493,5 +492,44 @@ fn a_log_that_shrank_is_read_again_from_its_new_end_and_says_so() -> Check {
         taken.lines
     );
     assert_eq!(follow.ask(), serde_json::json!({"address": LOG}));
+    Ok(())
+}
+
+/// Dies with a pane left in error after a failed read: the feed is made live again only by a
+/// `Reset` or an `Upsert`, and the host's rows had not changed, so none was sent.
+#[test]
+fn a_failed_read_then_the_same_good_answer_leaves_the_pane_live() -> Check {
+    let work =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch");
+    let (host, _heard) = Host::replay(RECORDED, &work, Some("studio"))?;
+    let refusing = host.refusing.clone();
+    let mut app = joined_as(host, &session(RECORDED)?, WIDE)?;
+    for _ in 0..30 {
+        until(&mut app, "a frame", |_| true)?;
+    }
+    open(&mut app, PaneKind::Containers);
+    until(&mut app, "the containers arrive", |model| {
+        model
+            .tables
+            .get(CONTAINERS)
+            .is_some_and(|table| table.len() > 1)
+    })?;
+    assert_eq!(status(&app, CONTAINERS), Some(FeedStatus::Live));
+    let refresh = |app: &mut Runtime<Win>| {
+        dispatch(&mut app.state, Msg::Source(CONTAINERS, SourceCmd::Refresh))
+    };
+    refusing.store(true, std::sync::atomic::Ordering::SeqCst);
+    refresh(&mut app);
+    until(&mut app, "the read fails", |model| {
+        matches!(
+            model.tables.get(CONTAINERS).map(Table::status),
+            Some(FeedStatus::Error(_))
+        )
+    })?;
+    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+    refresh(&mut app);
+    until(&mut app, "the pane is live again", |model| {
+        model.tables.get(CONTAINERS).map(Table::status) == Some(&FeedStatus::Live)
+    })?;
     Ok(())
 }
