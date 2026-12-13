@@ -1,6 +1,5 @@
 //! A thing: what a keyed element on screen stands for, and the one name each kind goes by.
 
-use crate::address::attach::Inline;
 use crate::address::uri::Address;
 use crate::feed::FeedStatus;
 use crate::findings::triage::FindingId;
@@ -10,6 +9,7 @@ use crate::kind::Kind;
 use crate::model::Model;
 use crate::pane::PaneKind;
 use crate::row::Row;
+use yi_types::image::{ImageDefect, image_defect};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thing {
@@ -20,6 +20,27 @@ pub struct Thing {
     pub excerpt: Option<String>,
     /// The image it is, sent whole with a prompt in place of a link to its file.
     pub image: Option<Inline>,
+}
+
+/// An image a prompt carries whole, base64 in an ACP image block, so a host that cannot open
+/// this machine's files still reads it: a phone's photo sent to a far host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inline {
+    pub(crate) mime: String,
+    pub(crate) data: String,
+}
+
+impl Inline {
+    /// `data`, base64 of a `mime` image, unless the server would drop it from the prompt.
+    pub fn new(mime: &str, data: String) -> Result<Inline, ImageDefect> {
+        match image_defect(mime, &data) {
+            Some(defect) => Err(defect),
+            None => Ok(Inline {
+                mime: mime.to_owned(),
+                data,
+            }),
+        }
+    }
 }
 
 impl Thing {

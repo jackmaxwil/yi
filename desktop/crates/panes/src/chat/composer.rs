@@ -232,15 +232,15 @@ fn attach_image(tx: &mut Tx, pane: PaneId) {
         move |win: &mut Win, picked, tx: &mut Tx| match picked {
             Ok(handles) => {
                 let handles = handles.unwrap_or_default();
-                let refused = handles.iter().find_map(|h| image::picked(win, h).err());
-                note(win, pane, refused);
+                let said = handles.iter().find_map(|h| image::picked(win, h));
+                note(win, pane, said);
             }
             Err(PhotoPickerError::Unsupported) => choose(tx, "Attach an Image", images()),
             Err(PhotoPickerError::Failed(why)) => {
                 note(
                     win,
                     pane,
-                    Some(format!("the photo library failed: {}", line(&why, 120))),
+                    Some(format!("The photo library failed: {}", line(&why, 120))),
                 );
                 choose(tx, "Attach an Image", images());
             }
@@ -248,7 +248,7 @@ fn attach_image(tx: &mut Tx, pane: PaneId) {
     );
 }
 
-/// Why the last image picked was not attached, said over the box until the draft changes.
+/// What became of the last image picked, if not sent whole: over the box until the draft changes.
 #[derive(Default)]
 pub struct Unattached(pub Option<String>);
 
@@ -691,7 +691,7 @@ pub struct Composer<'a> {
     pub rewrite: Option<&'a rewrite::Control>,
     /// The reverse-i-search line while one is open: [`history::line`].
     pub search: Option<String>,
-    /// Why the last image picked was not attached: [`Unattached`].
+    /// What became of the last image picked: [`Unattached`].
     pub unattached: Option<&'a str>,
     pub form: Form,
     pub send: Send,
@@ -752,7 +752,7 @@ impl Composer<'_> {
         });
         let search = (self.search.as_deref()).map(|s| history::row(tokens, self.key, s));
         let unattached = self.unattached.map(|why| {
-            let said = text(format!("Not attached: {why}")).font(META);
+            let said = text(why).font(META);
             let said = said.key(format!("{}.composer.unattached", self.key));
             said.color(colour(tokens.faint)).wrap()
         });

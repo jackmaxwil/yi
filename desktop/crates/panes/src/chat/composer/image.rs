@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use rune::{ClipboardImage, FileHandle};
-use yd_core::address::attach::{AttachMsg, Inline, MAX_ATTACHED};
-use yd_core::address::thing::Thing;
+use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
+use yd_core::address::thing::{Inline, Thing};
 use yd_core::address::uri::Address;
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
@@ -45,29 +45,36 @@ pub(super) fn take(win: &mut Win, image: Option<&ClipboardImage>) -> bool {
     kept(win, "pasted", "png", image.png(), label).is_ok()
 }
 
-/// Attaches a photo the library handed over, or says why it was not. Invariant: the library's
-/// copy is deleted once its handle drops, so the bytes are kept in the app's folder.
-pub(super) fn picked(win: &mut Win, handle: &FileHandle) -> Result<(), String> {
-    let bytes =
-        (handle.read_bytes()).map_err(|error| format!("the photo could not be read: {error}"))?;
+/// Attaches a photo the library handed over, and the line over the box saying what became of
+/// it, if not sent whole. Invariant: the library deletes its copy once the handle drops.
+pub(super) fn picked(win: &mut Win, handle: &FileHandle) -> Option<String> {
+    let bytes = match handle.read_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Some(format!(
+                "Not attached: the photo could not be read: {error}"
+            ));
+        }
+    };
     let ext = handle.extension().unwrap_or("jpg");
-    kept(win, "picked", ext, &bytes, handle.name().to_owned())
-}
-
-/// The image type a model reads for the extension `ext`, which a prompt can carry whole.
-fn mime(ext: &str) -> Option<&'static str> {
-    match ext.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
+    match kept(win, "picked", ext, &bytes, handle.name().to_owned()) {
+        Err(why) => Some(format!("Not attached: {why}")),
+        Ok(Some(defect)) => Some(format!(
+            "Sent as a link to its file, which only a host on this machine can open: the image {defect}"
+        )),
+        Ok(None) => None,
     }
 }
 
 /// Keeps `bytes` under the app's folder and attaches them as the file `label`, carried whole
-/// when a model reads its type, since a host on another machine cannot open the kept path.
-fn kept(win: &mut Win, dir: &str, ext: &str, bytes: &[u8], label: String) -> Result<(), String> {
+/// since a host on another machine cannot open the kept path; the server's refusal, if not.
+fn kept(
+    win: &mut Win,
+    dir: &str,
+    ext: &str,
+    bytes: &[u8],
+    label: String,
+) -> Result<Option<String>, String> {
     let folder = {
         let hub = win
             .hub
@@ -84,19 +91,20 @@ fn kept(win: &mut Win, dir: &str, ext: &str, bytes: &[u8], label: String) -> Res
         keep(&folder, dir, ext, bytes).map_err(|error| format!("it could not be kept: {error}"))?;
     let address = path.to_str().and_then(|p| Address::new(Kind::File, p).ok());
     let address = address.ok_or("its path is no address")?;
-    // Invariant: an image the server would drop from the prompt goes as a link to its file.
-    let encoded = |mime| {
-        Inline::new(
-            mime,
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-        )
+    // The server's own check judges the type: `jpg` is the one extension that is not its name.
+    let ext = ext.to_ascii_lowercase();
+    let mime = format!("image/{}", if ext == "jpg" { "jpeg" } else { &ext });
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let (image, defect) = match Inline::new(&mime, data) {
+        Ok(image) => (Some(image), None),
+        Err(defect) => (None, Some(defect.to_string())),
     };
     let thing = Thing {
         label,
         address,
         excerpt: None,
-        image: mime(ext).and_then(|mime| encoded(mime).ok()),
+        image,
     };
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
-    Ok(())
+    Ok(defect)
 }

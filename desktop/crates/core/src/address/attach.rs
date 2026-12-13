@@ -1,7 +1,6 @@
 //! The things attached to the next prompt: at most twelve, numbered in the order added.
 
 use serde_json::{Value, json};
-use yi_types::image::{ImageDefect, image_defect};
 
 use crate::address::thing::Thing;
 use crate::address::uri::Address;
@@ -44,27 +43,6 @@ pub const COMMANDS: &[Command] = &[
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Attached {
     pub things: Vec<Thing>,
-}
-
-/// An image a prompt carries whole, base64 in an ACP image block, so a host that cannot open
-/// this machine's files still reads it: a phone's photo sent to a far host.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Inline {
-    mime: String,
-    data: String,
-}
-
-impl Inline {
-    /// `data`, base64 of a `mime` image, unless the server would drop it from the prompt.
-    pub fn new(mime: &str, data: String) -> Result<Inline, ImageDefect> {
-        match image_defect(mime, &data) {
-            Some(defect) => Err(defect),
-            None => Ok(Inline {
-                mime: mime.to_owned(),
-                data,
-            }),
-        }
-    }
 }
 
 impl Attached {
@@ -169,7 +147,9 @@ mod tests {
     use std::error::Error;
 
     use super::*;
+    use crate::address::thing::Inline;
     use crate::msg::{Msg, step as step_model};
+    use yi_types::image::ImageDefect;
 
     type Check = Result<(), Box<dyn Error>>;
 

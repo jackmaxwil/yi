@@ -172,9 +172,18 @@ fn attach_image_keeps_the_photo_and_sends_its_bytes_for_a_far_host_to_read() -> 
 }
 
 #[test]
-fn a_photo_whose_bytes_are_not_its_type_goes_as_a_link_to_its_kept_file() -> Check {
+fn a_photo_whose_bytes_are_not_its_type_goes_as_a_link_and_says_so() -> Check {
     let (mut runtime, folder) = kept_in("plus-mislabelled")?;
     photo_of(&mut runtime, PNG)?;
+    let said =
+        by_key(&runtime.elements(), "chat-8.composer.unattached").and_then(|e| e.text.clone());
+    let want = "Sent as a link to its file, which only a host on this machine can open: \
+                the image does not open as its type";
+    assert_eq!(
+        said.as_deref(),
+        Some(want),
+        "the box says the photo did not go whole"
+    );
     let hub = runtime.state.hub.try_borrow()?;
     let sent = yd_core::address::attach::blocks(&hub.model.attached.things);
     let link = sent.first().ok_or("nothing attached")?;

@@ -30,11 +30,13 @@ Desktop's panes alike. Before this change, an iPhone 17 Pro's 402 points cut the
 - Attach Image opens the photo library on iOS (`Tx::pick_photos`). The photo is kept in the app's
   folder, as a pasted image is, and its bytes go with the prompt as an ACP image block
   (`Thing::image`), so a far host that cannot open the phone's path still reads it; a pasted
-  image now goes the same way. An image the server's own check (`image_defect`) would drop from
-  the prompt goes as a link to its kept file instead. Where the system has no photo library, as on the Mac, it opens the
+  image now goes the same way. An image the server's own check (`image_defect`, the one list of
+  types) would drop from the prompt goes as a link to its kept file instead, and a picked photo
+  says so over the box. Where the system has no photo library, as on the Mac, it opens the
   file chooser filtered to images, and where the library fails it says so over the box and opens
   the chooser. A photo that is not attached (twelve things are attached already, its bytes could
   not be read or kept) says why over the box, `Not attached: …`, until the draft next changes.
+  `Inline` sits on `Thing` beside the field that holds it.
 - `base64` joins yd-panes (desktop/docs/deps.md), already in the lock through Rune and yd-sources.
 - The model chip names the model without a trailing build or date number (`DeepSeek V4.1 Flash`)
   and marks its effort in a fainter ink after it, `minimal` and `medium` shortened to `min` and
