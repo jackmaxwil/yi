@@ -12,9 +12,11 @@
 # run reads this head's copy, but intake denies `.forgejo/`, so an imported head is main's copy.
 name: pr
 
-# The merge queue's candidate runs this gate from candidate.yml, on a runner of its own.
+# The merge queue's candidate runs this gate from candidate.yml, on a runner of its own. `edited` is what reruns every lane
+# when `just pr ready` takes `WIP: ` off; the forge's edit event carries no `changes`, so a body edit reruns the gate too.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 # A newer push to the same PR supersedes the old run; the old one would only
 # hold runners the queue needs (59 of 451 runs kept going after a newer push).
@@ -35,6 +37,8 @@ env:
   NODE_EXTRA_CA_CERTS: /etc/ssl/certs/buildhost-root-ca.pem
   # A pull request's base branch, which scripts/lane_scope.py judges its lanes against; a push has none, so every lane runs.
   PR_BASE: ${{ github.base_ref }}
+  # A draft (a `WIP: ` title) runs lint and guardrails only; scripts/lane_scope.py holds test and desktop until it is ready.
+  PR_DRAFT: ${{ github.event.pull_request.draft }}
 
 permissions:
   contents: read
@@ -113,6 +117,32 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # A held lane skips its steps and so reports success, which on a draft would claim tests that never ran. After the gate,
+  # this sets the held lanes' contexts back to pending, so a draft never reads green on them; leaving draft reruns them.
+  hold:
+    needs: gate
+    if: ${{ always() && github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'external') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          FORGEJO_API_URL: ${{ github.api_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = f"{os.environ['FORGEJO_API_URL']}/repos/{os.environ['FORGEJO_REPOSITORY']}/statuses/{os.environ['HEAD_SHA']}"
+          for lane in ("test", "desktop"):
+              body = {"context": f"pr / gate ({lane}) (pull_request)", "state": "pending",
+                      "description": "a draft: runs when the title loses WIP:"}
+              req = urllib.request.Request(url, json.dumps(body).encode(), method="POST", headers={
+                  "Authorization": f"token {os.environ['FORGEJO_TOKEN']}", "Content-Type": "application/json"})
+              urllib.request.urlopen(req, timeout=30).read()
+              print(f"{body['context']}: pending until the pull request leaves draft")
+          EOF
+
   # Title and body, and only CI can see either: neither exists in the tree the
   # local hook scans, and the body's rule asks the forge whether the issue it
   # cites is open, sized and scheduled (D106) — a question `just check` has no
@@ -178,7 +208,8 @@ jobs:
     # Advisory and paid, and 19% of yi's PR runner time: it runs when the PR
     # carries the `live` label at push time (label, then push or re-run).
     # Never on an external PR: the design's table lists live as a job contributor code gets.
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'live') && !contains(github.event.pull_request.labels.*.name, 'external')
+    # Never on an edit: a title or body edit pays for no new live run.
+    if: github.event_name == 'pull_request' && github.event.action != 'edited' && contains(github.event.pull_request.labels.*.name, 'live') && !contains(github.event.pull_request.labels.*.name, 'external')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

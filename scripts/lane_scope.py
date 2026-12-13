@@ -171,7 +171,31 @@ def decide(lane, paths, root=ROOT):
         False, f"all {len(paths)} changed paths are under {', '.join(NOT_RUST)}, and none is a path its Rust or its lane recipes name")
 
 
+# A draft runs only the quick lanes: the forge merges no draft, and taking `WIP: ` off is an edit that reruns every lane.
+HELD = ("test", "desktop")
+
+
+def held(lane):
+    """Why `lane` waits for the pull request to leave draft (pr.yml's PR_DRAFT), or None."""
+    if lane in HELD and os.environ.get("PR_DRAFT") == "true":
+        return "a draft runs lint and guardrails only; this lane runs once the title loses `WIP: `"
+    return None
+
+
+def held_selfcheck():
+    from unittest import mock
+    bad = []
+    for draft, lane, want in (("true", "test", True), ("true", "desktop", True), ("true", "lint", False),
+                              ("true", "guardrails", False), ("false", "test", False), ("", "test", False)):
+        with mock.patch.dict(os.environ, {"PR_DRAFT": draft}):
+            if bool(held(lane)) != want:
+                bad.append(f"{lane} with PR_DRAFT={draft!r} read {'held' if not want else 'not held'}")
+    return bad
+
+
 def scope(lane, base):
+    if why := held(lane):
+        return False, why
     if lane not in LANES:
         return True, f"no lane named {lane!r}"
     if not base and lane != "desktop":
@@ -230,8 +254,11 @@ REFUTES = {"transitive": (pathlib.Path, "read_text", unfollowed), "workspace": (
            "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ())}
 
 
+REFUTES["held"] = ("HELD", ())
+
+
 def selfcheck():
-    bad = []
+    bad = held_selfcheck()
     root = pathlib.Path(tempfile.mkdtemp(prefix="yi-lane-scope-"))
     try:
         seed(root)
