@@ -5029,6 +5029,7 @@ dependencies = [
  "rune-kit",
  "vt100",
  "yd-core",
+ "zune-jpeg",
 ]
 
 [[package]]

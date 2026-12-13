@@ -104,7 +104,7 @@ pub enum PageInput {
     Other,
 }
 
-/// A `_yi/page` notification. `data` is one PNG frame in base64, numbered by `seq`; `after`
+/// A `_yi/page` notification. `data` is one frame in base64, PNG or JPEG, numbered by `seq`; `after`
 /// counts the inputs the page had taken when it was painted, `dropped` the frames it replaced.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

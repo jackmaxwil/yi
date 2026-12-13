@@ -25,6 +25,7 @@ struct Fake {
     refused: Arc<AtomicUsize>,
     /// Held by a test to stop the page's thread where it reads or drives the engine.
     stalled: Arc<std::sync::Mutex<()>>,
+    turned: Sender<bool>,
 }
 
 impl Drive for Fake {
@@ -48,6 +49,10 @@ impl Drive for Fake {
     fn blocked(&mut self) -> u64 {
         u64::try_from(self.refused.swap(0, Ordering::SeqCst)).unwrap_or(u64::MAX)
     }
+
+    fn lossy(&mut self, on: bool) {
+        let _ = self.turned.send(on);
+    }
 }
 
 fn walled() -> Judge {
@@ -66,6 +71,7 @@ struct Opened {
     repaints: Arc<AtomicUsize>,
     refused: Arc<AtomicUsize>,
     stalled: Arc<std::sync::Mutex<()>>,
+    turned: Receiver<bool>,
     ask: AcpPageOpenParams,
 }
 
@@ -73,6 +79,7 @@ fn opened(pages: &Arc<Pages>, peer: &str, page: u64) -> Result<Opened, String> {
     let (updates, polled) = channel();
     let (applied_tx, applied) = channel();
     let (told, notes) = channel();
+    let (turned_tx, turned) = channel();
     let ask = AcpPageOpenParams {
         session_id: "s1".to_owned(),
         page,
@@ -87,6 +94,7 @@ fn opened(pages: &Arc<Pages>, peer: &str, page: u64) -> Result<Opened, String> {
         repaints: Arc::clone(&repaints),
         refused: Arc::clone(&refused),
         stalled: Arc::clone(&stalled),
+        turned: turned_tx,
     };
     let tell: Tell = Arc::new(move |note| drop(told.send(note)));
     let Seated::New(seat) = pages.seat(peer, page, "s1")? else {
@@ -101,6 +109,7 @@ fn opened(pages: &Arc<Pages>, peer: &str, page: u64) -> Result<Opened, String> {
         repaints,
         refused,
         stalled,
+        turned,
         ask,
     })
 }
@@ -215,8 +224,11 @@ fn a_frame_its_watcher_never_got_stops_holding_the_next_once_stale() -> TestResu
 /// The base64 bytes a frame of a flat 390 by 700 page at scale 1 may be: the tier-2 journey
 /// `a_tap_on_a_flat_page_is_answered_over_a_held_link` measured 22,008 at most on Moli.
 const FRAME: u64 = 28_000;
-/// The same for a page that is one photograph: the journey measured 862,000 at most.
-const PHOTO: u64 = 900_000;
+/// The same for a page that is one photograph, sent as JPEG: the journey measured 27,556.
+const PHOTO: u64 = 40_000;
+/// What a tap on a photograph must be answered in on the held link: the link's own bound and
+/// the engine's time to encode a picture that does not pack.
+const PHOTO_TAP: u64 = 2_000;
 /// The link the bound is named for: 1 Mbit a second is 125 bytes a millisecond, 150 ms each way.
 const RATE: u64 = 125;
 const LATENCY: u64 = 150;
@@ -235,7 +247,7 @@ const fn bound(bytes: u64) -> u64 {
 fn a_tap_is_answered_inside_the_bound_and_one_frame_is_ever_on_the_link() -> TestResult {
     let start = Instant::now();
     let at = |ms: u64| start.checked_add(Duration::from_millis(ms)).ok_or("clock");
-    for (bytes, step) in [(FRAME, 1), (PHOTO, 97)] {
+    for (bytes, step) in [(FRAME, 1), (PHOTO, 1), (900_000, 97)] {
         let flight = bytes / RATE + LATENCY;
         let (mut worst, mut sent_all, mut painted_all) = (0, 0u64, 0u64);
         for tap in (1_000..1_000 + flight + LATENCY).step_by(step) {
@@ -782,10 +794,10 @@ fn tapped(html: &str, taps: u64) -> Result<(Vec<usize>, Vec<u128>), Box<dyn std:
     Ok((sizes, answers))
 }
 
-fn inside(run: &(Vec<usize>, Vec<u128>), frame: u64) -> TestResult {
+fn inside(run: &(Vec<usize>, Vec<u128>), frame: u64, bound: u64) -> TestResult {
     let largest = u64::try_from(run.0.last().copied().unwrap_or(0))?;
     assert!(largest <= frame, "a frame was {largest} bytes of {frame}");
-    let (most, bound) = (run.1.last().copied().unwrap_or(u128::MAX), bound(frame));
+    let most = run.1.last().copied().unwrap_or(u128::MAX);
     assert!(most <= u128::from(bound), "a tap took {most} ms of {bound}");
     Ok(())
 }
@@ -795,14 +807,14 @@ fn inside(run: &(Vec<usize>, Vec<u128>), frame: u64) -> TestResult {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_tap_on_a_flat_page_is_answered_over_a_held_link() -> TestResult {
-    inside(&tapped(TAPPED, 12)?, FRAME)
+    inside(&tapped(TAPPED, 12)?, FRAME, bound(FRAME))
 }
 
-/// The same for a page that is one photograph, whose frames do not pack: the bound is seconds.
+/// The same for a page that is one photograph: its frames go as JPEG, and no PNG of it is sent.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_tap_on_a_photo_page_is_answered_over_a_held_link() -> TestResult {
-    inside(&tapped(PICTURE, 4)?, PHOTO)
+    inside(&tapped(PICTURE, 8)?, PHOTO, PHOTO_TAP)
 }
 
 /// Dies with refused requests unsaid, said one by one, or still counted on the next page.
@@ -932,5 +944,55 @@ fn a_walled_address_inside_an_allowed_page_is_never_asked_for() -> TestResult {
     assert_eq!(got(&served), ["/", "/hop"], "the page and its hop loaded");
     let refused = said.split(' ').nth(1).and_then(|n| n.parse::<u64>().ok());
     assert!(refused.is_some_and(|n| n >= 4), "{said}");
+    Ok(())
+}
+
+/// Dies with a photograph sent as PNG, a page at rest sent the same frame for ever, or a flat
+/// page left as JPEG: only a new page view turns a page back, never a small frame.
+#[test]
+fn a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view() -> TestResult {
+    use super::BIG;
+    let page = opened(&Arc::default(), "phone", 1)?;
+    let frame = |head: &str, bytes: usize| -> TestResult {
+        let data = format!("{head}{}", "A".repeat(bytes - head.len()));
+        page.updates.send(Update::Frame(data))?;
+        let got = page.notes.recv_timeout(WAIT)?;
+        assert_eq!(got.data.map(|data| data.len()), Some(bytes));
+        page.input(got.seq, None)?;
+        page.settled("sent")
+    };
+    frame("iVBOR", BIG)?;
+    assert!(
+        page.turned.try_recv().is_err(),
+        "a PNG at the limit is sent as it is"
+    );
+    let picture = format!("iVBOR{}", "A".repeat(BIG - 4));
+    page.updates.send(Update::Frame(picture))?;
+    page.settled("no frame came")?;
+    assert_eq!(
+        page.turned.try_recv().ok(),
+        Some(true),
+        "one past it is a picture"
+    );
+    for bytes in [7_000, 24_000, BIG + 4] {
+        frame("/9j/", bytes)?;
+        assert!(
+            page.turned.try_recv().is_err(),
+            "a JPEG of {bytes} bytes turned the page"
+        );
+    }
+    page.settled("at rest")?;
+    assert!(
+        page.notes.try_recv().is_err(),
+        "a page at rest sent a frame"
+    );
+    page.updates
+        .send(Update::Url("https://open.example/next".to_owned()))?;
+    assert!(page.notes.recv_timeout(WAIT)?.url.is_some());
+    assert_eq!(
+        page.turned.try_recv().ok(),
+        Some(false),
+        "the next page starts as PNG"
+    );
     Ok(())
 }

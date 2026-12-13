@@ -10,7 +10,7 @@ use yi_types::cdp::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// A screencast frame, base64 PNG as Chrome sent it.
+    /// A screencast frame as Chrome sent it, base64: PNG, or JPEG after [`Router::lossy`].
     Frame(String),
     Url(String),
     /// A navigation Chrome could not finish; the page stays usable.
@@ -52,6 +52,8 @@ pub struct Router {
     watching: bool,
     frozen: bool,
     gated: bool,
+    /// The JPEG quality frames are asked for at; none asks for PNG.
+    jpeg: Option<u8>,
     /// The engine answered that it pauses requests.
     pausing: bool,
 }
@@ -70,6 +72,7 @@ impl Router {
             watching: false,
             frozen: false,
             gated: false,
+            jpeg: None,
             pausing: false,
         };
         router.call(
@@ -89,6 +92,14 @@ impl Router {
     /// page attaches. An engine that refuses fails the page: nothing loads ungated.
     pub fn gate(&mut self) {
         self.gated = true;
+    }
+
+    /// Asks for JPEG frames at `quality` (1 to 100), or PNG again with none: a photograph is a
+    /// tenth the bytes as JPEG, a flat page fewer as PNG. The screencast restarts on a change.
+    pub fn lossy(&mut self, quality: Option<u8>) {
+        if std::mem::replace(&mut self.jpeg, quality) != quality && self.session.is_some() {
+            self.cast();
+        }
     }
 
     /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
@@ -280,9 +291,12 @@ impl Router {
             self.size.1.saturating_mul(self.scale),
         );
         self.call(Waiting::Other, "Page.stopScreencast", json!({}));
-        let cast = json!({
+        let mut cast = json!({
             "format": "png", "maxWidth": width, "maxHeight": height, "everyNthFrame": 1,
         });
+        if let Some(quality) = self.jpeg {
+            (cast["format"], cast["quality"]) = (json!("jpeg"), json!(quality.clamp(1, 100)));
+        }
         self.call(Waiting::Other, "Page.startScreencast", cast);
     }
 
