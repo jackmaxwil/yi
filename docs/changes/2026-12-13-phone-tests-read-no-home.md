@@ -1,4 +1,5 @@
 ---
+version: 0.1479.0
 issue: Closes #2953
 shares: #2867 moves app()'s fields into spec(); this only makes app's setup native-only, a two-line merge
 shares: #2966 moves app()'s fields into spec(); this only makes app's setup native-only, a two-line merge
