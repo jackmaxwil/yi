@@ -408,6 +408,20 @@ impl Supervisor {
         true
     }
 
+    /// A row a resume invented dies with its last client, and its shells with it.
+    pub(super) fn drop_unconfirmed(&mut self) {
+        (self.sessions).retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
+        self.pty_sweep();
+    }
+
+    /// Ends the shells of every session the daemon no longer holds an entry for.
+    pub(super) fn pty_sweep(&mut self) {
+        let sessions = &self.sessions;
+        end(&self.terminals.open, |key, _| {
+            !sessions.contains_key(&key.session)
+        });
+    }
+
     /// A worker that exits ends its sessions, and their shells with them.
     pub(super) fn pty_end_root(&mut self, root: &str) {
         let sessions = &self.sessions;
@@ -538,19 +552,26 @@ impl Supervisor {
             }
         };
         let key = Key { session, id };
+        let ended = || {
+            let id = &key.id;
+            let why = format!(
+                "terminal {id:?} {PTY_ENDED}; open it without `after` to start a new shell"
+            );
+            (REFUSED, why)
+        };
+        // Invariant: an open that finds the shell leaves its size alone: the size is whichever
+        // client last asked for one, and a client that only reads on has asked for none.
         if let Some(held) = lock(&self.terminals.open).get(&key) {
-            if let (Some(cols), Some(rows)) = (asked.cols, asked.rows) {
-                let _same_size = rustix::termios::tcsetwinsize(&held.master, winsize(cols, rows));
+            // A byte past this shell's end was read from another shell of the same name.
+            let end = lock(&held.shared.state).head();
+            if asked.after.is_some_and(|after| after > end) {
+                return Err(ended());
             }
             let seq = held.watch(client, sink, asked.after);
             return Ok(opened(&key.id, seq, false));
         }
         if asked.after.is_some() {
-            let id = &key.id;
-            let why = format!(
-                "terminal {id:?} {PTY_ENDED}; open it without `after` to start a new shell"
-            );
-            return Err((REFUSED, why));
+            return Err(ended());
         }
         if let Some(full) = self.pty_full(&key) {
             return Err((REFUSED, full));

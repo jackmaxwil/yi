@@ -1,8 +1,8 @@
 ---
 issue: Closes #2842
 decision: a paired device may run a shell on the host: a client attached to a session, a paired device or one on the host's own socket, opens the person's own login shell in that session's folder with `_yi/pty_open`, outside the agent's sandbox and out of the agent's reach, and every client attached to the session shares its shell of one name | the owner wants every panel on the phone, a phone cannot run `ssh -t`, and a shell started on the laptop should be picked up on the phone; what bounds a paired device is the pairing: a pinned key the host admitted by a typed code, and `yi daemon unpair`, which cuts that device's connections and leaves the shared shells to the clients still using them; a client with no origin record is refused, a session holds four shells and the host thirty-two, and a session's end or the daemon's stop kills every process of a shell's session | delete `crates/acp/src/daemon/pty.rs` and its one dispatch line; no stored shape depends on it
-growth: +1034 the daemon's terminal (pty.rs: the PTY pair, the ring and its sender, the gate, the four verbs, the two caps, the wait that sees a shell leave, the walk of the process list that ends a shell's whole session, base64 in), three wire shapes and their method names; weighed for deletion: hosting it in the worker as the plan drew it (refused, only the daemon knows a client's origin and attachment, and a worker swap would take the shell), a base64 decoder crate (refused, twenty-five lines against a new edge in yi-acp; the encoder is yi-types' own), separate params per verb (one shape serves the four), a shell per device with its own cap and an end at unpairing (built in review, then cut by the owner: a shell is shared), and #2801's client-side "off when far" notices, which are not on main to delete
-raise: crate acp +968, crate cli +7, crate types +66, tests +618, comments +74
+growth: +1119 the daemon's terminal (pty.rs: the PTY pair, the ring and its sender, the gate, the four verbs, the two caps, the wait that sees a shell leave, the walk of the process list that ends a shell's whole session, base64 in), three wire shapes and their method names; weighed for deletion: hosting it in the worker as the plan drew it (refused, only the daemon knows a client's origin and attachment, and a worker swap would take the shell), a base64 decoder crate (refused, twenty-five lines against a new edge in yi-acp; the encoder is yi-types' own), separate params per verb (one shape serves the four), a shell per device with its own cap and an end at unpairing (built in review, then cut by the owner: a shell is shared), and #2801's client-side "off when far" notices, which are not on main to delete
+raise: crate acp +1054, crate cli +7, crate types +66, tests +619, comments +85
 shares: #2865 its stack (#2822, #2817) is merged into this branch; the merge resolves that stack against main in daemon.rs, commands.rs, host.rs, config.rs, settings.rs, the completions and cli.md, and the daemon's terminal is one dispatch line beside its `_yi/unpair` route
 shares: #2822 it stands on #2817 and carries the same relay and pairing files
 shares: #2817 main and its branch each added a `hosts` row to crates/types/src/settings.json and docs/reference/config.md and a `daemon` verb; this branch keeps one of each, which #2817 owes when it merges main
@@ -24,8 +24,9 @@ can attach to a session by resuming it.
   shell wrote before `data`.
 - A shell is shared. It is named by its session and its `terminalId`, and every client attached
   to the session reaches the one shell of that name: a shell started on the laptop is picked up
-  on the phone, and both read it and type into it. Its window is the size whichever client sent
-  last.
+  on the phone, and both read it and type into it. Its window is the size whichever client last
+  asked for with `_yi/pty_resize`; an open that finds the shell running leaves its size alone, so
+  a client that only comes back to read resizes nothing.
 - A paired device and a client on the host's own socket (a Mac over ssh) may both use the verbs.
   A client with no origin record is refused (-32002), and one not attached to the session is told
   to resume it first. The verbs attach nobody.
@@ -38,12 +39,14 @@ can attach to a session by resuming it.
   are counted in `gap`. A client with sixteen frames unread is sent no more until it reads.
 - A shell is never replaced behind the person. An open that reads on (`after`) starts none: when
   the host no longer runs that shell it is refused, "terminal "tab-1" has ended on the host; open
-  it without `after` to start a new shell". A plain open that starts one says `started: true`. So a
-  shell that died with its worker is not put back by a phone's own timer.
+  it without `after` to start a new shell". The same refusal answers an `after` past the end of
+  the shell now under that name, which is another shell. A plain open that starts one says
+  `started: true`. So a shell that died with its worker is not put back by a phone's own timer.
 - A shell that leaves by itself (`exit`) is reaped at once: its end is sent after its last output,
   and its place, its threads and its sender are freed without waiting for a close.
-- A shell ends with its session (`session/close`, `session/delete`, or its worker's exit) and
-  with the daemon (a stop, or an upgrade that hands the socket on).
+- A shell ends with its session (`session/close`, `session/delete`, its worker's exit, or the
+  daemon dropping a session entry no client confirmed) and with the daemon (a stop, or an upgrade
+  that hands the socket on).
   Ending it hangs up every process whose session is the shell's, waits 300 ms, then kills them:
   the shell, its job in front and its jobs behind (`&`, `nohup`), whether or not they ignore a
   hangup. The list is `/proc` on Linux and `ps` on macOS, read by session id. Only a process that
@@ -61,7 +64,10 @@ can attach to a session by resuming it.
   is the same shell. It opens again every five seconds to read on, since a new
   connection is sent a shell's output only once it asks. Lost output is drawn as a row: "[… 41
   bytes of output were not kept: the host keeps a terminal's last 256 KiB for a client that is
-  away or slow]". When the shell has ended the tab says "[the shell ended on the host; press a key
+  away or slow]"; output this client itself let go, past the 256 frames it holds unread, is said
+  as its own: "[… 40 bytes of output were dropped here: this client fell more than 256 frames
+  behind the host, the most it holds unread]". An attach that reads on names no size, and one
+  answered from a byte before those drawn is another shell. When the shell has ended the tab says "[the shell ended on the host; press a key
   for a new one]" and starts nothing; the next key starts one, drawn under "[the shell ended; this
   is a new one]", and that key is not typed into it. A hand-off tab's command is not typed for the
   person on a far host yet: the tab opens a plain shell.

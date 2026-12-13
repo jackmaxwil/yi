@@ -144,13 +144,17 @@ impl Seen {
             params["seq"].as_u64().ok_or("no seq")?,
             params["gap"].as_u64(),
         );
-        if seq != self.next + gap.unwrap_or(0) {
+        if seq > self.next + gap.unwrap_or(0) {
             return Err(format!("output at {seq} after {} with gap {gap:?}", self.next).into());
         }
+        // An attach again may send once more what an earlier one already sent: it is kept once.
         let data = bytes(params["data"].as_str().ok_or("no data")?);
-        self.next = seq + data.len() as u64;
+        let fresh = data
+            .get((self.next.max(seq) - seq) as usize..)
+            .unwrap_or_default();
+        self.next = self.next.max(seq + data.len() as u64);
         self.gap += gap.unwrap_or(0);
-        self.out.extend(data);
+        self.out.extend(fresh);
         self.ended |= params["ended"] == true;
         Ok(())
     }
@@ -402,8 +406,8 @@ fn a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it() -> TestR
     Ok(())
 }
 
-/// Dies with a shell one client cannot pick up from another, a size that does not follow the
-/// last resize, or a shared shell taken away when one device is unpaired: a client on the
+/// Dies with a shell one client cannot pick up from another, a size an attach that reads on
+/// resets, or a shared shell taken away when one device is unpaired: a client on the
 /// host's own socket finds the device's shell, both read it, and it outlives the unpairing.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
@@ -419,21 +423,18 @@ fn a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unp
     let resume = json!({"sessionId": host.session, "cwd": host.root});
     local.request("r", "session/resume", resume)?;
     let named = json!({"sessionId": host.session, "terminalId": terminal});
-    let mut wide = named.clone();
-    (wide["cols"], wide["rows"]) = (json!(100), json!(30));
-    let found = local.request("o", "_yi/pty_open", wide)?;
+    let found = local.request("o", "_yi/pty_open", named.clone())?;
     let same = json!({"terminalId": terminal, "seq": 0});
     assert_eq!(found["result"], same, "found, not started");
-    let mut narrow = named.clone();
-    (narrow["cols"], narrow["rows"]) = (json!(50), json!(20));
-    let resized = ask(
-        &mut host.device,
-        &mut seen,
-        &terminal,
-        "_yi/pty_resize",
-        narrow,
-    )?;
+    let mut wide = named.clone();
+    (wide["cols"], wide["rows"]) = (json!(100), json!(30));
+    let resized = local.request("z", "_yi/pty_resize", wide)?;
     assert_eq!(resized["result"], json!({}), "{resized}");
+    // The device comes back to read on, as its timer does, naming the size it last had.
+    let mut back = named.clone();
+    (back["after"], back["cols"], back["rows"]) = (json!(seen.next), json!(50), json!(20));
+    let again = ask(&mut host.device, &mut seen, &terminal, "_yi/pty_open", back)?;
+    assert_eq!(again["result"]["terminalId"], terminal.as_str(), "{again}");
     let line = "stty size > size; echo $$ > local.pid; echo shared-$((6*7))\n";
     let mut typed = named.clone();
     typed["data"] = json!(base64(line.as_bytes()));
@@ -445,8 +446,8 @@ fn a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unp
     );
     let size = std::fs::read_to_string(host.root.join("size"))?;
     assert_eq!(
-        size, "20 50\n",
-        "the size is the last one sent, by either client"
+        size, "30 100\n",
+        "an attach that reads on left the last resize alone"
     );
     read_on(&mut host, &mut seen, &terminal, |seen| {
         seen.text().contains("shared-42")

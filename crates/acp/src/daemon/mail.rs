@@ -60,6 +60,7 @@ impl Supervisor {
         entry.headless = false;
         if provisional {
             self.sessions.remove(&id);
+            self.pty_sweep();
         }
         let error = frame.pointer("/error/message").and_then(Value::as_str);
         let why = format!(

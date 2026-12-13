@@ -870,8 +870,7 @@ impl Supervisor {
             entry.attached.remove(&client);
             turns::forget(entry, client);
         }
-        self.sessions
-            .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
+        self.drop_unconfirmed();
         let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
             .extract_if(|_, request| request.client == client)
             .collect();

@@ -13,8 +13,8 @@ pub const PTY_METHOD: &str = "_yi/pty";
 /// The words in the refusal of an open that reads on from a shell the host no longer runs.
 pub const PTY_ENDED: &str = "has ended on the host";
 
-/// Params of the four `_yi/pty_*` verbs. Open with a `terminalId` the device holds attaches to
-/// that shell, from byte `after` on if given, and then starts none; `data` is input in base64.
+/// Params of the four `_yi/pty_*` verbs. Open with a `terminalId` the session holds attaches to
+/// that shared shell, from byte `after` on if given, and then starts none; `data` is base64.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPtyParams {

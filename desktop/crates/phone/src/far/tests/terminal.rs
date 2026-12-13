@@ -6,6 +6,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -221,7 +222,7 @@ fn output_that_never_came_is_said_in_a_row_and_a_replay_draws_nothing_twice() ->
         table.is_some_and(|t| *t.status() == FeedStatus::Offline)
     })?;
     let shown = tab.screen.text();
-    let cut = "[… 41 bytes of output were not kept: the host keeps a terminal's last 256 KiB";
+    let cut = "[… 41 bytes of output were dropped here: this client fell more than 256 frames";
     assert!(shown.contains(cut), "{shown}");
     assert!(
         !shown.contains("host-42"),
@@ -259,6 +260,11 @@ fn a_shell_that_ended_is_replaced_only_on_a_key_and_said_as_new() -> Check {
         [false, true],
         "one open, one that reads on, then none"
     );
+    let reads_on = before
+        .iter()
+        .find(|call| call["params"].get("after").is_some());
+    let sized = reads_on.map(|call| call["params"].get("cols").or(call["params"].get("rows")));
+    assert_eq!(sized, Some(None), "an attach that reads on names no size");
     tab.cmds.send(SourceCmd::Input(b"rm -rf x\n".to_vec()))?;
     tab.until("the new shell is said", |screen, model| {
         let table = model.tables.get(TERMINAL.instance(TAB));
@@ -276,5 +282,52 @@ fn a_shell_that_ended_is_replaced_only_on_a_key_and_said_as_new() -> Check {
         !typed,
         "the key that asked for a new shell was typed into it"
     );
+    Ok(())
+}
+
+/// Dies with a tab that reads on into another shell under its name: the host answers a read-on
+/// attach from a byte before those drawn, so the tab says the shell ended and draws no more.
+#[test]
+fn a_read_on_answered_from_an_earlier_byte_is_another_shell_and_said_as_ended() -> Check {
+    let mut tab = tab(&[0, 1, 2], false)?;
+    tab.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    tab.cmds.send(SourceCmd::Input(b"x".to_vec()))?;
+    tab.until("the host's output is drawn", |screen, _| {
+        screen.contains("host-42")
+    })?;
+    tab.until("the timer's attach finds another shell", |screen, model| {
+        let table = model.tables.get(TERMINAL.instance(TAB));
+        let offline = table.is_some_and(|t| *t.status() == FeedStatus::Offline);
+        offline && screen.contains(far::ENDED_ROW.trim())
+    })?;
+    let calls: Vec<Value> = tab.heard.try_iter().collect();
+    let read_on = calls
+        .iter()
+        .find(|call| call["params"].get("after").is_some());
+    let after = read_on.and_then(|call| call["params"]["after"].as_u64());
+    assert_eq!(
+        after,
+        Some(61),
+        "it read on from the 61 bytes drawn; the host answered byte 0"
+    );
+    Ok(())
+}
+
+/// Dies with this client's own dropped frames blamed on the host: of 100 bytes missing before a
+/// frame, the 60 the host says it no longer keeps and the 40 that never arrived get a row each.
+#[test]
+fn the_hosts_gap_and_this_clients_own_drop_are_each_said_as_what_they_are() -> Check {
+    let screen = Screen::new(24, 80);
+    let (sender, _inbox) = inbox(|| {});
+    let out = sender.feed(TERMINAL.instance(TAB));
+    let (drawn, ended) = (AtomicU64::new(0), AtomicBool::new(false));
+    let frame = serde_json::json!({"terminalId": "tab-3", "seq": 100, "data": "", "gap": 60});
+    far::draw(&frame, "tab-3", &screen, (&drawn, &ended), &out)?;
+    let shown = screen.text();
+    let kept = "[… 60 bytes of output were not kept: the host keeps a terminal's last 256 KiB";
+    let dropped = "[… 40 bytes of output were dropped here: this client fell more than 256 frames";
+    assert!(shown.contains(kept), "{shown}");
+    assert!(shown.contains(dropped), "{shown}");
+    assert_eq!(drawn.load(Ordering::Relaxed), 100);
     Ok(())
 }

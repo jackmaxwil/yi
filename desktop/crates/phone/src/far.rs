@@ -457,6 +457,14 @@ pub fn gap_row(lost: u64) -> String {
     )
 }
 
+/// The row a terminal shows where this client itself let output go, in the words of a cut.
+pub fn drop_row(lost: u64) -> String {
+    format!(
+        "\r\n[… {lost} bytes of output were dropped here: this client fell more than 256 frames \
+         behind the host, the most it holds unread]\r\n"
+    )
+}
+
 /// What a far tab knows of its shell on the host.
 #[derive(Clone)]
 enum Shell {
@@ -536,16 +544,26 @@ pub fn terminal(
             },
         };
         let after = drawn.load(Ordering::Relaxed);
-        let mut asked = json!({"terminalId": id, "cols": size.0, "rows": size.1});
-        if reads_on {
-            asked["after"] = Value::from(after);
-        }
-        match host.call(&session, PTY_OPEN, asked) {
+        // An attach that only reads on names no size: the shell is shared, and its size is
+        // whichever client last resized it.
+        let asked = match reads_on {
+            true => json!({"terminalId": id, "after": after}),
+            false => json!({"terminalId": id, "cols": size.0, "rows": size.1}),
+        };
+        let answer = host.call(&session, PTY_OPEN, asked);
+        let seq = |opened: &Value| opened.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        // A shell that starts before the bytes drawn is another one under the same name.
+        let other = reads_on && answer.as_ref().is_ok_and(|opened| seq(opened) < after);
+        match answer {
+            Ok(_) if other => {
+                screen.take(ENDED_ROW.as_bytes());
+                out.send(FeedEvent::Status(FeedStatus::Offline))?;
+                shell = Shell::Ended(session);
+            }
             Ok(opened) => {
                 let replaced = matches!(shell, Shell::Ended(_));
                 if replaced {
-                    let seq = opened.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                    drawn.store(seq, Ordering::Relaxed);
+                    drawn.store(seq(&opened), Ordering::Relaxed);
                     ended.store(false, Ordering::Relaxed);
                     screen.take(NEW_ROW.as_bytes());
                 }
@@ -605,7 +623,7 @@ fn send(
 
 /// Draws one `_yi/pty` frame of the shell `id`: bytes already drawn are skipped, bytes that
 /// never came are said in a row, and a shell that ended leaves its `shell` row as `pty` does.
-fn draw(
+pub(super) fn draw(
     frame: &Value,
     id: &str,
     screen: &Screen,
@@ -625,8 +643,19 @@ fn draw(
         return Ok(());
     };
     let had = drawn.load(Ordering::Relaxed);
-    if seq > had {
-        screen.take(gap_row(seq.saturating_sub(had)).as_bytes());
+    // What the host says it no longer keeps is the host's gap; any more missing never reached
+    // this client, whose listener holds 256 frames and drops the rest.
+    let missing = seq.saturating_sub(had);
+    let kept_out = frame
+        .get("gap")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(missing);
+    if kept_out > 0 {
+        screen.take(gap_row(kept_out).as_bytes());
+    }
+    if missing > kept_out {
+        screen.take(drop_row(missing.saturating_sub(kept_out)).as_bytes());
     }
     let skip = usize::try_from(had.saturating_sub(seq)).unwrap_or(usize::MAX);
     screen.take(bytes.get(skip..).unwrap_or_default());

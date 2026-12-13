@@ -35,10 +35,11 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   `_yi/pty {sessionId, terminalId, seq, data, gap?, ended?}`, `seq` counting the shell's bytes. It
   is the person's shell, outside the sandbox, and no tool: the agent cannot open, read or type
   into it. A shell is shared: every client attached to the session that names the same
-  `terminalId` reads and types into the one shell, sized by whichever resized last. A dropped link
+  `terminalId` reads and types into the one shell, sized by the last `_yi/pty_resize` (an open that finds it
+  running resizes nothing). A dropped link
   leaves it running; open again with the same `terminalId` and `after` to read on, and a `gap`
   says how many bytes fell out of the 256 KiB the host keeps. An open with `after` never starts a
-  shell: if that one has ended it is refused, and a plain open starts another and says `started`.
+  shell: if that one has ended, or `after` is past its end, it is refused, and a plain open starts another and says `started`.
   Refused too: a client not attached to the session (resume it first), and one more shell than 4
   a session or 32 on the host (close one). Closing or deleting the session, its worker exiting or
   stopping the daemon ends the shells and every job they started; `yi daemon unpair <device>` cuts

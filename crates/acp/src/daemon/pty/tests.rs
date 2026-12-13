@@ -339,3 +339,68 @@ async fn unpairing_a_device_leaves_the_sessions_shells_running() -> Check {
     assert_eq!(held(&supervisor), ["loose/t1", "pinned/t2"]);
     Ok(())
 }
+
+/// Dies with a shared shell resized by a client that only came back to read: after one client
+/// sizes it 100 by 30, another's open that reads on, naming its own size, leaves it 100 by 30.
+#[tokio::test]
+async fn an_open_that_finds_the_shell_leaves_its_size_as_the_last_resize() -> Check {
+    let mut supervisor = supervisor_with_rows();
+    for (client, origin) in [(7, Origin::Peer("phone".to_owned())), (8, Origin::Local)] {
+        supervisor.origins.insert(client, origin);
+        if let Some(entry) = supervisor.sessions.get_mut("loose") {
+            entry.attached.insert(client);
+        }
+    }
+    hold(&mut supervisor, "loose", "t1")?;
+    let sized = asked(
+        &mut supervisor,
+        8,
+        "_yi/pty_resize",
+        json!({"cols": 100, "rows": 30}),
+    )?;
+    assert_eq!(sized["result"], json!({}), "{sized}");
+    let back = json!({"after": 0, "cols": 50, "rows": 20});
+    let found = asked(&mut supervisor, 7, "_yi/pty_open", back)?;
+    assert_eq!(found["result"]["terminalId"], "t1", "{found}");
+    let open = lock(&supervisor.terminals.open);
+    let terminal = open.get(&key("loose", "t1")).ok_or("no shell")?;
+    let size = rustix::termios::tcgetwinsize(&terminal.master).map_err(|e| e.to_string())?;
+    assert_eq!((size.ws_col, size.ws_row), (100, 30));
+    Ok(())
+}
+
+/// Dies with a client reading on into a different shell that took the old one's name: a byte
+/// past the shell's end is refused as an ended shell, and its very end is still read on from.
+#[tokio::test]
+async fn a_read_on_from_past_the_shells_end_is_refused_as_ended() -> Check {
+    let mut supervisor = supervisor_with_rows();
+    supervisor.origins.insert(7, Origin::Local);
+    hold(&mut supervisor, "loose", "t1")?;
+    if let Some(terminal) = lock(&supervisor.terminals.open).get(&key("loose", "t1")) {
+        lock(&terminal.shared.state).take(b"0123456789");
+    }
+    let past = asked(&mut supervisor, 7, "_yi/pty_open", json!({"after": 11}))?;
+    assert_eq!(past["error"]["code"], -32002, "{past}");
+    let said =
+        "terminal \"t1\" has ended on the host; open it without `after` to start a new shell";
+    assert_eq!(why(&past), said);
+    let at_end = asked(&mut supervisor, 7, "_yi/pty_open", json!({"after": 10}))?;
+    assert_eq!(at_end["result"], json!({"terminalId": "t1", "seq": 10}));
+    Ok(())
+}
+
+/// Dies with a shell orphaned on a session the daemon forgot: a row a resume invented goes with
+/// its last client, and its shell goes with it, while a kept session's shell stays.
+#[tokio::test]
+async fn a_session_entry_the_daemon_drops_takes_its_shells() -> Check {
+    let mut supervisor = supervisor_with_rows();
+    let mut invented = super::super::SessionEntry::provisional("/repo".to_owned());
+    invented.attached.insert(7);
+    supervisor.sessions.insert("invented".to_owned(), invented);
+    hold(&mut supervisor, "invented", "t1")?;
+    hold(&mut supervisor, "loose", "t1")?;
+    supervisor.handle_client_closed(7).await;
+    assert!(!supervisor.sessions.contains_key("invented"));
+    assert_eq!(held(&supervisor), ["loose/t1"]);
+    Ok(())
+}
