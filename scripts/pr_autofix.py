@@ -5423,12 +5423,13 @@ def sdk_fix_selfcheck(tmp, given):
 
 def recipe_selfcheck(tree, path):
     """This justfile's own `desktop` recipe over a scratch tree that changed nothing the app builds from: it skips,
-    and `always` runs the app's gate. The needs script and the app's justfile are stand-ins; the recipe is the real one."""
+    and `always` runs the app's gate. The needs script and the app's justfile are stand-ins; the recipe and its scope are real."""
     git = lambda *a: sh(tree, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
     (tree / "scripts").mkdir(parents=True)
     (tree / "desktop").mkdir()
     shutil.copy(ROOT / "justfile", tree / "justfile")
-    (tree / "scripts/py.sh").write_text("#!/bin/sh\necho python3\n")
+    shutil.copy(ROOT / "scripts/lane_scope.py", tree / "scripts/lane_scope.py")
+    (tree / "scripts/py.sh").write_text(f"#!/bin/sh\necho {sys.executable}\n")
     (tree / "scripts/lane_needs.sh").write_text("#!/bin/sh\necho needs met\n")
     (tree / "desktop/justfile").write_text("gate:\n    @echo the app gate ran\n")
     for script in ("scripts/py.sh", "scripts/lane_needs.sh"):
@@ -5437,7 +5438,7 @@ def recipe_selfcheck(tree, path):
     said = {word: subprocess.run(["just", "desktop", *word.split()], cwd=tree, capture_output=True, text=True, env={**scrubbed(), "PATH": path})
             for word in ("", "always")}
     plain, forced = (said[word].stdout + said[word].stderr for word in ("", "always"))
-    if "nothing the app builds from changed" not in plain or "the app gate ran" in plain or "the app gate ran" not in forced or said["always"].returncode:
+    if "desktop: skip" not in plain or "the app gate ran" in plain or "the app gate ran" not in forced or said["always"].returncode:
         return [f"`just desktop` on an unchanged tree said {plain[-160:]!r} and `just desktop always` said {forced[-160:]!r}"]
     return []
 

@@ -80,6 +80,8 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
     std::fs::create_dir_all(ws.join("secret"))?;
     std::fs::write(ws.join("notes.txt"), "notes\n")?;
     std::fs::write(ws.join("secret/key.txt"), "hunter2\n")?;
+    std::fs::create_dir_all(root.join("home/.yi"))?;
+    std::fs::write(root.join("home/.yi/daemon.worker.log"), "one\n")?;
     let parent = wired(&root, Wall::default(), None);
     let reader = Wall {
         deny_write: vec![ws.clone()],
@@ -111,6 +113,22 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
             assert_eq!(secret?.text, "hunter2\n", "{role}");
             assert_eq!(listed.text, "secret/\nnotes.txt", "{role}");
         }
+        // The host's log, containers and services are a paired client's panes: its read opens
+        // them in every role, and the model's own read of them is refused by the same resolver.
+        for address in ["log://worker", "docker://containers", "service://yi"] {
+            client.at(address)?;
+            let own = client.resolver.fetch(&address.parse()?);
+            let refused = own.err().ok_or("the model's read was served")?.to_string();
+            assert!(
+                refused.contains("served to a paired client only"),
+                "{role}: {refused}"
+            );
+        }
+        let log = client.at("log://worker")?.text;
+        assert_eq!(
+            log, "log worker · daemon.worker.log · 4 bytes\none\n",
+            "{role}"
+        );
     }
     Ok(())
 }
