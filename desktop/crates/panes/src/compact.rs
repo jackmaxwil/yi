@@ -157,6 +157,10 @@ impl Look<'_> {
 /// Shows the panel of `kind`, which fills the window and takes its place in the bar. With no
 /// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    // New chat is drawn over the narrow view: a panel pressed there leaves it to be seen.
+    if kind != PaneKind::Chat {
+        shown::leave(win);
+    }
     record(win, kind);
     let about = win.hub.try_borrow().ok().and_then(|hub| {
         let grid = &hub.model.grid;
@@ -254,8 +258,10 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         .any(|kind| look.news(*kind));
     let on_all = look.kept.screen == Screen::All;
     let dot = (news && !on_all).then_some(tokens.accent);
-    let all = bar_button(look, ("all", "All"), &ALL, on_all, dot)
-        .on_press(|win: &mut Win| screen(win, Screen::All));
+    let all = bar_button(look, ("all", "All"), &ALL, on_all, dot).on_press(|win: &mut Win| {
+        shown::leave(win);
+        screen(win, Screen::All);
+    });
     col()
         .key(format!("{KEY}.bar"))
         .role("tablist")

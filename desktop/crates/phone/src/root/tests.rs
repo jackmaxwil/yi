@@ -412,6 +412,24 @@ fn a_phone_draws_no_key_chords() -> Check {
     Ok(())
 }
 
+/// Dies with the bar dead under New chat: a press on All or a panel changed the narrow view
+/// behind New chat, which kept the screen.
+#[test]
+fn the_bar_under_new_chat_opens_what_it_names() -> Check {
+    let mut phone = idle();
+    phone.answer(Ok(()))?;
+    phone.rect("new-chat.composer.input")?;
+    phone.press("narrow.bar.all")?;
+    phone.rect("narrow.all.new")?;
+    assert!(
+        phone.rect("new-chat.composer.input").is_err(),
+        "All, not New chat"
+    );
+    phone.press("narrow.all.new")?;
+    phone.rect("new-chat.composer.input")?;
+    Ok(())
+}
+
 /// Dies with no way back to New chat once a conversation is open: the list's New row sat past
 /// its last session, and the bar's Chat went back to the conversation.
 #[test]
