@@ -20,12 +20,6 @@ _yi() {
                 return
             fi
             ;;
-        daemon)
-            if [[ $COMP_CWORD == 2 ]]; then
-                COMPREPLY=($(compgen -W 'pair unpair' -- "$word"))
-                return
-            fi
-            ;;
         worker)
             if [[ $COMP_CWORD == 2 ]]; then
                 COMPREPLY=($(compgen -W 'replace' -- "$word"))
@@ -34,7 +28,7 @@ _yi() {
             ;;
         daemon)
             if [[ $COMP_CWORD == 2 ]]; then
-                COMPREPLY=($(compgen -W 'send status upgrade remove checkout' -- "$word"))
+                COMPREPLY=($(compgen -W 'pair unpair send status upgrade remove checkout' -- "$word"))
                 return
             fi
             ;;
