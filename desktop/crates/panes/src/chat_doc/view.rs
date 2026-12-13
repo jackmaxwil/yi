@@ -683,6 +683,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         stopping: crate::chat::composer::stopping(pane, thread),
         rewrite: pane.state(),
         search: crate::chat::composer::history::line(pane),
+        unattached: None,
         form: Form::Reading { gap: 10.0 },
         send: Send::Prompt,
     };

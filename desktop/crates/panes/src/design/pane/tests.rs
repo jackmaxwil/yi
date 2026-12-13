@@ -437,7 +437,7 @@ fn a_marked_region_wears_its_number_and_its_note_and_goes_with_the_prompt() -> C
         "no label at rest"
     );
     let hub = rt.state.hub.try_borrow()?;
-    let blocks = yd_core::address::attach::blocks(&hub.model.attached.things);
+    let blocks = yd_core::address::attach::blocks(&hub.model.attached);
     let said = blocks.first().map(ToString::to_string).unwrap_or_default();
     for part in [
         "ci-ubuntu · detail-front.png row",

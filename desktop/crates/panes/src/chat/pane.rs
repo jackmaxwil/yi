@@ -645,6 +645,9 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         rewrite: pane.state(),
         search: crate::chat::composer::history::line(pane),
+        unattached: pane
+            .state::<crate::chat::composer::Unattached>()
+            .and_then(|u| u.0.as_deref()),
         form: Form::Pane,
         send: Send::Prompt,
     }

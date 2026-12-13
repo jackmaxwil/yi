@@ -43,6 +43,16 @@ pub const COMMANDS: &[Command] = &[
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Attached {
     pub things: Vec<Thing>,
+    /// The image bytes a thing of `things` carries, by its address.
+    pub inline: Vec<(Address, Inline)>,
+}
+
+/// An image a prompt carries whole, base64 in an ACP image block, so a host that cannot open
+/// this machine's files still reads it: a phone's photo sent to a far host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inline {
+    pub mime: String,
+    pub data: String,
 }
 
 impl Attached {
@@ -62,6 +72,8 @@ impl Attached {
 pub enum AttachMsg {
     /// Attach it, or take it off if it is already attached.
     Toggle(Thing),
+    /// Attach it with the image it carries whole, unless it is attached already.
+    Inline(Thing, Inline),
     Clear,
 }
 
@@ -69,11 +81,23 @@ pub enum AttachMsg {
 pub fn step(attached: &mut Attached, change: AttachMsg) -> Vec<Effect> {
     match change {
         AttachMsg::Toggle(thing) => match attached.number(&thing.address) {
-            Some(_) => attached.things.retain(|t| t.address != thing.address),
+            Some(_) => {
+                attached.things.retain(|t| t.address != thing.address);
+                attached.inline.retain(|(at, _)| *at != thing.address);
+            }
             None if attached.is_full() => {}
             None => attached.things.push(thing),
         },
-        AttachMsg::Clear => attached.things.clear(),
+        AttachMsg::Inline(thing, image) => {
+            if attached.number(&thing.address).is_none() && !attached.is_full() {
+                attached.inline.push((thing.address.clone(), image));
+                attached.things.push(thing);
+            }
+        }
+        AttachMsg::Clear => {
+            attached.things.clear();
+            attached.inline.clear();
+        }
     }
     Vec::new()
 }
@@ -106,11 +130,18 @@ fn capped(text: &str) -> String {
     format!("{kept}\n[…] kept {kept_len} of {total} bytes of this thing (cap 8 KiB a thing)")
 }
 
-/// What the attached things add to a prompt: a file or lines as a link Yi's server reads, else
-/// its name and excerpt. Incident: the model read a `yi://` address as a path and gave up.
-pub fn blocks(attached: &[Thing]) -> Vec<Value> {
+/// What attached things add: an image whole, a file or lines as a link the server reads, else name
+/// and excerpt. Incident: the model read a `yi://` address as a path and gave up.
+pub fn blocks(attached: &Attached) -> Vec<Value> {
     let mut blocks = Vec::new();
-    for thing in attached {
+    for thing in &attached.things {
+        let inline = attached.inline.iter().find(|(at, _)| *at == thing.address);
+        if let Some((_, image)) = inline {
+            let named = format!("\nAttached: {}\n", thing.label);
+            blocks.push(json!({"type": "image", "mimeType": image.mime, "data": image.data}));
+            blocks.push(json!({"type": "text", "text": named}));
+            continue;
+        }
         let excerpt = thing.excerpt.as_deref().map(capped);
         if matches!(thing.kind(), Kind::File | Kind::Lines) {
             let (path, part) = (thing.address.id(), thing.address.part_text());
@@ -250,7 +281,7 @@ mod tests {
         for each in [&lines, &file, &alert, &thread] {
             toggle(&mut model, each);
         }
-        let sent = blocks(&model.attached.things);
+        let sent = blocks(&model.attached);
         let want = json!([
             {"type": "resource_link", "uri": "src/middleware/rate_limit.rs#L13-L20",
                 "name": "rate_limit.rs lines 13–20"},
@@ -269,7 +300,10 @@ mod tests {
         // 4,097 two-byte letters: the cap falls in the middle of the last one kept.
         let long = "é".repeat(MAX_EXCERPT / 2 + 1);
         let log = thing("yi://log-line/a1", "log line · a1", Some(&long))?;
-        let sent = blocks(&[log]);
+        let sent = blocks(&Attached {
+            things: vec![log],
+            inline: Vec::new(),
+        });
         let text = sent
             .first()
             .and_then(|block| block["text"].as_str())
@@ -289,7 +323,10 @@ mod tests {
     #[test]
     fn a_pane_that_sends_no_words_says_only_its_name_reached_the_prompt() -> Check {
         let code = thing("yi://pane/3", "pane · Code", None)?;
-        let sent = blocks(&[code]);
+        let sent = blocks(&Attached {
+            things: vec![code],
+            inline: Vec::new(),
+        });
         let text = sent
             .first()
             .and_then(|block| block["text"].as_str())
@@ -299,6 +336,32 @@ mod tests {
             "\nAttached: pane · Code\nOnly this pane's name reached this prompt: the app does \
              not send what it shows as text.\n"
         );
+        Ok(())
+    }
+
+    /// Incident: a phone sent its photo as a path the far host could not open.
+    #[test]
+    fn an_image_carried_whole_goes_as_an_image_block_and_leaves_with_its_thing() -> Check {
+        let mut model = Model::default();
+        let photo = thing("yi://file/var/mobile/picked/1a.jpeg", "IMG_0042.jpeg", None)?;
+        let image = Inline {
+            mime: "image/jpeg".to_owned(),
+            data: "/9j/4AAQ".to_owned(),
+        };
+        let inline = AttachMsg::Inline(photo.clone(), image);
+        step_model(&mut model, Msg::Attach(inline.clone()));
+        step_model(&mut model, Msg::Attach(inline));
+        let want = json!([
+            {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQ"},
+            {"type": "text", "text": "\nAttached: IMG_0042.jpeg\n"},
+        ]);
+        assert_eq!(
+            Value::Array(blocks(&model.attached)),
+            want,
+            "once, by its bytes, no path"
+        );
+        toggle(&mut model, &photo);
+        assert_eq!(model.attached, Attached::default(), "its bytes go with it");
         Ok(())
     }
 }

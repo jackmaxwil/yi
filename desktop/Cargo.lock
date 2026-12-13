@@ -4997,6 +4997,7 @@ dependencies = [
 name = "yd-panes"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "rune",
  "rune-kit",
  "rune-psychoscript",

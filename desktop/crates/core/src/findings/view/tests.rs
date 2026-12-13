@@ -326,7 +326,11 @@ fn an_attached_finding_reaches_the_model_as_its_words_not_an_app_address() -> Ch
     let all = findings(&model, &ThreadId::new(THREAD), Scope::Thread);
     let underflow = all.iter().find(|f| f.title == "Stop the underflow");
     let address = underflow.ok_or("no underflow finding")?.address()?;
-    let sent = crate::address::attach::blocks(&[Thing::at(&model, address)]);
+    let things = vec![Thing::at(&model, address)];
+    let sent = crate::address::attach::blocks(&crate::address::attach::Attached {
+        things,
+        inline: Vec::new(),
+    });
     let text = sent
         .first()
         .and_then(|b| b["text"].as_str())

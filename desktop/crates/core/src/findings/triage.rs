@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::address::attach::Attached;
 use crate::address::thing::Thing;
 use crate::address::uri::Address;
 use crate::command::table::{Run, Target};
@@ -259,7 +260,7 @@ fn act_on(model: &mut Model, thread: &ThreadId, id: &FindingId, act: Act) -> Vec
     }
     let mut out = Vec::new();
     let at = model.wire.clock(model.now);
-    model.wire.run(&run, &[], at, &mut out);
+    model.wire.run(&run, &Attached::default(), at, &mut out);
     out.into_iter().map(Effect::Wire).collect()
 }
 

@@ -103,7 +103,7 @@ pub fn request(model: &mut Model, run: &Command) -> Vec<Effect> {
         return Vec::new();
     }
     let at = model.wire.clock(model.now);
-    model.wire.run(run, &model.attached.things, at, &mut out);
+    model.wire.run(run, &model.attached, at, &mut out);
     out.into_iter().map(Effect::Wire).collect()
 }
 

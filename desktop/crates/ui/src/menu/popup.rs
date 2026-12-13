@@ -1,7 +1,7 @@
 //! Rune's pop-up menus drawn in the window, where the platform shows none of its own: iOS
 //! answers [`rune::Tx::popup_menu`] with nothing at once, so a chip's picker never opened there.
 
-use rune::{El, PopupMenuRequest, Tx};
+use rune::{App, El, PopupMenuRequest, Tx};
 use rune_kit::{Menu, PopupRowMetrics};
 
 use crate::theme::look::{colour, kit};
@@ -14,8 +14,14 @@ const KEY: &str = "window.popup";
 #[derive(Default)]
 struct Open(Option<PopupMenuRequest>);
 
+/// Draws `app`'s pop-up menus in its window. The switch and the hook go together: either alone
+/// leaves every pop-up unseen.
+pub fn install(app: App<Win>) -> App<Win> {
+    app.in_window_popup_menus(true).on_popup_menu(open)
+}
+
 /// The app's `on_popup_menu` hook: the request is kept for [`layer`] to draw.
-pub fn open(win: &mut Win, request: PopupMenuRequest, _: &mut Tx) {
+fn open(win: &mut Win, request: PopupMenuRequest, _: &mut Tx) {
     if let Some(open) = win.local.get_mut::<Open>(None) {
         open.0 = Some(request);
     }

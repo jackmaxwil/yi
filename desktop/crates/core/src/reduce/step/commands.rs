@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::address::attach;
-use crate::address::thing::Thing;
+use crate::address::attach::Attached;
 use crate::address::uri::{Address, AddressError};
 use crate::command::table::{Command, Route, Run, Target};
 use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
@@ -122,7 +122,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// The blocks of a prompt: the words, then what each attached thing adds.
-fn blocks(text: &str, attached: &[Thing]) -> Vec<Value> {
+fn blocks(text: &str, attached: &Attached) -> Vec<Value> {
     let mut blocks = vec![json!({"type": "text", "text": text})];
     blocks.extend(attach::blocks(attached));
     blocks
@@ -165,7 +165,7 @@ impl Wire {
     pub(crate) fn run(
         &mut self,
         run: &Run,
-        attached: &[Thing],
+        attached: &Attached,
         at: Millis,
         out: &mut Vec<Request>,
     ) {
@@ -274,7 +274,7 @@ impl Wire {
         command: CommandId,
         thread: &ThreadId,
         text: Option<&str>,
-        attached: &[Thing],
+        attached: &Attached,
         at: Millis,
         out: &mut Vec<Request>,
     ) {
