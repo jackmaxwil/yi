@@ -632,6 +632,10 @@ async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     serialized into its brief and nothing else of this namespace reaches it.
     ``check`` makes a ``role="root"`` child a protocol child (a reader refuses it) — it owes a ``{"value": …, "discoveries":
     […]}`` answer, and ``result`` withholds that answer while the check is red.
+    ``host="build-box"`` (with ``role="root"``) runs the whole child on that machine as
+    ``ssh build-box yi acp ...``, at this session's checkout path, with that machine's own model
+    login; ``tokens``, ``deadline_s`` and this session's scope hold there, and ``fork``, ``tree``,
+    ``carry`` and ``check`` are refused with it. ``host="local"`` is this machine.
     ``deadline_s`` and ``tokens`` are the child's lease, drawn from this session's own: an
     ask past what is left here is refused with both numbers, never clamped, and a ``tokens``
     cap stops the child after the reply that crosses it, reading ``failed`` with
