@@ -169,6 +169,8 @@ pub enum Pick {
     NewThread,
     ShowWindows,
     StopAll,
+    /// Ends the app: closing its last window leaves it running behind this item.
+    Quit,
 }
 
 /// The one item's title and its menu.
@@ -186,7 +188,7 @@ fn row(menu: &mut Menu, title: String, pick: Pick) {
     // Return picks the row that allows: AppKit draws its key at the row's right.
     let made = match pick {
         Pick::Allow(..) => Row::Return { id, title },
-        Pick::Open(_) | Pick::NewThread | Pick::ShowWindows | Pick::StopAll => {
+        Pick::Open(_) | Pick::NewThread | Pick::ShowWindows | Pick::StopAll | Pick::Quit => {
             Row::Item { id, title }
         }
     };
@@ -268,6 +270,8 @@ pub fn menu(hub: &Hub) -> Menu {
         Pick::ShowWindows,
     );
     row(&mut menu, "Stop all agents".to_owned(), Pick::StopAll);
+    menu.rows.push(Row::Separator);
+    row(&mut menu, "Quit Yi   ⌘Q".to_owned(), Pick::Quit);
     menu
 }
 
@@ -352,6 +356,14 @@ pub fn pick(win: &mut Win, pick: &Pick) {
                     win,
                     Msg::Command(Route::Wire, Run::new(CANCEL).on(Target::Thing(address))),
                 );
+            }
+        }
+        Pick::Quit => {
+            // Any window's handle quits the whole app, the hidden main one's included.
+            if let Ok(hub) = win.hub.try_borrow()
+                && let Some((_, app)) = hub.wins.first()
+            {
+                app.quit();
             }
         }
     }
@@ -491,6 +503,8 @@ pub(crate) mod tests {
             "New thread   ⌘N",
             "Show all windows   ⌃⌘W",
             "Stop all agents",
+            "-",
+            "Quit Yi   ⌘Q",
         ];
         assert_eq!(titles(&menu), want);
         // The mockup's "Allow ↵": Return is the row's own key, not words in its title.

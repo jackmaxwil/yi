@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use snow::{Builder, HandshakeState, TransportState};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
-use yi_types::pairing::{KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode};
+use yi_types::pairing::{
+    KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode, hex,
+};
 pub use yi_types::pairing_wire::host_rendezvous;
 use yi_types::pairing_wire::{
     CONNECT_PROLOGUE, FRAME_MAX as FRAME, HKDF_INFO_PSK, HKDF_INFO_RENDEZVOUS, HKDF_SALT,
@@ -85,12 +87,19 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&staging, path)
 }
 
-pub fn paired(home: &Path) -> PairedClients {
-    let text = std::fs::read_to_string(paired_path(home)).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or(PairedClients {
-        version: 1,
-        ..Default::default()
-    })
+/// Invariant: an unreadable list is an error, not empty; the next save would drop every pin.
+pub fn paired(home: &Path) -> Result<PairedClients, String> {
+    let path = paired_path(home);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PairedClients {
+            version: 1,
+            ..Default::default()
+        }),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
@@ -101,7 +110,7 @@ fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
 
 /// `yi daemon unpair <name>`: false when no client of that name was paired.
 pub fn unpair(home: &Path, name: &str) -> Result<bool, String> {
-    let mut list = paired(home);
+    let mut list = paired(home)?;
     let gone = list.clients.remove(name).is_some();
     if gone {
         save_paired(home, &list)?;
@@ -148,10 +157,6 @@ fn expand(secret: &[u8], info: &'static [u8]) -> Result<[u8; 32], String> {
         .and_then(|okm| okm.fill(&mut out))
         .map_err(|_| "HKDF refused a 32-byte key".to_owned())?;
     Ok(out)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The relay id a pairing waits under: the code's public tag alone, so the relay learns no secret.
@@ -466,6 +471,9 @@ where
     let keys = keys(home, Side::Daemon)?;
     match (opener.split_first(), slot) {
         (Some((&OPEN_PAIR, [])), Slot::Pair(pairing, code)) => {
+            if let Err(why) = paired(home) {
+                return refuse(&mut stream, why).await;
+            }
             if let Err(why) = pairing.check(code, false) {
                 return refuse(&mut stream, why).await;
             }
@@ -474,7 +482,7 @@ where
             let (client, them) = tokio::time::timeout(HANDSHAKE, exchange)
                 .await
                 .map_err(|_| "the pairing handshake took too long".to_owned())??;
-            let mut list = paired(home);
+            let mut list = paired(home)?;
             let at = crate::daemon::now_ms();
             let entry = PairedClient {
                 key: client,
@@ -489,7 +497,10 @@ where
             let Ok(key) = <[u8; 32]>::try_from(key).map(NoiseKey) else {
                 return refuse(&mut stream, "a malformed key".to_owned()).await;
             };
-            let list = paired(home);
+            let list = match paired(home) {
+                Ok(list) => list,
+                Err(why) => return refuse(&mut stream, why).await,
+            };
             let Some((name, _)) = list.clients.iter().find(|(_, client)| client.key == key) else {
                 let why = format!(
                     "this device is not paired with {}; run `yi host pair` with a fresh code from the host",
@@ -792,8 +803,102 @@ mod tests {
         }
     }
 
-    /// Both halves of one pairing over an in-memory pipe, as the relay would join them under the
-    /// live code's tag, or the typed one's when none is live.
+    /// Host "forge" and the laptop half over one in-memory pipe, as the relay joins them.
+    async fn beside_host<L: std::future::Future>(
+        host_home: &Path,
+        slot: Slot<'_>,
+        laptop: impl FnOnce(DuplexStream) -> L,
+    ) -> (Result<Served, String>, L::Output) {
+        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
+        let forge = named("forge");
+        tokio::join!(host(host_end, host_home, slot, &forge), laptop(laptop_end))
+    }
+
+    /// Runs `before` once, ahead of the laptop's fifth frame: the hello the host waits on last.
+    struct BeforeHello<F: FnMut() + Unpin> {
+        inner: DuplexStream,
+        writes: usize,
+        before: Option<F>,
+    }
+
+    impl<F: FnMut() + Unpin> AsyncRead for BeforeHello<F> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    impl<F: FnMut() + Unpin> AsyncWrite for BeforeHello<F> {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.writes == 4
+                && let Some(mut before) = self.before.take()
+            {
+                before();
+            }
+            let wrote = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+            if matches!(wrote, std::task::Poll::Ready(Ok(_))) {
+                self.writes = self.writes.saturating_add(1);
+            }
+            wrote
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpair_made_during_a_pairing_is_not_undone_by_its_save() -> TestResult {
+        let (host_home, laptop_home) = (home("race-host")?, home("race-laptop")?);
+        let desk = PairedClient {
+            key: keys(&home("race-desk")?, Side::Client)?.public,
+            paired_ms: 1,
+            extra: Default::default(),
+        };
+        let mut list = paired(&host_home)?;
+        list.clients.insert("desk".to_owned(), desk);
+        save_paired(&host_home, &list)?;
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (unpaired, laptop) = (host_home.clone(), named("laptop"));
+        let hooked = |inner| BeforeHello {
+            inner,
+            writes: 0,
+            before: Some(move || {
+                let _gone = unpair(&unpaired, "desk");
+            }),
+        };
+        let (served, joined) = beside_host(&host_home, Slot::Pair(&pairing, &code), |end| {
+            pair(hooked(end), &laptop_home, &code, &laptop)
+        })
+        .await;
+        assert!(matches!(served, Ok(Served::Paired(_))) && joined.is_ok());
+        let names: Vec<String> = paired(&host_home)?.clients.into_keys().collect();
+        assert_eq!(
+            names,
+            ["laptop"],
+            "the pairing's save brought back an unpaired client"
+        );
+        Ok(())
+    }
+
     async fn run_pairing(
         host_home: &Path,
         laptop_home: &Path,
@@ -803,13 +908,12 @@ mod tests {
         Result<Served, String>,
         Result<(PairHello, NoiseKey), String>,
     ) {
-        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
-        let (forge, laptop) = (named("forge"), named("laptop"));
+        let laptop = named("laptop");
         let waits = pairing.live().unwrap_or_else(|| typed.clone());
-        tokio::join!(
-            host(host_end, host_home, Slot::Pair(pairing, &waits), &forge),
-            pair(laptop_end, laptop_home, typed, &laptop),
-        )
+        beside_host(host_home, Slot::Pair(pairing, &waits), |end| {
+            pair(end, laptop_home, typed, &laptop)
+        })
+        .await
     }
 
     #[tokio::test]
@@ -822,11 +926,41 @@ mod tests {
         let (host_said, host_key) = paired_with?;
         assert_eq!(host_said.name, "forge");
         assert_eq!(host_key, keys(&host_home, Side::Daemon)?.public);
-        let pinned = paired(&host_home)
+        let pinned = paired(&host_home)?
             .clients
             .get("laptop")
             .map(|client| client.key);
         assert_eq!(pinned, Some(keys(&laptop_home, Side::Client)?.public));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_pin_list_refuses_the_pairing_and_is_not_overwritten() -> TestResult {
+        let (host_home, laptop_home) = (home("corrupt-host")?, home("corrupt-laptop")?);
+        let path = paired_path(&host_home);
+        std::fs::create_dir_all(host_home.join(".yi"))?;
+        std::fs::write(&path, "{\"version\": 1, \"clients\": {\"desk\"")?;
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (served, laptop) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(
+            served.is_err(),
+            "the host paired over a list it could not read"
+        );
+        assert!(
+            matches!(laptop, Err(ref why) if why.contains("paired.json")),
+            "the laptop was not told why: {laptop:?}"
+        );
+        let host_key = keys(&host_home, Side::Daemon)?.public;
+        let (_, joined) = beside_host(&host_home, Slot::Connect, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
+        assert!(matches!(joined, Err(ref why) if why.contains("paired.json")));
+        assert_eq!(
+            std::fs::read_to_string(&path)?,
+            "{\"version\": 1, \"clients\": {\"desk\""
+        );
         Ok(())
     }
 
@@ -842,7 +976,7 @@ mod tests {
             paired_with.is_err(),
             "the laptop believed a wrong code paired"
         );
-        assert!(paired(&host_home).clients.is_empty());
+        assert!(paired(&host_home)?.clients.is_empty());
         Ok(())
     }
 
@@ -885,12 +1019,11 @@ mod tests {
     -> TestResult {
         let (host_home, laptop_home) = (home("kk-host")?, home("kk-laptop")?);
         let host_key = keys(&host_home, Side::Daemon)?.public;
-        let (pairing, forge) = (Pairing::default(), named("forge"));
-        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
-        let (served, joined) = tokio::join!(
-            host(host_end, &host_home, Slot::Connect, &forge),
-            connect(laptop_end, &laptop_home, &host_key),
-        );
+        let pairing = Pairing::default();
+        let (served, joined) = beside_host(&host_home, Slot::Connect, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         assert!(
             matches!(served, Err(ref why) if why.contains("not paired")),
             "a stranger's key was admitted"
@@ -900,11 +1033,10 @@ mod tests {
         let code = pairing.mint()?;
         let (paired_now, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
         assert!(paired_now.is_ok());
-        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
-        let (served, joined) = tokio::join!(
-            host(host_end, &host_home, Slot::Connect, &forge),
-            connect(laptop_end, &laptop_home, &host_key),
-        );
+        let (served, joined) = beside_host(&host_home, Slot::Connect, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         let (Ok(Served::Admitted(name, mut at_host)), Ok(mut at_laptop)) = (served, joined) else {
             return Err("a paired key was refused".into());
         };
@@ -915,11 +1047,10 @@ mod tests {
         assert_eq!(&line, b"{\"jsonrpc\":\"2.0\"}\n");
 
         assert!(unpair(&host_home, "laptop")?);
-        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
-        let (served, _) = tokio::join!(
-            host(host_end, &host_home, Slot::Connect, &forge),
-            connect(laptop_end, &laptop_home, &host_key),
-        );
+        let (served, _) = beside_host(&host_home, Slot::Connect, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         assert!(served.is_err(), "an unpaired client still connected");
         Ok(())
     }
@@ -999,7 +1130,7 @@ mod tests {
             Some(format!("the host refused: {SPENT}"))
         );
         assert_eq!(pairing.note(), Some(SPENT));
-        assert!(paired(&host_home).clients.is_empty());
+        assert!(paired(&host_home)?.clients.is_empty());
         Ok(())
     }
 

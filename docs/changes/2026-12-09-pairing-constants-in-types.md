@@ -1,7 +1,7 @@
 ---
 issue: Closes #2833
 growth: +248 acp, the recorded-exchange replay test and its test seam (about 230 lines); weighed for deletion: a copy of the constants in the phone crate (refused, the two would drift) and a replay test in tests/ (refused, it needs the private key and code seams)
-raise: crate types +68, crate acp +248, tests +48, comments +7
+raise: crate types +65, crate acp +248, tests +48, comments +7
 shares: #2822 this branch stands on its branch and edits pair.rs and relay.rs, which it adds
 shares: #2817 the pair.rs this edits is the one it adds, below #2822
 ---

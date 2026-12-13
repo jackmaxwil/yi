@@ -393,3 +393,40 @@ fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
     assert_eq!(left.count(), 0, "an ended child has no Stop");
     Ok(())
 }
+
+/// The child agent the window's focused pane shows, if it shows one.
+fn focused_child(runtime: &Runtime<Win>) -> Result<Option<String>, Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let pane = yd_ui::grid_view::view::focused(&hub, root::MAIN).ok_or("no focused pane")?;
+    let child = yd_panes::chat::pane::child::bound(&hub, pane);
+    Ok(child.map(|child| child.agent.as_str().to_owned()))
+}
+
+/// The terminal's Option-arrows: down to a child, across its siblings with wrap, up back.
+#[test]
+fn option_arrows_walk_from_the_thread_to_its_children_and_back() -> Check {
+    let mut runtime = runtime("shell/mockup")?;
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    assert_eq!(focused_child(&runtime)?, None);
+    let mut walk = Vec::new();
+    for key in [Key::Down, Key::Right, Key::Left, Key::Left, Key::Up] {
+        strike(&mut runtime, key, alt);
+        walk.push(focused_child(&runtime)?);
+    }
+    let agent = |n: u8| Some(format!("agent-{n}"));
+    assert_eq!(walk, [agent(1), agent(2), agent(1), agent(6), None]);
+    assert_eq!(
+        bound(&runtime)?,
+        1,
+        "a step across siblings takes the place of the pane it left"
+    );
+    // The composer takes keys first; with the keyboard in it Option-Down still opens a child.
+    let composer = pane_of(&runtime, "chat-", ".composer.input")?;
+    tap(&mut runtime, &format!("{composer}.composer.input"))?;
+    strike(&mut runtime, Key::Down, alt);
+    assert_eq!(focused_child(&runtime)?, agent(1));
+    Ok(())
+}

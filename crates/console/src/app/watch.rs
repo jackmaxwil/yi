@@ -91,7 +91,7 @@ impl App {
             return;
         }
         let (home, zone) = (self.state.focused_pane_id(), self.state.zone);
-        if self.open_watch(session, job).is_ok() {
+        if self.show_job(session, job, false).is_ok() {
             if let (Some(home), Some(tab)) = (home, self.state.tab_mut()) {
                 tab.layout.focus_pane(home);
             }
@@ -256,10 +256,9 @@ mod tests {
 mod auto {
     use super::*;
 
-    /// Dies with `console.autoWatch` off opening a pane, on opening none, or taking the keys.
-    #[test]
-    fn a_backgrounded_command_opens_a_quiet_watch_only_with_auto_watch_on()
-    -> Result<(), Box<dyn std::error::Error>> {
+    type Home = (App, PaneId, SessionId);
+
+    fn app_with_session() -> Result<Home, Box<dyn std::error::Error>> {
         let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
         let mut app = App::new("/r".to_owned(), theme);
         let home = app.state.focused_pane_id().ok_or("a pane")?;
@@ -269,10 +268,65 @@ mod auto {
             session: Some(session.clone()),
             chat: None,
         };
-        let moved = acp::SessionUpdate::ToolCallUpdate(
+        Ok((app, home, session))
+    }
+
+    fn backgrounded() -> acp::SessionUpdate {
+        acp::SessionUpdate::ToolCallUpdate(
             acp::ToolCallUpdate::new("c1").raw_output(json!({"job": 4, "backgrounded": true})),
+        )
+    }
+
+    fn watch_panes(app: &App) -> Vec<u64> {
+        (app.state.panes.values())
+            .filter_map(|pane| match &pane.content {
+                PaneContent::Terminal(pty) => pty.watching().map(|watch| watch.job),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeated_updates_reuse_the_watch() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, home, session) = app_with_session()?;
+        app.state.auto_watch = true;
+        app.absorb_job(&session, &backgrounded());
+        app.absorb_job(&session, &backgrounded());
+        assert_eq!(
+            watch_panes(&app),
+            [4],
+            "a repeated update duplicated the watch"
         );
-        app.absorb_job(&session, &moved);
+        assert_eq!(app.state.focused_pane_id(), Some(home));
+        Ok(())
+    }
+
+    /// Dies with the `console.autoWatch` row read by a wrong id, so the toggle does nothing.
+    #[test]
+    fn the_auto_watch_settings_row_turns_the_watch_on() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, home, session) = app_with_session()?;
+        let mut rows: Vec<serde_json::Value> = yi_types::settings::rows()
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        for row in &mut rows {
+            if row["id"] == "console.autoWatch" {
+                row["value"] = json!(true);
+            }
+        }
+        app.absorb_settings(home, false, &json!({"result": {"rows": rows}}));
+        assert!(app.state.auto_watch);
+        app.absorb_job(&session, &backgrounded());
+        assert_eq!(watch_panes(&app), [4]);
+        Ok(())
+    }
+
+    /// Dies with `console.autoWatch` off opening a pane, on opening none, or taking the keys.
+    #[test]
+    fn a_backgrounded_command_opens_a_quiet_watch_only_with_auto_watch_on()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, home, session) = app_with_session()?;
+        app.absorb_job(&session, &backgrounded());
         assert_eq!(app.state.panes.len(), 1, "off by default");
         app.state.auto_watch = true;
         let finished = acp::SessionUpdate::ToolCallUpdate(
@@ -284,12 +338,8 @@ mod auto {
             1,
             "a command that finished in the foreground"
         );
-        app.absorb_job(&session, &moved);
-        let watched = (app.state.panes.values()).find_map(|pane| match &pane.content {
-            PaneContent::Terminal(pty) => pty.watching().map(|watch| watch.job),
-            _ => None,
-        });
-        assert_eq!(watched, Some(4));
+        app.absorb_job(&session, &backgrounded());
+        assert_eq!(watch_panes(&app), [4]);
         assert_eq!(app.state.focused_pane_id(), Some(home), "the keys stay");
         Ok(())
     }

@@ -13,10 +13,12 @@ pub fn config_path(home: &Path) -> PathBuf {
     home.join(".yi/config.json")
 }
 
-/// The config as parsed, or `None` when it is missing or does not parse.
+/// The config as parsed, or `None` when it is missing; a file that does not parse gives what a
+/// start does on it, the last good copy, or `None` when that does not parse either.
 pub fn user_config(home: &Path) -> Option<yi_types::config::UserConfig> {
+    let parsed = |raw: String| yi_types::config::parse(&raw).ok().map(|(config, _)| config);
     let raw = std::fs::read_to_string(config_path(home)).ok()?;
-    yi_types::config::parse(&raw).ok().map(|(config, _)| config)
+    parsed(raw).or_else(|| parsed(std::fs::read_to_string(last_good_path(home)).ok()?))
 }
 
 fn read(path: &Path) -> Result<Value, String> {
@@ -88,7 +90,10 @@ pub fn open(home: &Path, name: &str, text: &str) -> Result<Vec<String>, String> 
     let read = std::fs::read_to_string(&path).map_err(|error| error.to_string());
     let parsed =
         read.and_then(|raw| yi_types::config::parse(&raw).map_err(|error| error.to_string()));
-    let (config, _) = parsed.map_err(|error| format!("{}: {error}", path.display()))?;
+    let config = match parsed {
+        Ok((config, _)) => config,
+        Err(error) => user_config(home).ok_or_else(|| format!("{}: {error}", path.display()))?,
+    };
     let apps = config.open.unwrap_or_default();
     let named: Vec<_> = apps.iter().filter(|app| app.name == name).collect();
     let app = match named.as_slice() {
@@ -174,15 +179,34 @@ pub fn write(home: &Path, edits: &[(Vec<&str>, Value)]) -> Result<PathBuf, Strin
     let mode = std::fs::metadata(&target).map_or(0o600, |meta| {
         std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777
     });
+    replace(dir, &target, &text, mode).map(|()| path)
+}
+
+pub fn last_good_path(home: &Path) -> PathBuf {
+    home.join(".yi/config.last-good.json")
+}
+
+/// Invariant: given only text that just loaded strictly, and written only when its bytes differ,
+/// so the copy dates from the last change; two starts at once each rename a whole file.
+pub fn keep_last_good(home: &Path, text: &str) -> Result<(), String> {
+    let shadow = last_good_path(home);
+    if std::fs::read(&shadow).is_ok_and(|kept| kept == text.as_bytes()) {
+        return Ok(());
+    }
+    let dir = shadow.parent().ok_or("config path has no parent")?;
+    replace(dir, &shadow, text, 0o600)
+}
+
+fn replace(dir: &Path, target: &Path, text: &str, mode: u32) -> Result<(), String> {
     let n = STAGED.fetch_add(1, Ordering::Relaxed);
     let staging = dir.join(format!(".config.json.{}.{n}", std::process::id()));
-    let written = stage(&staging, &text, mode)
-        .and_then(|()| std::fs::rename(&staging, &target))
+    let written = stage(&staging, text, mode)
+        .and_then(|()| std::fs::rename(&staging, target))
         .map_err(|error| format!("{}: {error}", target.display()));
     if written.is_err() {
         let _ = std::fs::remove_file(&staging);
     }
-    written.map(|()| path)
+    written
 }
 
 fn stage(staging: &Path, text: &str, mode: u32) -> std::io::Result<()> {

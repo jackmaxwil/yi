@@ -332,7 +332,7 @@ pub fn wire(
     wiring: &crate::wiring::RuntimeWiring,
     tools: &mut Vec<Arc<dyn Tool>>,
 ) {
-    let wait = WaitTool::new(session.heartbeat_service(), session.checker(&wiring.cwd));
+    let wait = WaitTool::new(session.heartbeat_service(), session.checker());
     tools.push(Arc::new(wait.holds(wiring.exits_idle || wiring.depth > 0)));
 }
 
@@ -349,7 +349,7 @@ mod tests {
     fn a_held_clock_wait_cut_short_says_it_is_not_met() -> Result<(), Box<dyn std::error::Error>> {
         let mut context = ToolContext::new(std::env::temp_dir());
         context.cancelled = Arc::new(|| true);
-        let checker = crate::goal::Checker::new(None, None, crate::wall::Wall::default());
+        let checker = crate::goal::Checker::new(None, crate::wall::Wall::default());
         let Value::Object(input) = json!({"on": "clock://in 2m", "hold": 300}) else {
             return Err("input is not an object".into());
         };

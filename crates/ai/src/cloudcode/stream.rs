@@ -24,12 +24,11 @@ pub(super) fn run_request(
     let headers = crate::request::merge_headers(
         crate::request::headers_for(
             model,
-            vec![
-                ("authorization", format!("Bearer {}", wire.api_key)),
-                ("content-type", "application/json".to_owned()),
-                ("user-agent", yi_oauth::antigravity::user_agent()),
-                ("accept", "text/event-stream".to_owned()),
-            ],
+            [
+                yi_oauth::clients::antigravity_headers(wire.api_key),
+                vec![("accept", "text/event-stream".to_owned())],
+            ]
+            .concat(),
         ),
         wire.extra.to_vec(),
     );

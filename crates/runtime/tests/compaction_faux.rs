@@ -29,6 +29,8 @@ fn tight_settings() -> Settings {
         enabled: true,
         reserve_tokens: Tokens(1_000),
         keep_recent_tokens: Tokens(10),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     }
 }
 
@@ -634,7 +636,7 @@ async fn compacts_past_a_ceiling(window: u64) -> Result<bool, Box<dyn Error>> {
     session
         .compactor()
         .ok_or("no compactor")?
-        .set_ceiling(Some(2_010));
+        .set_ceiling(Some(2_010), &faux_model(window));
     session.prompt("first requirement: keep the guardrails green")?;
     session.wait_idle().await;
     session.prompt("second ask with enough characters to keep recent")?;
@@ -688,7 +690,7 @@ async fn a_kept_tail_over_the_ceiling_compacts_once_not_on_every_request()
     session
         .compactor()
         .ok_or("no compactor")?
-        .set_ceiling(Some(2_010));
+        .set_ceiling(Some(2_010), &faux_model(100_000));
     session.attach_store(Arc::clone(&store))?;
     // The 8,000-character opening survives compaction verbatim: the tail it keeps is over the
     // 2,010-token ceiling on its own, and each live ask adds a few tokens to it.
@@ -721,7 +723,7 @@ async fn a_kept_tail_over_the_ceiling_compacts_once_not_on_every_request()
     resumed
         .compactor()
         .ok_or("no compactor")?
-        .set_ceiling(Some(2_010));
+        .set_ceiling(Some(2_010), &faux_model(100_000));
     resumed.attach_store(Arc::clone(&store))?;
     resumed.prompt("ten")?;
     resumed.wait_idle().await;
@@ -890,6 +892,7 @@ async fn a_request_that_is_not_due_assembles_nothing() -> Result<(), Box<dyn Err
             compacted: Arc::new(|| {}),
             failed: Arc::new(|_| {}),
             elided: Arc::new(|_| {}),
+            notice: Arc::new(|_| {}),
         },
     );
     let history = [reply_with_usage("small", 10, 20)];
@@ -1399,6 +1402,8 @@ async fn compaction_is_due_while_the_warm_summary_still_fits() -> Result<(), Box
         enabled: true,
         reserve_tokens: Tokens(2_000),
         keep_recent_tokens: Tokens(10),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     };
     let session = openrouter_session_with(port, WINDOW as u64, settings)?;
     for ask in ["ask ".repeat(1_500).as_str(), "go on", "go on", "go on"] {
@@ -2038,6 +2043,8 @@ async fn rescue(
         enabled: true,
         reserve_tokens: Tokens(1_000),
         keep_recent_tokens: Tokens(500),
+        threshold_below: Tokens(0),
+        ..Settings::default()
     };
     if let Some(opening) = opening {
         compactor.open_run(opening);
@@ -2374,6 +2381,7 @@ async fn an_in_loop_compaction_redelivers_late_slots_on_the_next_request()
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     }));
     let broker = yi_runtime::permission::PermissionBroker::new(
@@ -2466,6 +2474,7 @@ async fn an_in_loop_compaction_sends_the_effort_of_the_request_before_it()
             compacted: Arc::new(|| {}),
             failed: Arc::new(|_| {}),
             elided: Arc::new(|_| {}),
+            notice: Arc::new(|_| {}),
         },
     ));
     // Turn 1 raises the effort for turn 2; turn 2 asks for a compaction and lowers it again,
@@ -2742,6 +2751,8 @@ fn priced_session(port: u16) -> Result<AgentSession, Box<dyn Error>> {
             enabled: true,
             reserve_tokens: Tokens(1_000),
             keep_recent_tokens: Tokens(1_500),
+            threshold_below: Tokens(0),
+            ..Settings::default()
         },
     )
 }

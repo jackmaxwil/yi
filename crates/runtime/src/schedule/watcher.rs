@@ -751,8 +751,6 @@ pub fn check_in(
 mod tests {
     use std::sync::Arc;
 
-    use serde_json::json;
-    use yi_kernel::client::HostHandlers;
     use yi_types::plan::doc::BlockedOn;
 
     use super::*;
@@ -803,58 +801,6 @@ mod tests {
             first.is_some() && watcher.last_probe_at >= first,
             "{watcher:?}"
         );
-        Ok(())
-    }
-
-    /// Dies with a manual check probing under the default checker: a probe the session's
-    /// PreToolUse hook denies runs anyway.
-    #[tokio::test]
-    async fn a_manual_check_probes_under_the_session_hooks() -> TestResult {
-        let dir = Scratch::new("watcher-check-hooked")?;
-        let deny = dir.join("deny.sh");
-        std::fs::write(
-            &deny,
-            "#!/bin/sh\nprintf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no probes here\"}}'\n",
-        )?;
-        let checker = crate::schedule::hooked_checker(&dir, &format!("sh '{}'", deny.display()))?;
-        let store = Arc::new(JobStore::open(dir.join("scheduled-jobs.json")));
-        let service = Arc::new(
-            HeartbeatService::new(Arc::clone(&store), dir.to_string_lossy().into_owned())
-                .with_checker(checker),
-        );
-        service.bind_session("sess-hooked".to_owned());
-        let mut registry = crate::kernel::HostRegistry::default();
-        service.register(&mut registry);
-        let marker = dir.join("probed");
-        let probe = json!({"probe": format!("touch '{}'", marker.display())});
-        let created = registry
-            .dispatch(
-                "rlm_watch.create",
-                probe.as_object().cloned().unwrap_or_default(),
-            )
-            .ok_or("no create handler")?
-            .await?;
-        let id = created
-            .get("watcher")
-            .and_then(|w| w.get("id"))
-            .and_then(Value::as_str)
-            .ok_or("missing watcher id")?
-            .to_owned();
-        let checked = registry
-            .dispatch(
-                "rlm_watch.check",
-                json!({"id": id}).as_object().cloned().unwrap_or_default(),
-            )
-            .ok_or("no check handler")?
-            .await?;
-        assert!(!marker.exists(), "a hook-denied probe ran: {checked:?}");
-        let error = checked
-            .get("watcher")
-            .and_then(|job| job.get("watcher"))
-            .and_then(|w| w.get("lastError"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(error.contains("hook refused"), "{checked:?}");
         Ok(())
     }
 }

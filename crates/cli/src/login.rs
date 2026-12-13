@@ -25,6 +25,9 @@ fn refreshed(code: i32, args: &[String]) -> i32 {
     if args
         .iter()
         .any(|word| matches!(word.as_str(), "--list" | "--refresh"))
+        || args
+            .windows(2)
+            .any(|pair| matches!(pair, [flag, host] if flag == "--on" && host != "local"))
         || !yi_runtime::catalog_needs_credential(provider)
     {
         return code;

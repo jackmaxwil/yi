@@ -252,6 +252,7 @@ pub struct PendingPrompt {
     pub schema: Option<Arc<yi_runtime::schema::Schema>>,
     /// Sent through `_yi/queue`: a cancel or `_yi/unqueue` drops it by this id.
     pub queued: bool,
+    pub request_id: Option<yi_types::acp::PromptRequestId>,
 }
 
 pub type PendingPrompts = Arc<Mutex<Vec<PendingPrompt>>>;

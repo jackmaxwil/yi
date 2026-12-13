@@ -44,8 +44,6 @@ print(walled, nested, "alpha" in view.text, signed and "grep" in listed)
 "#;
 
 fn session(cwd: &Path, codes: &[&str]) -> AgentSession {
-    // SAFETY: nextest isolates each test in its own process.
-    unsafe { std::env::remove_var("YI_CLAUDE_HOOKS") };
     let provider = Arc::new(ProviderStream::new(None));
     let mut turns: Vec<_> = (codes.iter().enumerate())
         .map(|(at, code)| {
@@ -545,6 +543,7 @@ async fn an_attached_session_answers_tool_calls_and_stores_their_rows() -> Resul
     let _host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            compact: Default::default(),
             provider,
             system_prompt: String::new(),
             tool_execution: ExecutionMode::Sequential,

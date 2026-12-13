@@ -1,5 +1,7 @@
 //! The thread list: titles, states, pins and what is unseen.
 
+pub mod tree;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +11,7 @@ use yi_types::event::AgentEvent;
 use yi_types::subagent::ChildFlag;
 
 use crate::address::uri::{Address, AddressError};
-use crate::ids::{AgentId, ApprovalId, Millis, ThreadId};
+use crate::ids::{AgentId, ApprovalId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::agents::{self, Agent};
 use crate::reduce::state::Wire;
@@ -20,6 +22,13 @@ use crate::wire::frame::{Kept, Replay};
 use crate::wire::replay::Sync;
 use crate::wire::request::RequestId;
 use crate::wire::shapes::{AcpConfigOption, AcpStopReason};
+use yi_types::acp_method::AcpPlanResult;
+pub use yi_types::plan::doc::{Check, Plan, PlanTier};
+pub use yi_types::status_mark::StatusMark;
+
+pub use crate::reduce::step::rewrite::Rewritten;
+pub use crate::reduce::step::suggest::Suggestion;
+pub use yi_types::config::RewriteLength;
 
 /// What the server says a thread is doing.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +78,8 @@ pub struct Workdir {
 pub struct Note {
     pub at: Millis,
     pub text: String,
+    /// The answer to a slash line the person sent: shown in the chat whatever its kind.
+    pub asked: bool,
 }
 
 /// Notes one thread keeps; the oldest go first.
@@ -106,12 +117,34 @@ pub struct Thread {
     pub options: Vec<AcpConfigOption>,
     pub usage: Usage,
     pub transcript: Transcript,
+    /// Every stored entry, branches a rewind left included: what `/tree` lists.
+    pub entries: tree::Entries,
+    /// The plan ledger `/plantree` asked for, as it last read.
+    pub ledger: Option<Ledger>,
     pub work: Work,
     pub agents: Vec<Agent>,
     pub notes: Vec<Note>,
     /// The last update of each kind newer than this app, as written.
     pub extras: BTreeMap<String, Value>,
     pub sync: Sync,
+    /// The store offset its own replays reached: a resume from it sends only entries after
+    /// them. Entries committed live since may come again, and are taken once.
+    pub cursor: u64,
+    /// The length its composer's rewrite control starts at; none without a rewriter model.
+    pub rewriter: Option<RewriteLength>,
+    /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
+    pub suggester: bool,
+    pub suggestion: Suggestion,
+    pub rewritten: Option<Rewritten>,
+}
+
+/// The plan ledger as `_yi/plan` answered: the plan and the subplans its todos own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ledger {
+    Asked,
+    Read(Box<AcpPlanResult>),
+    /// The server's words for why there is none, such as no plan being open.
+    Refused(String),
 }
 
 /// Why a thread wants the user.
@@ -165,11 +198,18 @@ impl Thread {
             options: Vec::new(),
             usage: Usage::default(),
             transcript: Transcript::default(),
+            entries: tree::Entries::default(),
+            ledger: None,
             work: Work::default(),
             agents: Vec::new(),
             notes: Vec::new(),
             extras: BTreeMap::new(),
             sync: Sync::default(),
+            cursor: 0,
+            rewriter: None,
+            suggester: false,
+            suggestion: Suggestion::default(),
+            rewritten: None,
         }
     }
 
@@ -192,6 +232,19 @@ impl Thread {
     pub fn cost(&self) -> f64 {
         let ledger = self.usage.ledger.as_ref();
         ledger.map_or(0.0, |ledger| ledger.cost_total) + self.transcript.since.cost
+    }
+
+    /// The share of what the requests held that was read from cache, in whole percent, once a
+    /// read happened; 0% where one was expected needs a cache price the server does not send.
+    pub fn cached(&self) -> Option<u64> {
+        let since = &self.transcript.since;
+        let ledger = self.usage.ledger.as_ref();
+        let wide = |n: i64| u64::try_from(n).unwrap_or(0);
+        let (cached, uncached) =
+            ledger.map_or((0, 0), |l| (wide(l.cached_tokens), wide(l.uncached_tokens)));
+        let read = cached.saturating_add(uncached).saturating_add(since.read.0);
+        let cached = cached.saturating_add(since.cached.0);
+        (cached > 0).then(|| cached.saturating_mul(100).checked_div(read))?
     }
 
     /// Answers came and none reported usage: a provider that sends none gives zeros, and
@@ -228,10 +281,24 @@ impl Thread {
     }
 
     pub(crate) fn note(&mut self, at: Millis, text: String) {
+        self.keep_note(Note {
+            at,
+            text,
+            asked: false,
+        });
+    }
+
+    /// What Yi answered a slash line the person sent, or why it refused it.
+    pub(crate) fn answer(&mut self, at: Millis, text: String) {
+        let asked = true;
+        self.keep_note(Note { at, text, asked });
+    }
+
+    fn keep_note(&mut self, note: Note) {
         if self.notes.len() >= MAX_NOTES {
             self.notes.remove(0);
         }
-        self.notes.push(Note { at, text });
+        self.notes.push(note);
     }
 
     /// Keeps the last update of a kind this build has no fold for.
@@ -284,6 +351,11 @@ impl Thread {
 
     /// Takes in entries the server just stored; gives the tool calls whose asks they answer.
     pub(crate) fn commit(&mut self, entries: Vec<Kept<Entry>>) -> Vec<CallId> {
+        entries.iter().for_each(|entry| self.entries.take(entry));
+        // The entry just stored comes last, after the ancestors it carried: the new leaf.
+        if let Some(Kept::Known(entry)) = entries.last() {
+            self.entries.leaf = Some(EntryId::new(entry.id()));
+        }
         let facts: Vec<Fact> = entries
             .into_iter()
             .filter_map(|entry| self.transcript.absorb(entry, true))
@@ -303,6 +375,13 @@ impl Thread {
                 fold(&mut agent.transcript, replay.entries, whole)
             }
             None => {
+                // A resume past zero brings the stored form of what streamed before the link
+                // fell: the unstored copy goes, as a whole replay's rebuild lets it go.
+                if !whole && !self.sync.live() {
+                    self.transcript
+                        .messages
+                        .retain(|message| message.entry.is_some());
+                }
                 self.sync = Sync::Live(None);
                 self.title = replay.name.or(self.title.take());
                 self.work.todos = replay.todos.or(self.work.todos.take());
@@ -311,6 +390,16 @@ impl Thread {
                 if replay.stats.is_some() {
                     self.usage.ledger = replay.stats;
                 }
+                if whole {
+                    self.entries.clear();
+                }
+                let len = u64::try_from(replay.entries.len()).unwrap_or(u64::MAX);
+                self.cursor = replay.from.saturating_add(len);
+                replay
+                    .entries
+                    .iter()
+                    .for_each(|entry| self.entries.take(entry));
+                self.entries.leaf = replay.leaf.or(self.entries.leaf.take());
                 fold(&mut self.transcript, replay.entries, whole)
             }
         };
@@ -436,12 +525,7 @@ impl Wire {
     /// pinned, then the most recently active.
     pub fn listed(&self) -> Vec<&Thread> {
         let mut threads: Vec<&Thread> = self.threads.values().collect();
-        threads.sort_by(|a, b| match (a.pinned, b.pinned) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => b.last_activity.cmp(&a.last_activity),
-        });
+        threads.sort_by(|a, b| listed_order(a, b));
         threads
     }
 
@@ -513,5 +597,16 @@ impl Wire {
             let held = thread.views > 0 || matches!(thread.sync, Sync::Live(_) | Sync::Resuming);
             named.contains(id) || held || asked.contains(id) || !spoken(&thread.cwd)
         });
+    }
+}
+
+/// Where `a` stands against `b` in [`Wire::listed`]: pins first, in the order they were
+/// pinned, then the most recently active.
+pub fn listed_order(a: &Thread, b: &Thread) -> Ordering {
+    match (a.pinned, b.pinned) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => b.last_activity.cmp(&a.last_activity),
     }
 }
