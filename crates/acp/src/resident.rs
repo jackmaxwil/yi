@@ -13,8 +13,6 @@ use crate::attach::Incoming;
 use crate::update::{PendingPrompts, prompt_dropped_update, update_notification};
 use crate::{AcpState, LineSink, SessionHandle, respond};
 
-/// Idle sessions a worker keeps loaded, the console's own count of parked chats.
-pub(crate) const RESIDENT_MAX: usize = 8;
 const RELOAD_RETRY_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,7 +59,7 @@ fn owed(id: &str, wake: &WeakUnboundedSender<Incoming>) -> bool {
     true
 }
 
-/// Whether dropping the session would stop or lose something, so it stays past [`RESIDENT_MAX`].
+/// Whether dropping the session would stop or lose something, so it stays loaded however idle.
 pub(crate) fn pinned(handle: &SessionHandle) -> bool {
     let session = &handle.session;
     session.status() == yi_runtime::Status::Running
@@ -74,10 +72,12 @@ pub(crate) fn pinned(handle: &SessionHandle) -> bool {
             .iter()
             .any(|child| child.update.status == ChildStatus::Running)
         || kernel_pins(session.kernel_service().as_deref())
+        || handle.host.family_awake()
 }
 
+/// Invariant: an awake kernel keeps its session; the kernel lifecycle saves it before it sleeps.
 pub(crate) fn kernel_pins(kernel: Option<&yi_runtime::KernelService>) -> bool {
-    kernel.is_some_and(|kernel| kernel.unsaved() || kernel.user_cell_running())
+    kernel.is_some_and(yi_runtime::KernelService::awake)
 }
 
 pub(crate) fn refuse_requests(sink: &LineSink, prompts: &PendingPrompts, code: i64, why: &str) {
@@ -119,7 +119,27 @@ pub(crate) fn tell(
         }
     }
 }
+pub(crate) fn lifecycle() -> tokio::time::Interval {
+    drop(tokio::spawn(yi_runtime::kernel::lifecycle::run()));
+    tokio::time::interval(yi_runtime::kernel::lifecycle::TICK)
+}
+
 impl AcpState {
+    pub(crate) async fn next(
+        &mut self,
+        frames: &mut tokio::sync::mpsc::UnboundedReceiver<Incoming>,
+        stop: &mut crate::stop::Stop,
+        tick: &mut tokio::time::Interval,
+    ) -> Option<Incoming> {
+        loop {
+            tokio::select! {
+                incoming = frames.recv() => return incoming,
+                _ = stop.next() => return None,
+                _ = tick.tick() => self.evict_idle(""),
+            }
+        }
+    }
+
     /// A session closed or deleted without a loaded lane: its parked schedule timer
     /// would otherwise be held forever by the eviction that unloaded it.
     pub(crate) fn release_parked(&self, id: &str) {
@@ -158,24 +178,31 @@ impl AcpState {
             .ok_or((crate::INVALID_PARAMS, "missing sessionId".to_owned()))
     }
 
-    /// Drops the longest-idle unpinned sessions past [`RESIDENT_MAX`], never `kept`.
+    /// Unloads the unpinned sessions the kernel lifecycle would clean up or reclaim, never `kept`.
     pub(crate) fn evict_idle(&mut self, kept: &str) {
         let back = away().remove(kept).and_then(|_| self.sessions.get(kept));
         if let Some(heartbeats) = back.and_then(|handle| handle.session.heartbeat_service()) {
             heartbeats.rearm_channels();
         }
-        while self.sessions.len() > RESIDENT_MAX {
-            let idlest = (self.sessions.iter())
-                .filter(|(id, handle)| id.as_str() != kept && !pinned(handle))
-                .min_by_key(|(_, handle)| handle.last_active.load(Ordering::Relaxed))
-                .map(|(id, _)| id.clone());
-            let Some(id) = idlest else {
-                eprintln!(
-                    "worker: {} sessions stay loaded past {RESIDENT_MAX}: every other one is pinned",
-                    self.sessions.len()
-                );
-                return;
-            };
+        let now = crate::daemon::now_ms();
+        let (ids, idle): (Vec<&String>, Vec<_>) = (self.sessions.iter())
+            .map(|(id, handle)| {
+                let since = now.saturating_sub(handle.last_active.load(Ordering::Relaxed));
+                let idle = std::time::Duration::from_millis(since);
+                (
+                    id,
+                    (id.as_str() != kept && !pinned(handle)).then_some((idle, true)),
+                )
+            })
+            .unzip();
+        let short = yi_runtime::kernel::lifecycle::host_short();
+        let chosen = yi_runtime::kernel::lifecycle::chosen(&idle, short);
+        let gone: Vec<String> = chosen
+            .iter()
+            .filter_map(|at| ids.get(*at))
+            .map(|id| (*id).clone())
+            .collect();
+        for id in gone {
             let handle = self.sessions.get(&id);
             if let Some(heartbeats) = handle.and_then(|handle| handle.session.heartbeat_service()) {
                 let wake = self.wake.clone();
@@ -351,7 +378,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unsaved_kernel_pins_its_session() {
+    async fn an_awake_kernel_pins_its_session_until_it_sleeps() {
         use std::path::PathBuf;
         use std::sync::Arc;
         use yi_runtime::{HostRegistry, KernelService, KernelServiceOptions};
@@ -379,7 +406,12 @@ mod tests {
             .await;
         assert!(
             kernel_pins(Some(&service)),
-            "a kernel whose snapshot does not hold its names stays loaded"
+            "an awake kernel let its session unload"
+        );
+        service.kill().await;
+        assert!(
+            !kernel_pins(Some(&service)),
+            "a sleeping kernel still pins its session"
         );
     }
 }
