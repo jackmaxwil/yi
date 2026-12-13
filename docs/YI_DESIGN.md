@@ -617,7 +617,8 @@ execution or refusal at the broker.
 
 - Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
   fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, hold, mode. Commands are decided per segment; an unparseable
+  rule or grant, configured allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
+  skips configured asks and holds, so it never asks past a credential store. Commands are decided per segment; an unparseable
   command is its own input. Auto never emits a permission request or waits for a person, interactive
   or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,

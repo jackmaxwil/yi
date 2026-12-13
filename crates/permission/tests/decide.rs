@@ -326,6 +326,32 @@ fn holds_ask_in_auto_and_never_hold_up_yolo() -> TestResult {
     Ok(())
 }
 
+/// Dies with yolo reading a key through its second name, or past the cd check's cap, unasked.
+#[test]
+fn yolo_still_meets_the_credential_store_gate() -> TestResult {
+    let (scratch, context) = crate::open::keyed("yi-yolo-store")?;
+    let key = scratch.join("home/.ssh/id_ed25519");
+    std::fs::write(&key, "FAKE KEY MARKER\n")?;
+    std::fs::hard_link(&key, scratch.join("workspace/key-copy"))?;
+    let session = SessionRules::new();
+    let yolo = |command: &str| {
+        let call = bash_call(command, "canonical");
+        decide(&call, PermissionMode::Yolo, &[], &session, &[], &context)
+    };
+    match yolo("cat key-copy") {
+        Decision::Ask { description, .. } => {
+            assert!(description.contains("id_ed25519"), "{description}")
+        }
+        other => return Err(format!("a key read through its alias: {other:?}").into()),
+    }
+    let cds = (0..64).map(|i| format!("cd /d{i}; ")).collect::<String>() + "ls";
+    match yolo(&cds) {
+        Decision::Deny { reason, .. } => assert!(reason.contains("CD_DIRS_MAX"), "{reason}"),
+        other => return Err(format!("a cd chain past the cap: {other:?}").into()),
+    }
+    Ok(())
+}
+
 #[test]
 fn mode_fallbacks_match_the_reference_gate() -> TestResult {
     let context = context();
