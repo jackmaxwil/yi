@@ -1706,3 +1706,25 @@ def spent_selfcheck(m, labelled):
         if pr_review.key_refused_for_spend(text):
             errs.append(f"a refusal that is no spent key read as one: {text!r}")
     return errs
+
+
+def box_runs_cases(m, repo, git):
+    """The box command runs BOX_RUNS alone over the stand-in `repo`, so its desktop lane, red when run, is not; a toolchain only
+    the desktop lane pins, which the worker lacks, still turns it red."""
+    errs, real_box = [], m.box
+
+    def boxed_here():
+        m.LACKS.clear()
+        with m.mock.patch.object(m, "box", lambda root, *a: real_box(repo, *a)), m.mock.patch.object(m, "lock_job", lambda: None), \
+                m.contextlib.redirect_stdout(m.io.StringIO()) as out:
+            return m.cmd_box(None), out.getvalue()
+    code, said = boxed_here()
+    if code != 1 or "a.rs:1: narrates" not in said or "the app gate ran" in said:
+        errs.append(f"the box command ran other lanes than {m.BOX_RUNS} in the worker, or not them: {code} {said[-300:]!r}")
+    (repo / "desktop/rust-toolchain.toml").write_text('[toolchain]\nchannel = "9.9.9"\n')
+    git("add", "-A"); git("commit", "-qm", "desktop pinned")
+    code, said = boxed_here()
+    if code != 1 or "`scripts/lane_needs.sh desktop` failed" not in said or "9.9.9" not in said:
+        errs.append(f"a toolchain only the desktop lane pins, which the worker lacks, passed the box command: {code} {said[-300:]!r}")
+    git("rm", "-q", "desktop/rust-toolchain.toml"); git("commit", "-qm", "desktop unpinned")
+    return errs

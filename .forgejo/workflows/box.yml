@@ -1,6 +1,8 @@
 # The box proves itself: on a pull request that changes what the fixer's worker runs or is built from, every gate
-# lane runs in that worker over the pull request's tree, the way a gate fix would run it (pr_autofix.cmd_box).
+# lane's needs are probed in that worker over the pull request's tree, and the lint lane runs there the way a gate fix
+# would run it (pr_autofix.cmd_box, BOX_RUNS). The PR's own guardrails lane runs the fixer's selfcheck.
 # Incident: #2344's desktop lane first met the worker after it merged; it could install nothing, and 42 paid fixes followed.
+# Incident: all four lanes took 50 minutes a run, 16 runner-hours in three days on a saturated forge (#2951).
 # The paths are forge_pr.BOX_PATHS, which pr_autofix's selfcheck holds this list to.
 name: box
 
@@ -28,8 +30,8 @@ jobs:
     # so the job runs on a ready head; the forge's edit event carries no `changes`, so any edit of a ready one runs it.
     if: ${{ !github.event.pull_request.draft && (!contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci')) }}
     runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'external') && 'external' || 'ubuntu-latest' }}
-    # Four lanes one after another, each inside the limit a fix gives it (pr_autofix.lane_secs): 30 + 25 + 20 + 20 minutes.
-    timeout-minutes: 120
+    # One lane inside the limit a fix gives it (pr_autofix.lane_secs): 20 minutes, beside readying all four lanes' needs.
+    timeout-minutes: 45
     steps:
       - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -41,7 +43,7 @@ jobs:
           shared-key: test
           cache-on-failure: true
           save-if: false
-      - name: run every gate lane in the fixer's worker
+      - name: probe every gate lane and run lint in the fixer's worker
         run: |
           set -euo pipefail
           # Incident: /tmp is the job's 2 GB tmpfs, which the fixer's clones and lanes filled (autofix.yml).
