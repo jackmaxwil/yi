@@ -13,6 +13,7 @@ shares: #2985 one poll line in desktop/crates/phone/src/root.rs, apart from that
 shares: #2981 one dependency line in desktop/Cargo.toml, desktop/Cargo.lock and desktop/docs/deps.md, and one clause in YI_DESIGN.md §17.5, apart from that PR's JPEG frames
 shares: #2980 one clause in YI_DESIGN.md §17.5, apart from that PR's browser frames
 shares: #2975 one clause in YI_DESIGN.md §17.5, apart from that PR's release
+shares: #2988 one child of New chat's column in desktop/crates/panes/src/new_chat/view.rs, the resting Yi mark above its greeting, apart from that PR's start screen
 shares: #2966 one child of the chat pane's and Just chat's composer stacks, the mark in New chat, one poll line in each root and one dependency line in the manifests, lock and docs, apart from that PR's plus menu
 shares: #2968 one child of the chat pane's composer stack, one poll line in the phone root and one bullet in desktop/docs/architecture.md, apart from that PR's chat rows and tab bar
 shares: #2971 one child of the chat pane's composer stack, apart from that PR's plan panel
