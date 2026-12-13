@@ -134,15 +134,15 @@ fn a_life_sized_frame_matches_a_second_decoder_byte_for_byte() -> Result<(), Box
 fn a_cut_or_damaged_frame_is_refused_not_read_past() -> Result<(), Box<dyn Error>> {
     let half = PAGE.get(..PAGE.len() / 2).ok_or("short fixture")?;
     let screen = Screen::default();
-    assert!(screen.push_png(half).is_err());
+    assert!(screen.push_picture(half).is_err());
     let mut flipped = PAGE.to_vec();
     if let Some(byte) = flipped.get_mut(PAGE.len() / 2) {
         *byte ^= 0xff;
     }
-    let _ = screen.push_png(&flipped);
-    let gif = screen.push_png(b"GIF89a");
+    let _ = screen.push_picture(&flipped);
+    let gif = screen.push_picture(b"GIF89a");
     assert!(matches!(gif, Err(BadPicture::Damaged(_))), "{gif:?}");
-    screen.push_png(QUAD)?;
+    screen.push_picture(QUAD)?;
     assert_eq!(screen.size(), Some((40, 30)));
     Ok(())
 }
@@ -227,10 +227,10 @@ fn a_frame_is_read_as_what_its_bytes_say_and_a_bad_jpeg_is_refused() -> Result<(
     screen.push_picture(QUAD)?;
     assert_eq!(screen.size(), Some((40, 30)), "a PNG after a JPEG");
     let cut = PHOTO.get(..PHOTO.len() / 2).ok_or("short fixture")?;
-    assert!(matches!(
-        screen.push_picture(cut),
-        Err(BadPicture::Damaged(_))
-    ));
+    let damaged = screen.push_picture(cut);
+    assert!(matches!(damaged, Err(BadPicture::Damaged(_))));
+    let said = damaged.map_err(|why| why.to_string());
+    assert!(said.is_err_and(|why| why.starts_with("the picture did not read: ")));
     assert_eq!(
         screen.size(),
         Some((40, 30)),

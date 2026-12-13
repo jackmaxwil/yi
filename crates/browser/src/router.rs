@@ -25,6 +25,8 @@ pub enum Update {
     Answer(u64, Result<Value, String>),
 }
 
+/// The JPEG quality a lossy screencast is sent at.
+const JPEG_QUALITY: u8 = 50;
 /// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
 /// router only as this listener's `console.error`, installed before the page's own scripts.
 const LISTENER: &str = "addEventListener('error',e=>console.error('uncaught: '+e.message));\
@@ -53,7 +55,7 @@ pub struct Router {
     frozen: bool,
     gated: bool,
     /// The JPEG quality frames are asked for at; none asks for PNG.
-    jpeg: Option<u8>,
+    jpeg: bool,
     /// The engine answered that it pauses requests.
     pausing: bool,
 }
@@ -72,7 +74,7 @@ impl Router {
             watching: false,
             frozen: false,
             gated: false,
-            jpeg: None,
+            jpeg: false,
             pausing: false,
         };
         router.call(
@@ -94,10 +96,10 @@ impl Router {
         self.gated = true;
     }
 
-    /// Asks for JPEG frames at `quality` (1 to 100), or PNG again with none: a photograph is a
-    /// tenth the bytes as JPEG, a flat page fewer as PNG. The screencast restarts on a change.
-    pub fn lossy(&mut self, quality: Option<u8>) {
-        if std::mem::replace(&mut self.jpeg, quality) != quality && self.session.is_some() {
+    /// Asks for JPEG frames, or PNG again: a photograph is a tenth the bytes as JPEG, a flat
+    /// page fewer as PNG. The screencast restarts on a change, and a page view starts as PNG.
+    pub fn lossy(&mut self, on: bool) {
+        if std::mem::replace(&mut self.jpeg, on) != on && self.session.is_some() {
             self.cast();
         }
     }
@@ -189,6 +191,8 @@ impl Router {
                     return None;
                 }
                 let url = frame.get("url")?.as_str()?.to_owned();
+                // One restart a page view: the new page starts as PNG whatever the last was.
+                self.jpeg = false;
                 self.cast();
                 Some(Update::Url(url))
             }
@@ -294,8 +298,8 @@ impl Router {
         let mut cast = json!({
             "format": "png", "maxWidth": width, "maxHeight": height, "everyNthFrame": 1,
         });
-        if let Some(quality) = self.jpeg {
-            (cast["format"], cast["quality"]) = (json!("jpeg"), json!(quality.clamp(1, 100)));
+        if self.jpeg {
+            (cast["format"], cast["quality"]) = (json!("jpeg"), json!(JPEG_QUALITY));
         }
         self.call(Waiting::Other, "Page.startScreencast", cast);
     }

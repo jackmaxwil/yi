@@ -1,4 +1,4 @@
-//! The screen surface: [`Screen::push`], [`Screen::push_png`] and [`Screen::push_picture`] from any thread, [`surface`] draws
+//! The screen surface: [`Screen::push`] and [`Screen::push_picture`] from any thread, [`surface`] draws
 //! it and hands input to a callback, [`marks`] draws labelled boxes. It knows nothing of the page.
 
 use std::io::Cursor;
@@ -54,7 +54,7 @@ impl std::fmt::Display for BadPicture {
             BadPicture::Length { wanted, got } => {
                 write!(f, "a picture of {wanted} bytes came with {got}")
             }
-            BadPicture::Damaged(why) => write!(f, "the PNG did not read: {why}"),
+            BadPicture::Damaged(why) => write!(f, "the picture did not read: {why}"),
         }
     }
 }
@@ -87,13 +87,8 @@ impl Screen {
         Ok(())
     }
 
-    /// Decodes a PNG on the caller's thread, then pushes it as [`Screen::push`] does.
-    pub fn push_png(&self, png: &[u8]) -> Result<(), BadPicture> {
-        let frame = decode(png)?;
-        self.push(frame.width, frame.height, frame.rgba)
-    }
-
-    /// Decodes a frame that is a PNG or a JPEG, by its first bytes, and pushes it.
+    /// Decodes a frame that is a PNG or a JPEG, by its first bytes, on the caller's thread, then
+    /// pushes it as [`Screen::push`] does.
     pub fn push_picture(&self, bytes: &[u8]) -> Result<(), BadPicture> {
         let frame = if bytes.starts_with(&[0xFF, 0xD8]) {
             decode_jpeg(bytes)?

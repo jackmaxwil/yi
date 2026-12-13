@@ -259,6 +259,30 @@ fn a_frozen_page_stops_its_screencast_until_thawed() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Dies with a photograph page's next view still sent as JPEG, or with the screencast started
+/// twice for one page view: a view starts as PNG, in the one restart the navigation makes.
+#[test]
+fn a_lossy_screencast_is_jpeg_until_the_next_page_view() -> Result<(), Box<dyn std::error::Error>> {
+    let mut router = Router::new("about:blank", (10, 10), 1);
+    attached(&mut router)?;
+    let starts = |router: &mut Router| -> Result<Vec<Value>, serde_json::Error> {
+        let calls = sent(router)?.into_iter();
+        Ok(calls
+            .filter(|call| call["method"] == "Page.startScreencast")
+            .map(|call| call["params"]["format"].clone())
+            .collect())
+    };
+    router.lossy(true);
+    router.lossy(true);
+    assert_eq!(starts(&mut router)?, ["jpeg"], "one start for one change");
+    router.feed(serde_json::from_str(
+        r#"{"method": "Page.frameNavigated", "sessionId": "S", "params": {"frame": {"id": "F", "url": "https://example.com/"}}}"#,
+    )?);
+    router.lossy(false);
+    assert_eq!(starts(&mut router)?, ["png"], "one start for the page view");
+    Ok(())
+}
+
 fn answer(id: &Value, result: Value) -> Result<CdpMessage, serde_json::Error> {
     serde_json::from_value(serde_json::json!({"id": id, "result": result}))
 }

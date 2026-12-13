@@ -28,8 +28,6 @@ const MAX_TEXT: usize = 2_048;
 const INPUTS: usize = 64;
 /// A page whose device has said nothing for this long is closed; a device keeps one alive.
 const IDLE: Duration = Duration::from_secs(600);
-/// The JPEG quality a page that does not pack is sent at.
-const QUALITY: u8 = 50;
 /// A packed PNG frame past this many base64 bytes turns the page to JPEG until its next view.
 /// Incident: turning back by a JPEG's size sent a page at rest the same frame every 330 ms.
 const BIG: usize = 96_000;
@@ -166,7 +164,7 @@ impl Drive for Browser {
     }
 
     fn lossy(&mut self, on: bool) {
-        self.router.lossy(on.then_some(QUALITY));
+        self.router.lossy(on);
     }
 
     fn apply(&mut self, input: &PageInput) -> Result<(), String> {
