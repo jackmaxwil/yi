@@ -23,6 +23,9 @@ use crate::relay::{self, Purpose, Role};
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
+/// The client that asked for a code, and its request's id, which the end notice names.
+type Asker = (super::ClientId, serde_json::Value);
+
 #[derive(Clone)]
 pub(crate) struct Peers {
     pub(crate) url: String,
@@ -99,7 +102,7 @@ impl Peers {
     async fn open_pairing(
         self,
         square: bool,
-        asker: Option<super::ClientId>,
+        asker: Option<Asker>,
     ) -> Result<serde_json::Value, String> {
         let name: String = pair::hello()
             .await
@@ -112,12 +115,14 @@ impl Peers {
             relay: self.url.clone(),
             host: name.clone(),
         };
-        // Invariant: a square is drawn only round a link a phone's parser takes back.
+        // Invariant: a square is drawn only round a link a phone's parser takes back and that
+        // fits a square; any code gives a link of the same length.
         let probe = link(PairingCode::square([0; 16])).to_string();
-        if let (true, Err(why)) = (square, PairLink::parse(&probe)) {
-            return Err(format!(
-                "this host's square code would hold a link a phone refuses: {why}"
-            ));
+        if square {
+            PairLink::parse(&probe).map_err(|why| {
+                format!("this host's square code would hold a link a phone refuses: {why}")
+            })?;
+            pair::square::rows(&probe)?;
         }
         let first = relay::connect(&self.url).await?;
         let expires_in_secs = pair::CODE_LIFE.as_secs();
@@ -153,7 +158,7 @@ impl Peers {
         first: TcpStream,
         code: PairingCode,
         id: String,
-        asker: Option<super::ClientId>,
+        asker: Option<Asker>,
     ) {
         let newer = self.minted.notified();
         tokio::pin!(newer);
@@ -177,10 +182,11 @@ impl Peers {
             }
             stream = relay::connect(&self.url).await;
         }
-        if let Some(asker) = asker {
+        if let Some((client, asked)) = asker {
+            let params = serde_json::json!({ "id": asked });
             let ended =
-                serde_json::json!({"jsonrpc": "2.0", "method": PAIR_CODE_ENDED, "params": {}});
-            let _gone = self.input.send(Input::Answer(asker, ended.to_string()));
+                serde_json::json!({"jsonrpc": "2.0", "method": PAIR_CODE_ENDED, "params": params});
+            let _gone = self.input.send(Input::Answer(client, ended.to_string()));
         }
     }
 
@@ -305,7 +311,7 @@ impl super::Supervisor {
         };
         let input = self.input.clone();
         tokio::spawn(async move {
-            let minted = peers.open_pairing(square, Some(client)).await;
+            let minted = peers.open_pairing(square, Some((client, id.clone()))).await;
             let line = match minted {
                 Ok(result) => super::result_frame(id, result),
                 Err(error) => super::error_frame(id, -32603, &error),
@@ -463,14 +469,41 @@ mod tests {
         let mut peers = relayed("ended").await?;
         let (told, mut heard) = mpsc::unbounded_channel();
         peers.input = told;
-        peers.clone().open_pairing(true, Some(7)).await?;
+        let asked = Some((7, serde_json::json!(41)));
+        peers.clone().open_pairing(true, asked).await?;
         tokio::time::sleep(Duration::from_millis(300)).await;
         typed(&peers).await?;
         let line = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await?;
         let Some(Input::Answer(7, line)) = line else {
             return Err("the asker was not told".into());
         };
-        assert!(line.contains(PAIR_CODE_ENDED), "{line}");
+        let said: serde_json::Value = serde_json::from_str(&line)?;
+        assert_eq!(said["method"], PAIR_CODE_ENDED, "{line}");
+        assert_eq!(
+            said["params"]["id"], 41,
+            "the notice names no request: {line}"
+        );
+        Ok(())
+    }
+
+    /// Dies when a square too long for a version-10 code is found only after the typed code's
+    /// wait was ended and the relay dialed, instead of refused by its length up front.
+    #[tokio::test]
+    async fn a_link_too_long_for_a_square_is_refused_before_anything_is_minted() -> TestResult {
+        let mut peers = relayed("long").await?;
+        let typed = peers.pairing.mint()?;
+        let label = "a".repeat(63);
+        peers.url = format!("{label}.{label}.{label}.{}:1", "a".repeat(50));
+        let refused = peers.clone().open_pairing(true, None).await.err();
+        let refused = refused.ok_or("a square was drawn round a link too long for one")?;
+        assert!(
+            refused.contains("past the 271 a square code holds"),
+            "{refused}"
+        );
+        assert!(
+            peers.pairing.left(&typed).is_some(),
+            "the typed code was replaced"
+        );
         Ok(())
     }
 }

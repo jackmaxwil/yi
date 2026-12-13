@@ -147,9 +147,11 @@ impl Wire {
             Frame::Handoff { id, params } => self.handing.push((id, *params)),
             Frame::Request { id, method } => out.push(Request::refuse(&id, &method)),
             Frame::Other(said) => {
-                if said.get("method").and_then(Value::as_str) == Some(crate::wire::PAIR_CODE_ENDED)
-                {
-                    self.square = None;
+                let ended = said.get("method").and_then(Value::as_str)
+                    == Some(crate::wire::PAIR_CODE_ENDED);
+                let asked = said.pointer("/params/id").map(RequestId::of);
+                if ended && asked.is_some() && asked == self.square_asked {
+                    (self.square, self.square_asked) = (None, None);
                 }
             }
         }
@@ -339,7 +341,7 @@ impl Wire {
             }
             Asked::Square => {
                 let read = serde_json::from_value(result).map_err(|error| error.to_string());
-                self.square = Some(read);
+                (self.square, self.square_asked) = (Some(read), Some(id.clone()));
             }
             Asked::Settings => {
                 if let Some(Value::Array(rows)) = result.get("rows") {

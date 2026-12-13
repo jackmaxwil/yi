@@ -50,6 +50,8 @@ pub struct Wire {
     pub local_said: Option<String>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
     pub square: Option<Result<crate::wire::PairSquareResult, String>>,
+    /// The request that drew `square`: the daemon's end notice for another code leaves it.
+    pub square_asked: Option<RequestId>,
     /// The last requests that got no result, oldest first.
     pub failures: Vec<Failure>,
     /// Lines from the server that were not frames.
@@ -280,7 +282,7 @@ impl Wire {
                 }
             }
             // A square asked for again hides the last one, which may be spent.
-            Asked::Square => self.square = None,
+            Asked::Square => (self.square, self.square_asked) = (None, None),
             Asked::Threads(_)
             | Asked::Settings
             | Asked::Manage

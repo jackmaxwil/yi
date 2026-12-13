@@ -234,8 +234,8 @@ pub struct PairSquareResult {
     pub expires_in_secs: u64,
 }
 
-/// Sent, with empty params, to the client that asked for a code once the host stops waiting
-/// under it: it paired, expired, or a newer code took its place.
+/// Sent, with params `{"id": <the asking request's id>}`, to the client that asked for a code
+/// once the host stops waiting under it: it paired, expired, or a newer code took its place.
 pub const PAIR_CODE_ENDED: &str = "_yi/pair_code_ended";
 
 pub const LINK_PREFIX: &str = "yi://pair/";

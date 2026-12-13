@@ -109,7 +109,8 @@ fn pair_a_phone_asks_for_a_square_and_keeps_its_answer_or_refusal() -> Check {
     let shown = model.wire.square.clone().ok_or("no answer kept")?;
     assert_eq!(shown.map(|square| square.link.host), Ok("forge".to_owned()));
     // The daemon says so once the host stops waiting under it: paired, expired or replaced.
-    let ended = json!({"jsonrpc": "2.0", "method": "_yi/pair_code_ended", "params": {}});
+    let ended =
+        json!({"jsonrpc": "2.0", "method": "_yi/pair_code_ended", "params": {"id": frame["id"]}});
     step(&mut model, Msg::Wire(WireEvent::Line(ended.to_string())));
     assert_eq!(model.wire.square, None, "a spent square stayed on screen");
 
@@ -124,6 +125,45 @@ fn pair_a_phone_asks_for_a_square_and_keeps_its_answer_or_refusal() -> Check {
     let refusal = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": why}});
     step(&mut model, Msg::Wire(WireEvent::Line(refusal.to_string())));
     assert_eq!(model.wire.square, Some(Err(why.to_owned())));
+    Ok(())
+}
+
+/// Dies when pressing Pair a phone twice leaves no square: the first code's end notice, which
+/// the daemon sends after the second answer, clears the square the second request drew.
+#[test]
+fn the_first_codes_end_notice_leaves_the_second_square() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let answer: Value = serde_json::from_str(include_str!(
+        "../../../../../../../crates/types/tests/fixtures/pair-square-result-v1.json"
+    ))?;
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+        let id = frames
+            .first()
+            .map(|frame| frame["id"].clone())
+            .ok_or("nothing sent")?;
+        let reply = json!({"jsonrpc": "2.0", "id": id, "result": answer});
+        step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+        asked.push(id);
+    }
+    let ended = |id: &Value| json!({"jsonrpc": "2.0", "method": "_yi/pair_code_ended", "params": {"id": id}});
+    step(
+        &mut model,
+        Msg::Wire(WireEvent::Line(ended(&asked[0]).to_string())),
+    );
+    assert!(
+        model.wire.square.is_some(),
+        "the first code's end cleared the second square"
+    );
+    step(
+        &mut model,
+        Msg::Wire(WireEvent::Line(ended(&asked[1]).to_string())),
+    );
+    assert_eq!(
+        model.wire.square, None,
+        "the second code's end left its square"
+    );
     Ok(())
 }
 
