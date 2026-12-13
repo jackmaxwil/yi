@@ -72,8 +72,8 @@ fn shaped(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>, wraps:
         .press_scale(PRESS_SCALE)
         .child(words)
         .children(
-            (hint.filter(|_| hit == 0.0))
-                .map(|keys| key_hint_in(tokens, ink, ink, keys).opacity(0.55)),
+            hint.and_then(|keys| key_hint_in(tokens, ink, ink, keys))
+                .map(|cap| cap.opacity(0.55)),
         );
     match kind {
         Button::Plain | Button::Primary => body.box_shadow(Shadow {

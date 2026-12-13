@@ -65,7 +65,7 @@ fn search_box(d: &Drawn<'_>) -> El {
                 .fill(colour(tokens.raised))
                 .child(glyph(&SEARCH, 11.0, tokens.faint))
                 .child(field)
-                .child(key_hint(tokens, &d.hint)),
+                .children(key_hint(tokens, &d.hint)),
         )
 }
 

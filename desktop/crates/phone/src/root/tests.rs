@@ -401,6 +401,14 @@ fn a_phone_draws_no_key_chords() -> Check {
         .filter(|words| words.contains('⌘') || words.contains('↵'))
         .collect();
     assert_eq!(chords, [""; 0], "chords on a phone");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.settings")?;
+    let shown = phone.runtime.elements();
+    let keycaps = shown
+        .iter()
+        .filter(|e| !e.exiting && e.role == "keycap")
+        .count();
+    assert_eq!(keycaps, 0, "keycaps in Settings on a phone");
     Ok(())
 }
 
