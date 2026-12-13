@@ -1,7 +1,7 @@
 ---
 issue: Refs #2843
 growth: +2408 the page loop and its newest-wins flow, the PNG repack, the wall check, the request gate in the page engine, the three worker verbs, the daemon's origin gate and frame routing, and the wire shapes; weighed for deletion: carrying raw CDP calls (refused: a typed tap, scroll and key is the whole power a paired device gets), a JPEG frame format (refused: the client decodes PNG only, and packing the engine's PNG again cut a frame from 603 KB to 16 KB with no new dependency), and a second frame in flight (refused: it is the queue the rule forbids)
-raise: comments +176, crate acp +367, crate browser +168, crate runtime +1794, crate types +141, tests +400
+raise: comments +175, crate acp +404, crate browser +168, crate runtime +1767, crate types +177, tests +446
 shares: #2817 the relay stack this branch carries; the `yi daemon` verb row and the `hosts` settings row are resolved as #2834 resolved them, and `crate cli +12` is that resolution
 shares: #2885 both edit crates/runtime/src/fetch/mod.rs and crates/runtime/src/lib.rs; this branch widens `Resolver::home` and `Resolver::wall` from `pub(super)` to `pub(crate)` and adds one `pub mod page_host;` line
 shares: #2924 both edit crates/acp/src/lib.rs, desktop/crates/core/src/wire/client/asker.rs, desktop/crates/phone/src/far.rs and desktop/crates/phone/src/start.rs; this branch changes two lines of the worker table, adds `Asker::hear` and `Asker::tell` in one block after `Asker::send`, one `web` arm and a screen map in `far.rs`, and a screen lookup in `start.rs`

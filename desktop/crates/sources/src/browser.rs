@@ -644,37 +644,26 @@ impl Held {
             }),
             ScreenInput::Text(text) => page.text(&cut(&text)),
             ScreenInput::Key(key) => {
-                let (name, text, code) = named(key);
-                let down = KeyInput {
-                    kind: KeyKind::KeyDown,
-                    key: name.to_owned(),
-                    text: text.map(str::to_owned),
-                    windows_virtual_key_code: code,
-                    modifiers: 0,
-                };
-                page.key(&down);
-                page.key(&KeyInput {
-                    kind: KeyKind::KeyUp,
-                    text: None,
-                    ..down
-                });
+                for input in KeyInput::named(named(key), 0).iter().flatten() {
+                    page.key(input);
+                }
             }
         }
     }
 }
 
-/// A named key as Chrome's input calls it: its name, the text it types, its key code.
-fn named(key: ScreenKey) -> (&'static str, Option<&'static str>, u32) {
+/// A named key as Chrome's input calls it.
+fn named(key: ScreenKey) -> &'static str {
     match key {
-        ScreenKey::Enter => ("Enter", Some("\r"), 13),
-        ScreenKey::Backspace => ("Backspace", None, 8),
-        ScreenKey::Tab => ("Tab", None, 9),
-        ScreenKey::Escape => ("Escape", None, 27),
-        ScreenKey::Left => ("ArrowLeft", None, 37),
-        ScreenKey::Up => ("ArrowUp", None, 38),
-        ScreenKey::Right => ("ArrowRight", None, 39),
-        ScreenKey::Down => ("ArrowDown", None, 40),
-        ScreenKey::Delete => ("Delete", None, 46),
+        ScreenKey::Enter => "Enter",
+        ScreenKey::Backspace => "Backspace",
+        ScreenKey::Tab => "Tab",
+        ScreenKey::Escape => "Escape",
+        ScreenKey::Left => "ArrowLeft",
+        ScreenKey::Up => "ArrowUp",
+        ScreenKey::Right => "ArrowRight",
+        ScreenKey::Down => "ArrowDown",
+        ScreenKey::Delete => "Delete",
     }
 }
 

@@ -2770,6 +2770,15 @@ fn a_host_page_is_served_on_stdio_to_the_client_on_the_pipe() -> TestResult {
         ask("4", "_yi/page_input", unopened)?,
         "no open page 1: open it with _yi/page_open first"
     );
+    // A phone sends its taps with no id: the worker takes them all the same, and says so here.
+    let tap = json!({"sessionId": session_id, "page": 1});
+    client.send(&json!({"jsonrpc": "2.0", "method": "_yi/page_input", "params": tap}))?;
+    let told = client.read_until(|frame| frame["method"] == "_yi/page")?;
+    let told = told.last().ok_or("no note")?;
+    assert_eq!(
+        told["params"]["closed"],
+        "no open page 1: open it with _yi/page_open first"
+    );
     Ok(())
 }
 

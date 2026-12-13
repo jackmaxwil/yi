@@ -145,6 +145,43 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a phone's page verb sent to its worker as the phone wrote it: unstamped, so
+    /// the worker refuses every open, or still claiming every page. The worker is `cat`.
+    #[tokio::test]
+    async fn a_page_verb_from_a_client_reaches_its_worker_stamped() -> Result<(), String> {
+        use tokio::io::AsyncBufReadExt;
+        let mut supervisor = supervisor_with_rows();
+        let mut stub = tokio::process::Command::new("cat");
+        stub.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = stub.spawn().map_err(|error| error.to_string())?;
+        let stdin = child.stdin.take().ok_or("the stub worker has no stdin")?;
+        let stdout = child.stdout.take().ok_or("the stub worker has no stdout")?;
+        let worker = super::super::Worker {
+            child,
+            stdin,
+            generation: 0,
+        };
+        supervisor.workers.insert("/repo".to_owned(), worker);
+        supervisor
+            .origins
+            .insert(7, Origin::Peer("phone".to_owned()));
+        supervisor
+            .handle_client_line(7, open(json!("peer:tablet")))
+            .await;
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let limit = std::time::Duration::from_secs(5);
+        let Ok(Ok(Some(line))) = tokio::time::timeout(limit, lines.next_line()).await else {
+            return Err("the worker never read the open".to_owned());
+        };
+        let sent: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+        assert_eq!(sent["method"], yi_types::acp_page::PAGE_OPEN_METHOD);
+        assert_eq!(sent["params"]["peer"], "peer:phone", "{line}");
+        assert_eq!(sent["params"].get("all"), None, "{line}");
+        Ok(())
+    }
+
     /// Dies with a page's frames sent to every client watching the session, or lost to a phone
     /// that reconnected: they go to each connection of the client that owns the page.
     #[test]
