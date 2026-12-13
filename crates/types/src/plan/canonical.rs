@@ -117,11 +117,7 @@ impl Digest {
     }
 
     pub fn hex(&self) -> String {
-        let mut hex = String::with_capacity(64);
-        for byte in self.0 {
-            hex.push_str(&format!("{byte:02x}"));
-        }
-        hex
+        crate::pairing::hex(&self.0)
     }
 }
 

@@ -65,6 +65,16 @@ fn target(address: &str, cwd: &str) -> Option<Shown> {
         false => Shown::File(path, line),
     })
 }
+fn is_picture(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg"
+    )
+}
 
 fn file_url(path: &Path) -> String {
     let mut url = String::from("file://");
@@ -172,9 +182,19 @@ impl App {
                 if !path.is_file() {
                     return refused(&format!("No such file: {}.", path.display()));
                 }
-                match self.show_page(file_url(&path), front) {
-                    Ok(url) => (format!("opened {url} beside you"), "it opened beside them"),
-                    Err(error) => return refused(&error),
+                if is_picture(&path) {
+                    if !self.open_picture(&path) {
+                        return refused("no room for a preview pane beside this one.");
+                    }
+                    (
+                        format!("opened {} beside you", path.display()),
+                        "it opened beside them",
+                    )
+                } else {
+                    match self.show_page(file_url(&path), front) {
+                        Ok(url) => (format!("opened {url} beside you"), "it opened beside them"),
+                        Err(error) => return refused(&error),
+                    }
                 }
             }
             Shown::Notebook => {

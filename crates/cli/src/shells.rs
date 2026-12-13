@@ -2,6 +2,8 @@
 //! daemon socket they resolve. Lifted out of main.rs, which the console landing pushed past 1200.
 
 use crate::Args;
+
+pub(crate) mod hosts;
 #[cfg(feature = "tui")]
 use crate::{
     Resume, attach_store, build_session, config, default_session_dir, effective_cwd, exit_refused,
@@ -370,6 +372,11 @@ pub fn run_serve_command(args: &Args) -> i32 {
             session_dir: crate::default_session_dir(args),
             adopt: args.adopt,
             upgrade_when_stale: crate::update::runs_installed(),
+            relay: args
+                .flags
+                .iter()
+                .any(|flag| flag == "relay")
+                .then(crate::shells::hosts::relay_url),
         },
         runtime,
     )
@@ -680,6 +687,9 @@ pub fn run_console_command(args: &Args) -> i32 {
             workspace: workspace_id(&effective_cwd(args)),
         }),
         theme: config().theme.clone(),
+        mode: args
+            .mode_explicit
+            .then(|| yi_runtime::gate::mode_label(args.mode).to_owned()),
         ensure_daemon: ensure,
         restart: Some(restart_check(&due)),
     };
