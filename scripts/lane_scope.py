@@ -4,13 +4,18 @@
 On a pull request (PR_BASE names its base branch) a lane is judged by what the branch changed since it left that base.
 Anywhere else lint, guardrails and test run, and desktop is judged against origin/main, as `just desktop` always was.
 Guardrails runs everywhere. A skip is proven or not taken: anything this cannot read prints `run`, and a caller reads
-any word but `skip` as run. The merge queue's candidate is a push, not a pull request, so it runs lint, guardrails and
-test on the merged result whatever a PR's own run skipped.
+any word but `skip` as run. The merge queue's candidate is a push, not a pull request, so path scope skips nothing there.
 
-    lane_scope.py <lane>        run | skip
-    lane_scope.py --selfcheck   every rule, then each one disabled in turn
+A lane that would run is skipped when a commit near HEAD (its ancestors: the PR's earlier heads, the queue candidate's
+members, main; and main's recent commits) already passed it on the same fingerprint, the hash of what the lane reads.
+`--record` writes that pass as the head's `pass/<lane>` status. Only a pass is written, so a failure is never reused.
+Postmerge's `warm` job runs every lane on main without reuse, so a read the path sets miss turns main red within one run.
+
+    lane_scope.py <lane>           run | skip
+    lane_scope.py --record <lane>  the head passed <lane>: write its fingerprint
+    lane_scope.py --selfcheck      every rule, then each one disabled in turn
 """
-import os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
+import hashlib, os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LANES = ("lint", "guardrails", "test", "desktop")
@@ -62,7 +67,7 @@ def cargo_configs(root, start):
 def lane_scripts(root=ROOT):
     """scripts/ files the Rust lanes run: named by their recipes or cargo's config, then a shell
     script's own `scripts/...` and a Python one's top-level imports, until nothing new is named.
-    ponytail: a lazy import inside a function or a path built from bare segments is missed; the candidate still runs it."""
+    ponytail: a lazy import inside a function or a path built from bare segments is missed; postmerge's warm lane still runs it."""
     text = recipes((root / "justfile").read_text(), RUST_RECIPES)
     text += "".join(config.read_text() for config in cargo_configs(root, root))
     text += "".join(config.read_text() for config in sorted((root / ".config").glob("*.toml")))
@@ -87,7 +92,7 @@ def rust_named(root=ROOT, tree="crates"):
     """Paths outside `tree` that a string in its Rust names, its `../` and `{}` lead cut:
     `include_str!("../../../allowed_signers")`, `concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")`. A bare string
     must name a file: `project.join("scripts/guardrails")` is a test's scratch project, not a read of the repository's.
-    ponytail: a path joined from bare segments (`root.join("docs")`) is missed; the candidate still runs it."""
+    ponytail: a path joined from bare segments (`root.join("docs")`) is missed; postmerge's warm lane still runs it."""
     found = set()
     for source in sorted((root / tree).rglob("*.rs")):
         if "target" in source.relative_to(root / tree).parts:
@@ -179,6 +184,67 @@ def scope(lane, base):
     return decide(lane, changed(ROOT, base or "main"))
 
 
+# How far back a lane looks for a pass on its fingerprint: one status read per commit.
+NEAR = 40
+
+
+def lane_paths(lane, root=ROOT):
+    """What `lane`'s verdict reads, plus the gate's wiring and toolchain pin; None is the whole tree, which guardrails scans."""
+    if lane == "guardrails":
+        return None
+    if lane == "desktop":
+        reads = desktop_inputs(root)
+    else:
+        top = git(root, "ls-tree", "--name-only", "HEAD").splitlines()
+        reads = {path for path in top if not within(path, NOT_RUST)} | rust_named(root) | lane_scripts(root)
+    return sorted(reads | set(MACHINERY) | {"rust-toolchain.toml"})
+
+
+def ranged(root):
+    """Invariant: guardrails judges the commits since main as well as the tree (their style, growth since the fork),
+    so its fingerprint carries the fork point and each commit's tree and message."""
+    fork = git(root, "merge-base", "HEAD", "origin/main").strip()
+    return fork + git(root, "log", "--format=%T %B%x00", f"{fork}..HEAD")
+
+
+def fold(lane, body):
+    return hashlib.sha256(f"{lane}\n{body}".encode()).hexdigest()
+
+
+def fingerprint(lane, root=ROOT):
+    """The hash of what `lane` reads at HEAD: equal fingerprints, equal verdicts."""
+    paths = lane_paths(lane, root)
+    body = git(root, "rev-parse", "HEAD^{tree}") + ranged(root) if paths is None else git(root, "ls-tree", "HEAD", "--", *paths)
+    return fold(lane, body)
+
+
+def passed(row, lane, mark):
+    return row.get("context") == f"pass/{lane}" and (row.get("status") or row.get("state")) == "success" and (
+        row.get("description") or "").split(" ")[0] == mark
+
+
+def forge():
+    """The repository's API root, or None without a token: an external head's run gets none, so it neither reads nor writes."""
+    if not os.environ.get("FORGEJO_TOKEN"):
+        return None
+    return f"{os.environ['FORGEJO_API_URL']}/repos/{os.environ['FORGEJO_REPOSITORY']}"
+
+
+def reuse(lane, transport, api, root=ROOT):
+    """(sha, fingerprint) of the nearest commit that passed `lane` on HEAD's fingerprint, or (None, fingerprint)."""
+    mark = fingerprint(lane, root)
+    for sha in git(root, "rev-list", f"--max-count={NEAR}", "HEAD", "origin/main").split():
+        rows = (transport("GET", f"{api}/commits/{sha}/status?limit=50", None) or {}).get("statuses") or []
+        if any(passed(row, lane, mark) for row in rows):
+            return sha, mark
+    return None, mark
+
+
+def record(lane, transport, api, mark, words=""):
+    head = git(ROOT, "rev-parse", "HEAD").strip()
+    transport("POST", f"{api}/statuses/{head}", {"state": "success", "context": f"pass/{lane}", "description": f"{mark}{words}"})
+
+
 def seed(root):
     files = {
         "justfile": "py := `scripts/py.sh`\ntest:\n    scripts/a.sh\nother:\n    scripts/b.py\n",
@@ -227,7 +293,46 @@ READ = pathlib.Path.read_text
 # Each rule's refute: what it lives in, the name there, and a stand-in that disables it.
 REFUTES = {"transitive": (pathlib.Path, "read_text", unfollowed), "workspace": ("workspace_of", lambda manifest, root: None),
            "config": ("cargo_configs", lambda root, start: []), "named": ("rust_named", lambda root=ROOT, tree="crates": set()),
-           "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ())}
+           "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ()),
+           "fold": ("fold", lambda lane, body: hashlib.sha256(body.encode()).hexdigest()),
+           "paths": ("lane_paths", lambda lane, root=ROOT: None), "range": ("ranged", lambda root: ""),
+           "passes only": ("passed", lambda row, lane, mark: (row.get("description") or "").split(" ")[0] == mark)}
+
+
+# A commit over the seeded tree and the lanes whose fingerprint it moves: every edit moves guardrails, which scans the tree.
+MOVES = (("docs/other.md", {"guardrails"}, "a path no other lane reads"),
+         ("crates/v/src/lib.rs", {"guardrails", "lint", "test"}, "a crate the root workspace builds"),
+         ("desktop/crates/app/src/main.rs", {"guardrails", "desktop"}, "the app's own source"),
+         (".forgejo/workflows/pr.yml", set(LANES), "the gate's own workflow"),
+         (None, {"guardrails"}, "a commit message, the tree unchanged"))
+
+
+def fingerprint_selfcheck(root):
+    """Over a seeded repository: which lanes each commit's edit moves, the lanes apart, and only a pass reused."""
+    bad, run = [], lambda *a: git(root, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                  "-c", "core.hooksPath=/dev/null", *a)
+    run("init", "-q", "-b", "main"); run("add", "-A"); run("commit", "-qm", "seed")
+    run("update-ref", "refs/remotes/origin/main", "HEAD")
+    before = {lane: fingerprint(lane, root) for lane in LANES}
+    if len(set(before.values())) != len(LANES):
+        bad.append("two lanes over one tree share a fingerprint, so one lane's pass would stand for another's")
+    for path, want, how in MOVES:
+        if path:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(f"{how}\n")
+            run("add", "-A")
+        run("commit", "-q", "--allow-empty", "-m", how)
+        after = {lane: fingerprint(lane, root) for lane in LANES}
+        if (moved := {lane for lane in LANES if after[lane] != before[lane]}) != want:
+            bad.append(f"{how} moved the fingerprints of {sorted(moved)}, not {sorted(want)}")
+        before = after
+    parent, mark = run("rev-parse", "HEAD~1").strip(), before["test"]
+    for state, words, want in (("failure", mark, None), ("success", f"{mark} reused from x", parent), ("success", "0" * 64, None)):
+        rows = {"statuses": [{"context": "pass/test", "status": state, "description": words}]}
+        sha, _ = reuse("test", lambda method, url, payload: rows if f"/{parent}/" in url else {}, "api", root)
+        if sha != want:
+            bad.append(f"a {state} on {words[:12]} was {'reused' if sha else 'not reused'}")
+    return bad
 
 
 def selfcheck():
@@ -239,8 +344,15 @@ def selfcheck():
             got, why = decide(lane, paths, root)
             if got != want:
                 bad.append(f"{lane} over {paths} ({how}) read {'run' if got else 'skip'}: {why}")
+        bad += fingerprint_selfcheck(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+    return bad
+
+
+def real_selfcheck():
+    """The scans over this repository's own tree: slow, so run once, outside the refutes the seeded tree already fails."""
+    bad = []
     # The real manifests and build script: the app's outside crates, the manifest they inherit from, the version file.
     real = {"desktop", "crates/types", "crates/browser", "Cargo.toml", ".cargo", "docs/ARCHITECTURE.md", "scripts/architecture_version.rs"}
     if missing := real - desktop_inputs(ROOT):
@@ -255,19 +367,36 @@ def selfcheck():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selfcheck"]:
         from unittest import mock
-        errs = selfcheck()
+        errs = selfcheck() + real_selfcheck()
         for rule, (*where, name, stand_in) in REFUTES.items():
             with mock.patch.object(where[0] if where else sys.modules[__name__], name, stand_in):
                 errs += [] if selfcheck() else [f"selfcheck passes with the {rule} rule disabled, so it refutes nothing"]
         print("\n".join(f"FAIL lane_scope: {err}" for err in errs) or "ok lane_scope selfcheck")
         sys.exit(1 if errs else 0)
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[1] != "--record"):
         sys.exit(__doc__)
-    lane = sys.argv[1]
+    lane, api = sys.argv[-1], forge()
+    if api:
+        # Lazy: pr_autofix's recipe selfcheck runs this file alone in a scratch tree, with no token and no neighbours.
+        from forgejo_pr_comment import send
+        transport = lambda method, url, payload: send(method, url, payload, timeout=20)
+    if sys.argv[1] == "--record":
+        # A pass not written costs a later run, never a verdict, so this says why and exits 0.
+        try:
+            record(lane, transport, api, fingerprint(lane)) if api else None
+            print(f"lane_scope: {lane}: pass {'recorded' if api else 'not recorded, no token'}", file=sys.stderr)
+        except Exception as err:
+            print(f"lane_scope: {lane}: pass not recorded ({type(err).__name__}: {err})", file=sys.stderr)
+        sys.exit(0)
+    tail = ""
     try:
         run, why = scope(lane, os.environ.get("PR_BASE", ""))
+        tail = "; postmerge's warm lane runs it on main" if not run and lane in ("lint", "test") else ""
+        sha, mark = reuse(lane, transport, api) if run and api and lane in LANES else (None, "")
+        if sha:
+            run, why = False, f"its inputs (fingerprint {mark[:12]}) already passed on {sha[:12]}, so that pass is reused"
+            record(lane, transport, api, mark, f" reused from {sha[:12]}")
     except Exception as err:  # a skip is proven or not taken
         run, why = True, f"the scope was unreadable ({type(err).__name__}: {err})"
     print("run" if run else "skip")
-    tail = "; the merge queue's candidate runs it on the merged result" if not run and lane in ("lint", "test") else ""
     print(f"lane_scope: {lane}: {'run' if run else 'skip'}, {why}{tail}", file=sys.stderr)
