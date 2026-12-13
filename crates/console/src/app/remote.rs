@@ -130,6 +130,24 @@ mod tests {
         assert_eq!(unbound.pointer("/_meta/yi/workspace"), None);
     }
 
+    #[test]
+    fn a_started_launch_mode_is_sent_once_for_a_session() -> TestResult {
+        let mut app = joined(None);
+        app.launch_mode = Some("yolo".to_owned());
+        app.state.link = crate::model::Link::Connected;
+        let (outbound, frames) = crate::client::Outbound::capture();
+        app.apply_launch_mode(&outbound, &SessionId("s1".to_owned()));
+        app.apply_launch_mode(&outbound, &SessionId("s1".to_owned()));
+        let frames = sent(&frames);
+        assert_eq!(frames.len(), 1, "the started mode is sent once");
+        let request = frames.first().ok_or("no mode request")?;
+        assert_eq!(request["method"], "session/set_config_option");
+        assert_eq!(request["params"]["configId"], "mode");
+        assert_eq!(request["params"]["value"], "yolo");
+        outbound.shutdown();
+        Ok(())
+    }
+
     /// Dies with the pane running this machine's shell, or with a directory holding a quote
     /// breaking out of `cd`: the remote shell parses the command, so this one parses it here.
     #[test]
