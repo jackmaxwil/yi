@@ -145,7 +145,7 @@ fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Err
         client: "yi-phone",
     };
     let client = Client::spawn(config, sender.clone(), yd_sources::server::clock())?;
-    let far = far::Host::new(client.asker());
+    let far = far::Host::new(client.asker(), "studio".to_owned());
     far.aim(Some(ThreadId::new(SESSION)));
     let screen = Screen::new(24, 80);
     let (cmds, asks) = std::sync::mpsc::sync_channel(16);
