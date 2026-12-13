@@ -107,8 +107,8 @@ fn a_running_child_is_stuck_on_a_loop_record_or_five_idle_minutes() -> TestResul
     assert_eq!(state, MemberState::Running);
     let (state, note, idle) = state_from_records(LIVE, None, &recent, stamped + STUCK_IDLE_MS);
     assert_eq!(state, MemberState::Stuck);
-    assert_eq!(note.as_deref(), Some("idle 300s"));
-    assert_eq!(idle, 300);
+    assert_eq!(note.as_deref(), Some("idle 960s"));
+    assert_eq!(idle, 960);
     Ok(())
 }
 
@@ -280,7 +280,7 @@ fn a_stuck_child_is_reported_once_until_its_records_move() -> TestResult {
     let idle = stamped + STUCK_IDLE_MS;
     assert_eq!(
         latch.notices(&[member("a", &a, idle), member("b", &b, idle)]),
-        vec!["[child a stuck: idle 300s]", "[child b stuck: idle 300s]"],
+        vec!["[child a stuck: idle 960s]", "[child b stuck: idle 960s]"],
         "two children going stuck on one tick get one notice each"
     );
     let later = stamped + 2 * STUCK_IDLE_MS;
@@ -306,7 +306,7 @@ fn a_stuck_child_is_reported_once_until_its_records_move() -> TestResult {
     let again = moved + STUCK_IDLE_MS;
     assert_eq!(
         latch.notices(&[member("a", &a, again), member("b", &b, again)]),
-        vec!["[child a stuck: idle 300s]"],
+        vec!["[child a stuck: idle 960s]"],
         "a new episode is announced once; the child still in its old one is not"
     );
 
