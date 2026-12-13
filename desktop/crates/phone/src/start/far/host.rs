@@ -74,7 +74,7 @@ struct Recover(bool);
 impl Recover {
     fn failed(&mut self, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
         self.0 = true;
-        failed(out, why)
+        failed(out, &why.to_string())
     }
 
     fn good(&mut self, out: &FeedTx) -> Result<(), Closed> {

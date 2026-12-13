@@ -167,6 +167,19 @@ and it has no spawn or messaging handlers, so a worker cannot spawn from a cell.
 without the Seatbelt sandbox is refused with the same `ipython is unavailable to a walled
 session here` text a walled root gets: give it `bash` instead. A reader never takes `ipython`.
 
+## A child on another machine
+
+`rlm.run(brief, role="root", host="build-box")` runs a whole child (loop, kernel, tools) on that
+machine, dialed as `ssh build-box yi acp ...` from this one. Reach for it when the work needs that
+machine's toolchain, hardware or network. The host is a name from `~/.ssh/config` or
+`user@machine`; the child works at this session's checkout path there and calls its model with
+that machine's own login. Its lease and this session's scope travel as launch flags and hold even
+if this session dies, and its result, status and asks reach you as any child's do.
+
+- A failure quotes ssh's own words. Batch mode never prompts, so a missing key or an unknown host
+  key is the person's to set up: tell them, never work around it.
+- Its branch stays on that machine, so `merge_worktree` has nothing here to merge.
+
 ## What survives
 
 - A checkpoint is written shortly after each cell that ends cleanly. A cell that raised or was

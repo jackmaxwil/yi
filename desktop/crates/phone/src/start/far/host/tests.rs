@@ -1,9 +1,10 @@
 //! The phone joined to recorded far hosts: Logs, Containers and Daemons filled over the wire.
 //! Both recordings are `tools/fixtures/far_host.py`'s, from a real `yi serve`.
 
+use std::cell::Cell as Seen;
 use std::error::Error;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use rune::{Env, Runtime};
@@ -14,9 +15,10 @@ use yd_core::ids::FeedId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::row::{Dot, Row, Rows, Value as Cell};
+use yd_ui::shown;
 use yd_ui::win::{Win, dispatch};
 
-use super::super::tests::{Check, Host, joined_as, rows, until};
+use super::super::tests::{Check, Host, rows, until, workdir};
 use super::{Follow, LOG, wait};
 use crate::root::{MAIN, init, poll, view};
 use crate::start;
@@ -24,11 +26,51 @@ use yd_sources::logs::FEED as LOGS;
 
 /// Written by `tools/fixtures/far_host.py`: PATH holds a `docker` of 501 containers and a
 /// `launchctl` of five services, two of them Yi's own and one failed.
-const RECORDED: &str = include_str!("../../../../../fixtures/wire/far-host.jsonl");
+const RECORDED: &str = include_str!("../../../../../../fixtures/wire/far-host.jsonl");
 /// The same, on a host whose docker says its daemon is down and which has no Yi service.
-const BARE: &str = include_str!("../../../../../fixtures/wire/far-host-bare.jsonl");
+const BARE: &str = include_str!("../../../../../../fixtures/wire/far-host-bare.jsonl");
 const WIDE: (f32, f32) = (1100.0, 800.0);
 const TAIL: usize = 64 * 1024;
+
+/// What the recorded host has been asked since the last look.
+struct Heard(Host, Seen<usize>);
+
+impl Heard {
+    fn new(host: &Host) -> Self {
+        Self(host.clone(), Seen::new(0))
+    }
+
+    fn new_calls(&self) -> Vec<Value> {
+        let all = self.0.heard();
+        let from = self.1.replace(all.len());
+        all.into_iter().skip(from).collect()
+    }
+}
+
+/// The recorded host and a view of what it is asked.
+fn replay(
+    recording: &str,
+    work: &std::path::Path,
+    far: Option<&str>,
+) -> Result<(Host, Heard), Box<dyn Error>> {
+    let host = Host::recorded(recording, work, far)?;
+    let heard = Heard::new(&host);
+    Ok((host, heard))
+}
+
+/// The app of `size` joined to `host`, showing the session its recording made.
+fn joined_as(host: Host, _session: &str, size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
+    let id = host.session().ok_or("the recording made no session")?;
+    let mut app = Runtime::new(init(), view, size, Env::new(true, 3.0));
+    app.poll = Some(poll);
+    start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
+    until(&mut app, "the link is up", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    dispatch(&mut app.state, workdir(&id, &std::env::temp_dir()));
+    shown::show(&mut app.state, id);
+    Ok(app)
+}
 
 fn session(recording: &str) -> Result<String, Box<dyn Error>> {
     let made = recording.lines().find_map(|line| {
@@ -40,10 +82,10 @@ fn session(recording: &str) -> Result<String, Box<dyn Error>> {
 
 /// The app showing the recorded session with its folder aimed at, so a pane opened after this
 /// starts its source with the session known and no refresh for a newly shown session follows.
-fn app(recording: &str) -> Result<(Runtime<Win>, Receiver<Value>), Box<dyn Error>> {
+fn app(recording: &str) -> Result<(Runtime<Win>, Heard), Box<dyn Error>> {
     let work =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch");
-    let (host, heard) = Host::replay(recording, &work, Some("studio"))?;
+    let (host, heard) = replay(recording, &work, Some("studio"))?;
     let mut app = joined_as(host, &session(recording)?, WIDE)?;
     for _ in 0..30 {
         until(&mut app, "a frame", |_| true)?;
@@ -77,9 +119,10 @@ fn texts(app: &Runtime<Win>) -> Vec<String> {
         .collect()
 }
 
-fn asked(heard: &Receiver<Value>) -> Vec<Value> {
+fn asked(heard: &Heard) -> Vec<Value> {
     heard
-        .try_iter()
+        .new_calls()
+        .into_iter()
         .filter(|call| call["method"] == "_yi/read")
         .collect()
 }
@@ -441,7 +484,7 @@ fn a_source_waits_for_its_pane_and_stops_waiting_for_a_timer_once_it_is_gone() {
 /// host is asked in a session's name, so each says to open one.
 #[test]
 fn with_no_session_shown_each_pane_says_to_open_one() -> Check {
-    let (host, _heard) = Host::replay(RECORDED, &std::path::PathBuf::from("."), Some("studio"))?;
+    let (host, _heard) = replay(RECORDED, &std::path::PathBuf::from("."), Some("studio"))?;
     let mut app = Runtime::new(init(), view, WIDE, Env::new(true, 3.0));
     app.poll = Some(poll);
     start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
@@ -501,7 +544,7 @@ fn failed_then_good(kind: PaneKind, feed: FeedId, drop: bool, many: usize) -> Ch
     use std::sync::atomic::Ordering::SeqCst;
     let work =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch");
-    let (host, _heard) = Host::replay(RECORDED, &work, Some("studio"))?;
+    let (host, _heard) = replay(RECORDED, &work, Some("studio"))?;
     let (refusing, dropping) = (host.refusing.clone(), host.dropping.clone());
     let mut app = joined_as(host, &session(RECORDED)?, WIDE)?;
     for _ in 0..30 {

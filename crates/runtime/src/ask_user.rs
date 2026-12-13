@@ -78,6 +78,10 @@ const SCHEMA: &str = r#"{"type":"object","properties":{"question":{"type":"strin
 
 pub const ASK_USER_GUIDE: &str = "Ask the user something only they can decide, and end the turn on it. Pass `question` with two to four `options` and a `default` when one exists; never write a multiple-choice question as prose. Block the todo it waits on first.\n\nIn design talk (brainstorm, change plan, architecture, targets, a choice between looks) ask more: read first, then put up to four questions in one turn, one call each, in plain words. Each option is {label, description}: a few words, then one line on what it costs or buys. Option 1 is your recommendation. When options differ in how they look or run, add a `preview` (a mock, snippet or prose; five lines show). A skip means go with option 1 and say so.";
 
+pub(crate) fn schema() -> Value {
+    serde_json::from_str(SCHEMA).unwrap_or_default()
+}
+
 impl yi_tools::Tool for AskUserTool {
     fn name(&self) -> &str {
         "ask_user"
@@ -91,7 +95,11 @@ impl yi_tools::Tool for AskUserTool {
     }
 
     fn schema(&self) -> Value {
-        serde_json::from_str(SCHEMA).unwrap_or_default()
+        schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> yi_tools::ToolKind {
