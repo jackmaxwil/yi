@@ -770,11 +770,7 @@ pub(crate) fn thought(
     font: rune::TextStyle,
 ) -> Vec<El> {
     let (faint, held) = (colour(tokens.faint), key.to_owned());
-    let head = match open {
-        true => "Thought".to_owned(),
-        false => format!("Thought · {}", line(words, 160)),
-    };
-    let said = text(head).font(font).color(faint).truncate();
+    let said = (!open).then(|| text(line(words, 160)).font(font).color(faint).truncate());
     let face = row()
         .key(key)
         .w_full()
@@ -791,7 +787,7 @@ pub(crate) fn thought(
             toggle(win, pane, &id);
         })
         .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
-        .child(said.grow(1.0).min_w(0.0));
+        .children(said.map(|said| said.grow(1.0).min_w(0.0)));
     let whole = open.then(|| {
         let whole = text(words).key(format!("{key}.whole")).font(font);
         whole.color(faint).wrap()
