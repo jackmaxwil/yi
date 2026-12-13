@@ -154,6 +154,7 @@ fn a_prompt_carries_the_attached_things_as_links() -> Check {
         label: "upload.rs lines 13 to 20".to_owned(),
         address: lines,
         excerpt: Some("fn upload() {}".to_owned()),
+        image: None,
     });
     let (_, params) = call(
         &mut model,
@@ -406,6 +407,7 @@ fn a_lost_prompt_with_things_attached_is_known_by_the_words_it_starts_with() -> 
         label: "upload.rs lines 13 to 20".to_owned(),
         address: lines,
         excerpt: Some("fn upload() {}".to_owned()),
+        image: None,
     });
     run(
         &mut model,

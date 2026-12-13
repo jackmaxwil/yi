@@ -28,8 +28,9 @@ Desktop's panes alike. Before this change, an iPhone 17 Pro's 402 points cut the
   pane-size row; New chat and the document keep their reading-size row, which has room for it.
 - Attach Image opens the photo library on iOS (`Tx::pick_photos`). The photo is kept in the app's
   folder, as a pasted image is, and its bytes go with the prompt as an ACP image block
-  (`AttachMsg::Inline`), so a far host that cannot open the phone's path still reads it; a pasted
-  image now goes the same way. Where the system has no photo library, as on the Mac, it opens the
+  (`Thing::image`), so a far host that cannot open the phone's path still reads it; a pasted
+  image now goes the same way. An image the server's own check (`image_defect`) would drop from
+  the prompt goes as a link to its kept file instead. Where the system has no photo library, as on the Mac, it opens the
   file chooser filtered to images, and where the library fails it says so over the box and opens
   the chooser. A photo that is not attached (twelve things are attached already, its bytes could
   not be read or kept) says why over the box, `Not attached: …`, until the draft next changes.

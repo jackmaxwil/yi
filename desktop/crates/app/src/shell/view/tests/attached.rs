@@ -49,7 +49,7 @@ fn served() -> Result<(Runtime<Win>, String, String), Box<dyn Error>> {
 /// What the attached things send the model, as one text.
 fn sent_words(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
     let hub = runtime.state.hub.try_borrow()?;
-    let sent = blocks(&hub.model.attached);
+    let sent = blocks(&hub.model.attached.things);
     let said = sent.iter().filter_map(|b| b["text"].as_str());
     Ok(said.collect())
 }

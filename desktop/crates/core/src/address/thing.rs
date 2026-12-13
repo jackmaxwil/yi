@@ -1,5 +1,6 @@
 //! A thing: what a keyed element on screen stands for, and the one name each kind goes by.
 
+use crate::address::attach::Inline;
 use crate::address::uri::Address;
 use crate::feed::FeedStatus;
 use crate::findings::triage::FindingId;
@@ -17,6 +18,8 @@ pub struct Thing {
     pub address: Address,
     /// A few words of its content, sent with it when it is attached to a prompt.
     pub excerpt: Option<String>,
+    /// The image it is, sent whole with a prompt in place of a link to its file.
+    pub image: Option<Inline>,
 }
 
 impl Thing {
@@ -38,6 +41,7 @@ impl Thing {
             label: label(model, &address, None),
             address,
             excerpt: said,
+            image: None,
         }
     }
 
@@ -370,12 +374,14 @@ mod tests {
             label: "atlas-api".to_owned(),
             address: "yi://container/c0ffee".parse()?,
             excerpt: None,
+            image: None,
         };
         assert_eq!(found.named(&model).label, "container · atlas-api");
         let window = Thing {
             label: "ci-ubuntu · Terminal window".to_owned(),
             address: "yi://screen/ci-ubuntu#window/terminal".parse()?,
             excerpt: None,
+            image: None,
         };
         assert_eq!(window.named(&model).label, "ci-ubuntu · Terminal window");
         // A thread is called by the title the server gives it.

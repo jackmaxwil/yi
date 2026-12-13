@@ -84,24 +84,19 @@ fn kept(win: &mut Win, dir: &str, ext: &str, bytes: &[u8], label: String) -> Res
         keep(&folder, dir, ext, bytes).map_err(|error| format!("it could not be kept: {error}"))?;
     let address = path.to_str().and_then(|p| Address::new(Kind::File, p).ok());
     let address = address.ok_or("its path is no address")?;
+    // Invariant: an image the server would drop from the prompt goes as a link to its file.
+    let encoded = |mime| {
+        Inline::new(
+            mime,
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        )
+    };
     let thing = Thing {
         label,
         address,
         excerpt: None,
+        image: mime(ext).and_then(|mime| encoded(mime).ok()),
     };
-    let change = match mime(ext) {
-        Some(mime) => {
-            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-            AttachMsg::Inline(
-                thing,
-                Inline {
-                    mime: mime.to_owned(),
-                    data,
-                },
-            )
-        }
-        None => AttachMsg::Toggle(thing),
-    };
-    dispatch(win, Msg::Attach(change));
+    dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     Ok(())
 }

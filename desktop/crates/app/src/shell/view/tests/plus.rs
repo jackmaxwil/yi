@@ -16,6 +16,8 @@ const SEND: &str = "chat-8.composer.send";
 /// A JPEG a real encoder wrote, standing in for the library's compatible copy of a photo.
 const JPEG: &[u8] =
     include_bytes!("../../../../../../../crates/runtime/tests/fixtures/documents/wide-8000.jpg");
+/// A PNG a real encoder wrote: under a `.jpeg` name, bytes that do not open as their type.
+const PNG: &[u8] = include_bytes!("../../../../../ui/src/screen/surface/quad.png");
 /// A turn that thinks and then calls tools, and one that calls tools: `yi serve` on the faux model.
 const THINKS: &str = include_str!("../../../../../../fixtures/wire/plan-steps.jsonl");
 const CALLS: &str = include_str!("../../../../../../fixtures/wire/tools-turn.jsonl");
@@ -125,9 +127,13 @@ fn kept_in(dir: &str) -> Result<(Runtime<Win>, std::path::PathBuf), Box<dyn Erro
 
 /// Picks Attach Image and answers the photo library with one JPEG.
 fn photo(runtime: &mut Runtime<Win>) -> Check {
+    photo_of(runtime, JPEG)
+}
+
+fn photo_of(runtime: &mut Runtime<Win>, bytes: &[u8]) -> Check {
     pick(runtime, "chat-8", "attach.image")?;
     assert!(runtime.file_dialog().is_some(), "the photo library opens");
-    let photo = FileHandle::from_bytes("IMG_0042.jpeg", JPEG.to_vec());
+    let photo = FileHandle::from_bytes("IMG_0042.jpeg", bytes.to_vec());
     runtime.resolve_file_dialog_handles(Some(vec![photo]))?;
     rest(runtime);
     Ok(())
@@ -148,7 +154,7 @@ fn attach_image_keeps_the_photo_and_sends_its_bytes_for_a_far_host_to_read() -> 
     let path = std::path::Path::new(thing.address.id());
     assert!(path.starts_with(folder.join("picked")), "{path:?}");
     assert_eq!(std::fs::read(path)?, JPEG, "the kept file holds the photo");
-    let sent = yd_core::address::attach::blocks(&hub.model.attached);
+    let sent = yd_core::address::attach::blocks(&hub.model.attached.things);
     let image = sent.first().ok_or("no block")?;
     assert_eq!(
         image["type"], "image",
@@ -166,6 +172,25 @@ fn attach_image_keeps_the_photo_and_sends_its_bytes_for_a_far_host_to_read() -> 
 }
 
 #[test]
+fn a_photo_whose_bytes_are_not_its_type_goes_as_a_link_to_its_kept_file() -> Check {
+    let (mut runtime, folder) = kept_in("plus-mislabelled")?;
+    photo_of(&mut runtime, PNG)?;
+    let hub = runtime.state.hub.try_borrow()?;
+    let sent = yd_core::address::attach::blocks(&hub.model.attached.things);
+    let link = sent.first().ok_or("nothing attached")?;
+    assert_eq!(
+        link["type"], "resource_link",
+        "not a block the server drops: {sent:?}"
+    );
+    let uri = link["uri"].as_str().ok_or("no uri")?;
+    assert!(
+        std::path::Path::new(uri).starts_with(folder.join("picked")),
+        "{uri}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_photo_the_full_tray_refuses_says_so_over_the_box_until_the_draft_changes() -> Check {
     let (mut runtime, _) = kept_in("plus-full")?;
     {
@@ -177,6 +202,7 @@ fn a_photo_the_full_tray_refuses_says_so_over_the_box_until_the_draft_changes() 
                 label: format!("{n}.rs"),
                 address,
                 excerpt,
+                image: None,
             };
             hub.model.attached.things.push(thing);
         }

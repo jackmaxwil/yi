@@ -305,6 +305,7 @@ fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
         label,
         address,
         excerpt: Some(excerpt),
+        image: None,
     })
 }
 

@@ -32,6 +32,7 @@ fn message(thread: &Thread, at: &str, kind: Kind) -> Option<Thing> {
         label: line(&words, NAME),
         address: Address::new(kind, id).ok()?,
         excerpt: Some(line(&words, EXCERPT)),
+        image: None,
     })
 }
 
@@ -46,6 +47,7 @@ fn step(thread: &Thread, key: &str) -> Option<Thing> {
         label: line(&words, NAME),
         address: Address::new(Kind::Step, id).ok()?,
         excerpt: Some(words),
+        image: None,
     })
 }
 

@@ -293,7 +293,7 @@ fn comment_on_a_hunk_puts_its_lines_and_a_note_in_the_tray() -> Result<(), Box<d
         "{excerpt}"
     );
     // Dogfood: the agent said the comment "never reached me, only the code did".
-    let sent = yd_core::address::attach::blocks(&hub.model.attached);
+    let sent = yd_core::address::attach::blocks(&hub.model.attached.things);
     let said: String = sent.iter().filter_map(|b| b["text"].as_str()).collect();
     let mine = "My review comment on rate_limit.rs lines 1-23: \"Why 20?\"";
     assert!(said.contains(mine), "{said}");

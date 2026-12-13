@@ -279,6 +279,7 @@ fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
             label,
             address,
             excerpt: None,
+            image: None,
         };
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     });
@@ -437,6 +438,7 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
         label: path.to_owned(),
         address,
         excerpt: None,
+        image: None,
     };
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
 }

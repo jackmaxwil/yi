@@ -77,6 +77,7 @@ fn line_18() -> Result<Thing, Box<dyn Error>> {
         label: "rate_limit.rs:18".to_owned(),
         address,
         excerpt: None,
+        image: None,
     })
 }
 
@@ -251,7 +252,6 @@ fn attach_reads_remove_once_the_thing_is_attached() -> Check {
         let mut hub = window.state.hub.try_borrow_mut()?;
         hub.model.attached = Attached {
             things: vec![thing.clone()],
-            inline: Vec::new(),
         };
     }
     open_on(&mut window, [100.0, 60.0], thing)?;
