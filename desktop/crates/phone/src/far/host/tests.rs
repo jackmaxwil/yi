@@ -495,41 +495,94 @@ fn a_log_that_shrank_is_read_again_from_its_new_end_and_says_so() -> Check {
     Ok(())
 }
 
-/// Dies with a pane left in error after a failed read: the feed is made live again only by a
-/// `Reset` or an `Upsert`, and the host's rows had not changed, so none was sent.
-#[test]
-fn a_failed_read_then_the_same_good_answer_leaves_the_pane_live() -> Check {
+/// A pane after a read fails and the next answers as before. Dies with a pane left in error: no
+/// `Reset` or `Upsert` went out, the rows being the same. `drop`: a link that falls.
+fn failed_then_good(kind: PaneKind, feed: FeedId, drop: bool, many: usize) -> Check {
+    use std::sync::atomic::Ordering::SeqCst;
     let work =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch");
     let (host, _heard) = Host::replay(RECORDED, &work, Some("studio"))?;
-    let refusing = host.refusing.clone();
+    let (refusing, dropping) = (host.refusing.clone(), host.dropping.clone());
     let mut app = joined_as(host, &session(RECORDED)?, WIDE)?;
     for _ in 0..30 {
         until(&mut app, "a frame", |_| true)?;
     }
-    open(&mut app, PaneKind::Containers);
-    until(&mut app, "the containers arrive", |model| {
+    open(&mut app, kind);
+    until(&mut app, "the rows arrive", |model| {
         model
             .tables
-            .get(CONTAINERS)
-            .is_some_and(|table| table.len() > 1)
+            .get(feed)
+            .is_some_and(|table| table.len() >= many)
     })?;
-    assert_eq!(status(&app, CONTAINERS), Some(FeedStatus::Live));
-    let refresh = |app: &mut Runtime<Win>| {
-        dispatch(&mut app.state, Msg::Source(CONTAINERS, SourceCmd::Refresh))
-    };
-    refusing.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(status(&app, feed), Some(FeedStatus::Live));
+    let refresh =
+        |app: &mut Runtime<Win>| dispatch(&mut app.state, Msg::Source(feed, SourceCmd::Refresh));
+    match drop {
+        true => dropping.store(true, SeqCst),
+        false => refusing.store(true, SeqCst),
+    }
     refresh(&mut app);
     until(&mut app, "the read fails", |model| {
         matches!(
-            model.tables.get(CONTAINERS).map(Table::status),
+            model.tables.get(feed).map(Table::status),
             Some(FeedStatus::Error(_))
         )
     })?;
-    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
-    refresh(&mut app);
-    until(&mut app, "the pane is live again", |model| {
-        model.tables.get(CONTAINERS).map(Table::status) == Some(&FeedStatus::Live)
-    })?;
+    refusing.store(false, SeqCst);
+    let began = std::time::Instant::now();
+    while status(&app, feed) != Some(FeedStatus::Live) {
+        refresh(&mut app);
+        until(&mut app, "a frame", |_| true)?;
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the pane never went live again"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_read_then_the_same_good_answer_leaves_containers_live() -> Check {
+    failed_then_good(PaneKind::Containers, CONTAINERS, false, 2)
+}
+
+#[test]
+fn a_failed_read_then_the_same_good_answer_leaves_daemons_live() -> Check {
+    failed_then_good(PaneKind::Daemons, DAEMONS, false, 3)
+}
+
+#[test]
+fn a_link_that_fell_during_a_log_read_leaves_logs_live_when_it_answers_again() -> Check {
+    failed_then_good(PaneKind::Logs, LOGS, true, 400)
+}
+
+/// Dies with a log left in error by a failed read that no row follows: the recovery every far
+/// source shares sends `Live` on the first good read after a failure, and only then.
+#[test]
+fn a_feed_in_error_is_made_live_by_the_first_good_read_and_only_that_one() -> Check {
+    use super::Recover;
+    use yd_core::inbox::inbox;
+    let (sender, inbox) = inbox(|| {});
+    let out = sender.feed(LOGS);
+    let mut model = yd_core::model::Model::default();
+    let mut back = Recover::default();
+    back.good(&out)?;
+    inbox.drain(&mut model);
+    assert!(
+        model.tables.get(LOGS).is_none(),
+        "a good read after a good read says nothing"
+    );
+    back.failed(&out, &yd_core::wire::frame::Refusal::TimedOut)?;
+    inbox.drain(&mut model);
+    assert!(matches!(
+        model.tables.get(LOGS).map(Table::status),
+        Some(FeedStatus::Error(_))
+    ));
+    back.good(&out)?;
+    inbox.drain(&mut model);
+    assert_eq!(
+        model.tables.get(LOGS).map(Table::status),
+        Some(&FeedStatus::Live)
+    );
     Ok(())
 }

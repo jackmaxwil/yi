@@ -117,6 +117,8 @@ pub(super) struct Host {
     heard: Sender<Value>,
     /// While set, every `_yi/read` is refused: the host failing a read, then answering again.
     pub(super) refusing: Arc<AtomicBool>,
+    /// Set once, the next `_yi/read` closes the connection unanswered: a link that falls.
+    pub(super) dropping: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -157,6 +159,7 @@ impl Host {
             far: far.map(str::to_owned),
             heard,
             refusing: Arc::default(),
+            dropping: Arc::default(),
         };
         Ok((host, said))
     }
@@ -166,6 +169,9 @@ impl Host {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             let asked: Value = serde_json::from_str(&line).ok()?;
             self.heard.send(asked.clone()).ok();
+            if asked["method"] == "_yi/read" && self.dropping.swap(false, Ordering::SeqCst) {
+                return None;
+            }
             if asked["method"] == "_yi/read" && self.refusing.load(Ordering::SeqCst) {
                 let said = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "error": {"code": -32602, "message": "the host is busy"}});
                 writeln!(to, "{said}").ok()?;

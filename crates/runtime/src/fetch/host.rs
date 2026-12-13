@@ -154,87 +154,7 @@ impl Resolver {
             message: error.to_string(),
         };
         let total = file.metadata().map_err(backend)?.len();
-        let asked = page.map(|page| page.limit);
-        if page.is_some_and(|page| u64::try_from(page.offset).unwrap_or(u64::MAX) > total) {
-            let said = format!(
-                "[… log restarted: {total} bytes now, fewer than the offset asked · read {url} for its tail]"
-            );
-            return Ok((said, "worker-log".to_owned(), None));
-        }
-        let (start, take) = match page {
-            Some(page) => (
-                u64::try_from(page.offset).unwrap_or(u64::MAX),
-                page.limit.min(LOG_PAGE),
-            ),
-            None => tail_window(total),
-        };
-        // An unpaged tail reads one byte early, so it can tell a cut at a line start from one inside.
-        let from = if page.is_some() {
-            start
-        } else {
-            start.saturating_sub(1)
-        };
-        let mut bytes = Vec::new();
-        (file.seek(SeekFrom::Start(from)))
-            .and_then(|_| {
-                (&mut file)
-                    .take(take as u64 + (start - from))
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(backend)?;
-        // Invariant: a page moves on, so a limit under one character's width reads that
-        // character whole, up to three bytes past the limit.
-        while whole(&bytes).is_empty() && bytes.len() < 4 {
-            if (&mut file)
-                .take(1)
-                .read_to_end(&mut bytes)
-                .map_err(backend)?
-                == 0
-            {
-                break;
-            }
-        }
-        let kept = whole(&bytes);
-        let mut text = same_length(kept);
-        let end = from.saturating_add(kept.len() as u64);
-        let next = (end < total).then(|| usize::try_from(end).unwrap_or(usize::MAX));
-        if page.is_some() {
-            if let (Some(asked), Some(next)) = (asked.filter(|asked| *asked > LOG_PAGE), next) {
-                text.push_str(&format!(
-                    "\n[… {} bytes read · LOG_PAGE cap {LOG_PAGE} bytes a read, {asked} asked · read {url} with offset={} for the rest]",
-                    kept.len(),
-                    next.saturating_add(1)
-                ));
-            }
-            return Ok((text, "worker-log".to_owned(), next));
-        }
-        let cut = start > 0;
-        // Whole lines only: the one the cut lands in, or the byte before a clean cut, goes. A tail
-        // that is one line has none to keep, so it is shown from inside that line instead.
-        let mut inside = false;
-        if cut {
-            match text.find('\n').map(|at| at.saturating_add(1)) {
-                Some(from) if from < text.len() => drop(text.drain(..from)),
-                _ => {
-                    inside = true;
-                    text.drain(..text.chars().next().map_or(0, char::len_utf8));
-                }
-            }
-        }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(LOG_FILE);
-        let mut shown = format!("log worker · {name} · {total} bytes\n");
-        if cut {
-            shown.push_str(&format!(
-                "[… last {} of {total} bytes shown{} · unpaged log cap {LOG_TAIL} bytes · read {url} with offset=1 and limit to page from the start]\n",
-                text.len(),
-                if inside { ", the end of one long line" } else { "" }
-            ));
-        }
-        shown.push_str(&text);
-        Ok((shown, "worker-log".to_owned(), None))
+        log_of(url, page, &path, &mut file, total)
     }
 
     pub(super) fn resolve_docker(&self, url: &Url) -> Result<(String, String), FetchError> {
@@ -269,6 +189,103 @@ impl Resolver {
     }
 }
 
+/// The worker's log as `total` bytes long: a tail or a page of `file`. `total` is what the header
+/// names, so a file that grew since is read no further than it.
+fn log_of(
+    url: &Url,
+    page: Option<Page>,
+    path: &Path,
+    file: &mut std::fs::File,
+    total: u64,
+) -> Result<Served, FetchError> {
+    let backend = |error: std::io::Error| FetchError::Backend {
+        url: url.to_string(),
+        message: error.to_string(),
+    };
+    let asked = page.map(|page| page.limit);
+    if page.is_some_and(|page| u64::try_from(page.offset).unwrap_or(u64::MAX) > total) {
+        let said = format!(
+            "[… log restarted: {total} bytes now, fewer than the offset asked · read {url} for its tail]"
+        );
+        return Ok((said, "worker-log".to_owned(), None));
+    }
+    let (start, take) = match page {
+        Some(page) => (
+            u64::try_from(page.offset).unwrap_or(u64::MAX),
+            page.limit.min(LOG_PAGE),
+        ),
+        None => tail_window(total),
+    };
+    // An unpaged tail reads one byte early, so it can tell a cut at a line start from one inside.
+    let from = if page.is_some() {
+        start
+    } else {
+        start.saturating_sub(1)
+    };
+    let mut bytes = Vec::new();
+    (file.seek(SeekFrom::Start(from)))
+        .and_then(|_| {
+            file.by_ref()
+                .take(take as u64 + (start - from))
+                .read_to_end(&mut bytes)
+        })
+        .map_err(backend)?;
+    // Invariant: a page moves on, so a limit under one character's width reads that
+    // character whole, up to three bytes past the limit.
+    while whole(&bytes).is_empty() && bytes.len() < 4 {
+        if file
+            .by_ref()
+            .take(1)
+            .read_to_end(&mut bytes)
+            .map_err(backend)?
+            == 0
+        {
+            break;
+        }
+    }
+    let kept = whole(&bytes);
+    let mut text = same_length(kept);
+    let end = from.saturating_add(kept.len() as u64);
+    let next = (end < total).then(|| usize::try_from(end).unwrap_or(usize::MAX));
+    if page.is_some() {
+        if let (Some(asked), Some(next)) = (asked.filter(|asked| *asked > LOG_PAGE), next) {
+            text.push_str(&format!(
+                "\n[… {} bytes read · LOG_PAGE cap {LOG_PAGE} bytes a read, {asked} asked · read {url} with offset={} for the rest]",
+                kept.len(),
+                next.saturating_add(1)
+            ));
+        }
+        return Ok((text, "worker-log".to_owned(), next));
+    }
+    let cut = start > 0;
+    // Whole lines only: the one the cut lands in, or the byte before a clean cut, goes. A tail
+    // that is one line has none to keep, so it is shown from inside that line instead.
+    let mut inside = false;
+    if cut {
+        match text.find('\n').map(|at| at.saturating_add(1)) {
+            Some(from) if from < text.len() => drop(text.drain(..from)),
+            _ => {
+                inside = true;
+                text.drain(..text.chars().next().map_or(0, char::len_utf8));
+            }
+        }
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(LOG_FILE);
+    let mut shown = format!("log worker · {name} · {total} bytes\n");
+    if cut {
+        shown.push_str(&format!(
+            "[… last {} of {total} bytes shown{} · unpaged log cap {LOG_TAIL} bytes · read {url} with offset=1 and limit to page from the start]\n",
+            text.len(),
+            if inside { ", the end of one long line" } else { "" }
+        ));
+    }
+    shown.push_str(&text);
+    Ok((shown, "worker-log".to_owned(), None))
+}
+
 struct Ran {
     stdout: String,
     stderr: String,
@@ -281,7 +298,7 @@ struct Ran {
 }
 
 /// Where Docker Desktop and Homebrew put `docker` when a daemon started by launchd has a PATH
-/// that holds neither.
+/// that holds neither. Desktop's `docker` source keeps the same list (separate workspaces).
 const DOCKER_AT: [&str; 3] = [
     "/usr/local/bin/docker",
     "/opt/homebrew/bin/docker",
@@ -300,15 +317,24 @@ fn stdout_was_cut(len: usize) -> bool {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Ran, String> {
+    run_in(
+        program,
+        args,
+        if program == "docker" { &DOCKER_AT } else { &[] },
+    )
+}
+
+/// `program` on the PATH, else the first of `fixed` that exists.
+fn run_in(program: &str, args: &[&str], fixed: &[&str]) -> Result<Ran, String> {
     let here = Path::new(".");
-    let fixed = (program == "docker")
-        .then(|| first_existing(&DOCKER_AT))
-        .flatten();
     let command = yi_tools::host_command(program, here)
-        .or_else(|error| fixed.map_or(Err(error), |path| yi_tools::host_command(path, here)))
-        .map_err(|_| match program {
-            "docker" => format!("docker was not found on the daemon's PATH or at {}, so there is nothing to list", DOCKER_AT.join(", ")),
-            _ => format!("{program} is not on this host (a Mac has it, a Linux host does not), so its Yi services are not listed here"),
+        .or_else(|error| {
+            let found = first_existing(fixed);
+            found.map_or(Err(error), |path| yi_tools::host_command(path, here))
+        })
+        .map_err(|_| match fixed.is_empty() {
+            false => format!("{program} was not found on the daemon's PATH or at {}, so there is nothing to list", fixed.join(", ")),
+            true => format!("{program} is not on this host (a Mac has it, a Linux host does not), so its Yi services are not listed here"),
         })?;
     let mut command = command;
     command.args(args);
@@ -734,6 +760,70 @@ mod tests {
         let (gone, here) = ("/no/such/docker", there.to_string_lossy().into_owned());
         assert_eq!(first_existing(&[gone, &here]), Some(here.as_str()));
         assert_eq!(first_existing(&[gone]), None);
+        Ok(())
+    }
+
+    fn script(dir: &Scratch, name: &str, body: &str) -> Result<String, Box<dyn Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Dies with the fixed-path retry deleted from `run`: the Containers pane would say docker
+    /// is not installed on a Mac whose daemon's PATH holds no folder `docker` lives in.
+    #[test]
+    fn a_program_off_the_path_is_run_from_the_fixed_path_and_listed() -> Check {
+        let dir = Scratch::new("yi-fetch-run-fixed")?;
+        let at = script(&dir, "docker", "echo '{\"Names\":\"web\"}'")?;
+        let ran = run_in("yi-b18-no-such-docker", &[], &[&at])?;
+        assert_eq!(
+            (ran.code, ran.stdout.as_str()),
+            (Some(0), "{\"Names\":\"web\"}\n")
+        );
+        let missing = run_in("yi-b18-no-such-docker", &[], &["/no/such/docker"]).err();
+        assert!(missing.is_some_and(|said| said.contains("/no/such/docker")));
+        Ok(())
+    }
+
+    /// Dies with a chatty stderr that costs a list its last row behind a false cut notice: the
+    /// command's streams are merged into one `cut`, and only stdout's counts.
+    #[test]
+    fn nine_megabytes_of_stderr_do_not_cut_a_whole_list() -> Check {
+        let dir = Scratch::new("yi-fetch-run-chatty")?;
+        let at = script(
+            &dir,
+            "docker",
+            "echo a; echo b; head -c 9000000 /dev/zero >&2",
+        )?;
+        let ran = run_in("yi-b18-no-such-docker", &[], &[&at])?;
+        assert!(
+            ran.cut.is_none(),
+            "stderr's cut is not the list's: {:?}",
+            ran.cut
+        );
+        let text = rows(Ok(ran), BOXES, "go on", |_| true);
+        assert_eq!(text, "a\nb");
+        Ok(())
+    }
+
+    /// Dies with a tail read past the size its header names: a log that grew since the size was
+    /// taken is read no further than that size, so the client's next page starts where it ended.
+    #[test]
+    fn a_tail_stops_at_the_size_it_names_when_the_log_has_grown() -> Check {
+        let (home, _resolver) = host(&"x".repeat(100))?;
+        let path = home.join(LOG_FILE);
+        let mut file = std::fs::File::open(&path)?;
+        let url: Url = "log://worker".parse()?;
+        let (text, _, _) = log_of(&url, None, &path, &mut file, 60)?;
+        assert_eq!(
+            text,
+            format!(
+                "log worker · daemon.worker.log · 60 bytes\n{}",
+                "x".repeat(60)
+            )
+        );
         Ok(())
     }
 

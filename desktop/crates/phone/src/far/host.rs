@@ -66,17 +66,30 @@ fn said(row: &str) -> &str {
     row.strip_suffix(']').unwrap_or(row).trim()
 }
 
-/// The rows a list feed sent last, so only a reading that differs is sent again.
+/// A feed a failed read left in error, made live again by the next good read. Only a `Reset` or
+/// an `Upsert` does that, and a good read that changes nothing sends neither.
 #[derive(Default)]
-struct Sent(Option<Vec<Row>>);
+struct Recover(bool);
 
-impl Sent {
-    /// Forgets what was sent, so the next good reading goes out whole even when it is the one
-    /// before the failure: a feed in error is made live again only by a `Reset` or an `Upsert`.
-    fn forget(&mut self) {
-        self.0 = None;
+impl Recover {
+    fn failed(&mut self, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+        self.0 = true;
+        failed(out, why)
     }
 
+    fn good(&mut self, out: &FeedTx) -> Result<(), Closed> {
+        match std::mem::take(&mut self.0) {
+            true => out.send(FeedEvent::Status(FeedStatus::Live)),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The rows a list feed sent last, so only a reading that differs is sent again.
+#[derive(Default)]
+struct Sent(Option<Vec<Row>>, Recover);
+
+impl Sent {
     /// `rows` and, when the host or this client left something out or had nothing, the one
     /// `far:note` row that says so. With no rows the note leads with "Nothing to show yet".
     fn publish(&mut self, out: &FeedTx, mut rows: Vec<Row>, said: &[&str]) -> Result<(), Closed> {
@@ -88,6 +101,7 @@ impl Sent {
             };
             rows.push(Row::new(NOTE).text("say", format!("{lead}{}", said.join(" · "))));
         }
+        self.1.good(out)?;
         if self.0.as_ref() != Some(&rows) {
             out.send(FeedEvent::Reset(rows.clone()))?;
             self.0 = Some(rows);
@@ -128,8 +142,7 @@ pub fn containers(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result
                 sent.publish(&out, rows.collect(), &said)?;
             }
             Err(why) => {
-                sent.forget();
-                failed(&out, &why)?;
+                sent.1.failed(&out, &why)?;
             }
         }
     }
@@ -154,8 +167,7 @@ pub fn daemons(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 sent.publish(&out, services(&lines), &said)?;
             }
             Err(why) => {
-                sent.forget();
-                failed(&out, &why)?;
+                sent.1.failed(&out, &why)?;
             }
         }
     }
@@ -278,7 +290,7 @@ pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
     let clock = yd_sources::server::clock();
     let (mut seen, mut reset, mut seq) = (false, true, 0_u64);
     let (mut follow, mut told, mut waiting) = (Follow::default(), None::<String>, false);
-    let mut broke = false;
+    let mut recover = Recover::default();
     while wait(&cmds, LOG_POLL, &mut seen) {
         let mut lines: Vec<String> = Vec::new();
         match host.session() {
@@ -299,15 +311,12 @@ pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
                             break;
                         }
                         Err(why) => {
-                            failed(&out, &why)?;
-                            broke = true;
+                            recover.failed(&out, &why)?;
                             break;
                         }
                     };
                     told = None;
-                    if std::mem::take(&mut broke) {
-                        out.send(FeedEvent::Status(FeedStatus::Live))?;
-                    }
+                    recover.good(&out)?;
                     let (text, next) = paged(&answer);
                     let Some(taken) = follow.take(text, next) else {
                         let why = "the host's log answered in a form this client does not read";
