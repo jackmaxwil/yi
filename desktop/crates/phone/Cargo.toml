@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 rune = { workspace = true }
 rune-kit = { workspace = true }
+rune-notify = { workspace = true }
 yd-core = { workspace = true }
 yd-panes = { workspace = true }
 yd-sources = { workspace = true }

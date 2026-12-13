@@ -19,7 +19,7 @@ use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
-use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
+use yd_core::wire::client::{Asker, Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::pty::Screen;
@@ -45,6 +45,8 @@ pub struct Running {
     client: Option<Client>,
     pending: Vec<Msg>,
     clock: Clock,
+    /// The client's way to call the host outside the model, and the waker that redraws the window.
+    asker: Option<(Asker, Waker)>,
     /// Feeds already told they have no source here, so each is told once.
     refused: HashSet<FeedId>,
     /// The host the far sources call: none on a link to this machine's daemon.
@@ -135,7 +137,8 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
-    let (sender, inbox) = inbox(move || wake());
+    let woken = Arc::clone(&wake);
+    let (sender, inbox) = inbox(move || woken());
     hub.set_inbox(inbox);
     let far = link.far();
     hub.model.wire.far.clone_from(&far);
@@ -144,6 +147,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         client: None,
         pending: Vec::new(),
         clock: clock.clone(),
+        asker: None,
         refused: HashSet::new(),
         host: None,
         sources: HashMap::new(),
@@ -161,6 +165,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
+            run.asker = Some((client.asker(), wake));
             run.host = far.map(|name| far::Host::new(client.asker(), name));
             run.client = Some(client);
         }
@@ -182,8 +187,16 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     }
 }
 
-/// Steps what the sink could not step itself, and reads the far feeds again when they went
-/// stale; true when there was anything to step.
+/// The joined host's calls outside the model, and the waker to redraw when one is answered.
+pub fn asker(win: &Win) -> Option<(Asker, Waker)> {
+    let hub = win.hub.try_borrow().ok()?;
+    let started = hub.panes.get::<Started>(None)?.0.as_ref()?;
+    let run = started.try_borrow().ok()?;
+    run.asker.clone()
+}
+
+/// Steps what the sink could not step itself, and reads the far feeds again when the window
+/// shows another session or the shown one's turn ends; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
     let (running, open) = match win.hub.try_borrow() {
         Ok(hub) => {

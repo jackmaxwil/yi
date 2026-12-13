@@ -27,7 +27,7 @@ use yd_ui::theme::scale;
 use yd_ui::theme::wash::backdrop;
 use yd_ui::win::{Hub, Win, drain};
 
-use crate::{cache, hosts, scenes, start};
+use crate::{cache, hosts, push, scenes, start};
 
 pub(crate) mod lock;
 #[cfg(test)]
@@ -309,7 +309,8 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let orbed = yd_panes::chat::orb::tick(win, tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
-    asked || paired || settled || drained || shown || rested || orbed || bound
+    let pushed = push::poll(win, tx);
+    asked || paired || settled || drained || shown || rested || orbed || bound || pushed
 }
 
 fn spec(native: bool) -> AppSpec<Win> {
@@ -327,9 +328,16 @@ fn spec(native: bool) -> AppSpec<Win> {
 /// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
 /// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
 pub fn app(native: bool) -> App<Win> {
-    yd_ui::menu::popup::install(
-        App::new(spec(native))
-            .on_visibility(lock::away)
-            .on_focus(lock::active),
-    )
+    let app = App::new(spec(native))
+        .on_visibility(lock::away)
+        .on_focus(lock::active);
+    let handle = app.handle();
+    // A tapped alert's user info is the gateway's payload: its link, when it set one.
+    rune_notify::on_click(move |click| {
+        if let Some(link) = click.get(push::LINK_KEY).map(str::to_owned) {
+            handle.update(move |win, _| push::open(win, &link));
+        }
+    });
+    let app = app.on_remote_notification_token(|win, result, _| push::token(win, result));
+    yd_ui::menu::popup::install(app)
 }
