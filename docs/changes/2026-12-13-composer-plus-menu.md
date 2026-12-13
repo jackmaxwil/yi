@@ -5,6 +5,9 @@ cut: none desktop/crates/app/src/shell/view/scenes.rs
 cut: none desktop/crates/panes/src/chat/composer/image.rs
 cut: none desktop/crates/panes/src/chat/tools.rs
 cut: none desktop/crates/ui/src/menu/command_box.rs
+cut: none desktop/crates/panes/src/thread_list.rs
+cut: none desktop/crates/phone/src/root/tests.rs
+cut: none desktop/crates/ui/src/chrome/tabs.rs
 shares: #2962 messages.rs: that branch drops the Thought word inside `thought`; this one only changes how its caller decides whether it is open
 shares: #2920 messages.rs and pane.rs: that branch adds a child transcript's rows; this one adds a field to `Chat` and `Frame` beside them
 shares: #2908 tools.rs: that branch changes a cut result's press; this one only changes whether a step is drawn open
