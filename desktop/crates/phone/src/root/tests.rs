@@ -666,3 +666,86 @@ fn on_an_ipad_nothing_a_finger_must_hit_is_under_44_points() -> Check {
 fn the_app_the_ipad_runs_has_the_key_hook() {
     assert!(spec().on_key.is_some());
 }
+
+/// Five threads `session/list` gave, recorded from `yi serve`.
+const LISTED: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
+
+/// A finger on a row opens that row's thread: the iPhone's host gives a touch in the window's
+/// points, three pixels each, and the narrow view lays out in points 1.5 times larger.
+#[test]
+fn a_tap_on_a_row_of_the_zoomed_list_opens_that_row() -> Check {
+    let win = init();
+    yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LISTED)?;
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.set_safe_area(INSETS);
+    frames(&mut runtime, SIZE);
+    let k = runtime.zoom();
+    assert!(k > 1.0, "the narrow view is zoomed: {k}");
+    let rows: Vec<(String, [f32; 4])> = runtime
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| Some((e.key.clone()?, e.rect)))
+        .filter(|(key, _)| key.ends_with(".sidebar-row"))
+        .collect();
+    let (key, [x, y, w, h]) = rows.get(1).cloned().ok_or("fewer than two rows")?;
+    let id = key
+        .strip_prefix("shell.thread.")
+        .and_then(|k| k.strip_suffix(".sidebar-row"))
+        .ok_or("row key")?;
+    let (gx, gy) = ((x + w / 2.0) * k, (y + h / 2.0) * k);
+    runtime.window_touch(1, rune::TouchPhase::Started, gx, gy, 0.0);
+    runtime.window_touch(1, rune::TouchPhase::Ended, gx, gy, 0.05);
+    frames(&mut runtime, SIZE);
+    let hub = runtime.state.hub.try_borrow()?;
+    let opened = shown::thread(&hub, MAIN).map(|thread| thread.id.as_str().to_owned());
+    assert_eq!(
+        opened.as_deref(),
+        Some(id),
+        "the tap at glass y {gy} opened the second row"
+    );
+    Ok(())
+}
+
+/// A list first drawn from one thread under another heading stays at its top when the host's
+/// forty arrive: the rows above that thread show, not scroll off to keep it where it was.
+#[test]
+fn the_list_stays_at_its_top_when_newer_threads_arrive_above_its_first_row() -> Check {
+    let send = LISTED
+        .lines()
+        .find(|line| line.contains("\"session/list\""))
+        .ok_or("no ask")?;
+    let listed = LISTED
+        .lines()
+        .find(|line| line.contains("\"sessions\":[{"))
+        .ok_or("no list")?;
+    let mut row: Value = serde_json::from_str(listed)?;
+    let one = row["frame"]["result"]["sessions"][0].clone();
+    let mut many = Vec::new();
+    for copy in 0..40u64 {
+        let mut session = one.clone();
+        session["sessionId"] = format!("01a1de97-0000-7000-8000-{copy:012}").into();
+        session["_meta"]["yi"]["lastEventMs"] = (1_794_735_853_801 - copy * 1000).into();
+        many.push(session);
+    }
+    let mut last = many.last().cloned().ok_or("no rows")?;
+    last["cwd"] = "$PROJECT".into();
+    row["frame"]["result"]["sessions"] = Value::Array(vec![last]);
+    let alone = format!("{send}\n{row}\n");
+    row["frame"]["result"]["sessions"] = Value::Array(many);
+    let all = format!("{send}\n{row}\n");
+    let win = init();
+    yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, &alone)?;
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.set_safe_area(INSETS);
+    frames(&mut runtime, SIZE);
+    yd_core::wire::replay::play(&mut runtime.state.hub.try_borrow_mut()?.model, &all)?;
+    frames(&mut runtime, SIZE);
+    let [_, top, _, _] = place(&runtime, "shell.sidebar.scroll")?;
+    let [_, rows, _, _] = place(&runtime, "shell.sidebar.rows")?;
+    assert!(
+        rows >= top,
+        "the list's first row is under its top, not above it: {rows} < {top}"
+    );
+    Ok(())
+}
