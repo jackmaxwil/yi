@@ -223,10 +223,10 @@ impl Supervisor {
             self.pushes.armed.insert(session_id, (kind, armed));
             return;
         }
-        // Invariant: "nobody has seen it" is the daemon's unseen count, which an attached client
-        // keeps at zero and `_yi/seen` clears.
+        // Invariant: "nobody has seen it" is the unseen count, which `_yi/seen` clears, and no
+        // client attached at the deadline: one that attached since may not have cleared it.
         let entry = self.sessions.get(&session_id);
-        if entry.is_none_or(|entry| entry.unseen == 0) {
+        if entry.is_none_or(|entry| entry.unseen == 0 || !entry.attached.is_empty()) {
             return;
         }
         let name = entry.and_then(|entry| entry.name.clone());
@@ -506,6 +506,29 @@ mod tests {
         tokio::time::advance(Duration::from_secs(2)).await;
         state(&mut supervisor, "loose", "running", None);
         state(&mut supervisor, "spare", "idle", Some("end_turn"));
+        tokio::time::advance(PUSH_DELAY).await;
+        fire(&mut supervisor, &mut timers).await;
+        let bodies = bodies(heard, Duration::from_secs(3)).await?;
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        let only = bodies.first().map(String::as_str).unwrap_or_default();
+        assert!(only.contains(r#""sessionId":"spare""#), "{only}");
+        let _ = std::fs::remove_dir_all(&home);
+        Ok(())
+    }
+
+    /// Dies when a post goes out while a client is attached at the deadline, though the unseen
+    /// count is still above zero: someone is watching the session at the Mac.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_with_a_client_attached_is_not_pushed_though_unseen() -> Fallible<()> {
+        let (url, heard) = gateway()?;
+        let home = home("attached", &["phone"], &["phone"], &url)?;
+        let (mut supervisor, mut timers) = supervisor(&home);
+        state(&mut supervisor, "pinned", "idle", Some("end_turn"));
+        state(&mut supervisor, "spare", "idle", Some("end_turn"));
+        if let Some(entry) = supervisor.sessions.get_mut("pinned") {
+            entry.unseen = 2;
+            entry.attached.insert(7);
+        }
         tokio::time::advance(PUSH_DELAY).await;
         fire(&mut supervisor, &mut timers).await;
         let bodies = bodies(heard, Duration::from_secs(3)).await?;

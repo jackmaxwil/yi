@@ -54,7 +54,8 @@ in flight`, with `; N dropped behind one in flight`. A paired device asking sees
 
 - When a session turns to an ask (`requires_action`) or from running to idle, the daemon waits 20 s
   from that first turn and posts once to each paired device, only if the session is still unseen:
-  no client was attached when it turned, none sent `_yi/seen` since, and the run did not resume.
+  no client was attached when it turned or is attached at the deadline, none sent `_yi/seen`
+  since, and the run did not resume.
   A run a person cancelled posts nothing; a run that ends on a question posts `done`.
 - The body is `{token, environment, host, sessionId, sessionName, kind}`, kind `ask`, `done` or
   `failed`; `sessionName` is left out when the session has none. The gateway and Apple learn the
