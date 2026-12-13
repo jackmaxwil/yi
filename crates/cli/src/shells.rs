@@ -773,11 +773,7 @@ pub(crate) fn session_extensions(
 }
 
 pub(crate) fn yi_source() -> Option<std::path::PathBuf> {
-    let path = crate::config().yi.as_ref()?.source.clone()?;
-    Some(std::path::PathBuf::from(yi_types::expand_tilde(
-        &path,
-        crate::home().to_str(),
-    )))
+    yi_runtime::skills::source(crate::home())
 }
 
 #[cfg(all(test, feature = "tui"))]
