@@ -1,4 +1,5 @@
 ---
+version: 0.1444.0
 issue: Closes #2944
 raise: tests +4
 shares: #2942 it edits the session-unload tests in crates/cli/tests/acp_protocol.rs, this edits five other tests' spawn flags
