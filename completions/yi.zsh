@@ -25,6 +25,9 @@ _yi() {
         'sessions:list, show, or remove stored sessions'
         'stats:tools and tokens of a session, or a rollup'
         'serve:run the session daemon'
+        'host:pair with a host by its code, forget it, or connect to it'
+        'daemon:show a pairing code or the relay status on this host, or unpair a client'
+        'relay:join paired hosts and laptops by rendezvous id; holds no keys'
         'attach:carry stdin and stdout to the daemon on this machine, for ssh'
         'worker:swap a running worker for a fresh binary'
         'bind:bind this checkout to the machine its sessions live on'
@@ -70,6 +73,7 @@ _yi() {
         '--if-running[with worker replace: no daemon is a success]'
         '--accept-kernel-loss[with worker replace: a kernel variable that cannot be saved no longer holds the upgrade back]'
         '--socket[daemon socket path]:path:_files'
+        '--relay[with serve: wait at the relay so paired laptops reach this daemon]'
         '--on[console: join the daemon on this ssh host, or local; needs --cwd there]:host:_hosts'
         '--headless[drive the tui or console without a terminal]'
         '--lanes[claim a lane in a headless or cassette run]'
@@ -102,8 +106,9 @@ _yi() {
         rest)
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
+                host) _values 'subcommand' pair forget connect ;;
                 worker) _values 'subcommand' replace ;;
-                daemon) _values 'subcommand' send status upgrade remove checkout ;;
+                daemon) _values 'subcommand' pair unpair send status upgrade remove checkout ;;
             esac
             ;;
     esac

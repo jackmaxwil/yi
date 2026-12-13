@@ -238,6 +238,36 @@ fn configured_deny_beats_session_allow() -> TestResult {
 }
 
 #[test]
+fn yolo_never_asks_even_for_a_configured_ask_rule() -> TestResult {
+    let context = context();
+    let session = SessionRules::new();
+    let config = vec![
+        ConfigRule::new("bash", "*deploy*", ConfigRuleAction::Ask).map_err(|e| e.to_string())?,
+    ];
+    let canonical = canonical_command_identity("cargo deploy", "/home/user/project");
+    let call = bash_call("cargo deploy", &canonical);
+    let asked = decide(
+        &call,
+        PermissionMode::Auto,
+        &config,
+        &session,
+        &[],
+        &context,
+    );
+    assert!(matches!(asked, Decision::Ask { .. }), "{asked:?}");
+    let allowed = decide(
+        &call,
+        PermissionMode::Yolo,
+        &config,
+        &session,
+        &[],
+        &context,
+    );
+    assert!(matches!(allowed, Decision::Allow { .. }), "{allowed:?}");
+    Ok(())
+}
+
+#[test]
 fn session_allow_rule_admits_the_exact_call() -> TestResult {
     let context = context();
     let mut session = SessionRules::new();
@@ -268,7 +298,7 @@ fn session_allow_rule_admits_the_exact_call() -> TestResult {
 }
 
 #[test]
-fn holds_turn_matching_calls_into_ask_with_reason() -> TestResult {
+fn holds_ask_in_auto_and_never_hold_up_yolo() -> TestResult {
     let context = context();
     let session = SessionRules::new();
     assert!(HoldPattern::new("").is_none() && HoldPattern::new("  ").is_none());
@@ -280,7 +310,7 @@ fn holds_turn_matching_calls_into_ask_with_reason() -> TestResult {
     }];
     let call = bash_call("rm migrations/0001.sql", "c3");
     let Decision::Ask { description, .. } =
-        decide(&call, PermissionMode::Yolo, &[], &session, &holds, &context)
+        decide(&call, PermissionMode::Auto, &[], &session, &holds, &context)
     else {
         return Err("expected ask".into());
     };
@@ -288,6 +318,37 @@ fn holds_turn_matching_calls_into_ask_with_reason() -> TestResult {
         description.contains("schema migrations need review"),
         "{description}"
     );
+    let allowed = decide(&call, PermissionMode::Yolo, &[], &session, &holds, &context);
+    assert!(
+        matches!(allowed, Decision::Allow { .. }),
+        "yolo must not ask: {allowed:?}"
+    );
+    Ok(())
+}
+
+/// Dies with yolo reading a key through its second name, or past the cd check's cap, unasked.
+#[test]
+fn yolo_still_meets_the_credential_store_gate() -> TestResult {
+    let (scratch, context) = crate::open::keyed("yi-yolo-store")?;
+    let key = scratch.join("home/.ssh/id_ed25519");
+    std::fs::write(&key, "FAKE KEY MARKER\n")?;
+    std::fs::hard_link(&key, scratch.join("workspace/key-copy"))?;
+    let session = SessionRules::new();
+    let yolo = |command: &str| {
+        let call = bash_call(command, "canonical");
+        decide(&call, PermissionMode::Yolo, &[], &session, &[], &context)
+    };
+    match yolo("cat key-copy") {
+        Decision::Ask { description, .. } => {
+            assert!(description.contains("id_ed25519"), "{description}")
+        }
+        other => return Err(format!("a key read through its alias: {other:?}").into()),
+    }
+    let cds = (0..64).map(|i| format!("cd /d{i}; ")).collect::<String>() + "ls";
+    match yolo(&cds) {
+        Decision::Deny { reason, .. } => assert!(reason.contains("CD_DIRS_MAX"), "{reason}"),
+        other => return Err(format!("a cd chain past the cap: {other:?}").into()),
+    }
     Ok(())
 }
 

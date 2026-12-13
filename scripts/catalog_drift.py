@@ -7,7 +7,8 @@ facts differ from its nearest bundled sibling's; the weekly job posts it to an i
     catalog_drift.py --issue         -> also upsert the report onto the "Catalog drift" issue
     catalog_drift.py --selfcheck
 """
-import json, os, pathlib, re, sys, urllib.request
+import json, os, pathlib, re, sys, types, urllib.request
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA = ROOT / "crates/ai/data"
@@ -93,16 +94,16 @@ def report(missing, differ=None):
     return "\n".join(lines) + "\n"
 
 
-def upsert_issue(text):
+def upsert_issue(text, title=TITLE, **fields):
     sys.path.insert(0, str(ROOT / "scripts"))
     from forgejo_pr_comment import send  # noqa: E402
     api, repo = os.environ["FORGEJO_API_URL"], os.environ["FORGEJO_REPOSITORY"]
-    found = [i for i in send("GET", f"{api}/repos/{repo}/issues?type=issues&state=open&q={TITLE.replace(' ', '+')}") or []
-             if i.get("title") == TITLE]
+    found = [i for i in send("GET", f"{api}/repos/{repo}/issues?type=issues&state=open&q={title.replace(' ', '+')}", None) or []
+             if i.get("title") == title]
     if found:
         send("POST", f"{api}/repos/{repo}/issues/{found[0]['number']}/comments", {"body": text})
     else:
-        send("POST", f"{api}/repos/{repo}/issues", {"title": TITLE, "body": text})
+        send("POST", f"{api}/repos/{repo}/issues", {"title": title, "body": text, **fields})
 
 
 def selfcheck():
@@ -130,6 +131,12 @@ def selfcheck():
     assert sibling("moonshotai/kimi-k4", kimi) == "moonshotai/kimi-k3"
     tied = {"openrouter": ["deepseek/deepseek-r1", "deepseek/deepseek-r5"]}
     assert fact_drift(tied, {"openrouter": ["deepseek/deepseek-r4"]}, rows) == {}, "r4 reads r5, not r1 by sort order"
+    calls, fake = [], types.ModuleType("forgejo_pr_comment")
+    fake.send = lambda method, url, payload, **_: calls.append((method, payload)) or []
+    os.environ.setdefault("FORGEJO_API_URL", "http://forge"), os.environ.setdefault("FORGEJO_REPOSITORY", "o/r")
+    with mock.patch.dict(sys.modules, {"forgejo_pr_comment": fake}):
+        upsert_issue("body", "Nightly release failed", assignees=["jack"])
+    assert calls == [("GET", None), ("POST", {"title": "Nightly release failed", "body": "body", "assignees": ["jack"]})], calls
     print("ok   catalog_drift selfcheck")
 
 
