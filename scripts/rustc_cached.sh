@@ -7,4 +7,5 @@ fi
 # Invariant: the cache is named by the account's real home; HOME is redirected per worktree (suite_home.sh), which would split it.
 [ -n "${SCCACHE_DIR:-}" ] || SCCACHE_DIR="$(eval echo "~$(id -un)")/.cache/yi-sccache"
 export SCCACHE_DIR
-exec sccache "$@"
+# Incident: a test ran cargo under a TMPDIR it then deleted; the sccache server it spawned kept that TMPDIR and failed every later compile.
+mkdir -p "$SCCACHE_DIR/tmp" && TMPDIR="$SCCACHE_DIR/tmp" exec sccache "$@"
