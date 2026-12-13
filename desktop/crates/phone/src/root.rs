@@ -14,6 +14,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
 use yd_core::tokens::Tokens;
+use yd_panes::compact::{EDGE, SWIPE};
 use yd_panes::{compact, new_chat, thread_list};
 use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::grid_view::view::show_pane;
@@ -90,10 +91,6 @@ fn swiped(win: &mut Win, drag: &mut Drag, _tx: &mut Tx) {
         home(win);
     }
 }
-
-/// How far a swipe from the edge travels to count, and how far in it may start, in view points.
-const SWIPE: f32 = 40.0;
-const EDGE: f32 = 16.0;
 
 /// What only the window does: the list's New row opens New chat, in the row's project when it
 /// names one, and the chat's own buttons.

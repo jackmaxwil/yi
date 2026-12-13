@@ -7,6 +7,7 @@ cut: none desktop/crates/app/src/shell/view/tests/home.rs
 shares: #2966 composer.rs: this branch stands on #2966 and gives the reading-size row the plus button and short model chip that branch made for the pane-size row
 shares: #2985 phone root.rs, root/tests.rs and start.rs: that branch passes `native` to the phone's `app()` and keeps tests off the real home; this one changes the start screen, the theme fit and `keep_settings`, and whichever lands second keeps both
 shares: #2981 phone start.rs: that branch adds JPEG frames to the far link; this one restores the theme beside the settings
+shares: #2968 compact.rs: this branch makes the edge swipe's two distances public so New chat's back swipe reads them; that branch fills the tab bar
 shares: #2980 phone start.rs: that branch adds a host page's frames to the far link; this one restores the theme beside the settings
 ---
 The phone app opens on Desktop's New chat page, and paints Desktop's background gradient and
