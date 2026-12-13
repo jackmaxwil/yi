@@ -126,7 +126,7 @@ def desktop_inputs(root=ROOT):
     keys, the cargo config cargo reads above desktop/, and what their Rust names outside them (build.rs's `include!`)."""
     root = root.resolve()
     desk = root / "desktop"
-    found = {"desktop"}
+    found = {DESKTOP}
     found |= {str(config.parent.relative_to(root)) for config in cargo_configs(root, desk.parent)}
     todo = [m for m in sorted(desk.glob("**/Cargo.toml")) if "target" not in m.relative_to(desk).parts]
     seen = set()
@@ -150,7 +150,26 @@ def desktop_inputs(root=ROOT):
             if crate.is_relative_to(root) and not crate.is_relative_to(desk):
                 found.add(str(crate.relative_to(root)))
                 todo.append(crate / "Cargo.toml")
-    return found | {path for tree in sorted(found) if (root / tree).is_dir() for path in rust_named(root, tree)}
+    return found | {path for tree in sorted(found) if (root / tree).is_dir() for part in built(root, tree)
+                    for path in rust_named(root, part)}
+
+
+DESKTOP = "desktop"
+# What cargo never compiles of a path dependency: the app builds an outside crate's library, never its tests.
+NOT_BUILT = ("tests", "benches", "examples")
+
+
+def built(root, tree):
+    """`tree`, or for a crate outside desktop/ the directories cargo compiles of it for the app.
+    ponytail: an outside crate's top-level build.rs is not scanned; none has one today."""
+    if within(tree, [DESKTOP]) or not (root / tree / "Cargo.toml").is_file():
+        return [tree]
+    return [f"{tree}/{c.name}" for c in sorted((root / tree).iterdir()) if c.is_dir() and c.name not in NOT_BUILT]
+
+
+def unbuilt(root, inputs):
+    """The test, bench and example directories of the crates outside desktop/ that `inputs` holds."""
+    return [f"{tree}/{d}" for tree in inputs if not within(tree, [DESKTOP]) and (root / tree / "Cargo.toml").is_file() for d in NOT_BUILT]
 
 
 def decide(lane, paths, root=ROOT):
@@ -162,7 +181,8 @@ def decide(lane, paths, root=ROOT):
         return True, f"{wiring[0]} is the gate's own wiring"
     if lane == "desktop":
         inputs = desktop_inputs(root)
-        hit = [path for path in paths if within(path, inputs)]
+        tests = unbuilt(root, inputs)
+        hit = [path for path in paths if within(path, inputs) and not within(path, tests)]
         return (True, f"{hit[0]} is something the desktop app builds from") if hit else (
             False, f"none of the {len(paths)} changed paths is under what the desktop app builds from ({', '.join(sorted(inputs))})")
     named = rust_named(root) | lane_scripts(root)
@@ -192,6 +212,7 @@ def seed(root):
         "desktop/Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n[workspace.dependencies]\nt = { path = "../crates/t" }\n',
         "desktop/crates/app/Cargo.toml": '[package]\nname = "app"\n[dependencies]\nt = { workspace = true }\n',
         "desktop/crates/app/build.rs": 'include!("../../../scripts/ver.rs");\n', "scripts/ver.rs": "",
+        "crates/t/tests/x.rs": 'const F: &str = "docs/t_fixture.md";\n', "docs/t_fixture.md": "",
     }
     for name, body in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +227,9 @@ CASES = (
     ("desktop", ["crates/v/src/lib.rs", "docs/read.md"], False, "a crate the app never reaches"),
     ("desktop", [".forgejo/workflows/pr.yml"], True, "the gate's own workflow"),
     ("desktop", ["scripts/ver.rs"], True, "a file the app's build script includes"),
+    ("desktop", ["desktop/crates/app/src/main.rs"], True, "a change under desktop/"),
+    ("desktop", ["crates/t/tests/x.rs"], False, "an outside crate's own tests, which the app never builds"),
+    ("desktop", ["docs/t_fixture.md"], False, "a file only an outside crate's tests name"),
     ("test", ["docs/read.md"], True, "a file the Rust includes"),
     ("test", ["scripts/d.py"], True, "a module a lane recipe's script imports"),
     ("lint", ["scripts/wrap.sh"], True, "cargo's rustc wrapper"),
@@ -228,6 +252,10 @@ READ = pathlib.Path.read_text
 REFUTES = {"transitive": (pathlib.Path, "read_text", unfollowed), "workspace": ("workspace_of", lambda manifest, root: None),
            "config": ("cargo_configs", lambda root, start: []), "named": ("rust_named", lambda root=ROOT, tree="crates": set()),
            "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ())}
+
+
+REFUTES.update({"own tree": ("DESKTOP", "desktop-none"), "built": ("NOT_BUILT", ()),
+                "follow": ("desktop_inputs", lambda root=ROOT: {"desktop", "crates", "Cargo.toml", ".cargo", "docs", "scripts"})})
 
 
 def selfcheck():
