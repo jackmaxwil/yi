@@ -4,20 +4,18 @@ raise: crate orb +21
 decision: Desktop depends on `crates/orb` by path, a third Yi crate beside `crates/types` and `crates/browser`, and its chat draws the TUI's thought-orb from that engine in Rune's vector drawing | the owner asked for the orb "to Ios from TUI" and "to Desktop so share the implementation across desktop and ios"; copying the engine would be refused as duplication, and its loops, exit phases and matched morphs are the TUI's only if they are the same code | drop `yi-orb` from `desktop/Cargo.toml`, `yd-core` and `yd-panes`, with `reduce/orb.rs` and `chat/orb.rs`
 ledger+: desktop app | the chat pane, Just chat and the phone's conversation carry the TUI's thought-orb pinned on the composer, above any card there, 48 points a side with its state's word beside it while a turn runs and a 22-point `Yi` mark at rest; New chat shows the mark above its greeting; it is stepped by each window's poll a frame at a time and asks for no frame while it is still (`reduce::orb::tests::a_tool_shows_its_state_and_holds_it_until_the_next`, `chat::orb::tests::the_orb_rides_on_the_card_over_the_composer_outside_the_transcript`, `chat::orb::tests::the_orb_stops_asking_for_frames_once_it_rests`, T0)
 cut: crates/tui/src/app/working.rs | "bash" => OrbState::Executing, | the tool-to-state table moved to `OrbState::of_tool` in crates/orb, so the TUI and Desktop read one table
-shares: #2858 one line in desktop/crates/phone/src/root.rs's poll calls the orb's tick, apart from that PR's touch sizes
 shares: #2862 one line in the phone root's poll, and one child of the chat pane's composer stack, apart from that PR's narrow view
 shares: #2867 one line in the phone root's poll, one child of the chat pane's composer stack, and one bullet in desktop/docs/architecture.md, apart from that PR's iPad grid
-shares: #2886 one line in the phone root's poll and one dependency line in desktop/Cargo.toml, desktop/Cargo.lock and desktop/docs/deps.md, apart from that PR's face check
 shares: #2943 one line in the phone root's poll and one dependency line in desktop/Cargo.toml, desktop/Cargo.lock and desktop/docs/deps.md, apart from that PR's square code
-shares: #2938 one dependency line in desktop/Cargo.toml, desktop/Cargo.lock and desktop/docs/deps.md, and one clause in YI_DESIGN.md §17.5, apart from that PR's JPEG frames
-shares: #2929 one row in desktop/docs/deps.md and one clause in YI_DESIGN.md §17.5, apart from that PR's terminal
-shares: #2926 one clause in YI_DESIGN.md §17.5, apart from that PR's browser frames
-shares: #2949 one clause in YI_DESIGN.md §17.5, apart from that PR's landing
 shares: #2866 one clause in YI_DESIGN.md §17.5, apart from that PR's pairing code
+shares: #2973 one child of the chat pane's composer stack, one poll line in the phone root and one bullet in desktop/docs/architecture.md, apart from that PR's session panels
+shares: #2985 one poll line in desktop/crates/phone/src/root.rs, apart from that PR's test home
+shares: #2981 one dependency line in desktop/Cargo.toml, desktop/Cargo.lock and desktop/docs/deps.md, and one clause in YI_DESIGN.md §17.5, apart from that PR's JPEG frames
+shares: #2980 one clause in YI_DESIGN.md §17.5, apart from that PR's browser frames
+shares: #2975 one clause in YI_DESIGN.md §17.5, apart from that PR's release
 shares: #2966 one child of the chat pane's and Just chat's composer stacks, the mark in New chat, one poll line in each root and one dependency line in the manifests, lock and docs, apart from that PR's plus menu
 shares: #2968 one child of the chat pane's composer stack, one poll line in the phone root and one bullet in desktop/docs/architecture.md, apart from that PR's chat rows and tab bar
 shares: #2971 one child of the chat pane's composer stack, apart from that PR's plan panel
-shares: #2920 one child of the chat pane's composer stack in desktop/crates/panes/src/chat/pane.rs, apart from that PR's transcript pane
 ---
 Desktop and the phone app now draw the TUI's thought-orb, pinned to the composer as the owner asked: "Pin the yi orb to be hugging the composer". It is the first row above where you type. It rides on top of any approval card, question card or plan line there, and it stays put while the conversation scrolls. It is in the layout's flow, under the scrolling transcript, so it never covers transcript text. While a turn runs it shows the looping pose of what the agent is doing (thinking, writing, running a command, reading, waiting on the person), with the state's word beside it, and it morphs between poses only at their exit points. At rest it is a small `Yi` mark. New chat, the empty state, shows the mark above its greeting.
 
