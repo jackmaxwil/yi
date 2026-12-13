@@ -33,6 +33,8 @@ const ASKS: &str = include_str!("../../../../../fixtures/wire/child-ask.jsonl");
 const CACHED: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// A real server's turn of eight tool calls, a long `git … && printf …` command first.
 const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
+/// A real server's turn whose child, `sleeper`, was stopped from the app.
+const STOPPED: &str = include_str!("../../../../../fixtures/wire/child-turn.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -152,6 +154,11 @@ pub const SCENES: &[Scene] = &[
         setup: phone_tools,
     },
     Scene {
+        name: "shell/narrow-told",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_told,
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,
@@ -240,6 +247,37 @@ fn recorded_on_phone(hub: &mut Hub, recording: &str) {
 
 fn phone_tools(hub: &mut Hub) {
     recorded_on_phone(hub, TOOLS);
+}
+
+fn phone_told(hub: &mut Hub) {
+    recorded_on_phone(hub, &told_only());
+}
+
+/// The child's ended trail, stored as an ancestor of a later entry, from its start to its end.
+const TRAIL: (&str, &str) = (
+    r#"{"type":"custom","id":"01a1e61c-8362-773e-9940-806a3b6c5643""#,
+    r#""timestamp":1794861990754},"#,
+);
+/// How the stopped child's updates and trail say it ended.
+pub(crate) const EXIT: &str = r#""exit":{"kind":"interrupted"},"#;
+
+/// The stopped child's recording as the owner's session of 2026-12-12 stored `bash50-4`: its
+/// updates say it runs and its trail never ends, so only the host's notice says it stopped.
+pub(crate) fn told_only() -> String {
+    let running = |line: &str| {
+        let line = line
+            .replace(EXIT, "")
+            .replace(r#""error":"interrupted","#, "");
+        line.replace(r#""status":"error""#, r#""status":"running""#)
+    };
+    let lines = STOPPED.lines().map(|line| match line.split_once(TRAIL.0) {
+        Some((head, rest)) => {
+            let tail = rest.split_once(TRAIL.1).map_or(rest, |(_, tail)| tail);
+            format!("{head}{tail}")
+        }
+        None => running(line),
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// The mockup's session in a phone's window: its chat, with the command it waits on.

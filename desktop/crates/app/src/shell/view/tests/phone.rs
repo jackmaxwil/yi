@@ -454,3 +454,59 @@ fn a_phones_child_row_says_what_the_child_ran() -> Check {
     assert_eq!(row.label.as_deref(), Some("Open Sleeper's chat"));
     Ok(())
 }
+
+/// Dies with the row reading `Starting`, a Stop and a clock a day on, under a `Note` row that
+/// says `[subagent sleeper (sub-cbcfaa6f) interrupted]` verbatim, the end its notice alone told.
+#[test]
+fn a_child_whose_end_came_only_as_its_notice_reads_stopped_with_its_clock_still() -> Check {
+    let whole = recording("child-turn")?;
+    let cut = crate::shell::view::scenes::told_only();
+    assert_eq!(cut.lines().count(), whole.lines().count());
+    let exit = crate::shell::view::scenes::EXIT;
+    assert_eq!(
+        whole.matches(exit).count(),
+        3,
+        "two updates and the trail say it"
+    );
+    assert!(!cut.contains(exit), "none says it now");
+    let mut runtime = phone_at(&cut, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let state = ending(&shown, ".spawned.sub-cbcfaa6f.state").ok_or("no child row")?;
+    assert_eq!(state.text.as_deref(), Some("Stopped"));
+    assert!(
+        ending(&shown, ".spawned.sub-cbcfaa6f.stop").is_none(),
+        "a Stop on a stopped child"
+    );
+    let said = shown
+        .iter()
+        .filter_map(|e| e.label.as_deref().or(e.text.as_deref()));
+    let leaked: Vec<&str> = said.filter(|words| words.contains("[subagent ")).collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+    let time = |runtime: &Runtime<Win>| {
+        let shown = runtime.elements();
+        ending(&shown, ".spawned.sub-cbcfaa6f.time").and_then(|e| e.text.clone())
+    };
+    let before = time(&runtime);
+    drop(shown);
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let later = yd_core::ids::Millis(hub.model.now.0.saturating_add(86_400_000));
+            yd_core::msg::step(&mut hub.model, yd_core::msg::Msg::Tick(later));
+        }
+    });
+    rest(&mut runtime);
+    assert_eq!(time(&runtime), before, "a day on, the clock moved");
+    Ok(())
+}
+
+/// Dies with `No such child · Starting`, a Stop and a running clock: the recording asks for a
+/// child the server does not hold, and its refusal is the server's last word on it.
+#[test]
+fn a_child_the_server_does_not_hold_reads_ended_with_no_stop() -> Check {
+    let runtime = phone_at(recording("child-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let state = ending(&shown, ".spawned.no-such-child.state").ok_or("no row")?;
+    assert_eq!(state.text.as_deref(), Some("Ended"));
+    assert!(ending(&shown, ".spawned.no-such-child.stop").is_none());
+    Ok(())
+}
