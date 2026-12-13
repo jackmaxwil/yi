@@ -46,10 +46,11 @@ pub(super) fn lines(plan: &Plan, subplans: &[Plan], depth: usize, out: &mut Vec<
     let id = plan.id.to_string();
     out.push(Line::new(id.clone(), depth, true, id).cell(head, Ink::Head));
     let ready: Vec<&TodoLabel> = plan.ready().into_iter().map(|todo| &todo.label).collect();
-    let last = plan.todos.len().saturating_sub(1);
+    let todos = live(&plan.todos);
+    let last = todos.len().saturating_sub(1);
     let inner = depth.saturating_add(1);
     let under = depth.saturating_add(2);
-    for (n, todo) in plan.todos.iter().enumerate() {
+    for (n, todo) in todos.into_iter().enumerate() {
         let label = todo.label.to_string();
         let id = format!("{}/{label}", plan.id);
         let find = format!("{label} {}", plan.id);
@@ -83,9 +84,16 @@ pub(super) fn lines(plan: &Plan, subplans: &[Plan], depth: usize, out: &mut Vec<
     }
 }
 
+fn live(todos: &[Todo]) -> Vec<&Todo> {
+    (todos.iter())
+        .filter(|todo| !matches!(todo.state, TodoState::Abandoned))
+        .collect()
+}
+
 fn children(todo: &Todo, id: &str, depth: usize, find: &str, out: &mut Vec<Line>) {
-    let last = todo.children.len().saturating_sub(1);
-    for (n, child) in todo.children.iter().enumerate() {
+    let kids = live(&todo.children);
+    let last = kids.len().saturating_sub(1);
+    for (n, child) in kids.into_iter().enumerate() {
         let label = child.label.to_string();
         let (glyph, ink) = mark(&child.state);
         let id = format!("{id}/{label}");

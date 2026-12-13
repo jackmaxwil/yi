@@ -72,7 +72,6 @@ pub struct App {
     pub(crate) plan_tree: Option<crate::plantree::PlanTreeView>,
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
-    pub(crate) dropped_at: HashMap<crate::planpanel::DropKey, Option<Instant>>,
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
@@ -259,7 +258,6 @@ impl App {
             plan_tree: None,
             plan_progress: None,
             todos: None,
-            dropped_at: HashMap::new(),
             plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
@@ -887,8 +885,7 @@ pub fn run_tui(
             .min(
                 app.reveal_wake()
                     .min(app.assist_wake())
-                    .min(app.suggest_wake())
-                    .min(app.drops_wake()),
+                    .min(app.suggest_wake()),
             )
             .min(
                 control

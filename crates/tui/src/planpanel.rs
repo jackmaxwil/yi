@@ -1,16 +1,13 @@
 //! The plan panel above the composer: a row a group, so a long plan keeps its shape, with the
 //! step in hand and any trouble on it spelled out under its group.
 
-use std::collections::HashSet;
-use std::time::Duration;
-
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 use yi_runtime::todo::mirror;
-use yi_types::plan::doc::{BlockedOn, Todo, TodoLabel, TodoState, TodoStateName};
+use yi_types::plan::doc::{BlockedOn, Todo, TodoState, TodoStateName};
 use yi_types::plan_row::{Change, Standing};
-use yi_types::todo::{TodoId, TodoList};
+use yi_types::todo::TodoList;
 
 use crate::colors::Theme;
 use crate::planrow::{chip, fit, loud_tone, options_rows, place, right, sub, width_of};
@@ -21,43 +18,6 @@ const NAME_MAX: usize = 18;
 /// Past this many steps the beads would crowd the name they sit beside, so the count stands alone.
 const BEADS_MAX: usize = 16;
 const LATER_SHOWN: usize = 2;
-/// At most this many dropped steps are drawn at once; the count row carries the rest.
-const DROPS_SHOWN: usize = 2;
-/// How long a drop keeps its rows: a bulk drop is the model closing steps, not news to the
-/// person, so the panel gives the place back on its own.
-pub const DROPS_FOR: Duration = Duration::from_secs(5);
-
-/// What the panel owes a dropped step: its rows while the drop is news, one count once the
-/// window is out.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub enum Drops {
-    #[default]
-    Fresh,
-    Closed,
-    Selected(HashSet<DropKey>),
-}
-
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub enum DropKey {
-    Id(TodoId),
-    Label(TodoLabel),
-}
-
-impl From<&Todo> for DropKey {
-    fn from(item: &Todo) -> Self {
-        item.id
-            .clone()
-            .map_or_else(|| Self::Label(item.label.clone()), Self::Id)
-    }
-}
-
-pub fn drops_state(age: Option<Duration>) -> Drops {
-    match age {
-        Some(age) if age < DROPS_FOR => Drops::Fresh,
-        _ => Drops::Closed,
-    }
-}
-
 struct Group<'a> {
     name: String,
     rows: Vec<&'a Todo>,
@@ -90,6 +50,7 @@ fn humanised(name: &str) -> String {
 fn rows(phase: &yi_types::todo::TodoPhase) -> Vec<&Todo> {
     (phase.items.iter())
         .flat_map(|item| std::iter::once(item).chain(item.children.iter()))
+        .filter(|item| !dropped(item))
         .collect()
 }
 
@@ -104,7 +65,7 @@ fn groups(list: &TodoList) -> Vec<Group<'_>> {
 }
 
 fn stands(groups: &[Group<'_>]) -> Vec<Stand> {
-    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item) || dropped(item));
+    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item));
     let busy = |g: &Group<'_>| {
         (g.rows.iter()).any(|item| {
             matches!(
@@ -154,8 +115,7 @@ fn in_hand<'a>(rows: &[&'a Todo], refusal: Option<&Change>) -> Option<&'a Todo> 
 }
 
 fn beads(rows: &[&Todo], theme: &Theme) -> Vec<Span<'static>> {
-    let shown: Vec<&&Todo> = rows.iter().filter(|item| !dropped(item)).collect();
-    if shown.len() > BEADS_MAX {
+    if rows.len() > BEADS_MAX {
         return Vec::new();
     }
     let bead = |item: &Todo| match item.state {
@@ -171,7 +131,7 @@ fn beads(rows: &[&Todo], theme: &Theme) -> Vec<Span<'static>> {
         TodoState::Running { .. } | TodoState::Blocked { .. } => 1,
         _ => 2,
     };
-    let mut shown = shown;
+    let mut shown: Vec<&&Todo> = rows.iter().collect();
     shown.sort_by_key(rank);
     shown.into_iter().map(|item| bead(item)).collect()
 }
@@ -294,66 +254,11 @@ fn trouble(
     out
 }
 
-fn drops(rows: &[&Todo], state: &Drops, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let quiet = theme.quiet_style();
-    let gone: Vec<&Todo> = (rows.iter().copied()).filter(|row| dropped(row)).collect();
-    let total = gone.len();
-    if total == 0 {
-        return Vec::new();
-    }
-    let fresh: Vec<&Todo> = gone
-        .into_iter()
-        .filter(|item| match state {
-            Drops::Fresh => true,
-            Drops::Closed => false,
-            Drops::Selected(keys) => keys.contains(&DropKey::from(*item)),
-        })
-        .collect();
-    let shown = fresh.len().min(DROPS_SHOWN);
-    let mut out = Vec::new();
-    for gone in fresh.iter().take(shown) {
-        let mut row = Vec::new();
-        place(&mut row, MARK, [Span::styled("–", quiet)]);
-        place(
-            &mut row,
-            NAME,
-            [Span::styled("Dropped", quiet.add_modifier(Modifier::BOLD))],
-        );
-        row.push(Span::styled(format!("  {}", gone.label.as_str()), quiet));
-        out.extend(fit(row, width, NAME));
-        let why = gone.note.as_ref().filter(|_| !gone.is_cut());
-        if let Some(why) = why {
-            out.extend(sub(
-                vec![Span::styled(why.as_str().to_owned(), quiet)],
-                NAME,
-                width,
-            ));
-        }
-    }
-    if shown < total {
-        let cap = if fresh.len() > DROPS_SHOWN {
-            format!("drops cap {DROPS_SHOWN}")
-        } else {
-            format!("closed after {}s", DROPS_FOR.as_secs())
-        };
-        out.extend(sub(
-            vec![Span::styled(
-                format!("[…] {shown} of {total} dropped · {cap} · /plantree"),
-                quiet,
-            )],
-            NAME,
-            width,
-        ));
-    }
-    out
-}
-
 pub fn lines(
     list: &TodoList,
     refusal: Option<&Change>,
     width: usize,
     theme: &Theme,
-    state: Drops,
 ) -> Vec<Line<'static>> {
     let progress = list.progress();
     if progress.open.saturating_add(progress.blocked) == 0 {
@@ -375,7 +280,7 @@ pub fn lines(
         Span::styled(format!("  {done_rows} of {total} done"), quiet),
     ];
     if let [group] = groups.as_slice() {
-        return single(head, group, refusal, width, theme, state);
+        return single(head, group, refusal, width, theme);
     }
     let stands = stands(&groups);
     let mut out = fit(std::mem::take(&mut head), width, NAME);
@@ -421,7 +326,6 @@ pub fn lines(
         if let Some(item) = item {
             out.extend(trouble(item, refusal, width, theme));
         }
-        out.extend(drops(&group.rows, &state, width, theme));
     }
     for group in later.iter().take(LATER_SHOWN) {
         let mut row = Vec::new();
@@ -485,7 +389,6 @@ fn single(
     refusal: Option<&Change>,
     width: usize,
     theme: &Theme,
-    state: Drops,
 ) -> Vec<Line<'static>> {
     let quiet = theme.quiet_style();
     let beads = beads(&group.rows, theme);
@@ -525,6 +428,5 @@ fn single(
     if let Some(item) = item {
         out.extend(trouble(item, refusal, width, theme));
     }
-    out.extend(drops(&group.rows, &state, width, theme));
     out
 }
