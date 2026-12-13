@@ -52,7 +52,10 @@ fn pick(runtime: &mut Runtime<Win>, pane: &str, id: &str) -> Check {
 fn the_row_holds_the_plus_the_box_and_send_and_the_menu_names_the_model() -> Check {
     let mut runtime = composer()?;
     let shown = runtime.elements();
-    assert!(by_key(&shown, MODEL).is_none(), "the model is in the plus menu, not a chip");
+    assert!(
+        by_key(&shown, MODEL).is_none(),
+        "the model is in the plus menu, not a chip"
+    );
     let ([px, _, pw, _], [ix, _, iw, _], [sx, ..]) = (
         rect(&runtime, PLUS)?,
         rect(&runtime, INPUT)?,
@@ -61,8 +64,13 @@ fn the_row_holds_the_plus_the_box_and_send_and_the_menu_names_the_model() -> Che
     assert!(px + pw <= ix && ix + iw <= sx, "plus, the box, then send");
     tap(&mut runtime, PLUS)?;
     let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
-    let model = menu.find("picker.model").map(|item| item.title().to_owned());
-    assert_eq!(model.as_deref(), Some("Model · DeepSeek V4.1 Flash · minimal"));
+    let model = menu
+        .find("picker.model")
+        .map(|item| item.title().to_owned());
+    assert_eq!(
+        model.as_deref(),
+        Some("Model · DeepSeek V4.1 Flash · minimal")
+    );
     Ok(())
 }
 
