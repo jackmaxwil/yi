@@ -24,7 +24,8 @@ Run one sweep from the repository root and report what it printed:
 just pr sweep
 ```
 
-The sweep reviews every open draft whose head no round has read whole, finishes a lens a round lost,
+The sweep reviews every open draft whose head no round has read whole, finishes a lens a round lost, reads once
+a ready head whose own review job failed and left no round or void (never while the spent-key alarm is open),
 and skips the rest, so a repeated or late message does nothing. It never merges. A blocked round is the autofixer's
 (`just pr autofix N`), which the `autofix` workflow runs every 15 minutes.
 
