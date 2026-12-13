@@ -2,7 +2,7 @@
 //! a row a todo with its mark and what holds it, its `after` edges, children and subplans.
 
 use yd_core::reduce::threads::{Check, Plan, PlanTier, StatusMark};
-use yd_core::reduce::todos::{BlockedOn, Todo, TodoLabel, TodoState, TodoStateName};
+use yd_core::reduce::todos::{BlockedOn, Todo, TodoLabel, TodoState, TodoStateName, dropped};
 
 use super::{Ink, Line};
 
@@ -85,9 +85,7 @@ pub(super) fn lines(plan: &Plan, subplans: &[Plan], depth: usize, out: &mut Vec<
 }
 
 fn live(todos: &[Todo]) -> Vec<&Todo> {
-    (todos.iter())
-        .filter(|todo| !matches!(todo.state, TodoState::Abandoned))
-        .collect()
+    (todos.iter()).filter(|todo| !dropped(todo)).collect()
 }
 
 fn children(todo: &Todo, id: &str, depth: usize, find: &str, out: &mut Vec<Line>) {

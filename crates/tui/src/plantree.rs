@@ -6,6 +6,7 @@ use yi_types::status_mark::StatusMark;
 
 use crate::colors::{Theme, name_accent};
 use crate::keymap::{KeyCodeValue, SingleKey};
+use crate::planpanel::dropped;
 use crate::tree::{
     PAGE, bottom_border, divider, first_if_hidden, gutter_prefix, row, top_border, window_lines,
 };
@@ -137,9 +138,7 @@ fn detail(todo: &Todo) -> String {
 }
 
 fn live(todos: &[Todo]) -> Vec<&Todo> {
-    (todos.iter())
-        .filter(|todo| !matches!(todo.state, TodoState::Abandoned))
-        .collect()
+    (todos.iter()).filter(|todo| !dropped(todo)).collect()
 }
 
 fn owned_by(sub: &Plan, plan: &Plan, todo: &TodoLabel) -> bool {

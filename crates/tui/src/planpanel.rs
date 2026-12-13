@@ -30,7 +30,7 @@ enum Stand {
     Later,
 }
 
-fn dropped(item: &Todo) -> bool {
+pub(crate) fn dropped(item: &Todo) -> bool {
     matches!(item.state, TodoState::Abandoned)
 }
 
