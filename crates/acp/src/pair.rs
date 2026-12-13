@@ -125,16 +125,26 @@ fn noise<'a>(pattern: &str) -> Result<Builder<'a>, String> {
     Ok(Builder::new(params))
 }
 
-// Invariant: production draws its own ephemeral keys; only a test sets this (initiator,
-// responder) pair, so a recorded exchange replays byte for byte.
+/// What a test fixes for one side: its ephemeral key and the bytes SPAKE2 draws its scalar from.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+struct Draws {
+    ephemeral: Option<[u8; 32]>,
+    spake: Option<[u8; 64]>,
+}
+
+// Invariant: production draws its own randomness; only a test fixes this (joiner, host) pair,
+// so a recorded exchange replays byte for byte.
 #[cfg(test)]
 thread_local! {
-    static EPHEMERAL: std::cell::Cell<[Option<[u8; 32]>; 2]> = const { std::cell::Cell::new([None; 2]) };
+    static FIXED: std::cell::Cell<[Draws; 2]> = const {
+        std::cell::Cell::new([Draws { ephemeral: None, spake: None }; 2])
+    };
 }
 
 fn start(builder: Builder<'_>, initiator: bool) -> Result<HandshakeState, String> {
     #[cfg(test)]
-    let fixed = EPHEMERAL.with(|pair| pair.get()[usize::from(!initiator)]);
+    let fixed = FIXED.with(|pair| pair.get()[usize::from(!initiator)].ephemeral);
     #[cfg(test)]
     let builder = match fixed.as_ref() {
         Some(key) => builder.fixed_ephemeral_key_for_testing_only(key),
@@ -273,13 +283,6 @@ impl Pairing {
     }
 }
 
-// Invariant: production draws SPAKE2's scalar from the system; only a test sets these 64 bytes
-// for the (joiner, host) sides, so a recorded exchange replays byte for byte.
-#[cfg(test)]
-thread_local! {
-    static SPAKE_RANDOM: std::cell::Cell<[Option<[u8; 64]>; 2]> = const { std::cell::Cell::new([None; 2]) };
-}
-
 #[cfg(test)]
 struct Fixed([u8; 64]);
 
@@ -312,7 +315,7 @@ fn spake(code: &PairingCode, host: bool) -> (Spake2<Ed25519Group>, Vec<u8>) {
         Identity::new(SPAKE2_ID_HOST),
     );
     #[cfg(test)]
-    if let Some(bytes) = SPAKE_RANDOM.with(|pair| pair.get()[usize::from(host)]) {
+    if let Some(bytes) = FIXED.with(|pair| pair.get()[usize::from(host)].spake) {
         return if host {
             Spake2::start_b_with_rng(&password, &joiner, &hosted, Fixed(bytes))
         } else {
@@ -1467,11 +1470,15 @@ mod tests {
         let mut ephemeral = [0u8; 32];
         // X25519 of this key begins 01, per pairing-channel-v4-source/noise_ref.py.
         (ephemeral[0], ephemeral[1]) = (0xc8, 0x08);
-        EPHEMERAL.with(|pair| pair.set([None, Some(ephemeral)]));
+        let host = Draws {
+            ephemeral: Some(ephemeral),
+            spake: None,
+        };
+        FIXED.with(|pair| pair.set([Draws::default(), host]));
         let pairing = Pairing::default();
         let code = pairing.mint()?;
         let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
-        EPHEMERAL.with(|pair| pair.set([None; 2]));
+        FIXED.with(|pair| pair.set(Default::default()));
         assert!(paired_with.is_ok(), "{:?}", paired_with.err());
         assert!(
             matches!(served, Ok(Served::Paired(_))),
