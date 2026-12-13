@@ -788,7 +788,10 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     assert!(groups.rect[2] >= wide - 1.0, "groups {:?} in {wide}", groups.rect);
     assert!(ending(&shown, ".text-column").is_none(), "no text column");
     let lit = shown.iter().filter(|e| {
-        let row = e.key.as_deref().is_some_and(|k| k.contains(".group."));
+        let row = e
+            .key
+            .as_deref()
+            .is_some_and(|k| k.contains(".group.") && !k.ends_with(".icon"));
         row && e.fill.a > 0.0
     });
     let lit: Vec<_> = lit.filter_map(|e| e.key.clone()).collect();
@@ -800,6 +803,43 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     assert!(rows.rect[2] >= wide - 1.0, "settings {:?} in {wide}", rows.rect);
     tap(&mut runtime, &format!("{pane}.back"))?;
     assert!(ending(&runtime.elements(), ".groups").is_some(), "back is the list");
+    Ok(())
+}
+
+/// Dies with a phone's Settings a bare column of group names, and each group's rows carrying the
+/// Mac's scope switch and setting keys: the list gives each group an icon, a line of what it
+/// holds and a way in, and a group opens under its own title with a setting's name and value.
+#[test]
+fn a_phones_settings_list_says_what_each_group_holds() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    let shown = runtime.elements();
+    let groups = ending(&shown, ".groups").ok_or("no groups")?;
+    let pane = groups.key.clone().unwrap_or_default();
+    let pane = pane.trim_end_matches(".groups").to_owned();
+    let row = format!("{pane}.group.Appearance");
+    let inside = |end: &str| by_key(&shown, &format!("{row}.{end}")).is_some();
+    assert!(inside("icon"), "Appearance has its icon");
+    let says = by_key(&shown, &format!("{row}.says")).and_then(|e| e.text.clone());
+    let says = says.ok_or("Appearance says nothing of what it holds")?;
+    assert!(says.contains("Yi Dark"), "the theme in use: {says}");
+    let label = by_key(&shown, &row).and_then(|e| e.label.clone());
+    assert_eq!(
+        label.as_deref(),
+        Some(format!("Appearance, {says}").as_str())
+    );
+    tap(&mut runtime, &row)?;
+    let shown = runtime.elements();
+    let title = by_key(&shown, &format!("{pane}.title")).and_then(|e| e.text.clone());
+    assert_eq!(title.as_deref(), Some("Appearance"), "the group's title");
+    assert!(
+        by_key(&shown, &format!("{pane}.scope")).is_none(),
+        "no scope switch"
+    );
+    let keys = shown.iter().filter_map(|e| e.text.as_deref());
+    let keys: Vec<&str> = keys.filter(|t| t.starts_with("appearance.")).collect();
+    assert_eq!(keys, Vec::<&str>::new(), "no setting keys");
     Ok(())
 }
 

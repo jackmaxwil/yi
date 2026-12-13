@@ -274,6 +274,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         tokens: tokens.clone(),
         editing: state.editing.clone(),
         engines: model.wire.local.clone(),
+        phone: narrow(pane),
     };
     let tint = tokens.pane_tint.alpha(if pane.focused {
         tokens.glass_pane_focus
@@ -326,7 +327,23 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         return frame.child(match (listing, searching) {
             (true, None) => groups.w_full(),
             (true, Some(_)) => alone.child(groups::search_box(&drawn)).child(shown),
-            (false, _) => alone.child(back(pane, &key)).child(shown),
+            (false, _) => alone
+                .child(back(pane, &key))
+                .children(
+                    state
+                        .group
+                        .as_deref()
+                        .filter(|_| searching.is_none())
+                        .map(|name| {
+                            rune::text(name.to_owned())
+                                .key(format!("{key}.title"))
+                                .font(yd_ui::theme::look::READ_TITLE)
+                                .color(colour(tokens.fg))
+                                .px(tokens.gutter)
+                                .pb(4.0)
+                        }),
+                )
+                .child(shown),
         });
     }
     frame

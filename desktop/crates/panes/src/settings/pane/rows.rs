@@ -34,6 +34,9 @@ pub struct Look {
     pub editing: Option<SettingKey>,
     /// The local engines as Yi last reported them, drawn on their own rows.
     pub engines: Vec<LocalEngine>,
+    /// A phone's rows: a setting's name and what it does beside its value, with no key line
+    /// and no scope switch.
+    pub phone: bool,
 }
 
 /// Asks Yi to run one engine verb; its answer redraws every engine row.
@@ -153,13 +156,13 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
                 .color(colour(tokens.dim))
                 .truncate(),
         )
-        .child(
+        .children((!look.phone).then(|| {
             row()
                 .gap(8.0)
                 .child(text(skey).font(code).color(colour(tokens.faint)))
                 .child(text(note(setting)).font(code).color(colour(tokens.faint)))
-                .children(reset),
-        );
+                .children(reset)
+        }));
     let mark = setting.changed().then(|| {
         el().absolute(4.0, 9.0)
             .size(2.0, ROW - 18.0)
@@ -280,9 +283,10 @@ pub fn view(
     let reset = chip(&tokens, Chip::Plain, "Reset these", None, false)
         .key(format!("{}.reset", look.key))
         .on_press(move |win: &mut Win| act::reset(win, pane, keys.clone()));
+    let scope = (!look.phone).then_some(scope);
     let bar = header(
         &tokens,
-        vec![scope].into_iter().chain(found).collect(),
+        scope.into_iter().chain(found).collect(),
         vec![reset],
     )
     .key(format!("{}.pane-header", look.key));
