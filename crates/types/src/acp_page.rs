@@ -37,6 +37,9 @@ pub struct AcpPageOpenParams {
     pub scale: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
+    /// True when the client reads a JPEG frame; unset, every frame is a PNG whatever its size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jpeg: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

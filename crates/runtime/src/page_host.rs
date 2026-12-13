@@ -247,6 +247,7 @@ fn serve(
     judge: &Judge,
     tell: &Tell,
     blank: &AcpPageNote,
+    jpeg: bool,
 ) {
     let (mut flow, mut after, mut heard) = (Flow::default(), 0u64, Instant::now());
     // Inputs the engine had been sent before the frames now read from it were painted.
@@ -256,9 +257,10 @@ fn serve(
     let (mut blocked, mut blocked_at, mut blocked_said) = (0u64, Instant::now(), false);
     let frame = |sent: Sent| {
         let data = pack::packed(sent.data);
-        // Incident: a photograph's first PNG was 800 KB, 6.4 s of a 1 Mbit link: a PNG, told
-        // by its own first bytes, is not sent past the limit, and the JPEG after it is.
-        if data.len() > BIG && !yi_types::image::base64_has_magic("image/jpeg", &data) {
+        // Incident: a photograph's first PNG was 800 KB, 6.4 s of a 1 Mbit link: for a client
+        // that reads JPEG, a PNG is not sent past the limit, and the JPEG after it is.
+        let png = !yi_types::image::base64_has_magic("image/jpeg", &data);
+        if jpeg && png && data.len() > BIG {
             return Err(());
         }
         tell(AcpPageNote {
@@ -572,8 +574,9 @@ impl Pages {
             peer: ask.peer.clone(),
             ..AcpPageNote::default()
         };
+        let jpeg = ask.jpeg;
         let thread = std::thread::Builder::new().name(format!("yi-page-{}", ask.page));
-        let spawned = thread.spawn(move || serve(page, &seat.cmds, &judge, &tell, &blank));
+        let spawned = thread.spawn(move || serve(page, &seat.cmds, &judge, &tell, &blank, jpeg));
         spawned
             .map(drop)
             .map_err(|error| format!("the page's thread did not start: {error}"))

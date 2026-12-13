@@ -543,28 +543,9 @@ pub fn decoded(data: &str) -> Result<Vec<u8>, base64::DecodeError> {
 /// The width and height a frame's header gives, when it has one: a PNG's, or a JPEG's from
 /// its first frame segment.
 fn sides(frame: &[u8]) -> Option<(u32, u32)> {
-    if !frame.starts_with(&[0xFF, 0xD8]) {
-        let side = |at: usize| {
-            let four: [u8; 4] = frame.get(at..at.checked_add(4)?)?.try_into().ok()?;
-            Some(u32::from_be_bytes(four)).filter(|side| *side > 0)
-        };
-        return Some((side(16)?, side(20)?));
-    }
-    let two = |at: usize| {
-        let pair: [u8; 2] = frame.get(at..at.checked_add(2)?)?.try_into().ok()?;
-        Some(u16::from_be_bytes(pair))
-    };
-    let mut at = 2usize;
-    // Each segment is a marker, then its own length; a frame segment holds the height and width.
-    while let (Some(marker), Some(length)) = (two(at), two(at.checked_add(2)?)) {
-        let frame_start = matches!(marker, 0xFFC0..=0xFFC3);
-        if frame_start {
-            let (high, wide) = (two(at.checked_add(5)?)?, two(at.checked_add(7)?)?);
-            return Some((u32::from(wide), u32::from(high))).filter(|(w, h)| *w > 0 && *h > 0);
-        }
-        at = at.checked_add(2)?.checked_add(usize::from(length))?;
-    }
-    None
+    let jpeg = frame.starts_with(&[0xFF, 0xD8]);
+    let kind = if jpeg { "image/jpeg" } else { "image/png" };
+    yi_types::image::image_side(kind, frame).filter(|(wide, high)| *wide > 0 && *high > 0)
 }
 
 /// Where the pointer is on the page and whether its button is down, and the two sizes a

@@ -37,7 +37,7 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
 - A client with no browser of its own on the host (a paired phone, or a Mac joined over ssh)
   watches and drives a browser page that lives on the host: `_yi/page_open {sessionId, page, url | html, width?, height?, scale?}` starts it under
   the device's own number `page`; `_yi/page` notifications then carry `{seq, data}` (one frame in
-  base64, a PNG or, for a page that is a photograph, a JPEG: read its first bytes), `{url}`, `{note}` or `{closed}`. Answer each frame with
+  base64, a PNG, or a JPEG for a photograph page opened with `"jpeg": true`: read its first bytes), `{url}`, `{note}` or `{closed}`. Answer each frame with
   `_yi/page_input {sessionId, page, seen: seq}`: the host sends the next frame only once the frame
   it sent is seen, and keeps only the newest meanwhile (`dropped` counts the ones replaced), so
   nothing queues on a slow link. Input rides the same verb as `input`: `{kind: "tap", x, y}`,

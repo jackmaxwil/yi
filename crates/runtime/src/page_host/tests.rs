@@ -84,6 +84,7 @@ fn opened(pages: &Arc<Pages>, peer: &str, page: u64) -> Result<Opened, String> {
         session_id: "s1".to_owned(),
         page,
         peer: Some(peer.to_owned()),
+        jpeg: peer != "png-only",
         ..AcpPageOpenParams::default()
     };
     let (repaints, refused) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -722,6 +723,7 @@ fn tapped(html: &str, taps: u64) -> Result<(Vec<usize>, Vec<u128>), Box<dyn std:
         page: 1,
         peer: Some("phone".to_owned()),
         url: Some(origin.url()),
+        jpeg: true,
         ..AcpPageOpenParams::default()
     };
     let judge = walled();
@@ -947,52 +949,4 @@ fn a_walled_address_inside_an_allowed_page_is_never_asked_for() -> TestResult {
     Ok(())
 }
 
-/// Dies with a photograph sent as PNG, a page at rest sent the same frame for ever, or a flat
-/// page left as JPEG: only a new page view turns a page back, never a small frame.
-#[test]
-fn a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view() -> TestResult {
-    use super::BIG;
-    let page = opened(&Arc::default(), "phone", 1)?;
-    let frame = |head: &str, bytes: usize| -> TestResult {
-        let data = format!("{head}{}", "A".repeat(bytes - head.len()));
-        page.updates.send(Update::Frame(data))?;
-        let got = page.notes.recv_timeout(WAIT)?;
-        assert_eq!(got.data.map(|data| data.len()), Some(bytes));
-        page.input(got.seq, None)?;
-        page.settled("sent")
-    };
-    frame("iVBOR", BIG)?;
-    assert!(
-        page.turned.try_recv().is_err(),
-        "a PNG at the limit is sent as it is"
-    );
-    let picture = format!("iVBOR{}", "A".repeat(BIG - 4));
-    page.updates.send(Update::Frame(picture))?;
-    page.settled("no frame came")?;
-    assert_eq!(
-        page.turned.try_recv().ok(),
-        Some(true),
-        "one past it is a picture"
-    );
-    for bytes in [7_000, 24_000, BIG + 4] {
-        frame("/9j/", bytes)?;
-        assert!(
-            page.turned.try_recv().is_err(),
-            "a JPEG of {bytes} bytes turned the page"
-        );
-    }
-    page.settled("at rest")?;
-    assert!(
-        page.notes.try_recv().is_err(),
-        "a page at rest sent a frame"
-    );
-    page.updates
-        .send(Update::Url("https://open.example/next".to_owned()))?;
-    assert!(page.notes.recv_timeout(WAIT)?.url.is_some());
-    assert_eq!(
-        page.turned.try_recv().ok(),
-        Some(false),
-        "the next page starts as PNG"
-    );
-    Ok(())
-}
+mod jpeg;

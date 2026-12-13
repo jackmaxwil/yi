@@ -1,7 +1,7 @@
 ---
 issue: Closes #2932
-growth: +119 the JPEG turn in the router and the page loop, and one signature helper in yi-types; weighed for deletion: a host-side JPEG encoder (a new dependency where the engine already has one) and a per-frame comparison of both encodings (the engine sends one format at a time)
-raise: comments +17, crate browser +18, crate runtime +98, crate types +6, tests +24
+growth: +195 the JPEG turn in the router and the page loop, and one signature helper in yi-types; weighed for deletion: a host-side JPEG encoder (a new dependency where the engine already has one) and a per-frame comparison of both encodings (the engine sends one format at a time)
+raise: comments +20, crate browser +18, crate runtime +125, crate types +9, tests +24
 shares: #2980 the pull request this one is stacked on; it holds every file both change
 shares: #2928 its files here are #2980's (crates/cli/tests/acp_protocol.rs, crates/runtime/src/fetch/mod.rs, desktop/crates/phone/src/far.rs, desktop/crates/phone/src/start.rs); this branch edits none of them
 shares: #2935 its files here are the relay stack's that #2980 carries (crates/cli/src/shells.rs, crates/cli/tests/integration.rs); this branch edits neither
@@ -21,4 +21,4 @@ Measured on the pinned page engine, a 390 by 700 page at scale 1, over a link he
 
 On the phone, a frame is read as what its first bytes say it is: `yd_ui::screen::surface::Screen::push_picture` decodes a JPEG with `zune-jpeg`, strictly, so a frame cut short is refused and never drawn half grey, and checks the frame's size against the screen's limits before decoding a pixel. The pointer's ratio is read from a JPEG's own size as it was from a PNG's. `zune-jpeg` 0.5.15 is named in `yd-ui`'s manifest by the owner's word, with no default features and `std`, `neon` and `x86` named, as Desktop's manifest names every crate's; it was already in Desktop's lock through the toolkit, so no crate enters it, and `desktop/docs/deps.md` has its row.
 
-`_yi/page`'s `data` is now "one frame in base64, PNG or JPEG"; a client that decodes only PNG must learn JPEG before it joins a host of this version. Desktop's own pages, the console's and the kernel's never ask for JPEG.
+`_yi/page`'s `data` is now "one frame in base64, PNG or JPEG"; a client gets JPEG only when its `_yi/page_open` says `"jpeg": true`, as the phone's does; a client that does not say so gets every frame as PNG, whatever its size. Desktop's own pages, the console's and the kernel's never ask for JPEG.

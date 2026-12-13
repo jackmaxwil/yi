@@ -86,7 +86,7 @@ impl FarPage {
     // ponytail: scale 1, since a frame at 2 is four times the bytes over a relay.
     fn send(&mut self, url: &str) -> Result<(), Missing> {
         let mut params = asked(url)?;
-        params["page"] = json!(self.page);
+        (params["page"], params["jpeg"]) = (json!(self.page), json!(true));
         (params["width"], params["height"]) = (json!(self.size.0), json!(self.size.1));
         let sent = self.host.ask(&self.session, PAGE_OPEN, params);
         let answer = sent.and_then(|pending| pending.wait(until()));
@@ -380,7 +380,7 @@ mod tests {
         })?;
         let asked = asked.unwrap_or_default();
         let number = asked["params"]["page"].clone();
-        let sized = json!({"sessionId": "s1", "url": "http://127.0.0.1:3000/", "page": number, "width": 390, "height": 700});
+        let sized = json!({"sessionId": "s1", "url": "http://127.0.0.1:3000/", "page": number, "jpeg": true, "width": 390, "height": 700});
         assert_eq!(asked["params"], sized);
         until("the frame is drawn", || screen.size() == Some((390, 700)))?;
         let seen = json!({"sessionId": "s1", "page": number, "seen": 1});
