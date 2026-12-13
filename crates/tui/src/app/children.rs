@@ -510,3 +510,6 @@ impl App {
         self.commit_finished_tasks();
     }
 }
+
+#[cfg(test)]
+mod tests;

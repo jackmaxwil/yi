@@ -27,6 +27,7 @@ use crate::theme::look::colour;
 use crate::theme::scale::LINE_BAR;
 use crate::win::{Edits, Hub, Win, dispatch};
 
+pub mod narrow;
 mod scenes;
 #[cfg(test)]
 mod tests;
@@ -237,7 +238,7 @@ pub(super) fn kind_of(hub: &Hub, pane: PaneId) -> Option<PaneKind> {
 
 /// What a pane's bar shows: the tabs its definition keeps, else the tabs kept for it, else
 /// the one tab its kind names.
-pub(super) fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
+pub fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
     let hub = context.hub;
     let own = hub
         .def(kind)
@@ -249,7 +250,7 @@ pub(super) fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
 
 /// What `pane` is called where it is not drawn: a pane about a file by the file's name, as
 /// on its own bar, any other by its kind.
-pub(super) fn named(grid: &Windows, pane: PaneId, kind: PaneKind) -> String {
+pub fn named(grid: &Windows, pane: PaneId, kind: PaneKind) -> String {
     let about = grid.thing(pane).filter(|thing| thing.kind() == Kind::File);
     let name = about.and_then(|file| file.id().rsplit('/').next());
     name.unwrap_or(kind.title()).to_owned()
@@ -525,6 +526,7 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
         Act::Focus(pane) => {
             tx.color_motion(FOCUS);
             grip(win, |grip| grip.focus = Some(pane));
+            narrow::follow(win, pane);
         }
         Act::Tab(pane, tab) => {
             with_tabs(win, pane, |tabs| tabs.select(tab));
@@ -580,6 +582,7 @@ pub fn act(win: &mut Win, tx: &mut Tx, act_on: Act) {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Across { pane, on }));
         }
+        Act::Fill(pane) if narrow::fills(win, pane) => {}
         Act::Fill(pane) => {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Fill(pane)));
@@ -853,6 +856,18 @@ fn body(context: &PaneCx<'_>, cx: &mut Cx<Win>, kind: PaneKind, bare: bool) -> E
             colour(LINE_BAR.of(context.tokens())),
         )
         .child(def.map_or_else(el, |def| (def.view)(context, cx)))
+}
+
+/// A pane's own view with no bar over it and no frame round it, for a window that draws one
+/// pane at a time under chrome of its own.
+pub fn bare(win: &Win, hub: &Hub, cx: &mut Cx<Win>, pane: PaneId, kind: PaneKind) -> El {
+    let context = PaneCx {
+        hub,
+        pane,
+        focused: true,
+        edits: Some(&win.edits),
+    };
+    body(&context, cx, kind, true)
 }
 
 /// One pane filling its window under its bar, outside any grid: what a scene of one pane
