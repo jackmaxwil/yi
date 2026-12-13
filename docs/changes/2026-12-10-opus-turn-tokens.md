@@ -1,4 +1,6 @@
 ---
+version: 0.1449.0
+decisions: D873
 issue: Refs #2754
 decision: the autofixer's high tier (Opus) runs each turn under a `yi ask --tokens` limit of 200,000, its $1.29 price per turn over the measured $6 a million that yi's limit counts on Opus (1.29 / 6 = 215,000, rounded down), instead of the price over the output rate (64,500); low and medium keep 500,000 and 374,000 (revises the high tier's limit in D791) | yi counts fresh input, cache writes and output against the limit, and on Opus nearly all of it is input and cache writes, so 11 of 16 cut calls since 2026-12-01 were Opus calls stopped at about $0.40 against the tier's $1.29, and #2691 ran out of turns; the owner approved on 2026-12-10, answering "Yes, raise it" to "Expensive model calls are cut off after about 64,500 counted tokens, which stops some fixes partway. Should that limit go up to about 200,000 tokens per call?" | set `TURN_TOKENS["high"]` back to 64_500 in scripts/pr_autofix.py
 ---
