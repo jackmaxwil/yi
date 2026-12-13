@@ -1,6 +1,7 @@
 //! The composer: the draft, the model, effort and mode chips, send and stop, and what is
 //! queued. One box in two sizes: the pane's, and the reading size of the document and New chat.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rune::{
@@ -12,7 +13,7 @@ use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{FILES, Table};
-use yd_core::ids::{CommandId, PaneId, WindowId};
+use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{CANCEL, CHILD_ANSWER, NEW, PROMPT, SEND_QUEUED, SET_OPTION};
@@ -100,6 +101,52 @@ pub enum Form {
     Reading { gap: f32 },
 }
 
+/// The words of the other sessions this pane has shown, and the session its draft is of: the
+/// pane follows the session a window shows, and a draft belongs to one session.
+#[derive(Default)]
+struct Parked {
+    thread: Option<ThreadId>,
+    drafts: BTreeMap<ThreadId, TextEdit>,
+}
+
+/// The session the pane shows now, when its draft is another's.
+fn elsewhere(hub: &Hub, pane: PaneId) -> Option<Option<ThreadId>> {
+    let parked = hub.panes.get::<Parked>(Some(pane))?;
+    let now = shown(hub, pane).map(|thread| thread.id.clone());
+    (parked.thread.is_some() && parked.thread != now).then_some(now)
+}
+
+/// Parks the draft of the session the pane showed and takes up the shown one's; the first
+/// session met claims the draft as it stands.
+fn follow(win: &mut Win, pane: PaneId) {
+    let Win { hub, edits, .. } = win;
+    let Ok(mut hub) = hub.try_borrow_mut() else {
+        return;
+    };
+    let now = shown(&hub, pane).map(|thread| thread.id.clone());
+    let Some(next) = elsewhere(&hub, pane) else {
+        if let Some(parked) = hub.panes.get_mut::<Parked>(Some(pane)) {
+            parked.thread = parked.thread.take().or(now);
+        }
+        return;
+    };
+    let own = edits.entry(field(pane, DRAFT)).or_default();
+    let Some(parked) = hub.panes.get_mut::<Parked>(Some(pane)) else {
+        return;
+    };
+    let taken = next.as_ref().and_then(|next| parked.drafts.remove(next));
+    let mut taken = taken.unwrap_or_default();
+    taken.focused = own.focused;
+    let left = std::mem::replace(own, taken.clone());
+    if let Some(was) = parked.thread.take() {
+        parked.drafts.insert(was, left);
+    }
+    parked.thread = next;
+    if let Some(kept) = hub.panes.get_mut::<Draft>(Some(pane)) {
+        kept.0 = taken;
+    }
+}
+
 /// Whether the window's field is the one to trust: it holds the keyboard, or it still says
 /// what the hub last heard. Otherwise another window changed the draft since.
 fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {
@@ -108,6 +155,7 @@ fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {
 
 /// The field Rune edits: this window's own, seeded from the hub's draft.
 fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
+    follow(win, pane);
     let Win { hub, edits, .. } = win;
     let hub = hub.try_borrow().ok();
     let kept = hub
@@ -123,6 +171,10 @@ fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
 /// The field to draw. Invariant: Rune keeps focus and caret in the edit the view draws, so
 /// this is the one `on_edit` returns whenever the window has it.
 pub fn drawn<'a>(pane: &PaneCx<'a>) -> Option<&'a TextEdit> {
+    if let Some(now) = elsewhere(pane.hub, pane.pane) {
+        let parked = pane.state::<Parked>();
+        return parked.and_then(|parked| parked.drafts.get(now.as_ref()?));
+    }
     let kept = pane.state::<Draft>();
     let own = pane
         .edits
@@ -469,6 +521,7 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
 
 /// Sets the draft to `text`, the caret at its end.
 fn put(win: &mut Win, pane: PaneId, text: String) {
+    follow(win, pane);
     // The hub's copy first: a field that lost the keyboard is seeded again from it.
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
