@@ -612,11 +612,12 @@ impl Frame<'_> {
         if said.stopped {
             plan.said(self, steps);
             flush(steps, out);
+            // A Stop is the person's own act, not a fault: it reads as the turn's meta line.
             out.push(
-                text("Stopped")
+                text(format!("Stopped · {}", clock(message.at)))
                     .key(format!("{key}.stopped"))
                     .font(META)
-                    .color(colour(self.tokens.warn)),
+                    .color(colour(self.tokens.faint)),
             );
         }
         for (n, block) in said.blocks.iter().enumerate() {
@@ -651,18 +652,19 @@ impl Frame<'_> {
                     if let Some(call) = self.transcript.tools.get(id.as_str()) {
                         plan.call(self, call, steps, out);
                     }
-                    let children = spawned(self, Some(id.as_str()));
-                    let children: Vec<El> = children.into_iter().collect();
-                    if !children.is_empty() {
-                        plan.hold();
-                    }
-                    steps.extend(children);
+                    // The link is its step's: under the children it would read as theirs.
                     steps.extend(crate::ipython::pane::link(
                         self.key,
                         self.tokens,
                         self.thread,
                         id,
                     ));
+                    let children = spawned(self, Some(id.as_str()));
+                    let children: Vec<El> = children.into_iter().collect();
+                    if !children.is_empty() {
+                        plan.hold();
+                    }
+                    steps.extend(children);
                 }
             }
         }
