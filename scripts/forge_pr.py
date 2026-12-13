@@ -1004,21 +1004,18 @@ def refresh_from_main():
     if gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", "HEAD"), timeout=GIT_SECS).returncode == 0:
         print("land: up to date with origin/main")
         return 0
-    # Exit 1 is git's "conflicts"; any other answer falls through to the merge, which says what went wrong.
-    clean = gitrun.run(("git", "-C", str(ROOT), "merge-tree", "--write-tree", "--quiet", "origin/main", "HEAD"), timeout=GIT_SECS)
-    if clean.returncode == 0:
+    # Incident: the forge image's git 2.34 has no `merge-tree --write-tree`, so the test is a trial merge, undone when clean.
+    merged = gitrun.run(("git", "-C", str(ROOT), "merge", "--no-commit", "--no-ff", "origin/main"), text=True, timeout=GIT_SECS)
+    if merged.returncode == 0:
+        git("merge", "--abort", quiet=True)
         print("land: main moved but merges cleanly, so the branch stays as pushed; the queue's candidate tests it merged with main")
         return 0
-    merged = gitrun.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), text=True, timeout=GIT_SECS)
-    if merged.returncode != 0:
-        # The merge already failed and says so below; the list is what a person resolves, empty when unread.
-        left = git("diff", "--name-only", "--diff-filter=U", quiet=True)
-        print("land: origin/main merged with conflicts a person resolves:")
-        for path in left.splitlines():
-            print(f"  {path}")
-        return 1
-    print("land: merged origin/main")
-    return 0
+    # The merge already failed and says so below; the list is what a person resolves, empty when unread.
+    left = git("diff", "--name-only", "--diff-filter=U", quiet=True)
+    print("land: origin/main merged with conflicts a person resolves:")
+    for path in left.splitlines():
+        print(f"  {path}")
+    return 1
 
 
 def cmd_land(args):
@@ -1463,8 +1460,8 @@ def selfcheck():
     # The refute pass: each rule disabled in turn must fail its case.
     from unittest import mock
     real_run = gitrun.run
-    conflicted = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1) if "merge-tree" in cmd else real_run(cmd, **kw)
-    with mock.patch.object(gitrun, "run", conflicted):
+    committed = lambda cmd, **kw: real_run(tuple(arg for arg in cmd if arg != "--no-commit"), **kw)
+    with mock.patch.object(gitrun, "run", committed):
         assert land_refresh_cases(), "land passes with its clean-merge skip disabled"
     with mock.patch.object(sys.modules[__name__], "update_refusal", lambda pr, jobs: None):
         assert update_cases(), "pr update passes with its refusal disabled"

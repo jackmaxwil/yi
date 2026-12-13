@@ -2,6 +2,7 @@
 issue: Refs #2951
 cut: justfile | if [ -z "{{always}}" ] && git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then | the desktop lane's inputs are derived from the app's Cargo manifests by scripts/lane_scope.py; this hand list missed Cargo.toml and .cargo
 cut: none scripts/pr_queue.py
+cut: none scripts/forge_pr.py
 shares: #2954 both are cuts of #2951: this branch adds scripts/lane_scope.py to box.yml's paths and forge_pr.BOT_PATHS and copies it into pr_autofix's recipe selfcheck, #2954 cuts the box job to one lane; the hunks are apart, whichever lands second merges main
 shares: #2937 box.yml and the justfile: this branch edits box.yml's paths line and the desktop and land recipes, #2937 the box job's limit comment and the guardrails-fast recipe
 shares: #2823 the justfile: this branch edits the desktop and land recipes, #2823 the package recipe
