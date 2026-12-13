@@ -93,16 +93,16 @@ def report(missing, differ=None):
     return "\n".join(lines) + "\n"
 
 
-def upsert_issue(text):
+def upsert_issue(text, title=TITLE, **fields):
     sys.path.insert(0, str(ROOT / "scripts"))
     from forgejo_pr_comment import send  # noqa: E402
     api, repo = os.environ["FORGEJO_API_URL"], os.environ["FORGEJO_REPOSITORY"]
-    found = [i for i in send("GET", f"{api}/repos/{repo}/issues?type=issues&state=open&q={TITLE.replace(' ', '+')}") or []
-             if i.get("title") == TITLE]
+    found = [i for i in send("GET", f"{api}/repos/{repo}/issues?type=issues&state=open&q={title.replace(' ', '+')}", None) or []
+             if i.get("title") == title]
     if found:
         send("POST", f"{api}/repos/{repo}/issues/{found[0]['number']}/comments", {"body": text})
     else:
-        send("POST", f"{api}/repos/{repo}/issues", {"title": TITLE, "body": text})
+        send("POST", f"{api}/repos/{repo}/issues", {"title": title, "body": text, **fields})
 
 
 def selfcheck():
