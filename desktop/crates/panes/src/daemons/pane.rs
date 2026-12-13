@@ -170,7 +170,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let table = pane.model().tables.get(FEED);
     let note = far::note(table).map(|say| far::line(pane, &key, say));
     let listed = table.map(far::rows);
-    let table = listed.as_ref();
+    let table = listed.as_deref();
     let tokens = pane.tokens();
     col()
         .key(key.clone())

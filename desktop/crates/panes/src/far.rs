@@ -1,6 +1,8 @@
 //! Whose a pane's rows are when the host is another machine: its name, and what its feed left
 //! out or had nothing to show of, carried in one note row.
 
+use std::borrow::Cow;
+
 use rune::{El, row, text};
 use yd_core::feed::Table;
 use yd_core::ids::RowId;
@@ -22,9 +24,13 @@ pub fn note(table: Option<&Table>) -> Option<&str> {
     table?.find(&RowId::new(NOTE))?.words("say")
 }
 
-/// `table` without its note row.
-pub fn rows(table: &Table) -> Table {
-    table.kept(|row| (row.id.as_str() != NOTE).then(|| row.clone()))
+/// `table` without its note row: the table itself when it has none, which is every frame of a
+/// feed this machine fills, so a redraw copies nothing there.
+pub fn rows(table: &Table) -> Cow<'_, Table> {
+    match table.find(&RowId::new(NOTE)) {
+        Some(_) => Cow::Owned(table.kept(|row| (row.id.as_str() != NOTE).then(|| row.clone()))),
+        None => Cow::Borrowed(table),
+    }
 }
 
 /// The note as one line under a pane's header bar, keyed `<key>.note`.
@@ -52,7 +58,13 @@ mod tests {
         table.apply(FeedEvent::Reset(both));
         assert_eq!(note(Some(&table)), Some("cut"));
         let listed = rows(&table);
+        assert!(matches!(listed, Cow::Owned(_)));
         assert_eq!(listed.len(), 1);
         assert_eq!(note(Some(&listed)), None);
+        let plain = rows(&listed);
+        assert!(
+            matches!(plain, Cow::Borrowed(_)),
+            "a table with no note is not copied"
+        );
     }
 }
