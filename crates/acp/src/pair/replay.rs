@@ -17,7 +17,7 @@ use super::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Log = Arc<Mutex<Vec<(&'static str, Vec<u8>)>>>;
 
-const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v1.json");
+const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v2.json");
 
 /// A stream that remembers every write, tagged with the side that made it.
 struct Tee {
