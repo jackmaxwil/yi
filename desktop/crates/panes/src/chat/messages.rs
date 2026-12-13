@@ -226,13 +226,14 @@ impl Frame<'_> {
             self.range(turn, first..all.len(), skip, &mut rows);
             rows.extend(spawned(self, None));
             self.noted(turn.map_or(Millis(0), |turn| turn.started), &mut rows);
-            col().w_full().gap(GAP).children(rows)
+            // Incident: wrapped in a column of their own, the rows were no growth rows, and a
+            // streamed answer drew its whole height on its first frame.
+            self.turn("open", rows).growth(GrowthSpec::default())
         };
-        let rows = match self.edition() {
+        match self.edition() {
             Some(version) => memo(format!("{}.messages", self.key), version, build),
             None => build(),
-        };
-        self.turn("open", vec![rows]).growth(GrowthSpec::default())
+        }
     }
 
     /// What the kept rows were built from, hashed; none while a row holds a field or a clock.
