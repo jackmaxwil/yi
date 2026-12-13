@@ -122,7 +122,7 @@ impl Phone {
         });
         let rows = rows.collect::<Result<Vec<_>, serde_json::Error>>()?;
         let (heard, said) = channel();
-        let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+        let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
         runtime.set_safe_area(INSETS);
         let link = Box::new(Recorded { rows, heard, far });
         start::connect(&mut runtime.state, link, Arc::new(|| {}));
@@ -382,7 +382,7 @@ fn shows(runtime: &Runtime<Win>, key: &str) -> bool {
 
 #[test]
 fn the_app_opens_locked_and_only_a_passed_check_opens_it() -> Check {
-    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
     runtime.frame(1.0 / 60.0);
     assert!(runtime.user_presence().is_some(), "opening asks");
     assert!(shows(&runtime, "phone.lock") && !shows(&runtime, "phone.list"));
@@ -471,7 +471,7 @@ const TICK: f64 = 1.0 / 60.0;
 
 /// The app at phone size, opened past its first check.
 fn unlocked() -> Result<Runtime<Win>, Box<dyn Error>> {
-    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
     runtime.frame(TICK);
     runtime.resolve_user_presence(Ok(()))?;
     runtime.frame(TICK);
@@ -526,7 +526,7 @@ fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
 
 #[test]
 fn a_second_unlock_waits_for_the_check_that_is_up() -> Check {
-    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
     runtime.frame(TICK);
     runtime.resolve_user_presence(Err(UserPresenceError::Cancelled))?;
     runtime.frame(TICK);
@@ -544,7 +544,7 @@ fn a_second_unlock_waits_for_the_check_that_is_up() -> Check {
 
 #[test]
 fn coming_back_before_the_old_check_answers_waits_for_it_then_asks() -> Check {
-    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
     runtime.frame(TICK);
     assert!(runtime.user_presence().is_some());
     leave(&mut runtime);
@@ -565,7 +565,7 @@ fn coming_back_before_the_old_check_answers_waits_for_it_then_asks() -> Check {
 
 #[test]
 fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
-    let mut runtime = app().headless_runtime(SIZE, Env::new(true, 3.0));
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
     runtime.frame(TICK);
     runtime.window_focus(false);
     runtime.frame(TICK);
