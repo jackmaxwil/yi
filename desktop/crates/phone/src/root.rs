@@ -98,7 +98,7 @@ fn list(win: &Win, hub: &Hub) -> El {
         .key("phone.list")
         .h_full()
         .children(saved(hub))
-        .child(thread_list::view(win, hub, |_| None))
+        .child(thread_list::view(win, hub, hub.model.tokens.row, |_| None))
 }
 
 /// The line under the header that says the view is the saved one, or what the cache let go.
