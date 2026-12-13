@@ -27,7 +27,7 @@ use yd_ui::theme::look::{colour, stamp};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
@@ -532,6 +532,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         thread,
         starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: thread
             .map(|t| model.wire.queued(&t.id).collect())
             .unwrap_or_default(),

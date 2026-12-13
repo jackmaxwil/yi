@@ -925,3 +925,83 @@ fn the_secret_field_keeps_the_value_instead_of_prompting() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with Enter sending from inside a list: a numbered brief went out half written, and every
+/// marker was typed by hand.
+#[test]
+fn enter_counts_a_list_and_its_empty_last_item_sends_it() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "1. gate is red");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "1. gate is red\n2. ",
+        "Enter made the next item"
+    );
+    type_text(&mut app, &tx, "run check");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "1. gate is red\n2. run check\n3. ");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt 1. gate is red\n2. run check".to_owned()],
+        "the finished list ships with no bare marker"
+    );
+    assert_eq!(app.composer_text(), "");
+    Ok(())
+}
+
+/// Dies with a marker a stray key took, or a refused one taken by the next Enter: the right-hand
+/// keys take the item, and the left-hand ones leave the box as it was.
+#[test]
+fn tab_and_right_take_the_marker_where_the_left_side_keys_refuse_it() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    type_text(&mut app, &tx, "- a");
+    press(&mut app, &tx, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "- a\n- ", "Tab took the item");
+    type_text(&mut app, &tx, "b");
+    press(&mut app, &tx, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "- a\n- b\n- ", "Right took the item");
+    type_text(&mut app, &tx, "c");
+    press(&mut app, &tx, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.composer_text(), "- a\n- b\n- c", "Esc wrote nothing");
+    assert!(sent(&mut rx).is_empty(), "Esc wrote no command");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt - a\n- b\n- c".to_owned()],
+        "a refused marker stayed refused, so Enter sent the list"
+    );
+    type_text(&mut app, &tx, "- x");
+    press(&mut app, &tx, KeyCode::Left, KeyModifiers::NONE);
+    press(&mut app, &tx, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(
+        app.composer_text(),
+        "- x",
+        "Right did not take the item Left refused"
+    );
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt - x".to_owned()],
+        "Enter sent the draft, the refused item never taken"
+    );
+    Ok(())
+}
+
+/// Dies with a marker offered inside a fence, where a dash is code and not prose.
+#[test]
+fn a_fence_offers_no_marker() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_draft_if_empty("```\n- code");
+    press(&mut app, &tx, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        sent(&mut rx),
+        vec!["prompt ```\n- code".to_owned()],
+        "a line in a fence is code, so Enter sent it rather than making an item"
+    );
+    Ok(())
+}

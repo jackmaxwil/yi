@@ -94,6 +94,7 @@ pub const REWRITE: &str = "_yi/rewrite";
 pub const READ: &str = yi_types::acp_method::READ_METHOD;
 /// A session's committed branch against its base: the files, their counts and the patch.
 pub const BRANCH_DIFF: &str = "_yi/branch_diff";
+pub use yi_types::lane::BranchDiff;
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})

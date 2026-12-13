@@ -43,7 +43,7 @@ pub use grep::{GrepTool, line_matcher};
 pub use ipython::{CellCalls, CellSpill, IpythonTool, KernelBridge, KernelCellOutcome};
 pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
-pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool};
+pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, host_command,
     keyless_command, quoted, run_captured, run_captured_until, spill_path,
@@ -64,7 +64,8 @@ pub const SPILLS: &str = "spills";
 pub const FLAT_SPILLS: &str = "tool-output";
 pub use tool::{
     CancelFlag, DETAIL_CAP, FileChange, Fuse, READ_FILE_CAP, Tool, ToolContext, ToolKind,
-    ToolOutput, cut_row, error_output, error_output_kind, glob_head, require_str, text_output,
+    ToolOutput, cut_row, error_output, error_output_kind, glob_head, require_str, shape_only,
+    text_output,
 };
 
 pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {
