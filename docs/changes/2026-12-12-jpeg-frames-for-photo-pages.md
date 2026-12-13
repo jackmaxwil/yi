@@ -7,6 +7,7 @@ shares: #2928 its files here are #2980's (crates/cli/tests/acp_protocol.rs, crat
 shares: #2935 its files here are the relay stack's that #2980 carries (crates/cli/src/shells.rs, crates/cli/tests/integration.rs); this branch edits neither
 shares: #2966 both edit desktop/Cargo.lock and desktop/docs/deps.md; this branch adds the one JPEG decoder (zune-jpeg) and its row, beside that PR's own
 shares: #2867 both edit desktop/Cargo.toml, desktop/Cargo.lock and desktop/docs/deps.md; this branch adds the one JPEG decoder (zune-jpeg) and its row, beside that PR's own
+cut: none desktop/crates/sources/src/browser.rs
 ledger~: ACP v2 server | on a page that is one photograph (frames to 795,768) inside 15,100 ms | on a page that is one photograph, sent as JPEG frames (to 27,556), inside 2,000 ms by the held-link journey (`page_host::tests::a_tap_on_a_photo_page_is_answered_over_a_held_link`), a page turning to JPEG until its next page view (`page_host::tests::a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view`)
 ---
 A host page that is a photograph now reaches the phone as JPEG frames, and a tap on it is answered in well under a second where it took six to thirteen.
