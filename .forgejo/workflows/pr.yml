@@ -48,7 +48,7 @@ jobs:
     # run does not drop it. The rules stay in the justfile (D84); this file
     # only says which lane on which runner. `desktop` is the fourth: the app's own
     # workspace, which `just check` leaves out. A lane this PR gives nothing to judge (scripts/lane_scope.py)
-    # passes in seconds, still a status the protection rule reads; candidate.yml runs lint and test on every merged result.
+    # passes in seconds, still a status the protection rule reads; so does one whose inputs already passed, and postmerge runs every lane.
     # The label hold: an external PR's code runs only after the owner's `run-ci`, on the
     # disposable `external` runner. Without that runner the job queues and never executes.
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci') }}
@@ -69,7 +69,14 @@ jobs:
           persist-credentials: false
       # Incident: every PR ran all four lanes, though 32 of 119 changed nothing the root workspace builds or tests and 70 nothing
       # the app builds from. Read before the toolchain and the cache restore a skipped lane never needs; any word but skip runs.
+      # A lane that would run is skipped when a nearby commit passed it on the same inputs: this PR's earlier heads, the
+      # candidate's members, main. Incident: a PR ran this gate 3.8 times on average, on runners booked 112 of 120 hours a day.
+      # Invariant: an external head gets no token, so it can neither read a pass nor write one for a later run to trust.
       - id: scope
+        env:
+          FORGEJO_API_URL: ${{ github.api_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ !contains(github.event.pull_request.labels.*.name, 'external') && secrets.GITHUB_TOKEN || '' }}
         run: echo "lane=$("$(scripts/py.sh)" scripts/lane_scope.py ${{ matrix.lane }})" >> "$GITHUB_OUTPUT"
       # The image ships just, codespell, uv, cargo-deny, cargo-machete and
       # cargo-nextest, so taiki-e/install-action and the pipx/uv bootstrap the
@@ -95,12 +102,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/queue/candidate' }}
       # scripts/intake's selfcheck rewrites a scratch repo with the mirror's own filter, which
       # the gate image does not ship; the pin is scripts/mirror/filter-repo.version.
-      - if: matrix.lane == 'guardrails'
+      - if: matrix.lane == 'guardrails' && steps.scope.outputs.lane != 'skip'
         run: |
           uv tool install "git-filter-repo==$(cat scripts/mirror/filter-repo.version)"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - if: steps.scope.outputs.lane != 'skip'
         run: just lane ${{ matrix.lane }}
+      # The pass is written only after the lane ran green: a failure is never reused.
+      - if: steps.scope.outputs.lane != 'skip'
+        env:
+          FORGEJO_API_URL: ${{ github.api_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ !contains(github.event.pull_request.labels.*.name, 'external') && secrets.GITHUB_TOKEN || '' }}
+        run: '"$(scripts/py.sh)" scripts/lane_scope.py --record ${{ matrix.lane }}'
       # A failing test keeps a copy of its scratch dir under target/tmp/failed, and every console
       # drive run its frames under target/tmp/drive.
       - uses: https://git.example.invalid/the image registry/actions-upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
