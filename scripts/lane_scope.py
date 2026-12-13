@@ -120,10 +120,6 @@ def workspace_of(manifest, root):
     return None
 
 
-def follow(crate):
-    return crate / "Cargo.toml"
-
-
 def desktop_inputs(root=ROOT):
     """Repository paths the desktop workspace builds from: desktop/, every path dependency its manifests reach outside it,
     followed into each one's own manifest, the workspace manifest that resolves an outside crate's `workspace = true`
@@ -136,7 +132,7 @@ def desktop_inputs(root=ROOT):
     seen = set()
     while todo:
         manifest = todo.pop()
-        if manifest is None or manifest in seen or not manifest.is_file():
+        if manifest in seen or not manifest.is_file():
             continue
         seen.add(manifest)
         data = tomllib.loads(manifest.read_text())
@@ -153,7 +149,7 @@ def desktop_inputs(root=ROOT):
             crate = (base / spec["path"]).resolve()
             if crate.is_relative_to(root) and not crate.is_relative_to(desk):
                 found.add(str(crate.relative_to(root)))
-                todo.append(follow(crate))
+                todo.append(crate / "Cargo.toml")
     return found | {path for tree in sorted(found) if (root / tree).is_dir() for path in rust_named(root, tree)}
 
 
@@ -222,8 +218,14 @@ CASES = (
 )
 
 
-# Each rule's refute: the module name it lives in, and a stand-in that disables it.
-REFUTES = {"transitive": ("follow", lambda crate: None), "workspace": ("workspace_of", lambda manifest, root: None),
+def unfollowed(path, *args, **kwargs):
+    """`Path.read_text` with an outside crate's own manifest read empty: the transitive rule disabled."""
+    return "" if path.name == "Cargo.toml" and "crates" in path.parts and "desktop" not in path.parts else READ(path, *args, **kwargs)
+
+
+READ = pathlib.Path.read_text
+# Each rule's refute: what it lives in, the name there, and a stand-in that disables it.
+REFUTES = {"transitive": (pathlib.Path, "read_text", unfollowed), "workspace": ("workspace_of", lambda manifest, root: None),
            "config": ("cargo_configs", lambda root, start: []), "named": ("rust_named", lambda root=ROOT, tree="crates": set()),
            "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ())}
 
@@ -254,8 +256,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--selfcheck"]:
         from unittest import mock
         errs = selfcheck()
-        for rule, (name, stand_in) in REFUTES.items():
-            with mock.patch.object(sys.modules[__name__], name, stand_in):
+        for rule, (*where, name, stand_in) in REFUTES.items():
+            with mock.patch.object(where[0] if where else sys.modules[__name__], name, stand_in):
                 errs += [] if selfcheck() else [f"selfcheck passes with the {rule} rule disabled, so it refutes nothing"]
         print("\n".join(f"FAIL lane_scope: {err}" for err in errs) or "ok lane_scope selfcheck")
         sys.exit(1 if errs else 0)
