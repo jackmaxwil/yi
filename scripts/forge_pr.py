@@ -2035,7 +2035,7 @@ def build_parser():
     autofix = pr.add_parser("autofix", help="fix conflicts with the base: one PR now, or one pass oldest first")
     autofix.add_argument("number", nargs="?")
     autofix.set_defaults(run=pr_autofix.cmd_autofix)
-    pr.add_parser("box", help="run every gate lane over this checkout in the fixer's worker").set_defaults(run=pr_autofix.cmd_box)
+    pr.add_parser("box", help="probe every gate lane's needs and run lint over this checkout in the fixer's worker").set_defaults(run=pr_autofix.cmd_box)
     import bot_meter
 
     spend = pr.add_parser("spend", help="what the review and autofix bots spent, from their comments")

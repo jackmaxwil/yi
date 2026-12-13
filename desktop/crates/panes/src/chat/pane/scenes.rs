@@ -30,6 +30,7 @@ pub(crate) const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-
 const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
 /// A real server's two turns over one plan: made, asked, refused three times, finished, dropped.
 pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");
+const SWAMPED: &str = include_str!("../../../../../fixtures/wire/plan-swamped.jsonl");
 /// A real server's turn whose list holds two groups of its own before the plan's.
 const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
 /// A real server's goal, then a turn of three reads that ends on `ask_user`, then the answer.
@@ -406,6 +407,13 @@ pub(crate) fn plan_finished(hub: &mut Hub) {
 /// The whole recording: the last step dropped with its reason.
 pub(crate) fn plan_dropped(hub: &mut Hub) {
     let _ = play(&mut hub.model, LIFE);
+}
+
+/// [`LIFE`]'s thread, its list replaced by the one a phone showed: six done, five open, nine
+/// dropped.
+pub(crate) fn plan_swamped(hub: &mut Hub) {
+    let _ = play(&mut hub.model, LIFE);
+    let _ = play(&mut hub.model, SWAMPED);
 }
 
 /// Two finished groups of the session's own, then the plan's with its second step in hand.
