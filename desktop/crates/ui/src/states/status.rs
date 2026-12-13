@@ -104,6 +104,10 @@ impl Status {
     }
 }
 
+/// A source's error when only the computer could fill it and it sends none: the pane's own
+/// advice, about a folder or a server, does not apply.
+pub const UNSENT: &str = "The computer's Yi does not send this to a phone.";
+
 static LOADING: Icon = line_icon!("loading", r#"<path d="M12 4a8 8 0 1 1-8 8"/>"#);
 static EMPTY: Icon = line_icon!(
     "empty",
@@ -147,7 +151,10 @@ pub fn view(pane: &PaneCx<'_>, key: &str, status: &Status, words: &Words) -> El 
         .px(16.0)
         .child(glyph(drawing, 16.0, ink).mb(4.0))
         .child(line(said.what, BODY, tokens.dim))
-        .children((!said.next.is_empty()).then(|| line(said.next, META, tokens.faint)))
+        .children(
+            (!said.next.is_empty() && source != Some(UNSENT))
+                .then(|| line(said.next, META, tokens.faint)),
+        )
         .children(source.map(|source| line(source, META, tokens.faint)))
         .children(press);
     match status {

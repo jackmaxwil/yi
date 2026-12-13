@@ -8,10 +8,10 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{ElementInfo, Runtime};
-use yd_core::feed::{FeedEvent, FeedStatus, LSP};
+use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, LSP};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
-use yd_ui::states::status::LOADING_AFTER;
+use yd_ui::states::status::{LOADING_AFTER, UNSENT};
 use yd_ui::win::{Win, dispatch};
 
 use support::scene::{WINDOW, runtime};
@@ -318,5 +318,28 @@ fn a_settled_first_window_draws_no_frame() -> Check {
         0,
         "frames drawn while nothing changed"
     );
+    Ok(())
+}
+
+/// Dies with "Check that the thread's folder is a git repository" beside a source that never
+/// read git: a phone the computer sends no changes to says that, and only that.
+#[test]
+fn a_panel_the_computer_does_not_send_says_only_that() -> Check {
+    let mut rt = settled("changes/error")?;
+    let old = FeedStatus::Error(UNSENT.to_owned());
+    rt.update(move |win: &mut Win, _| dispatch(win, Msg::Feed(CHANGES, FeedEvent::Status(old))));
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+    let all = rt.elements();
+    let block = |e: &&ElementInfo| e.path.contains("/changes-0") && e.path.contains(".state/");
+    let said: Vec<String> = all
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter(block)
+        .filter_map(|e| e.text.clone())
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    assert_eq!(said, ["Could not read the changes", UNSENT], "{said:?}");
     Ok(())
 }

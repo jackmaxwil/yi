@@ -35,7 +35,7 @@ pub const SOCKET_FLAG: &str = "--socket";
 /// The name `initialize` gives the server.
 pub const CLIENT: &str = "yi-phone";
 /// What a pane is told when its feed is one only the host can fill.
-pub const FAR: &str = "This needs the host to send it.";
+pub const FAR: &str = yd_ui::states::status::UNSENT;
 const POLL: Duration = Duration::from_secs(5);
 /// Asks a far source holds before one more is refused, as Desktop's sources do.
 const ASKS: usize = 256;
