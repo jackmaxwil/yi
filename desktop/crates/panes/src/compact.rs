@@ -286,7 +286,7 @@ fn title(look: &Look<'_>) -> String {
     if let Some(kind) = look.drawn().filter(|kind| kind.wide()) {
         return kind.title().to_owned();
     }
-    let own = look.thread.map(named);
+    let own = look.thread.map(|thread| look.hub.model.wire.name(thread));
     let child = look
         .pane
         .filter(|_| look.child() && look.kept.screen == Screen::Pane);
@@ -301,7 +301,7 @@ fn title(look: &Look<'_>) -> String {
             .active()
             .map(|tab| tab.title.clone())
     });
-    named.unwrap_or_else(|| own.unwrap_or("Yi").to_owned())
+    named.or(own).unwrap_or_else(|| "Yi".to_owned())
 }
 
 /// The session's state in a word, for the right of the top row. Idle says nothing.
@@ -314,11 +314,6 @@ fn state(dot: Dot) -> &'static str {
         Dot::Pause | Dot::Stop => "Stopped",
         Dot::Idle => "",
     }
-}
-
-/// A session's name: its title, else its id.
-fn named(thread: &Thread) -> &str {
-    thread.title.as_deref().unwrap_or(thread.id.as_str())
 }
 
 /// The top row: back, what is shown, and the session's state. Back from a panel or a child
@@ -415,7 +410,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
         row()
             .key(format!("{KEY}.sessions.{}", id.as_str()))
             .role("button")
-            .label(named(thread).to_owned())
+            .label(wire.name(thread))
             .w_full()
             .h(tokens.row)
             .px(tokens.gutter + 4.0)
@@ -430,7 +425,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                 false,
             ))
             .child(
-                text(named(thread).to_owned())
+                text(wire.name(thread))
                     .font(BODY)
                     .color(colour(ink))
                     .truncate(),

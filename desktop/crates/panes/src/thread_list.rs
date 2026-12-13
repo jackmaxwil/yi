@@ -78,10 +78,6 @@ fn ink(word: &str, tokens: &Tokens) -> Rgba {
     }
 }
 
-fn title(thread: &Thread) -> &str {
-    thread.title.as_deref().unwrap_or(thread.id.as_str())
-}
-
 /// One row of the tree as what it draws, so a row is built again only when its hash moves.
 #[derive(Hash)]
 enum Entry {
@@ -114,7 +110,7 @@ impl Item {
         let hovered = hub.panes.get::<Hovered>(None).and_then(|on| on.0.as_ref());
         Self {
             id: thread.id.as_str().to_owned(),
-            title: title(thread).to_owned(),
+            title: wire.name(thread),
             place,
             dot: dot(&hub.model.wire, thread),
             picked,

@@ -10,6 +10,7 @@ use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
+use crate::reduce::said::Block;
 use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -104,6 +105,9 @@ pub enum Link {
         since: Millis,
     },
 }
+
+/// The most characters of a first prompt that name its session.
+const NAME_CHARS: usize = 60;
 
 /// What a request asked for: how its answer is read.
 #[derive(Debug, Clone, PartialEq)]

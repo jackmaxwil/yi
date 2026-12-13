@@ -134,6 +134,25 @@ fn title(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
     Ok(title.text.clone().unwrap_or_default())
 }
 
+/// Dies with the session's raw id across the top row: a session the server has not named yet
+/// is New chat, then the first words it was sent.
+#[test]
+fn a_session_with_no_name_yet_is_called_by_its_first_words() -> Check {
+    let recording = include_str!("../../../../../../fixtures/wire/turn.jsonl");
+    assert_eq!(
+        title(&phone_to(recording, 4)?)?,
+        "New chat",
+        "made, sent nothing"
+    );
+    assert_eq!(
+        title(&phone_to(recording, 5)?)?,
+        "hello",
+        "its prompt on the way"
+    );
+    assert_eq!(title(&phone(recording)?)?, "hello", "answered, never named");
+    Ok(())
+}
+
 /// What a recording calls for is read off its own lines: a child's update, a picture, a `bash`
 /// call. Dies with no Terminal tile for `approval-allow` when All lists only the grid's panes.
 #[test]
@@ -680,6 +699,12 @@ fn the_bar_is_drawn_under_the_session_list_with_chat_lit() -> Check {
 
 /// A phone over the kernel's six cells, then a second session of two cells fed beside it: the
 /// first session, the second.
+/// The first words of `kernel-cells` and of `tools-turn`, which name their unnamed sessions.
+const FIRST_SAID: (&str, &str) = (
+    "Run the kernel cells, then reply done.",
+    "Make exactly these tool calls, one at a time, in this order,…",
+);
+
 fn two_sessions() -> Result<(Runtime<Win>, ThreadId, ThreadId), Box<dyn Error>> {
     let (first, second) = (recording("kernel-cells")?, recording("tools-turn")?);
     let mut runtime = phone_in(first, usize::MAX, PRO)?;
@@ -702,12 +727,11 @@ fn notebook(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
 fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
     let (mut runtime, first, second) = two_sessions()?;
     let ways = [
-        (first.clone(), "6 cells"),
-        (second, "2 cells"),
-        (first, "6 cells"),
+        (first.clone(), "6 cells", FIRST_SAID.0),
+        (second, "2 cells", FIRST_SAID.1),
+        (first, "6 cells", FIRST_SAID.0),
     ];
-    for (thread, cells) in ways {
-        let named = thread.as_str().to_owned();
+    for (thread, cells, named) in ways {
         runtime.update(move |win, _| {
             yd_ui::shown::show(win, thread.clone());
             narrow::opened(win);
@@ -746,11 +770,11 @@ fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     )?;
     assert!(!live(&runtime, "narrow.sessions"), "the list closes");
     assert_eq!(filled(&runtime)?, Some(IPython), "the panel stays");
-    assert_eq!(title(&runtime)?, second.as_str());
+    assert_eq!(title(&runtime)?, FIRST_SAID.1);
     assert!(notebook(&runtime)?.ends_with("2 cells"));
     tap(&mut runtime, "narrow.back")?;
     assert_eq!(filled(&runtime)?, Some(Chat), "back is the chat");
-    assert_eq!(title(&runtime)?, second.as_str(), "the session switched to");
+    assert_eq!(title(&runtime)?, FIRST_SAID.1, "the session switched to");
     Ok(())
 }
 
