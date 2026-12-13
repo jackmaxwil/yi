@@ -869,6 +869,112 @@ fn a_phone_shows_a_messages_line_only_when_it_is_tapped() -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// [`phone_dogfood`] with the server's rewriter on, so the composer can improve a draft.
+fn phone_improving(hub: &mut Hub) {
+    phone_dogfood(hub);
+    let thread = hub.model.wire.threads.values_mut().next();
+    if let Some(thread) = thread {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+}
+
+/// Dies with the model chip and the improve line around a phone's box: its row is the plus, the
+/// box and Send, centred on one line, with Send's mark in the middle of its button.
+#[test]
+fn a_phones_composer_is_plus_box_and_send_on_one_line() -> Result<(), Box<dyn Error>> {
+    let rt = draw(phone_improving, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let at = |key: &str| {
+        let found = tree
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key));
+        found.map(|e| e.rect).ok_or(format!("no {key}"))
+    };
+    let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.0;
+    let (plus, field, send) = (
+        at("chat-0.composer.plus")?,
+        at("chat-0.composer.input")?,
+        at("chat-0.composer.send")?,
+    );
+    assert!(
+        (middle(plus) - middle(field)).abs() < 1.0,
+        "{plus:?} {field:?}"
+    );
+    assert!(
+        (middle(send) - middle(field)).abs() < 1.0,
+        "{send:?} {field:?}"
+    );
+    assert!(
+        at("chat-0.composer.model").is_err(),
+        "the model is in the plus menu"
+    );
+    assert!(!has(&tree, "improve:"), "improve is in the plus menu");
+    let inside = tree.iter().filter(|e| {
+        e.parent.is_some_and(|p| {
+            tree.get(p)
+                .is_some_and(|p| p.key.as_deref() == Some("chat-0.composer.send"))
+        })
+    });
+    for mark in inside {
+        let [x, y, w, h] = mark.rect;
+        let [bx, by, bw, bh] = send;
+        assert!(
+            (x + w / 2.0 - (bx + bw / 2.0)).abs() < 0.6,
+            "Send's mark off centre: {x} {w} in {bx} {bw}"
+        );
+        assert!(
+            (y + h / 2.0 - (by + bh / 2.0)).abs() < 0.6,
+            "Send's mark off centre: {y} {h} in {by} {bh}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with no Model or Improve in a phone's plus menu once they left the composer's row.
+#[test]
+fn a_phones_plus_menu_holds_the_model_and_improve() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(phone_improving, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let plus = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.composer.plus"));
+    let [x, y, w, h] = plus.ok_or("no plus")?.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.016);
+    let menu = rt.popup_menu().ok_or("the plus opened no menu")?;
+    let items: Vec<(String, String, bool)> = menu
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) => Some((
+                item.id().to_owned(),
+                item.title().to_owned(),
+                item.is_checked(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let model = items.iter().find(|(id, ..)| id == "picker.model");
+    let (_, title, _) = model.ok_or(format!("no model item: {items:?}"))?;
+    assert!(title.starts_with("Model"), "{title}");
+    let improve: Vec<_> = items
+        .iter()
+        .filter(|(id, ..)| id.starts_with("improve="))
+        .collect();
+    let picked: Vec<&str> = improve
+        .iter()
+        .filter(|(.., on)| *on)
+        .map(|(_, t, _)| t.as_str())
+        .collect();
+    assert_eq!(improve.len(), 4, "{items:?}");
+    assert_eq!(picked, ["Medium"], "the current length is marked");
+    rt.resolve_popup(Some("picker.model"))?;
+    rt.frame(0.016);
+    assert!(rt.popup_menu().is_some(), "Model opens the model picker");
+    Ok(())
+}
+
 /// Dies with a prompt sent to an idle thread reading "queued · …" until the server shows it
 /// took it, a second on a phone while the session's worker starts: the words are the person's.
 #[test]

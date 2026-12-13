@@ -392,7 +392,6 @@ fn a_phone_draws_no_key_chords() -> Check {
         thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
     }
     phone.frame();
-    phone.rect(".composer.rewrite")?;
     let shown = phone.runtime.elements();
     let chords: Vec<String> = shown
         .iter()

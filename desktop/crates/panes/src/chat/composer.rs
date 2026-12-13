@@ -666,6 +666,8 @@ fn set_option(win: &mut Win, pane: PaneId, fresh: bool, picked: &str) {
 }
 
 const ATTACH_IMAGE: &str = "attach.image";
+/// The plus menu's row that opens the model picker, on a phone.
+const MODEL_PICKER: &str = "picker.model";
 const ATTACH_FILE: &str = "attach.file";
 
 /// The plus button's menu: attach an image or a file, the permission mode, and how much of
@@ -691,6 +693,27 @@ fn actions(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool) -> PopupMenu 
             .item(heading("heading.mode", "Permission Mode"))
             .items(modes);
     }
+    // A phone's composer row is the plus, the box and Send: the model and Improve are here.
+    if HIT.of(&hub.model.tokens) > 0.0 {
+        let model = thread.and_then(|t| picked(t, "model", starting.as_deref()));
+        let effort = thread.and_then(|t| picked(t, "thought_level", starting.as_deref()));
+        let named = match (model, effort) {
+            (Some(model), Some(effort)) => format!("Model · {} · {effort}", short(&model)),
+            (Some(model), None) => format!("Model · {}", short(&model)),
+            (None, _) => "Model".to_owned(),
+        };
+        menu = menu
+            .separator()
+            .item(PopupItem::new(MODEL_PICKER, named).symbol("cpu"));
+        let kept = hub.panes.get::<rewrite::Control>(Some(pane));
+        let improve = rewrite::items(kept, thread);
+        if !improve.is_empty() {
+            menu = menu
+                .separator()
+                .item(heading("heading.improve", "Improve"))
+                .items(improve);
+        }
+    }
     let chat = hub.panes.get::<crate::chat::pane::Chat>(Some(pane));
     if let (false, Some(chat)) = (fresh, chat) {
         let views = View::ALL.iter().map(|view| {
@@ -712,7 +735,14 @@ fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
     };
     let menu = actions(&hub, win.window, pane, fresh);
     drop(hub);
+    let open = anchor.to_owned();
     tx.popup_menu(menu, anchor, move |win: &mut Win, picked, tx: &mut Tx| {
+        if picked == Some(MODEL_PICKER) {
+            return picker(win, tx, pane, MODEL, open.clone(), fresh);
+        }
+        if picked.is_some_and(|id| rewrite::picked(win, pane, id)) {
+            return;
+        }
         let view = picked
             .and_then(|picked| picked.strip_prefix("view="))
             .and_then(View::from_slug);
@@ -847,7 +877,19 @@ impl Composer<'_> {
             Form::Pane => self.chips(),
             Form::Reading { .. } => self.reading_chips(),
         };
-        let boxed = frame.child(auto_grow(field, 1, lines)).child(chips);
+        let boxed = match HIT.of(tokens) > 0.0 {
+            // A phone's row: the plus, the box and Send, on the box's last line as it grows.
+            true => frame.child(
+                row()
+                    .w_full()
+                    .items_end()
+                    .gap(4.0)
+                    .child(self.plus())
+                    .child(auto_grow(field, 1, lines).grow(1.0).min_w(0.0))
+                    .child(self.button(22.0, HIT.of(tokens) / 2.0)),
+            ),
+            false => frame.child(auto_grow(field, 1, lines)).child(chips),
+        };
         col()
             .w_full()
             .gap(4.0)
