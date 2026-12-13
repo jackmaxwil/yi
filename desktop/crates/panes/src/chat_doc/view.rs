@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
-use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought};
+use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought, unlisted};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
@@ -238,7 +238,7 @@ fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
         .inline_code_font(12.0 / 13.5, 400.0)
         .list(18.0, 2.0);
     let plain = shown.replace('`', "");
-    let body = Markdown::new(shown)
+    let body = Markdown::new(unlisted(&shown))
         .streaming(streaming)
         .selectable(true)
         .wrap_anywhere(true)

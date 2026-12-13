@@ -646,6 +646,25 @@ pub(crate) fn long_word(hub: &mut Hub) {
         .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#));
 }
 
+/// [`dogfood`] answered with a bare number and its full stop, as a model answers a sum.
+#[cfg(test)]
+pub(crate) fn bare_number(hub: &mut Hub) {
+    dogfood(hub);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 12,
+    };
+    let asked = user(&quote("Reply with one short sentence: what is 3+3?"));
+    let said = assistant(r#"{"type":"text","text":"6."}"#, 4, "0.00001");
+    s.at(ASKED + 10_000);
+    for message in [asked, said] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+}
+
 /// [`commanding`] stopped while its ask waits: the command ends as Yi ends one a stop caught.
 #[cfg(test)]
 pub(crate) fn stopped(hub: &mut Hub) {

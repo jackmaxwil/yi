@@ -76,6 +76,26 @@ pub fn clean(text: &str, cap: usize) -> (String, usize) {
     (out, total)
 }
 
+/// `text` with each lone number and full stop (or bracket) made words: CommonMark reads "6."
+/// as an empty list item, which a model means only inside a list it is writing.
+pub fn unlisted(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let blank = |at: Option<&&str>| at.is_none_or(|line| line.trim().is_empty());
+    let mut out = Vec::with_capacity(lines.len());
+    for (at, line) in lines.iter().enumerate() {
+        let word = line.trim();
+        let number = word
+            .strip_suffix(['.', ')'])
+            .filter(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+        let alone = blank(at.checked_sub(1).and_then(|i| lines.get(i))) && blank(lines.get(at + 1));
+        match (number, word.chars().last()) {
+            (Some(number), Some(stop)) if alone => out.push(format!("{number}\\{stop}")),
+            _ => out.push((*line).to_owned()),
+        }
+    }
+    out.join("\n")
+}
+
 /// One line of text, cleaned and cut at `cap` characters with an ellipsis.
 pub fn line(text: &str, cap: usize) -> String {
     let first = text
@@ -783,7 +803,7 @@ impl Frame<'_> {
             0.0
         };
         let folder = self.folder.to_owned();
-        let body = Markdown::new(shown)
+        let body = Markdown::new(unlisted(&shown))
             .streaming(streaming)
             .reveal(fade)
             .selectable(true)

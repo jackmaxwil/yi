@@ -759,6 +759,24 @@ fn a_message_time_reads_on_the_local_clock() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Dies with a reply of "6." drawn as an empty sixth item of a list: a number pushed in from
+/// the margin and read out as a list, where the model wrote one word.
+#[test]
+fn a_bare_number_and_full_stop_is_drawn_as_words_not_a_list() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::bare_number, (336.0, 750.0))?;
+    let shown = rt.elements();
+    let said = shown
+        .iter()
+        .rfind(|e| e.text.as_deref() == Some("6."))
+        .ok_or("no 6.")?;
+    assert_eq!(said.role, "text", "6. is drawn as words");
+    assert!(
+        shown.iter().all(|e| e.role != "list"),
+        "no list in the reply"
+    );
+    Ok(())
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")
