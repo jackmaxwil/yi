@@ -626,6 +626,8 @@ pub(crate) fn answered_beside(hub: &mut Hub) {
         ))
         .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
     }
+    s.event(r#"{"type":"agent_end","messages":[]}"#)
+        .line(&update(r#""sessionUpdate":"state_update","state":"idle""#));
 }
 
 /// [`dogfood`] with a prompt whose one word is longer than the pane is wide.

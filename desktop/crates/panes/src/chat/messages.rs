@@ -139,8 +139,8 @@ pub struct Frame<'a> {
     pub view: crate::chat::pane::View,
     /// Finished plan steps the reader opened, by their row's key.
     pub plans: &'a [String],
-    /// Prompts the thread has not taken yet.
-    pub queued: &'a [&'a str],
+    /// Prompts on their way to the idle thread, drawn as the person's words until its turn starts.
+    pub sending: &'a [&'a str],
     pub tokens: &'a Tokens,
     pub thread: &'a Thread,
     /// What is drawn: the thread's own turns, or one child agent's.
@@ -197,6 +197,11 @@ impl Frame<'_> {
                 true => out.push(self.open_turn(Some(*turn))),
                 false => out.push(self.earlier(turn)),
             }
+        }
+        for (n, words) in self.sending.iter().enumerate() {
+            let key = format!("{}.sending.{n}", self.key);
+            out.push(self.bubble(&key, words));
+            out.push(self.said_by_you("you · sending".to_owned()));
         }
         if turns.is_empty() {
             out.push(self.open_turn(None));
@@ -692,7 +697,17 @@ impl Frame<'_> {
             let noun = if files { "files" } else { "things" };
             meta.push_str(&format!(" · {} {noun} in context", attached.len()));
         }
-        let bubble = row().w_full().justify_end().pl(24.0).child(
+        let mut out = vec![self.bubble(key, &shown)];
+        if total > MAX_CHARS {
+            out.push(self.cut(total));
+        }
+        out.push(self.said_by_you(meta));
+        out
+    }
+
+    /// The person's words, at the right in their bubble.
+    fn bubble(&self, key: &str, words: &str) -> El {
+        row().w_full().justify_end().pl(24.0).child(
             col()
                 .key(format!("{key}.bubble"))
                 .shrink()
@@ -702,27 +717,24 @@ impl Frame<'_> {
                 .radius(10.0)
                 .fill(colour(self.tokens.raised))
                 .child(
-                    text(shown)
+                    text(words.to_owned())
                         .font(BODY)
                         .color(colour(self.tokens.fg))
                         .wrap_anywhere()
                         .selectable(true)
                         .selection_color(a11y::selection(self.tokens)),
                 ),
-        );
-        let mut out = vec![bubble];
-        if total > MAX_CHARS {
-            out.push(self.cut(total));
-        }
-        out.push(
-            row().w_full().justify_end().child(
-                text(meta)
-                    .font(META)
-                    .color(colour(self.tokens.faint))
-                    .truncate(),
-            ),
-        );
-        out
+        )
+    }
+
+    /// The line under the person's bubble.
+    fn said_by_you(&self, meta: String) -> El {
+        row().w_full().justify_end().child(
+            text(meta)
+                .font(META)
+                .color(colour(self.tokens.faint))
+                .truncate(),
+        )
     }
 
     fn cut(&self, total: usize) -> El {

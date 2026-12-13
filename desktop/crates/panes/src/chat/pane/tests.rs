@@ -713,6 +713,32 @@ fn an_answer_written_beside_its_call_is_drawn_once() -> Result<(), Box<dyn Error
     Ok(())
 }
 
+/// Dies with a prompt sent to an idle thread reading "queued · …" until the server shows it
+/// took it, a second on a phone while the session's worker starts: the words are the person's.
+#[test]
+fn a_prompt_to_an_idle_thread_shows_as_the_users_words_at_once() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::answered_beside, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let field = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.composer.input"));
+    let [x, y, w, h] = field.ok_or("no composer field")?.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.016);
+    key(&mut rt, Key::Text("and five?".into()), false);
+    key(&mut rt, Key::Enter, false);
+    rt.frame(0.016);
+    let tree = rt.elements();
+    assert!(!has(&tree, "queued"), "drawn: {}", texts(&tree));
+    let live = tree.iter().filter(|e| !e.exiting);
+    let said = live
+        .filter(|e| e.text.as_deref() == Some("and five?"))
+        .count();
+    assert_eq!(said, 1, "the words, once: {}", texts(&tree));
+    Ok(())
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")

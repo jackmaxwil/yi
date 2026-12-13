@@ -454,8 +454,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         waiting.retain(|ask| agent.is_some_and(|agent| child::asked(agent, ask)));
     }
     let pick = pick.min(waiting.len().saturating_sub(1));
-    let queued: Vec<&str> = thread
-        .map(|t| model.wire.queued(&t.id).collect())
+    let sending: Vec<&str> = thread
+        .filter(|_| bound.is_none())
+        .map(|t| model.wire.sending(&t.id).collect())
         .unwrap_or_default();
     let folded = chat.map(|chat| chat.folded.as_slice()).unwrap_or_default();
     let transcript = match (bound, thread) {
@@ -481,7 +482,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             steps,
             view: chat.map(|chat| chat.view).unwrap_or_default(),
             plans,
-            queued: &queued,
+            sending: &sending,
             tokens,
             thread,
             transcript,
@@ -648,7 +649,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         draft: drawn(pane),
         refused: refused(pane),
         queued: thread
-            .map(|t| model.wire.queued(&t.id).collect())
+            .map(|t| model.wire.behind(&t.id).collect())
             .unwrap_or_default(),
         held: thread.is_some_and(|t| model.wire.holds(&t.id)),
         files: model.tables.get(yd_core::feed::FILES),
