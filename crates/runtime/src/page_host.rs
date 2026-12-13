@@ -119,8 +119,8 @@ trait Drive {
     fn repaint(&mut self);
     /// Requests of the page's that the wall refused since the last look.
     fn blocked(&mut self) -> u64;
-    /// Asks for frames as JPEG, or as PNG again.
-    fn lossy(&mut self, on: bool);
+    /// Asks for frames as JPEG until the next page view, which starts as PNG again.
+    fn lossy(&mut self);
 }
 
 fn mouse(kind: MouseKind, (x, y): (u32, u32), left: bool, delta: (i32, i32)) -> MouseInput {
@@ -163,8 +163,8 @@ impl Drive for Browser {
         Browser::blocked(self)
     }
 
-    fn lossy(&mut self, on: bool) {
-        self.router.lossy(on);
+    fn lossy(&mut self) {
+        self.router.lossy();
     }
 
     fn apply(&mut self, input: &PageInput) -> Result<(), String> {
@@ -256,10 +256,15 @@ fn serve(
     // Requests the wall refused in this page view, when the last one was, and whether it was said.
     let (mut blocked, mut blocked_at, mut blocked_said) = (0u64, Instant::now(), false);
     let frame = |sent: Sent| {
-        let data = pack::packed(sent.data);
+        // Only a PNG packs; a JPEG goes as the engine wrote it.
+        let png = !yi_types::image::base64_has_magic("image/jpeg", &sent.data);
+        let data = if png {
+            pack::packed(sent.data)
+        } else {
+            sent.data
+        };
         // Incident: a photograph's first PNG was 800 KB, 6.4 s of a 1 Mbit link: for a client
         // that reads JPEG, a PNG is not sent past the limit, and the JPEG after it is.
-        let png = !yi_types::image::base64_has_magic("image/jpeg", &data);
         if jpeg && png && data.len() > BIG {
             return Err(());
         }
@@ -337,8 +342,6 @@ fn serve(
                     if let Some(refusal) = judge(&url) {
                         break 'open Some(format!("Permission denied: {refusal}"));
                     }
-                    // A new page view starts as PNG again: the next page may be a flat one.
-                    page.lossy(false);
                     // A new page view counts from none once the last one's count was said.
                     if std::mem::take(&mut blocked_said) {
                         blocked = 0;
@@ -398,7 +401,7 @@ fn frame_of(
     while let Some(next) = sent.take() {
         let seq = next.seq;
         if frame(next).is_err() {
-            page.lossy(true);
+            page.lossy();
             sent = flow.seen(seq, now);
         }
     }

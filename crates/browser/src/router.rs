@@ -96,10 +96,10 @@ impl Router {
         self.gated = true;
     }
 
-    /// Asks for JPEG frames, or PNG again: a photograph is a tenth the bytes as JPEG, a flat
-    /// page fewer as PNG. The screencast restarts on a change, and a page view starts as PNG.
-    pub fn lossy(&mut self, on: bool) {
-        if std::mem::replace(&mut self.jpeg, on) != on && self.session.is_some() {
+    /// Asks for JPEG frames until the next page view, which starts as PNG again: a photograph
+    /// is a tenth the bytes as JPEG, a flat page fewer as PNG. The screencast restarts once.
+    pub fn lossy(&mut self) {
+        if !std::mem::replace(&mut self.jpeg, true) && self.session.is_some() {
             self.cast();
         }
     }

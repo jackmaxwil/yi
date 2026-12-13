@@ -8,7 +8,7 @@ use super::super::BIG;
 use super::{TestResult, WAIT, opened};
 
 /// Dies with a photograph sent as PNG, a page at rest sent the same frame for ever, or a flat
-/// page left as JPEG: only a new page view turns a page back, never a small frame.
+/// page turned back by a small frame: only the engine turns a page back, at its next page view.
 #[test]
 fn a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view() -> TestResult {
     let page = opened(&Arc::default(), "phone", 1)?;
@@ -30,7 +30,7 @@ fn a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view() -> TestRes
     page.settled("no frame came")?;
     assert_eq!(
         page.turned.try_recv().ok(),
-        Some(true),
+        Some(()),
         "one past it is a picture"
     );
     for bytes in [7_000, 24_000, BIG + 4] {
@@ -48,11 +48,6 @@ fn a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view() -> TestRes
     page.updates
         .send(Update::Url("https://open.example/next".to_owned()))?;
     assert!(page.notes.recv_timeout(WAIT)?.url.is_some());
-    assert_eq!(
-        page.turned.try_recv().ok(),
-        Some(false),
-        "the next page starts as PNG"
-    );
     Ok(())
 }
 

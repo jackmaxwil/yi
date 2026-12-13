@@ -25,7 +25,7 @@ struct Fake {
     refused: Arc<AtomicUsize>,
     /// Held by a test to stop the page's thread where it reads or drives the engine.
     stalled: Arc<std::sync::Mutex<()>>,
-    turned: Sender<bool>,
+    turned: Sender<()>,
 }
 
 impl Drive for Fake {
@@ -50,8 +50,8 @@ impl Drive for Fake {
         u64::try_from(self.refused.swap(0, Ordering::SeqCst)).unwrap_or(u64::MAX)
     }
 
-    fn lossy(&mut self, on: bool) {
-        let _ = self.turned.send(on);
+    fn lossy(&mut self) {
+        let _ = self.turned.send(());
     }
 }
 
@@ -71,7 +71,7 @@ struct Opened {
     repaints: Arc<AtomicUsize>,
     refused: Arc<AtomicUsize>,
     stalled: Arc<std::sync::Mutex<()>>,
-    turned: Receiver<bool>,
+    turned: Receiver<()>,
     ask: AcpPageOpenParams,
 }
 

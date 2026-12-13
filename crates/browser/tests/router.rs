@@ -272,13 +272,12 @@ fn a_lossy_screencast_is_jpeg_until_the_next_page_view() -> Result<(), Box<dyn s
             .map(|call| call["params"]["format"].clone())
             .collect())
     };
-    router.lossy(true);
-    router.lossy(true);
+    router.lossy();
+    router.lossy();
     assert_eq!(starts(&mut router)?, ["jpeg"], "one start for one change");
     router.feed(serde_json::from_str(
         r#"{"method": "Page.frameNavigated", "sessionId": "S", "params": {"frame": {"id": "F", "url": "https://example.com/"}}}"#,
     )?);
-    router.lossy(false);
     assert_eq!(starts(&mut router)?, ["png"], "one start for the page view");
     Ok(())
 }

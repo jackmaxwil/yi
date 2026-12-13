@@ -1,7 +1,7 @@
 ---
 issue: Closes #2932
 growth: +195 the JPEG turn in the router and the page loop, and one signature helper in yi-types; weighed for deletion: a host-side JPEG encoder (a new dependency where the engine already has one) and a per-frame comparison of both encodings (the engine sends one format at a time)
-raise: comments +20, crate browser +18, crate runtime +125, crate types +9, tests +24
+raise: comments +20, crate browser +18, crate runtime +123, crate types +9, tests +23
 shares: #2980 the pull request this one is stacked on; it holds every file both change
 shares: #2928 its files here are #2980's (crates/cli/tests/acp_protocol.rs, crates/runtime/src/fetch/mod.rs, desktop/crates/phone/src/far.rs, desktop/crates/phone/src/start.rs); this branch edits none of them
 shares: #2935 its files here are the relay stack's that #2980 carries (crates/cli/src/shells.rs, crates/cli/tests/integration.rs); this branch edits neither
