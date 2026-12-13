@@ -10,13 +10,12 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use serde_json::Value;
 use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
 use yd_core::reduce::state::Link as State;
-use yd_core::reduce::threads::{Run, Thread};
+use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::file;
@@ -35,8 +34,6 @@ pub const FAR: &str = "This needs the host to send it.";
 const POLL: Duration = Duration::from_secs(5);
 /// Asks a far source holds before one more is refused, as Desktop's sources do.
 const ASKS: usize = 256;
-/// The tools that may change the session's files, as the host's own git summary counts them.
-const WRITERS: [&str; 4] = ["bash", "edit", "write", "ipython"];
 
 /// The client and what the sink could not step itself.
 pub struct Running {
@@ -247,7 +244,10 @@ impl Running {
             return (None, 0);
         };
         let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
-        (thread.map(|t| t.id.clone()), thread.map_or(0, written))
+        (
+            thread.map(|t| t.id.clone()),
+            thread.map_or(0, |t| t.transcript.wrote),
+        )
     }
 
     fn fail(&mut self, feed: FeedId, why: String) {
@@ -278,7 +278,13 @@ impl Running {
             };
             let id = thread.map(|thread| thread.id.clone());
             let idle = thread.filter(|thread| matches!(thread.state, Run::Idle { .. }));
-            (id, here, idle.map(written), up, thread.map_or(0, written))
+            (
+                id,
+                here,
+                idle.map(|t| t.transcript.wrote),
+                up,
+                thread.map_or(0, |t| t.transcript.wrote),
+            )
         };
         let mut again = false;
         if host.aim(session) {
@@ -301,16 +307,6 @@ impl Running {
             }
         }
     }
-}
-
-/// Where the last end of a tool of `thread` that may write falls, as [`yd_core::reduce::turns::ToolCall::order`] counts:
-/// a turn that wrote is read once it is over, and a turn that wrote nothing reads nothing.
-fn written(thread: &Thread) -> u64 {
-    let applied = |details: &Value| details.get("applied").and_then(Value::as_u64) > Some(0);
-    let tools = thread.transcript.tools.values();
-    let wrote =
-        tools.filter(|call| WRITERS.contains(&call.name.as_str()) || applied(&call.details));
-    wrote.map(|call| call.order).max().unwrap_or(0)
 }
 
 #[cfg(test)]

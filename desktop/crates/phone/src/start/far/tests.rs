@@ -609,6 +609,9 @@ fn a_turn_that_wrote_and_a_link_back_up_read_the_host_again() -> Check {
                 order: transcript.ends,
                 ..ToolCall::default()
             };
+            if name != "read" {
+                transcript.wrote = transcript.ends;
+            }
             transcript.tools.insert(call.id.clone(), call);
             thread.state = Run::Idle { stop: None };
         }

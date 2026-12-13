@@ -45,6 +45,8 @@ pub struct Transcript {
     pub compactions: u32,
     /// Tool ends taken in so far, the count each [`ToolCall::order`] is read against.
     pub ends: u64,
+    /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
+    pub wrote: u64,
     stored: BTreeSet<EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
@@ -386,10 +388,14 @@ impl Transcript {
             ToolState::Done
         };
         call.output = result.output;
+        let writes = first && yi_types::event::writes(&call.name, &result.details);
         call.details = result.details;
         call.ended.get_or_insert(at);
         if first {
             self.ends = next;
+        }
+        if writes {
+            self.wrote = next;
         }
     }
 
@@ -756,6 +762,11 @@ impl Transcript {
                 None => (call.state, call.output) = (was.state, was.output),
             }
         }
+        let writers = self
+            .tools
+            .values()
+            .filter(|c| yi_types::event::writes(&c.name, &c.details));
+        self.wrote = writers.map(|call| call.order).max().unwrap_or(0);
         facts
     }
 
@@ -870,6 +881,7 @@ mod tests {
             (order(&transcript, "host"), order(&transcript, "live")),
             (Some(1), Some(2))
         );
+        assert_eq!(transcript.wrote, 2, "the live edit is the last write");
         let replay = vec![
             stored("e1", "host", ahead),
             stored("e2", "live", 5),
@@ -882,7 +894,17 @@ mod tests {
             [Some(1), Some(2), Some(0)],
             "a replay keeps orders; history brings none"
         );
-        assert_eq!(transcript.ends, 2);
+        assert_eq!((transcript.ends, transcript.wrote), (2, 2));
+        let message: AgentMessage = serde_json::from_value(
+            serde_json::json!({"role": "toolResult",
+            "toolCallId": "look", "toolName": "read", "content": [], "isError": false, "timestamp": 6}),
+        )?;
+        transcript.event(AgentEvent::MessageEnd { message }, Millis(6));
+        assert_eq!(
+            (transcript.ends, transcript.wrote),
+            (3, 2),
+            "a read is an end, not a write"
+        );
         Ok(())
     }
 }
