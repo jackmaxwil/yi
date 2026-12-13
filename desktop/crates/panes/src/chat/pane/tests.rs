@@ -696,6 +696,23 @@ fn a_stopped_turn_says_so_and_its_command_says_why_it_ended() -> Result<(), Box<
     Ok(())
 }
 
+/// Dies with the answer drawn twice: once beside the `answer` call that ended the turn, and
+/// again as the reply the host appends with the same words.
+#[test]
+fn an_answer_written_beside_its_call_is_drawn_once() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::answered_beside, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let live = tree.iter().filter(|e| !e.exiting);
+    let four = live.filter(|e| e.text.as_deref() == Some("Four.")).count();
+    assert_eq!(four, 1, "drawn: {}", texts(&tree));
+    assert!(
+        has(&tree, "39 tokens"),
+        "the reply keeps its usage: {}",
+        texts(&tree)
+    );
+    Ok(())
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")

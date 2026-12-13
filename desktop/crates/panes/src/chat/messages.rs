@@ -42,10 +42,21 @@ impl Default for Budget {
 }
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
+/// The tool whose call ends a turn; the host appends its words as a reply of their own.
+const ANSWER_TOOL: &str = "answer";
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
 pub use yd_core::reduce::said::{Block, Said};
+
+/// A reply's words, its text blocks joined and trimmed.
+fn prose(said: &Said) -> String {
+    let text = said.blocks.iter().filter_map(|block| match block {
+        Block::Text(text) => Some(text.as_str()),
+        Block::Thinking(_) | Block::Call(_) => None,
+    });
+    text.collect::<String>().trim().to_owned()
+}
 
 /// `text` with control and direction marks taken out, cut at `cap` characters; the second
 /// value is how many characters there were.
@@ -415,6 +426,7 @@ impl Frame<'_> {
                 told.clear();
             }
         };
+        let mut drafted: Option<String> = None;
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
@@ -450,6 +462,22 @@ impl Frame<'_> {
                 continue;
             }
             let Some(said) = said else { continue };
+            // Incident: a model that wrote its answer beside the `answer` call showed it twice,
+            // there and in the reply the host appends with the same words.
+            let calls = said.blocks.iter().filter_map(|block| match block {
+                Block::Call(id) => Some(id.as_str()),
+                Block::Text(_) | Block::Thinking(_) => None,
+            });
+            let answers = calls.clone().any(|id| {
+                let call = self.transcript.tools.get(id);
+                call.is_some_and(|call| call.name == ANSWER_TOOL)
+            });
+            let plain = !said.user && calls.count() == 0;
+            if plain && drafted.take().is_some_and(|draft| draft == prose(said)) {
+                continue;
+            }
+            let draft = (answers && !said.user).then(|| prose(said));
+            drafted = draft.filter(|draft| !draft.is_empty());
             close(&mut told, at, out);
             let at = Place { at, turn, files };
             self.message(message, said, at, (&mut steps, &mut plan), out);

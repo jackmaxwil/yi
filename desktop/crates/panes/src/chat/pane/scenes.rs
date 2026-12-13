@@ -586,6 +586,48 @@ pub(crate) fn commanding(hub: &mut Hub) {
         .at(ASKED + 20_000);
 }
 
+/// A turn a model ended with `answer`, its words also written beside the call: the host then
+/// appends the answer as a reply of its own. The messages are a real session file's.
+#[cfg(test)]
+pub(crate) fn answered_beside(hub: &mut Hub) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w/tally","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":{DOGFOOD_OPTIONS}}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#);
+    let asked = r#"{"role":"user","content":"Reply with one short sentence: what is 2+2?","timestamp":0,"attribution":"user"}"#;
+    let call = r#"{"role":"assistant","content":[{"type":"text","text":"Four."},{"type":"toolCall","id":"call_0","name":"answer","arguments":{"summary":"Four."}}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":32910,"output":39,"cacheRead":0,"cacheWrite":0,"reasoning":1,"totalTokens":32949,"cost":{"input":0.0006582,"output":7.8e-06,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0008658}},"stopReason":"toolUse","rawStopReason":"tool_calls","timestamp":1797192790829}"#;
+    let result = r#"{"role":"toolResult","toolCallId":"call_0","toolName":"answer","content":[{"type":"text","text":"Answer delivered; the turn ends."}],"details":{"durationMs":0,"outBytes":32},"isError":false,"timestamp":0}"#;
+    let appended = r#"{"role":"assistant","content":[{"type":"text","text":"Four."}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"unknown":true},"stopReason":"stop","timestamp":1797192790829}"#;
+    for message in [asked, call] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+    s.ran(
+        ASKED + 12_000,
+        0,
+        ["call_0", "answer", r#"{"summary":"Four."}"#],
+        "Answer delivered; the turn ends.",
+        "{}",
+    );
+    for message in [result, appended] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+}
+
 /// [`dogfood`] with a prompt whose one word is longer than the pane is wide.
 #[cfg(test)]
 pub(crate) fn long_word(hub: &mut Hub) {
