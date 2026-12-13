@@ -5547,6 +5547,8 @@ def box_selfcheck(tmp):
             errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds, the guardrails lane's 1500 and {LANE_SECS} for the rest")
         if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
             errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
+        if lane_secs("guardrails") != 1500:
+            errs.append(f"the guardrails lane's own limit reads {lane_secs('guardrails')}, not 1500")
         # The side that may install readies the runner first, and the command is red for whatever stops the run.
         (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
         NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
