@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
 use yd_core::row::Row;
+use yd_core::wire::request::BranchDiff;
 use yd_panes::changes::pane::noun;
 use yd_sources::git::cut;
 
@@ -165,16 +165,12 @@ fn nul(numstat: &str, status: &str) -> Vec<Listed> {
 }
 
 /// The files of the host's own `files` list, as a host that sends no `-z` forms writes it.
-fn spelled(files: &[Value]) -> Vec<Listed> {
-    let listed = files.iter().filter_map(|file| {
-        let name = file.get(0).and_then(Value::as_str)?;
-        let counts = (file.get(1)?.as_u64()?, file.get(2)?.as_u64()?);
-        Some(Listed {
-            path: renamed(name),
-            letter: None,
-            moved: name.contains(" => "),
-            counts: Some(counts),
-        })
+fn spelled(files: &[(String, u64, u64)]) -> Vec<Listed> {
+    let listed = files.iter().map(|(name, added, removed)| Listed {
+        path: renamed(name),
+        letter: None,
+        moved: name.contains(" => "),
+        counts: Some((*added, *removed)),
     });
     listed.collect()
 }
@@ -199,25 +195,17 @@ fn patch_cut(row: &str, bare: usize) -> String {
 
 /// The `repo` row and a `change:<path>` row a file, as `git` makes them; the counts are the
 /// host's `git diff --numstat`, not counted again here.
-pub(super) fn rows(root: &Path, diff: &Value) -> Vec<Row> {
-    let patch = diff
-        .get("patch")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+pub(super) fn rows(root: &Path, diff: &BranchDiff) -> Vec<Row> {
+    let patch = diff.patch.as_str();
     // The host ends a patch cut at its cap with its own `[…]` row, which is no file's diff.
     let (patch, cut_row) = match patch.trim_end_matches('\n').rsplit_once('\n') {
         Some((head, last)) if last.starts_with("[…") => (head, Some(last)),
         _ => (patch, None),
     };
     let mut blocks = blocks(patch);
-    let text = |key: &str| diff.get(key).and_then(Value::as_str);
-    let listed = match (text("numstatZ"), text("nameStatusZ")) {
+    let listed = match (&diff.numstat_z, &diff.name_status_z) {
         (Some(numstat), Some(status)) => nul(numstat, status),
-        _ => spelled(
-            diff.get("files")
-                .and_then(Value::as_array)
-                .map_or(&[], Vec::as_slice),
-        ),
+        _ => spelled(&diff.files),
     };
     let (mut rows, mut total, mut bare) = (Vec::new(), (0u64, 0u64), 0usize);
     for file in listed {
@@ -252,27 +240,23 @@ pub(super) fn rows(root: &Path, diff: &Value) -> Vec<Row> {
         .text("project", project.unwrap_or_default())
         .text("added", total.0.to_string())
         .text("removed", total.1.to_string());
-    if let Some(base) = diff.get("base").and_then(Value::as_str) {
-        // The Changes bar reads "vs <base> · <commit>": the host names no head, so what the
-        // diff holds goes where the commit would.
-        let cut = cut_row.map(|row| patch_cut(row, bare));
-        repo = repo.text("base", base).text("commit", holds(diff, cut));
-    }
+    // The Changes bar reads "vs <base> · <commit>": the host names no head, so what the diff
+    // holds goes where the commit would.
+    let cut = cut_row.map(|row| patch_cut(row, bare));
+    repo = repo
+        .text("base", &diff.base)
+        .text("commit", holds(diff, cut));
     rows.insert(0, repo);
     rows
 }
 
 /// What a diff holds, in the words the Changes bar shows beside its base.
-fn holds(diff: &Value, cut: Option<String>) -> String {
-    let scope = match diff.get("worktree").and_then(Value::as_bool) {
-        Some(true) => "with uncommitted edits",
-        _ => "committed changes only",
+fn holds(diff: &BranchDiff, cut: Option<String>) -> String {
+    let scope = match diff.worktree {
+        true => "with uncommitted edits",
+        false => "committed changes only",
     };
-    let floor = diff.get("untrackedCut").and_then(Value::as_bool) == Some(true);
-    let untracked = match (
-        diff.get("untracked").and_then(Value::as_u64).unwrap_or(0),
-        floor,
-    ) {
+    let untracked = match (diff.untracked as u64, diff.untracked_cut) {
         (0, false) => None,
         (0, true) => Some("untracked files not counted".to_owned()),
         (n, true) => Some(format!("at least {n} untracked {} not shown", noun(n))),

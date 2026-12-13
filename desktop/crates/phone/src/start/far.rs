@@ -20,7 +20,7 @@ use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
-use yd_core::wire::request::{BRANCH_DIFF, READ};
+use yd_core::wire::request::{BRANCH_DIFF, BranchDiff, READ};
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
@@ -176,11 +176,14 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
             continue;
         };
         match host.call(&session, BRANCH_DIFF, json!({"worktree": true})) {
-            Ok(Value::Null) => {
-                mirror.clear(&out)?;
-                failed(&out, NO_BASE)?;
-            }
-            Ok(answer) => mirror.publish(&out, diff::rows(root, &answer))?,
+            Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
+                Ok(Some(answer)) => mirror.publish(&out, diff::rows(root, &answer))?,
+                Ok(None) => {
+                    mirror.clear(&out)?;
+                    failed(&out, NO_BASE)?;
+                }
+                Err(why) => failed(&out, &format!("the host's branch diff did not read: {why}"))?,
+            },
             Err(why) => failed(&out, &why.to_string())?,
         }
     }

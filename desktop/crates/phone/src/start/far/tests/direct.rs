@@ -13,6 +13,7 @@ use yd_core::model::Model;
 use yd_core::reduce::state::Link as State;
 use yd_core::row::Rows;
 use yd_core::wire::client::{Client, Config};
+use yd_core::wire::request::BranchDiff;
 
 use super::super::diff::{renamed, rows, unquoted};
 use super::super::{changes, files, walk};
@@ -101,12 +102,12 @@ fn renames_and_quoted_names_are_what_git_diff_says() -> Check {
         base.trim(),
         "the checkout is not the one recorded"
     );
-    let shown = rows(&at, tree);
+    let shown = rows(&at, &dto(tree)?);
     matches_git(&shown, &at, &[base.trim()], false)?;
     let repo = shown.first().ok_or("no repo row")?;
     let held = "with uncommitted edits · 1 untracked file not shown";
     assert_eq!(repo.words("commit"), Some(held));
-    let older = rows(&at, committed);
+    let older = rows(&at, &dto(committed)?);
     matches_git(&older, &at, &[base.trim(), "HEAD"], true)?;
     let held = "committed changes only · 1 untracked file not shown";
     assert_eq!(
@@ -114,6 +115,11 @@ fn renames_and_quoted_names_are_what_git_diff_says() -> Check {
         Some(held)
     );
     Ok(())
+}
+
+/// A branch-diff answer as the phone reads it off the wire.
+fn dto(answer: &Value) -> Result<BranchDiff, serde_json::Error> {
+    serde_json::from_value(answer.clone())
 }
 
 /// The recorded host's `worktree` answer for the changes project, rebuilt at `name`.
@@ -143,7 +149,7 @@ fn a_patch_the_host_cut_keeps_each_letter_and_says_what_it_lost() -> Check {
     tree["patch"] = Value::from(format!(
         "{kept}[… 2 of {total} files shown: the review's patch cap is 4194304 bytes; `git diff x` in the lane has the rest]\n"
     ));
-    let shown = rows(&at, &tree);
+    let shown = rows(&at, &dto(&tree)?);
     let lost = total.saturating_sub(2);
     let said = format!("patch cut at 4 MiB; {lost} files have no patch here");
     let commit = shown
@@ -170,7 +176,7 @@ fn an_untracked_count_the_host_cut_is_shown_as_a_floor() -> Check {
     let (at, mut tree) = recorded_tree("floor")?;
     tree["untrackedCut"] = Value::from(true);
     let commit = |tree: &Value| {
-        let shown = rows(&at, tree);
+        let shown = rows(&at, &dto(tree).ok()?);
         shown
             .first()
             .and_then(|repo| repo.words("commit"))
