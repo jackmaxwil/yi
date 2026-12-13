@@ -773,7 +773,8 @@ fn a_panel_about_the_app_names_itself_and_ignores_the_session() -> Check {
 }
 
 /// Dies with Settings' groups, settings and text side by side in a phone's width, the settings
-/// squeezed to nothing between them: on a phone the groups are a list a group opens from.
+/// squeezed to nothing between them, and with Appearance lit as if picked before any was: on a
+/// phone the groups are a list a group opens from.
 #[test]
 fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
@@ -786,6 +787,12 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     let wide = by_key(&shown, &pane).ok_or("no pane")?.rect[2];
     assert!(groups.rect[2] >= wide - 1.0, "groups {:?} in {wide}", groups.rect);
     assert!(ending(&shown, ".text-column").is_none(), "no text column");
+    let lit = shown.iter().filter(|e| {
+        let row = e.key.as_deref().is_some_and(|k| k.contains(".group."));
+        row && e.fill.a > 0.0
+    });
+    let lit: Vec<_> = lit.filter_map(|e| e.key.clone()).collect();
+    assert!(lit.is_empty(), "no group is picked yet: {lit:?}");
     tap(&mut runtime, &format!("{pane}.group.Chat"))?;
     let shown = runtime.elements();
     assert!(ending(&shown, ".groups").is_none(), "the list gives way to the group");

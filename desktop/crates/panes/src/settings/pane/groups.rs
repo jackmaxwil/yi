@@ -29,6 +29,8 @@ pub struct Drawn<'a> {
     pub search: &'a rune::TextEdit,
     /// The key that shows Settings, as the map has it.
     pub hint: String,
+    /// The groups are a list to pick from, a phone's: none is in front until one is picked.
+    pub listing: bool,
 }
 
 pub(super) fn search_box(d: &Drawn<'_>) -> El {
@@ -102,7 +104,7 @@ fn group_row(d: &Drawn<'_>, name: &str, changed: usize, on: bool) -> El {
 pub fn view(d: &Drawn<'_>) -> El {
     let tokens = d.tokens;
     let front = (d.state.tab == Tab::Group && d.state.search.trim().is_empty())
-        .then(|| d.state.group_in(d.rows))
+        .then(|| d.state.group_in(d.rows).filter(|_| !d.listing))
         .flatten();
     let groups = browse::groups(d.rows);
     let list = col()

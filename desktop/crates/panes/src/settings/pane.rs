@@ -280,6 +280,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     } else {
         tokens.glass_pane
     });
+    let phone = narrow(pane);
     let drawn = groups::Drawn {
         pane: pane.pane,
         key: &key,
@@ -290,6 +291,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         hint: command_box::keymap(pane.hub)
             .hint(picker::SHOW_SETTINGS)
             .unwrap_or_default(),
+        listing: phone,
     };
     let groups = groups::view(&drawn);
     let shown = match (link, on_manage) {
@@ -318,7 +320,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .children(read_manage(model, &key, on_manage))
         .children(read_local(model, &key));
     // A phone is narrower than the three columns: its groups are a list, each opening alone.
-    if narrow(pane) {
+    if phone {
         let listing = state.group.is_none() && state.tab == Which::Group;
         let alone = col().w_full().h_full();
         return frame.child(match (listing, searching) {
