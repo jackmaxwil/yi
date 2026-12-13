@@ -1,6 +1,6 @@
 ---
 issue: Closes #2923
-raise: tests +135, crate runtime +8
+raise: tests +135, crate runtime +3
 cut: none crates/cli/src/shells.rs
 shares: #2810 separate lines of shells.rs and the integration test list; a merge keeps both
 shares: #2817 separate lines of shells.rs and the integration test list; a merge keeps both

@@ -124,13 +124,8 @@ pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
 
 /// `yi.source` from `~/.yi/config.json`, a leading `~/` read as the home folder.
 pub fn source(home: &Path) -> Option<PathBuf> {
-    let path = user_config(home)?.yi?.source?;
+    let path = crate::settings::user_config(home)?.yi?.source?;
     Some(PathBuf::from(yi_types::expand_tilde(&path, home.to_str())))
-}
-
-fn user_config(home: &Path) -> Option<yi_types::config::UserConfig> {
-    let raw = std::fs::read_to_string(home.join(".yi/config.json")).ok()?;
-    yi_types::config::parse(&raw).ok().map(|(config, _)| config)
 }
 
 fn scan_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
@@ -161,7 +156,7 @@ pub fn skills_catalog(cwd: &Path, home: &Path, budget: Bytes) -> Option<Truncate
 /// Judged as the catalog and a skill read are: a global skill lists only from `~/.yi/skills`,
 /// and a skill whose manifest the reader's `deny_read` covers is not named at all.
 pub fn index_text(cwd: &Path, home: &Path, deny: &[PathBuf]) -> String {
-    let named = user_config(home)
+    let named = crate::settings::user_config(home)
         .and_then(|config| config.skills)
         .and_then(|skills| skills.global)
         .unwrap_or_default();
