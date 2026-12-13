@@ -1,12 +1,14 @@
 //! `yi host pair|forget|connect` on the laptop and `yi daemon pair|unpair` on the host: pairing by
-//! a typed code, then connections between pinned keys through the relay.
+//! a square code's link or a typed code, then connections between pinned keys through the relay.
 
 use std::time::Duration;
 
 use yi_acp::pair::{self, Side};
 use yi_acp::relay::{self, Purpose, Role};
 use yi_types::acp_method::{AcpUnpairParams, AcpUnpairResult};
-use yi_types::pairing::{NoiseKey, PairCodeResult, PairingCode};
+use yi_types::pairing::{
+    LINK_PREFIX, NoiseKey, PairCodeResult, PairLink, PairSquareResult, PairingCode,
+};
 
 use crate::Args;
 
@@ -43,11 +45,16 @@ fn report(done: Result<String, String>) -> i32 {
 
 pub fn run_host(args: &Args) -> i32 {
     match words(args).as_slice() {
-        ["pair"] => report(typed_code().and_then(|code| pair_with(&code))),
+        ["pair"] => report(typed().and_then(|(code, relay)| pair_with(&code, &relay))),
+        ["pair", link] if link.starts_with(LINK_PREFIX) => report(Err(
+            "a link carries its pairing secret, and every process here can read argv; run \
+             `yi host pair` and paste the link at its prompt"
+                .to_owned(),
+        )),
         ["pair", code] => report(
             PairingCode::parse(code)
                 .map_err(|error| error.to_string())
-                .and_then(|code| pair_with(&code)),
+                .and_then(|code| pair_with(&code, &relay_url())),
         ),
         ["forget", name] => report(forget(name)),
         ["connect", name] => report(connect(name)),
@@ -62,7 +69,8 @@ pub fn run_host(args: &Args) -> i32 {
 
 pub fn run_daemon(args: &Args) -> i32 {
     match words(args).as_slice() {
-        ["pair"] => report(show_code(args)),
+        ["pair"] => report(show_square(args)),
+        ["pair", "code"] => report(show_code(args)),
         ["status"] => report(
             crate::worker::ask(&super::daemon_socket(args), STATUS, Duration::from_secs(5))
                 .map(|row| format!("relay: {}", row.as_str().unwrap_or_default())),
@@ -79,7 +87,7 @@ pub fn run_daemon(args: &Args) -> i32 {
             Err(error) => Err(error),
         }),
         _ => {
-            eprintln!("usage: yi daemon pair | yi daemon status | yi daemon unpair <name>");
+            eprintln!("usage: yi daemon pair [code] | yi daemon status | yi daemon unpair <name>");
             2
         }
     }
@@ -133,22 +141,28 @@ pub fn run_relay(args: &Args) -> i32 {
     }))
 }
 
-fn typed_code() -> Result<PairingCode, String> {
+/// A typed code, or a square code's link, read at the prompt; a link brings its own relay.
+fn typed() -> Result<(PairingCode, String), String> {
     use std::io::Write;
-    print!("Pairing code: ");
+    print!("Pairing code or link: ");
     let _ = std::io::stdout().flush();
     let mut typed = String::new();
     std::io::stdin()
         .read_line(&mut typed)
         .map_err(|error| error.to_string())?;
-    PairingCode::parse(&typed).map_err(|error| error.to_string())
+    let typed = typed.trim();
+    if typed.starts_with(LINK_PREFIX) {
+        let link = PairLink::parse(typed).map_err(|error| error.to_string())?;
+        return Ok((link.code, link.relay));
+    }
+    let code = PairingCode::parse(typed).map_err(|error| error.to_string())?;
+    Ok((code, relay_url()))
 }
 
-fn pair_with(code: &PairingCode) -> Result<String, String> {
-    let url = relay_url();
+fn pair_with(code: &PairingCode, url: &str) -> Result<String, String> {
     let (host, key) = block_on(async {
         let id = pair::pairing_rendezvous(code)?;
-        let stream = relay::join(&url, (Role::Peer, Purpose::Pair), &id, Some(FIND))
+        let stream = relay::join(url, (Role::Peer, Purpose::Pair), &id, Some(FIND))
             .await
             .map_err(|error| {
                 format!(
@@ -236,6 +250,83 @@ async fn pump(
     }
 }
 
+/// A square code for a phone's camera, and its link for a laptop's `yi host pair`.
+fn show_square(args: &Args) -> Result<String, String> {
+    let socket = super::daemon_socket(args);
+    let request = r#"{"jsonrpc":"2.0","id":1,"method":"_yi/pair_code","params":{"square":true}}"#;
+    let answer = crate::worker::ask(&socket, request, Duration::from_secs(20))?;
+    let minted: PairSquareResult =
+        serde_json::from_value(answer).map_err(|error| error.to_string())?;
+    let _ = pair::keys(crate::home(), Side::Daemon)?;
+    use std::io::IsTerminal;
+    let stdout = std::io::stdout();
+    let square = match stdout.is_terminal() {
+        true => fitted(
+            &minted.rows,
+            rustix::termios::tcgetwinsize(&stdout)
+                .ok()
+                .map(|size| size.ws_col),
+        ),
+        false => String::new(),
+    };
+    let minutes = minted.expires_in_secs / 60;
+    // Incident: the square came first, and in a 24-row terminal the lines under it scrolled its
+    // top off the screen, so no phone could read it; it is printed last.
+    Ok(format!(
+        "Point a phone's camera at the square, or run `yi host pair` on a laptop and paste:\n  {}\n\
+         Pairs once, within {minutes} minutes. A code to read out instead: yi daemon pair code\n{}",
+        minted.link,
+        square.trim_end()
+    ))
+}
+
+/// The light modules round the square a camera needs to find its edge.
+const QUIET: usize = 2;
+
+/// The square, or why this terminal cannot show it: a narrower one wraps every row of it.
+fn fitted(rows: &[String], columns: Option<u16>) -> String {
+    let needs = rows.len().saturating_add(2 * QUIET);
+    match columns.map(usize::from) {
+        Some(has) if has < needs => format!(
+            "This terminal is {has} columns; the square needs {needs}. Widen it and run \
+             `yi daemon pair` again, or read a code out: yi daemon pair code"
+        ),
+        _ => draw(rows),
+    }
+}
+
+/// Two modules a character, the upper half block in the top one's colour over the bottom one's,
+/// in the 256-colour palette's fixed black and white: a light and a dark theme draw one square.
+fn draw(rows: &[String]) -> String {
+    let side = rows.len() + 2 * QUIET;
+    let dark = |x: usize, y: usize| {
+        let (x, y) = (x.checked_sub(QUIET), y.checked_sub(QUIET));
+        let row = y.and_then(|y| rows.get(y));
+        x.zip(row)
+            .and_then(|(x, row)| row.as_bytes().get(x).copied())
+            == Some(b'1')
+    };
+    let ink = |dark: bool| if dark { 16 } else { 231 };
+    let mut out = String::new();
+    for y in (0..side).step_by(2) {
+        let mut last = None;
+        for x in 0..side {
+            let pair = (dark(x, y), dark(x, y + 1));
+            if last != Some(pair) {
+                out.push_str(&format!(
+                    "\x1b[38;5;{}m\x1b[48;5;{}m",
+                    ink(pair.0),
+                    ink(pair.1)
+                ));
+                last = Some(pair);
+            }
+            out.push('▀');
+        }
+        out.push_str("\x1b[0m\n");
+    }
+    out
+}
+
 fn show_code(args: &Args) -> Result<String, String> {
     let socket = super::daemon_socket(args);
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"_yi/pair_code"}"#;
@@ -248,4 +339,53 @@ fn show_code(args: &Args) -> Result<String, String> {
         "Pairing code:  {}     (expires in {minutes} minutes)\nOn your Mac, run:  yi host pair",
         minted.code
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Dies when the drawing loses a module, an odd last row, or the light margin, or swaps the
+    /// colours: read back cell by cell, it must be the rows inside two light modules.
+    #[test]
+    fn the_drawn_square_reads_back_as_its_rows_in_a_light_margin() -> Result<(), String> {
+        let rows = vec!["101".to_owned(), "010".to_owned(), "111".to_owned()];
+        let drawn = super::draw(&rows);
+        let mut read: Vec<String> = Vec::new();
+        for line in drawn.lines() {
+            let (mut top, mut bottom, mut ink) = (String::new(), String::new(), ('0', '0'));
+            for cell in line.split('▀').filter(|cell| !cell.contains("[0m")) {
+                let colour = |at: &str| match cell.split(at).nth(1).and_then(|c| c.get(..3)) {
+                    Some("16m") => Some('1'),
+                    Some("231") => Some('0'),
+                    _ => None,
+                };
+                ink = (
+                    colour("38;5;").unwrap_or(ink.0),
+                    colour("48;5;").unwrap_or(ink.1),
+                );
+                top.push(ink.0);
+                bottom.push(ink.1);
+            }
+            read.extend([top, bottom]);
+        }
+        let margin = "0".repeat(7);
+        let mut want = vec![margin.clone(), margin.clone()];
+        want.extend(rows.iter().map(|row| format!("00{row}00")));
+        want.extend([margin.clone(), margin.clone(), margin]);
+        assert_eq!(read, want, "{drawn:?}");
+        Ok(())
+    }
+
+    /// Dies when a terminal narrower than the square gets the square, whose every row it wraps
+    /// into a picture no camera reads, instead of the reason and the typed code's command.
+    #[test]
+    fn a_terminal_narrower_than_the_square_is_told_so_and_one_as_wide_draws_it() {
+        let rows = vec!["101".to_owned(), "010".to_owned(), "111".to_owned()];
+        let told = super::fitted(&rows, Some(6));
+        assert_eq!(
+            told,
+            "This terminal is 6 columns; the square needs 7. Widen it and run `yi daemon pair` \
+             again, or read a code out: yi daemon pair code"
+        );
+        assert_eq!(super::fitted(&rows, Some(7)), super::draw(&rows));
+    }
 }

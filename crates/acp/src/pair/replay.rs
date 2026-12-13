@@ -20,6 +20,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Log = Arc<Mutex<Vec<(&'static str, Vec<u8>)>>>;
 
 const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v4.json");
+const SQUARE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v5.json");
 
 /// A stream that remembers every write, tagged with the side that made it.
 struct Tee {
@@ -155,6 +156,14 @@ fn set_spake(doc: &Value) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A typed code as a person types it, or a square code's secret as its link carries it.
+fn fixture_code(doc: &Value) -> Result<PairingCode, Box<dyn std::error::Error>> {
+    Ok(match doc["link"].as_str() {
+        Some(link) => yi_types::pairing::PairLink::parse(link)?.code,
+        None => PairingCode::parse(text(doc, "/code")?)?,
+    })
+}
+
 /// Runs the pairing then the connect described by the fixture's inputs, and returns the frames
 /// each phase put on the wire.
 async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Error>> {
@@ -172,7 +181,7 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
         key(doc, "/client/public")?,
         key(doc, "/client/private")?,
     )?;
-    let code = PairingCode::parse(text(doc, "/code")?)?;
+    let code = fixture_code(doc)?;
     let (host_says, client_says) = (hello(doc, "/host/hello")?, hello(doc, "/client/hello")?);
 
     set_ephemerals(doc, "/pairing")?;
@@ -232,25 +241,27 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
     Ok((pairing_frames, frames(&log)?))
 }
 
+/// A typed code's pairing (v4), then a square code's (v5), whose relay id hashes the whole secret.
 #[tokio::test]
 async fn the_recorded_pairing_and_connect_replay_byte_for_byte() -> TestResult {
-    let doc: Value = serde_json::from_str(FIXTURE)?;
-    let (pairing_frames, connect_frames) = exchange(&doc).await?;
-    // The fixtures predate the host's last word: one sealed empty frame, its 16-byte tag alone.
-    let mut pairing_frames = pairing_frames.as_array().cloned().unwrap_or_default();
-    let last = pairing_frames.pop().ok_or("no frames")?;
-    assert_eq!(
-        (&last["from"], last["hex"].as_str().map(str::len)),
-        (&json!("host"), Some(32))
-    );
-    assert_eq!(Value::Array(pairing_frames), doc["pairing"]["frames"]);
-    assert_eq!(connect_frames, doc["connect"]["frames"]);
-    let code = PairingCode::parse(text(&doc, "/code")?)?;
-    assert_eq!(
-        pairing_rendezvous(&code)?,
-        text(&doc, "/pairing/rendezvous")?
-    );
-    assert_eq!(Ed25519Group::name(), text(&doc, "/labels/spake2Group")?);
+    for fixture in [FIXTURE, SQUARE] {
+        let doc: Value = serde_json::from_str(fixture)?;
+        let (pairing_frames, connect_frames) = exchange(&doc).await?;
+        // The fixtures predate the host's last word: one sealed empty frame, its 16-byte tag alone.
+        let mut pairing_frames = pairing_frames.as_array().cloned().unwrap_or_default();
+        let last = pairing_frames.pop().ok_or("no frames")?;
+        assert_eq!(
+            (&last["from"], last["hex"].as_str().map(str::len)),
+            (&json!("host"), Some(32))
+        );
+        assert_eq!(Value::Array(pairing_frames), doc["pairing"]["frames"]);
+        assert_eq!(connect_frames, doc["connect"]["frames"]);
+        assert_eq!(
+            pairing_rendezvous(&fixture_code(&doc)?)?,
+            text(&doc, "/pairing/rendezvous")?
+        );
+        assert_eq!(Ed25519Group::name(), text(&doc, "/labels/spake2Group")?);
+    }
     Ok(())
 }
 

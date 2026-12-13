@@ -10,7 +10,10 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use yi_types::acp_method::AcpUnpairParams;
-use yi_types::pairing::{PairCodeResult, PairHello, PairingCode};
+use yi_types::pairing::{
+    LINK_NAME_MAX, PAIR_CODE_ENDED, PairCodeParams, PairCodeResult, PairHello, PairLink,
+    PairSquareResult, PairingCode,
+};
 
 use super::client::spawn_client;
 use super::{Input, Origin};
@@ -91,23 +94,67 @@ impl Peers {
         *self.row.lock().unwrap_or_else(PoisonError::into_inner) = row;
     }
 
-    /// A fresh code once the relay answers, and a wait under its tag's id.
-    async fn open_pairing(self) -> Result<PairCodeResult, String> {
+    /// A fresh code once the relay answers, and a wait under its id: a typed code, or with
+    /// `square` a square code's secret, its link and the rows that draw it.
+    async fn open_pairing(
+        self,
+        square: bool,
+        asker: Option<super::ClientId>,
+    ) -> Result<serde_json::Value, String> {
+        let name: String = pair::hello()
+            .await
+            .name
+            .chars()
+            .take(LINK_NAME_MAX)
+            .collect();
+        let link = |code| PairLink {
+            code,
+            relay: self.url.clone(),
+            host: name.clone(),
+        };
+        // Invariant: a square is drawn only round a link a phone's parser takes back.
+        let probe = link(PairingCode::square([0; 16])).to_string();
+        if let (true, Err(why)) = (square, PairLink::parse(&probe)) {
+            return Err(format!(
+                "this host's square code would hold a link a phone refuses: {why}"
+            ));
+        }
         let first = relay::connect(&self.url).await?;
-        let code = self.pairing.mint()?;
+        let expires_in_secs = pair::CODE_LIFE.as_secs();
+        let (code, answer) = if square {
+            let code = self.pairing.mint_square()?;
+            let link = link(code.clone());
+            let rows = pair::square::rows(&link.to_string())?;
+            let answer = PairSquareResult {
+                link,
+                rows,
+                expires_in_secs,
+            };
+            (code, serde_json::to_value(answer))
+        } else {
+            let code = self.pairing.mint()?;
+            let answer = PairCodeResult {
+                code: code.clone(),
+                expires_in_secs,
+            };
+            (code, serde_json::to_value(answer))
+        };
+        let answer = answer.map_err(|error| error.to_string())?;
         let id = pair::pairing_rendezvous(&code)?;
         self.minted.notify_waiters();
-        tokio::spawn(self.clone().wait_under(first, code.clone(), id));
-        let expires_in_secs = pair::CODE_LIFE.as_secs();
-        Ok(PairCodeResult {
-            code,
-            expires_in_secs,
-        })
+        tokio::spawn(self.clone().wait_under(first, code, id, asker));
+        Ok(answer)
     }
 
     /// Waits under `code`'s tag until it pairs, expires or a newer code is minted, and again
     /// after any attempt, refusal or cut: a stranger who displaced it is displaced within 1 s.
-    async fn wait_under(self, first: TcpStream, code: PairingCode, id: String) {
+    async fn wait_under(
+        self,
+        first: TcpStream,
+        code: PairingCode,
+        id: String,
+        asker: Option<super::ClientId>,
+    ) {
         let newer = self.minted.notified();
         tokio::pin!(newer);
         let me = pair::hello().await;
@@ -130,6 +177,11 @@ impl Peers {
             }
             stream = relay::connect(&self.url).await;
         }
+        if let Some(asker) = asker {
+            let ended =
+                serde_json::json!({"jsonrpc": "2.0", "method": PAIR_CODE_ENDED, "params": {}});
+            let _gone = self.input.send(Input::Answer(asker, ended.to_string()));
+        }
     }
 
     async fn serve(self, stream: TcpStream, me: PairHello, code: Option<&PairingCode>) {
@@ -151,10 +203,10 @@ impl super::Supervisor {
         &mut self,
         client: super::ClientId,
         id: Option<serde_json::Value>,
-        method: &str,
+        frame: &serde_json::Value,
     ) {
-        match method {
-            "_yi/pair_code" => self.pair_code(client, id),
+        match frame.get("method").and_then(serde_json::Value::as_str) {
+            Some("_yi/pair_code") => self.pair_code(client, id, frame),
             _ => self.relay_status(client, id),
         }
     }
@@ -231,8 +283,21 @@ impl super::Supervisor {
     }
 
     /// `_yi/pair_code`: a fresh code, and a wait at the relay under the id it derives.
-    fn pair_code(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
+    fn pair_code(
+        &mut self,
+        client: super::ClientId,
+        id: Option<serde_json::Value>,
+        frame: &serde_json::Value,
+    ) {
         let Some(id) = id else { return };
+        let params = match frame.get("params") {
+            None | Some(serde_json::Value::Null) => Ok(PairCodeParams::default()),
+            Some(params) => serde_json::from_value(params.clone()),
+        };
+        let Ok(PairCodeParams { square }) = params else {
+            let why = "_yi/pair_code takes {\"square\": true|false} or nothing";
+            return self.send_client(client, super::error_frame(id, -32602, why));
+        };
         let Some(peers) = self.peers.clone() else {
             let why =
                 "this daemon dials no relay; start it with `yi serve --relay`, as yi-host does";
@@ -240,10 +305,7 @@ impl super::Supervisor {
         };
         let input = self.input.clone();
         tokio::spawn(async move {
-            let minted = peers
-                .open_pairing()
-                .await
-                .and_then(|result| serde_json::to_value(result).map_err(|error| error.to_string()));
+            let minted = peers.open_pairing(square, Some(client)).await;
             let line = match minted {
                 Ok(result) => super::result_frame(id, result),
                 Err(error) => super::error_frame(id, -32603, &error),
@@ -277,6 +339,11 @@ mod tests {
         })
     }
 
+    async fn typed(peers: &Peers) -> Result<PairingCode, Box<dyn std::error::Error>> {
+        let answer = peers.clone().open_pairing(false, None).await?;
+        Ok(serde_json::from_value::<PairCodeResult>(answer)?.code)
+    }
+
     async fn knock(peers: &Peers, code: &PairingCode) -> Result<TcpStream, String> {
         let id = pair::pairing_rendezvous(code)?;
         let peer = (Role::Peer, Purpose::Pair);
@@ -295,7 +362,7 @@ mod tests {
         peers.pairing.open(code.clone(), minted);
         let first = relay::connect(&peers.url).await?;
         let id = pair::pairing_rendezvous(&code)?;
-        let waiting = tokio::spawn(peers.clone().wait_under(first, code.clone(), id));
+        let waiting = tokio::spawn(peers.clone().wait_under(first, code.clone(), id, None));
         tokio::time::sleep(Duration::from_millis(1600)).await;
         let late = knock(&peers, &code)
             .await
@@ -310,9 +377,9 @@ mod tests {
     #[tokio::test]
     async fn a_newer_code_ends_the_older_codes_wait() -> TestResult {
         let peers = relayed("newer").await?;
-        let old = peers.clone().open_pairing().await?.code;
+        let old = typed(&peers).await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let new = peers.clone().open_pairing().await?.code;
+        let new = typed(&peers).await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let gone = knock(&peers, &old)
             .await
@@ -331,7 +398,7 @@ mod tests {
     #[tokio::test]
     async fn a_squatting_host_is_displaced_by_the_daemons_next_wait() -> TestResult {
         let peers = relayed("squat").await?;
-        let code = peers.clone().open_pairing().await?.code;
+        let code = typed(&peers).await?;
         tokio::time::sleep(Duration::from_millis(300)).await;
         let id = pair::pairing_rendezvous(&code)?;
         let host = (Role::Host, Purpose::Pair);
@@ -345,6 +412,65 @@ mod tests {
         let stream = knock(&peers, &code).await?;
         let paired = pair::pair(stream, &laptop, &code, &pair::hello().await).await;
         assert!(paired.is_ok(), "{:?}", paired.err());
+        Ok(())
+    }
+
+    /// Dies when a square is offered while the typed code's wait still stands: a watcher of the
+    /// screen would then try the typed code's 25 secret bits instead of the square's 128.
+    #[tokio::test]
+    async fn a_square_ends_the_typed_codes_wait_and_pairs_under_its_own_link() -> TestResult {
+        let peers = relayed("square").await?;
+        let old = typed(&peers).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let answer = peers.clone().open_pairing(true, None).await?;
+        let square: PairSquareResult = serde_json::from_value(answer)?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let gone = knock(&peers, &old)
+            .await
+            .err()
+            .ok_or("the typed code still waited beside the square")?;
+        assert!(gone.ends_with("no host is waiting under this id"), "{gone}");
+        assert_eq!(square.link.relay, peers.url);
+        assert_eq!(square.rows, pair::square::rows(&square.link.to_string())?);
+        let laptop = std::env::temp_dir().join(format!("yi-peer-scan-{}", std::process::id()));
+        let stream = knock(&peers, &square.link.code).await?;
+        let paired = pair::pair(stream, &laptop, &square.link.code, &pair::hello().await).await;
+        assert!(paired.is_ok(), "{:?}", paired.err());
+        Ok(())
+    }
+
+    /// Dies when a square is minted round a link a phone's parser refuses, here a relay name
+    /// with a trailing dot: the typed code stays open and the refusal names why.
+    #[tokio::test]
+    async fn a_square_whose_link_a_phone_refuses_is_refused_by_name() -> TestResult {
+        let mut peers = relayed("refused").await?;
+        let typed = peers.pairing.mint()?;
+        peers.url = "localhost.:1".to_owned();
+        let refused = peers.clone().open_pairing(true, None).await.err();
+        let refused = refused.ok_or("a square was drawn round a link a phone refuses")?;
+        assert!(refused.contains("a link a phone refuses"), "{refused}");
+        assert!(
+            peers.pairing.left(&typed).is_some(),
+            "the typed code was replaced"
+        );
+        Ok(())
+    }
+
+    /// Dies when the client that asked for a square is not told once the host stops waiting
+    /// under it, which leaves a spent square on its screen.
+    #[tokio::test]
+    async fn the_asker_hears_when_its_code_ends() -> TestResult {
+        let mut peers = relayed("ended").await?;
+        let (told, mut heard) = mpsc::unbounded_channel();
+        peers.input = told;
+        peers.clone().open_pairing(true, Some(7)).await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        typed(&peers).await?;
+        let line = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await?;
+        let Some(Input::Answer(7, line)) = line else {
+            return Err("the asker was not told".into());
+        };
+        assert!(line.contains(PAIR_CODE_ENDED), "{line}");
         Ok(())
     }
 }

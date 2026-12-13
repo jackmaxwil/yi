@@ -529,7 +529,7 @@ impl Supervisor {
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
-            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
+            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &frame),
             "_yi/unpair" => self.unpair(client, id, &frame),
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.

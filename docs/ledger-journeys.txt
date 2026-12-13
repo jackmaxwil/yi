@@ -937,6 +937,8 @@ daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting
 daemon (ACP-router supervisor + worker/root) | `pair::tests::a_message_two_that_opens_with_the_refusal_byte_still_pairs`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::openers_that_send_nothing_spend_no_try`
 daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_its_verdict_and_no_handshake_message`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_square_ends_the_typed_codes_wait_and_pairs_under_its_own_link`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
 MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
 MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)
@@ -945,4 +947,3 @@ TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
 TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
 TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
 TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)
-daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`

@@ -65,6 +65,24 @@ fn a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code()
     Ok(())
 }
 
+/// `yi host pair` with `link` pasted at its prompt, as a person copies it from the host.
+fn pasted(home: &std::path::Path, link: &str) -> Result<String, Box<dyn Error>> {
+    use std::io::Write;
+    let mut child = yi_command(home)
+        .args(["host", "pair"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    writeln!(child.stdin.take().ok_or("no stdin")?, "{link}")?;
+    let out = child.wait_with_output()?;
+    let said = text(&out);
+    if !out.status.success() {
+        return Err(format!("yi host pair <pasted>: {said}").into());
+    }
+    Ok(said)
+}
+
 fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
     let out = yi_command(home).args(words).output()?;
     let said = text(&out);
@@ -117,7 +135,7 @@ fn paired_through_a_local_relay(short: &Scratch) -> Result<Pair, Box<dyn Error>>
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let shown = run(&host, &["daemon", "pair", "--socket", &socket])?;
+    let shown = run(&host, &["daemon", "pair", "code", "--socket", &socket])?;
     let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
     let last = if code.ends_with('Z') { "Y" } else { "Z" };
     let wrong = format!(
@@ -219,6 +237,29 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
     assert!(
         line.contains(r#""id":1"#) && line.contains(r#""result""#),
         "{line}"
+    );
+    // The link under a square pairs a laptop again with nothing typed and no relay read, once;
+    // another home here would take the same machine name, which the host refuses.
+    let shown = run(&pair.host, &["daemon", "pair", "--socket", &pair.socket])?;
+    let link = shown
+        .split_whitespace()
+        .find(|part| part.starts_with("yi://pair/"));
+    let link = link.ok_or(format!("no link: {shown}"))?;
+    let second = &pair.laptop;
+    std::fs::remove_file(second.join(".yi/config.json"))?;
+    let in_argv = run(second, &["host", "pair", link]).map_err(|why| why.to_string());
+    let in_argv = in_argv.err().ok_or("a link was taken from argv")?;
+    assert!(
+        in_argv.contains("paste the link at its prompt"),
+        "{in_argv}"
+    );
+    let paired = pasted(second, link)?;
+    assert!(paired.contains("Paired with "), "{paired}");
+    let again = pasted(second, link).map_err(|why| why.to_string());
+    let again = again.err().ok_or("one link paired twice")?;
+    assert!(
+        again.contains("no host is waiting under this id"),
+        "{again}"
     );
     Ok(())
 }
