@@ -1,6 +1,7 @@
 ---
 issue: Refs #2951
 shares: #2986 lane_scope.py, pr.yml and candidate.yml: this branch adds the draft hold before scope() and the hold job, PR_DRAFT and the edited trigger; #2986 the pass reuse after scope() and the scope and record steps
+shares: #2989 scripts/lane_scope.py: this branch adds the draft hold before scope() and one line in selfcheck(), #2989 the crate narrowing before CASES and under `__main__`
 ---
 A draft pull request, one whose title starts with `WIP: `, now runs only the lint and guardrails lanes. Test and desktop wait until the title loses `WIP: `. The forge never merges a draft, and every PR opens as one and stays one through its review rounds, so until now every push to a draft paid for the full test and desktop lanes on a head that could not land.
 
