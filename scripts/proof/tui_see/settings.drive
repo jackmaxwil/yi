@@ -1,13 +1,11 @@
 #! console --size 120x34
-# The gear opens Settings beside the chat: the session's live options, then a defaults tab, then
-# the Local tab, one row per inference engine with its state and its install/start/remove keys.
+# The gear opens Settings beside the chat: the model cards carrying this session's live values,
+# then the Local tab, one row per inference engine with its state and its install/start/remove keys.
 wait-frame 15000 command palette
 key alt-n
 wait-frame 10000 untitled
 key alt-,
 wait-frame 5000 Settings
-snap session
-key right
 wait-frame 5000 Thinking
 snap models
 key right

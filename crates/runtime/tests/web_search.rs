@@ -252,10 +252,7 @@ fn the_tool_description_discloses_egress_and_approximate_cost() -> TestResult {
     let (tool, _) = tool_with(Ok(response("answer", "excerpt")));
     let description = tool.description();
     assert!(description.contains("OpenRouter"), "{description}");
-    assert!(
-        description.contains("Exa as the default engine"),
-        "{description}"
-    );
+    assert!(description.contains("Anthropic"), "{description}");
     assert!(description.contains("leaves this machine"), "{description}");
     assert!(description.contains("about $0.01"), "{description}");
     Ok(())

@@ -51,6 +51,14 @@ pub const USER_AGENT: &str = concat!("yi/", env!("CARGO_PKG_VERSION"));
 
 pub const VIEW_VERBS: [&str; 6] = ["cat", "head", "tail", "sed", "rg", "grep"];
 
+/// Expands a leading `~/` against `home`; a path without one, or with no home, is returned as given.
+pub fn expand_tilde(path: &str, home: Option<&str>) -> String {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => format!("{home}/{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
 /// A key written as `null` is present: `Some(null)`, never folded into an absent key.
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,

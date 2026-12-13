@@ -25,6 +25,7 @@ pub mod show;
 mod stop;
 mod suggest;
 pub(crate) mod swap;
+mod trial;
 mod turn;
 pub mod update;
 
@@ -268,6 +269,7 @@ impl AcpState {
             lane.reattach();
         }
         self.relend(&session_id, &session);
+        (session.trial_slot()).set_swap(Some(self.swapper(&session_id)));
         session.set_passer(self.passer(&session_id));
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {

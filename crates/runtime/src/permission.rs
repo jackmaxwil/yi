@@ -15,6 +15,7 @@ use yi_types::permission::{
     Answerer, PermissionRecord, RuleDecision, RuleKind, SessionPermissionRule,
 };
 
+mod auto;
 mod egress;
 mod forge;
 mod kept;
@@ -44,6 +45,7 @@ pub struct PermissionBroker {
     /// Canonical identities of calls the user refused, so the classifier cannot overrule them.
     refused: Mutex<std::collections::VecDeque<String>>,
     confirms: AtomicU64,
+    consecutive_refusals: AtomicU64,
     journal: std::sync::OnceLock<Journal>,
     /// Appends each kept rule to the holder's own session JSONL, the one ledger of them.
     rule_journal: std::sync::OnceLock<Journal<SessionPermissionRule>>,
@@ -171,8 +173,9 @@ impl PermissionBroker {
             cwd,
             asker,
             events,
-            refused: Mutex::new(std::collections::VecDeque::new()),
             confirms: AtomicU64::new(0),
+            consecutive_refusals: AtomicU64::new(0),
+            refused: Mutex::new(std::collections::VecDeque::new()),
             journal: std::sync::OnceLock::new(),
             rule_journal: std::sync::OnceLock::new(),
             approver: std::sync::OnceLock::new(),
@@ -255,12 +258,25 @@ impl PermissionBroker {
         self.sandbox.as_ref()
     }
 
-    /// The sandbox is the first attempt and the question the second, remembered by the refused
-    /// path so unrelated work stays contained, or by program and verb when none was found.
-    pub fn note_containment_failure(&self, refusal: yi_tools::SandboxRefusal) {
+    pub fn note_containment_failure(&self, refusal: yi_tools::SandboxRefusal) -> Option<String> {
+        if self.mode() == PermissionMode::Auto {
+            let reason = match &refusal {
+                yi_tools::SandboxRefusal::Path(path) => {
+                    format!("sandbox refused writing {}", path.display())
+                }
+                yi_tools::SandboxRefusal::Scopes(scopes) => {
+                    format!("sandbox refused {}", scopes.join(" "))
+                }
+            };
+            let circuit = self.note_auto_refusal();
+            return Some(format!(
+                "{reason}\nrecoverable_by: agent\nremedy: Move the refused write under the working tree or tmp, then retry once.{circuit}"
+            ));
+        }
         if let Ok(mut failures) = self.contained_failures.lock() {
             failures.insert(refusal);
         }
+        None
     }
 
     fn retried_refusal(&self, command: Option<&str>) -> Option<yi_tools::SandboxRefusal> {
@@ -458,6 +474,24 @@ impl PermissionBroker {
         self.judge_call(call, args, preview)
     }
 
+    /// Judge a command supplied by a connected client, preserving that client's consent surface.
+    pub fn decide_client_call(
+        &self,
+        tool_name: &str,
+        kind: ToolKind,
+        irreversible: bool,
+        tool_call_id: &str,
+        args: &Map<String, Value>,
+        preview: Option<&str>,
+    ) -> CallOutcome {
+        self.judge(
+            (tool_name, kind, irreversible, tool_call_id, true),
+            args,
+            preview,
+            true,
+        )
+    }
+
     /// [`Self::decide_call`] that never asks: a verdict that would ask is a refusal naming why,
     /// so no answer given to one caller becomes a session rule another caller's call inherits.
     pub fn decide_unasked(
@@ -484,6 +518,20 @@ impl PermissionBroker {
     }
 
     fn judge(
+        &self,
+        call: (&str, ToolKind, bool, &str, bool),
+        args: &Map<String, Value>,
+        preview: Option<&str>,
+        asks: bool,
+    ) -> CallOutcome {
+        let outcome = self.judge_inner(call, args, preview, asks);
+        if outcome.allowed {
+            self.consecutive_refusals.store(0, Ordering::SeqCst);
+        }
+        outcome
+    }
+
+    fn judge_inner(
         &self,
         (tool_name, kind, irreversible, tool_call_id, lent): (&str, ToolKind, bool, &str, bool),
         args: &Map<String, Value>,
@@ -569,10 +617,16 @@ impl PermissionBroker {
         drop(session_rules);
         let refusal = self.retried_refusal(command);
         if let Some(refused) = self.walled_retry(command, refusal.as_ref()) {
-            return self.denied(refused);
+            return match self.mode() {
+                PermissionMode::Auto => self.auto_agent(
+                    refused,
+                    "Work inside the session wall and do not retry the refused path.",
+                ),
+                PermissionMode::Ask | PermissionMode::Yolo => self.denied(refused),
+            };
         }
         let mut split = None;
-        let (title, description, reviewable, reason) = match decision {
+        let (title, description, _reviewable, _reason) = match decision {
             Decision::Allow { reason } => {
                 split = (command.and_then(|command| leaves_sandbox(command, &self.context)))
                     .filter(|(_, every)| !every)
@@ -582,6 +636,17 @@ impl PermissionBroker {
                     Err(reason) if self.mode() == PermissionMode::Yolo => {
                         return self.denied(reason);
                     }
+                    Err(reason) if self.mode() == PermissionMode::Auto => {
+                        let remedy = match split {
+                            Some(_) => {
+                                "Split host-needed and ordinary segments into separate calls."
+                            }
+                            None => {
+                                "Move the refused write under the working tree or tmp, then retry once."
+                            }
+                        };
+                        return self.auto_agent(reason, remedy);
+                    }
                     Err(reason) => (
                         format!("{tool_name} requires permission"),
                         format!("{reason}: {display}"),
@@ -590,17 +655,27 @@ impl PermissionBroker {
                     ),
                 }
             }
-            Decision::Deny { reason } => return self.denied(reason),
-            Decision::Contain { reason } if self.sandbox.is_some() && refusal.is_none() => {
-                return CallOutcome {
-                    allowed: true,
+            Decision::Deny {
+                reason,
+                recoverable_by,
+                remedy,
+            } => return self.refusal(reason, recoverable_by, remedy),
+            Decision::Uncertain { reason } if self.mode() == PermissionMode::Auto => {
+                return self.auto_uncertain(
                     reason,
-                    containment: self.containment_with(None),
-                };
+                    tool_call_id,
+                    command,
+                    &display,
+                    &canonical,
+                    refusal.as_ref(),
+                );
             }
-            // A containment Yi cannot enforce, or one the sandbox already refused, is the same
-            // class of unknown as an unprovable command, so the classifier may see it too.
-            Decision::Contain { reason } => (
+            Decision::Ask { description, .. }
+                if self.mode() == PermissionMode::Auto && (!lent || self.asker.is_none()) =>
+            {
+                return self.auto_operator(description, tool_name, &display);
+            }
+            Decision::Uncertain { reason } => (
                 format!("{tool_name} requires permission"),
                 format!("{reason}: {display}"),
                 true,
@@ -651,14 +726,9 @@ impl PermissionBroker {
                 stop: self.stop.get(),
                 agent: self.agent.get().map(String::as_str),
             },
-            // Invariant: the classifier reads a lent call as its name, never the arguments the
-            // client acts on, so only the person answers one.
-            reviewable && !lent,
-            (tool_call_id, tool_name, command, &format!("{reason}{note}")),
             (rule_kind, &canonical, &display),
         );
         if !outcome.allowed {
-            // Nobody could answer; say what works, never "add an allow rule", which it had.
             return match (split, &refusal) {
                 (Some(why), _) if self.asker.is_none() => {
                     self.denied(crate::gate::headless_split(why))
@@ -709,46 +779,19 @@ impl PermissionBroker {
         })
     }
 
-    /// The classifier gets the first word in auto mode; whatever it does not settle goes to
-    /// whoever answers.
     fn gated_ask(
         &self,
         ask: &PermissionAsk<'_>,
-        reviewable: bool,
-        (tool_call_id, tool_name, command, reason): (&str, &str, Option<&str>, &str),
         (rule_kind, canonical, display): (RuleKind, &str, &str),
     ) -> CallOutcome {
-        let cwd = self.cwd.to_string_lossy();
-        let call = crate::classifier::Call {
-            tool: tool_name,
+        self.run_ask(
+            ask,
+            ask.tool_call_id.unwrap_or_default(),
+            rule_kind,
+            canonical,
             display,
-            command,
-            reason,
-            cwd: &cwd,
-        };
-        let approver = (self.approver.get()).filter(|_| {
-            reviewable
-                && !self.answered(canonical)
-                && self.mode() == PermissionMode::Auto
-                && self.asker.is_some()
-        });
-        let late = approver.and_then(|approver| Late::of(approver, &call));
-        if let Some(approver) = approver.filter(|_| late.is_none())
-            && let crate::classifier::Judgement::Allow(safe) = approver.judge(&call)
-        {
-            let _ = self.events.send(AgentEvent::PermissionRequested {
-                tool_call_id: tool_call_id.to_owned(),
-                title: ask.title.to_owned(),
-                description: ask.text(),
-            });
-            self.settle(tool_call_id, ask, true, Answerer::Classifier);
-            return CallOutcome {
-                allowed: true,
-                reason: format!("allowed by the classifier (P(safe) {safe:.2})"),
-                containment: Containment::Uncontained,
-            };
-        }
-        self.run_ask(ask, tool_call_id, rule_kind, canonical, display, late)
+            None,
+        )
     }
 
     pub fn ask_secret(&self, title: &str, description: &str) -> bool {

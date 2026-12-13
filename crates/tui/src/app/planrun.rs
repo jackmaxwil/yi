@@ -1,13 +1,13 @@
 //! What the plan rows need beyond one call: when each step started, the refusal the panel shows,
 //! and a run of calls refused alike, held as one block until something else is said.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use yi_types::plan::doc::TodoStateName;
 use yi_types::plan_row::{Change, PlanCall};
 
-use super::App;
+use super::{App, Duration, SessionPort};
 use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use crate::motion::elapsed_ms;
 use crate::planrow::{TOOK, TRIES};
@@ -58,6 +58,76 @@ fn sentence(cell: &ToolCell) -> Option<String> {
 }
 
 impl App {
+    /// The HUD's plan and todo state, read from whichever port hosts this chat; the console
+    /// paints through `paint_pane`, which never saw the port, so its HUD stayed empty.
+    pub fn sync_port(&mut self, port: Option<&dyn SessionPort>) {
+        self.plan_progress = port.and_then(|port| port.plan_progress());
+        let todos = port.and_then(|port| port.todo_list());
+        if todos != self.todos {
+            let dropped: HashSet<_> = todos
+                .as_ref()
+                .into_iter()
+                .flat_map(|list| list.items())
+                .filter(|item| matches!(item.state, yi_types::plan::doc::TodoState::Abandoned))
+                .map(crate::planpanel::DropKey::from)
+                .collect();
+            self.dropped_at.retain(|key, _| dropped.contains(key));
+            for key in dropped {
+                self.dropped_at.entry(key).or_insert(Some(self.clock.now()));
+            }
+        }
+        if let Some(claims) = port.and_then(|port| port.claims(todos != self.todos)) {
+            self.claims = claims;
+        }
+        self.todos = todos;
+    }
+    pub fn replay_todos(&mut self, port: &dyn SessionPort) {
+        self.sync_port(Some(port));
+        self.dropped_at.values_mut().for_each(|at| *at = None);
+    }
+
+    pub fn drops(&self) -> crate::planpanel::Drops {
+        use crate::planpanel::{DROPS_FOR, Drops};
+        let fresh: HashSet<_> = self
+            .dropped_at
+            .iter()
+            .filter_map(|(key, at)| {
+                at.filter(|at| self.clock.since(*at) < DROPS_FOR)
+                    .map(|_| key.clone())
+            })
+            .collect();
+        if fresh.is_empty() {
+            Drops::Closed
+        } else if fresh.len() == self.dropped_at.len() {
+            Drops::Fresh
+        } else {
+            Drops::Selected(fresh)
+        }
+    }
+
+    pub fn drops_wake(&self) -> Duration {
+        self.dropped_at
+            .values()
+            .filter_map(|at| {
+                at.map(|at| crate::planpanel::DROPS_FOR.saturating_sub(self.clock.since(at)))
+                    .filter(|remaining| !remaining.is_zero())
+            })
+            .min()
+            .unwrap_or(Duration::MAX)
+    }
+
+    pub(crate) fn expire_drops(&mut self) {
+        let mut changed = false;
+        for at in self.dropped_at.values_mut() {
+            if at.is_some_and(|at| self.clock.since(at) >= crate::planpanel::DROPS_FOR) {
+                *at = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.scheduler.request();
+        }
+    }
     pub(super) fn note_plan(&mut self, cell: &mut ToolCell) {
         let Some(mut call) = PlanCall::read(&cell.details) else {
             return;

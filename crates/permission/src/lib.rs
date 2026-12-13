@@ -8,11 +8,11 @@ mod decide;
 mod desktop;
 mod judged;
 mod moli;
+mod operands;
 pub mod outbox;
 mod rules;
 mod safety;
 mod scope;
-
 pub use browser::{VERSION as BROWSER_VERSION, WEB as BROWSER_WEB, boxed as browser_boxed};
 pub use catastrophic::{
     CatastrophicContext, Links, OpenHold, ReadGate, Roots, beneath, cd_target, command_reads_alias,
@@ -22,7 +22,8 @@ pub use catastrophic::{
 };
 pub use copies::{same_place, worktrees};
 pub use decide::{
-    Decision, Hold, HoldPattern, HoldSource, PermissionMode, ToolCall, decide, mode_fragment,
+    Decision, Hold, HoldPattern, HoldSource, PermissionMode, RecoverableBy, ToolCall, decide,
+    mode_fragment,
 };
 pub use desktop::{drives, source};
 pub use rules::{
