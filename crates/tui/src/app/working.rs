@@ -92,25 +92,11 @@ impl App {
         )
     }
 
-    /// Invariant: the names are the registered tools'; `answer`, `ask_user` and `annotate` are
-    /// bookkeeping, not work, so they take the generic state.
     fn tool_state(&self, name: &str) -> OrbState {
-        match name {
-            "read" | "get_context" => OrbState::Reading,
-            "grep" | "web_search" => OrbState::Searching,
-            "edit" | "write" => OrbState::Editing,
-            "bash" => OrbState::Executing,
-            "ipython" => OrbState::Computing,
-            "todo" | "plan" => {
-                let progress = self.todos.as_ref().map(|todos| todos.progress());
-                let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
-                OrbState::Planning {
-                    done: progress.map_or(0, |p| count(p.done)),
-                    total: progress.map_or(0, |p| count(p.total)),
-                }
-            }
-            _ => OrbState::Working,
-        }
+        OrbState::of_tool(name, || {
+            let progress = self.todos.as_ref().map(|todos| todos.progress());
+            progress.map_or((0, 0), |p| (p.done, p.total))
+        })
     }
 
     pub(super) fn count_kind(&mut self, name: &str) {

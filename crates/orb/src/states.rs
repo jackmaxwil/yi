@@ -62,6 +62,27 @@ impl OrbState {
             Self::KernelBoot => "Starting the kernel…",
         }
     }
+
+    /// The state a running tool puts the orb in, the same in every client; `plan` is the todo
+    /// list's (done, total). `answer`, `ask_user` and `annotate` are bookkeeping, not work.
+    pub fn of_tool(name: &str, plan: impl FnOnce() -> (usize, usize)) -> Self {
+        match name {
+            "read" | "get_context" => Self::Reading,
+            "grep" | "web_search" => Self::Searching,
+            "edit" | "write" => Self::Editing,
+            "bash" => Self::Executing,
+            "ipython" => Self::Computing,
+            "todo" | "plan" => {
+                let (done, total) = plan();
+                let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+                Self::Planning {
+                    done: count(done),
+                    total: count(total),
+                }
+            }
+            _ => Self::Working,
+        }
+    }
 }
 
 /// Seconds per loop and the phases a state may be left from; the still mark leaves at once.
