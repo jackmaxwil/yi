@@ -31,6 +31,7 @@ pub mod hostcard;
 pub mod hud;
 pub mod input;
 pub mod keymap;
+mod list;
 pub mod logos;
 pub mod manage;
 pub mod markdown;
