@@ -345,6 +345,8 @@ fn with_scrollback<T>(
     let out = read(parser.screen(), actual);
     if grew {
         parser.set_size(rows, cols);
+        // Invariant: vt100 subtracts the offset from the row count on every later screen read.
+        parser.set_scrollback(actual.min(usize::from(rows)));
     }
     out
 }
@@ -645,7 +647,9 @@ pub(crate) mod tests {
             .map(|span| span.content.as_ref())
             .unwrap_or_default();
         assert_eq!(first.trim_end(), "line 0");
-        assert_eq!(lock(&pty.parser).screen().size(), (24, 80));
+        let parser = lock(&pty.parser);
+        assert_eq!(parser.screen().size(), (24, 80));
+        assert!(parser.screen().contents().contains("line"));
         Ok(())
     }
 }

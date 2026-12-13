@@ -74,8 +74,13 @@ impl App {
         let tab = self.state.tab()?;
         let ids = tab.layout.pane_ids();
         self.handoff_panes.iter().find_map(|(pane, owner)| {
+            let unreported = self
+                .handoffs
+                .iter()
+                .any(|h| h.pane == *pane && h.done.is_none());
             let reusable = owner == session
                 && ids.contains(pane)
+                && !unreported
                 && self.state.panes.get(pane).is_some_and(
                     |pane| matches!(&pane.content, PaneContent::Terminal(pty) if pty.exited()),
                 );
@@ -327,6 +332,24 @@ mod tests {
         app.pump_handoffs(&outbound);
         let want = json!({"sessionId": "s1", "handoff": 8, "output": "Password:"});
         assert_eq!(reported(&sent), [want], "a closed pane has no status");
+        Ok(())
+    }
+
+    /// Dies with hand-off 7 reporting the status of 8, which took over 7's unreported pane.
+    #[test]
+    fn an_unreported_hand_off_keeps_its_pane() -> TestResult {
+        let (mut app, home) = console()?;
+        let (outbound, sent) = crate::client::Outbound::capture();
+        app.state.link = crate::model::Link::Connected;
+        let _first = handed_over(&mut app, home, &ask(7, "true; exit"))?;
+        shown(focused_pty(&mut app)?, "", Some(0));
+        let _second = handed_over(&mut app, home, &ask(8, "false; exit"))?;
+        shown(focused_pty(&mut app)?, "", Some(1));
+        app.pump_handoffs(&outbound);
+        let codes: Vec<(Value, Value)> = (reported(&sent).iter())
+            .map(|done| (done["handoff"].clone(), done["exitCode"].clone()))
+            .collect();
+        assert_eq!(codes, [(json!(7), json!(0)), (json!(8), json!(1))]);
         Ok(())
     }
 
