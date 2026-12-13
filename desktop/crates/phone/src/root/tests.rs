@@ -412,6 +412,22 @@ fn a_phone_draws_no_key_chords() -> Check {
     Ok(())
 }
 
+/// Dies with no way back to New chat once a conversation is open: the list's New row sat past
+/// its last session, and the bar's Chat went back to the conversation.
+#[test]
+fn new_chat_is_one_press_from_the_lists_header_and_from_all() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.back")?;
+    phone.press("narrow.threads.new")?;
+    phone.rect("new-chat.composer.input")?;
+    phone.press("phone.back")?;
+    phone.press(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.new")?;
+    phone.rect("new-chat.composer.input")?;
+    Ok(())
+}
+
 /// Dies with a send from the phone's New chat leaving New chat up: the session is made, the
 /// words go to it as its first prompt, and its conversation fills the window.
 #[test]

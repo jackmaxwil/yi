@@ -6,11 +6,13 @@ use rune::{
 };
 use std::io::Write;
 
+use yd_core::command::table::Run;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{PaneId, SettingKey, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::step::commands::NEW;
 use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::settings::store::SettingsMsg;
@@ -23,6 +25,7 @@ use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::label::section;
 use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
+use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
 use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
@@ -569,11 +572,18 @@ fn all(look: &Look<'_>) -> El {
         .iter()
         .partition(|kind| has::shows(look.hub, look.window, **kind));
     let tiles = pairs(live.iter().map(|kind| tile(look, *kind)).collect(), 8.0);
+    let fresh = new_chat(tokens, format!("{KEY}.all.new"), Some("New chat"));
+    let fresh = fresh
+        .w_full()
+        .justify_start()
+        .px(9.0)
+        .fill(colour(SOFT.of(tokens)));
     let mut list = col()
         .w_full()
         .px(tokens.gutter + 4.0)
         .py(10.0)
         .gap(8.0)
+        .child(fresh)
         .children(tiles);
     let empty: Vec<El> = rest
         .iter()
@@ -613,17 +623,47 @@ fn all(look: &Look<'_>) -> El {
         .child(list)
 }
 
-/// The thread list, the narrow window's home: a heading, then every session.
+/// Opens New chat, as the list's New row does: the window's app says where.
+fn compose(win: &mut Win, tx: &mut Tx) {
+    command_box::run(win, tx, Run::new(NEW));
+}
+
+/// New chat as a button a row tall, keyed `key`: a plus, and `words` when there are any.
+fn new_chat(tokens: &Tokens, key: String, words: Option<&str>) -> El {
+    let ink = if words.is_some() {
+        tokens.fg
+    } else {
+        tokens.dim
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label("New chat")
+        .min_w(tokens.row)
+        .h(tokens.row)
+        .gap(7.0)
+        .center()
+        .radius(RADIUS_CARD.of(tokens))
+        .cursor(Cursor::Pointer)
+        .press(colour(PRESS.of(tokens)))
+        .child(glyph(&thread_list::PLUS, 14.0, ink))
+        .children(words.map(|words| text(words).font(BODY).color(colour(ink))))
+        .on_press_tx(compose)
+}
+
+/// The thread list, the narrow window's home: a heading with New chat, then every session.
 fn threads(win: &Win, look: &Look<'_>) -> El {
     let tokens = look.tokens;
     let heading = row()
         .key(format!("{KEY}.threads"))
         .w_full()
         .h(tokens.row)
-        .px(tokens.gutter + 4.0)
+        .pl(tokens.gutter + 4.0)
         .center_y()
+        .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
-        .child(text("Sessions").font(TITLE).color(colour(tokens.fg)));
+        .child(text("Sessions").font(TITLE).color(colour(tokens.fg)))
+        .child(new_chat(tokens, format!("{KEY}.threads.new"), None));
     col().w_full().grow(1.0).min_h(0.0).child(heading).child(
         col()
             .w_full()
