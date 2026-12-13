@@ -233,7 +233,9 @@ impl Supervisor {
         let (home, devices) = (self.options.home.clone(), Arc::clone(&self.pushes.devices));
         tokio::spawn(async move {
             let host = pair::hello().await.name;
-            let paired = pair::paired(&home).clients;
+            let paired = pair::paired(&home)
+                .map(|list| list.clients)
+                .unwrap_or_default();
             let registered = pair::pushes(&home).devices.into_iter();
             for (device, handle) in registered.filter(|(device, _)| paired.contains_key(device)) {
                 if !claim(&devices, &device) {
@@ -291,7 +293,7 @@ impl Supervisor {
         let mut list = pair::pushes(&home);
         if method == "_yi/push_forget" {
             list.devices.remove(&device);
-        } else if !pair::paired(&home).clients.contains_key(&device) {
+        } else if !pair::paired(&home).is_ok_and(|list| list.clients.contains_key(&device)) {
             let why = format!("{device} is no longer paired with this host, so it cannot register");
             return self.send_client(client, error_frame(id, -32002, &why));
         } else {

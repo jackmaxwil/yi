@@ -1925,6 +1925,26 @@ fn the_shipped_completions_offer_every_verb_and_flag_help_names() -> TestResult 
     Ok(())
 }
 
+/// A shell takes the first case arm that matches, so a verb's second arm offers nothing.
+#[test]
+fn each_verb_has_one_subcommand_arm_in_bash_and_zsh() -> TestResult {
+    for shell in ["bash", "zsh"] {
+        let text = shipped_completion(shell)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim().split_once(')').map(|(arm, _)| arm))
+            .filter(|arm| !arm.is_empty() && arm.chars().all(|c| c.is_ascii_lowercase()))
+            .filter(|arm| !seen.insert(*arm))
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{shell} repeats the case arm of {twice:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Every `yi <verb>` a fenced README block tells a reader to copy is a verb `yi --help` prints:
 /// the README's commands are the first thing anyone runs.
 #[test]

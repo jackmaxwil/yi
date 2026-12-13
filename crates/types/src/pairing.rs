@@ -6,6 +6,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+/// Lowercase hex, two digits a byte: the spelling of every key, digest and rendezvous id.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// A 32-byte Curve25519 key, written as 64 lowercase hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NoiseKey(pub [u8; 32]);
@@ -13,7 +19,7 @@ pub struct NoiseKey(pub [u8; 32]);
 impl NoiseKey {
     #[must_use]
     pub fn hex(&self) -> String {
-        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+        hex(&self.0)
     }
 
     pub fn parse(hex: &str) -> Result<Self, PairingError> {

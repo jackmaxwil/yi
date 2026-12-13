@@ -31,8 +31,7 @@ impl Supervisor {
         let paired = match &origin {
             Origin::Local => true,
             Origin::Peer(name) => crate::pair::paired(&self.options.home)
-                .clients
-                .contains_key(name),
+                .is_ok_and(|list| list.clients.contains_key(name)),
         };
         if paired {
             self.clients.insert(client, sink);
