@@ -31,6 +31,18 @@ pub(crate) struct Peers {
 }
 
 impl Peers {
+    fn status(&self) -> String {
+        let row = self
+            .row
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match self.pairing.note() {
+            Some(note) => format!("{row}; pairing: {note}"),
+            None => row,
+        }
+    }
+
     pub(crate) fn start(
         options: &super::DaemonOptions,
         next: &Arc<AtomicU64>,
@@ -166,17 +178,7 @@ impl super::Supervisor {
                 "off; start the daemon with `yi serve --relay` to reach it from paired laptops"
                     .to_owned()
             },
-            |peers| {
-                let row = peers
-                    .row
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                match peers.pairing.note() {
-                    Some(note) => format!("{row}; pairing: {note}"),
-                    None => row,
-                }
-            },
+            Peers::status,
         );
         self.send_client(
             client,
@@ -276,6 +278,32 @@ mod tests {
         assert!(
             knock(&peers, &new).await.is_ok(),
             "the newer code is not waiting"
+        );
+        Ok(())
+    }
+
+    /// Dies when `yi daemon status` loses the note that wrong tries spent the live code.
+    #[tokio::test]
+    async fn the_status_row_says_when_wrong_tries_spent_the_code() -> TestResult {
+        let peers = relayed("spent").await?;
+        let code = peers.clone().open_pairing().await?.code;
+        let shown = code.as_str();
+        let last = if shown.ends_with('Z') { "Y" } else { "Z" };
+        let cut = shown
+            .get(..shown.len().saturating_sub(1))
+            .ok_or("a short code")?;
+        let wrong = PairingCode::parse(&format!("{cut}{last}"))?;
+        let laptop = std::env::temp_dir().join(format!("yi-peer-spent-{}", std::process::id()));
+        for _ in 0..pair::CODE_ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let stream = knock(&peers, &wrong).await?;
+            let missed = pair::pair(stream, &laptop, &wrong, &pair::hello().await).await;
+            assert!(missed.is_err(), "a wrong secret paired");
+        }
+        let row = peers.status();
+        assert!(
+            row.ends_with(&format!("; pairing: {}", pair::SPENT)),
+            "{row}"
         );
         Ok(())
     }
