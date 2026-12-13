@@ -26,21 +26,25 @@ fn rows(table: Option<&Table>) -> bool {
 /// Whether `kind` has something to show in `window`: rows, a page, a file, a failure. A kind
 /// with no test here always has.
 fn has(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    let feed = match kind {
+        PaneKind::Files => Some(files::pane::FEED),
+        PaneKind::Changes => Some(changes::pane::FEED),
+        PaneKind::Web => Some(web::pane::FEED),
+        _ => None,
+    };
+    filled(hub, window, kind) || feed.is_some_and(|feed| failing(hub.model.tables.get(feed)))
+}
+
+/// [`has`] without failures: the kind has rows, a page or a file, so a change to it is news.
+pub fn filled(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let tables = &hub.model.tables;
     let thread = yd_ui::shown::thread(hub, window);
     match kind {
-        PaneKind::Files => {
-            let table = tables.get(files::pane::FEED);
-            rows(table) || failing(table)
-        }
-        PaneKind::Changes => {
-            let table = tables.get(changes::pane::FEED);
-            !changes::pane::files(table).is_empty() || failing(table)
-        }
+        PaneKind::Files => rows(tables.get(files::pane::FEED)),
+        PaneKind::Changes => !changes::pane::files(tables.get(changes::pane::FEED)).is_empty(),
         PaneKind::Code => rows(tables.get(OPEN_FILES)),
         PaneKind::Web => {
-            let table = tables.get(web::pane::FEED);
-            web::pane::page_row(table, web::pane::FEED).is_some() || failing(table)
+            web::pane::page_row(tables.get(web::pane::FEED), web::pane::FEED).is_some()
         }
         PaneKind::Remote => remote::pane::has(hub),
         PaneKind::Report => thread.and_then(report::pane::newest).is_some(),

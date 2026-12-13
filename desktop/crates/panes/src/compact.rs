@@ -144,7 +144,7 @@ impl Look<'_> {
         let here = |pane: PaneId| grid.home_of(pane) == Some(self.window);
         let unseen =
             |pane: &yd_core::grid::windows::Pane| pane.kind == kind && pane.unseen && here(pane.id);
-        grid.panes.iter().any(unseen)
+        grid.panes.iter().any(unseen) && has::filled(self.hub, self.window, kind)
     }
 
     fn dot(&self) -> Dot {

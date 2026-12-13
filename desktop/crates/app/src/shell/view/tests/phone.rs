@@ -849,6 +849,24 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     Ok(())
 }
 
+/// Dies with a news dot on Changes reading "0 files": a feed that failed brings its pane, but a
+/// failure with nothing in it is no news.
+#[test]
+fn a_panel_with_nothing_in_it_carries_no_news_dot() -> Check {
+    use yd_core::feed::{CHANGES, FeedEvent, FeedStatus};
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    runtime.update(|win, _| {
+        let failed = FeedStatus::Error(yd_ui::states::status::UNSENT.to_owned());
+        let failed = yd_core::msg::Msg::Feed(CHANGES, FeedEvent::Status(failed));
+        yd_ui::win::dispatch(win, failed);
+    });
+    rest(&mut runtime);
+    tap(&mut runtime, "narrow.bar.all")?;
+    assert!(live(&runtime, "narrow.all.changes"), "Changes says why it is empty");
+    assert!(!live(&runtime, "narrow.all.changes.dot"), "and is no news");
+    Ok(())
+}
+
 /// Dies with a phone's Settings a bare column of names whose rows carry the Mac's scope switch and
 /// keys: each group has an icon and a line of what it holds, and opens under its own title.
 #[test]
