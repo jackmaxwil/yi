@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Judge the message git is about to commit by commit_style's own functions.
+Incident: a 79-char subject passed pre-commit, which never sees the message, and
+failed only on the forge, where a pushed branch cannot be rewritten."""
+import pathlib, subprocess, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "guardrails"))
+from _common import fail  # noqa: E402
+from check_commit_style import subject_errors, trailer_errors  # noqa: E402
+
+raw = pathlib.Path(sys.argv[1]).read_text()
+git = lambda *a: subprocess.run(["git", *a], input=raw, capture_output=True, text=True).stdout
+# git's %s is the first paragraph with its lines joined by spaces, not the first line.
+subject = " ".join(git("stripspace", "--strip-comments").partition("\n\n")[0].split("\n")).strip()
+# The same parser the gate's %(trailers:only,unfold) uses, joined by the gate's own separator.
+errs = subject_errors(subject) + trailer_errors(git("interpret-trailers", "--parse").strip("\n").replace("\n", "\x0b"))
+fail([f"{subject} — {e}" for e in errs], "commit_style")
