@@ -13,8 +13,8 @@ use crate::model::Model;
 use crate::msg::{Msg, step};
 use crate::reduce::state::{Asked, Failure};
 use crate::reduce::step::commands::{
-    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, OPEN, PIN, PROMPT, REWIND, SEEN,
-    SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
+    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, OPEN, PAIR_SQUARE, PIN, PROMPT, REWIND,
+    SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
 };
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::Refusal;
@@ -88,6 +88,54 @@ fn an_engine_button_sends_its_verb_and_a_bare_run_asks_for_status() -> Check {
         call(&mut model, LOCAL_RUN, Target::App, None)?,
         (json!("_yi/local"), json!({"args": "status"}))
     );
+    Ok(())
+}
+
+/// Dies when Pair a phone asks for anything but a square, drops the daemon's answer, shows a
+/// spent square while a new one is asked, or loses the daemon's refusal.
+#[test]
+fn pair_a_phone_asks_for_a_square_and_keeps_its_answer_or_refusal() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+    let frame = frames.first().ok_or("nothing sent")?;
+    let asked = (frame["method"].clone(), frame["params"].clone());
+    assert_eq!(asked, (json!("_yi/pair_code"), json!({"square": true})));
+    // Recorded from `yi serve --relay`'s answer.
+    let answer: Value = serde_json::from_str(include_str!(
+        "../../../../../../../crates/types/tests/fixtures/pair-square-result-v1.json"
+    ))?;
+    let reply = json!({"jsonrpc": "2.0", "id": frame["id"], "result": answer});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let shown = model.wire.square.clone().ok_or("no answer kept")?;
+    assert_eq!(shown.map(|square| square.link.host), Ok("forge".to_owned()));
+    // The daemon says so once the host stops waiting under it: paired, expired or replaced.
+    let ended = json!({"jsonrpc": "2.0", "method": "_yi/pair_code_ended", "params": {}});
+    step(&mut model, Msg::Wire(WireEvent::Line(ended.to_string())));
+    assert_eq!(model.wire.square, None, "a spent square stayed on screen");
+
+    let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+    assert_eq!(
+        model.wire.square, None,
+        "the last square shows while a new one is asked"
+    );
+    // The daemon's own words when it dials no relay.
+    let why = "this daemon dials no relay; start it with `yi serve --relay`, as yi-host does";
+    let id = frames.first().map(|frame| frame["id"].clone());
+    let refusal = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": why}});
+    step(&mut model, Msg::Wire(WireEvent::Line(refusal.to_string())));
+    assert_eq!(model.wire.square, Some(Err(why.to_owned())));
+    Ok(())
+}
+
+/// Dies when an app joined to another machine refuses to ask that host for a square: a Mac
+/// over ssh or a paired device gets one as the host's own app does.
+#[test]
+fn pair_a_phone_from_a_far_host_asks_that_host() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    model.wire.far = Some("forge".to_owned());
+    let frames = sent(&run(&mut model, PAIR_SQUARE, Target::App, None))?;
+    let asked = frames.first().map(|frame| frame["method"].clone());
+    assert_eq!(asked, Some(json!("_yi/pair_code")), "{:?}", model.wire.square);
     Ok(())
 }
 

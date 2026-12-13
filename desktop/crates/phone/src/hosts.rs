@@ -1,5 +1,5 @@
 //! The hosts this device is paired with: the list kept in the app's folder, the key pair kept
-//! in the Keychain, and the two screens that add, pick and forget a host.
+//! in the Keychain, the screens that add, pick and forget a host, and a square code's question.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -16,7 +16,7 @@ use yd_core::wire::event::Down;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{BODY, META, TITLE, colour};
 use yd_ui::win::{Field, Hub, Win};
-use yi_types::pairing::{NoiseKey, PairHello, PairingCode};
+use yi_types::pairing::{NoiseKey, PairHello, PairLink, PairingCode};
 
 use crate::link::{self, KeySource, Keys, NoiseLink, Refusal};
 use crate::{cache, root, start};
@@ -37,7 +37,8 @@ pub const CODE: Field = (None, "phone.hosts.code");
 pub const RELAY_FIELD: Field = (None, "phone.hosts.relay");
 /// The smallest a finger hits reliably.
 const HIT: f32 = 44.0;
-const HELP: &str = "On the host, run `yi daemon pair` and type the code it shows.";
+const HELP: &str = "On the host, run `yi daemon pair` and point the Camera at the square, or run \
+                    `yi daemon pair code` and type the code it shows.";
 
 /// A paired host. Nothing here is secret: the key is the host's public one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +158,11 @@ pub struct State {
     pairing: Option<Receiver<Result<Host, String>>>,
     /// The joined link's standing refusal, if the host gave one.
     refused: Option<Refusal>,
+    /// A square code's link, asked about over every other screen until a tap pairs or cancels.
+    pub asked: Option<PairLink>,
+    /// A host a link paired with, and the name the link gave it: kept only on a second tap,
+    /// once the person has read the name the host itself sent.
+    pub met: Option<(Host, String)>,
 }
 
 fn held(win: &Win) -> Option<&State> {
@@ -264,21 +270,44 @@ fn show(win: &mut Win, screen: Screen) {
     });
 }
 
-/// Pairs with the code and relay typed, on a worker: the dial and the exchange block.
+/// A `yi://pair/…` link from the Camera reading a host's square code: it asks, and pairs only on
+/// a tap. Invariant: every link into the app comes through here, the one call the lock wraps.
+pub fn open_link(win: &mut Win, url: &str) {
+    let link = PairLink::parse(url);
+    edit(win, |state| match link {
+        Ok(link) => (state.asked, state.said) = (Some(link), None),
+        Err(error) => (state.screen, state.said) = (Screen::Add, Some(error.to_string())),
+    });
+}
+
+/// Pairs with the code and relay typed.
 fn submit(win: &mut Win) {
     let typed = |win: &Win, at: Field| win.edits.get(&at).map(|edit| edit.text.clone());
-    let code = PairingCode::parse(&typed(win, CODE).unwrap_or_default());
     let relay = typed(win, RELAY_FIELD)
         .unwrap_or_default()
         .trim()
         .to_owned();
+    match PairingCode::parse(&typed(win, CODE).unwrap_or_default()) {
+        Ok(code) => pair_under(win, relay, code),
+        Err(error) => {
+            edit(win, |state| state.said = Some(error.to_string()));
+        }
+    }
+}
+
+/// Pairs with the asked link's host, the one tap a square code needs.
+fn confirm(win: &mut Win) {
+    let asked = held(win).and_then(|state| state.asked.clone());
+    if let Some(link) = asked {
+        pair_under(win, link.relay, link.code);
+    }
+}
+
+/// Pairs under `code` at `relay` on a worker: the dial and the exchange block.
+fn pair_under(win: &mut Win, relay: String, code: PairingCode) {
     edit(win, |state| {
         let Some(places) = state.places.as_ref().filter(|_| state.pairing.is_none()) else {
             return;
-        };
-        let code = match code {
-            Ok(code) => code,
-            Err(error) => return state.said = Some(error.to_string()),
         };
         let (keys, wake) = (Arc::clone(&places.keys), Arc::clone(&places.wake));
         let (done, pairing) = channel();
@@ -314,8 +343,8 @@ fn admit(hosts: &mut Vec<Host>, mut host: Host) -> Host {
     host
 }
 
-/// Lands a finished pairing: the host is saved and joined, or the refusal is kept to show.
-/// True when one landed.
+/// Lands a finished pairing: a typed code's host is saved and joined, a link's is held for a
+/// second tap, or the refusal is kept to show. True when one landed.
 pub fn poll(win: &mut Win) -> bool {
     let landed = edit(win, |state| {
         let done = match state.pairing.as_ref()?.try_recv() {
@@ -324,32 +353,42 @@ pub fn poll(win: &mut Win) -> bool {
             Err(TryRecvError::Disconnected) => Err("pairing stopped before it ended".to_owned()),
         };
         state.pairing = None;
-        let host = match done {
-            Ok(host) => host,
-            Err(why) => {
-                state.said = Some(why);
-                return Some(None);
-            }
-        };
-        let host = admit(&mut state.hosts, host);
-        if let Some(Err(error)) = state.places.as_ref().map(|at| save(&at.dir, &state.hosts)) {
-            state.said = Some(format!("the host list was not saved: {error}"));
+        match (done, state.asked.take()) {
+            (Ok(host), Some(link)) => state.met = Some((host, link.host)),
+            (Ok(host), None) => return Some(Some(host)),
+            (Err(why), asked) => (state.said, state.asked) = (Some(why), asked),
         }
-        Some(Some(host))
+        Some(None)
     });
     let Some(Some(landed)) = landed else {
         return false;
     };
     if let Some(host) = landed {
-        win.edits.remove(&CODE);
-        join(win, &host);
+        keep(win, host);
     }
     true
 }
 
-/// Whether a hosts screen covers the threads.
+/// Saves `host` to the list and joins it.
+fn keep(win: &mut Win, host: Host) {
+    let host = edit(win, |state| {
+        let host = admit(&mut state.hosts, host);
+        if let Some(Err(error)) = state.places.as_ref().map(|at| save(&at.dir, &state.hosts)) {
+            state.said = Some(format!("the host list was not saved: {error}"));
+        }
+        host
+    });
+    if let Some(host) = host {
+        win.edits.remove(&CODE);
+        join(win, &host);
+    }
+}
+
+/// Whether a hosts screen or a square code's question covers the threads.
 pub fn showing(win: &Win) -> bool {
-    held(win).is_some_and(|state| state.screen != Screen::Off)
+    held(win).is_some_and(|state| {
+        state.screen != Screen::Off || state.asked.is_some() || state.met.is_some()
+    })
 }
 
 fn code_field(win: &mut Win) -> &mut TextEdit {
@@ -512,6 +551,66 @@ pub fn view(win: &Win, hub: &Hub) -> El {
         .as_deref()
         .map(|said| line(hub, "phone.hosts.said", said, true));
     let page = col().key("phone.hosts").w_full().h_full().gap(4.0);
+    if let Some((met, named)) = &state.met {
+        let name = link::words(met.name.as_bytes(), yi_types::pairing::LINK_NAME_MAX);
+        let save = button(tokens, Button::Primary, "Save and join", None)
+            .key("phone.hosts.keep")
+            .min_h(HIT)
+            .px(24.0)
+            .on_press(|win: &mut Win| {
+                if let Some((host, _)) = edit(win, |state| state.met.take()).flatten() {
+                    keep(win, host);
+                }
+            });
+        let cancel = button(tokens, Button::Plain, "Cancel", None)
+            .key("phone.hosts.cancel")
+            .min_h(HIT)
+            .px(24.0)
+            .on_press(|win: &mut Win| {
+                edit(win, |state| state.met = None);
+            });
+        let named = link::words(named.as_bytes(), yi_types::pairing::LINK_NAME_MAX);
+        let through = match named == name {
+            true => format!("Through the relay at {}, from a link.", met.relay),
+            false => format!(
+                "The link named it {named}. Through the relay at {}, from a link.",
+                met.relay
+            ),
+        };
+        return page
+            .child(title(&format!("This host calls itself {name}")))
+            .child(line(hub, "phone.hosts.through", &through, false))
+            .child(row().px(12.0).py(6.0).gap(8.0).child(save).child(cancel))
+            .children(refusal);
+    }
+    if let Some(link) = &state.asked {
+        let busy = state.pairing.is_some();
+        let host = link::words(link.host.as_bytes(), yi_types::pairing::LINK_NAME_MAX);
+        let pair = button(
+            tokens,
+            Button::Primary,
+            if busy { "Pairing…" } else { "Pair" },
+            None,
+        );
+        let pair = pair
+            .key("phone.hosts.confirm")
+            .min_h(HIT)
+            .px(24.0)
+            .on_press(|win: &mut Win| confirm(win));
+        let cancel = button(tokens, Button::Plain, "Cancel", None)
+            .key("phone.hosts.cancel")
+            .min_h(HIT)
+            .px(24.0)
+            .on_press(|win: &mut Win| {
+                edit(win, |state| state.asked = None);
+            });
+        let through = format!("Through the relay at {}, from a link.", link.relay);
+        return page
+            .child(title(&format!("Pair with {host}?")))
+            .child(line(hub, "phone.hosts.through", &through, false))
+            .child(row().px(12.0).py(6.0).gap(8.0).child(pair).child(cancel))
+            .children(refusal);
+    }
     if state.screen == Screen::Add {
         let busy = state.pairing.is_some();
         let pair = button(

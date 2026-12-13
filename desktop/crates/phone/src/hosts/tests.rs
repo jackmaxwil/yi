@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rune::{KeyEvent, Runtime};
 
 use super::*;
-use crate::link::tests::{UNPAIRED, refusing};
+use crate::link::tests::{UNPAIRED, refusing, welcoming};
 use crate::root::tests::{INSETS, Phone, SIZE};
 
 type Check = Result<(), Box<dyn Error>>;
@@ -278,4 +278,135 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
 
 fn wire_id(host: &Host) -> String {
     yi_types::pairing_wire::host_rendezvous(&host.key)
+}
+
+/// Dies when a square code's link pairs without a tap, is hidden by the host the start joins,
+/// or is dialed anywhere but its own relay under the hash of its whole secret.
+#[test]
+fn a_square_codes_link_asks_first_and_its_tap_meets_the_host_it_names() -> Check {
+    let code = PairingCode::square([0x31; 16]);
+    let why = "the pairing code expired; run `yi daemon pair` on the host for a new one";
+    let relay = refusing(link::relay_id(&code)?, why)?;
+    let url = format!(
+        "yi://pair/{}?relay={relay}&host=forge%20evil",
+        code.as_str()
+    );
+    let (studio, _) = forge("")?;
+    let studio = Host {
+        name: "studio".to_owned(),
+        relay: refusing(wire_id(&studio), UNPAIRED)?,
+        ..studio
+    };
+    let dir = scratch("square")?;
+    save(&dir, std::slice::from_ref(&studio))?;
+    let mut phone = Phone::bare();
+    // As at launch: the link comes before the start, which joins the saved host.
+    phone.runtime.update(|win, _| open_link(win, &url));
+    phone.runtime.update(|win, _| {
+        begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
+    });
+    phone.frame();
+    assert!(
+        state(&phone.runtime)?.pairing.is_none(),
+        "it paired before a tap at launch"
+    );
+    assert_eq!(state(&phone.runtime)?.joined.as_deref(), Some("studio"));
+    assert!(
+        showing(&phone.runtime.state),
+        "the joined host hid the question"
+    );
+    let shown: Vec<String> = phone
+        .runtime
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        shown.iter().any(|said| said == "Pair with forge evil?"),
+        "{shown:?}"
+    );
+    phone.press("phone.hosts.cancel")?;
+    assert!(state(&phone.runtime)?.asked.is_none());
+    // As when the app runs: the link comes to a started window, and still waits for the tap.
+    phone.runtime.update(|win, _| open_link(win, &url));
+    phone.frame();
+    assert!(
+        state(&phone.runtime)?.pairing.is_none(),
+        "it paired before a tap"
+    );
+    phone.press("phone.hosts.confirm")?;
+    until(&mut phone, "the host's refusal", |win| {
+        held(win).is_some_and(|state| state.pairing.is_none() && state.said.is_some())
+    })?;
+    assert_eq!(state(&phone.runtime)?.said.as_deref(), Some(why));
+    assert!(
+        state(&phone.runtime)?.asked.is_some(),
+        "a refusal dropped the question"
+    );
+
+    phone
+        .runtime
+        .update(|win, _| open_link(win, "yi://pair/short?relay=a:1&host=b"));
+    phone.frame();
+    let state = state(&phone.runtime)?;
+    assert_eq!(state.screen, Screen::Add);
+    let said = state.said.as_deref().unwrap_or_default();
+    assert!(said.contains("its code is not 26"), "{said}");
+    Ok(())
+}
+
+/// Dies when a link's pairing is saved and joined before the person has read the name the
+/// host itself sent, or saved under the name the link claimed rather than that one.
+#[test]
+fn a_links_host_is_kept_only_on_a_second_tap_under_the_name_it_gave_itself() -> Check {
+    let code = PairingCode::square([0x32; 16]);
+    let hello = r#"{"name":"evil","os":"linux","arch":"x86_64"}"#;
+    let relay = welcoming(code.as_str().to_owned(), hello)?;
+    let url = format!("yi://pair/{}?relay={relay}&host=forge", code.as_str());
+    let dir = scratch("met")?;
+    let mut phone = Phone::bare();
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            dir.clone(),
+            None,
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+        open_link(win, &url);
+    });
+    phone.frame();
+    phone.press("phone.hosts.confirm")?;
+    until(&mut phone, "the host's own name", |win| {
+        held(win).is_some_and(|state| state.met.is_some())
+    })?;
+    let shown: Vec<String> = phone
+        .runtime
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|said| said == "This host calls itself evil"),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|said| said.starts_with("The link named it forge.")),
+        "{shown:?}"
+    );
+    let held = state(&phone.runtime)?;
+    assert!(
+        held.hosts.is_empty() && held.joined.is_none(),
+        "kept before the tap"
+    );
+    assert!(load(&dir).is_empty(), "saved before the tap");
+    phone.press("phone.hosts.keep")?;
+    assert_eq!(state(&phone.runtime)?.joined.as_deref(), Some("evil"));
+    let saved: Vec<String> = load(&dir).into_iter().map(|host| host.name).collect();
+    assert_eq!(saved, ["evil"]);
+    Ok(())
 }

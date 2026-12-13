@@ -146,7 +146,12 @@ impl Wire {
             Frame::Show { id, params } => self.shows.push((id, *params)),
             Frame::Handoff { id, params } => self.handing.push((id, *params)),
             Frame::Request { id, method } => out.push(Request::refuse(&id, &method)),
-            Frame::Other(_) => {}
+            Frame::Other(said) => {
+                if said.get("method").and_then(Value::as_str) == Some(crate::wire::PAIR_CODE_ENDED)
+                {
+                    self.square = None;
+                }
+            }
         }
         self.release(at, out);
     }
@@ -332,6 +337,10 @@ impl Wire {
                 }
                 self.local_said = text(&result, "/text").filter(|said| said.lines().count() == 1);
             }
+            Asked::Square => {
+                let read = serde_json::from_value(result).map_err(|error| error.to_string());
+                self.square = Some(read);
+            }
             Asked::Settings => {
                 if let Some(Value::Array(rows)) = result.get("rows") {
                     self.settings = rows.iter().cloned().map(Kept::read).collect();
@@ -503,6 +512,10 @@ impl Wire {
                 return;
             }
             (Asked::Handoff, _) => return,
+            (Asked::Square, Refusal::Server { message, .. }) => {
+                self.square = Some(Err(message.clone()));
+            }
+            (Asked::Square, other) => self.square = Some(Err(other.to_string())),
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (

@@ -5,3 +5,5 @@ pub mod pane;
 pub mod states;
 
 pub use pane::DEF;
+#[cfg(test)]
+mod tests;

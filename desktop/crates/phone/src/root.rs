@@ -209,4 +209,5 @@ pub fn app() -> App<Win> {
         poll: Some(poll),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
     })
+    .on_open_url(|win, url, _| hosts::open_link(win, url))
 }
