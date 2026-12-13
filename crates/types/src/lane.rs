@@ -125,6 +125,7 @@ pub struct LanesConfig {
 
 /// What a lane's branch would land: the diff against its merge base with main.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BranchDiff {
     pub base: String,
     pub files: Vec<(String, u64, u64)>,

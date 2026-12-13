@@ -3,7 +3,7 @@ issue: Closes #2925
 raise: comments +4
 raise: crate acp +2
 raise: crate runtime +48
-raise: crate types +22
+raise: crate types +23
 raise: tests +99
 shares: #2817 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
 shares: #2822 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
@@ -32,7 +32,7 @@ The review fixes for the phone's far Files, Code and Changes (#2884, merged befo
 - `_yi/branch_diff` takes `{"worktree": true}`: the diff runs to the working tree, its uncommitted
   edits in it, and the answer says `worktree`. The phone always asks for it; the Changes bar reads
   "with uncommitted edits" or, from a host without the parameter, "committed changes only", with the
-  untracked count beside it. A `null` answer (no git history) says so instead of drawing 0/0.
+  untracked count beside it. A `null` answer says the host found no base commit or git did not answer, instead of drawing 0/0.
 - Files walks less: the walk stops whole at its entry cap, asks queued together are taken as one,
   a turn re-reads Files and Changes only once a tool that may write ended and the session is idle,
   a kept file is re-read only when its last bytes moved, a session shown in another folder walks
@@ -41,10 +41,10 @@ The review fixes for the phone's far Files, Code and Changes (#2884, merged befo
   top folder's one hidden entry, the workspace's `.git`, is not news.
 - The link coming back up reads Files and Changes again; a turn's end no longer depends on which
   of the poll's steps saw it first.
-- With `worktree`, `_yi/branch_diff` also sends `numstat_z` and `name_status_z`, git's `-z` output as
+- With `worktree`, `_yi/branch_diff` also sends `numstatZ` and `nameStatusZ`, git's `-z` output as
   written, so a far client reads a file named `a => b`, a rename under a braced folder, a copy
   (`C`) and a binary file (`-` counts, shown as "binary") without undoing git's display spelling.
-  An old client reads `files` as before. `untracked_cut` says the untracked listing hit its byte or
+  An old client reads `files` as before. `untrackedCut` says the untracked listing hit its byte or
   time cap, and the phone then says "at least N untracked".
 - A patch the host cut at its cap says so on the Changes bar ("patch cut at 4 MiB; N files have no
   patch here"), and each file past the cut keeps git's letter.
