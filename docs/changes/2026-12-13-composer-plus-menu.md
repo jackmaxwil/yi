@@ -17,6 +17,7 @@ shares: #2928 panes/src/lib.rs arrives through the base branch of #2867, which c
 shares: #2968 both carry #2867's base; of that branch's own files this one adds a scene beside its scenes, a test helper in tests/phone.rs, and the open-or-not decision in messages.rs and tools.rs, not their tool rows
 shares: #2938 docs/deps.md and Cargo.lock: separate rows; this one adds yd-panes to `base64`'s users
 shares: #2929 docs/deps.md: separate rows; this one adds yd-panes to `base64`'s users
+shares: #2971 chat/pane.rs and pane/scenes.rs: that branch hides dropped plan steps; this one adds `Chat::view` and a composer field, and scenes.rs arrives through #2867's base
 shares: #2886 phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
 ---
 The pane-size composer's row is now a plus button, a short model chip and send, on the phone and in
