@@ -1,4 +1,6 @@
 ---
+version: 0.1481.0
+decisions: D883
 issue: Refs #2951
 shares: #2937 this branch stacks on it: it rewrites the lane limits and the box selfcheck in scripts/pr_autofix.py and box.yml's timeout comment, and this narrows box to one lane on top of that
 cut: none scripts/pr_autofix.py
