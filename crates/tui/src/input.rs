@@ -153,11 +153,16 @@ pub fn handle_terminal_event(
             match app.keymap.resolve(&KeyInput::Single(key), &ctx) {
                 Some(action) => handle_action(app, cmd_tx, action),
                 None => {
+                    if bare(&key) && refuses_marker(&key) {
+                        app.composer.refuse_marker();
+                    }
                     if key.code == KeyCodeValue::PageDown
                         && app.follow() != yi_types::config::FollowMode::Slide
                     {
                         app.advance_follow(20);
-                    } else if app.assist_key(&key) {
+                    } else if app.assist_key(&key)
+                        || (accepts_marker(&key) && app.composer.take_marker())
+                    {
                     } else if key.code == KeyCodeValue::Backspace
                         && !key.ctrl
                         && !key.alt
@@ -447,13 +452,19 @@ pub(crate) fn handle_action(
                 let _ = app.composer.accept_search();
                 return;
             }
-            if app.composer.enter_assist() != Some(false) {
-                enter(app, cmd_tx);
+            match app.composer.enter_assist() {
+                Some(true) => enter(app, cmd_tx),
+                Some(false) => {}
+                None if app.composer.take_marker() => {}
+                None => enter(app, cmd_tx),
             }
         }
         Action::InsertNewline => app.composer.insert_newline(),
         Action::Abort => {
             if app.composer.dismiss_assist() {
+                return;
+            }
+            if app.composer.refuse_marker() {
                 return;
             }
             let held = app.composer.text();
@@ -658,6 +669,20 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
     }
 }
 
+fn accepts_marker(key: &SingleKey) -> bool {
+    bare(key) && matches!(key.code, KeyCodeValue::Tab | KeyCodeValue::Right)
+}
+
+fn refuses_marker(key: &SingleKey) -> bool {
+    matches!(
+        key.code,
+        KeyCodeValue::Left | KeyCodeValue::Backspace | KeyCodeValue::Delete
+    )
+}
+
+fn bare(key: &SingleKey) -> bool {
+    !key.ctrl && !key.alt && !key.shift
+}
 impl App {
     /// An open approval never takes it (closing it rejects the tool call); a closed box takes it
     /// when it holds any text, the one predicate [`Action::Quit`] clears on.

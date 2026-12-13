@@ -13,6 +13,13 @@ pub(crate) fn root(session: &AgentSession, cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| cwd.to_path_buf())
 }
 
+/// `_yi/branch_diff`: the session's branch against its base, and its uncommitted edits if asked.
+pub(crate) fn branch_diff(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
+    let asked: yi_types::lane::BranchDiffParams = crate::method::parse(params);
+    let diff = yi_runtime::environment::branch_diff_of(&root(session, cwd), asked.worktree);
+    serde_json::to_value(diff).unwrap_or(Value::Null)
+}
+
 pub(crate) fn why(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
     let asked: AcpWhyParams = crate::method::parse(params);
     why_answers(&root(session, cwd), &asked.path, &asked.lines)
