@@ -1,4 +1,5 @@
 ---
+version: 0.1487.0
 issue: Refs #2951
 shares: #2986 lane_scope.py, pr.yml and candidate.yml: this branch adds the draft hold before scope() and the hold job, PR_DRAFT and the edited trigger; #2986 the pass reuse after scope() and the scope and record steps
 shares: #2989 scripts/lane_scope.py: this branch adds the draft hold before scope() and one line in selfcheck(), #2989 the crate narrowing before CASES and under `__main__`

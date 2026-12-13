@@ -1,4 +1,5 @@
 ---
+version: 0.1486.0
 issue: Refs #2951
 shares: #2986 scripts/lane_scope.py: this branch narrows desktop_inputs and decide's desktop branch, #2986 the pass reuse after scope()
 shares: #2989 scripts/lane_scope.py: this branch narrows desktop_inputs and decide's desktop branch, #2989 adds the crate narrowing before CASES; #2989's desktop crate set reads desktop_inputs, which this narrows
