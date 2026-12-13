@@ -114,7 +114,7 @@ jobs:
       matrix:
         lane: [lint, guardrails, test, desktop]
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}
+    timeout-minutes: 30
     steps:
       - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

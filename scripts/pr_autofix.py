@@ -119,11 +119,10 @@ NEW_FILE = re.compile(r"^(?!.*(^|/)target[^/]*/)(crates|desktop|python|docs|eval
 SIGNED = "The fixer's answer to review round"
 GATE_SIGNED = "The fixer's answer to the gate on"
 # A lane run in the clone: the test lane builds every test binary, and a hung test must not eat the pass. A fix gives a lane
-# at least what the gate job gives it (DESKTOP_JOB). Incident: at 900, #2879's box lost a lane the forge's gate ran in 818 s.
-LANE_SECS = 1200
-# Incident: the desktop lane's own gate job took 1,060 s cold and the guardrails lane's p90 is 706 s, so in the fixer's
-# worker both ran past 900: #2448's box timed out on desktop, and #2882's on guardrails, as every scripts/ pull request.
-LANE_LIMITS = {"desktop": 1800, "guardrails": 1500}
+# at least what the gate job gives it (gate_minutes). Incident: at 900, #2879's box lost a lane the forge's gate ran in 818 s.
+LANE_SECS = 1800
+# A lane's own limit where it needs more than LANE_SECS; none does while the gate job gives every lane thirty minutes.
+LANE_LIMITS = {}
 # What each lane takes: measured 2026-12-06, the p90 of the gate job's successful runs 2026-12-04..06 in the forge's
 # actions/tasks table (61 desktop, 131 test, 154 lint, 94 guardrails runs): what a loop's turn leaves room for after
 # it, and what a gate attempt must fit twice before it starts.
@@ -1881,7 +1880,13 @@ def box(root, lanes):
 
 
 BOX_YML = ROOT / ".forgejo/workflows/box.yml"
-DESKTOP_JOB = "    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}\n"
+GATE_JOB = re.compile(r"^  gate:\n(?:(?:    .*)?\n)*?    timeout-minutes: (\d+)$", re.M)
+
+
+def gate_minutes(name):
+    """The gate job's own limit in workflow `name`, or None where it sets none."""
+    found = GATE_JOB.search((ROOT / WORKFLOWS / name).read_text())
+    return found and int(found.group(1))
 
 
 def box_globs(paths):
@@ -5541,12 +5546,8 @@ def box_selfcheck(tmp):
         given, real_run = {}, subprocess.run
         with mock.patch.object(subprocess, "run", lambda command, *a, **kw: given.update({command[-1]: kw.get("timeout")}) or real_run(["true"], capture_output=True, text=True)):
             lane_failures(repo, ["desktop always", "guardrails", "lint"])
-        if given != {"desktop always": 1800, "guardrails --quiet": 1500, "lint": LANE_SECS}:
-            errs.append(f"a lane's run was given {given}, not the desktop lane's 1800 seconds, the guardrails lane's 1500 and {LANE_SECS} for the rest")
-        if (lane_secs("desktop always"), lane_secs("desktop"), lane_secs("test")) != (1800, 1800, LANE_SECS):
-            errs.append(f"the desktop lane's own limit reads {lane_secs('desktop always')}, {lane_secs('desktop')} and a lane without one {lane_secs('test')}")
-        if lane_secs("guardrails") != 1500:
-            errs.append(f"the guardrails lane's own limit reads {lane_secs('guardrails')}, not 1500")
+        if given != dict.fromkeys(("desktop always", "guardrails --quiet", "lint"), LANE_SECS):
+            errs.append(f"a lane's run was given {given}, not the {LANE_SECS} seconds each lane gets")
         # The side that may install readies the runner first, and the command is red for whatever stops the run.
         (repo / "broken.sh").write_text("echo 'E: Unable to locate package libxkbcommon-dev'; exit 100\n")
         NEEDS, reached, real_worker = repo / "broken.sh", [], in_worker
@@ -5575,13 +5576,12 @@ def box_selfcheck(tmp):
         NEEDS = needs
         os.environ["PATH"] = path
         LACKS.clear()
-    # The desktop lane's job limit is one rule in two workflows: the gate's and the queue's candidate's.
-    for name in ("pr.yml", "candidate.yml"):
-        if (ROOT / WORKFLOWS / name).read_text().count(DESKTOP_JOB) != 1:
-            errs.append(f"{name}'s gate job does not give the desktop lane its own limit: {DESKTOP_JOB.strip()!r}")
-    desk, rest = [60 * int(n) for n in re.findall(r"\d+", DESKTOP_JOB)]
-    if lane_secs("desktop") != desk or min(LANE_SECS, lane_secs("guardrails")) < rest:
-        errs.append(f"a fix gives a lane less time than the gate job does: {DESKTOP_JOB.strip()!r}")
+    # The gate job's limit is one rule in two workflows, the gate's and the queue's candidate's, and a fix gives no lane less.
+    limits = {name: gate_minutes(name) for name in ("pr.yml", "candidate.yml")}
+    if None in limits.values() or len(set(limits.values())) != 1:
+        errs.append(f"the gate jobs set no single limit: {limits}")
+    elif min(lane_secs(lane) for lane in ("lint", "guardrails", "test", "desktop")) < 60 * limits["pr.yml"]:
+        errs.append(f"a fix gives a lane less time than the gate job's {limits['pr.yml']} minutes")
     listed = re.search(r"^    paths: (\[.*\])$", BOX_YML.read_text(), re.M)
     if not listed or sorted(json.loads(listed.group(1))) != box_globs(forge_pr.BOX_PATHS):
         errs.append(f"box.yml starts on {listed and listed.group(1)}, not on forge_pr.BOX_PATHS: {box_globs(forge_pr.BOX_PATHS)}")
