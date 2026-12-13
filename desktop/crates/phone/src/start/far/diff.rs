@@ -210,7 +210,7 @@ pub(super) fn rows(root: &Path, diff: &Value) -> Vec<Row> {
     };
     let mut blocks = blocks(patch);
     let text = |key: &str| diff.get(key).and_then(Value::as_str);
-    let listed = match (text("numstat_z"), text("name_status_z")) {
+    let listed = match (text("numstatZ"), text("nameStatusZ")) {
         (Some(numstat), Some(status)) => nul(numstat, status),
         _ => spelled(
             diff.get("files")
@@ -267,7 +267,7 @@ fn holds(diff: &Value, cut: Option<String>) -> String {
         Some(true) => "with uncommitted edits",
         _ => "committed changes only",
     };
-    let floor = diff.get("untracked_cut").and_then(Value::as_bool) == Some(true);
+    let floor = diff.get("untrackedCut").and_then(Value::as_bool) == Some(true);
     let untracked = match (
         diff.get("untracked").and_then(Value::as_u64).unwrap_or(0),
         floor,

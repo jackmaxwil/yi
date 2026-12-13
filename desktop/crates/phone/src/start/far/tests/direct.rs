@@ -15,7 +15,7 @@ use yd_core::row::Rows;
 use yd_core::wire::client::{Client, Config};
 
 use super::super::diff::{renamed, rows, unquoted};
-use super::super::{NO_HISTORY, changes, files, walk};
+use super::super::{changes, files, walk};
 use super::{
     CHANGES_RECORDED, Check, FILES_RECORDED, Host, PATIENCE, asked, changes_project, matches_git,
 };
@@ -168,7 +168,7 @@ fn a_patch_the_host_cut_keeps_each_letter_and_says_what_it_lost() -> Check {
 #[test]
 fn an_untracked_count_the_host_cut_is_shown_as_a_floor() -> Check {
     let (at, mut tree) = recorded_tree("floor")?;
-    tree["untracked_cut"] = Value::from(true);
+    tree["untrackedCut"] = Value::from(true);
     let commit = |tree: &Value| {
         let shown = rows(&at, tree);
         shown
@@ -186,7 +186,7 @@ fn an_untracked_count_the_host_cut_is_shown_as_a_floor() -> Check {
 }
 
 #[test]
-fn a_folder_with_no_git_history_says_so_and_draws_no_counts() -> Check {
+fn a_diff_the_host_could_not_make_says_so_and_draws_no_counts() -> Check {
     let at = changes_project("null")?;
     let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?;
     let host = host.with("_yi/branch_diff", json!({"worktree": true}), Value::Null);
@@ -197,7 +197,8 @@ fn a_folder_with_no_git_history_says_so_and_draws_no_counts() -> Check {
     changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
     joined.inbox.drain(&mut joined.model);
     let table = joined.model.tables.get(CHANGES).ok_or("no changes table")?;
-    assert_eq!(table.status(), &FeedStatus::Error(NO_HISTORY.to_owned()));
+    let said = "no comparison: the host found no base commit, or git did not answer in time";
+    assert_eq!(table.status(), &FeedStatus::Error(said.to_owned()));
     assert_eq!(table.len(), 0);
     Ok(())
 }

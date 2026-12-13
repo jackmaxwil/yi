@@ -26,8 +26,8 @@ use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
 /// pieces the model would see it in.
 pub const PAGE: u64 = 51_200;
-/// The words a `null` branch diff stands for.
-const NO_HISTORY: &str = "no git history here: the host's folder has no commit to compare with";
+/// The words a `null` branch diff stands for: the host gives no reason, so none is guessed.
+const NO_BASE: &str = "no comparison: the host found no base commit, or git did not answer in time";
 
 /// A far source: the shape of a [`yd_core::feed::SourceFn`], with the host it calls.
 pub type Source = fn(&Host, FeedTx, Receiver<SourceCmd>) -> Result<(), Closed>;
@@ -178,7 +178,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         match host.call(&session, BRANCH_DIFF, json!({"worktree": true})) {
             Ok(Value::Null) => {
                 mirror.clear(&out)?;
-                failed(&out, NO_HISTORY)?;
+                failed(&out, NO_BASE)?;
             }
             Ok(answer) => mirror.publish(&out, diff::rows(root, &answer))?,
             Err(why) => failed(&out, &why.to_string())?,
