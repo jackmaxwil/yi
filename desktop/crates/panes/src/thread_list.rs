@@ -21,7 +21,7 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
-use yd_ui::shown::{chosen, roots, show, thread as current};
+use yd_ui::shown::{chosen, fresh, roots, show, thread as current};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
 use yd_ui::theme::scale::{DOT_HOLLOW, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
 use yd_ui::win::{Hub, Win};
@@ -433,8 +433,8 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
 /// The thread list's width beside the grid, in a wide window.
 pub const LIST_W: f32 = 280.0;
 
-/// The wide window's body: the thread list a finger's column wide, the grid in the rest of the
-/// row. The phone's root and the shell's iPad scene draw this one body.
+/// The wide window's body, drawn by the phone's root and the shell's iPad scene: the thread list a
+/// finger's column wide, then the grid, or New chat in the grid's place as Desktop puts it.
 pub fn beside(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &str) -> El {
     let list =
         col()
@@ -442,11 +442,11 @@ pub fn beside(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &str) -> El {
             .w(LIST_W)
             .h_full()
             .child(view(win, hub, hub.model.tokens.row, |_| None));
-    let rest = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .child(grid(win, hub, cx));
+    let rest = col().grow(1.0).min_w(0.0).h_full();
+    let rest = match fresh(hub, win.window) {
+        true => rest.child(crate::new_chat::view::body(win, hub, cx)),
+        false => rest.child(grid(win, hub, cx)),
+    };
     row().w_full().h_full().child(list).child(rest)
 }
 

@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use rune::{
-    Cursor, Cx, El, FileDialogOptions, PopupItem, PopupMenu, TextCase, TextEdit, TextStyle, Tx,
-    col, row, text, text_input,
+    Align, Cursor, Cx, El, FileDialogOptions, PopupItem, PopupMenu, TextCase, TextEdit, TextStyle,
+    Tx, col, el, row, text, text_input,
 };
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
@@ -26,7 +26,7 @@ use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour};
-use yd_ui::theme::scale::{LINE_SOFT, SOFT};
+use yd_ui::theme::scale::{HIT, LINE_SOFT, SOFT};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::chat::composer::{Composer, Form, Send, drawn};
@@ -36,8 +36,19 @@ use crate::chat_doc::view::{SIDE, WIDTH, top};
 const KEY: &str = "new-chat";
 /// Thread cards shown: the row of three the record draws.
 pub const MAX_CARDS: usize = 3;
+/// The narrowest a card is drawn: with no room for three, the cards wrap, one a row on a phone,
+/// where three columns cut every word.
+const CARD_MIN: f32 = 200.0;
 const CHIP: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 const SECTION: TextStyle = LABEL.tracking(0.63);
+const HINT: &str = "Describe it, paste an error, or drop a file or screenshot";
+/// The greeting on a phone: 28 points on the glass under its zoom, a title's size there.
+const PHONE_GREETING: TextStyle = TextStyle {
+    size: 20.0,
+    line_height: 25.0,
+    tracking: -0.4,
+    ..READ_GREETING
+};
 const FINDINGS: FeedId = FeedId::new("findings");
 
 /// The project chip: a press lists the recent folders and "Choose a folder…".
@@ -152,7 +163,7 @@ pub fn waiting(model: &Model) -> Vec<Waiting> {
 /// A 24 tall chip: 11.5 dim on the raised fill, with a chevron when it opens a menu.
 fn chip(tokens: &Tokens, words: &str, menu: bool) -> El {
     let chip = row()
-        .h(24.0)
+        .h(HIT.of(tokens).max(24.0))
         .px(9.0)
         .gap(5.0)
         .center_y()
@@ -562,6 +573,13 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let project = name(&folder).to_owned();
     let shown = yd_ui::shown::thread(hub, win.window);
     let fresh = model.wire.fresh();
+    // A phone's window: the pane's box, which fits its width, a hint of one line, and a
+    // greeting a title's size.
+    let narrow = yd_ui::grid_view::view::narrow::of(hub, win.window).is_some();
+    let (form, hint, greeting) = match narrow {
+        true => (Form::Pane, "Describe it, or paste an error", PHONE_GREETING),
+        false => (Form::Reading { gap: 22.0 }, HINT, READ_GREETING),
+    };
     let composer = Composer {
         key: KEY,
         pane: SCENE_PANE,
@@ -572,11 +590,11 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         queued: Vec::new(),
         held: false,
         files: None,
-        hint: "Describe it, paste an error, or drop a file or screenshot",
+        hint,
         stopping: false,
         rewrite: None,
         search: None,
-        form: Form::Reading { gap: 22.0 },
+        form,
         send: Send::New(folder.clone()),
     };
     let findings = model.tables.get(FINDINGS).map_or(0, |t| t.len());
@@ -587,6 +605,7 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let ask = folder.is_empty() || asked;
     let context = row()
         .w_full()
+        .flex_wrap()
         .justify_center()
         .gap(6.0)
         .children((!project.is_empty()).then(|| {
@@ -622,11 +641,13 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .px(SIDE)
         .gap(14.0)
         .child(
-            row().w_full().justify_center().mb(4.0).child(
-                text("What are we working on?")
-                    .font(READ_GREETING)
-                    .color(colour(tokens.fg)),
-            ),
+            text("What are we working on?")
+                .font(greeting)
+                .color(colour(tokens.fg))
+                .wrap()
+                .align(Align::Center)
+                .w_full()
+                .mb(4.0),
         )
         .children(crate::chat::tray::view(&pane))
         .child(composer.view())
@@ -640,9 +661,8 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .child(context)
         .children((!cards.is_empty()).then(|| section(tokens, "Pick up where you left off")))
         .children((!cards.is_empty()).then(|| {
-            row()
-                .w_full()
-                .equal_columns(MAX_CARDS)
+            el().w_full()
+                .auto_fit_columns(CARD_MIN)
                 .gap(10.0)
                 .children(cards.iter().map(|w| card(tokens, w)))
         }));

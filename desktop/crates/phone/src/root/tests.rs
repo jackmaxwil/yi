@@ -203,6 +203,8 @@ fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
+    phone.rect("new-chat.composer.input")?;
+    phone.press("phone.back")?;
     // The host has one session: made here by the call the recording made it with.
     let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
     let new = Ran::new(NEW).on(place);
@@ -316,31 +318,118 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
     Ok(())
 }
 
-/// Dies with the list's New row doing nothing: the window shows New chat and the list stays.
-#[test]
-fn the_new_row_opens_new_chat_under_a_way_back_to_the_list() -> Check {
+/// A phone at rest on a host's socket, the recording unplayed.
+fn idle() -> Phone {
     let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.set_safe_area(INSETS);
-    let mut phone = Phone {
+    Phone {
         runtime,
         heard: channel().1,
-    };
-    phone.frame();
-    assert!(phone.rect("phone.back").is_err(), "the list shows first");
-    phone.press("shell.new")?;
+    }
+}
+
+/// Dies with the app opening on the list, as it did: New chat shows first, the list is one press
+/// or one swipe from the left edge away, and the list's New row comes back to New chat.
+#[test]
+fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check {
+    let mut phone = idle();
     phone.frame();
     phone.rect("new-chat.composer.input")?;
-    phone.rect("phone.back")?;
     assert!(
         phone.rect("narrow.threads").is_err(),
-        "New chat took the list's place"
+        "New chat, not the list"
     );
     phone.press("phone.back")?;
     phone.rect("narrow.threads")?;
     assert!(
         phone.rect("new-chat.composer.input").is_err(),
         "back is the list"
+    );
+    phone.press("shell.new")?;
+    phone.rect("new-chat.composer.input")?;
+
+    // One finger in from the left edge, as the narrow view's own swipe tests draw it.
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let y = SIZE.1 / 2.0;
+    phone.runtime.touch(1, Started, 2.0, y, 0.0);
+    for step in 1..=8_u8 {
+        let x = 2.0 + 158.0 * f32::from(step) / 8.0;
+        phone.runtime.touch(1, Moved, x, y, f64::from(step) * 0.02);
+        phone.frame();
+    }
+    phone.runtime.touch(1, Ended, 160.0, y, 0.2);
+    phone.frame();
+    phone.rect("narrow.threads")?;
+    Ok(())
+}
+
+/// Dies with a send from the phone's New chat leaving New chat up: the session is made, the
+/// words go to it as its first prompt, and its conversation fills the window.
+#[test]
+fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press("new-chat.composer.input")?;
+    let typed = KeyEvent::from(Key::Text("run the command".into()));
+    phone.runtime.key(typed);
+    phone.frame();
+    phone.press("new-chat.composer.send")?;
+    phone.until("the session is made", |model| {
+        state(model, THREAD).is_some()
+    })?;
+    for _ in 0..4 {
+        phone.frame();
+    }
+    assert!(!fresh(&phone)?, "the new session shows, not New chat");
+    phone.rect("narrow.back")?;
+    assert!(
+        phone.rect("new-chat.composer.input").is_err(),
+        "New chat went"
+    );
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let shown = shown::thread(&hub, MAIN).map(|thread| thread.id.clone());
+    assert_eq!(shown, Some(ThreadId::new(THREAD)));
+    drop(hub);
+    let heard: Vec<Value> = phone.heard.try_iter().collect();
+    let prompt = heard
+        .iter()
+        .find(|frame| frame["method"] == "session/prompt");
+    let prompt = prompt.ok_or("no prompt went")?;
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "run the command");
+    Ok(())
+}
+
+/// Dies with the theme kept from the first fit: Ink is picked in the gallery behind New chat's
+/// Theme, and the window draws Ink at a phone's sizes and keeps it in the settings.
+#[test]
+fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
+    let mut phone = idle();
+    phone.frame();
+    phone.press("phone.themes")?;
+    phone.press(".row.ink")?;
+    for _ in 0..4 {
+        phone.frame();
+    }
+    let ink = yd_ui::theme::files::Library::default()
+        .theme(&yd_core::ids::ThemeId::new("ink"))
+        .ok_or("no Ink")?
+        .tokens();
+    let k = phone.runtime.zoom();
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let tokens = &hub.model.tokens;
+    assert_eq!((tokens.window, tokens.accent), (ink.window, ink.accent));
+    assert!(
+        (tokens.row * k - 44.0).abs() < 0.5,
+        "a row is a finger tall on the glass: {} at zoom {k}",
+        tokens.row
+    );
+    let kept = hub.model.settings.value(yd_panes::themes::pane::THEME);
+    assert_eq!(
+        kept,
+        Some(&yd_core::settings::schema::SettingValue::Text("ink".into()))
     );
     Ok(())
 }

@@ -15,7 +15,7 @@ use yd_core::msg::{Effect, Msg};
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
-use yd_panes::settings::pane::file;
+use yd_panes::settings::pane::{bind, file};
 use yd_ui::shown;
 use yd_ui::win::{Hub, Win, dispatch};
 
@@ -79,7 +79,8 @@ pub fn setup(win: &mut Win, wake: Waker) {
     }
 }
 
-/// Keeps the saved projects in a file of the app's own, so a folder used once is offered again.
+/// Keeps the saved projects and the theme in a file of the app's own, so a folder used once is
+/// offered again.
 fn keep_settings(win: &Win) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
@@ -91,6 +92,8 @@ fn keep_settings(win: &Win) {
     if std::fs::create_dir_all(&dir).is_ok() {
         file::restore(&mut hub, file::Disk::in_folder(&dir));
     }
+    // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
+    bind::theme(&mut hub);
 }
 
 /// Where the saved view lives: the app's own caches, which the system may empty.
