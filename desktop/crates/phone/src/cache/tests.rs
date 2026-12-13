@@ -80,17 +80,15 @@ fn a_session_at_its_bound_is_kept_and_one_byte_over_is_dropped_whole() -> Check 
             kept,
             "bound {bound}"
         );
-        assert_eq!(
-            cache.dropped,
-            (u32::from(!kept), if kept { 0 } else { bound })
-        );
         fs::remove_dir_all(dir)?;
     }
     Ok(())
 }
 
+/// Dies with "1 saved session dropped whole, past the 0 MiB bound" over the session list: a
+/// drop is the cache's own business, which the app's log says and the screen does not.
 #[test]
-fn a_full_cache_drops_its_oldest_session_whole_and_says_so() -> Check {
+fn a_full_cache_drops_its_oldest_session_whole_and_the_screen_says_nothing() -> Check {
     let (old, new) = weights("weigh-all")?;
     for (bound, dropped) in [(old + new, false), (old + new - 1, true)] {
         let dir = folder("all")?;
@@ -107,10 +105,7 @@ fn a_full_cache_drops_its_oldest_session_whole_and_says_so() -> Check {
         let mut held = hub.try_borrow_mut()?;
         let shared = held.panes.get_mut::<Shared>(None).ok_or("no slot")?;
         shared.0 = Some(Arc::new(Mutex::new(cache)));
-        let said = line(&held);
-        let want =
-            dropped.then(|| "1 saved session dropped whole, past the 0 MiB bound".to_owned());
-        assert_eq!(said, want);
+        assert_eq!(line(&held), None, "bound {bound}");
         drop(held);
         fs::remove_dir_all(dir)?;
     }
