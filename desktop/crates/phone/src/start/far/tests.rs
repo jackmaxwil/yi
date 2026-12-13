@@ -2,6 +2,7 @@
 //! against git run in the host's checkout, made again here from the recorder's own recipe.
 
 mod direct;
+mod terminal;
 
 use std::collections::BTreeSet;
 use std::error::Error;

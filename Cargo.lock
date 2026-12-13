@@ -2721,6 +2721,7 @@ version = "0.2.0"
 dependencies = [
  "agent-client-protocol-schema",
  "ring",
+ "rustix",
  "serde_json",
  "snow",
  "tokio",
