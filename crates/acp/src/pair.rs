@@ -275,6 +275,10 @@ where
     let keys = keys(home, Side::Daemon)?;
     match opener.split_first() {
         Some((&OPEN_PAIR, [])) => {
+            let mut list = match paired(home) {
+                Ok(list) => list,
+                Err(why) => return refuse(&mut stream, why).await,
+            };
             let code = match pairing.take() {
                 Ok(code) => code,
                 Err(why) => return refuse(&mut stream, why).await,
@@ -295,7 +299,6 @@ where
                 .map_err(|error| error.to_string())?;
             say(&mut transport, &mut stream, me).await?;
             let them = hear(&mut transport, &mut stream).await?;
-            let mut list = paired(home)?;
             let at = crate::daemon::now_ms();
             let entry = PairedClient {
                 key: client,
@@ -310,7 +313,10 @@ where
             let Ok(key) = <[u8; 32]>::try_from(key).map(NoiseKey) else {
                 return refuse(&mut stream, "a malformed key".to_owned()).await;
             };
-            let list = paired(home)?;
+            let list = match paired(home) {
+                Ok(list) => list,
+                Err(why) => return refuse(&mut stream, why).await,
+            };
             let Some((name, _)) = list.clients.iter().find(|(_, client)| client.key == key) else {
                 let why = format!(
                     "this device is not paired with {}; run `yi host pair` with a fresh code from the host",
@@ -550,11 +556,22 @@ mod tests {
         std::fs::write(&path, "{\"version\": 1, \"clients\": {\"desk\"")?;
         let pairing = Pairing::default();
         let code = pairing.mint()?;
-        let (served, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        let (served, laptop) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
         assert!(
             served.is_err(),
             "the host paired over a list it could not read"
         );
+        assert!(
+            matches!(laptop, Err(ref why) if why.contains("paired.json")),
+            "the laptop was not told why: {laptop:?}"
+        );
+        let (host_key, forge) = (keys(&host_home, Side::Daemon)?.public, named("forge"));
+        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
+        let (_, joined) = tokio::join!(
+            host(host_end, &host_home, &pairing, &forge),
+            connect(laptop_end, &laptop_home, &host_key),
+        );
+        assert!(matches!(joined, Err(ref why) if why.contains("paired.json")));
         assert_eq!(
             std::fs::read_to_string(&path)?,
             "{\"version\": 1, \"clients\": {\"desk\""
