@@ -694,23 +694,19 @@ fn a_session_in_another_folder_is_walked_once() -> Check {
     Ok(())
 }
 
-/// Dies when a phone joined to this machine's own daemon starts a far source: it keeps saying
-/// the host must send the feed, as it did before there were far sources.
+/// Dies with Files and Changes refused on a phone joined to this Mac's own daemon, as the
+/// simulator is: the daemon sends a phone its files whichever link the phone came in on.
 #[test]
-fn a_local_link_starts_no_far_source() -> Check {
+fn a_local_link_reads_files_and_changes_from_its_daemon() -> Check {
     let at = files_project("local")?;
     let host = Host::recorded(FILES_RECORDED, &at, None)?;
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
-    let refused = Some(FeedStatus::Error(FAR.to_owned()));
-    until(&mut app, "files are refused", |model| {
-        model.tables.get(FILES).map(|t| t.status().clone()) == refused
+    until(&mut app, "files and changes are read", |model| {
+        rows(model.tables.get(FILES)).len() > 1 && rows(model.tables.get(CHANGES)).len() > 1
     })?;
+    assert!(host.heard().iter().any(|call| call["method"] == "_yi/read"));
     let hub = app.state.hub.try_borrow()?;
-    assert_eq!(
-        hub.model.tables.get(CHANGES).map(|t| t.status().clone()),
-        refused
-    );
-    assert!(!host.heard().iter().any(|call| call["method"] == "_yi/read"));
+    assert_eq!(hub.model.wire.far, None, "still this Mac's own daemon");
     Ok(())
 }

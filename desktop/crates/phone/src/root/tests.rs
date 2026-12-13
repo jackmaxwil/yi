@@ -729,14 +729,15 @@ fn a_resize_across_the_floor_mid_turn_loses_nothing() -> Check {
     let filled = |phone: &Phone| -> Result<Option<PaneId>, Box<dyn Error>> {
         Ok(phone.runtime.state.hub.try_borrow()?.model.grid.fills(MAIN))
     };
-    let fill = Msg::Grid(GridMsg::Fill(PaneId(2)));
+    // The chat: the one pane every grid has, whatever the host sends.
+    let fill = Msg::Grid(GridMsg::Fill(PaneId(1)));
     phone.runtime.update(move |win, _| dispatch(win, fill));
     phone.frame();
-    assert_eq!(filled(&phone)?, Some(PaneId(2)), "filled on the wide side");
+    assert_eq!(filled(&phone)?, Some(PaneId(1)), "filled on the wide side");
     let wide = phone.kept()?;
     phone.resize(SIZE);
     phone.resize(WIDE);
-    assert_eq!(filled(&phone)?, Some(PaneId(2)), "still filled");
+    assert_eq!(filled(&phone)?, Some(PaneId(1)), "still filled");
     assert_eq!(phone.kept()?, wide, "the wide side as it was left");
     Ok(())
 }

@@ -47,7 +47,7 @@ pub struct Running {
     clock: Clock,
     /// Feeds already told they have no source here, so each is told once.
     refused: HashSet<FeedId>,
-    /// The host the far sources call: none on a link to this machine's daemon.
+    /// The host the far sources call: the daemon at the other end of the link.
     host: Option<far::Host>,
     /// The far sources, by feed, each started on its first ask.
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
@@ -161,7 +161,9 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
-            run.host = far.map(|name| far::Host::new(client.asker(), name));
+            // The Mac's own daemon serves a phone's files as a far host does: the simulator's.
+            let name = far.unwrap_or_else(|| "this Mac".to_owned());
+            run.host = Some(far::Host::new(client.asker(), name));
             run.client = Some(client);
         }
         Err(error) => {
