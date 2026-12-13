@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::rc::Rc;
 
 use rune::{Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
@@ -28,6 +29,8 @@ use yd_ui::theme::scale::{DOT_HOLLOW, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RAD
 use yd_ui::win::{Hub, Win};
 
 pub static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
+static OPEN: Icon = line_icon!("open", r#"<path d="M6 9l6 6 6-6"/>"#);
+static SHUT: Icon = line_icon!("shut", r#"<path d="M9 6l6 6-6 6"/>"#);
 /// Tree connectors, drawn in a box as wide as the gutter and cut at the row's height.
 static STUB: Icon = Icon {
     name: "tree-stub",
@@ -85,6 +88,7 @@ enum Entry {
         name: String,
         count: usize,
         base: Option<String>,
+        folded: bool,
     },
     Thread(Item),
 }
@@ -188,7 +192,17 @@ impl Entry {
 
     fn draw(&self, tokens: &Tokens) -> El {
         match self {
-            Entry::Label { name, count, base } => label(tokens, name, *count, base.as_deref()),
+            Entry::Label {
+                name,
+                count,
+                base,
+                folded,
+            } => folding(
+                tokens,
+                name,
+                *folded,
+                label(tokens, name, *count, base.as_deref()),
+            ),
             Entry::Thread(item) => tree_row(tokens, item),
         }
     }
@@ -314,6 +328,40 @@ fn label(tokens: &Tokens, name: &str, count: usize, base: Option<&str>) -> El {
         .child(text(summary).font(META).color(colour(tokens.faint)))
 }
 
+/// A project's `label`, which a press folds to the heading alone or opens; the list keeps the
+/// fold in the settings file, so it holds across launches.
+fn folding(tokens: &Tokens, name: &str, folded: bool, label: El) -> El {
+    let (shape, does) = if folded {
+        (&SHUT, "open")
+    } else {
+        (&OPEN, "fold")
+    };
+    let project = name.to_owned();
+    label
+        .role("button")
+        .label(format!("{name}, {does}"))
+        .cursor(Cursor::Pointer)
+        .child(glyph(shape, 10.0, tokens.faint).ml(5.0))
+        .on_press(move |win: &mut Win| fold(win, &project, !folded))
+}
+
+fn fold(win: &mut Win, project: &str, fold: bool) {
+    use yd_core::settings::store::{FOLDED, SettingsMsg};
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let value = hub.model.settings.with_folded(project, fold);
+    let key = yd_core::ids::SettingKey::new(FOLDED);
+    let set = SettingsMsg::Set(key.clone(), Some(value));
+    yd_core::msg::step(&mut hub.model, yd_core::msg::Msg::Settings(set));
+    if let Err(why) = crate::settings::pane::file::keep(&mut hub, &key) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "yi-desktop: the fold was not kept: {why}"
+        );
+    }
+}
+
 fn new_row(tokens: &Tokens, place: Option<String>) -> El {
     row()
         .key("shell.new")
@@ -394,6 +442,7 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
             projects.push(name);
         }
     }
+    let folds = hub.model.settings.folded();
     let mut out = Vec::new();
     for name in projects {
         let members: Vec<&&Thread> = roots
@@ -402,9 +451,15 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
             .collect();
         let base = base(name);
         let count = members.len();
+        let folded = folds.iter().any(|fold| fold == name);
         let name = name.to_owned();
-        out.push(Entry::Label { name, count, base });
-        for root in members {
+        out.push(Entry::Label {
+            name,
+            count,
+            base,
+            folded,
+        });
+        for root in members.into_iter().filter(|_| !folded) {
             let under = forks.remove(&root.id).unwrap_or_default();
             let place = if under.is_empty() {
                 Place::Root
