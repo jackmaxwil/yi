@@ -540,6 +540,11 @@ pub fn decoded(data: &str) -> Result<Vec<u8>, base64::DecodeError> {
     base64::engine::general_purpose::STANDARD.decode(data)
 }
 
+/// Bytes as the base64 [`decoded`] reads, for a far terminal's keys.
+pub fn encoded(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 /// The width and height a frame's header gives, when it has one: a PNG's, or a JPEG's from
 /// its first frame segment.
 fn sides(frame: &[u8]) -> Option<(u32, u32)> {

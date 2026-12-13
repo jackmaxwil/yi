@@ -850,5 +850,7 @@ edited by hand.
 - [D877](adr/d877.md) - the autofixer runs main's own plain guardrails (every one its runner lists...
 - [D878](adr/d878.md) - a daemon worker keeps no fixed count of sessions or kernels
 - [D879](adr/d879.md) - the host's worker log, containers and Yi services are three addresses of the...
+- [D880](adr/d880.md) - a finished subagent keeps its table row after its card lands in scrollback
+- [D881](adr/d881.md) - a paired device may run a shell on the host
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.

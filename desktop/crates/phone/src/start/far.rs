@@ -1,12 +1,15 @@
-//! Files, Code and Changes on a client with no disk of its host's: `fs` and `git`'s asks,
-//! answered by calling the host, `_yi/read` for the tree and text, `_yi/branch_diff` for changes.
+//! Files, Code, Changes and the terminal on a client with no disk or shell of its host's: `fs`,
+//! `git` and `pty`'s asks, answered by calling the host.
 
 mod diff;
 mod host;
 mod page;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod walk;
+
+pub use terminal::{ATTACH_EVERY, ENDED_ROW, NEW_ROW, terminal};
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Component, Path};

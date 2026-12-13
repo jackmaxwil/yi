@@ -10,17 +10,19 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, WEB};
+use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
+use yd_core::pane::PaneKind;
 use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::file;
-use yd_ui::screen::surface::Screen;
+use yd_sources::pty::Screen;
 use yd_ui::shown;
+use yd_ui::term::view::state::Shells;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::cache;
@@ -209,6 +211,9 @@ impl Running {
                 }
             }
             Effect::Source(feed, ask) => {
+                if let (Some(host), true) = (self.host.clone(), feed.source == TERMINAL.source) {
+                    return self.shell(host, feed, ask);
+                }
                 if let (Some(host), Some(run)) = (self.host.clone(), far::source(feed)) {
                     return self.ask(host, feed, run, ask);
                 }
@@ -257,10 +262,53 @@ impl Running {
     }
 
     /// The screen a page of the `web` family is drawn to, found as Desktop finds it.
-    fn page(&self, feed: FeedId) -> Option<Screen> {
+    fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
         let hub = self.hub.upgrade()?;
         let hub = hub.try_borrow().ok()?;
         yd_panes::live_page::screen_of(&hub, feed)
+    }
+
+    /// Hands `ask` to the far shell of a terminal tab, started on its first ask with the tab's
+    /// own screen. A closed tab's `Close` is passed on, so its shell on the host is hung up.
+    fn shell(&mut self, host: far::Host, feed: FeedId, ask: SourceCmd) {
+        let close = ask == SourceCmd::Close;
+        if !self.sources.contains_key(&feed) && !close {
+            let Some(screen) = self.screen(feed) else {
+                return self.fail(feed, "no terminal tab holds this shell".to_owned());
+            };
+            let (tx, rx) = sync_channel(ASKS);
+            let (out, tab) = (self.inbox.feed(feed), feed.instance);
+            let spawned = std::thread::Builder::new().name(format!("yi-far-terminal-{tab}"));
+            match spawned.spawn(move || far::terminal(&host, tab, &screen, out, rx).ok()) {
+                Ok(_) => drop(self.sources.insert(feed, tx)),
+                Err(why) => return self.fail(feed, why.to_string()),
+            }
+        }
+        let sent = self.sources.get(&feed).map(|tx| tx.try_send(ask));
+        if let Some(Err(_)) = sent {
+            self.fail(feed, "the terminal is not keeping up".to_owned());
+        }
+        if close {
+            self.sources.remove(&feed);
+        }
+    }
+
+    /// The screen the terminal tab of `feed` draws, found among the terminal panes' tabs.
+    fn screen(&self, feed: FeedId) -> Option<Screen> {
+        let hub = self.hub.upgrade()?;
+        let hub = hub.try_borrow().ok()?;
+        let panes = hub.model.grid.panes.iter();
+        let terminals = panes.filter(|pane| pane.kind == PaneKind::Terminal);
+        let ids = terminals
+            .map(|pane| pane.id)
+            .chain([yd_ui::pane::SCENE_PANE]);
+        ids.into_iter().find_map(|pane| {
+            let surface = &hub.panes.get::<Shells>(Some(pane))?.shell(feed)?.surface;
+            Some(Screen {
+                parser: surface.parser.clone(),
+                lines: surface.lines.clone(),
+            })
+        })
     }
 
     /// The thread the window shows, none in New chat, whose folder has no session yet; and its

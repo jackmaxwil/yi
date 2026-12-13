@@ -27,6 +27,8 @@ pub enum Hit {
     Offer(PaneId, yi_tui::hits::OfferAction),
     /// A chat pane's run chip: the answer cell and the ordinal of the shell block it stands for.
     Run(PaneId, usize, usize),
+    /// A chat pane's roster row: the pane it is drawn in and the subagent it opens.
+    Child(PaneId, String),
     /// An editor panel's tab, and its ✕: the panel and the tab's place in the strip.
     EditorTab(PaneId, usize),
     /// A scope chip or file row in a review pane's pinned header.
@@ -70,9 +72,17 @@ pub(crate) fn offer_chat(app: &mut App, pane: PaneId, found: yi_tui::hits::ChatH
         .offers
         .into_iter()
         .map(|(rect, action)| (rect, Hit::Offer(pane, action)));
+    let children = found
+        .children
+        .into_iter()
+        .map(|(rect, child)| (rect, Hit::Child(pane, child)));
     offer(
         app,
-        runs.chain(improve).chain(sessions).chain(offers).collect(),
+        runs.chain(improve)
+            .chain(sessions)
+            .chain(offers)
+            .chain(children)
+            .collect(),
     );
 }
 /// Each row of a notebook's drawn lines that says the view was cut, and where it stands.

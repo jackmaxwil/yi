@@ -101,6 +101,14 @@ pub const PAGE_CLOSE: &str = yi_types::acp_page::PAGE_CLOSE_METHOD;
 /// The notification a host page's frames, addresses and end come in.
 pub const PAGE: &str = yi_types::acp_page::PAGE_METHOD;
 pub use yi_types::acp_page::MAX_HTML;
+/// A shell on the host for a client attached to the session, and the frames its output comes in.
+pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
+pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;
+pub const PTY_RESIZE: &str = yi_types::acp_pty::PTY_RESIZE_METHOD;
+pub const PTY_CLOSE: &str = yi_types::acp_pty::PTY_CLOSE_METHOD;
+pub const PTY: &str = yi_types::acp_pty::PTY_METHOD;
+/// What the refusal of an open says when the host no longer runs that shell.
+pub const PTY_ENDED: &str = yi_types::acp_pty::PTY_ENDED;
 pub use yi_types::lane::BranchDiff;
 
 pub fn new_thread(cwd: &str) -> Value {

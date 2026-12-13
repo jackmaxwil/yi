@@ -4,7 +4,7 @@ mod asker;
 #[cfg(test)]
 mod tests;
 
-pub use asker::{Answer, Asker, Heard, Pending};
+pub use asker::{Answer, Asker, Pending};
 
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
@@ -608,7 +608,7 @@ fn read(
                     waiting.answer(&id, result);
                     continue;
                 }
-                Ok(Frame::Other(frame)) if waiting.heard(&frame) => continue,
+                Ok(Frame::Other(raw)) if waiting.tell(&raw) => continue,
                 Ok(frame) => WireEvent::Frame {
                     at: clock(),
                     frame: Box::new(frame),
