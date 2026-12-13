@@ -234,7 +234,7 @@ impl KernelServiceMap {
         }
     }
 
-    fn lock(
+    pub(crate) fn lock(
         &self,
     ) -> std::sync::MutexGuard<
         '_,

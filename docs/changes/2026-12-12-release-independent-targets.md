@@ -1,4 +1,5 @@
 ---
+version: 0.1452.0
 shares: #2363 both edit .forgejo/workflows/release.yml: this branch changes the runner label, the plan step and adds the alert job, #2363 adds signing steps between the SDK and build steps; whichever lands second merges main
 cut: none scripts/release_build.sh
 ---

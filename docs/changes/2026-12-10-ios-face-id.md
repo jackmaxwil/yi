@@ -1,4 +1,5 @@
 ---
+version: 0.1462.0
 issue: Closes #2849
 shares: #2869 the lock wraps the phone's root view and poll, and `just ios-sim` gains the Info.plist both change
 shares: #2867 the lock wraps the phone's one root view and its poll, and its tests drive the app the phone root tests drive

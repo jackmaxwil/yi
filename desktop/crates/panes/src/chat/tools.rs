@@ -19,7 +19,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::{CONSOLE, HIT, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HIT, HOVER, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line};
@@ -439,6 +439,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)
+        .hover(colour(HOVER.of(tokens)))
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());
