@@ -1,4 +1,5 @@
 ---
+issue: Closes #2948
 raise: tests +284, crate cli +3, crate console +301, crate runtime +56, crate tui +19
 growth: +295 the pane map and reuse, scrollback window, cached picker and image previews; weighed deleting the old per-handoff pane allocation, the live discovery call and the raw image document, and kept the daemon protocol unchanged
 cut: crates/console/src/pty.rs | while back > 0 { | the per-screen scrollback walk that underflowed the grid past the screen; one bounded window read replaces it

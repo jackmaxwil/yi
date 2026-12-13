@@ -1,4 +1,5 @@
 ---
+issue: Refs #2948
 raise: tests +76, crate cli +33, crate types +6
 ledger+: custom providers | model discovery runs off the worker's request loop, so an unreachable provider does not hold up session/new or session/list
 cut: crates/acp/src/launch.rs | let Some(defaults) = (self.defaults)() else { | the synchronous session build that ran a dynamic provider's discovery on the request loop; every session now builds on its attach thread
