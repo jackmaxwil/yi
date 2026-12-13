@@ -43,30 +43,6 @@ fn files_matched(name: &str, result: &yi_types::event::ToolResult) -> u32 {
     }
 }
 
-fn handoff_offered(tool: &dyn Tool, mode: Option<crate::PermissionMode>) -> bool {
-    tool.name() != "bash" || mode != Some(crate::PermissionMode::Yolo)
-}
-
-fn offered_parameters(tool: &dyn Tool, mode: Option<crate::PermissionMode>) -> Value {
-    let mut schema = tool.schema();
-    if !handoff_offered(tool, mode)
-        && let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut)
-    {
-        properties.remove("handoff");
-    }
-    schema
-}
-fn direct_args(
-    tool: &dyn Tool,
-    mode: Option<crate::PermissionMode>,
-    mut args: Map<String, Value>,
-) -> Map<String, Value> {
-    if !handoff_offered(tool, mode) {
-        args.remove("handoff");
-    }
-    args
-}
-
 /// Invariant: an empty value in a property the schema does not require is a key not sent; models
 /// fill optional fields with `""` or `[]` they do not mean, and a required one is never touched.
 fn unsent_empties(schema: &Value, mut args: Map<String, Value>) -> Map<String, Value> {
@@ -367,10 +343,7 @@ impl AgentTool for ToolAdapter {
         ToolDef {
             name: self.tool.name().to_owned(),
             description: self.tool.description().to_owned(),
-            parameters: offered_parameters(
-                self.tool.as_ref(),
-                self.permission.as_deref().map(|broker| broker.mode()),
-            ),
+            parameters: self.tool.schema(),
             freeform: self.tool.freeform(),
         }
     }
@@ -460,11 +433,7 @@ impl ToolAdapter {
         program: bool,
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
-        let mut args = direct_args(
-            tool.as_ref(),
-            self.permission.as_deref().map(|broker| broker.mode()),
-            unsent_empties(&tool.schema(), args),
-        );
+        let mut args = unsent_empties(&tool.schema(), args);
         let wall = self.wall.clone().everywhere(None);
         let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
@@ -858,22 +827,59 @@ mod tests {
     }
 
     #[test]
-    fn yolo_runs_a_hand_off_request_as_plain_bash() {
-        let tool = yi_tools::BashTool::default();
-        let offered = super::offered_parameters(&tool, Some(crate::PermissionMode::Yolo));
-        assert!(offered.pointer("/properties/handoff").is_none());
-
-        let mut args = serde_json::Map::new();
-        args.insert(
-            "command".to_owned(),
-            serde_json::Value::String("ls".to_owned()),
+    fn yolo_keeps_the_hand_off_parameter() {
+        let cwd = std::env::temp_dir();
+        let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd.clone(),
+            Vec::new(),
+            None,
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        let adapter = super::ToolAdapter::new(
+            std::sync::Arc::new(yi_tools::BashTool::default()),
+            cwd,
+            cancelled,
+            Some(broker),
         );
-        args.insert("handoff".to_owned(), serde_json::Value::Bool(true));
-        let args = super::direct_args(&tool, Some(crate::PermissionMode::Yolo), args);
-        assert!(!args.contains_key("handoff"));
+        let definition = <super::ToolAdapter as yi_loop::AgentTool>::definition(&adapter);
+        assert!(
+            definition
+                .parameters
+                .pointer("/properties/handoff")
+                .is_some(),
+            "a yolo session must still offer the user-only hand-off"
+        );
+    }
 
-        let offered = super::offered_parameters(&tool, Some(crate::PermissionMode::Auto));
-        assert!(offered.pointer("/properties/handoff").is_some());
+    #[tokio::test]
+    async fn yolo_hands_off_instead_of_running_plain_bash() {
+        let cwd = std::env::temp_dir();
+        let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd.clone(),
+            Vec::new(),
+            None,
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        let adapter = super::ToolAdapter::new(
+            std::sync::Arc::new(yi_tools::BashTool::default()),
+            cwd,
+            cancelled,
+            Some(broker),
+        );
+        let args = serde_json::json!({"command": "echo ran", "handoff": true});
+        let args = args.as_object().cloned().unwrap_or_default();
+        let signal = yi_loop::interrupt::InterruptSignal::default();
+        let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
+        let said = yi_types::message::join_text(&outcome.result.content, "\n");
+        assert!(
+            outcome.is_error,
+            "the command ran instead of being handed off: {said}"
+        );
+        assert!(said.contains("Not handed off"), "{said}");
     }
 
     #[test]
