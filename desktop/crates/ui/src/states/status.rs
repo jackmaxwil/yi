@@ -148,7 +148,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, status: &Status, words: &Words) -> El 
         .child(glyph(drawing, 16.0, ink).mb(4.0))
         .child(line(said.what, BODY, tokens.dim))
         .children((!said.next.is_empty()).then(|| line(said.next, META, tokens.faint)))
-        .children(source.map(|source| line(source, META.mono(), tokens.faint)))
+        .children(source.map(|source| line(source, META, tokens.faint)))
         .children(press);
     match status {
         Status::Loading => block

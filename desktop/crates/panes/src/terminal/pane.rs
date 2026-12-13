@@ -14,6 +14,7 @@ use yd_core::reduce::turns::{ToolCall, ToolState};
 use yd_core::row::Row;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{self, Tabs};
+use yd_ui::kit::button::{Button, button};
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Scene, Stage, TabAsk};
 use yd_ui::states::status::{Status, bar, view as state_view};
 use yd_ui::term::view::state::{FEED, Shell, Shells, Tab};
@@ -177,10 +178,23 @@ fn shell_body(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(bar(pane, key, &Status::Offline(None), &WORDS))
+            .child(bar(pane, key, &Status::Offline(None), &WORDS).child(again(pane, key, shell)))
             .child(surface(pane, shell)),
-        Some(FeedStatus::Error(why)) => state_view(pane, key, &Status::Error(why.clone()), &WORDS),
+        Some(FeedStatus::Error(why)) => state_view(pane, key, &Status::Error(why.clone()), &WORDS)
+            .child(again(pane, key, shell).mt(6.0)),
     }
+}
+
+/// Starts a shell in the place of one that ended or never started, and hangs that one up: a
+/// phone draws no tab strip, so the + a Mac has is not there to press.
+fn again(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
+    let (id, feed) = (pane.pane, shell.feed);
+    button(pane.tokens(), Button::Plain, "Start a new shell", None)
+        .key(format!("{key}.again"))
+        .on_press(move |win: &mut Win| {
+            open(win, id);
+            close(win, id, feed);
+        })
 }
 
 /// Whether the shell has printed nothing: no line scrolled off and a blank screen. A screen
