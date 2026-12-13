@@ -432,6 +432,58 @@ fn settings_asks_yi_for_its_rows_and_a_search_for_effort_finds_thinking() -> Che
     Ok(())
 }
 
+/// Dies with the Model row's name squeezed to nothing and its value run past the pane: a long
+/// provider/id, set as Yi's own answer carries it, takes the room the name needed.
+#[test]
+fn a_long_value_is_cut_and_its_settings_name_kept() -> Check {
+    static DEFS: [&PaneDef; 1] = [&DEF];
+    let hub = Hub::new(&DEFS, Vec::new());
+    let connected: Vec<&str> = LISTS.lines().take(39).collect();
+    yd_core::wire::replay::play(&mut hub.try_borrow_mut()?.model, &connected.join("\n"))?;
+    let mut rt = Runtime::new(
+        Win::new(hub, WindowId(0)),
+        root,
+        (700.0, 750.0),
+        Env::new(true, 1.0),
+    );
+    let sent = sink(&rt)?;
+    settle(&mut rt);
+    let asked = sent
+        .borrow()
+        .iter()
+        .find(|l| l.contains("_yi/settings"))
+        .cloned();
+    let asked = asked.ok_or("the pane never asked for Yi's settings")?;
+    let id = asked
+        .split(r#""id":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next());
+    let answer = LISTS.lines().nth(40).ok_or("no recorded answer")?;
+    let answer = answer.replacen(r#""id":9,"#, &format!(r#""id":{},"#, id.unwrap_or("")), 1);
+    let long = r#""value":"openrouter/deepseek/deepseek-v4.1-flash-1017""#;
+    let answer = answer.replacen(r#""value":null"#, long, 1);
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        yd_core::wire::replay::play_line(&mut hub.model, &answer)?;
+        let state = hub.panes.get_mut::<super::state::State>(Some(SCENE_PANE));
+        state.ok_or("no pane state")?.group = Some("Models".to_owned());
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    let tree = rt.elements();
+    let [rx, _, rw, _] = find(&tree, &format!("{PANE}.row.model"))?.rect;
+    let [cx, _, cw, _] = find(&tree, &format!("{PANE}.control.model"))?.rect;
+    assert!(
+        cx + cw <= rx + rw + 0.5,
+        "the value runs {} past its row",
+        cx + cw - rx - rw
+    );
+    let name = tree.iter().find(|e| e.text.as_deref() == Some("Model"));
+    let [_, _, nw, _] = name.ok_or("no name")?.rect;
+    assert!(nw > 20.0, "the name is {nw} wide");
+    Ok(())
+}
+
 /// Dies with a long query that draws past its box and over the bar beside it: the field grew
 /// to the width of its words.
 #[test]

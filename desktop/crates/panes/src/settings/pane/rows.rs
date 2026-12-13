@@ -101,6 +101,9 @@ fn note(setting: &Setting) -> &'static str {
     }
 }
 
+/// The width a row keeps for its setting's name, beside a value that would take it all.
+const NAMED: f32 = 96.0;
+
 fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
     let (tokens, pane) = (&look.tokens, look.pane);
     let skey = setting.key.as_str();
@@ -133,9 +136,10 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
             .child(text("reset").font(code).color(colour(tokens.accent)))
             .on_press(move |win: &mut Win| act::reset(win, pane, vec![key.clone()]))
     });
+    // Invariant: a control with a long value gives up width before the setting's name does.
     let lines = col()
         .grow(1.0)
-        .min_w(0.0)
+        .min_w(NAMED)
         .gap(2.0)
         .child(
             text(setting.name.to_string())

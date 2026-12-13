@@ -177,13 +177,16 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
     }
     let value = text(shown(setting))
         .font(LABEL.family(CODE))
-        .color(colour(tokens.dim));
+        .color(colour(tokens.dim))
+        .truncate()
+        .min_w(0.0);
     let swatch = matches!(control, Control::Colour)
         .then(|| swatch(tokens, &text_of(setting)))
         .flatten();
     let editable = !matches!(control, Control::Other(_));
     let chip = row()
         .key(d.key.to_owned())
+        .shrink()
         .h(20.0)
         .px(6.0)
         .gap(6.0)
