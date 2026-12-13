@@ -1,4 +1,6 @@
 ---
+version: 0.1478.0
+decisions: D882
 issue: Refs #2754
 cut: none scripts/pr_autofix.py
 shares: #2957 both edit scripts/pr_autofix.py: #2957 only the desktop-lane selfcheck's stand-in scope, this one the fixer's verdicts and turns
