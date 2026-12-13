@@ -3458,6 +3458,28 @@ fn yi_memory_list_changes_no_file() -> TestResult {
     Ok(())
 }
 
+/// Incident: a daemon worker inherited macOS's 256 open files and every bash call failed with
+/// `Too many open files` once a few dozen kernels were loaded (#2927).
+#[test]
+fn a_yi_started_at_256_open_files_raises_its_own_limit() -> TestResult {
+    let workspace = Workspace::new("nofile")?;
+    let script = bash_script(&workspace, "ulimit -S -n > limit.txt", Some("noted"))?;
+    let home = workspace.0.join("home");
+    let out = crate::yi_bin::yi_command_at(std::path::Path::new("/bin/sh"), &home)
+        .args(["-c", "ulimit -S -n 256 && exec \"$0\" \"$@\""])
+        .arg(crate::yi_bin::bin())
+        .args(["ask", "--model", "faux/faux-1", "--yolo", "--faux", &script])
+        .arg("--session-dir")
+        .arg(home.join("sessions"))
+        .arg("go")
+        .current_dir(workspace.project())
+        .output()?;
+    let limit = std::fs::read_to_string(workspace.project().join("limit.txt"))
+        .map_err(|error| format!("{error}: {out:?}"))?;
+    assert!(limit.trim().parse::<u64>()? > 256, "{limit}");
+    Ok(())
+}
+
 /// A `--faux` script: a bash call running `command`, then `after` if given.
 fn bash_script(
     workspace: &Workspace,
