@@ -241,9 +241,6 @@ pub fn goal(tokens: &Tokens, key: &str, thread: &Thread) -> Option<El> {
 pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
     thread.work.open()?;
     let groups = thread.work.live_groups();
-    if groups.is_empty() {
-        return None;
-    }
     let (done_rows, total) = thread.work.count()?;
     let refusal = refusal(thread);
     let refusal = refusal.as_ref();
@@ -259,12 +256,11 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
     if let [group] = groups.as_slice() {
         let item = in_hand(&group.rows, refusal);
         let beads = beads(tokens, &key, &group.rows, false);
-        let bead_room: f32 = group
-            .rows
-            .iter()
-            .filter(|_| beads.is_some())
-            .map(|_| 10.0)
-            .sum();
+        let bead_room: f32 = if beads.is_some() {
+            group.rows.iter().map(|_| 10.0).sum()
+        } else {
+            0.0
+        };
         let mut used = width("Plan", BOLD) + GAP + width(&count, BODY) + GAP + bead_room + GAP;
         let mut line = head.flex_wrap().w_full().children(beads);
         if let Some(item) = item {
