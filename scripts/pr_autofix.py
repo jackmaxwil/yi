@@ -1113,7 +1113,7 @@ def ceilings(clone, at, fork):
     out = []
     for path in filter(_common.SRC.match, listed(clone, "diff", "--name-only", fork, "HEAD", "--", "crates")):
         head, was, base = (check_file_size.production(sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout) for rev in ("HEAD", fork, at))
-        lines, limit = base + head - was, min(check_file_size.HARD, max(check_file_size.SOFT, base))
+        lines, limit = base + head - was, check_file_size.ceiling(base)
         out += [(path, lines, limit)] if lines + NEAR > limit else []
     if over := [f"{path}: about {n} production lines, {n - cap} past its {cap}" for path, n, cap in out if n - cap > SPLIT]:
         raise Handoff("file_size refuses any commit here until a file is split at a seam, which is the PR author's: " + "; ".join(over))
