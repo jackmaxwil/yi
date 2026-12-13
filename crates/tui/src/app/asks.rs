@@ -2,6 +2,7 @@ use serde_json::Value;
 use yi_types::subagent::ChildFlag;
 
 use super::App;
+use crate::app::Bottom;
 use crate::cell::{Cell, TaskStatus};
 
 #[derive(Debug, Clone)]
@@ -71,7 +72,8 @@ impl App {
         Some((at.saturating_add(1), row.label.as_str().to_owned()))
     }
 
-    /// The live children as the table lists them: every child not yet landed in scrollback.
+    /// The children the table lists: every child the session still holds, ended or not, so a
+    /// finished one keeps a row a mouse can open.
     pub(crate) fn roster(&self) -> Vec<crate::roster::Child<'_>> {
         let now = self.clock.now();
         let mut children = Vec::new();
@@ -79,7 +81,7 @@ impl App {
             let Some(state) = self
                 .tasks
                 .get(id)
-                .filter(|_| !self.committed_tasks.contains(id))
+                .filter(|_| !self.retired_tasks.contains(id))
             else {
                 continue;
             };
@@ -127,6 +129,30 @@ impl App {
             None => {}
         }
         self.scheduler.request();
+    }
+
+    /// Enter on a picked row, for a host that opens the child itself instead of focusing it.
+    /// Invariant: a child that asks keeps the draft, so it never opens a pane.
+    pub fn open_picked_child(&mut self) -> Option<String> {
+        if !matches!(self.bottom, Some(Bottom::Pick(_))) {
+            return None;
+        }
+        let Some(Bottom::Pick(pick)) = self.bottom.take() else {
+            return None;
+        };
+        let id = pick.picked()?;
+        let asks = self.tasks.get(&id).is_some_and(|state| {
+            let asking = matches!(state.cell.flag, Some(ChildFlag::NeedsYou { .. }));
+            asking && state.cell.status == TaskStatus::Running
+        });
+        if asks {
+            self.reply_pick = Some(id);
+            self.reply_bound = self.reply_target();
+            self.scheduler.request();
+            return None;
+        }
+        self.scheduler.request();
+        Some(id)
     }
 
     pub(crate) fn reply_title(&self) -> Option<String> {
