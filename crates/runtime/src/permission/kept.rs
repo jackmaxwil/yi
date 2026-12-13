@@ -663,4 +663,34 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn yolo_runs_a_compound_that_leaves_the_sandbox_outside()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let made = std::env::temp_dir().join(format!("yi-yolo-sandbox-{}", std::process::id()));
+        std::fs::create_dir_all(&made)?;
+        let cwd = made.canonicalize()?;
+        let sandbox = yi_tools::Sandbox::for_workspace(&cwd, &made.join("home"), None);
+        let events = tokio::sync::broadcast::channel(4).0;
+        let broker = super::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd,
+            Vec::new(),
+            None,
+            events,
+        )
+        .with_sandbox(Some(sandbox));
+        let outcome = broker.allowed_outcome(
+            Some("curl -s https://example.com && echo ok"),
+            None,
+            false,
+            "allowed by yolo mode".to_owned(),
+        )?;
+        std::fs::remove_dir_all(&made)?;
+        assert_eq!(
+            outcome.containment,
+            crate::permission::Containment::Uncontained
+        );
+        Ok(())
+    }
 }

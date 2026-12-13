@@ -296,7 +296,7 @@ impl PermissionBroker {
             reason,
             containment: Containment::Uncontained,
         };
-        let Some(command) = command.filter(|_| self.sandbox.is_some()) else {
+        let Some(command) = command.filter(|_| self.contains()) else {
             return Ok(outside(reason));
         };
         match leaves_sandbox(command, &self.context) {
