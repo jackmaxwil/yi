@@ -86,6 +86,7 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
         include_str!("fixtures/pairing-channel-v2.json"),
         include_str!("fixtures/pairing-channel-v3.json"),
         include_str!("fixtures/pairing-channel-v4.json"),
+        include_str!("fixtures/pairing-channel-v5.json"),
     ] {
         let doc: serde_json::Value = serde_json::from_str(recorded)?;
         let host = NoiseKey::parse(doc["host"]["public"].as_str().unwrap_or_default())?;
@@ -110,7 +111,7 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
         assert_eq!(HOST_RENDEZVOUS_PREFIX, label("hostRendezvousPrefix"));
         assert_eq!(JOIN_OK.as_bytes(), label("joinOk"));
         assert_eq!(JOIN_REFUSED_PREFIX.as_bytes(), label("joinRefusedPrefix"));
-        if doc["version"] == 4 {
+        if doc["version"].as_u64() >= Some(4) {
             assert_eq!(NOISE_PAIR.as_bytes(), label("noisePair"));
             assert_eq!(NOISE_CONNECT.as_bytes(), label("noiseConnect"));
             assert_eq!(
@@ -123,6 +124,37 @@ fn the_recorded_channel_names_the_constants_a_second_client_reads()
             assert_eq!(tag_chars, u64::try_from(TAG_CHARS).ok());
         }
     }
+    Ok(())
+}
+
+/// Dies when a square code's secret is not the fixture's base32 of its 16 bytes, or the link a
+/// host would draw is not the one the fixture's independent generator wrote.
+#[test]
+fn the_v5_square_secret_and_link_are_the_fixtures() -> TestResult {
+    use yi_types::pairing::{PairLink, SQUARE_CHARS};
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pairing-channel-v5.json"))?;
+    let hex = doc["squareRandom"].as_str().ok_or("no squareRandom")?;
+    let byte = |at: usize| {
+        hex.get(at..at + 2)
+            .and_then(|two| u8::from_str_radix(two, 16).ok())
+    };
+    let bytes: Option<Vec<u8>> = (0..32).step_by(2).map(byte).collect();
+    let bytes = <[u8; 16]>::try_from(bytes.ok_or("not hex")?).map_err(|_| "not 16 bytes")?;
+    let code = PairingCode::square(bytes);
+    assert_eq!(Some(code.as_str()), doc["code"].as_str());
+    assert_eq!(
+        code.tag().len(),
+        SQUARE_CHARS,
+        "a square has no public part"
+    );
+    let link = PairLink {
+        code,
+        relay: "relay.example.invalid:7421".to_owned(),
+        host: "forge".to_owned(),
+    };
+    assert_eq!(Some(link.to_string().as_str()), doc["link"].as_str());
+    assert_eq!(PairLink::parse(&link.to_string())?, link);
     Ok(())
 }
 
@@ -147,5 +179,107 @@ fn the_v4_channel_is_what_independent_code_computes() -> TestResult {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok(())
+}
+
+const LINK: &str = "yi://pair/64S36D1N6RVKGE9T7CY3TFHZ80?relay=relay.example.invalid:7421&host=forge";
+
+/// Dies when a link is taken that a host never writes: each row bends one field of a good link,
+/// and the refusal must name that field.
+#[test]
+fn a_link_with_a_malformed_code_relay_or_host_name_is_refused() -> TestResult {
+    use yi_types::pairing::PairLink;
+    let code = "64S36D1N6RVKGE9T7CY3TFHZ80";
+    let with = |from: &str, to: &str| LINK.replacen(from, to, 1);
+    let long_name = format!("host={}", "n".repeat(65));
+    let rows: Vec<(String, &str)> = vec![
+        (with("yi://", "https://"), "does not start yi://pair/"),
+        (
+            with(code, code.get(..25).unwrap_or_default()),
+            "its code is not 26",
+        ),
+        (with(code, &format!("{code}0")), "its code is not 26"),
+        (with(code, &code.to_lowercase()), "its code is not 26"),
+        (with("64S", "U4S"), "its code is not 26"),
+        (format!("yi://pair/{code}"), "names no relay or host"),
+        (with("relay=relay.example.invalid:7421&", ""), "names no relay"),
+        (with(":7421", ""), "its relay is not"),
+        (with(":7421", ":0"), "its relay is not"),
+        (with(":7421", ":65536"), "its relay is not"),
+        (with(":7421", ":x"), "its relay is not"),
+        (with("relay.example.invalid", ""), "its relay is not"),
+        (with("relay.example.invalid", "relay%20lan"), "its relay is not"),
+        (with("relay.example.invalid", "a/b"), "its relay is not"),
+        (with("&host=forge", ""), "names no host"),
+        (with("host=forge", "host="), "its host name is not"),
+        (with("host=forge", &long_name), "its host name is not"),
+        (with("forge", "for%0Age"), "its host name is not"),
+        (with("forge", "%FF"), "not UTF-8"),
+        (with("forge", "%G1"), "%-escape is broken"),
+        (with("forge", "%4"), "%-escape is broken"),
+        (format!("{LINK}&relay=other.lan:1"), "names its relay twice"),
+        (format!("{LINK}&x=1"), "a field other than relay and host"),
+        (
+            format!("{LINK}{}", "a".repeat(1024)),
+            "longer than 1024 bytes",
+        ),
+        (with("TFHZ80", "TFHZ81"), "sets bits past the secret's 128"),
+        (with("forge", "for%E2%80%AEge"), "its host name is not"),
+        (with("forge", "%C2%AD"), "its host name is not"),
+        (with("relay.example.invalid", "-"), "its relay is not"),
+        (with("relay.example.invalid", "relay..lan"), "its relay is not"),
+        (with("relay.example.invalid", "-relay.lan"), "its relay is not"),
+        (with(":7421", ":07421"), "its relay is not"),
+        (with(":7421", ":+7421"), "its relay is not"),
+        (with("relay.example.invalid", "%5Bzz%5D"), "its relay is not"),
+        (format!("{LINK}#x"), "#fragment"),
+    ];
+    for (link, why) in rows {
+        let refused = PairLink::parse(&link)
+            .err()
+            .ok_or(format!("taken: {link}"))?;
+        assert!(refused.to_string().contains(why), "{link}: {refused}");
+    }
+    Ok(())
+}
+
+/// A host name at the 64-character limit, in letters a URL escapes, comes back as written.
+#[test]
+fn a_link_carries_a_long_host_name_in_any_script_back_unchanged() -> TestResult {
+    use yi_types::pairing::PairLink;
+    let mut link = PairLink::parse(LINK)?;
+    link.host = format!("Jack’s Mac ✓ {}", "é".repeat(51));
+    assert_eq!(link.host.chars().count(), 64);
+    let written = link.to_string();
+    assert!(written.is_ascii(), "{written}");
+    assert_eq!(PairLink::parse(&written)?, link);
+    let as_json = serde_json::to_string(&link)?;
+    assert_eq!(serde_json::from_str::<PairLink>(&as_json)?, link);
+    Ok(())
+}
+
+/// Recorded from `yi serve --relay` answering `_yi/pair_code {"square": true}`, host renamed
+/// `forge` before it ran; Vision read its rows back as its link when it was recorded.
+#[test]
+fn the_square_answer_a_daemon_wrote_parses_and_writes_back_byte_for_byte() -> TestResult {
+    use yi_types::pairing::PairSquareResult;
+    let recorded = include_str!("fixtures/pair-square-result-v1.json");
+    let answer: PairSquareResult = serde_json::from_str(recorded)?;
+    assert_eq!(answer.link.host, "forge");
+    assert_eq!(answer.link.relay, "relay.localhost:47822");
+    assert_eq!(answer.expires_in_secs, 600);
+    let square = answer.rows.len();
+    assert!(answer.rows.iter().all(|row| row.len() == square));
+    assert_eq!(serde_json::to_string(&answer)?, recorded);
+    Ok(())
+}
+
+/// A relay at a bracketed IPv6 address, as `yi relay [::1]:7421` listens, is a link's relay.
+#[test]
+fn a_link_names_a_relay_at_an_ipv6_address() -> TestResult {
+    use yi_types::pairing::PairLink;
+    let mut link = PairLink::parse(LINK)?;
+    link.relay = "[::1]:7421".to_owned();
+    assert_eq!(PairLink::parse(&link.to_string())?, link);
     Ok(())
 }

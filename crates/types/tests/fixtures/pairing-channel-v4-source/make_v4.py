@@ -1,6 +1,7 @@
-"""Computes pairing-channel-v4.json from its fixed inputs with spake2_ref.py and noise_ref.py,
-none of it from Yi or its crates, after checking both against their published vectors. With
---check it exits non-zero unless the committed fixture equals what it computes."""
+"""Computes pairing-channel-v4.json (a typed code) and, with --v5, pairing-channel-v5.json (a
+square code) from fixed inputs with spake2_ref.py and noise_ref.py, none of it from Yi or its
+crates, after checking both against their published vectors. With --check it exits non-zero
+unless both committed fixtures equal what it computes."""
 import hashlib, hmac, json, os, sys
 
 sys.dont_write_bytecode = True
@@ -8,7 +9,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import noise_ref as nr  # noqa: E402
 import spake2_ref as sp  # noqa: E402
 
-FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pairing-channel-v4.json")
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXTURES = {v: os.path.join(HERE, "..", f"pairing-channel-v{v}.json") for v in (4, 5)}
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def seq(b, n=32):
@@ -18,6 +21,13 @@ def seq(b, n=32):
 def hkdf(salt, ikm, info):
     prk = hmac.new(salt, ikm, hashlib.sha256).digest()
     return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
+
+
+def base32(data):
+    """Five bits to a character, most significant first, zeros after the last bit."""
+    bits = "".join(f"{byte:08b}" for byte in data)
+    bits += "0" * (-len(bits) % 5)
+    return "".join(CROCKFORD[int(bits[at:at + 5], 2)] for at in range(0, len(bits), 5))
 
 
 def compact(value):
@@ -54,8 +64,20 @@ NOTE = (
 )
 
 
-def build():
-    code = "7K4M2P9Q"
+NOTE_V5 = (
+    "Version 4's exchange keyed by a square code's secret in place of a typed code. The secret "
+    "is the 16 random bytes below in Crockford base32, 26 characters, the last carrying three "
+    "bits then two zeros. The SPAKE2 password is all 26 characters, and the relay id is "
+    "HKDF-SHA256 of all 26 (salt 'yi pairing v1', info 'rendezvous'): a square has no public "
+    "tag. Everything else, every refusal included, is version 4's. The link is what the host's "
+    "square code holds: yi://pair/<secret>?relay=<host:port>&host=<name>, each field's bytes "
+    "other than letters, digits and -._~: written %XX."
+)
+
+
+def build(version=4):
+    square = seq(0x31, 16)
+    code = "7K4M2P9Q" if version == 4 else base32(square)
     client, host = seq(0x41), seq(0x61)
     client_random, host_random = seq(0x10, 64), seq(0x50, 64)
     pair_e, connect_e = (seq(0x81), seq(0xA1)), (seq(0xC1), seq(0xE0))
@@ -75,9 +97,9 @@ def build():
                request.encode(), reply.encode())
     connect = [("client", b"\x02" + nr.pub(client)), ("host", b"\x00")]
     connect += list(zip(["client", "host", "client", "host"], kk))
-    return {
-        "version": 4,
-        "note": NOTE,
+    doc = {
+        "version": version,
+        "note": NOTE if version == 4 else NOTE_V5,
         "code": code,
         "client": {"public": nr.pub(client).hex(), "private": client.hex(), "hello": hellos[1]},
         "host": {"public": nr.pub(host).hex(), "private": host.hex(), "hello": hellos[0],
@@ -87,7 +109,8 @@ def build():
             "clientSpakeRandom": client_random.hex(), "hostSpakeRandom": host_random.hex(),
             "spakeAgreed": key_a.hex(),
             "psk": psk.hex(),
-            "rendezvous": hkdf(b"yi pairing v1", code[:3].encode(), b"rendezvous").hex(),
+            "rendezvous": hkdf(b"yi pairing v1", (code[:3] if version == 4 else code).encode(),
+                               b"rendezvous").hex(),
             "frames": framed(pairing),
         },
         "connect": {
@@ -105,16 +128,20 @@ def build():
             "hostRendezvousPrefix": "yi host v1", "joinOk": "ok", "joinRefusedPrefix": "refused ",
         },
     }
+    if version == 5:
+        doc["squareRandom"] = square.hex()
+        doc["link"] = f"yi://pair/{code}?relay=relay.example.invalid:7421&host=forge"
+    return doc
 
 
 if __name__ == "__main__":
     nr.selfcheck()
     sp.selfcheck()
-    doc = build()
     if sys.argv[1:] == ["--check"]:
-        with open(FIXTURE) as committed:
-            if json.load(committed) != doc:
-                sys.exit("pairing-channel-v4.json differs from what make_v4.py computes")
-        print("pairing-channel-v4.json equals what independent code computes")
+        for version, path in FIXTURES.items():
+            with open(path) as committed:
+                if json.load(committed) != build(version):
+                    sys.exit(f"pairing-channel-v{version}.json differs from what make_v4.py computes")
+            print(f"pairing-channel-v{version}.json equals what independent code computes")
     else:
-        print(json.dumps(doc, indent=2))
+        print(json.dumps(build(5 if sys.argv[1:] == ["--v5"] else 4), indent=2))
