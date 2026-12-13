@@ -143,6 +143,12 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn schema(&self) -> Value;
+    /// The table entry the model sees: by default the whole schema, which a tool overrides when
+    /// its parameter prose is served from `yi://tools/<name>` instead.
+    fn table_schema(&self) -> Value {
+        self.schema()
+    }
+
     fn kind(&self) -> ToolKind;
 
     /// The kind this particular call has when the arguments decide it (a read-only shell
@@ -195,6 +201,37 @@ pub trait Tool: Send + Sync {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput;
+}
+
+/// Every `description` below the schema root, gone; every structural key kept, so the provider
+/// still validates the call and the model still sees which keys exist.
+pub fn shape_only(schema: &Value) -> Value {
+    fn strip(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(key, nested)| *key != "description" || !nested.is_string())
+                    .map(|(key, nested)| (key.clone(), strip(nested)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
+            other => other.clone(),
+        }
+    }
+    let Value::Object(map) = schema else {
+        return schema.clone();
+    };
+    Value::Object(
+        map.iter()
+            .map(|(key, value)| {
+                let kept = match key.as_str() {
+                    "description" => value.clone(),
+                    _ => strip(value),
+                };
+                (key.clone(), kept)
+            })
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone)]
