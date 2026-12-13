@@ -512,17 +512,17 @@ mod tests {
         }
     }
 
-    async fn run_connect(
+    /// Host "forge" and the laptop half over one in-memory pipe, as the relay joins them.
+    async fn beside_host<L: std::future::Future>(
         host_home: &Path,
-        laptop_home: &Path,
         pairing: &Pairing,
-        host_key: &NoiseKey,
-    ) -> (Result<Served, String>, Result<DuplexStream, String>) {
+        laptop: impl FnOnce(DuplexStream) -> L,
+    ) -> (Result<Served, String>, L::Output) {
         let (host_end, laptop_end) = tokio::io::duplex(FRAME);
         let forge = named("forge");
         tokio::join!(
             host(host_end, host_home, pairing, &forge),
-            connect(laptop_end, laptop_home, host_key),
+            laptop(laptop_end)
         )
     }
 
@@ -589,21 +589,19 @@ mod tests {
         save_paired(&host_home, &list)?;
         let pairing = Pairing::default();
         let code = pairing.mint()?;
-        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
-        let unpaired = host_home.clone();
-        let laptop_end = BeforeHello {
-            inner: laptop_end,
+        let (unpaired, laptop) = (host_home.clone(), named("laptop"));
+        let hooked = |inner| BeforeHello {
+            inner,
             writes: 0,
             before: Some(move || {
                 let _gone = unpair(&unpaired, "desk");
             }),
         };
-        let (forge, laptop) = (named("forge"), named("laptop"));
-        let (served, _) = tokio::join!(
-            host(host_end, &host_home, &pairing, &forge),
-            pair(laptop_end, &laptop_home, &code, &laptop),
-        );
-        assert!(matches!(served, Ok(Served::Paired(_))));
+        let (served, joined) = beside_host(&host_home, &pairing, |end| {
+            pair(hooked(end), &laptop_home, &code, &laptop)
+        })
+        .await;
+        assert!(matches!(served, Ok(Served::Paired(_))) && joined.is_ok());
         let names: Vec<String> = paired(&host_home)?.clients.into_keys().collect();
         assert_eq!(
             names,
@@ -613,7 +611,6 @@ mod tests {
         Ok(())
     }
 
-    /// Both halves of one pairing over an in-memory pipe, as the relay would join them.
     async fn run_pairing(
         host_home: &Path,
         laptop_home: &Path,
@@ -623,12 +620,11 @@ mod tests {
         Result<Served, String>,
         Result<(PairHello, NoiseKey), String>,
     ) {
-        let (host_end, laptop_end) = tokio::io::duplex(FRAME);
-        let (forge, laptop) = (named("forge"), named("laptop"));
-        tokio::join!(
-            host(host_end, host_home, pairing, &forge),
-            pair(laptop_end, laptop_home, typed, &laptop),
-        )
+        let laptop = named("laptop");
+        beside_host(host_home, pairing, |end| {
+            pair(end, laptop_home, typed, &laptop)
+        })
+        .await
     }
 
     #[tokio::test]
@@ -667,7 +663,10 @@ mod tests {
             "the laptop was not told why: {laptop:?}"
         );
         let host_key = keys(&host_home, Side::Daemon)?.public;
-        let (_, joined) = run_connect(&host_home, &laptop_home, &pairing, &host_key).await;
+        let (_, joined) = beside_host(&host_home, &pairing, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         assert!(matches!(joined, Err(ref why) if why.contains("paired.json")));
         assert_eq!(
             std::fs::read_to_string(&path)?,
@@ -732,7 +731,10 @@ mod tests {
         let (host_home, laptop_home) = (home("kk-host")?, home("kk-laptop")?);
         let host_key = keys(&host_home, Side::Daemon)?.public;
         let pairing = Pairing::default();
-        let (served, joined) = run_connect(&host_home, &laptop_home, &pairing, &host_key).await;
+        let (served, joined) = beside_host(&host_home, &pairing, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         assert!(
             matches!(served, Err(ref why) if why.contains("not paired")),
             "a stranger's key was admitted"
@@ -742,7 +744,10 @@ mod tests {
         let code = pairing.mint()?;
         let (paired_now, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
         assert!(paired_now.is_ok());
-        let (served, joined) = run_connect(&host_home, &laptop_home, &pairing, &host_key).await;
+        let (served, joined) = beside_host(&host_home, &pairing, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         let (Ok(Served::Admitted(name, mut at_host)), Ok(mut at_laptop)) = (served, joined) else {
             return Err("a paired key was refused".into());
         };
@@ -753,7 +758,10 @@ mod tests {
         assert_eq!(&line, b"{\"jsonrpc\":\"2.0\"}\n");
 
         assert!(unpair(&host_home, "laptop")?);
-        let (served, _) = run_connect(&host_home, &laptop_home, &pairing, &host_key).await;
+        let (served, _) = beside_host(&host_home, &pairing, |end| {
+            connect(end, &laptop_home, &host_key)
+        })
+        .await;
         assert!(served.is_err(), "an unpaired client still connected");
         Ok(())
     }
