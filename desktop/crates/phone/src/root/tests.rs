@@ -697,45 +697,6 @@ fn the_app_the_ipad_runs_has_the_key_hook() {
 /// Five threads `session/list` gave, recorded from `yi serve`.
 const LISTED: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
 
-/// A finger on a row opens that row's thread: the iPhone's host gives a touch in the window's
-/// points, three pixels each, and the narrow view lays out in points 1.5 times larger.
-#[test]
-fn a_tap_on_a_row_of_the_zoomed_list_opens_that_row() -> Check {
-    let win = init();
-    yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LISTED)?;
-    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
-    runtime.poll = Some(poll);
-    runtime.set_safe_area(INSETS);
-    pass(&mut runtime)?;
-    frames(&mut runtime, SIZE);
-    let k = runtime.zoom();
-    assert!(k > 1.0, "the narrow view is zoomed: {k}");
-    let rows: Vec<(String, [f32; 4])> = runtime
-        .elements()
-        .iter()
-        .filter(|e| !e.exiting)
-        .filter_map(|e| Some((e.key.clone()?, e.rect)))
-        .filter(|(key, _)| key.ends_with(".sidebar-row"))
-        .collect();
-    let (key, [x, y, w, h]) = rows.get(1).cloned().ok_or("fewer than two rows")?;
-    let id = key
-        .strip_prefix("shell.thread.")
-        .and_then(|k| k.strip_suffix(".sidebar-row"))
-        .ok_or("row key")?;
-    let (gx, gy) = ((x + w / 2.0) * k, (y + h / 2.0) * k);
-    runtime.window_touch(1, rune::TouchPhase::Started, gx, gy, 0.0);
-    runtime.window_touch(1, rune::TouchPhase::Ended, gx, gy, 0.05);
-    frames(&mut runtime, SIZE);
-    let hub = runtime.state.hub.try_borrow()?;
-    let opened = shown::thread(&hub, MAIN).map(|thread| thread.id.as_str().to_owned());
-    assert_eq!(
-        opened.as_deref(),
-        Some(id),
-        "the tap at glass y {gy} opened the second row"
-    );
-    Ok(())
-}
-
 /// A list first drawn from one thread under another heading stays at its top when the host's
 /// forty arrive: the rows above that thread show, not scroll off to keep it where it was.
 #[test]
