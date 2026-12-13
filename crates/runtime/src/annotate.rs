@@ -123,6 +123,18 @@ pub(crate) fn findings(entries: &[Entry]) -> Vec<String> {
     .collect()
 }
 
+pub(crate) fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": KINDS},
+            "call": {"type": "string", "description": "pin, discard, optional on finding: part of the earlier call"},
+            "note": {"type": "string", "description": "finding: the fact, at most 280 chars"}
+        },
+        "required": ["kind"]
+    })
+}
+
 impl Tool for AnnotateTool {
     fn name(&self) -> &str {
         "annotate"
@@ -133,15 +145,11 @@ impl Tool for AnnotateTool {
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "kind": {"type": "string", "enum": KINDS},
-                "call": {"type": "string", "description": "pin, discard, optional on finding: part of the earlier call"},
-                "note": {"type": "string", "description": "finding: the fact, at most 280 chars"}
-            },
-            "required": ["kind"]
-        })
+        schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {
