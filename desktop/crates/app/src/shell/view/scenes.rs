@@ -31,6 +31,8 @@ const EMPTY: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl"
 const ASKS: &str = include_str!("../../../../../fixtures/wire/child-ask.jsonl");
 /// A real server's turn whose replies read from cache, ending on a question, then its answer.
 const CACHED: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
+/// A real server's turn of eight tool calls, a long `git … && printf …` command first.
+const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -145,6 +147,11 @@ pub const SCENES: &[Scene] = &[
         setup: phone_all_fed,
     },
     Scene {
+        name: "shell/narrow-tools",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_tools,
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,
@@ -221,6 +228,18 @@ fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
     hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, 0.0)));
+}
+
+/// A real recording in a phone's window, the session it made shown.
+fn recorded_on_phone(hub: &mut Hub, recording: &str) {
+    crate::root::blank(hub, MAIN);
+    let _ = play(&mut hub.model, recording);
+    let thread = hub.model.wire.threads.keys().next().cloned();
+    narrowed(hub, thread);
+}
+
+fn phone_tools(hub: &mut Hub) {
+    recorded_on_phone(hub, TOOLS);
 }
 
 /// The mockup's session in a phone's window: its chat, with the command it waits on.

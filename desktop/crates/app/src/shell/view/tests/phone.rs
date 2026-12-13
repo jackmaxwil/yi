@@ -49,6 +49,11 @@ fn phone(recording: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
 
 /// [`phone`] over the first `to` lines of the recording.
 fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
+    phone_at(recording, to, SIZE)
+}
+
+/// [`phone_to`] in a window of `size`.
+fn phone_at(recording: &str, to: usize, size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
     let win = root::init();
     {
         let mut hub = win.hub.try_borrow_mut()?;
@@ -61,7 +66,7 @@ fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> 
         hub.stage = Stage::View(yd_panes::compact::view);
         narrow::set(&mut hub, root::MAIN, true);
     }
-    let mut runtime = Runtime::new(win, root::view, SIZE, Env::new(true, 1.0));
+    let mut runtime = Runtime::new(win, root::view, size, Env::new(true, 1.0));
     runtime.poll = Some(root::poll);
     runtime.on_key = Some(root::on_key);
     rest(&mut runtime);
@@ -367,5 +372,71 @@ fn fill_said_of_the_pane_that_fills_a_narrow_window_does_nothing() -> Check {
     let chat = filling(&runtime)?.ok_or("nothing fills")?;
     runtime.update(move |win, tx| act(win, tx, Act::Fill(chat)));
     assert_eq!(filling(&runtime)?, Some(chat));
+    Ok(())
+}
+
+/// The iPhone 17 Pro the owner read real sessions on, 402 points wide.
+const PRO: (f32, f32) = (402.0, 874.0);
+
+fn recording(name: &str) -> Result<&'static str, Box<dyn Error>> {
+    let found = RECORDED.iter().find(|(named, _)| *named == name);
+    Ok(found.ok_or_else(|| format!("no recording {name}"))?.1)
+}
+
+/// The live element whose key ends with `ends`.
+fn ending<'a>(shown: &'a [ElementInfo], ends: &str) -> Option<&'a ElementInfo> {
+    let live = shown.iter().filter(|e| !e.exiting);
+    live.into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(ends)))
+}
+
+/// Dies with the real `git … && printf …` command drawn 97 points wide beside a 95-point
+/// result, the verb and the result columns sized for a Mac: the command takes the row first.
+#[test]
+fn a_phones_tool_row_gives_the_command_its_room_before_the_result() -> Check {
+    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let row = ending(&shown, ".step.t1").ok_or("no row for the git command")?;
+    let command = ending(&shown, ".step.t1.target").ok_or("no command")?;
+    let room = row.rect[0] + row.rect[2] - command.rect[0];
+    assert!(
+        command.rect[2] >= room - 14.0,
+        "the command has {:?} of the {room} after the icon",
+        command.rect
+    );
+    // The short command fits, so its result keeps its room beside it.
+    let short = ending(&shown, ".step.t8.target").ok_or("no git diff row")?;
+    let result = row_text(&shown, &row_key(&shown, ".step.t8")?)?;
+    assert_eq!(short.text.as_deref(), Some("git diff"));
+    assert!(
+        result.contains("git diff") && result.len() > "git diff".len(),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+fn row_key(shown: &[ElementInfo], ends: &str) -> Result<String, Box<dyn Error>> {
+    let row = ending(shown, ends).ok_or_else(|| format!("no {ends}"))?;
+    Ok(row.key.clone().unwrap_or_default())
+}
+
+/// Dies with `Ran`, `Read` and `Edited` drawn beside their icons: the icon says the verb, the
+/// row's label still says it to a screen reader, and a tool with no icon keeps its name.
+#[test]
+fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() -> Check {
+    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    for (step, said) in [
+        ("t1", "Open Ran"),
+        ("t2", "Open Read"),
+        ("t7", "Open Edited"),
+    ] {
+        let row = ending(&shown, &format!(".step.{step}")).ok_or("no row")?;
+        assert_eq!(row.label.as_deref(), Some(said));
+        let verb = ending(&shown, &format!(".step.{step}.verb"));
+        assert!(verb.is_none(), "{step} draws {:?}", verb.map(|v| &v.text));
+    }
+    let named = ending(&shown, ".step.t4.verb").ok_or("ipython lost its name")?;
+    assert_eq!(named.text.as_deref(), Some("ipython"));
     Ok(())
 }
