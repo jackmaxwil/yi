@@ -1,4 +1,6 @@
 ---
+version: 0.1447.0
+decisions: D872
 issue: Refs #2682
 shares: #2705 deferred tool schemas build on the session-tools branch; this PR does not rework its lines
 shares: #2726 deferred tool schemas share the runtime tool table with the rewind changes

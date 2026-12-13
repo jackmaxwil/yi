@@ -13,9 +13,7 @@ pub fn random_bytes(count: usize) -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+pub use yi_types::pairing::hex;
 
 pub struct Pkce {
     pub verifier: String,

@@ -666,7 +666,7 @@ pub(super) fn parse_from(
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
             Long("accept-kernel-loss") => accept_kernel_loss = true,
-            Long("adopt") => adopt = true,
+            Long(flag @ ("adopt" | "relay")) => adopt |= flag == "adopt",
             Long("socket") => socket = Some(parser.value()?.string()?),
             Long("on") => on = Some(parser.value()?.string()?),
             Long("headless") => headless = true,
