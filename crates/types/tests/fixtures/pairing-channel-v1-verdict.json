@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 1,
   "note": "One pairing and one connect, recorded from yi's own channel code with every random input fixed. Frames are the bytes after each frame's big-endian u16 length, in the order they crossed the wire. Pairing is Noise_XXpsk3 with the psk from HKDF-SHA256 of the code; connect is Noise_KK with prologue 'yi kk v1' then the client public key. Pairing's sixth and seventh frames are the hellos, as JSON in Noise transport messages, and its last frame is the host's verdict, an empty Noise transport message sent after the host saved the client's pin; the connect request and reply are plaintext each way.",
   "code": "7K4M2P9QXRB2T6H",
   "client": {
