@@ -17,12 +17,14 @@ use yd_core::wire::client::{Client, Config, UnixLink};
 use yd_sources::browser::decoded;
 use yd_sources::pty::Screen;
 
-use super::{Check, Host, SESSION};
-use crate::far;
+use super::{Check, FILES_RECORDED, Host};
+use crate::start::far;
 
 /// Written by `tools/fixtures/far_terminal.py` against `yi serve` on `faux/faux-1`.
-const RECORDED: &str = include_str!("../../../../../fixtures/wire/far-terminal.jsonl");
+const RECORDED: &str = include_str!("../../../../../../fixtures/wire/far-terminal.jsonl");
 const TAB: u32 = 3;
+/// The session the terminal recording was made on.
+const SESSION: &str = "01a2b0f4-7c1e-7d55-9a41-3f6c2d9e8b10";
 
 /// The recorded host's frames; the device that recorded them named its shell as this tab does.
 fn recorded() -> Result<Vec<(bool, Value)>, serde_json::Error> {
@@ -127,9 +129,7 @@ impl Drop for Tab {
 
 fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Error>> {
     let (heard, said) = channel();
-    let hello = Host::recorded(Path::new("/nowhere"), Some("studio"))?
-        .0
-        .hello;
+    let hello = Host::recorded(FILES_RECORDED, Path::new("/nowhere"), Some("studio"))?.hello;
     let host = Shelled {
         hello,
         frames: recorded()?,
@@ -327,7 +327,7 @@ fn the_hosts_gap_and_this_clients_own_drop_are_each_said_as_what_they_are() -> C
     let out = sender.feed(TERMINAL.instance(TAB));
     let (drawn, ended) = (AtomicU64::new(0), AtomicBool::new(false));
     let frame = serde_json::json!({"terminalId": "tab-3", "seq": 100, "data": "", "gap": 60});
-    far::draw(&frame, "tab-3", &screen, (&drawn, &ended), &out)?;
+    far::terminal::draw(&frame, "tab-3", &screen, (&drawn, &ended), &out)?;
     let shown = screen.text();
     let kept = "[… 60 bytes of output were not kept: the host keeps a terminal's last 256 KiB";
     let dropped = "[… 40 bytes of output were dropped here: this client fell more than 256 frames";

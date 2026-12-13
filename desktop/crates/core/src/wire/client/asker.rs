@@ -124,7 +124,8 @@ impl Asker {
     }
 }
 
-/// One call sent and not yet answered. Dropping it gives the call up; a late answer is dropped.
+/// One call sent and not yet answered. Dropping it gives the call up: a late answer falls to the
+/// model, which has no record of the call and ignores it.
 #[derive(Debug)]
 pub struct Pending {
     id: RequestId,

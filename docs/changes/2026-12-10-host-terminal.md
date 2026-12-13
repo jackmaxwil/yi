@@ -58,7 +58,7 @@ can attach to a session by resuming it.
   it, and the shell then failed with "yi __pty: Operation not permitted (os error 1)".
 - A window size or any other param the verb cannot read is refused for what it is:
   "_yi/pty_resize cannot read its params: invalid type: string "wide", expected u16".
-- On the phone, a terminal tab joined to a far host is that host's shell: `yi-phone::far::terminal`
+- On the phone, a terminal tab joined to a far host is that host's shell: `yi-phone::start::far::terminal`
   answers the terminal feed's asks by calling the host, draws the frames into the tab's own
   screen, and names the shell `tab-<n>`, so the same tab on another device joined to the session
   is the same shell. It opens again every five seconds to read on, since a new

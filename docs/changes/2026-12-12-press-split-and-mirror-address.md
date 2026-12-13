@@ -1,4 +1,5 @@
 ---
+version: 0.1443.0
 shares: #2908 its cut rows and this repair both edit crates/console/src/app/mouse.rs, at different functions
 shares: #2911 its docs quote a work address, so it also edits scripts/mirror/replace.txt
 shares: #2920 its child pane adds a press arm and this repair moves the block that runs after the dispatch

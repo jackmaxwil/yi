@@ -1,18 +1,21 @@
 //! Joining a host: the inbox, the wire client over a link, and the sink that carries effects.
 
+pub mod far;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
 use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL};
-use yd_core::ids::{FeedId, ThreadId};
+use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
@@ -22,8 +25,8 @@ use yd_ui::shown;
 use yd_ui::term::view::state::Shells;
 use yd_ui::win::{Hub, Win, dispatch};
 
+use crate::cache;
 use crate::root::MAIN;
-use crate::{cache, far};
 
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
@@ -48,8 +51,14 @@ pub struct Running {
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
     inbox: Sender,
     hub: Weak<RefCell<Hub>>,
-    /// Whether the shown thread was running at the last settle, so its turn's end is seen.
-    busy: bool,
+    /// The folder last sent to the far sources: a session shown in it sends no new one.
+    root: Option<PathBuf>,
+    /// The last writing tool end the far feeds were read for, as [`yd_core::reduce::turns::ToolCall::order`] counts:
+    /// one that ends later reads them again, whatever clock stamped it.
+    read_at: u64,
+    /// When the link last came up, and whether it fell since: its coming back reads the far
+    /// feeds again, while its first coming up finds no source to read.
+    up: (Option<Millis>, bool),
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -121,7 +130,9 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         sources: HashMap::new(),
         inbox: sender.clone(),
         hub: Rc::downgrade(&win.hub),
-        busy: false,
+        root: None,
+        read_at: 0,
+        up: (None, false),
     };
     let config = Config {
         link,
@@ -151,24 +162,17 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     }
 }
 
-/// Steps what the sink could not step itself, and reads the far feeds again when the window
-/// shows another session or the shown one's turn ends; true when there was anything to step.
+/// Steps what the sink could not step itself, and reads the far feeds again when they went
+/// stale; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
-    let (running, busy) = match win.hub.try_borrow() {
-        Ok(hub) => {
-            let thread = shown::thread(&hub, MAIN);
-            let busy = thread.is_some_and(|thread| !matches!(thread.state, Run::Idle { .. }));
-            (
-                hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
-                busy,
-            )
-        }
-        Err(_) => (None, false),
+    let running = match win.hub.try_borrow() {
+        Ok(hub) => hub.panes.get::<Started>(None).and_then(|s| s.0.clone()),
+        Err(_) => None,
     };
     if let Some(run) = &running
         && let Ok(mut run) = run.try_borrow_mut()
     {
-        run.follow(busy);
+        run.follow();
     }
     let pending = running
         .and_then(|run| Some(std::mem::take(&mut run.try_borrow_mut().ok()?.pending)))
@@ -209,8 +213,12 @@ impl Running {
     /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder is the
     /// shown thread's, so its session is the one whose files the host is asked for from then on.
     fn ask(&mut self, host: far::Host, feed: FeedId, run: far::Source, ask: SourceCmd) {
-        if let SourceCmd::Root(_) = &ask {
-            host.aim(self.shown());
+        if let SourceCmd::Root(folder) = &ask {
+            let (session, wrote) = self.shown();
+            if host.aim(session) {
+                self.read_at = wrote;
+            }
+            self.root = Some(folder.clone());
         }
         if ask == SourceCmd::Close {
             self.sources.remove(&feed);
@@ -275,12 +283,20 @@ impl Running {
         })
     }
 
-    /// The thread the window shows; none in New chat, whose folder has no session yet.
-    fn shown(&self) -> Option<ThreadId> {
-        let hub = self.hub.upgrade()?;
-        let hub = hub.try_borrow().ok()?;
-        let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN))?;
-        Some(thread.id.clone())
+    /// The thread the window shows, none in New chat, whose folder has no session yet; and its
+    /// last writing tool end.
+    fn shown(&self) -> (Option<ThreadId>, u64) {
+        let Some(hub) = self.hub.upgrade() else {
+            return (None, 0);
+        };
+        let Ok(hub) = hub.try_borrow() else {
+            return (None, 0);
+        };
+        let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
+        (
+            thread.map(|t| t.id.clone()),
+            thread.map_or(0, |t| t.transcript.wrote),
+        )
     }
 
     fn fail(&mut self, feed: FeedId, why: String) {
@@ -288,15 +304,51 @@ impl Running {
         self.pending.push(Msg::Feed(feed, status));
     }
 
-    /// Reads the far feeds again for a session newly shown in the same folder, which sent no new
-    /// folder, and once the shown session's turn ends, for what the turn changed.
-    fn follow(&mut self, busy: bool) {
-        let ended = std::mem::replace(&mut self.busy, busy) && !busy;
-        let moved = self
-            .host
-            .as_ref()
-            .is_some_and(|host| host.aim(self.shown()));
-        if ended || moved {
+    /// Reads the far feeds again after a writing turn, a link back up, or a session shown in the
+    /// folder they read; a session in another folder waits for that folder, so it walks once.
+    fn follow(&mut self) {
+        let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
+            return;
+        };
+        let (session, here, wrote, up, last) = {
+            let Ok(hub) = hub.try_borrow() else {
+                return;
+            };
+            let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
+            let root = self.root.as_deref();
+            let here = thread.is_some_and(|t| {
+                let folders = [shown::works_in(&hub, t), t.cwd.as_str()];
+                folders.iter().any(|folder| Some(Path::new(folder)) == root)
+            });
+            let up = match hub.model.wire.link {
+                State::Up { since, .. } => (Some(since), false),
+                State::Down { .. } => (None, true),
+                State::Starting => (None, false),
+            };
+            let id = thread.map(|thread| thread.id.clone());
+            let idle = thread.filter(|thread| matches!(thread.state, Run::Idle { .. }));
+            (
+                id,
+                here,
+                idle.map(|t| t.transcript.wrote),
+                up,
+                thread.map_or(0, |t| t.transcript.wrote),
+            )
+        };
+        let mut again = false;
+        if host.aim(session) {
+            (self.read_at, again) = (last, here);
+        }
+        if let Some(wrote) = wrote.filter(|wrote| *wrote > self.read_at) {
+            (self.read_at, again) = (wrote, true);
+        }
+        let back = match (self.up, up.0) {
+            ((Some(was), _), Some(now)) => was != now,
+            ((None, fell), Some(_)) => fell,
+            (_, None) => false,
+        };
+        self.up = (up.0, (self.up.1 || up.1) && up.0.is_none());
+        if again || back {
             for feed in [FILES, CHANGES] {
                 if let Some(tx) = self.sources.get(&feed) {
                     tx.try_send(SourceCmd::Refresh).ok();
