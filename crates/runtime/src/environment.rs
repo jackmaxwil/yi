@@ -61,12 +61,22 @@ pub fn tracked(root: &Path, paths: &[String]) -> Vec<bool> {
 }
 
 pub fn branch_diff(root: &Path) -> Option<yi_types::lane::BranchDiff> {
-    branch_diff_capped(root, 4 << 20)
+    branch_diff_of(root, false)
+}
+
+/// `worktree` diffs the base against the working tree: a far client sees the agent's edits
+/// before they are committed, while `/land`'s review keeps to the commits it would push.
+pub fn branch_diff_of(root: &Path, worktree: bool) -> Option<yi_types::lane::BranchDiff> {
+    diffed(root, 4 << 20, worktree)
 }
 
 /// The committed branch only: `/land` pushes commits, so an uncommitted edit is not in it.
 /// `cap` bounds the patch in bytes, and a cut ends it on a whole file with a `[…]` row.
 pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::BranchDiff> {
+    diffed(root, cap, false)
+}
+
+fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::BranchDiff> {
     let git = |args: &[&str]| crate::lane::capture(root, "git", args, PROBE).ok();
     let whole = |args: &[&str]| {
         let label = format!("git {}", args.join(" "));
@@ -86,7 +96,13 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
         .or_else(|| git(&["merge-base", "HEAD", trunk.as_str()]))?
         .trim()
         .to_owned();
-    let numstat = whole(&["diff", "--numstat", &base, "HEAD"])?;
+    let to = if worktree { None } else { Some("HEAD") };
+    let numstat = whole(
+        &["diff", "--numstat", &base]
+            .into_iter()
+            .chain(to)
+            .collect::<Vec<_>>(),
+    )?;
     let listed = if numstat.truncated {
         let head = prefix(&numstat.stdout, cap);
         head.rfind('\n')
@@ -102,7 +118,13 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
                 .map(|(path, added, removed)| (path.to_owned(), added, removed))
         })
         .collect();
-    let mut patch = whole(&["diff", "--no-color", &base, "HEAD"])?.stdout;
+    let mut patch = whole(
+        &["diff", "--no-color", &base]
+            .into_iter()
+            .chain(to)
+            .collect::<Vec<_>>(),
+    )?
+    .stdout;
     if patch.len() > cap {
         // Invariant: a patch line is prefixed, so only a file header starts a line with `diff --git `.
         let head = prefix(&patch, cap);
@@ -115,17 +137,43 @@ pub fn branch_diff_capped(root: &Path, cap: usize) -> Option<yi_types::lane::Bra
             .filter(|line| line.starts_with("diff --git "))
             .count();
         let over = if numstat.truncated { "over " } else { "" };
+        let ran = to.map_or_else(|| base.clone(), |head| format!("{base} {head}"));
         patch = format!(
-            "{head}[… {shown} of {over}{} files shown: the review's patch cap is {cap} bytes; `git diff {base} HEAD` in the lane has the rest]\n",
+            "{head}[… {shown} of {over}{} files shown: the review's patch cap is {cap} bytes; `git diff {ran}` in the lane has the rest]\n",
             files.len()
         );
     }
+    // Invariant: the NUL forms are read whole or not sent; a cut one would misname the last file.
+    let raw = |args: &[&str]| {
+        whole(args)
+            .filter(|out| !out.truncated)
+            .map(|out| out.stdout)
+    };
+    let z = |form: &str| {
+        worktree
+            .then(|| raw(&["diff", form, "-z", &base]))
+            .flatten()
+    };
+    let listing = ["ls-files", "--others", "--exclude-standard"];
+    let untracked = crate::lane::hostgit::capture_named(
+        root,
+        "git ls-files",
+        "git",
+        &listing,
+        PROBE,
+        yi_tools::OUTPUT_CAP,
+        None,
+    );
+    let untracked_cut = untracked.as_ref().map_or(true, |out| out.truncated);
     Some(yi_types::lane::BranchDiff {
         base: base.chars().take(8).collect(),
         files,
         patch,
-        untracked: git(&["ls-files", "--others", "--exclude-standard"])
-            .map_or(0, |listed| listed.lines().count()),
+        untracked: untracked.map_or(0, |out| out.stdout.lines().count()),
+        worktree,
+        numstat_z: z("--numstat"),
+        name_status_z: z("--name-status"),
+        untracked_cut,
     })
 }
 
@@ -136,8 +184,6 @@ fn prefix(text: &str, cap: usize) -> &str {
         .unwrap_or(0);
     text.get(..end).unwrap_or("")
 }
-
-const WRITERS: [&str; 4] = ["bash", "edit", "write", "ipython"];
 
 /// [`git_summary`] read again only once a run starts or a writing tool ends: the model's own
 /// change shows at the next request; a same-tree child's or one made outside Yi, later.
@@ -165,8 +211,7 @@ impl GitSummary {
     /// Whether this event's tool call changed the workspace, which a spec run no longer covers.
     pub fn wrote(event: &AgentEvent) -> bool {
         matches!(event, AgentEvent::ToolExecutionEnd { tool_name, result, .. }
-            if WRITERS.contains(&tool_name.as_str())
-                || result.details.get("applied").and_then(serde_json::Value::as_u64) > Some(0))
+            if yi_types::event::writes(tool_name, &result.details))
     }
 
     /// Invariant: the lock is held across the read, so callers at once run `git status` once.

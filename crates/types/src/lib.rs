@@ -109,6 +109,7 @@ pub mod model;
 pub mod node;
 pub mod notice;
 pub mod oauth;
+pub mod pairing;
 pub mod permission;
 pub mod place_state;
 pub mod plan;
