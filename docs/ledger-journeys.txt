@@ -918,6 +918,17 @@ daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::the_right_code_pins_each_sides_key_on_the_other`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_wrong_code_pins_nothing_on_either_side`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::an_expired_code_is_refused_with_its_reason`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_code_pairs_once_and_its_second_use_is_refused`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::an_unpaired_key_is_refused_before_any_acp_byte_and_a_paired_one_carries_bytes`
+daemon (ACP-router supervisor + worker/root) | `host_pair::after_forget_the_laptop_no_longer_connects_to_that_host`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code`
+daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_connection_from_one_address_is_held_and_a_third_is_refused_by_name`
+daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
+daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
