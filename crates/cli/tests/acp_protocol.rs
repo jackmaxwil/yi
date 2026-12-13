@@ -5192,3 +5192,25 @@ fn config_options_do_not_wait_on_a_dynamic_provider() -> TestResult {
     client.finish()?;
     Ok(())
 }
+
+/// A refused model left a store and its name behind, so the retry was refused for the name
+/// the first attempt took instead of for the model.
+#[test]
+fn a_refused_model_leaves_no_session_and_frees_its_name() -> TestResult {
+    let dir = temp_dir("refused-model-name")?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "nosuch/m1", "--name", "dup"])?;
+    let cwd = dir.display().to_string();
+    for id in ["1", "2"] {
+        let refused = client.request(id, "session/new", json!({"cwd": cwd}))?;
+        let refused = refused.last().ok_or("no session/new response")?;
+        assert_eq!(
+            refused["error"]["message"], "unknown model nosuch/m1 (use provider/id)",
+            "attempt {id}: {refused}"
+        );
+    }
+    let listed = client.request("3", "session/list", json!({"cwd": cwd}))?;
+    let listed = listed.last().ok_or("no session/list response")?;
+    assert_eq!(listed["result"]["sessions"], json!([]), "{listed}");
+    client.finish()?;
+    Ok(())
+}
