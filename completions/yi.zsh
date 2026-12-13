@@ -107,9 +107,8 @@ _yi() {
             case $words[1] in
                 sessions) _values 'subcommand' list show rm ;;
                 host) _values 'subcommand' pair forget connect ;;
-                daemon) _values 'subcommand' pair status unpair ;;
                 worker) _values 'subcommand' replace ;;
-                daemon) _values 'subcommand' send status upgrade remove checkout ;;
+                daemon) _values 'subcommand' pair unpair send status upgrade remove checkout ;;
             esac
             ;;
     esac
