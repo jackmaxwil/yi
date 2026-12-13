@@ -1,4 +1,5 @@
 ---
+version: 0.1464.0
 issue: Refs #2767
 growth: +145 for this change, measured as +286 over the fork less the +141 that #2765 beneath it carries: the console's `Remote` hook with its route event, status-line segment and all-of-stderr hint (86), the cli's `remote_link` probe and `Tailnet` hook (53), and `tailnet::ssh` so the cli needs no yi-tools (6); weighed for deletion: a route polled on a timer (not added: read once per connect), and a probe on every reconnect (not added: a reconnect rides the authenticated ControlMaster connection)
 shares: #2817 the files both change come from #2811 carried beneath this branch, which declares its own sharing; this branch's own edit to shells.rs is the `--on` link (`ssh_link`, `remote_link`, the link `match`), beside no line that branch edits
