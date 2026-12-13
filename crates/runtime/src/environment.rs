@@ -185,8 +185,6 @@ fn prefix(text: &str, cap: usize) -> &str {
     text.get(..end).unwrap_or("")
 }
 
-const WRITERS: [&str; 4] = ["bash", "edit", "write", "ipython"];
-
 /// [`git_summary`] read again only once a run starts or a writing tool ends: the model's own
 /// change shows at the next request; a same-tree child's or one made outside Yi, later.
 pub struct GitSummary {
@@ -213,8 +211,7 @@ impl GitSummary {
     /// Whether this event's tool call changed the workspace, which a spec run no longer covers.
     pub fn wrote(event: &AgentEvent) -> bool {
         matches!(event, AgentEvent::ToolExecutionEnd { tool_name, result, .. }
-            if WRITERS.contains(&tool_name.as_str())
-                || result.details.get("applied").and_then(serde_json::Value::as_u64) > Some(0))
+            if yi_types::event::writes(tool_name, &result.details))
     }
 
     /// Invariant: the lock is held across the read, so callers at once run `git status` once.

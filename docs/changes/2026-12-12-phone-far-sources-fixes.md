@@ -2,8 +2,8 @@
 issue: Closes #2925
 raise: comments +4
 raise: crate acp +2
-raise: crate runtime +48
-raise: crate types +23
+raise: crate runtime +45
+raise: crate types +31
 raise: tests +99
 shares: #2817 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
 shares: #2822 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
@@ -22,6 +22,10 @@ shares: #2931 the phone's start.rs gains the far follow rule and lib.rs is back 
 shares: #2886 desktop/crates/phone/src/far/tests.rs moves to start/far/tests.rs here; that PR's test edits land in the moved file when they meet
 shares: #2934 the phone's start.rs gains the far follow rule and lib.rs is back to main's; acp's lib.rs moves one line of the `_yi/branch_diff` arm, apart from that PR's arms
 shares: #2938 this branch moves desktop/crates/phone/src/far.rs to start/far.rs and adds correlator tests; that PR's far, asker and acp edits sit beside them, carried into start/far.rs when they meet
+shares: #2939 the phone's start.rs gains the far follow rule and lib.rs is back to main's; acp's lib.rs moves one line of the `_yi/branch_diff` arm, apart from that PR's work
+shares: #2940 the phone's start.rs gains the far follow rule and lib.rs is back to main's; acp's lib.rs moves one line of the `_yi/branch_diff` arm, apart from that PR's work
+shares: #2943 the phone's start.rs gains the far follow rule and lib.rs is back to main's; acp's lib.rs moves one line of the `_yi/branch_diff` arm, apart from that PR's work
+shares: #2942 one line of the `_yi/branch_diff` arm in crates/acp/src/lib.rs moves into review.rs, apart from that PR's arms
 ---
 The review fixes for the phone's far Files, Code and Changes (#2884, merged before them).
 
