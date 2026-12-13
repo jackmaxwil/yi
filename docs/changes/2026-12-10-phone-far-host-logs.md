@@ -1,4 +1,6 @@
 ---
+version: 0.1468.0
+decisions: D879
 issue: Closes #2841
 growth: +940 the three addresses are the whole host side (a log reader with a tail cap, a page cap and whole-character pages, a docker row list and a launchctl row list, each cut by one shared function); a tool per address, or a poll of `bash` from the phone, was weighed and lost, since a phone has neither a shell nor a disk of the host's, and deleting the bounds would be silent caps
 raise: crate runtime +918, crate tools +22, tests +559, comments +39
