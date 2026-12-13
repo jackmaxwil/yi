@@ -1,4 +1,5 @@
 ---
+version: 0.1457.0
 issue: Closes #2948
 raise: comments +1, tests +304, crate cli +3, crate console +328, crate runtime +56, crate tui +19
 growth: +322 the pane map and reuse once a hand-off is reported, the scrollback window and its clamped offset, cached picker and image previews; weighed deleting the old per-handoff pane allocation, the live discovery call and the raw image document, and kept the daemon protocol unchanged

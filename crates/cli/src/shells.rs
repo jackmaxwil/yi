@@ -325,7 +325,7 @@ fn workspace_id(root: &std::path::Path) -> Option<String> {
 }
 
 #[cfg(feature = "tui")]
-fn ssh_link(host: &str) -> Vec<std::ffi::OsString> {
+fn ssh_link(host: &str, tailnet: &[String]) -> Vec<std::ffi::OsString> {
     let dir = crate::home().join(".yi/ssh");
     let control = dir.join("%C");
     let mut options = [
@@ -349,11 +349,59 @@ fn ssh_link(host: &str) -> Vec<std::ffi::OsString> {
         ]);
     }
     let mut argv: Vec<std::ffi::OsString> = ["ssh", "-T"].map(Into::into).to_vec();
+    argv.extend(tailnet.iter().map(Into::into));
     for option in options {
         argv.extend(["-o".into(), option.into()]);
     }
     argv.extend(["--", host, "PATH=\"$HOME/.local/bin:$PATH\" exec yi attach"].map(Into::into));
     argv
+}
+
+/// A tailnet peer's link trusts the keys Tailscale lists and bounds the first reply, so a
+/// Tailscale check shows its address instead of a console that never connects.
+#[cfg(feature = "tui")]
+fn remote_link(host: &str) -> Result<yi_console::client::Dial, String> {
+    use yi_runtime::tailnet;
+    let (home, dir) = (crate::home(), crate::home().join(".yi/ssh"));
+    let ssh = tailnet::ssh();
+    let peer = tailnet::hostname(&ssh, host)
+        .zip(tailnet::Status::read(home))
+        .filter(|(target, status)| status.peer(target).is_some());
+    let Some((target, status)) = peer else {
+        return Ok(yi_console::client::Dial::Program(ssh_link(host, &[]), None));
+    };
+    tailnet::probe(ssh, host, Some(&status), &dir, tailnet::FIRST_REPLY)
+        .map_err(|refused| refused.to_string())?;
+    let options = tailnet::ssh_options(&target, Some(&status), &dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+    let peer = Tailnet {
+        name: host.to_owned(),
+        target,
+    };
+    Ok(yi_console::client::Dial::Program(
+        ssh_link(host, &options),
+        Some(std::sync::Arc::new(peer)),
+    ))
+}
+
+#[cfg(feature = "tui")]
+struct Tailnet {
+    name: String,
+    target: String,
+}
+
+#[cfg(feature = "tui")]
+impl yi_console::client::Remote for Tailnet {
+    fn route(&self) -> Option<String> {
+        let status = yi_runtime::tailnet::Status::read(crate::home())?;
+        let route = status.peer(&self.target)?.route()?;
+        Some(format!("{} · {route}", self.name))
+    }
+
+    fn explain(&self, stderr: &str) -> Option<String> {
+        let status = yi_runtime::tailnet::Status::read(crate::home());
+        yi_runtime::tailnet::explain(&self.target, stderr, status.as_ref())
+    }
 }
 
 pub fn run_serve_command(args: &Args) -> i32 {
@@ -615,14 +663,14 @@ pub fn run_console_command(args: &Args) -> i32 {
         None
     };
     let socket = daemon_socket(args);
-    let (remote, root) = match crate::commands::bind::remote(args, |host| {
-        yi_console::client::Dial::Program(ssh_link(host))
-    }) {
+    let refused = std::cell::Cell::new(false);
+    let dial = |host: &str| remote_link(host).inspect_err(|_| refused.set(true));
+    let (remote, root) = match crate::commands::bind::remote(args, dial) {
         Ok(Some((host, path))) => (Some(host), path),
         Ok(None) => (None, effective_cwd(args).display().to_string()),
         Err(why) => {
             eprintln!("error: {why}");
-            return 2;
+            return if refused.get() { 1 } else { 2 };
         }
     };
     let remote = remote.as_deref();
@@ -636,12 +684,17 @@ pub fn run_console_command(args: &Args) -> i32 {
             ensure_daemon(&flags, &socket);
         }) as yi_console::client::RespawnDaemon
     });
+    let link = match remote.map(remote_link) {
+        None => yi_console::client::Dial::Socket(socket.clone()),
+        Some(Ok(link)) => link,
+        Some(Err(said)) => {
+            eprintln!("yi: {said}");
+            return 1;
+        }
+    };
     let due = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let options = yi_console::ConsoleOptions {
-        link: remote.map_or_else(
-            || yi_console::client::Dial::Socket(socket.clone()),
-            |host| yi_console::client::Dial::Program(ssh_link(host)),
-        ),
+        link,
         version: env!("ARCHITECTURE_VERSION").to_owned(),
         update_daemon: remote.map_or_else(
             || "yi update".to_owned(),
