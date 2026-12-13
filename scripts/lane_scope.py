@@ -8,7 +8,6 @@ any word but `skip` as run. The merge queue's candidate is a push, not a pull re
 test on the merged result whatever a PR's own run skipped.
 
     lane_scope.py <lane>        run | skip
-    lane_scope.py --crates <lane>   cargo's package arguments for test or desktop: -p per crate, or --workspace
     lane_scope.py --selfcheck   every rule, then each one disabled in turn
 """
 import os, pathlib, re, shutil, subprocess, sys, tempfile, tomllib
@@ -180,6 +179,25 @@ def scope(lane, base):
     return decide(lane, changed(ROOT, base or "main"))
 
 
+def seed(root):
+    files = {
+        "justfile": "py := `scripts/py.sh`\ntest:\n    scripts/a.sh\nother:\n    scripts/b.py\n",
+        "scripts/a.sh": "scripts/c.py\n", "scripts/c.py": "import os, d  # noqa\n", "scripts/d.py": "", "scripts/b.py": "",
+        "scripts/py.sh": "", "scripts/wrap.sh": "", ".cargo/config.toml": '[build]\nrustc-wrapper = "scripts/wrap.sh"\n',
+        "crates/x/src/lib.rs": 'const A: &str = include_str!("../../../docs/read.md");\nconst B: &str = "docs/sub";\n',
+        "docs/read.md": "", "docs/other.md": "",
+        "Cargo.toml": '[workspace]\nmembers = ["crates/x"]\n[workspace.dependencies]\nu = { path = "crates/u" }\n',
+        "crates/t/Cargo.toml": '[package]\nname = "t"\nversion.workspace = true\n[dependencies]\nu = { workspace = true }\n',
+        "crates/u/Cargo.toml": '[package]\nname = "u"\n', "crates/v/Cargo.toml": '[package]\nname = "v"\n',
+        "desktop/Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n[workspace.dependencies]\nt = { path = "../crates/t" }\n',
+        "desktop/crates/app/Cargo.toml": '[package]\nname = "app"\n[dependencies]\nt = { workspace = true }\n',
+        "desktop/crates/app/build.rs": 'include!("../../../scripts/ver.rs");\n', "scripts/ver.rs": "",
+    }
+    for name, body in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(body)
+
+
 import functools, json  # noqa: E402  kept beside the crate narrowing it serves
 # The test lane's whole workspace runs when the gate's wiring or any workflow changes, whatever crate the PR touched.
 WHOLE = (*MACHINERY, ".forgejo/workflows")
@@ -280,28 +298,19 @@ def crates_selfcheck():
     return bad
 
 
+def crates_refuted():
+    """The crate cases, then each rule disabled in turn, which must fail them."""
+    from unittest import mock
+    errs = crates_selfcheck()
+    for rule, (name, stand_in) in CRATE_REFUTES.items():
+        with mock.patch.object(sys.modules[__name__], name, stand_in):
+            errs += [] if crates_selfcheck() else [f"the crate selfcheck passes with {rule} disabled, so it refutes nothing"]
+    return errs
+
+
 CRATE_REFUTES = {"whole": ("WHOLE", ()), "owners": ("owners", lambda path, crates, root: set()),
                  "dependents": ("dependents", lambda picked, crates: set(picked)), "shared": ("shared", lambda *args: False),
                  "named_in": ("named_in", lambda root, tree: frozenset()), "not_rust": ("NOT_RUST", ())}
-
-
-def seed(root):
-    files = {
-        "justfile": "py := `scripts/py.sh`\ntest:\n    scripts/a.sh\nother:\n    scripts/b.py\n",
-        "scripts/a.sh": "scripts/c.py\n", "scripts/c.py": "import os, d  # noqa\n", "scripts/d.py": "", "scripts/b.py": "",
-        "scripts/py.sh": "", "scripts/wrap.sh": "", ".cargo/config.toml": '[build]\nrustc-wrapper = "scripts/wrap.sh"\n',
-        "crates/x/src/lib.rs": 'const A: &str = include_str!("../../../docs/read.md");\nconst B: &str = "docs/sub";\n',
-        "docs/read.md": "", "docs/other.md": "",
-        "Cargo.toml": '[workspace]\nmembers = ["crates/x"]\n[workspace.dependencies]\nu = { path = "crates/u" }\n',
-        "crates/t/Cargo.toml": '[package]\nname = "t"\nversion.workspace = true\n[dependencies]\nu = { workspace = true }\n',
-        "crates/u/Cargo.toml": '[package]\nname = "u"\n', "crates/v/Cargo.toml": '[package]\nname = "v"\n',
-        "desktop/Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n[workspace.dependencies]\nt = { path = "../crates/t" }\n',
-        "desktop/crates/app/Cargo.toml": '[package]\nname = "app"\n[dependencies]\nt = { workspace = true }\n',
-        "desktop/crates/app/build.rs": 'include!("../../../scripts/ver.rs");\n', "scripts/ver.rs": "",
-    }
-    for name, body in files.items():
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(body)
 
 
 CASES = (
@@ -359,17 +368,6 @@ def selfcheck():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--selfcheck"]:
-        from unittest import mock
-        errs = selfcheck() + crates_selfcheck()
-        for rule, (*where, name, stand_in) in REFUTES.items():
-            with mock.patch.object(where[0] if where else sys.modules[__name__], name, stand_in):
-                errs += [] if selfcheck() else [f"selfcheck passes with the {rule} rule disabled, so it refutes nothing"]
-        for rule, (name, stand_in) in CRATE_REFUTES.items():
-            with mock.patch.object(sys.modules[__name__], name, stand_in):
-                errs += [] if crates_selfcheck() else [f"the crate selfcheck passes with {rule} disabled, so it refutes nothing"]
-        print("\n".join(f"FAIL lane_scope: {err}" for err in errs) or "ok lane_scope selfcheck")
-        sys.exit(1 if errs else 0)
     if sys.argv[1:2] == ["--crates"] and len(sys.argv) == 3:
         try:
             args, why = crate_args(sys.argv[2], os.environ.get("PR_BASE", ""))
@@ -377,6 +375,16 @@ if __name__ == "__main__":
             args, why = "--workspace", f"the crates were unreadable ({type(err).__name__}: {err})"
         print(args)
         sys.exit(print(f"lane_scope: {sys.argv[2]} tests {args}: {why}", file=sys.stderr))
+    if sys.argv[1:] == ["--selfcheck"] and (refuted := crates_refuted()):
+        sys.exit(print("\n".join(f"FAIL lane_scope: {err}" for err in refuted)) or 1)
+    if sys.argv[1:] == ["--selfcheck"]:
+        from unittest import mock
+        errs = selfcheck()
+        for rule, (*where, name, stand_in) in REFUTES.items():
+            with mock.patch.object(where[0] if where else sys.modules[__name__], name, stand_in):
+                errs += [] if selfcheck() else [f"selfcheck passes with the {rule} rule disabled, so it refutes nothing"]
+        print("\n".join(f"FAIL lane_scope: {err}" for err in errs) or "ok lane_scope selfcheck")
+        sys.exit(1 if errs else 0)
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     lane = sys.argv[1]

@@ -4,6 +4,7 @@ shares: #2975 the justfile: this branch edits the test recipe, #2975 the publish
 shares: #2954 the justfile: this branch edits the test recipe, #2954 the guardrails recipe
 shares: #2823 the justfile: this branch edits the test recipe, #2823 the publish recipe
 shares: #2943 desktop/justfile: this branch edits the gate recipe, #2943 the ios-check recipe
+shares: #2986 scripts/lane_scope.py: this branch adds the crate narrowing before CASES and two lines under `__main__`, #2986 the pass reuse after scope(); whichever lands second must record a narrowed test pass so a full run never reuses it
 ---
 A pull request's test lane now tests only the crates it changed and every workspace crate that depends on them, instead of all 17 crates and their 6,123 tests. The desktop lane does the same inside the app's own 7-crate workspace.
 
