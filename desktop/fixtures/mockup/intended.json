@@ -528,5 +528,10 @@
   "pane": "frame 1",
   "size": "sidebar-strip",
   "reason": "the owner's first look (2026-11-16): the sidebar is open or hidden, never folded, so the frame's folded strip is the open tree"
+ },
+ {
+  "pane": "chat",
+  "string": "Opus 5.5 · High",
+  "reason": "the owner, 2026-12-13 (#2961): the composer's model chip marks its effort apart from the name, as `Opus 5.5` and a fainter `High`"
  }
 ]

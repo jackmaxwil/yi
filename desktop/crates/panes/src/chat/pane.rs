@@ -71,6 +71,51 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
+    /// How much of a turn is drawn open, which the composer's plus menu picks.
+    pub view: View,
+}
+
+/// How much of a turn the pane draws open, as the terminal's transcript modes: compact folds
+/// thoughts and steps to their line, reasoning opens the thoughts, verbose every step too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum View {
+    #[default]
+    Compact,
+    Reasoning,
+    Verbose,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::Compact, View::Reasoning, View::Verbose];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Compact => "Compact",
+            View::Reasoning => "Reasoning",
+            View::Verbose => "Verbose",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            View::Compact => "compact",
+            View::Reasoning => "reasoning",
+            View::Verbose => "verbose",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<View> {
+        View::ALL.into_iter().find(|view| view.slug() == slug)
+    }
+
+    /// Whether a thought, or else a step, is drawn open before the reader presses it.
+    pub fn opens(self, thought: bool) -> bool {
+        match self {
+            View::Compact => false,
+            View::Reasoning => thought,
+            View::Verbose => true,
+        }
+    }
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -425,6 +470,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             folded,
             folder: yd_ui::shown::works_in(pane.hub, thread),
             steps,
+            view: chat.map(|chat| chat.view).unwrap_or_default(),
             plans,
             queued: &queued,
             tokens,

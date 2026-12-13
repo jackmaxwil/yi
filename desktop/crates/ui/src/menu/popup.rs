@@ -1,0 +1,47 @@
+//! Rune's pop-up menus drawn in the window, where the platform shows none of its own: iOS
+//! answers [`rune::Tx::popup_menu`] with nothing at once, so a chip's picker never opened there.
+
+use rune::{El, PopupMenuRequest, Tx};
+use rune_kit::{Menu, PopupRowMetrics};
+
+use crate::theme::look::{colour, kit};
+use crate::theme::scale::{HIT, LINE_QUIET, MENU};
+use crate::win::{Hub, Win};
+
+const KEY: &str = "window.popup";
+
+/// The request the window draws, until a pick or a press outside answers it.
+#[derive(Default)]
+struct Open(Option<PopupMenuRequest>);
+
+/// The app's `on_popup_menu` hook: the request is kept for [`layer`] to draw.
+pub fn open(win: &mut Win, request: PopupMenuRequest, _: &mut Tx) {
+    if let Some(open) = win.local.get_mut::<Open>(None) {
+        open.0 = Some(request);
+    }
+}
+
+/// The open menu over the window on the right-click menu's fill; a finger's theme gets rows a
+/// finger's height.
+pub fn layer(win: &Win, hub: &Hub, layer: &mut Vec<El>) {
+    let Some(request) = win.local.get::<Open>(None).and_then(|open| open.0.as_ref()) else {
+        return;
+    };
+    let tokens = &hub.model.tokens;
+    let menu = Menu::from_popup_menu(KEY, request, |win: &mut Win, picked, tx: &mut Tx| {
+        if let Some(open) = win.local.get_mut::<Open>(None) {
+            open.0 = None;
+        }
+        tx.resolve_popup_menu(picked);
+    });
+    let mut look = kit(tokens);
+    let hit = HIT.of(tokens);
+    if hit > 0.0 {
+        let row = PopupRowMetrics::kit(&look);
+        look.metrics.popup_row = Some(PopupRowMetrics { height: hit, ..row });
+    }
+    // Invariant: opaque, edged in a line, so nothing under the menu reads through it.
+    look.c.std_border = colour(LINE_QUIET.of(tokens));
+    let menu = menu.surface_fill(colour(MENU.of(tokens).alpha(1.0)));
+    menu.inner_border(1.0).build_overlay(&look, layer);
+}

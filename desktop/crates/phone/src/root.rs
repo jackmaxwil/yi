@@ -262,5 +262,8 @@ fn spec() -> AppSpec<Win> {
 }
 
 pub fn app() -> App<Win> {
+    // iOS has no native pop-up menu, and a Mac running the phone build draws the phone's.
     App::new(spec())
+        .in_window_popup_menus(true)
+        .on_popup_menu(yd_ui::menu::popup::open)
 }

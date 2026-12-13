@@ -1,0 +1,40 @@
+---
+issue: Closes #2961
+cut: desktop/crates/panes/src/chat/composer.rs | .children(mode.map(|chip| chip.shrink().min_w(HIT.of(self.tokens)))) | the owner, 2026-12-13: the permission mode is a section of the plus menu, not a chip in the pane-size row
+cut: none desktop/crates/app/src/shell/view/scenes.rs
+cut: none desktop/crates/panes/src/chat/composer/image.rs
+cut: none desktop/crates/panes/src/chat/tools.rs
+cut: none desktop/crates/ui/src/menu/command_box.rs
+shares: #2962 messages.rs: that branch drops the Thought word inside `thought`; this one only changes how its caller decides whether it is open
+shares: #2920 messages.rs and pane.rs: that branch adds a child transcript's rows; this one adds a field to `Chat` and `Frame` beside them
+shares: #2908 tools.rs: that branch changes a cut result's press; this one only changes whether a step is drawn open
+shares: #2943 messages.rs and phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
+shares: #2886 phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
+---
+The pane-size composer's row is now a plus button, a short model chip and send, on the phone and in
+Desktop's panes alike. Before this change, an iPhone 17 Pro's 402 points cut the model chip to
+`DeepSeek V4.1 Flash 1017 · mi…` and the mode chip to `y…`.
+
+- The plus button opens one menu: Attach Image, Attach File, the thread's permission modes (the
+  current one checked) and the view: Compact, Reasoning or Verbose. The mode chip is gone from the
+  pane-size row; New chat and the document keep their reading-size row, which has room for it.
+- Attach Image opens the photo library on iOS (`Tx::pick_photos`). The photo is kept in the app's
+  folder, the same way a pasted image is, and attached as a file. Where the system has no photo
+  library, as on the Mac, it opens the file chooser filtered to images.
+- The model chip names the model without a trailing build or date number (`DeepSeek V4.1 Flash`)
+  and marks its effort in a fainter ink after it, `minimal` and `medium` shortened to `min` and
+  `med`. It still opens the model picker.
+- The view is the terminal's transcript modes: Compact folds thoughts and steps to their line,
+  which is how the pane drew them before; Reasoning opens every thought; Verbose opens every thought
+  and every step's command and output. A press still folds or opens one row against the view. The
+  view is the pane's own (`Chat::view`), and the chat pane draws it through one function
+  (`Frame::open`), the same on every client.
+- iOS has no pop-up menu of its own: Rune answers `Tx::popup_menu` there with nothing at once, so
+  the model chip's picker could not open on the phone. The phone app now draws every pop-up request
+  in its window (`yd_ui::menu::popup`, through `rune_kit::Menu::from_popup_menu`), opaque with a
+  line at its edge and finger-tall rows. A headless Desktop run draws its pop-ups the same way,
+  so a scene's picture shows the menu a press opened.
+- Scene `shell/narrow-composer`, 402 by 874, on the options a Yi server sends.
+- What is not reached: an attachment travels as a path the server reads, so a phone paired to a
+  far host attaches a file the host cannot open. Pasted images have the same gap; it needs an
+  upload route.

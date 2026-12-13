@@ -111,8 +111,9 @@ pub struct Frame<'a> {
     pub folded: &'a [u32],
     /// The folder the thread works in, where its commands ran.
     pub folder: &'a str,
-    /// Steps the reader opened.
+    /// Steps the reader pressed: each is drawn the other way from what [`Frame::view`] opens.
     pub steps: &'a [yd_core::reduce::turns::CallId],
+    pub view: crate::chat::pane::View,
     /// Finished plan steps the reader opened, by their row's key.
     pub plans: &'a [String],
     /// Prompts the thread has not taken yet.
@@ -144,6 +145,11 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
+    /// Whether the thought or step `id` is drawn open: as the view opens it, unless pressed.
+    pub fn open(&self, id: &CallId, thought: bool) -> bool {
+        self.view.opens(thought) != self.steps.contains(id)
+    }
+
     pub fn conversation(&self) -> Vec<El> {
         let all = &self.transcript.messages;
         let turns = self.transcript.turns();
@@ -210,7 +216,12 @@ impl Frame<'_> {
             turn.steps,
         );
         what.hash(&mut hasher);
-        let reader = (self.folded.contains(&turn.number), self.plans, self.stamp);
+        let reader = (
+            self.folded.contains(&turn.number),
+            self.plans,
+            self.stamp,
+            self.view,
+        );
         (reader, self.moving, self.folder, self.held).hash(&mut hasher);
         // A thought's open state is keyed by its message index, not by a call.
         let thoughts = self.steps.iter().map(CallId::as_str).filter(|step| {
@@ -349,7 +360,7 @@ impl Frame<'_> {
     }
 
     fn thought(&self, key: &str, id: CallId, words: &str) -> Vec<El> {
-        let open = self.steps.contains(&id);
+        let open = self.open(&id, true);
         thought(self.tokens, self.pane, (key, id), words, open, BODY)
     }
 

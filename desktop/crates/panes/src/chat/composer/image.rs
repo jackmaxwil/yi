@@ -1,5 +1,5 @@
-//! An image pasted into the box becomes an attachment, as Ctrl-V does in the terminal: its PNG
-//! is kept in the app's folder and attached like a file the chooser picked.
+//! An image pasted into the box, or picked from the photo library, becomes an attachment, as
+//! Ctrl-V does in the terminal: it is kept in the app's folder and attached like a chosen file.
 
 use std::collections::hash_map::RandomState;
 use std::fs::OpenOptions;
@@ -8,7 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use rune::ClipboardImage;
+use rune::{ClipboardImage, FileHandle};
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
@@ -39,6 +39,23 @@ pub(super) fn take(win: &mut Win, image: Option<&ClipboardImage>) -> bool {
     let Some(image) = image else {
         return false;
     };
+    let (width, height) = image.size();
+    let label = format!("Pasted image {width}×{height}");
+    kept(win, "pasted", "png", image.png(), label)
+}
+
+/// Attaches a photo the library handed over. Invariant: the library's copy is deleted once its
+/// handle drops, so the bytes are kept in the app's folder as a pasted image's are.
+pub(super) fn picked(win: &mut Win, handle: &FileHandle) -> bool {
+    let Ok(bytes) = handle.read_bytes() else {
+        return false;
+    };
+    let ext = handle.extension().unwrap_or("jpg");
+    kept(win, "picked", ext, &bytes, handle.name().to_owned())
+}
+
+/// Keeps `bytes` under the app's folder and attaches them as the file `label`.
+fn kept(win: &mut Win, dir: &str, ext: &str, bytes: &[u8], label: String) -> bool {
     let folder = {
         let Ok(hub) = win.hub.try_borrow() else {
             return false;
@@ -49,16 +66,14 @@ pub(super) fn take(win: &mut Win, image: Option<&ClipboardImage>) -> bool {
         hub.panes.get::<Disk>(None).and_then(Disk::folder)
     };
     // With no folder of the app's (a scene), there is nowhere the server could read it from.
-    let Some(path) = folder.and_then(|folder| keep(&folder, "pasted", "png", image.png()).ok())
-    else {
+    let Some(path) = folder.and_then(|folder| keep(&folder, dir, ext, bytes).ok()) else {
         return false;
     };
     let Some(address) = path.to_str().and_then(|p| Address::new(Kind::File, p).ok()) else {
         return false;
     };
-    let (width, height) = image.size();
     let thing = Thing {
-        label: format!("Pasted image {width}×{height}"),
+        label,
         address,
         excerpt: None,
     };
