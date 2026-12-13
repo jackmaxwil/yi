@@ -16,7 +16,7 @@ use yd_core::reduce::step::commands::NEW;
 use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::settings::store::SettingsMsg;
-use yd_core::settings::store::bar::{BAR, Bar, SLOTS};
+use yd_core::settings::store::bar::{BAR, Bar, PINNED, SLOTS};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::icon_of;
 use yd_ui::grid_view::view::narrow::{self, One, Screen};
@@ -85,7 +85,7 @@ fn record(win: &Win, kind: PaneKind) {
         return;
     }
     let mut bar = Bar::read(&hub.model.settings);
-    bar.used_where(kind, |kind| offered(&hub, win.window, kind));
+    bar.used(kind);
     let key = SettingKey::new(BAR);
     let set = SettingsMsg::Set(key.clone(), Some(bar.value()));
     yd_core::msg::step(&mut hub.model, Msg::Settings(set));
@@ -133,8 +133,8 @@ impl Look<'_> {
     /// The panels between Chat and All the bar holds and this host offers, left to right.
     fn slots(&self) -> Vec<PaneKind> {
         let held = Bar::read(&self.hub.model.settings).kinds();
-        let offered = |kind: &PaneKind| offered(self.hub, self.window, *kind);
-        held.into_iter().flatten().filter(offered).collect()
+        let kept = |kind: &PaneKind| PINNED.contains(kind) || offered(self.hub, self.window, *kind);
+        held.into_iter().flatten().filter(kept).collect()
     }
 
     /// Whether a pane of `kind` in this window has not been drawn since it arrived or was
