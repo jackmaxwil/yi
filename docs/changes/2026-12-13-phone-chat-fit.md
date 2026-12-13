@@ -5,6 +5,8 @@ shares: #2943 its step.rs hunks are the pairing replies; this branch changes onl
 shares: #2920 it adds the child-transcript pane's folds to threads.rs and turns.rs; this branch adds one `Fact` variant and its arm, and one check in `Thread::event`
 shares: #2911 it reconciles the final answer in turns.rs; this branch adds one `Fact` variant and returns it from `absorb`'s message arm
 shares: #2908 it adds one line to the result's press in tools.rs; this branch changes the row's verb and widths
+shares: #2928 panes/src/lib.rs comes from #2867, the base this branch stands on; this branch does not edit it
+shares: #2886 phone/src/root.rs and its tests come from #2867, the base this branch stands on; this branch does not edit them
 cut: desktop/crates/panes/src/chat/tools.rs | let aimed = row().grow(1.0).min_w(60.0).gap(6.0).center_y(); | a grown command had no width of its own and got only what the preview left; the preview grows instead
 cut: none desktop/crates/app/src/shell/view/scenes.rs
 cut: none desktop/crates/panes/src/thread_list.rs
