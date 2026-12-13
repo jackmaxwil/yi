@@ -136,6 +136,37 @@ fn a_dropped_client_is_no_longer_watched() {
     assert!(lock(&shared.state).watchers.is_empty());
 }
 
+/// Dies with clients that stopped reading taxing their shell: every wake copied a frame per
+/// held-back client, under the lock the shell's reader takes, and threw it away.
+#[test]
+fn a_held_back_client_costs_a_wake_no_copy_of_its_output() -> Check {
+    let (shared, _first, _lines) = watched(RING, 0, 64);
+    let mut sinks = Vec::new();
+    for client in 0..64 {
+        let (sink, lines) = mpsc::channel(64);
+        for _ in 0..QUEUED {
+            sink.try_send(String::new())
+                .map_err(|error| error.to_string())?;
+        }
+        lock(&shared.state).watchers.push(Watcher {
+            client,
+            sink: sink.downgrade(),
+            at: 0,
+            told_end: false,
+        });
+        sinks.push((sink, lines));
+    }
+    let named = key("s", "t1");
+    flush(&shared, &named);
+    let started = std::time::Instant::now();
+    for _ in 0..200 {
+        assert!(flush(&shared, &named).0, "the held-back clients are behind");
+    }
+    let spent = started.elapsed();
+    assert!(spent < std::time::Duration::from_millis(250), "{spent:?}");
+    Ok(())
+}
+
 /// What `client` is answered for one verb on the session `loose`, with `extra` in its params.
 fn asked(sup: &mut Supervisor, client: u64, method: &str, extra: Value) -> Result<Value, String> {
     let (sink, mut seen) = mpsc::channel(8);

@@ -13,7 +13,7 @@ pub struct NoiseKey(pub [u8; 32]);
 impl NoiseKey {
     #[must_use]
     pub fn hex(&self) -> String {
-        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+        crate::encoding::hex(&self.0)
     }
 
     pub fn parse(hex: &str) -> Result<Self, PairingError> {

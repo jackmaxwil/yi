@@ -1,8 +1,8 @@
 ---
 issue: Closes #2842
 decision: a paired device may run a shell on the host: a client attached to a session, a paired device or one on the host's own socket, opens the person's own login shell in that session's folder with `_yi/pty_open`, outside the agent's sandbox and out of the agent's reach, and every client attached to the session shares its shell of one name | the owner wants every panel on the phone, a phone cannot run `ssh -t`, and a shell started on the laptop should be picked up on the phone; what bounds a paired device is the pairing: a pinned key the host admitted by a typed code, and `yi daemon unpair`, which cuts that device's connections and leaves the shared shells to the clients still using them; a client with no origin record is refused, a session holds four shells and the host thirty-two, and a session's end or the daemon's stop kills every process of a shell's session | delete `crates/acp/src/daemon/pty.rs` and its one dispatch line; no stored shape depends on it
-growth: +1119 the daemon's terminal (pty.rs: the PTY pair, the ring and its sender, the gate, the four verbs, the two caps, the wait that sees a shell leave, the walk of the process list that ends a shell's whole session, base64 in), three wire shapes and their method names; weighed for deletion: hosting it in the worker as the plan drew it (refused, only the daemon knows a client's origin and attachment, and a worker swap would take the shell), a base64 decoder crate (refused, twenty-five lines against a new edge in yi-acp; the encoder is yi-types' own), separate params per verb (one shape serves the four), a shell per device with its own cap and an end at unpairing (built in review, then cut by the owner: a shell is shared), and #2801's client-side "off when far" notices, which are not on main to delete
-raise: crate acp +1054, crate cli +7, crate types +66, tests +619, comments +85
+growth: +1200 the daemon's terminal (pty.rs: the PTY pair, the ring and its sender, the gate, the four verbs, the two caps, the wait that sees a shell leave, the walk of the process list that ends a shell's whole session, base64 in), three wire shapes and their method names; weighed for deletion: hosting it in the worker as the plan drew it (refused, only the daemon knows a client's origin and attachment, and a worker swap would take the shell), a base64 decoder crate (refused, twenty-five lines against a new edge in yi-acp; the encoder is yi-types' own), separate params per verb (one shape serves the four), a shell per device with its own cap and an end at unpairing (built in review, then cut by the owner: a shell is shared), and #2801's client-side "off when far" notices, which are not on main to delete
+raise: crate acp +1129, crate cli +7, crate types +72, tests +669, comments +87
 shares: #2865 its stack (#2822, #2817) is merged into this branch; the merge resolves that stack against main in daemon.rs, commands.rs, host.rs, config.rs, settings.rs, the completions and cli.md, and the daemon's terminal is one dispatch line beside its `_yi/unpair` route
 shares: #2822 it stands on #2817 and carries the same relay and pairing files
 shares: #2817 main and its branch each added a `hosts` row to crates/types/src/settings.json and docs/reference/config.md and a `daemon` verb; this branch keeps one of each, which #2817 owes when it merges main
@@ -73,6 +73,12 @@ can attach to a session by resuming it.
   person on a far host yet: the tab opens a plain shell.
 - Desktop's wire client hands a notification to a source that asked to hear its method
   (`Asker::hear`), beside the answers it already pairs with their calls.
+- A `~/.yi/paired.json` the host cannot read or parse is an error, never an empty list: a new
+  pairing is refused with the file's path, the parse error and "mend or remove it on the host",
+  said on both sides, and the file is left as it is. It used to read as empty, so the next
+  pairing rewrote it with one device and locked out every device paired before.
+- A client held back for sixteen unread frames costs its shell no copy of the output: the queue
+  is checked before a frame is built, under the lock the shell's reader takes.
 
 This branch carries #2865's stack (#2822, #2817), merged here against main: `yi daemon pair`,
 `unpair <name>` and a `status` with no machine go to the pairing handler and the rest to main's,
