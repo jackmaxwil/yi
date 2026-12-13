@@ -278,8 +278,7 @@ def do(pr, act, notes):
 def red(pr):
     """Invariant: a child re-pointed at main takes main only on a red lane, which main may have fixed (#2237's advisory);
     a green or running head is the candidate's to test merged, and a merge would only rerun its gate (#2951)."""
-    jobs = forge_pr.jobs_of(pr, FORGE_SECS)
-    return any(jobs.get(job) == "failure" for job in (*LANES, "title"))
+    return bool(forge_pr.failed_jobs(forge_pr.jobs_of(pr, FORGE_SECS)))
 
 
 def repoint(number, head, pr):

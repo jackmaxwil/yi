@@ -59,12 +59,10 @@ def cargo_configs(root, start):
             for config in sorted((d / ".cargo").glob("config*"))]
 
 
-def lane_scripts(root=ROOT, off=""):
+def lane_scripts(root=ROOT):
     """scripts/ files the Rust lanes run: named by their recipes or cargo's config, then a shell
     script's own `scripts/...` and a Python one's top-level imports, until nothing new is named.
     ponytail: a lazy import inside a function or a path built from bare segments is missed; the candidate still runs it."""
-    if off == "scripts":
-        return set()
     text = recipes((root / "justfile").read_text(), RUST_RECIPES)
     text += "".join(config.read_text() for config in cargo_configs(root, root))
     text += "".join(config.read_text() for config in sorted((root / ".config").glob("*.toml")))
@@ -85,20 +83,20 @@ def lane_scripts(root=ROOT, off=""):
     return found
 
 
-def rust_named(root=ROOT, off=""):
-    """Paths outside crates/ that a string in the root workspace's Rust names, its `../` and `{}` lead cut:
+def rust_named(root=ROOT, tree="crates"):
+    """Paths outside `tree` that a string in its Rust names, its `../` and `{}` lead cut:
     `include_str!("../../../allowed_signers")`, `concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")`. A bare string
     must name a file: `project.join("scripts/guardrails")` is a test's scratch project, not a read of the repository's.
     ponytail: a path joined from bare segments (`root.join("docs")`) is missed; the candidate still runs it."""
-    if off == "named":
-        return set()
     found = set()
-    for source in sorted((root / "crates").rglob("*.rs")):
+    for source in sorted((root / tree).rglob("*.rs")):
+        if "target" in source.relative_to(root / tree).parts:
+            continue
         for literal in LITERAL.findall(source.read_text(errors="replace")):
             for token in literal.split():
                 path = re.sub(r"^(?:\{[^}]*\}|/|\.\./)+", "", token).split("{")[0].rstrip("/")
                 reach = (root / path).exists() if "../" in token else (root / path).is_file()
-                if "/" in path and not path.startswith("crates/") and reach:
+                if "/" in path and not within(path, [tree]) and reach:
                     found.add(path)
     return found
 
@@ -122,27 +120,30 @@ def workspace_of(manifest, root):
     return None
 
 
-def desktop_inputs(root=ROOT, off=""):
+def follow(crate):
+    return crate / "Cargo.toml"
+
+
+def desktop_inputs(root=ROOT):
     """Repository paths the desktop workspace builds from: desktop/, every path dependency its manifests reach outside it,
     followed into each one's own manifest, the workspace manifest that resolves an outside crate's `workspace = true`
-    keys, and the cargo config cargo reads above desktop/."""
+    keys, the cargo config cargo reads above desktop/, and what their Rust names outside them (build.rs's `include!`)."""
     root = root.resolve()
     desk = root / "desktop"
     found = {"desktop"}
-    if off != "config":
-        found |= {str(config.parent.relative_to(root)) for config in cargo_configs(root, desk.parent)}
+    found |= {str(config.parent.relative_to(root)) for config in cargo_configs(root, desk.parent)}
     todo = [m for m in sorted(desk.glob("**/Cargo.toml")) if "target" not in m.relative_to(desk).parts]
     seen = set()
     while todo:
         manifest = todo.pop()
-        if manifest in seen:
+        if manifest is None or manifest in seen or not manifest.is_file():
             continue
         seen.add(manifest)
         data = tomllib.loads(manifest.read_text())
         specs = [(manifest.parent, spec) for _, spec in dep_paths(data)]
         inherits = [name for name, spec in dep_paths(data) if isinstance(spec, dict) and spec.get("workspace")]
         workspace = workspace_of(manifest, root) if not manifest.is_relative_to(desk) else None
-        if workspace and off != "workspace":
+        if workspace:
             found.add(str(workspace.relative_to(root)))
             shared = (tomllib.loads(workspace.read_text()).get("workspace") or {}).get("dependencies") or {}
             specs += [(workspace.parent, shared[name]) for name in inherits if name in shared]
@@ -152,24 +153,23 @@ def desktop_inputs(root=ROOT, off=""):
             crate = (base / spec["path"]).resolve()
             if crate.is_relative_to(root) and not crate.is_relative_to(desk):
                 found.add(str(crate.relative_to(root)))
-                if off != "transitive":
-                    todo.append(crate / "Cargo.toml")
-    return found
+                todo.append(follow(crate))
+    return found | {path for tree in sorted(found) if (root / tree).is_dir() for path in rust_named(root, tree)}
 
 
-def decide(lane, paths, root=ROOT, off=""):
+def decide(lane, paths, root=ROOT):
     """(run, why) for `lane` over a pull request's changed `paths`."""
     if lane == "guardrails":
         return True, "guardrails runs on every pull request"
-    wiring = [path for path in paths if within(path, MACHINERY)] if off != "machinery" else []
+    wiring = [path for path in paths if within(path, MACHINERY)]
     if wiring:
         return True, f"{wiring[0]} is the gate's own wiring"
     if lane == "desktop":
-        inputs = desktop_inputs(root, off)
+        inputs = desktop_inputs(root)
         hit = [path for path in paths if within(path, inputs)]
         return (True, f"{hit[0]} is something the desktop app builds from") if hit else (
             False, f"none of the {len(paths)} changed paths is under what the desktop app builds from ({', '.join(sorted(inputs))})")
-    named = rust_named(root, off) | lane_scripts(root, off)
+    named = rust_named(root) | lane_scripts(root)
     hit = [path for path in paths if not within(path, NOT_RUST) or within(path, named)]
     return (True, f"{hit[0]} is something the root Rust workspace builds or tests from") if hit else (
         False, f"all {len(paths)} changed paths are under {', '.join(NOT_RUST)}, and none is a path its Rust or its lane recipes name")
@@ -195,6 +195,7 @@ def seed(root):
         "crates/u/Cargo.toml": '[package]\nname = "u"\n', "crates/v/Cargo.toml": '[package]\nname = "v"\n',
         "desktop/Cargo.toml": '[workspace]\nmembers = ["crates/app"]\n[workspace.dependencies]\nt = { path = "../crates/t" }\n',
         "desktop/crates/app/Cargo.toml": '[package]\nname = "app"\n[dependencies]\nt = { workspace = true }\n',
+        "desktop/crates/app/build.rs": 'include!("../../../scripts/ver.rs");\n', "scripts/ver.rs": "",
     }
     for name, body in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -208,6 +209,7 @@ CASES = (
     ("desktop", [".cargo/config.toml"], True, "the cargo config above desktop/"),
     ("desktop", ["crates/v/src/lib.rs", "docs/read.md"], False, "a crate the app never reaches"),
     ("desktop", [".forgejo/workflows/pr.yml"], True, "the gate's own workflow"),
+    ("desktop", ["scripts/ver.rs"], True, "a file the app's build script includes"),
     ("test", ["docs/read.md"], True, "a file the Rust includes"),
     ("test", ["scripts/d.py"], True, "a module a lane recipe's script imports"),
     ("lint", ["scripts/wrap.sh"], True, "cargo's rustc wrapper"),
@@ -220,32 +222,41 @@ CASES = (
 )
 
 
-def selfcheck(off=""):
+# Each rule's refute: the module name it lives in, and a stand-in that disables it.
+REFUTES = {"transitive": ("follow", lambda crate: None), "workspace": ("workspace_of", lambda manifest, root: None),
+           "config": ("cargo_configs", lambda root, start: []), "named": ("rust_named", lambda root=ROOT, tree="crates": set()),
+           "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ())}
+
+
+def selfcheck():
     bad = []
     root = pathlib.Path(tempfile.mkdtemp(prefix="yi-lane-scope-"))
     try:
         seed(root)
         for lane, paths, want, how in CASES:
-            got, why = decide(lane, paths, root, off)
+            got, why = decide(lane, paths, root)
             if got != want:
                 bad.append(f"{lane} over {paths} ({how}) read {'run' if got else 'skip'}: {why}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    # The real manifests: the app's two outside crates and the manifest they inherit from are what desktop builds from.
-    if missing := {"desktop", "crates/types", "crates/browser", "Cargo.toml", ".cargo"} - desktop_inputs(ROOT, off):
+    # The real manifests and build script: the app's outside crates, the manifest they inherit from, the version file.
+    real = {"desktop", "crates/types", "crates/browser", "Cargo.toml", ".cargo", "docs/ARCHITECTURE.md", "scripts/architecture_version.rs"}
+    if missing := real - desktop_inputs(ROOT):
         bad.append(f"the desktop workspace's own manifests derive no {sorted(missing)}")
-    if missing := {"docs/ARCHITECTURE.md", "scripts/guardrails/baselines/tool_surface.json"} - rust_named(ROOT, off):
+    if missing := {"docs/ARCHITECTURE.md", "scripts/guardrails/baselines/tool_surface.json"} - rust_named(ROOT):
         bad.append(f"the root workspace's Rust reads {sorted(missing)}, which the scan did not find")
-    if missing := {"scripts/suite_home.sh", "scripts/wt_home.sh", "scripts/rustc_cached.sh"} - lane_scripts(ROOT, off):
+    if missing := {"scripts/suite_home.sh", "scripts/wt_home.sh", "scripts/rustc_cached.sh"} - lane_scripts(ROOT):
         bad.append(f"the test lane runs {sorted(missing)}, which the recipe scan did not find")
     return bad
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selfcheck"]:
+        from unittest import mock
         errs = selfcheck()
-        errs += [f"selfcheck passes with the {off} rule disabled, so it refutes nothing"
-                 for off in ("transitive", "workspace", "config", "named", "scripts", "machinery") if not selfcheck(off)]
+        for rule, (name, stand_in) in REFUTES.items():
+            with mock.patch.object(sys.modules[__name__], name, stand_in):
+                errs += [] if selfcheck() else [f"selfcheck passes with the {rule} rule disabled, so it refutes nothing"]
         print("\n".join(f"FAIL lane_scope: {err}" for err in errs) or "ok lane_scope selfcheck")
         sys.exit(1 if errs else 0)
     if len(sys.argv) != 2:

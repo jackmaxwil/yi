@@ -211,6 +211,10 @@ def required_jobs(contexts):
     return jobs
 
 
+def failed_jobs(jobs, lanes=(*GATE_LANES, "title")):
+    return [job for job in lanes if jobs.get(job) == "failure"]
+
+
 def decide(pr, jobs, required, behind):
     if pr.get("merged"):
         return "merged"
@@ -219,7 +223,7 @@ def decide(pr, jobs, required, behind):
     if behind:
         return "behind"
     required = head_lanes(jobs, required)
-    failed = [job for job in required if jobs.get(job) == "failure"]
+    failed = failed_jobs(jobs, required)
     if "title" in failed:
         return "failed:title"
     if failed:
@@ -798,11 +802,10 @@ def merge_main(number, timeout=MERGE_SECS):
     return answer.get("message") if answer else None
 
 
-def update_refusal(pr, jobs, off=""):
+def update_refusal(pr, jobs):
     """Why `just pr update` refuses: main moving is no reason to rerun a gate, since the queue's candidate tests the PR merged
     with main. A conflict, or a red lane main may have fixed, is. Incident: nine clean updates in three days (#2951)."""
-    red = [job for job in (*GATE_LANES, "title") if jobs.get(job) == "failure"]
-    if off == "update" or pr.get("mergeable") is False or red:
+    if pr.get("mergeable") is False or failed_jobs(jobs):
         return None
     return (f"#{pr['number']} merges cleanly with main and no gate lane is red, so an update would only rerun its gate: "
             f"just pr merge {pr['number']} queues it, and the candidate tests it merged with main")
@@ -988,7 +991,7 @@ def cmd_merge(args):
         time.sleep(POLL)
 
 
-def refresh_from_main(off=""):
+def refresh_from_main():
     """Merge origin/main in when it conflicts, letting the baseline driver take the conflicts it owns, then re-measure.
     A clean merge is left out: its push reruns every lane, and the queue's candidate tests the branch merged anyway."""
     # Incident: a merge into a checkout holding a person's uncommitted edits mixed them into a conflict.
@@ -1003,7 +1006,7 @@ def refresh_from_main(off=""):
         return 0
     # Exit 1 is git's "conflicts"; any other answer falls through to the merge, which says what went wrong.
     clean = gitrun.run(("git", "-C", str(ROOT), "merge-tree", "--write-tree", "--quiet", "origin/main", "HEAD"), timeout=GIT_SECS)
-    if clean.returncode == 0 and off != "clean":
+    if clean.returncode == 0:
         print("land: main moved but merges cleanly, so the branch stays as pushed; the queue's candidate tests it merged with main")
         return 0
     merged = gitrun.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), text=True, timeout=GIT_SECS)
@@ -1457,8 +1460,14 @@ def selfcheck():
     assert runner_retry.selfcheck() == 0, "runner retry selfcheck"
     land_guard_selfcheck()
     assert not (bad := update_cases() + land_refresh_cases()), bad
-    for off in ("update", "clean"):
-        assert update_cases(off) + land_refresh_cases(off), f"pr update and land pass with the {off} rule disabled"
+    # The refute pass: each rule disabled in turn must fail its case.
+    from unittest import mock
+    real_run = gitrun.run
+    conflicted = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1) if "merge-tree" in cmd else real_run(cmd, **kw)
+    with mock.patch.object(gitrun, "run", conflicted):
+        assert land_refresh_cases(), "land passes with its clean-merge skip disabled"
+    with mock.patch.object(sys.modules[__name__], "update_refusal", lambda pr, jobs: None):
+        assert update_cases(), "pr update passes with its refusal disabled"
     assert not (bad := rerun_cases() + git_failure_cases("forge_pr.git", git) + behind_cases()), bad
     for off in ("timeout", "close-timeout", "close-short", "close", "read"):
         assert rerun_cases(off), f"a rerun with its {off} rule disabled passes every case, so the case refutes nothing"
@@ -1727,17 +1736,26 @@ def land_guard_selfcheck():
         "land went on to fetch and merge into a checkout with uncommitted work", code, called, out.getvalue())
 
 
-def update_cases(off=""):
-    """`just pr update` refuses a clean PR whose gate is not red, and lets a conflicted or a red one through."""
-    pr, bad = {"number": 7, "mergeable": True}, []
-    if not update_refusal(pr, {"gate (test)": "success", "gate (lint)": "pending"}, off):
-        bad.append("a clean PR with no red lane was updated, a gate rerun for nothing")
-    if update_refusal({**pr, "mergeable": False}, {}, off) or update_refusal(pr, {"gate (lint)": "failure"}, off):
-        bad.append("a conflicted or a red PR was refused the update that can clear it")
+def update_cases():
+    """`just pr update`, parsed as a person types it, refuses a clean PR with no red lane and makes no update call, and
+    updates a conflicted or a red one."""
+    import contextlib, io
+    from unittest import mock
+    bad, module = [], sys.modules[__name__]
+    for pr, jobs, want in (({"mergeable": True}, {"gate (test)": "success", "gate (lint)": "pending"}, False),
+                           ({"mergeable": False}, {}, True), ({"mergeable": True}, {"gate (lint)": "failure"}, True)):
+        posted = []
+        args = build_parser().parse_args(["pr", "update", "7"])
+        with mock.patch.object(module, "pull", lambda n, timeout=None: {"number": 7, **pr}), mock.patch.object(module, "repo", lambda: "o/r"), \
+                mock.patch.object(module, "jobs_of", lambda pr, timeout=None: jobs), \
+                mock.patch.object(module, "fgj_api", lambda method, path, *a, **k: posted.append(path)), contextlib.redirect_stdout(io.StringIO()):
+            args.run(args)
+        if bool(posted) != want:
+            bad.append(f"`just pr update` on {pr} with lanes {jobs} {'updated' if posted else 'did not update'} it")
     return bad
 
 
-def land_refresh_cases(off=""):
+def land_refresh_cases():
     """`just land` leaves a branch main merges into cleanly as pushed, and still merges a conflicting main."""
     import contextlib, io
     global ROOT
@@ -1765,7 +1783,7 @@ def land_refresh_cases(off=""):
                 run(origin, "commit", "-q", "-am", f"main moves {name}")
                 head = run(work, "rev-parse", "HEAD")
                 with contextlib.redirect_stdout(io.StringIO()) as said:
-                    code = refresh_from_main(off)
+                    code = refresh_from_main()
                 moved = run(work, "rev-parse", "HEAD") != head or (work / ".git/MERGE_HEAD").exists()
                 if moved != merges:
                     bad.append(f"main moving {name} {'conflicts' if merges else 'cleanly'}, and land "
