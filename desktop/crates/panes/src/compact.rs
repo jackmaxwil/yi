@@ -359,6 +359,15 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         )
 }
 
+/// The bar, or while the keyboard is up only the room the keyboard takes: an iOS tab bar goes
+/// under typing rather than ride on the keyboard.
+fn foot(look: &Look<'_>, under: f32, typing: bool) -> El {
+    if typing {
+        return el().w_full().h(under);
+    }
+    bar(look, under)
+}
+
 /// What the top row calls the screen: the session, the child agent whose chat is drawn, or a
 /// panel about the Mac or the app.
 fn title(look: &Look<'_>) -> String {
@@ -819,6 +828,7 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
     // The host's insets are the window's points; a scene poses its own for a picture.
     let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
     let [over, _, under, _] = safe.map(|inset| inset / k);
+    let typing = keyboard > 0.0;
     let under = under.max(keyboard / k);
     let grid = &hub.model.grid;
     let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
@@ -839,11 +849,14 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
     let root = col().key(KEY).w_full().h_full().pt(over).child(safe);
     if let Some(page) = page {
         let page = col().w_full().grow(1.0).min_h(0.0).child(page);
-        return root.child(page).child(bar(&look, under));
+        return root.child(page).child(foot(&look, under, typing));
     }
     if look.kept.screen == Screen::Threads {
         let list = threads(win, &look);
-        return root.children(note).child(list).child(bar(&look, under));
+        return root
+            .children(note)
+            .child(list)
+            .child(foot(&look, under, typing));
     }
     let body = match (look.kept.screen, pane) {
         (Screen::Pane, Some((pane, kind))) => bare(win, hub, cx, pane, kind),
@@ -879,5 +892,5 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
     .children(switcher(&look))
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(body))
-    .child(bar(&look, under))
+    .child(foot(&look, under, typing))
 }

@@ -379,6 +379,36 @@ fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check 
     Ok(())
 }
 
+/// Dies with the bar drawn over the keyboard while New chat is typed in: the bar goes while the
+/// keyboard is up, as an iOS tab bar does, and the composer sits on the keyboard.
+#[test]
+fn the_bar_hides_while_the_keyboard_is_up() -> Check {
+    let mut phone = Phone::bare()?;
+    phone.press("new-chat.composer.input")?;
+    // An iPhone's keyboard with its suggestion row, over the home bar.
+    phone.runtime.set_keyboard_inset(336.0);
+    // The page glides up over the frames after the keyboard comes.
+    for _ in 0..6 {
+        phone.frame();
+    }
+    assert!(
+        phone.rect("narrow.bar").is_err(),
+        "the bar is under the keyboard"
+    );
+    let [_, y, _, h] = phone.rect("new-chat.composer")?;
+    let k = phone.runtime.zoom();
+    assert!(
+        (y + h) * k <= SIZE.1 - 336.0 + 0.5,
+        "the composer is above the keyboard: {} > {}",
+        (y + h) * k,
+        SIZE.1 - 336.0
+    );
+    phone.runtime.set_keyboard_inset(0.0);
+    phone.frame();
+    phone.rect("narrow.bar.chat")?;
+    Ok(())
+}
+
 /// Dies with a Mac's key chords on the glass: the improve row's ⌘I and the ask's ↵ and ⌘↵ name
 /// keys a phone has no way to press. The row's lengths are still there to tap.
 #[test]
