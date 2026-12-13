@@ -41,8 +41,8 @@ The review fixes for the phone's far Files, Code and Changes (#2884, merged befo
   a turn re-reads Files and Changes only once a tool that may write ended and the session is idle,
   a kept file is re-read only when its last bytes moved, a session shown in another folder walks
   once, and every `.gitignore` the walk lists has its plain names honoured under its own folder.
-- What the host hid is said in a person's words ("keys: 2 hidden by the host's rules"), and the
-  top folder's one hidden entry, the workspace's `.git`, is not news.
+- What the host hid is said in a person's words ("keys: 2 hidden by the host's rules"), each
+  folder's count shown whole; at the top the words name a repository's `.git` as one it may be.
 - The link coming back up reads Files and Changes again; a turn's end no longer depends on which
   of the poll's steps saw it first.
 - With `worktree`, `_yi/branch_diff` also sends `numstatZ` and `nameStatusZ`, git's `-z` output as
