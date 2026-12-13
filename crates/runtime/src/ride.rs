@@ -22,7 +22,7 @@ const FIELD_HELP: &str =
     "the todo this call works on: `t2`, or `t2 done` when this call finishes it";
 /// Incident: with the field on every tool a small model dropped `spec`'s own nested arguments
 /// and looped until the run ended, so only the calls that change things carry it.
-pub const WORK: &[&str] = &["bash", "edit", "write", "ipython"];
+pub const WORK: &[&str] = &yi_types::event::WRITING_TOOLS;
 const ANSWER: &str = "answer";
 const EVIDENCE_CHARS: usize = 160;
 
