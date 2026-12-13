@@ -10,13 +10,10 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use yd_core::feed::{
-    CHANGES, CHAT_PAGE, FILES, FeedEvent, FeedStatus, NOTEBOOK, REPORT, SourceCmd, WEB,
-};
+use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, WEB};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
-use yd_core::pane::PaneKind;
 use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
@@ -259,32 +256,11 @@ impl Running {
         }
     }
 
-    /// The screen a page of the `web` family is drawn to, as Desktop finds it: the first pane
-    /// of the feed's kind, else the window's one chat page.
+    /// The screen a page of the `web` family is drawn to, found as Desktop finds it.
     fn page(&self, feed: FeedId) -> Option<Screen> {
-        use yd_panes::{live_page, report, web};
         let hub = self.hub.upgrade()?;
         let hub = hub.try_borrow().ok()?;
-        let kind = match feed {
-            WEB => PaneKind::Web,
-            REPORT => PaneKind::Report,
-            NOTEBOOK => PaneKind::IPython,
-            CHAT_PAGE => PaneKind::Chat,
-            _ => return None,
-        };
-        let panes = hub.model.grid.panes.iter();
-        let ids = panes.filter(|pane| pane.kind == kind).map(|pane| pane.id);
-        ids.chain([yd_ui::pane::SCENE_PANE]).find_map(|pane| {
-            let pane = Some(pane);
-            match kind {
-                PaneKind::Report => {
-                    Some(hub.panes.get::<report::pane::State>(pane)?.screen.clone())
-                }
-                PaneKind::IPython => Some(hub.panes.get::<live_page::Page>(pane)?.screen.clone()),
-                PaneKind::Chat => Some(hub.panes.get::<live_page::Page>(None)?.screen.clone()),
-                _ => Some(hub.panes.get::<web::pane::State>(pane)?.screen.clone()),
-            }
-        })
+        yd_panes::live_page::screen_of(&hub, feed)
     }
 
     /// The thread the window shows, none in New chat, whose folder has no session yet; and its

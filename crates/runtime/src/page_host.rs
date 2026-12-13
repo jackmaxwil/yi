@@ -9,17 +9,17 @@ use std::time::{Duration, Instant};
 
 use yi_browser::{Browser, BrowserEngine, Update};
 use yi_types::acp_page::{AcpPageInputParams, AcpPageNote, AcpPageOpenParams, MAX_HTML, PageInput};
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind};
+use yi_types::cdp::{KeyInput, MouseButton, MouseInput, MouseKind};
 
 use crate::fetch::Resolver;
 
 /// Pages one worker process holds open at once; one more is refused, naming the close.
-pub const MAX_PAGES: usize = 4;
+const MAX_PAGES: usize = 4;
 /// Pages one paired device holds open in a worker at once.
-pub const DEVICE_PAGES: usize = 2;
+const DEVICE_PAGES: usize = 2;
 /// A frame unseen this long, while its watcher still speaks, no longer holds the next back:
 /// longer than the watcher's keep-alive and than any frame takes to cross.
-pub const STALE: Duration = Duration::from_secs(30);
+const STALE: Duration = Duration::from_secs(30);
 /// How long a page waits for its device after the device's connection ended.
 pub const GRACE: Duration = Duration::from_secs(60);
 /// An address, a note or typed text is cut to this many characters.
@@ -27,7 +27,7 @@ const MAX_TEXT: usize = 2_048;
 /// Inputs a page holds unread before one more is refused.
 const INPUTS: usize = 64;
 /// A page whose device has said nothing for this long is closed; a device keeps one alive.
-pub const IDLE: Duration = Duration::from_secs(600);
+const IDLE: Duration = Duration::from_secs(600);
 /// How long a page view goes without a refused request before the count is said.
 const SETTLED: Duration = Duration::from_secs(1);
 const ATTACH: Duration = Duration::from_secs(30);
@@ -36,19 +36,19 @@ const SIDES: std::ops::RangeInclusive<u32> = 200..=2_048;
 
 /// One frame on its way to the watcher.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Sent {
-    pub seq: u64,
-    pub data: String,
+struct Sent {
+    seq: u64,
+    data: String,
     /// Frames this one replaced before any of them was sent.
-    pub dropped: u64,
+    dropped: u64,
     /// Inputs the page had taken when this frame was painted.
-    pub after: u64,
+    after: u64,
 }
 
 /// Newest wins: one frame is unacknowledged at most, one waits, replaced by each newer.
 /// Incident: sending the next after 5 s unseen put seven 800 KB frames on a 1 Mbit link.
 #[derive(Debug, Default)]
-pub struct Flow {
+struct Flow {
     seq: u64,
     flying: Option<(u64, Instant)>,
     waiting: Option<(String, u64)>,
@@ -59,7 +59,7 @@ pub struct Flow {
 
 impl Flow {
     /// A frame painted after `after` inputs.
-    pub fn offer(&mut self, data: String, after: u64, now: Instant) -> Option<Sent> {
+    fn offer(&mut self, data: String, after: u64, now: Instant) -> Option<Sent> {
         if self.waiting.replace((data, after)).is_some() {
             self.dropped = self.dropped.saturating_add(1);
         }
@@ -67,7 +67,7 @@ impl Flow {
     }
 
     /// The watcher drew frame `seq`: if that is the one sent, the one waiting may go.
-    pub fn seen(&mut self, seq: u64, now: Instant) -> Option<Sent> {
+    fn seen(&mut self, seq: u64, now: Instant) -> Option<Sent> {
         if self.flying.is_some_and(|(flying, _)| flying == seq) {
             self.flying = None;
         }
@@ -76,7 +76,7 @@ impl Flow {
 
     /// The watcher spoke, of anything. Incident: a frame the phone's own queue dropped was
     /// never seen, so one unseen for [`STALE`] while the watcher still speaks is taken as lost.
-    pub fn alive(&mut self, now: Instant) -> Option<Sent> {
+    fn alive(&mut self, now: Instant) -> Option<Sent> {
         let stale = |(_, sent): (u64, Instant)| now.saturating_duration_since(sent) >= STALE;
         if self.flying.is_some_and(stale) {
             self.flying = None;
@@ -86,7 +86,7 @@ impl Flow {
 
     /// The watcher's connection ended (`held`) or it is back: the frame on its way was lost
     /// with the connection, so nothing is unacknowledged.
-    pub fn hold(&mut self, held: bool, now: Instant) -> Option<Sent> {
+    fn hold(&mut self, held: bool, now: Instant) -> Option<Sent> {
         (self.flying, self.held) = (None, held);
         self.next(now)
     }
@@ -109,7 +109,7 @@ impl Flow {
 }
 
 /// What the page loop asks of a browser: Yi's own, or a test's stand-in.
-pub trait Drive {
+trait Drive {
     fn poll(&mut self) -> Vec<Update>;
     fn apply(&mut self, input: &PageInput) -> Result<(), String>;
     /// Paints a frame of the page as it stands, for a watcher that has none.
@@ -135,22 +135,6 @@ fn mouse(kind: MouseKind, (x, y): (u32, u32), left: bool, delta: (i32, i32)) -> 
         delta_y: delta.1,
         modifiers: 0,
     }
-}
-
-/// A named key as Chrome's input calls it: the text it types and its key code.
-fn named(key: &str) -> Option<(Option<&'static str>, u32)> {
-    Some(match key {
-        "Enter" => (Some("\r"), 13),
-        "Backspace" => (None, 8),
-        "Tab" => (None, 9),
-        "Escape" => (None, 27),
-        "ArrowLeft" => (None, 37),
-        "ArrowUp" => (None, 38),
-        "ArrowRight" => (None, 39),
-        "ArrowDown" => (None, 40),
-        "Delete" => (None, 46),
-        _ => return None,
-    })
 }
 
 fn cut(text: &str) -> String {
@@ -188,22 +172,11 @@ impl Drive for Browser {
                     .mouse(&mouse(MouseKind::MouseWheel, (*x, *y), false, (*dx, *dy)));
             }
             PageInput::Key { key } => {
-                let (text, code) = named(key).ok_or_else(|| {
+                let [down, up] = KeyInput::named(key, 0).ok_or_else(|| {
                     format!("no key named {:?}: send its characters as text", cut(key))
                 })?;
-                let down = KeyInput {
-                    kind: KeyKind::KeyDown,
-                    key: key.clone(),
-                    text: text.map(str::to_owned),
-                    windows_virtual_key_code: code,
-                    modifiers: 0,
-                };
                 self.router.key(&down);
-                self.router.key(&KeyInput {
-                    kind: KeyKind::KeyUp,
-                    text: None,
-                    ..down
-                });
+                self.router.key(&up);
             }
             PageInput::Text { text } => self.router.insert_text(&cut(text)),
             PageInput::Go { url } => self.navigate(url),
@@ -227,7 +200,7 @@ impl Drive for Browser {
 }
 
 #[derive(Debug)]
-pub enum Cmd {
+enum Cmd {
     Input(PageInput),
     Seen(u64),
     /// The device says it is still watching.
@@ -240,7 +213,7 @@ pub enum Cmd {
 }
 
 /// Why the session's wall refuses a page at `address`, naming the entry; none when it admits it.
-pub type Judge = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type Judge = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type Tell = Arc<dyn Fn(AcpPageNote) + Send + Sync>;
 
 /// An address a page may be sent to: http or https, and not behind the wall.
@@ -259,7 +232,7 @@ fn admitted(judge: &Judge, url: &str) -> Result<(), String> {
 
 /// One page until it closes: inputs in, frames out through [`Flow`], and every address the
 /// page lands on judged, since a link can leave for a place the open would have been refused.
-pub fn serve(
+fn serve(
     mut page: impl Drive,
     cmds: &Receiver<Cmd>,
     judge: &Judge,
@@ -399,7 +372,7 @@ type Key = (String, u64);
 type Entry = (String, Arc<()>, SyncSender<Cmd>);
 
 /// What a request whose owner nobody stamped is told: the daemon names each page's client.
-pub const UNSTAMPED: &str = "a host page belongs to a client, and this request names none";
+const UNSTAMPED: &str = "a host page belongs to a client, and this request names none";
 
 /// The pages a worker holds open, each by the paired device that opened it and that device's
 /// number, so a device that reconnects still owns its pages.
@@ -409,7 +382,7 @@ pub struct Pages {
 }
 
 /// A place among the open pages, taken before the engine starts; dropped, the place is free.
-pub struct Seat {
+struct Seat {
     pages: Arc<Pages>,
     key: Key,
     mark: Arc<()>,
@@ -436,7 +409,7 @@ impl Drop for Seat {
 }
 
 /// An open's place: a new one to start an engine in, or the device's own page still open.
-pub enum Seated {
+enum Seated {
     New(Seat),
     Open(SyncSender<Cmd>),
 }
@@ -453,7 +426,7 @@ impl Pages {
 
     /// Takes the place of `peer`'s page `page` in one hold of the lock, so opens that race
     /// are counted against the caps one after another and never together.
-    pub fn seat(self: &Arc<Self>, peer: &str, page: u64, session: &str) -> Result<Seated, String> {
+    fn seat(self: &Arc<Self>, peer: &str, page: u64, session: &str) -> Result<Seated, String> {
         let key = (peer.to_owned(), page);
         let mut open = self.open();
         match open.get(&key) {
@@ -550,7 +523,7 @@ impl Pages {
     }
 
     /// Runs `page` in `seat` on a thread of its own until it closes.
-    pub fn run(
+    fn run(
         page: impl Drive + Send + 'static,
         seat: Seat,
         ask: &AcpPageOpenParams,
@@ -572,7 +545,7 @@ impl Pages {
 }
 
 /// The wall of `resolver`'s session as a [`Judge`].
-pub fn wall_of(resolver: &Arc<Resolver>) -> Judge {
+fn wall_of(resolver: &Arc<Resolver>) -> Judge {
     let resolver = Arc::clone(resolver);
     Arc::new(move |address: &str| refusal(&resolver.wall(), address))
 }

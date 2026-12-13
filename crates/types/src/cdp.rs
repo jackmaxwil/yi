@@ -104,6 +104,42 @@ pub struct KeyInput {
     pub modifiers: u8,
 }
 
+impl KeyInput {
+    /// The press and release of a key by the name Chrome gives it (`Enter`, `ArrowLeft`), with
+    /// its virtual key code and the text it types; none for a name outside the table.
+    pub fn named(key: &str, modifiers: u8) -> Option<[Self; 2]> {
+        let (text, code) = match key {
+            "Enter" => (Some("\r"), 13),
+            "Backspace" => (None, 8),
+            "Tab" => (None, 9),
+            "Escape" => (None, 27),
+            "PageUp" => (None, 33),
+            "PageDown" => (None, 34),
+            "End" => (None, 35),
+            "Home" => (None, 36),
+            "ArrowLeft" => (None, 37),
+            "ArrowUp" => (None, 38),
+            "ArrowRight" => (None, 39),
+            "ArrowDown" => (None, 40),
+            "Delete" => (None, 46),
+            _ => return None,
+        };
+        let down = Self {
+            kind: KeyKind::KeyDown,
+            key: key.to_owned(),
+            text: text.map(str::to_owned),
+            windows_virtual_key_code: code,
+            modifiers,
+        };
+        let up = Self {
+            kind: KeyKind::KeyUp,
+            text: None,
+            ..down.clone()
+        };
+        Some([down, up])
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KeyKind {
