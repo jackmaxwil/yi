@@ -124,10 +124,15 @@ impl KeyInput {
             "Delete" => (None, 46),
             _ => return None,
         };
+        Some(Self::pair(key, text.map(str::to_owned), code, modifiers))
+    }
+
+    /// The press of `key`, typing `text`, and its release, which types nothing.
+    pub fn pair(key: &str, text: Option<String>, code: u32, modifiers: u8) -> [Self; 2] {
         let down = Self {
             kind: KeyKind::KeyDown,
             key: key.to_owned(),
-            text: text.map(str::to_owned),
+            text,
             windows_virtual_key_code: code,
             modifiers,
         };
@@ -136,7 +141,7 @@ impl KeyInput {
             text: None,
             ..down.clone()
         };
-        Some([down, up])
+        [down, up]
     }
 }
 
