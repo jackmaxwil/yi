@@ -31,7 +31,7 @@ pub struct Drawn<'a> {
     pub hint: String,
 }
 
-fn search_box(d: &Drawn<'_>) -> El {
+pub(super) fn search_box(d: &Drawn<'_>) -> El {
     let (tokens, pane) = (d.tokens, d.pane);
     let hint = format!("Search {} settings", d.rows.len());
     let field = text_input(d.search, LABEL)

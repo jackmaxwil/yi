@@ -772,6 +772,30 @@ fn a_panel_about_the_app_names_itself_and_ignores_the_session() -> Check {
     Ok(())
 }
 
+/// Dies with Settings' groups, settings and text side by side in a phone's width, the settings
+/// squeezed to nothing between them: on a phone the groups are a list a group opens from.
+#[test]
+fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    let shown = runtime.elements();
+    let groups = ending(&shown, ".groups").ok_or("no groups")?;
+    let key = groups.key.clone().unwrap_or_default();
+    let pane = key.trim_end_matches(".groups").to_owned();
+    let wide = by_key(&shown, &pane).ok_or("no pane")?.rect[2];
+    assert!(groups.rect[2] >= wide - 1.0, "groups {:?} in {wide}", groups.rect);
+    assert!(ending(&shown, ".text-column").is_none(), "no text column");
+    tap(&mut runtime, &format!("{pane}.group.Chat"))?;
+    let shown = runtime.elements();
+    assert!(ending(&shown, ".groups").is_none(), "the list gives way to the group");
+    let rows = ending(&shown, ".rows").ok_or("no settings")?;
+    assert!(rows.rect[2] >= wide - 1.0, "settings {:?} in {wide}", rows.rect);
+    tap(&mut runtime, &format!("{pane}.back"))?;
+    assert!(ending(&runtime.elements(), ".groups").is_some(), "back is the list");
+    Ok(())
+}
+
 /// Dies with the code 66 points in, past a 38-point `In` column, then with the digest on two
 /// lines, past the edge: a cell's prompt sits over its code, and a long word breaks inside.
 #[test]

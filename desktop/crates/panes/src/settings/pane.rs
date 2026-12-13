@@ -35,7 +35,7 @@ use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
-use yd_ui::theme::look::colour;
+use yd_ui::theme::look::{BODY, colour};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use self::state::{Part, State, Tab as Which};
@@ -280,7 +280,35 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     } else {
         tokens.glass_pane
     });
-    row()
+    let drawn = groups::Drawn {
+        pane: pane.pane,
+        key: &key,
+        tokens,
+        rows: &rows,
+        state,
+        search: &search,
+        hint: command_box::keymap(pane.hub)
+            .hint(picker::SHOW_SETTINGS)
+            .unwrap_or_default(),
+    };
+    let groups = groups::view(&drawn);
+    let shown = match (link, on_manage) {
+        (Some(link), true) => col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(bar(pane, &key, &link, &SERVER))
+            .child(body),
+        (None, true) => body,
+        (Some(link), false) => col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(bar(pane, &key, &link, &SERVER))
+            .child(rows::view(look, shown, searching, said)),
+        (None, false) => rows::view(look, shown, searching, said),
+    };
+    let frame = row()
         .key(key.clone())
         .w_full()
         .h_full()
@@ -288,34 +316,20 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .fill(colour(tint))
         .children(read_yi(model, &key))
         .children(read_manage(model, &key, on_manage))
-        .children(read_local(model, &key))
-        .child(groups::view(&groups::Drawn {
-            pane: pane.pane,
-            key: &key,
-            tokens,
-            rows: &rows,
-            state,
-            search: &search,
-            hint: command_box::keymap(pane.hub)
-                .hint(picker::SHOW_SETTINGS)
-                .unwrap_or_default(),
-        }))
-        .child(match (link, on_manage) {
-            (Some(link), true) => col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(bar(pane, &key, &link, &SERVER))
-                .child(body),
-            (None, true) => body,
-            (Some(link), false) => col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(bar(pane, &key, &link, &SERVER))
-                .child(rows::view(look, shown, searching, said)),
-            (None, false) => rows::view(look, shown, searching, said),
-        })
+        .children(read_local(model, &key));
+    // A phone is narrower than the three columns: its groups are a list, each opening alone.
+    if narrow(pane) {
+        let listing = state.group.is_none() && state.tab == Which::Group;
+        let alone = col().w_full().h_full();
+        return frame.child(match (listing, searching) {
+            (true, None) => groups.w_full(),
+            (true, Some(_)) => alone.child(groups::search_box(&drawn)).child(shown),
+            (false, _) => alone.child(back(pane, &key)).child(shown),
+        });
+    }
+    frame
+        .child(groups)
+        .child(shown)
         .child(text::view(&text::Drawn {
             pane: pane.pane,
             key: &key,
@@ -323,4 +337,36 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             rows: &rows,
             field: &as_text,
         }))
+}
+
+/// Whether the pane fills a window too narrow for a grid: a phone's.
+fn narrow(pane: &PaneCx<'_>) -> bool {
+    let window = pane.hub.model.grid.window_of(pane.pane);
+    window.is_some_and(|window| yd_ui::grid_view::view::narrow::of(pane.hub, window).is_some())
+}
+
+/// Back from one group, or a search, to the list of groups.
+fn back(pane: &PaneCx<'_>, key: &str) -> El {
+    let (tokens, id) = (pane.tokens(), pane.pane);
+    row()
+        .key(format!("{key}.back"))
+        .role("button")
+        .label("All settings")
+        .w_full()
+        .h(tokens.row)
+        .px(tokens.gutter)
+        .center_y()
+        .cursor(rune::Cursor::Pointer)
+        .child(
+            rune::text("‹ All settings")
+                .font(BODY)
+                .color(colour(tokens.accent)),
+        )
+        .on_press(move |win: &mut Win| {
+            act::with_state(win, id, |state| {
+                state.group = None;
+                state.tab = Which::Group;
+                state.search.clear();
+            });
+        })
 }
