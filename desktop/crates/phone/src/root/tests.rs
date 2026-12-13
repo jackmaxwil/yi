@@ -1180,3 +1180,21 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     phone.rect("window.context-menu.row.thread.pin")?;
     Ok(())
 }
+
+/// Dies with the lock's words fading out over New chat, drawn at the new page's zoom so they
+/// sit a third further down and right than they were: the lock goes the frame the check passes.
+#[test]
+fn the_lock_is_gone_the_frame_the_check_passes() -> Check {
+    let mut phone = idle();
+    phone.answer(Ok(()))?;
+    let shown = phone.runtime.elements();
+    let left: Vec<_> = shown
+        .iter()
+        .filter(|e| {
+            e.key.as_deref() == Some("phone.lock") || e.text.as_deref() == Some("Yi is locked")
+        })
+        .map(|e| (e.key.clone(), e.text.clone(), e.rect))
+        .collect();
+    assert_eq!(left, [], "the lock is still drawn");
+    Ok(())
+}

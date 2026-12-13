@@ -3,7 +3,9 @@
 
 use std::cell::Cell;
 
-use rune::{App, AppSpec, Cursor, Cx, Drag, El, KeyEvent, Phase, SwipeEdge, Tx, col, row, text};
+use rune::{
+    Anim, App, AppSpec, Cursor, Cx, Drag, El, KeyEvent, Phase, SwipeEdge, Tx, col, row, text,
+};
 use yd_core::command::table::Target;
 use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
@@ -267,7 +269,10 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         body
     };
     let [pt, pr, pb, pl] = pad;
+    // Incident: the lock faded out under the opened page's zoom, its words drifting down and
+    // right across New chat; a body that leaves goes at once.
     let inside = col().w_full().h_full().pt(pt).pr(pr).pb(pb).pl(pl);
+    let inside = inside.child_exit_motion(Anim::INSTANT);
     col()
         .key("root")
         .w_full()
