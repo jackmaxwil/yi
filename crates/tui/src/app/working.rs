@@ -5,20 +5,14 @@ use crate::cell::{TaskStatus, ToolStatus};
 use crate::motion::TabMark;
 
 impl App {
-    /// The wait a session reports, as the one state it puts the orb in.
-    fn wait_state(&self) -> Option<OrbState> {
-        match self.wait.as_ref().map(|(wait, _)| wait) {
-            Some(yi_types::event::Wait::Retry { .. }) => Some(OrbState::Stalled),
-            Some(yi_types::event::Wait::Compaction { .. }) => Some(OrbState::Condensing),
-            Some(yi_types::event::Wait::KernelBoot { .. }) => Some(OrbState::KernelBoot),
-            None => None,
-        }
-    }
-
     /// Incident: `/compact` in an idle session reports its wait with no turn running, and the
     /// display drew nothing until it finished, so a slow compaction looked like a dropped command.
     pub fn condensing(&self) -> bool {
-        !self.running && matches!(self.wait_state(), Some(OrbState::Condensing))
+        !self.running
+            && matches!(
+                self.wait,
+                Some((yi_types::event::Wait::Compaction { .. }, _))
+            )
     }
 
     /// Whether a frame timer is owed: a turn, a running child, or work the row is timing.
@@ -49,7 +43,7 @@ impl App {
                 Some(Bottom::Approval(..) | Bottom::Question(..))
             ),
             running: self.running,
-            wait: self.wait_state(),
+            wait: self.wait.as_ref().map(|(wait, _)| wait),
             armed: self.armed_wait,
             running_tool: self
                 .live_tools
@@ -64,11 +58,9 @@ impl App {
             composing: !self.live_markdown.is_empty(),
             thinking: !self.live_thought.is_empty(),
             last_tool: self.last_tool.as_deref(),
+            todos: self.todos.as_ref(),
         };
-        OrbState::of_turn(&turn, || {
-            let progress = self.todos.as_ref().map(|todos| todos.progress());
-            progress.map_or((0, 0), |p| (p.done, p.total))
-        })
+        OrbState::of_turn(&turn)
     }
 
     pub(super) fn count_kind(&mut self, name: &str) {

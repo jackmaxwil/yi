@@ -55,19 +55,69 @@ fn the_orb_stops_asking_for_frames_once_it_rests() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
-/// Dies when a theme change leaves the resting mark in the old theme's ink, since nothing steps it.
+/// Dies when a theme change leaves a still orb in the old theme's ink, since nothing steps it.
 #[test]
-fn a_theme_change_repaints_the_resting_mark() {
+fn a_theme_change_repaints_a_still_orb() {
     let tokens = Tokens::default();
-    let mut lit = Lit::new(None, &tokens);
+    let mut lit = Lit::new(THINKING, &tokens);
     let before = lit.shape();
     let light = Tokens {
         fg: yd_core::tokens::rgb(0x20, 0x22, 0x28),
         window: yd_core::tokens::rgb(0xf6, 0xf6, 0xf4),
         ..Tokens::default()
     };
-    lit.retone(None, &light);
-    assert!(lit.shape() != before, "the mark kept the old theme's ink");
+    lit.retone(THINKING, &light);
+    assert!(lit.shape() != before, "the orb kept the old theme's ink");
+}
+
+/// Dies when the resting mark a window and New chat draw keeps the old theme's ink.
+#[test]
+fn a_theme_change_repaints_the_mark_new_chat_draws() {
+    let painted = |tokens: &Tokens| {
+        super::mark(tokens, super::REST);
+        super::MARKS.with(|marks| marks.borrow().first().map(|(_, _, shape)| shape.get()))
+    };
+    let dark = painted(&Tokens::default());
+    let light = painted(&Tokens {
+        fg: yd_core::tokens::rgb(0x20, 0x22, 0x28),
+        window: yd_core::tokens::rgb(0xf6, 0xf6, 0xf4),
+        ..Tokens::default()
+    });
+    assert!(
+        dark.is_some() && dark != light,
+        "the mark kept the old theme's ink"
+    );
+}
+
+/// Dies when reduced motion freezes the pose while the state word beside it changes, or
+/// repaints a pose whose state has not changed.
+#[test]
+fn a_still_orb_takes_each_new_state_pose_and_holds_it() {
+    let tokens = Tokens::default();
+    let mut lit = Lit::new(THINKING, &tokens);
+    lit.still = true;
+    let thinking = lit.shape();
+    assert!(
+        !lit.step(THINKING, 0.0, &tokens),
+        "a still orb asked for a frame"
+    );
+    assert!(
+        lit.shape() == thinking,
+        "a still orb repainted a state it already showed"
+    );
+    let composing = Some(OrbState::Composing);
+    assert!(
+        !lit.step(composing, 1.0, &tokens),
+        "a still orb asked for a frame"
+    );
+    assert!(
+        lit.shape() != thinking,
+        "a still orb kept the old state's pose"
+    );
+    assert!(
+        lit.shape() == Lit::new(composing, &tokens).shape(),
+        "a still orb drew no entry pose"
+    );
 }
 
 /// Dies when the orb scrolls with the transcript, or slips under the card it should ride on.
@@ -91,6 +141,36 @@ fn the_orb_rides_on_the_card_over_the_composer_outside_the_transcript() -> Resul
     assert!(
         orb[1] + orb[3] <= card[1],
         "the orb is not above the question card"
+    );
+    Ok(())
+}
+
+fn ticked(win: &mut yd_ui::win::Win, _: f64, tx: &mut rune::Tx) -> bool {
+    super::tick(win, tx)
+}
+
+/// Dies when the window's poll stops asking for the next frame while the orb moves, which
+/// froze the orb after its first frame, or keeps asking once it rests.
+#[test]
+fn the_poll_asks_for_frames_only_while_the_orb_moves() -> Result<(), Box<dyn Error>> {
+    use crate::chat::pane::{scenes, tests::draw};
+    // One window's orb lives on this thread, so the resting run goes first.
+    let mut resting = draw(scenes::tools, (390.0, 844.0))?;
+    resting.poll = Some(ticked);
+    resting.frame(0.016);
+    resting.frame(0.016);
+    assert_eq!(
+        resting.wake_deadline(),
+        None,
+        "the resting mark asked for a frame"
+    );
+    let mut moving = draw(scenes::planning, (390.0, 844.0))?;
+    moving.poll = Some(ticked);
+    moving.frame(0.016);
+    moving.frame(0.016);
+    assert!(
+        moving.wake_deadline().is_some(),
+        "a running orb asked for no frame"
     );
     Ok(())
 }
