@@ -289,9 +289,7 @@ pub fn source_span(source: &str, shown: &str) -> Option<String> {
     }
     let fences = |text: &str| {
         text.lines()
-            .filter(|line| {
-                line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~")
-            })
+            .filter(|line| yi_tui::markdown::fence_line(line))
             .count()
     };
     if fences(source.get(start..end)?) % 2 == 1 {
