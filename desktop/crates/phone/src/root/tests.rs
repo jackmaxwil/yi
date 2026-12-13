@@ -484,6 +484,35 @@ fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
     Ok(())
 }
 
+/// Dies with the plus menu's first row under the status bar, where the Dynamic Island hides it:
+/// a menu taller than the room above the box stays below the window's top inset.
+#[test]
+fn the_plus_menu_stays_clear_of_the_status_bar() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    if let Ok(mut hub) = phone.runtime.state.hub.try_borrow_mut()
+        && let Some(thread) = hub.model.wire.threads.get_mut(&ThreadId::new(THREAD))
+    {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+    phone.frame();
+    phone.press(".composer.plus")?;
+    for _ in 0..4 {
+        phone.frame();
+    }
+    let shown = phone.runtime.elements();
+    let zoom = phone.runtime.zoom();
+    let menu = shown
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("window.popup-menu"));
+    let top = menu.ok_or("the plus opened no menu")?.visible[1] * zoom;
+    assert!(
+        top >= INSETS[0],
+        "the menu's top at {top} is under the {} inset",
+        INSETS[0]
+    );
+    Ok(())
+}
+
 /// Dies with a Theme button on New chat, which is for starting work, and then with the theme
 /// kept from the first fit: Ink is picked in the gallery Settings opens, and the window draws
 /// Ink at a phone's sizes and keeps it in the settings.

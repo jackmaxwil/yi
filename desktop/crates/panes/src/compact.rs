@@ -748,7 +748,11 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
         pane,
         page: page.is_some(),
     };
-    let root = col().key(KEY).w_full().h_full().pt(over);
+    // The window less its system bars and keyboard: what a pop-up menu is kept inside.
+    let safe =
+        el().key(yd_ui::menu::popup::SAFE)
+            .pin(Some(0.0), Some(over), Some(0.0), Some(under));
+    let root = col().key(KEY).w_full().h_full().pt(over).child(safe);
     if let Some(page) = page {
         let page = col().w_full().grow(1.0).min_h(0.0).child(page);
         return root.child(page).child(bar(&look, under));
