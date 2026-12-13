@@ -735,13 +735,17 @@ mod tests {
         );
     }
 
-    /// Dies with `docker` run with no fixed paths, so a launchd daemon calls it missing, or any
-    /// other program run with some; and a tail window longer than the log.
+    /// Dies with `fixed_for` naming no path for `docker` (the wiring `run` hands `run_in`), or
+    /// some for another program. `run_in`'s own fallback is the test above, with a scratch script.
     #[test]
-    fn only_docker_is_tried_at_fixed_paths_and_a_tail_window_is_the_log_not_more() {
+    fn only_docker_is_tried_at_fixed_paths() {
         assert_eq!(fixed_for("docker"), DOCKER_AT);
         assert!(fixed_for("docker").contains(&"/usr/local/bin/docker"));
         assert!(fixed_for("launchctl").is_empty());
+    }
+
+    #[test]
+    fn a_tail_window_is_the_log_and_no_more() {
         assert_eq!(tail_window(100), (0, 100));
         assert_eq!(tail_window(LOG_TAIL as u64 + 5), (5, LOG_TAIL));
     }
