@@ -40,7 +40,11 @@ pub(crate) fn banner_spans(app: &App, theme: &Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     match &app.state.link {
         Link::Connecting => spans.push(Span::styled(" connecting… ", theme.dim_style())),
-        Link::Connected => {}
+        Link::Connected => {
+            if let Some(route) = &app.state.route {
+                spans.push(Span::styled(format!(" {route} "), theme.dim_style()));
+            }
+        }
         Link::Disconnected { reason } => {
             // Incident: a cut at 28 showed a refused ssh as `link exit status: 255: Contr`; ssh's
             // own sentence leads the reason and needs the room.
