@@ -647,8 +647,8 @@ pub struct NodeConfig {
     pub isolation: Option<Vec<String>>,
 }
 
-/// One entry of `hosts`: `ssh` (`user@machine` or an ssh config name), a pinned `noiseKey`, or the
-/// `hostKey` and `remoteUser` of a machine `yi daemon send` placed a daemon on.
+/// One entry of `hosts`: `ssh` is the destination `ssh` takes (`user@machine` or a name from
+/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH; `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on; `noiseKey` is the public key a `yi host pair` pinned.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostConfig {

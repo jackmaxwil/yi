@@ -10,6 +10,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,7 @@ use yd_ui::win::{Win, dispatch};
 use crate::root::{MAIN, init, poll, view};
 use crate::start::{self, FAR};
 
-type Check = Result<(), Box<dyn Error>>;
+pub(super) type Check = Result<(), Box<dyn Error>>;
 
 /// Written by `tools/fixtures/far_sources.py` against `yi serve` on `faux/faux-1`.
 const FILES_RECORDED: &str = include_str!("../../../../../fixtures/wire/far-sources.jsonl");
@@ -174,15 +175,23 @@ fn unsessioned(params: &Value) -> Value {
 /// The recorded host over a socket pair: `initialize`, then each call answered as the recording
 /// answered the same call, in whatever order it comes. What it was asked is kept.
 #[derive(Clone)]
-struct Host {
+pub(super) struct Host {
     hello: Value,
     answers: Arc<Vec<(Value, Value)>>,
     far: Option<String>,
     heard: Arc<Mutex<Vec<Value>>>,
+    /// While set, every `_yi/read` is refused: the host failing a read, then answering again.
+    pub(super) refusing: Arc<AtomicBool>,
+    /// Set once, the next `_yi/read` closes the connection unanswered: a link that falls.
+    pub(super) dropping: Arc<AtomicBool>,
 }
 
 impl Host {
-    fn recorded(recording: &str, at: &Path, far: Option<&str>) -> Result<Self, Box<dyn Error>> {
+    pub(super) fn recorded(
+        recording: &str,
+        at: &Path,
+        far: Option<&str>,
+    ) -> Result<Self, Box<dyn Error>> {
         let text = recording.replace("$PROJECT", &at.display().to_string());
         let frames = text.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
@@ -207,11 +216,13 @@ impl Host {
             answers: Arc::new(answers),
             far: far.map(str::to_owned),
             heard: Arc::default(),
+            refusing: Arc::default(),
+            dropping: Arc::default(),
         })
     }
 
     /// The session the recording made, from its `session/new` answer.
-    fn session(&self) -> Option<ThreadId> {
+    pub(super) fn session(&self) -> Option<ThreadId> {
         let made = self
             .answers
             .iter()
@@ -229,7 +240,7 @@ impl Host {
         self
     }
 
-    fn heard(&self) -> Vec<Value> {
+    pub(super) fn heard(&self) -> Vec<Value> {
         self.heard
             .lock()
             .map(|heard| heard.clone())
@@ -242,6 +253,15 @@ impl Host {
             let asked: Value = serde_json::from_str(&line).ok()?;
             if let Ok(mut heard) = self.heard.lock() {
                 heard.push(asked.clone());
+            }
+            if asked["method"] == "_yi/read" && self.dropping.swap(false, Ordering::SeqCst) {
+                return None;
+            }
+            if asked["method"] == "_yi/read" && self.refusing.load(Ordering::SeqCst) {
+                let error = json!({"code": -32602, "message": "the host is busy"});
+                let said = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+                writeln!(to, "{said}").ok()?;
+                continue;
             }
             let call = json!({"method": asked["method"], "params": unsessioned(&asked["params"])});
             let mut answer = match asked["method"].as_str() {
@@ -281,7 +301,7 @@ impl Link for Host {
 }
 
 /// A session working in `folder`, as the host's `_yi/workdir` update names it.
-fn workdir(id: &ThreadId, folder: &Path) -> Msg {
+pub(super) fn workdir(id: &ThreadId, folder: &Path) -> Msg {
     let update = json!({"sessionUpdate": "_yi/workdir", "cwd": folder, "lane": null});
     let params = json!({"sessionId": id.as_str(), "update": update});
     let line = json!({"jsonrpc": "2.0", "method": "session/update", "params": params});
@@ -303,7 +323,7 @@ fn joined(host: &Host, id: &ThreadId, folder: &Path) -> Result<Runtime<Win>, Box
     Ok(app)
 }
 
-fn until(app: &mut Runtime<Win>, what: &str, done: impl Fn(&Model) -> bool) -> Check {
+pub(super) fn until(app: &mut Runtime<Win>, what: &str, done: impl Fn(&Model) -> bool) -> Check {
     let began = Instant::now();
     loop {
         app.update(|_, _| {});
@@ -327,7 +347,7 @@ fn idle(app: &mut Runtime<Win>) {
     }
 }
 
-fn rows(table: Option<&Table>) -> Vec<Row> {
+pub(super) fn rows(table: Option<&Table>) -> Vec<Row> {
     let table = table
         .into_iter()
         .flat_map(|t| (0..t.len()).filter_map(|at| t.get(at)));

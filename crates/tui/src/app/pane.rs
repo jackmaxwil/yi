@@ -16,8 +16,35 @@ pub(crate) struct PaneRows {
     /// Per transcript row, the session action ordinal on that row, if it is an action row.
     pub(crate) sessions: Vec<Option<(usize, usize)>>,
     pub(crate) offers: Vec<Option<(usize, usize)>>,
+    /// Each child row of the roster on the last paint, with the subagent it opens.
+    pub(crate) children: Vec<(Rect, String)>,
 }
 impl App {
+    pub fn child_spot(&self, id: &str) -> (String, usize, usize) {
+        let name = self
+            .tasks
+            .get(id)
+            .map(|state| state.cell.description.clone())
+            .unwrap_or_default();
+        let of = self
+            .task_order
+            .iter()
+            .position(|each| each.as_str() == id)
+            .map_or(1, |at| at.saturating_add(1));
+        (name, of, self.task_order.len())
+    }
+
+    /// Invariant: the rule line names the child, so a transcript opened beside the parent still
+    /// says whose branch it shows; the entries arrive afterwards as [`crate::port::Reply::ChildHistory`].
+    pub fn bind_child(&mut self, id: &str, name: &str, of: usize, total: usize) {
+        self.focused = Some(id.to_owned());
+        self.commit_cell(&crate::cell::Cell::Rule {
+            text: crate::focus::child_rule(name, of, total),
+            accent_name: id.to_owned(),
+        });
+        self.scheduler.request();
+    }
+
     /// What a pinned view's rows were measured at: the width, and the card budget heights read.
     pub(crate) fn pane_key(&self) -> (usize, usize) {
         (
@@ -40,8 +67,8 @@ impl App {
             .collect()
     }
 
-    /// Everything on the last paint a press or a hover can land on: run chips and the improve
-    /// control's positions.
+    /// Everything on the last paint a press or a hover can land on: run chips, the improve
+    /// control's positions and the roster's child rows.
     pub fn chat_hits(&self) -> crate::hits::ChatHits {
         crate::hits::ChatHits {
             runs: self.run_chips(),
@@ -51,7 +78,17 @@ impl App {
                 crate::cell::ToolCell::session_actions,
             ),
             offers: self.action_chips(&self.pane_rows.offers, crate::cell::ToolCell::offer_actions),
+            children: self.pane_rows.children.clone(),
         }
+    }
+
+    /// The roster row under the pointer: the next paint tints its name, so the row answers.
+    pub fn set_hover_child(&mut self, child: Option<String>) {
+        self.hover_child = child;
+    }
+
+    pub fn hover_child(&self) -> Option<&str> {
+        self.hover_child.as_deref()
     }
 
     fn action_chips<T: Clone>(
