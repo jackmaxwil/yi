@@ -910,11 +910,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     let code = runtime.block_on(async move {
         read_stdin(line_tx, pending);
         let mut stop = stop::Stop::listen();
+        let mut tick = resident::lifecycle();
         loop {
-            let incoming = tokio::select! {
-                incoming = line_rx.recv() => incoming,
-                _ = stop.next() => None,
-            };
+            let incoming = state.next(&mut line_rx, &mut stop, &mut tick).await;
             let Some(incoming) = incoming else { break };
             let line = match incoming {
                 attach::Incoming::Line(line) => line,

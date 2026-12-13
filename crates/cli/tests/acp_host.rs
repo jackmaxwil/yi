@@ -34,8 +34,16 @@ fn spawn(dir: &Path, flags: &[&str]) -> Result<AcpClient, Box<dyn Error>> {
 
 /// [`spawn`] with admission judging `reading` as the host, in the variable's own words.
 fn spawn_reading(dir: &Path, flags: &[&str], reading: &str) -> Result<AcpClient, Box<dyn Error>> {
+    spawn_env(dir, flags, &[(yi_types::HOST_SAMPLE_VAR, reading)])
+}
+
+fn spawn_env(
+    dir: &Path,
+    flags: &[&str],
+    env: &[(&str, &str)],
+) -> Result<AcpClient, Box<dyn Error>> {
     let mut command = yi_command(&dir.join("home"));
-    command.env(yi_types::HOST_SAMPLE_VAR, reading);
+    command.envs(env.iter().copied());
     // One venv per target dir, reused by every run rather than rebuilt under each HOME.
     let venv = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
     command.env("YI_KERNEL_VENV", venv).current_dir(dir);
@@ -1446,13 +1454,18 @@ fn second_session(client: &mut AcpClient, id: &str, dir: &Path) -> Result<String
     Ok(other.ok_or("a session")?.to_owned())
 }
 
-/// Dies with a session losing its own fork once it is closed and resumed or unloaded past the
-/// resident limit: the owner is the session, not the object that held it.
+/// Dies with a session losing its own fork once it is closed and resumed or unloaded while idle:
+/// the owner is the session, not the object that held it.
 #[test]
 fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
     let dir = scratch_repo("yi-host-resume")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
-    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let unloading = [
+        (yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST),
+        (yi_types::IDLE_UNLOAD_VAR, "0"),
+    ];
+    let mut client = spawn_env(&dir, &flags, &unloading)?;
     let owner = new_faux_session(&mut client, &dir)?;
     let mine = json!({"tree": "mine"});
     result_of(&host(
@@ -1466,9 +1479,18 @@ fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
     let resume = json!({"sessionId": owner, "cwd": dir.display().to_string()});
     client.request("resume", "session/resume", resume)?;
     result_of(&host(&mut client, "h1", &owner, "tree.head", mine.clone())?)?;
-    for n in 0..9 {
-        second_session(&mut client, &format!("n{n}"), &dir)?;
+    second_session(&mut client, "n0", &dir)?;
+    // The new session unloads the owner once its build lands, which `session/new` does not await.
+    let mut unloaded = false;
+    for poll in 0..100 {
+        unloaded =
+            !crate::acp_protocol::attached(&mut client, &format!("l{poll}"))?.contains(&owner);
+        if unloaded {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    assert!(unloaded, "the owner stayed loaded");
     result_of(&host(&mut client, "h2", &owner, "tree.head", mine.clone())?)?;
     let other = second_session(&mut client, "n-other", &dir)?;
     let refused = host(&mut client, "h3", &other, "tree.head", mine.clone())?;

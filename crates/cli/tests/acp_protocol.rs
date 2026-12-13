@@ -49,6 +49,13 @@ impl AcpClient {
         Self::spawn_with(dir, &["--model", "faux/faux-1"])
     }
 
+    /// A worker that cleans up every idle session at once, so a test can watch one unload.
+    fn spawn_unloading(dir: &std::path::Path, after_ms: &str) -> Result<Self, Box<dyn Error>> {
+        let mut command = yi_command(&dir.join("home"));
+        command.env(yi_types::IDLE_UNLOAD_VAR, after_ms);
+        Self::spawn_in(command, dir, &["--model", "faux/faux-1"])
+    }
+
     fn spawn_with(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
         Self::spawn_in(yi_command(&dir.join("home")), dir, model)
     }
@@ -2621,24 +2628,30 @@ pub(crate) fn attached(client: &mut AcpClient, id: &str) -> Result<Vec<String>, 
 }
 
 /// Incident: a worker dropped a session only on `session/close`, which no client sends, so a
-/// daemon kept every session it ever opened; the ninth idle one now evicts the idlest.
+/// daemon kept every session it ever opened; one idle past the cleanup time now unloads.
 #[test]
-fn a_worker_keeps_eight_idle_sessions_and_reloads_the_one_it_evicted() -> TestResult {
+fn a_worker_unloads_only_idle_sessions_and_reloads_the_one_it_unloaded() -> TestResult {
     let dir = temp_dir("resident")?;
     let mut client = AcpClient::spawn(&dir)?;
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
-    let mut ids = Vec::new();
     for n in 0..9 {
-        ids.push(new_idle_session(&mut client, &dir, n)?);
-        let loaded = attached(&mut client, &format!("list-{n}"))?;
-        let first_kept = loaded.contains(&ids[0]);
-        assert_eq!(
-            (loaded.len(), first_kept),
-            (ids.len().min(8), n < 8),
-            "after {} sessions: {loaded:?}",
-            ids.len()
-        );
+        new_idle_session(&mut client, &dir, n)?;
     }
+    let loaded = attached(&mut client, "list")?;
+    assert_eq!(
+        loaded.len(),
+        9,
+        "a recent session was unloaded by count: {loaded:?}"
+    );
+    client.finish()?;
+    let dir = temp_dir("resident-unload")?;
+    let mut client = AcpClient::spawn_unloading(&dir, "0")?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let ids = [
+        new_idle_session(&mut client, &dir, 0)?,
+        new_idle_session(&mut client, &dir, 1)?,
+    ];
+    assert!(!attached(&mut client, "list-idle")?.contains(&ids[0]));
     let frames = prompt_until_idle(&mut client, "again", &ids[0], "still there?")?;
     assert!(
         !updates_of(&frames, "agent_message_chunk").is_empty(),
@@ -2657,10 +2670,10 @@ fn a_worker_keeps_eight_idle_sessions_and_reloads_the_one_it_evicted() -> TestRe
 #[test]
 fn closing_an_evicted_session_does_not_load_it_again() -> TestResult {
     let dir = temp_dir("resident-close")?;
-    let mut client = AcpClient::spawn(&dir)?;
+    let mut client = AcpClient::spawn_unloading(&dir, "0")?;
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
     let mut ids = Vec::new();
-    for n in 0..9 {
+    for n in 0..2 {
         ids.push(new_idle_session(&mut client, &dir, n)?);
     }
     assert!(!attached(&mut client, "list")?.contains(&ids[0]));
@@ -2995,7 +3008,7 @@ fn new_idle_session(
 #[test]
 fn a_session_with_a_steer_queued_is_not_the_one_unloaded() -> TestResult {
     let dir = temp_dir("resident-steer")?;
-    let mut client = AcpClient::spawn(&dir)?;
+    let mut client = AcpClient::spawn_unloading(&dir, "0")?;
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
     let first = new_idle_session(&mut client, &dir, 0)?;
     client.request(
@@ -3004,7 +3017,7 @@ fn a_session_with_a_steer_queued_is_not_the_one_unloaded() -> TestResult {
         json!({"sessionId": first, "text": "when you next run"}),
     )?;
     let mut second = String::new();
-    for n in 1..9 {
+    for n in 1..3 {
         let id = new_idle_session(&mut client, &dir, n)?;
         if n == 1 {
             second = id;
@@ -3024,12 +3037,13 @@ fn a_session_with_a_steer_queued_is_not_the_one_unloaded() -> TestResult {
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_session_whose_turn_just_ended_is_not_the_idlest() -> TestResult {
     let dir = temp_dir("resident-turn-end")?;
-    let mut client = AcpClient::spawn(&dir)?;
+    let mut client = AcpClient::spawn_unloading(&dir, "4000")?;
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
     let mut ids = Vec::new();
-    for n in 0..8 {
+    for n in 0..2 {
         ids.push(new_idle_session(&mut client, &dir, n)?);
     }
+    let made = std::time::Instant::now();
     client.request(
         "beat",
         "_yi/heartbeat",
@@ -3052,7 +3066,9 @@ fn a_session_whose_turn_just_ended_is_not_the_idlest() -> TestResult {
         "_yi/heartbeat",
         json!({"sessionId": ids[0], "command": "clear"}),
     )?;
-    new_idle_session(&mut client, &dir, 8)?;
+    let waited = std::time::Duration::from_millis(4500).saturating_sub(made.elapsed());
+    std::thread::sleep(waited);
+    new_idle_session(&mut client, &dir, 2)?;
     let loaded = attached(&mut client, "list")?;
     assert!(
         loaded.contains(&ids[0]) && !loaded.contains(&ids[1]),
@@ -3114,13 +3130,13 @@ fn a_file_in_the_kernels_temp_dir_outlives_a_kernel_restart() -> TestResult {
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_letter_to_an_evicted_session_loads_it_and_reads_the_letter() -> TestResult {
     let dir = temp_dir("resident-mail")?;
-    let mut client = AcpClient::spawn(&dir)?;
+    let mut client = AcpClient::spawn_unloading(&dir, "0")?;
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
     let mut ids = Vec::new();
-    for n in 0..9 {
+    for n in 0..2 {
         ids.push(new_idle_session(&mut client, &dir, n)?);
     }
-    let (asleep, sender) = (ids[0].clone(), ids[8].clone());
+    let (asleep, sender) = (ids[0].clone(), ids[1].clone());
     assert!(!attached(&mut client, "list")?.contains(&asleep));
     let code = format!("await rlm.send(\"history://{asleep}\", \"ping\")");
     let sent = cell(&mut client, 0, &sender, &code)?;
@@ -3138,10 +3154,9 @@ fn a_letter_to_an_evicted_session_loads_it_and_reads_the_letter() -> TestResult 
             .max()
     };
     let mut woke = false;
-    for poll in 0..150 {
-        if attached(&mut client, &format!("poll-{poll}"))?.contains(&asleep)
-            && acked().is_some_and(|offset| offset > 0)
-        {
+    // The letter read is the proof it loaded: a worker cleaning up at once may unload it again.
+    for _ in 0..150 {
+        if acked().is_some_and(|offset| offset > 0) {
             woke = true;
             break;
         }

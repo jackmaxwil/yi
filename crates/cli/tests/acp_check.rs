@@ -23,6 +23,7 @@ enum Turn<'a> {
 struct Rig {
     dir: Scratch,
     cassette: String,
+    unloading: bool,
 }
 
 fn rig(tag: &str, turns: &[Turn<'_>]) -> Result<Rig, Box<dyn Error>> {
@@ -47,7 +48,11 @@ fn rig(tag: &str, turns: &[Turn<'_>]) -> Result<Rig, Box<dyn Error>> {
     let cassette = dir.join("cassette.jsonl");
     std::fs::write(&cassette, lines.join("\n"))?;
     let cassette = cassette.display().to_string();
-    Ok(Rig { dir, cassette })
+    Ok(Rig {
+        dir,
+        cassette,
+        unloading: false,
+    })
 }
 
 impl Rig {
@@ -70,7 +75,11 @@ impl Rig {
             flags,
         ];
         let home = self.dir.join("home");
-        let mut client = AcpClient::spawn_in(yi_command(&home), &self.path(""), &model.concat())?;
+        let mut command = yi_command(&home);
+        if self.unloading {
+            command.env(yi_types::IDLE_UNLOAD_VAR, "0");
+        }
+        let mut client = AcpClient::spawn_in(command, &self.path(""), &model.concat())?;
         client.request("1", "initialize", json!({"protocolVersion": 2}))?;
         let cwd = self.path("").display().to_string();
         let new = client.request("2", "session/new", json!({"cwd": cwd, "_meta": meta}))?;
@@ -543,19 +552,20 @@ fn a_checked_prompt_past_its_token_limit_ends_the_loop_lease_spent() -> TestResu
     Ok(())
 }
 
-/// Dies with a session evicted mid-check: idle while its check ran, it was dropped past the
-/// worker's resident limit and its client read a cancel it never sent.
+/// Dies with a session evicted mid-check: idle while its check ran, it was unloaded as another
+/// session loaded and its client read a cancel it never sent.
 #[test]
 fn a_session_checking_a_prompt_is_never_the_one_evicted() -> TestResult {
-    let rig = rig("pinned", &[Turn::Say("a"), Turn::Say("b")])?;
+    let rig = Rig {
+        unloading: true,
+        ..rig("pinned", &[Turn::Say("a"), Turn::Say("b")])?
+    };
     let (check, started, go) = blocked(&rig)?;
     let (mut client, session) = rig.open(&[])?;
     send_checked(&mut client, &session, &[&check])?;
     wait_for(&started)?;
     let cwd = rig.path("").display().to_string();
-    for n in 0..9 {
-        client.request(&format!("new-{n}"), "session/new", json!({"cwd": cwd}))?;
-    }
+    client.request("new", "session/new", json!({"cwd": cwd}))?;
     let loaded = crate::acp_protocol::attached(&mut client, "list")?;
     std::fs::write(&go, "")?;
     assert!(loaded.contains(&session), "evicted mid-check: {loaded:?}");
