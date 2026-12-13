@@ -484,13 +484,18 @@ fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
     Ok(())
 }
 
-/// Dies with the theme kept from the first fit: Ink is picked in the gallery behind New chat's
-/// Theme, and the window draws Ink at a phone's sizes and keeps it in the settings.
+/// Dies with a Theme button on New chat, which is for starting work, and then with the theme
+/// kept from the first fit: Ink is picked in the gallery Settings opens, and the window draws
+/// Ink at a phone's sizes and keeps it in the settings.
 #[test]
 fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
     let mut phone = idle()?;
     phone.frame();
-    phone.press("phone.themes")?;
+    assert!(phone.rect("phone.themes").is_err(), "no Theme on New chat");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.settings")?;
+    phone.press(".group.Appearance")?;
+    phone.press(".control.appearance.theme.edit")?;
     phone.press(".row.ink")?;
     for _ in 0..4 {
         phone.frame();

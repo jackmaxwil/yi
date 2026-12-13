@@ -13,13 +13,11 @@ use yd_core::grid::step::GridMsg;
 use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
-use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
 use yd_core::tokens::Tokens;
 use yd_panes::compact::{EDGE, SWIPE};
 use yd_panes::{compact, new_chat, thread_list};
 use yd_ui::grid_view::view::narrow::{self, Screen};
-use yd_ui::grid_view::view::show_pane;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
 use yd_ui::shown;
@@ -76,16 +74,6 @@ fn home(win: &mut Win) {
         narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Threads);
     }
     shown::start(win);
-}
-
-/// From New chat to Desktop's theme gallery, the picker its Settings row points at, under the
-/// narrow view's way back.
-fn themes(win: &mut Win, tx: &mut Tx) {
-    show_pane(win, tx, PaneKind::Themes);
-    if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        list_is(&mut hub, true);
-        narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Pane);
-    }
 }
 
 /// A swipe in from the left edge of New chat goes back to the thread list, as the narrow view's
@@ -203,16 +191,11 @@ fn word(tokens: &Tokens, key: &str, said: &str) -> El {
         .child(text(said.to_owned()).font(BODY).color(colour(tokens.dim)))
 }
 
-/// The row over a narrow New chat: back to the thread list, and the themes.
+/// The row over a narrow New chat: back to the thread list. Themes are Settings'.
 fn back(hub: &Hub) -> El {
     let tokens = &hub.model.tokens;
     let list = word(tokens, "phone.back", "‹ Sessions").label("All sessions");
-    let set = word(tokens, "phone.themes", "Theme").on_press_tx(themes);
-    row()
-        .w_full()
-        .justify_between()
-        .child(list.on_press(home))
-        .child(set)
+    row().w_full().child(list.on_press(home))
 }
 
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
