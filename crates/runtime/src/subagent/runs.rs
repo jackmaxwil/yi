@@ -9,7 +9,7 @@ use crate::family::Cause;
 use crate::session::AgentSession;
 
 /// How a settled run ended, read off its last assistant message.
-fn exit_of(session: &AgentSession) -> (ChildExit, Option<String>) {
+pub(super) fn exit_of(session: &AgentSession) -> (ChildExit, Option<String>) {
     if session
         .kernel_service()
         .is_some_and(|kernel| kernel.take_death())
@@ -218,11 +218,11 @@ impl SubagentHost {
         prompt: String,
         context: Option<String>,
         session: Arc<AgentSession>,
-        requested: u64,
+        (requested, placement): (u64, Option<super::remote::Placement>),
     ) {
         // Incident: told only the doctrine, a child sent to find what its parent was told walked
         // the tree and gave up in two runs of three; a wall that denies history is never told it.
-        let walled = session.wall().denies_history();
+        let walled = session.wall().denies_history() || placement.is_some();
         let header = match walled {
             true => "[task from parent]",
             false => {
@@ -244,12 +244,23 @@ impl SubagentHost {
                 children.touch(&child_id, crate::family::Cause::Started);
             }
         }
-        let outcome = session.prompt_requested(crate::session::task(&content), Some(requested));
-        let ended = outcome
-            .err()
-            .map(|error| failed(FailClass::RefusedSpawn, error));
-        let family = self.family_of(&child_id);
-        let (exit, error) = complete(&session, ended, start, family).await;
+        let (exit, error) = match placement {
+            Some(placed) => {
+                let child = Arc::clone(&session);
+                placed
+                    .drive(child, &session_name, &content, requested)
+                    .await
+            }
+            None => {
+                let task = crate::session::task(&content);
+                let outcome = session.prompt_requested(task, Some(requested));
+                let ended = outcome
+                    .err()
+                    .map(|error| failed(FailClass::RefusedSpawn, error));
+                let family = self.family_of(&child_id);
+                complete(&session, ended, start, family).await
+            }
+        };
         self.conclude(&child_id, &session_name, &session, exit, error);
     }
 
