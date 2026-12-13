@@ -73,6 +73,7 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 pub mod acp;
 pub mod acp_method;
 pub mod acp_page;
+pub mod acp_pty;
 pub mod acp_update;
 pub mod advisor;
 pub mod agent_row;

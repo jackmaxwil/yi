@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use yd_core::feed::SourceCmd;
 use yd_core::ids::ThreadId;
 use yd_core::inbox::{Closed, FeedTx};
-use yd_core::wire::client::Heard;
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{MAX_HTML, PAGE, PAGE_CLOSE, PAGE_INPUT, PAGE_OPEN};
 use yd_sources::browser::{KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, serve};
@@ -31,7 +30,7 @@ struct FarPage {
     host: Host,
     session: ThreadId,
     page: u64,
-    heard: Heard,
+    heard: Receiver<Value>,
     press: Option<(u32, u32)>,
     size: (u32, u32),
     /// Why a page file could not be sent, said at the next poll as the page's end.
@@ -66,7 +65,7 @@ impl FarPage {
         size: (u32, u32),
     ) -> Result<Self, Missing> {
         // Heard before the open is sent, so the first frame has somewhere to go.
-        let heard = host.asker.hear(PAGE, "page", page);
+        let heard = host.asker.hear(PAGE);
         let mut far = Self {
             host: host.clone(),
             session,
@@ -101,7 +100,7 @@ impl FarPage {
         let mut params = json!({"sessionId": self.session.as_str(), "page": self.page});
         params[key] = value;
         // A send refused is a link that is down, which the page's own end will say.
-        self.host.asker.tell(method, params).ok();
+        self.host.asker.notify(method, params).ok();
     }
 
     fn input(&self, input: Value) {
@@ -118,7 +117,9 @@ impl Drop for FarPage {
 impl Page for FarPage {
     fn poll(&mut self) -> Vec<Update> {
         let mut updates: Vec<Update> = self.failed.take().map(Update::Failed).into_iter().collect();
-        let notes: Vec<Value> = self.heard.notes.try_iter().collect();
+        // Every page's notes are heard; another page's are that page's to read.
+        let mine = |note: &Value| note.get("page").and_then(Value::as_u64) == Some(self.page);
+        let notes: Vec<Value> = self.heard.try_iter().filter(mine).collect();
         for mut note in notes {
             let seq = note.get("seq").and_then(Value::as_u64);
             let mut text = |key: &str| match note.get_mut(key).map(Value::take) {

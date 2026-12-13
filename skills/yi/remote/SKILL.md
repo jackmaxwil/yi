@@ -53,3 +53,19 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   every frame, picture, fetch and redirect a page makes; a websocket is not checked),
   "no open page N" (it closed: open it again), "this client has 2 host pages open (DEVICE_PAGES 2)" and
   "4 host pages are open in this worker process (MAX_PAGES 4)" (close one with `_yi/page_close`).
+- A client attached to a session, a paired device or one on the host's own socket, may run the
+  person's own shell on the host, in that session's folder: `_yi/pty_open {sessionId,
+  terminalId?, cols, rows, after?}` answers `{terminalId, seq, started?}`, then `_yi/pty_input
+  {sessionId, terminalId, data}` (base64), `_yi/pty_resize` and `_yi/pty_close`; output arrives as
+  `_yi/pty {sessionId, terminalId, seq, data, gap?, ended?}`, `seq` counting the shell's bytes. It
+  is the person's shell, outside the sandbox, and no tool: the agent cannot open, read or type
+  into it. A shell is shared: every client attached to the session that names the same
+  `terminalId` reads and types into the one shell, sized by the last `_yi/pty_resize` (an open that finds it
+  running resizes nothing). A dropped link
+  leaves it running; open again with the same `terminalId` and `after` to read on, and a `gap`
+  says how many bytes fell out of the 256 KiB the host keeps. An open with `after` never starts a
+  shell: if that one has ended, or `after` is past its end, it is refused, and a plain open starts another and says `started`.
+  Refused too: a client not attached to the session (resume it first), and one more shell than 4
+  a session or 32 on the host (close one). Closing or deleting the session, its worker exiting or
+  stopping the daemon ends the shells and every job they started; `yi daemon unpair <device>` cuts
+  that device off and leaves them running.

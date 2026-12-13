@@ -288,10 +288,14 @@ pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agen
         .children(task)
 }
 
-/// While the parent's branch is live, a zero-size element whose first layout asks for the
-/// child's whole conversation: on opening, and again after every resume or restart.
+/// While the parent's branch is live and only part of the child's is here: a zero-size element
+/// whose first layout asks for the whole of it. A branch held whole asks for nothing.
 pub fn replay(key: &str, thread: &Thread, child: &Child) -> Option<El> {
     let target = address(child).filter(|_| thread.sync.live())?;
+    let whole = agent(thread, child).is_some_and(|agent| agent.transcript.fresh.whole);
+    if whole {
+        return None;
+    }
     let asks = el()
         .key(format!("{key}.replay.{}", child.agent.as_str()))
         .absolute(0.0, 0.0)
