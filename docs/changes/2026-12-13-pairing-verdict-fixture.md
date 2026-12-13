@@ -1,4 +1,5 @@
 ---
+version: 0.1471.0
 issue: Closes #2978
 shares: #2866 both edit crates/acp/src/pair/replay.rs: this branch points FIXTURE at the verdict fixture so main is green, #2866 points it at its SPAKE2 v4 fixture, which it re-records with the verdict frame when it merges main
 shares: #2943 both edit crates/acp/src/pair/replay.rs: this branch points FIXTURE at the verdict fixture, #2943 is stacked on #2866 and takes #2866's line when it merges
