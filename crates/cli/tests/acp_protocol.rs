@@ -1208,8 +1208,7 @@ fn resume_replays_the_branch_verbatim_and_rewind_reloads_it() -> TestResult {
 }
 
 /// Dies with the history replaced under a turn: a `_yi/rewind` without `files` reached the
-/// session while its bash call ran, and only the `files` form answered `still running`. The
-/// bash ask may land before a reply (no sandbox off macOS), so each reply is read allowing it.
+/// session while its bash call ran, and only the `files` form answered `still running`.
 #[test]
 fn a_rewind_is_refused_while_a_turn_runs_a_tool() -> TestResult {
     let dir = temp_dir("rewind-running")?;
@@ -1222,7 +1221,8 @@ fn a_rewind_is_refused_while_a_turn_runs_a_tool() -> TestResult {
             json!({"text": "done"}),
         ],
     )?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let model = ["--yolo", "--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
     let session_id = strict_session(&mut client, &dir)?;
     prompt(
         &mut client,
@@ -1288,7 +1288,8 @@ fn a_resume_mid_turn_says_the_turn_is_running() -> TestResult {
             json!({"text": "done"}),
         ],
     )?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let model = ["--yolo", "--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
     let session_id = strict_session(&mut client, &dir)?;
     prompt(
         &mut client,
@@ -1321,7 +1322,8 @@ fn only_a_cancel_with_send_queued_runs_the_steer_as_its_own_turn() -> TestResult
     let (_go, wait) = blocking_tool(&dir);
     let tool = json!({"tool": "bash", "args": {"command": wait}});
     let script = faux_script(&dir, &[tool.clone(), tool, json!({"text": "sent now"})])?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let model = ["--yolo", "--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
     let session_id = strict_session(&mut client, &dir)?;
     let mut frames = Vec::new();
     let rounds = [
@@ -1814,7 +1816,8 @@ fn the_prompt_response_names_the_user_message_it_inserted() -> TestResult {
             json!({"text": "second answer"}),
         ],
     )?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let model = ["--yolo", "--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
     let session_id = strict_session(&mut client, &dir)?;
     prompt(
         &mut client,
@@ -1870,7 +1873,8 @@ fn a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close() -> Test
             json!({"text": "slept"}),
         ],
     )?;
-    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let model = ["--yolo", "--model", "faux/faux-1", "--faux", &script];
+    let mut client = AcpClient::spawn_with(&dir, &model)?;
     let session_id = strict_session(&mut client, &dir)?;
     prompt(
         &mut client,
