@@ -1,5 +1,5 @@
 //! The phone composer at an iPhone 17 Pro's 402 points: a plus button whose menu attaches,
-//! picks the permission mode and the view, beside a model chip short enough to leave room.
+//! picks the permission mode, the model, the improve length and the view, beside the box.
 
 use rune::FileHandle;
 use yd_panes::chat::pane::{Chat, View};
@@ -12,6 +12,7 @@ const SIZE: (f32, f32) = (402.0, 874.0);
 const SCENE: &str = "shell/narrow-composer";
 const PLUS: &str = "chat-8.composer.plus";
 const MODEL: &str = "chat-8.composer.model";
+const INPUT: &str = "chat-8.composer.input";
 const SEND: &str = "chat-8.composer.send";
 /// A JPEG a real encoder wrote, standing in for the library's compatible copy of a photo.
 const JPEG: &[u8] =
@@ -45,29 +46,23 @@ fn pick(runtime: &mut Runtime<Win>, pane: &str, id: &str) -> Check {
     Ok(())
 }
 
+/// Dies with the model chip between the box and Send: the owner asked for the plus, the box and
+/// Send alone on a phone's row, and the model named, short, in the plus menu.
 #[test]
-fn the_row_holds_the_plus_and_a_short_model_chip_drawn_whole_before_send() -> Check {
-    let runtime = composer()?;
+fn the_row_holds_the_plus_the_box_and_send_and_the_menu_names_the_model() -> Check {
+    let mut runtime = composer()?;
     let shown = runtime.elements();
-    assert!(
-        by_key(&shown, "chat-8.composer.mode").is_none(),
-        "the mode is in the plus menu, not a chip"
-    );
-    let ([px, _, pw, _], [mx, _, mw, _], [sx, ..]) = (
+    assert!(by_key(&shown, MODEL).is_none(), "the model is in the plus menu, not a chip");
+    let ([px, _, pw, _], [ix, _, iw, _], [sx, ..]) = (
         rect(&runtime, PLUS)?,
-        rect(&runtime, MODEL)?,
+        rect(&runtime, INPUT)?,
         rect(&runtime, SEND)?,
     );
-    assert!(px + pw <= mx && mx + mw < sx, "plus, the model, then send");
-    // Invariant: a chip squeezed to fit is narrower than in a window with room to spare.
-    let mut wide = unframed_at(SCENE, (900.0, SIZE.1))?;
-    rest(&mut wide);
-    let room = rect(&wide, MODEL)?[2];
-    assert!(
-        (mw - room).abs() < 0.5,
-        "the chip is cut to {mw} of its {room} points"
-    );
-    assert_eq!(row_text(&shown, MODEL)?, "DeepSeek V4.1 Flash min");
+    assert!(px + pw <= ix && ix + iw <= sx, "plus, the box, then send");
+    tap(&mut runtime, PLUS)?;
+    let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
+    let model = menu.find("picker.model").map(|item| item.title().to_owned());
+    assert_eq!(model.as_deref(), Some("Model · DeepSeek V4.1 Flash · minimal"));
     Ok(())
 }
 
