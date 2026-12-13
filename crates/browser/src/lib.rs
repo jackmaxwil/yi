@@ -435,7 +435,7 @@ impl Drop for Browser {
 }
 
 /// Reads the engine's pipe. A paused request is answered here and now through `answers`, on
-/// this thread, so a caller that is slow to poll holds up no request of the page's.
+/// this thread and without waiting for room: a reader that waited on the writer could stop both.
 fn read_frames(
     stdout: impl Read,
     frames: &SyncSender<Inbound>,
@@ -452,13 +452,15 @@ fn read_frames(
             Ok(_) if frame.last() == Some(&0) => {
                 frame.pop();
                 match serde_json::from_slice::<CdpMessage>(&frame) {
-                    Ok(message) => match gate.answer(&message).map(|answer| answers.send(answer)) {
-                        Some(Ok(())) => continue,
-                        Some(Err(_)) => {
-                            Inbound::Closed("Chrome stopped reading its pipe".to_owned())
+                    Ok(message) => {
+                        match gate.answer(&message).map(|answer| answers.try_send(answer)) {
+                            Some(Ok(())) => continue,
+                            Some(Err(_)) => {
+                                Inbound::Closed("Chrome stopped reading its pipe".to_owned())
+                            }
+                            None => Inbound::Message(Box::new(message)),
                         }
-                        None => Inbound::Message(Box::new(message)),
-                    },
+                    }
                     Err(error) => Inbound::Skipped(format!("an unreadable CDP frame: {error}")),
                 }
             }
@@ -644,5 +646,22 @@ mod tests {
             ),
             "an oversized frame skipped, the next read"
         );
+    }
+
+    /// Dies with the reader waiting for room to answer a paused request: it would stop reading
+    /// the engine while the engine stops reading it. The page ends instead, with no request let by.
+    #[test]
+    fn a_paused_request_with_no_room_for_its_answer_ends_the_page() {
+        let paused = br#"{"method":"Fetch.requestPaused","params":{"requestId":"r","request":{"url":"https://a.example/"}}}"#;
+        let bytes = [&paused[..], &[0], &paused[..], &[0]].concat();
+        let (frames, inbox) = sync_channel(8);
+        let (answers, _unread) = sync_channel(1);
+        std::thread::spawn(move || {
+            read_frames(bytes.as_slice(), &frames, &gate::Gate::default(), &answers);
+        });
+        let first = inbox.recv_timeout(std::time::Duration::from_secs(5));
+        let ended =
+            matches!(&first, Ok(Inbound::Closed(why)) if why == "Chrome stopped reading its pipe");
+        assert!(ended, "the reader waited, or let the page go on");
     }
 }

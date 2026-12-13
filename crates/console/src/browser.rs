@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use yi_browser::{Browser, BrowserEngine, Update};
 use yi_tui::colors::Theme;
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind as CdpMouse};
+use yi_types::cdp::{KeyInput, MouseButton, MouseInput, MouseKind as CdpMouse};
 
 use crate::app::{App, MouseKind};
 use crate::layout::PaneId;
@@ -704,19 +704,8 @@ pub fn key_inputs(key: &KeyEvent) -> Vec<KeyInput> {
         KeyCode::Char(c) => {
             let typed = c.is_ascii_alphanumeric() || c == ' ';
             let vk = u32::from(c.to_ascii_uppercase());
-            let down = KeyInput {
-                kind: KeyKind::KeyDown,
-                key: c.to_string(),
-                text: (!ctrl).then(|| c.to_string()),
-                windows_virtual_key_code: if typed { vk } else { 0 },
-                modifiers,
-            };
-            let up = KeyInput {
-                kind: KeyKind::KeyUp,
-                text: None,
-                ..down.clone()
-            };
-            return vec![down, up];
+            let (text, vk) = ((!ctrl).then(|| c.to_string()), if typed { vk } else { 0 });
+            return KeyInput::pair(&c.to_string(), text, vk, modifiers).into();
         }
         KeyCode::Enter => "Enter",
         KeyCode::Backspace => "Backspace",
