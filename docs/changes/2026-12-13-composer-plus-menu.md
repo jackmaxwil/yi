@@ -12,6 +12,7 @@ shares: #2962 messages.rs: that branch drops the Thought word inside `thought`; 
 shares: #2920 messages.rs and pane.rs: that branch adds a child transcript's rows; this one adds a field to `Chat` and `Frame` beside them
 shares: #2908 tools.rs: that branch changes a cut result's press; this one only changes whether a step is drawn open
 shares: #2943 messages.rs and phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
+shares: #2928 panes/src/lib.rs arrives through the base branch of #2867, which carries its commits; this change does not edit it
 shares: #2886 phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
 ---
 The pane-size composer's row is now a plus button, a short model chip and send, on the phone and in
