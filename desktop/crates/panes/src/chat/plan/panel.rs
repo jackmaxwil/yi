@@ -6,7 +6,6 @@ use yd_core::ids::PaneId;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::todos::{
     BlockedOn, Change, Group, PlanCall, Standing, Todo, TodoLabel, TodoState, TodoStateName, done,
-    dropped,
 };
 use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
@@ -30,7 +29,7 @@ enum Stand {
 }
 
 fn stands(groups: &[Group<'_>]) -> Vec<Stand> {
-    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item) || dropped(item));
+    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item));
     let busy = |g: &Group<'_>| {
         (g.rows.iter()).any(|item| {
             matches!(
@@ -91,8 +90,7 @@ pub fn refusal(thread: &Thread) -> Option<Change> {
 }
 
 fn tally<'a>(rows: impl IntoIterator<Item = &'a Todo>) -> (usize, usize) {
-    let counted = rows.into_iter().filter(|item| !dropped(item));
-    counted.fold((0, 0), |(d, t), item| {
+    rows.into_iter().fold((0, 0), |(d, t), item| {
         (
             d.saturating_add(usize::from(done(item))),
             t.saturating_add(1),
@@ -103,16 +101,15 @@ fn tally<'a>(rows: impl IntoIterator<Item = &'a Todo>) -> (usize, usize) {
 /// A bead a step, finished first: the engine lists a row a call named first, so beads in list
 /// order read ◉●○○○.
 fn beads(tokens: &Tokens, key: &str, rows: &[&Todo], quiet: bool) -> Option<El> {
-    let shown: Vec<&&Todo> = rows.iter().filter(|item| !dropped(item)).collect();
-    if shown.len() > BEADS_MAX || shown.is_empty() {
+    if rows.len() > BEADS_MAX || rows.is_empty() {
         return None;
     }
+    let mut shown: Vec<&&Todo> = rows.iter().collect();
     let rank = |item: &&&Todo| match item.state {
         TodoState::Done { .. } => 0_u8,
         TodoState::Running { .. } | TodoState::Blocked { .. } => 1,
         _ => 2,
     };
-    let mut shown = shown;
     shown.sort_by_key(rank);
     let bead = |item: &&&Todo| match (rank(item), quiet) {
         (0, false) => dot(tokens, Dot::Done),
@@ -211,34 +208,6 @@ fn trouble(
     out
 }
 
-/// The dropped rows of a group, each with its reason.
-fn drops(tokens: &Tokens, key: &str, rows: &[&Todo]) -> Vec<El> {
-    let mut out = Vec::new();
-    for (n, gone) in rows.iter().filter(|row| dropped(row)).enumerate() {
-        let said = text(gone.label.as_str().to_owned())
-            .font(BODY)
-            .color(colour(tokens.dim));
-        out.push(
-            row()
-                .key(format!("{key}.dropped.{n}"))
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(state_mark(tokens, &TodoStateName::Abandoned))
-                .child(text("Dropped").font(BOLD).color(colour(tokens.dim)))
-                .child(said.wrap().grow(1.0).min_w(0.0)),
-        );
-        if let Some(why) = gone.note.as_ref().filter(|_| !gone.is_cut()) {
-            let why = text(why.as_str().to_owned())
-                .font(BODY)
-                .color(colour(tokens.dim))
-                .wrap();
-            out.push(row().w_full().pl(HANG).child(why.grow(1.0).min_w(0.0)));
-        }
-    }
-    out
-}
-
 fn quiet(tokens: &Tokens, words: String) -> El {
     text(words).font(BODY).color(colour(tokens.dim))
 }
@@ -271,7 +240,10 @@ pub fn goal(tokens: &Tokens, key: &str, thread: &Thread) -> Option<El> {
 /// The panel over `thread`'s list while any of it is open; `pane` sends an option as a reply.
 pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
     thread.work.open()?;
-    let groups = thread.work.groups();
+    let groups = thread.work.live_groups();
+    if groups.is_empty() {
+        return None;
+    }
     let (done_rows, total) = thread.work.count()?;
     let refusal = refusal(thread);
     let refusal = refusal.as_ref();
@@ -287,11 +259,12 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
     if let [group] = groups.as_slice() {
         let item = in_hand(&group.rows, refusal);
         let beads = beads(tokens, &key, &group.rows, false);
-        let kept = group
+        let bead_room: f32 = group
             .rows
             .iter()
-            .filter(|item| !dropped(item) && beads.is_some());
-        let bead_room: f32 = kept.map(|_| 10.0).sum();
+            .filter(|_| beads.is_some())
+            .map(|_| 10.0)
+            .sum();
         let mut used = width("Plan", BOLD) + GAP + width(&count, BODY) + GAP + bead_room + GAP;
         let mut line = head.flex_wrap().w_full().children(beads);
         if let Some(item) = item {
@@ -320,7 +293,6 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
         } else {
             out.push(line);
         }
-        out.extend(drops(tokens, &key, &group.rows));
         return Some(col().key(key).w_full().gap(4.0).children(out));
     }
     out.push(head);
@@ -380,7 +352,6 @@ pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option
         if let Some(item) = item {
             out.extend(trouble(tokens, &gkey, pane, item, refusal));
         }
-        out.extend(drops(tokens, &gkey, &group.rows));
     }
     for (n, group) in later.iter().take(LATER_SHOWN).enumerate() {
         let gkey = format!("{key}.later.{n}");

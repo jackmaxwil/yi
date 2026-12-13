@@ -125,6 +125,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::plan_dropped,
         },
         Scene {
+            name: "chat/plan-swamped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_swamped,
+        },
+        Scene {
             name: "chat/plan-groups",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::plan_groups,
