@@ -161,6 +161,11 @@ pub fn invisible(ch: char) -> bool {
         | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
+/// A character a person sees: neither a control nor one [`invisible`] names.
+pub fn shown(ch: char) -> bool {
+    !ch.is_control() && !invisible(ch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::clean;

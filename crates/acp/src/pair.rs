@@ -380,10 +380,7 @@ async fn soon<R: AsyncRead + Unpin>(read: &mut R, what: &str) -> Result<Vec<u8>,
 /// The other side's words as a terminal may show them, cut at [`SAID`] characters.
 fn heard(words: &[u8]) -> String {
     let text = String::from_utf8_lossy(words);
-    let shown = || {
-        text.chars()
-            .filter(|&ch| !ch.is_control() && !yi_runtime::title::invisible(ch))
-    };
+    let shown = || text.chars().filter(|&ch| yi_runtime::title::shown(ch));
     let kept: String = shown().take(SAID).collect();
     match shown().count() {
         all if all > SAID => format!("{kept} [… {SAID} of {all} characters shown, cap {SAID}]"),
