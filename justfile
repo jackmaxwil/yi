@@ -203,14 +203,12 @@ lane name:
     fi
 
 # The desktop app's gate, a workspace of its own under desktop/ with its own toolchain and lock.
-# Skipped, saying so, when the branch changed nothing the app builds from; `just desktop always` runs it regardless,
-# which is how the box job proves the fixer's worker can run it (pr_autofix.boxed).
+# Skipped, saying why, when the branch changed nothing the app's manifests build from (scripts/lane_scope.py);
+# `just desktop always` runs it regardless, which is how the box job proves the fixer's worker can run it (pr_autofix.boxed).
 desktop always="":
     #!/usr/bin/env bash
     set -euo pipefail
-    base=$(git merge-base HEAD origin/main)
-    if [ -z "{{always}}" ] && git diff --quiet "$base" -- desktop crates/types crates/browser justfile scripts/lane_needs.sh .forgejo/workflows/pr.yml; then
-      echo "desktop: nothing the app builds from changed since ${base:0:10}"
+    if [ -z "{{always}}" ] && [ "$({{py}} scripts/lane_scope.py desktop)" = skip ]; then
       exit 0
     fi
     # What the lane needs of the machine is a script of its own, which the fixer runs too (pr_autofix.unready).
@@ -368,7 +366,7 @@ push:
 pr *args:
     python3 scripts/forge_pr.py pr "$@"
 
-# The whole landing: merge main (baselines merge themselves), re-ratchet, open; the draft
+# The whole landing: merge main where it conflicts (baselines merge themselves), re-ratchet, open; the draft
 # merges after its review rounds.
 land title *args:
     python3 scripts/forge_pr.py land "$@"

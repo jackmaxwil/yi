@@ -160,6 +160,8 @@ run "$PY" scripts/tui_see.py --selfcheck
 run "$PY" scripts/tui_monkey.py --selfcheck
 # The frame audit is only evidence if each of its checks can fail; only this flag trips them.
 run "$PY" scripts/tui_pty.py --selfcheck
+# A gate lane a PR skips is skipped on a derivation; each of its rules is disabled in turn and must be missed.
+run "$PY" scripts/lane_scope.py --selfcheck
 # Only this flag proves the skip row cannot swallow a real advisory.
 run "$PY" scripts/guardrails/check_deny.py --selfcheck
 run bash "$0" --selfcheck

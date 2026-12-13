@@ -175,7 +175,7 @@ def head_lanes(jobs, lanes=GATE_LANES):
 
 BOT_PATHS = (".forgejo/workflows/", "scripts/hooks/", "scripts/pr_review.py", "scripts/pr_autofix.py", "scripts/pr_queue.py",
              "scripts/queue_program.py", "scripts/queue_shadow.py", "scripts/review_program.py", "scripts/fixer_program.py", "python/yi_sdk/src/yi_sdk/kit/", "scripts/forge_pr.py", "scripts/forge_tracking.py", "scripts/forgejo_pr_comment.py", "scripts/runner_retry.py", "scripts/bot_meter.py",
-             "scripts/lane_needs.sh")
+             "scripts/lane_needs.sh", "scripts/lane_scope.py")
 # What the fixer's worker runs or is built from: a change to any of these is proven in that worker before it lands (box.yml).
 BOX_PATHS = (*BOT_PATHS, "justfile", "desktop/justfile", "rust-toolchain.toml", "desktop/rust-toolchain.toml")
 
@@ -763,7 +763,7 @@ def report(pr, jobs, need, verdict):
         print(f"  {jobs.get(job, 'not run'):<10} {job}")
     hints = {
         "draft": f"a draft; the forge will not merge it — just pr ready {pr['number']} once it is reviewed",
-        "behind": f"main moved under it — just pr merge {pr['number']} lands it as it stands, or just pr update {pr['number']}",
+        "behind": f"main moved under it, which needs no update: just pr merge {pr['number']} (the queue's candidate tests it merged with main)",
         "failed:title": f"the title job refused — just pr check {pr['number']} prints why",
         "pending": "the gate is still running",
         "green": f"green — just pr merge {pr['number']}",
@@ -796,6 +796,25 @@ def merge_main(number, timeout=MERGE_SECS):
     """The forge's refusal to merge main into the pull request, or None once it did."""
     answer = fgj_api("POST", f"repos/{repo()}/pulls/{number}/update?style=merge", timeout=timeout)
     return answer.get("message") if answer else None
+
+
+def update_refusal(pr, jobs, off=""):
+    """Why `just pr update` refuses: main moving is no reason to rerun a gate, since the queue's candidate tests the PR merged
+    with main. A conflict, or a red lane main may have fixed, is. Incident: nine clean updates in three days (#2951)."""
+    red = [job for job in (*GATE_LANES, "title") if jobs.get(job) == "failure"]
+    if off == "update" or pr.get("mergeable") is False or red:
+        return None
+    return (f"#{pr['number']} merges cleanly with main and no gate lane is red, so an update would only rerun its gate: "
+            f"just pr merge {pr['number']} queues it, and the candidate tests it merged with main")
+
+
+def cmd_update_asked(args):
+    """`just pr update`: the person's verb, which refuses an update that only reruns the gate."""
+    pr = pull(pull_number(args.number))
+    if why := update_refusal(pr, jobs_of(pr)):
+        print(why)
+        return 1
+    return cmd_update(argparse.Namespace(number=pr["number"]))
 
 
 def cmd_update(args):
@@ -969,8 +988,9 @@ def cmd_merge(args):
         time.sleep(POLL)
 
 
-def refresh_from_main():
-    """Merge origin/main in, let the baseline driver take the conflicts it owns, re-measure."""
+def refresh_from_main(off=""):
+    """Merge origin/main in when it conflicts, letting the baseline driver take the conflicts it owns, then re-measure.
+    A clean merge is left out: its push reruns every lane, and the queue's candidate tests the branch merged anyway."""
     # Incident: a merge into a checkout holding a person's uncommitted edits mixed them into a conflict.
     why = checkout_guard.refusal(ROOT, "forge_pr")
     if why:
@@ -980,6 +1000,11 @@ def refresh_from_main():
     git("config", "merge.baseline.driver", f"{sys.executable} scripts/merge_baseline.py %O %A %B", check=True)
     if gitrun.run(("git", "-C", str(ROOT), "merge-base", "--is-ancestor", "origin/main", "HEAD"), timeout=GIT_SECS).returncode == 0:
         print("land: up to date with origin/main")
+        return 0
+    # Exit 1 is git's "conflicts"; any other answer falls through to the merge, which says what went wrong.
+    clean = gitrun.run(("git", "-C", str(ROOT), "merge-tree", "--write-tree", "--quiet", "origin/main", "HEAD"), timeout=GIT_SECS)
+    if clean.returncode == 0 and off != "clean":
+        print("land: main moved but merges cleanly, so the branch stays as pushed; the queue's candidate tests it merged with main")
         return 0
     merged = gitrun.run(("git", "-C", str(ROOT), "merge", "--no-edit", "origin/main"), text=True, timeout=GIT_SECS)
     if merged.returncode != 0:
@@ -1431,6 +1456,9 @@ def selfcheck():
     import runner_retry
     assert runner_retry.selfcheck() == 0, "runner retry selfcheck"
     land_guard_selfcheck()
+    assert not (bad := update_cases() + land_refresh_cases()), bad
+    for off in ("update", "clean"):
+        assert update_cases(off) + land_refresh_cases(off), f"pr update and land pass with the {off} rule disabled"
     assert not (bad := rerun_cases() + git_failure_cases("forge_pr.git", git) + behind_cases()), bad
     for off in ("timeout", "close-timeout", "close-short", "close", "read"):
         assert rerun_cases(off), f"a rerun with its {off} rule disabled passes every case, so the case refutes nothing"
@@ -1699,6 +1727,55 @@ def land_guard_selfcheck():
         "land went on to fetch and merge into a checkout with uncommitted work", code, called, out.getvalue())
 
 
+def update_cases(off=""):
+    """`just pr update` refuses a clean PR whose gate is not red, and lets a conflicted or a red one through."""
+    pr, bad = {"number": 7, "mergeable": True}, []
+    if not update_refusal(pr, {"gate (test)": "success", "gate (lint)": "pending"}, off):
+        bad.append("a clean PR with no red lane was updated, a gate rerun for nothing")
+    if update_refusal({**pr, "mergeable": False}, {}, off) or update_refusal(pr, {"gate (lint)": "failure"}, off):
+        bad.append("a conflicted or a red PR was refused the update that can clear it")
+    return bad
+
+
+def land_refresh_cases(off=""):
+    """`just land` leaves a branch main merges into cleanly as pushed, and still merges a conflicting main."""
+    import contextlib, io
+    global ROOT
+    bad, saved = [], ROOT
+    with tempfile.TemporaryDirectory() as tmp:
+        run = lambda cwd, *a: subprocess.run(("git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a),
+                                             check=True, capture_output=True, text=True).stdout.strip()
+        origin, work = pathlib.Path(tmp, "origin"), pathlib.Path(tmp, "work")
+        origin.mkdir()
+        run(origin, "init", "-q", "-b", "main")
+        for name in ("a.txt", "b.txt"):
+            (origin / name).write_text(f"{name}\n")
+        run(origin, "add", "-A")
+        run(origin, "commit", "-q", "-m", "seed")
+        run(tmp, "clone", "-q", str(origin), str(work))
+        run(work, "config", "user.name", "t")
+        run(work, "config", "user.email", "t@t")
+        run(work, "checkout", "-q", "-b", "topic")
+        (work / "a.txt").write_text("topic\n")
+        run(work, "commit", "-q", "-am", "topic")
+        ROOT = work
+        try:
+            for name, text, merges in (("b.txt", "main\n", False), ("a.txt", "main\n", True)):
+                (origin / name).write_text(text)
+                run(origin, "commit", "-q", "-am", f"main moves {name}")
+                head = run(work, "rev-parse", "HEAD")
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    code = refresh_from_main(off)
+                moved = run(work, "rev-parse", "HEAD") != head or (work / ".git/MERGE_HEAD").exists()
+                if moved != merges:
+                    bad.append(f"main moving {name} {'conflicts' if merges else 'cleanly'}, and land "
+                               f"{'merged' if moved else 'did not merge'} it (exit {code}): {said.getvalue().strip()}")
+                subprocess.run(("git", "-C", str(work), "merge", "--abort"), capture_output=True)
+        finally:
+            ROOT = saved
+    return bad
+
+
 def linux_clippy_selfcheck():
     import contextlib, io
 
@@ -1930,7 +2007,7 @@ def build_parser():
     edit.set_defaults(run=cmd_edit)
     import pr_review
 
-    for name, run in (("status", cmd_status), ("ready", cmd_ready), ("update", cmd_update), ("rerun", cmd_rerun),
+    for name, run in (("status", cmd_status), ("ready", cmd_ready), ("update", cmd_update_asked), ("rerun", cmd_rerun),
                       ("retry", cmd_retry), ("review", pr_review.cmd_review)):
         sub = pr.add_parser(name)
         sub.add_argument("number", nargs="?")

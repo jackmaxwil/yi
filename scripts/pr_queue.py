@@ -271,15 +271,24 @@ def do(pr, act, notes):
         if refused := forge_pr.undraft(number, fresh["title"], FORGE_SECS):
             raise SystemExit(f"the forge refused to take #{number} out of draft: {refused}")
     elif act == "repoint" and fresh["base"]["ref"] != "main":
-        repoint(number, judged)
+        repoint(number, judged, fresh)
     print(f"queue: #{number} {act} at {judged[:10]}")
 
 
-def repoint(number, head):
-    """Move a child to main and merge main in; a refusal is said once per head, and nothing closes or reopens it."""
+def red(pr):
+    """Invariant: a child re-pointed at main takes main only on a red lane, which main may have fixed (#2237's advisory);
+    a green or running head is the candidate's to test merged, and a merge would only rerun its gate (#2951)."""
+    jobs = forge_pr.jobs_of(pr, FORGE_SECS)
+    return any(jobs.get(job) == "failure" for job in (*LANES, "title"))
+
+
+def repoint(number, head, pr):
+    """Move a child to main, and merge main into a red one; a refusal is said once per head, and nothing closes or reopens it."""
     moved = forge_pr.fgj_api("PATCH", f"repos/{forge_pr.repo()}/pulls/{number}", {"base": "main"}, timeout=FORGE_SECS) or {}
     if (moved.get("base") or {}).get("ref") != "main":
         why = f"the forge refused to move this pull request's base to main ({moved.get('message')}). Change the base by hand"
+    elif not red(pr):
+        return
     elif refused := forge_pr.merge_main(number, FORGE_SECS):
         why = f"its base is main now, but the forge refused to merge main in ({refused}). Run `just pr update {number}`"
     else:
@@ -871,7 +880,7 @@ def eject(obs):
 
 
 def retarget(pr):
-    """Point the open PRs based on a landed PR's branch at main and merge main into them, which reruns their checks.
+    """Point the open PRs based on a landed PR's branch at main, and merge main into the red ones, which reruns their checks.
     Incident: thirteen PRs stacked on each other's branches were refused as not based on main, for good."""
     head = pr.get("head") or {}
     branch = head.get("ref")
@@ -892,6 +901,8 @@ def retarget(pr):
             # Invariant: the forge answers an update of a current branch with success and no new head, so nothing reran.
             # Invariant: the bot's token never writes to a fork's branch, so a fork's child is re-pointed and rerun only.
             ours = (child["head"].get("repo") or {}).get("full_name") == forge_pr.repo()
+            if not red(child):
+                continue
             stale = not ours or forge_pr.cmd_update(asked) or forge_pr.pull(number)["head"]["sha"] == child["head"]["sha"]
             failed = stale and forge_pr.cmd_rerun(asked)
         except SystemExit as err:
@@ -1601,14 +1612,16 @@ def forge_cases():
                     bad.append(f"a refused close at {age} minutes stopped={stopped}, deleted the ref={stubs['delete_ref'].called}")
                 if not keeps and "#5" not in str(talk.call_args):
                     bad.append("a close given up on did not say so on the PR")
-        # A landed branch's children move to main and take main in; a PR based elsewhere is not touched.
+        # A landed branch's children move to main and a red one takes main in; a PR based elsewhere is not touched.
         bases = ((8, "b7"), (9, "main"), (10, "b9"))
         # A refused move is said on the child; an update refused (1) or with nothing to merge (2) falls back to a rerun.
         on_main = {"base": {"ref": "main"}}
-        for owner, answer, update, rerun, want, kid in (("o/r", on_main, 0, 0, (["8"], ["8"], [], 0), "o/r"), ("o/r", {"message": "409"}, 0, 0, (["8"], [], [], 1), "o/r"),
-                                                   ("o/r", on_main, 1, 0, (["8"], ["8"], ["8"], 0), "o/r"), ("o/r", on_main, 1, 1, (["8"], ["8"], ["8"], 1), "o/r"), ("o/r", on_main, 2, 0, (["8"], ["8"], ["8"], 0), "o/r"),
-                                                   ("o/r", on_main, 0, 0, (["8"], [], ["8"], 0), "fork/r"),
-                                                   ("fork/r", on_main, 0, 0, ([], [], [], 0), "o/r")):
+        # A green child is moved and nothing more: the candidate tests it merged, and a merge would only rerun its gate.
+        cases = (("o/r", on_main, 0, 0, (["8"], ["8"], [], 0), "o/r"), ("o/r", {"message": "409"}, 0, 0, (["8"], [], [], 1), "o/r"),
+                 ("o/r", on_main, 1, 0, (["8"], ["8"], ["8"], 0), "o/r"), ("o/r", on_main, 1, 1, (["8"], ["8"], ["8"], 1), "o/r"), ("o/r", on_main, 2, 0, (["8"], ["8"], ["8"], 0), "o/r"),
+                 ("o/r", on_main, 0, 0, (["8"], [], ["8"], 0), "fork/r"),
+                 ("fork/r", on_main, 0, 0, ([], [], [], 0), "o/r"))
+        for owner, answer, update, rerun, want, kid, hot in [(*case, True) for case in cases] + [("o/r", on_main, 0, 0, (["8"], [], [], 0), "o/r", False)]:
             moved, updated, reran = [], [], []
             pulls = [{"number": n, "base": {"ref": ref}, "head": {"sha": "old", "repo": {"full_name": kid}}} for n, ref in bases]
             with mock.patch.object(forge_pr, "fgj_api", lambda method, path, payload=None, timeout=None: (moved.append((path.rsplit("/", 1)[1], payload)), answer)[1] if method == "PATCH" and "/pulls/" in path else {"body": ""}), \
@@ -1616,12 +1629,12 @@ def forge_cases():
                     mock.patch.object(forge_pr, "repo", lambda: "o/r"), mock.patch.object(forge_pr, "cmd_rerun", lambda ns: reran.append(ns.number) or rerun), \
                     mock.patch.object(forge_pr, "cmd_update", lambda ns: updated.append(ns.number) or update == 1), \
                     mock.patch.multiple(sys.modules[__name__], delete_ref=mock.DEFAULT, record_main=mock.DEFAULT, set_label=mock.DEFAULT) as stubs, \
-                    mock.patch.object(forge_pr, "comment") as talk:
+                    mock.patch.object(forge_pr, "comment") as talk, mock.patch.object(forge_pr, "jobs_of", lambda pr, timeout=None: {"gate (test)": "failure" if hot else "success"}):
                 with contextlib.redirect_stdout(io.StringIO()):
                     finish({"members": [(7, "a" * 40)], "age_minutes": 1})
             got = ([n for n, payload in moved if payload == {"base": "main"}], updated, reran, talk.call_count)
             if got != want or len(moved) != len(want[0]):
-                bad.append(f"landing b7 of {owner} with a child of {kid}, the move answered {answer}, the update {update} and the rerun {rerun}: moved {moved}, updated {updated}, reran {reran}, {got[3]} comment(s), not {want}")
+                bad.append(f"landing b7 of {owner} with a {'red' if hot else 'green'} child of {kid}, the move answered {answer}, the update {update} and the rerun {rerun}: moved {moved}, updated {updated}, reran {reran}, {got[3]} comment(s), not {want}")
             said = str(talk.call_args)
             if update and rerun and ("just pr update 8" not in said or "just pr rerun" in said):
                 bad.append(f"a child neither updated nor rerun was not told to run `just pr update`: {said}")
@@ -2127,8 +2140,13 @@ def repoint_cases(cases):
         tick_rows()
     if [w for w in writes if not w[1].startswith("statuses/")] or [c for c in calls if "/pulls/main/" in c[1]]:
         bad.append(f"a child whose parent is open in the listing was acted on or its parent read again: {writes}")
+    with rows_world([child], "on") as (tick_rows, writes, *_):
+        tick_rows()
+    if not [w for w in writes if w[0] == "PATCH"] or [w for w in writes if "/update" in w[1]]:
+        bad.append(f"a green child based off a merged branch was not re-pointed, or took main, a gate rerun for nothing: {writes}")
+    red = {"context": "pr / gate (lint) (pull_request)", "status": "failure", "description": ""}
     for refused in ("base", "update"):
-        with rows_world([{**child, "refuse": (refused,)}], "on") as (tick_rows, writes, said_out, calls, world):
+        with rows_world([{**child, "refuse": (refused,), "statuses": [*child["statuses"], red]}], "on") as (tick_rows, writes, said_out, calls, world):
             tick_rows()
             tick_rows()
         said = [w for w in writes if w[1].endswith("/comments")]
