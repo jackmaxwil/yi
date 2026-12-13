@@ -1,16 +1,20 @@
 //! A window too narrow for the grid: a top row, the one pane it is filled with, and a bottom
-//! bar of Chat, the two panels used last, and All, which lists every panel by its name.
+//! bar of Chat, the panels opened most lately, and All, which lists every panel by its name.
 
 use rune::{
     Cursor, Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, row, text,
 };
+use std::io::Write;
+
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, WindowId};
+use yd_core::ids::{PaneId, SettingKey, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
+use yd_core::settings::store::SettingsMsg;
+use yd_core::settings::store::bar::{BAR, Bar, SLOTS};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::icon_of;
 use yd_ui::grid_view::view::narrow::{self, One, Screen};
@@ -37,6 +41,8 @@ static ALL: Icon = line_icon!(
 
 /// The key every part of the narrow view sits under.
 pub const KEY: &str = "narrow";
+/// Buttons a full bar holds: Chat, the slots, All.
+const SLOTS_SHOWN: f32 = (SLOTS + 2) as f32;
 /// A bar button's word: 10 points on the glass under a phone's zoom, as a tab bar's are.
 const WORD: TextStyle = TextStyle::new(7.5, MEDIUM).lh(10.0);
 /// How far in from an edge of the window a swipe between panels may start, and how far it
@@ -53,6 +59,34 @@ struct Look<'a> {
     thread: Option<&'a Thread>,
     /// The pane the window is filled with, and its kind.
     pane: Option<(PaneId, PaneKind)>,
+    /// A page of the app's own is drawn in place of the pane.
+    page: bool,
+}
+
+/// Whether All lets a panel be opened here: it has something to show, or it needs nothing a
+/// host must send. A panel the host does not offer never takes a slot of the bar.
+fn offered(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    has::shows(hub, window, kind) || has::lacks(kind).is_none()
+}
+
+/// Keeps `kind` among the bar's panels, in the app's settings file. A window whose app declares
+/// no bar draws the defaults.
+fn record(win: &Win, kind: PaneKind) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let rows = &hub.model.settings.rows;
+    if !rows.iter().any(|row| row.key.as_str() == BAR) {
+        return;
+    }
+    let mut bar = Bar::read(&hub.model.settings);
+    bar.used_where(kind, |kind| offered(&hub, win.window, kind));
+    let key = SettingKey::new(BAR);
+    let set = SettingsMsg::Set(key.clone(), Some(bar.value()));
+    yd_core::msg::step(&mut hub.model, Msg::Settings(set));
+    if let Err(why) = crate::settings::pane::file::keep(&mut hub, &key) {
+        let _ = writeln!(std::io::stderr(), "yi-phone: the bar was not kept: {why}");
+    }
 }
 
 /// Whether `pane` is a child agent's conversation. A pane about a file is a panel like any other.
@@ -67,15 +101,22 @@ impl Look<'_> {
         self.pane.is_some_and(|(pane, _)| of_child(self.hub, pane))
     }
 
-    /// The panel the bar lights: the kind drawn, unless All or a child's conversation is up.
+    /// The panel the bar lights: the kind drawn, unless All or a child's conversation is up;
+    /// on the session list or a page of the app's own, Chat.
     fn lit(&self) -> Option<PaneKind> {
-        let on_pane = self.kept.screen == Screen::Pane && !self.child();
-        self.pane.map(|(_, kind)| kind).filter(|_| on_pane)
+        match self.kept.screen {
+            Screen::Threads => Some(PaneKind::Chat),
+            _ if self.page => Some(PaneKind::Chat),
+            Screen::Pane if !self.child() => self.pane.map(|(_, kind)| kind),
+            Screen::Pane | Screen::All => None,
+        }
     }
 
-    /// The two panels between Chat and All, as this session's bar has them.
-    fn slots(&self) -> [Option<PaneKind>; 2] {
-        self.kept.bar(self.thread.map(|thread| &thread.id)).kinds()
+    /// The panels between Chat and All the bar holds and this host offers, left to right.
+    fn slots(&self) -> Vec<PaneKind> {
+        let held = Bar::read(&self.hub.model.settings).kinds();
+        let offered = |kind: &PaneKind| offered(self.hub, self.window, *kind);
+        held.into_iter().flatten().filter(offered).collect()
     }
 
     /// Whether a pane of `kind` in this window has not been drawn since it arrived or was
@@ -98,6 +139,7 @@ impl Look<'_> {
 /// Shows the panel of `kind`, which fills the window and takes its place in the bar. With no
 /// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    record(win, kind);
     let about = win.hub.try_borrow().ok().and_then(|hub| {
         let grid = &hub.model.grid;
         let listed = grid.listed(win.window);
@@ -148,8 +190,7 @@ fn bar_button(
         .key(key)
         .role("tab")
         .label(format!("{name}{state}{news}"))
-        .grow(1.0)
-        .w(0.0)
+        .w_frac(1.0 / SLOTS_SHOWN)
         .min_w(0.0)
         .h_full()
         .center()
@@ -160,8 +201,8 @@ fn bar_button(
         .child(text(name).font(WORD).color(colour(ink)).truncate())
 }
 
-/// The bar: Chat, the two panels this session used last, All, sharing its width evenly as an
-/// iOS tab bar's do; an empty slot takes no room.
+/// The bar: Chat, the panels opened most lately that this host offers, All. Each button is a
+/// fifth of the bar and the row is centred, as an iOS tab bar is: fewer panels, fewer buttons.
 fn bar(look: &Look<'_>, under: f32) -> El {
     let tokens = look.tokens;
     let lit = look.lit();
@@ -175,7 +216,8 @@ fn bar(look: &Look<'_>, under: f32) -> El {
     )
     .on_press_tx(|win: &mut Win, tx: &mut Tx| go(win, tx, PaneKind::Chat));
     let slots = look.slots();
-    let middle = slots.into_iter().flatten().map(|kind| {
+    let middle = slots.iter().map(|kind| {
+        let kind = *kind;
         let dot = look.news(kind).then_some(tokens.accent);
         bar_button(
             look,
@@ -187,7 +229,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
     });
     // All carries a dot for news the bar has no button for.
-    let outside = |kind: &&PaneKind| !slots.contains(&Some(**kind)) && **kind != PaneKind::Chat;
+    let outside = |kind: &&PaneKind| !slots.contains(*kind) && **kind != PaneKind::Chat;
     let news = PaneKind::ALL
         .iter()
         .filter(outside)
@@ -207,6 +249,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
             row()
                 .w_full()
                 .h(tokens.bar)
+                .justify_center()
                 .child(chat)
                 .children(middle)
                 .child(all),
@@ -457,7 +500,7 @@ fn all(look: &Look<'_>) -> El {
 }
 
 /// The thread list, the narrow window's home: a heading, then every session.
-fn threads(win: &Win, look: &Look<'_>, under: f32) -> El {
+fn threads(win: &Win, look: &Look<'_>) -> El {
     let tokens = look.tokens;
     let heading = row()
         .key(format!("{KEY}.threads"))
@@ -467,25 +510,19 @@ fn threads(win: &Win, look: &Look<'_>, under: f32) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
         .child(text("Sessions").font(TITLE).color(colour(tokens.fg)));
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pb(under)
-        .child(heading)
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .px(4.0)
-                .child(thread_list::view(win, look.hub, tokens.row, |_| None)),
-        )
+    col().w_full().grow(1.0).min_h(0.0).child(heading).child(
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(4.0)
+            .child(thread_list::view(win, look.hub, tokens.row, |_| None)),
+    )
 }
 
 /// The bar's panels in order, for a swipe: Chat, the slots that hold one, All.
 fn order(look: &Look<'_>) -> Vec<Option<PaneKind>> {
-    let slots = look.slots().into_iter().flatten().map(Some);
+    let slots = look.slots().into_iter().map(Some);
     let chat = std::iter::once(Some(PaneKind::Chat));
     chat.chain(slots).chain(std::iter::once(None)).collect()
 }
@@ -530,6 +567,12 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
 
 /// [`view`] with `note`, a line of the host app's own, under the top row or over the list.
 pub fn noted(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>) -> El {
+    shell(win, hub, cx, note, None)
+}
+
+/// [`noted`] with `page`, a screen of the host app's own with its own top row, drawn over the
+/// bar in place of the pane: the bar is under every screen of a narrow window.
+pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Option<El>) -> El {
     let tokens = &hub.model.tokens;
     let k = zoom(tokens);
     cx.zoom(k);
@@ -548,10 +591,16 @@ pub fn noted(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>) -> El {
         thread: shown::thread(hub, win.window),
         kept,
         pane,
+        page: page.is_some(),
     };
     let root = col().key(KEY).w_full().h_full().pt(over);
+    if let Some(page) = page {
+        let page = col().w_full().grow(1.0).min_h(0.0).child(page);
+        return root.child(page).child(bar(&look, under));
+    }
     if look.kept.screen == Screen::Threads {
-        return root.children(note).child(threads(win, &look, under));
+        let list = threads(win, &look);
+        return root.children(note).child(list).child(bar(&look, under));
     }
     let body = match (look.kept.screen, pane) {
         (Screen::Pane, Some((pane, kind))) => bare(win, hub, cx, pane, kind),

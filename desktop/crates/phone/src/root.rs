@@ -39,6 +39,7 @@ pub fn init() -> Win {
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
         // sessions still listed no folder to start the next in.
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
+        yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;
@@ -194,7 +195,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let (body, pad, zoom) = if shown::fresh(&hub, win.window) && !listing {
+    let (body, pad, zoom) = if shown::fresh(&hub, win.window) && !listing && narrow {
+        let page = new_chat::view::body(win, &hub, cx);
+        let page = col().w_full().h_full().child(back(&hub)).child(page);
+        let body = compact::shell(win, &hub, cx, None, Some(page));
+        (body, [0.0; 4], scale::zoom(&hub.model.tokens))
+    } else if shown::fresh(&hub, win.window) && !listing {
         cx.zoom(1.0);
         let page = col().w_full().grow(1.0).min_h(0.0);
         let page = page.child(new_chat::view::body(win, &hub, cx));

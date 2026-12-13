@@ -159,6 +159,16 @@ pub const SCENES: &[Scene] = &[
         setup: phone_told,
     },
     Scene {
+        name: "shell/narrow-bar",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_bar,
+    },
+    Scene {
+        name: "shell/narrow-list",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_threads,
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,
@@ -227,8 +237,10 @@ fn on_phone(hub: &mut Hub, chat: &'static str) {
     narrowed(hub, thread);
 }
 
-/// The window as a phone's: its thread picked, phone tokens, narrow, an iPhone's insets.
+/// The window as a phone's: its thread picked, phone tokens, the phone's bar, narrow, an
+/// iPhone's insets.
 fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
+    yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
     if let Some(thread) = thread {
         yd_ui::shown::pick(hub, MAIN, thread);
     }
@@ -318,6 +330,13 @@ fn phone_all(hub: &mut Hub) {
     used(hub, &[PaneKind::Agents, PaneKind::Trace]);
 }
 
+/// A host that sends every kind, its chat in front: the bar full, Chat, the three defaults, All.
+fn phone_bar(hub: &mut Hub) {
+    let thread = built(hub, &BUILT);
+    git(hub);
+    narrowed(hub, thread);
+}
+
 /// All with every pane of Everything fed, as a host that sends each kind would leave it.
 fn phone_all_fed(hub: &mut Hub) {
     let thread = built(hub, &BUILT);
@@ -328,13 +347,16 @@ fn phone_all_fed(hub: &mut Hub) {
 
 /// Opens each of `kinds` as a press on its tile would have, then shows All.
 fn used(hub: &mut Hub, kinds: &[PaneKind]) {
-    let thread = yd_ui::shown::thread(hub, MAIN).map(|thread| thread.id.clone());
+    use yd_core::settings::store::{SettingsMsg, bar};
+    let mut held = bar::Bar::read(&hub.model.settings);
     for kind in kinds {
         let (window, kind) = (MAIN, *kind);
         step(&mut hub.model, Msg::Grid(GridMsg::Open { window, kind }));
-        let thread = thread.clone();
-        narrow::edit(hub, MAIN, |one| one.used(thread, kind));
+        held.used(kind);
     }
+    let key = yd_core::ids::SettingKey::new(bar::BAR);
+    let set = SettingsMsg::Set(key, Some(held.value()));
+    step(&mut hub.model, Msg::Settings(set));
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.screen = Screen::All);
 }

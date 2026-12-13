@@ -345,6 +345,31 @@ fn the_new_row_opens_new_chat_under_a_way_back_to_the_list() -> Check {
     Ok(())
 }
 
+/// Dies with no bar under the list the app opens on, then under New chat: the bar is the phone
+/// shell's, under every screen.
+#[test]
+fn the_bar_is_under_the_list_and_new_chat() -> Check {
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
+    phone.frame();
+    phone.rect("narrow.threads")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under the list")?;
+    phone.press("shell.new")?;
+    phone.frame();
+    phone.rect("new-chat.composer.input")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under New chat")?;
+    Ok(())
+}
+
 #[test]
 fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let mut runtime = Runtime::new(init(), view, (720.0, 1000.0), Env::new(true, 2.0));
