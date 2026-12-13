@@ -332,6 +332,7 @@ fn screen_thing(row: &Row, table: &Table, machine: &str) -> Option<Thing> {
         label: format!("{machine} · {name} {what}"),
         address,
         excerpt: Some(name.to_owned()),
+        image: None,
     })
 }
 
@@ -372,6 +373,7 @@ fn screenshot(win: &mut Win, machine: &str) {
             "A screenshot of {machine}'s screen at {time}, {}.",
             size.unwrap_or_default()
         )),
+        image: None,
     };
     drop(hub);
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));

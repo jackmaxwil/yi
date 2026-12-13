@@ -104,7 +104,6 @@ fn the_mockup_conversation_reads_as_the_record_says() -> Result<(), Box<dyn Erro
         "1 of 2",
         "in ~/atlas-api · sandbox on · no network · writes nothing · about 20 s",
         "Reply, @ a file, / a command",
-        "Opus 5.5 · High",
     ] {
         assert!(
             has(&tree, line),
@@ -112,6 +111,12 @@ fn the_mockup_conversation_reads_as_the_record_says() -> Result<(), Box<dyn Erro
             texts(&tree)
         );
     }
+    // The record's `Opus 5.5 · High`: the model chip names the model, its effort a fainter mark.
+    let chip = inside(&tree, "chat-0.composer.model")?;
+    assert_eq!(
+        chip, "Opus 5.5 High",
+        "the model and its effort, on the chip"
+    );
     let edit = tree.iter().any(|e| e.text.as_deref() == Some("Edit"));
     assert!(!edit, "Edit is drawn though the server has no such option");
     Ok(())

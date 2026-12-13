@@ -8,11 +8,16 @@ cut: none desktop/crates/ui/src/menu/command_box.rs
 cut: none desktop/crates/panes/src/thread_list.rs
 cut: none desktop/crates/phone/src/root/tests.rs
 cut: none desktop/crates/ui/src/chrome/tabs.rs
+cut: none desktop/crates/core/src/address/attach.rs
 shares: #2962 messages.rs: that branch drops the Thought word inside `thought`; this one only changes how its caller decides whether it is open
 shares: #2920 messages.rs and pane.rs: that branch adds a child transcript's rows; this one adds a field to `Chat` and `Frame` beside them
 shares: #2908 tools.rs: that branch changes a cut result's press; this one only changes whether a step is drawn open
 shares: #2943 messages.rs and phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
 shares: #2928 panes/src/lib.rs arrives through the base branch of #2867, which carries its commits; this change does not edit it
+shares: #2968 both carry #2867's base; of that branch's own files this one adds a scene beside its scenes, a test helper in tests/phone.rs, and the open-or-not decision in messages.rs and tools.rs, not their tool rows
+shares: #2938 docs/deps.md and Cargo.lock: separate rows; this one adds yd-panes to `base64`'s users
+shares: #2929 docs/deps.md: separate rows; this one adds yd-panes to `base64`'s users
+shares: #2971 chat/pane.rs and pane/scenes.rs: that branch hides dropped plan steps; this one adds `Chat::view` and a composer field, and scenes.rs arrives through #2867's base
 shares: #2886 phone root.rs: separate lines; this one registers the pop-up hook on the phone's `App`
 ---
 The pane-size composer's row is now a plus button, a short model chip and send, on the phone and in
@@ -23,8 +28,16 @@ Desktop's panes alike. Before this change, an iPhone 17 Pro's 402 points cut the
   current one checked) and the view: Compact, Reasoning or Verbose. The mode chip is gone from the
   pane-size row; New chat and the document keep their reading-size row, which has room for it.
 - Attach Image opens the photo library on iOS (`Tx::pick_photos`). The photo is kept in the app's
-  folder, the same way a pasted image is, and attached as a file. Where the system has no photo
-  library, as on the Mac, it opens the file chooser filtered to images.
+  folder, as a pasted image is, and its bytes go with the prompt as an ACP image block
+  (`Thing::image`), so a far host that cannot open the phone's path still reads it; a pasted
+  image now goes the same way. An image the server's own check (`image_defect`, the one list of
+  types) would drop from the prompt goes as a link to its kept file instead, and a picked photo
+  says so over the box. Where the system has no photo library, as on the Mac, it opens the
+  file chooser filtered to images, and where the library fails it says so over the box and opens
+  the chooser. A photo that is not attached (twelve things are attached already, its bytes could
+  not be read or kept) says why over the box, `Not attached: …`, until the draft next changes.
+  `Inline` sits on `Thing` beside the field that holds it.
+- `base64` joins yd-panes (desktop/docs/deps.md), already in the lock through Rune and yd-sources.
 - The model chip names the model without a trailing build or date number (`DeepSeek V4.1 Flash`)
   and marks its effort in a fainter ink after it, `minimal` and `medium` shortened to `min` and
   `med`. It still opens the model picker.
@@ -36,9 +49,9 @@ Desktop's panes alike. Before this change, an iPhone 17 Pro's 402 points cut the
 - iOS has no pop-up menu of its own: Rune answers `Tx::popup_menu` there with nothing at once, so
   the model chip's picker could not open on the phone. The phone app now draws every pop-up request
   in its window (`yd_ui::menu::popup`, through `rune_kit::Menu::from_popup_menu`), opaque with a
-  line at its edge and finger-tall rows. A headless Desktop run draws its pop-ups the same way,
-  so a scene's picture shows the menu a press opened.
+  line at its edge and finger-tall rows; `yd_ui::menu::popup::install` sets Rune's switch and hook
+  together. A headless Desktop run installs it too, so a scene's picture shows the menu a press
+  opened.
 - Scene `shell/narrow-composer`, 402 by 874, on the options a Yi server sends.
-- What is not reached: an attachment travels as a path the server reads, so a phone paired to a
-  far host attaches a file the host cannot open. Pasted images have the same gap; it needs an
-  upload route.
+- What is not reached: Attach File still sends a path the server reads, so a phone paired to a far
+  host attaches a file the host cannot open; #2964 is the upload route.

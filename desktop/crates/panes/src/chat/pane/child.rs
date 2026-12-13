@@ -365,6 +365,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         stopping: false,
         rewrite: None,
         search: None,
+        unattached: None,
         form: Form::Pane,
         send: Send::Answer(to),
     };

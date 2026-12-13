@@ -301,7 +301,7 @@ pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = match native {
         true => app.keep_running(),
         // A headless run has no system menu to draw: its picture shows a pop-up in the window.
-        false => (app.in_window_popup_menus(true)).on_popup_menu(yd_ui::menu::popup::open),
+        false => yd_ui::menu::popup::install(app),
     };
     let handle = app.handle();
     app.on_ready(move |window| {

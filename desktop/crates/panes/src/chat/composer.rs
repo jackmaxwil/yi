@@ -128,6 +128,9 @@ fn sync(win: &mut Win, pane: PaneId) {
     };
     // Typing is no message of the model's: the composer says the person is here.
     hub.model.acted = true;
+    if let Some(kept) = hub.panes.get_mut::<Unattached>(Some(pane)) {
+        kept.0 = None;
+    }
     if let Some(kept) = hub.panes.get_mut::<Draft>(Some(pane)) {
         *kept = draft;
     }
@@ -214,23 +217,45 @@ fn attach(_: &mut Win, tx: &mut Tx) {
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic"];
 
 /// Opens the photo library, or on a system with none the chooser over image files; the image
-/// picked is attached to the next prompt.
-fn attach_image(tx: &mut Tx) {
+/// picked is attached to the next prompt, or the box says why it was not.
+fn attach_image(tx: &mut Tx, pane: PaneId) {
+    let images = || {
+        vec![(
+            "Images".to_owned(),
+            IMAGES.iter().map(|e| (*e).to_owned()).collect(),
+        )]
+    };
     tx.pick_photos(
         PhotoPickerOptions::new(),
-        |win: &mut Win, picked, tx: &mut Tx| match picked {
+        move |win: &mut Win, picked, tx: &mut Tx| match picked {
             Ok(handles) => {
-                for handle in handles.unwrap_or_default() {
-                    image::picked(win, &handle);
-                }
+                let handles = handles.unwrap_or_default();
+                let said = handles.iter().find_map(|h| image::picked(win, h));
+                note(win, pane, said);
             }
-            Err(PhotoPickerError::Unsupported) => {
-                let images = IMAGES.iter().map(|ext| (*ext).to_owned()).collect();
-                choose(tx, "Attach an Image", vec![("Images".to_owned(), images)]);
+            Err(PhotoPickerError::Unsupported) => choose(tx, "Attach an Image", images()),
+            Err(PhotoPickerError::Failed(why)) => {
+                note(
+                    win,
+                    pane,
+                    Some(format!("The photo library failed: {}", line(&why, 120))),
+                );
+                choose(tx, "Attach an Image", images());
             }
-            Err(PhotoPickerError::Failed(_)) => {}
         },
     );
+}
+
+/// What became of the last image picked, if not sent whole: over the box until the draft changes.
+#[derive(Default)]
+pub struct Unattached(pub Option<String>);
+
+fn note(win: &mut Win, pane: PaneId, why: Option<String>) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(kept) = hub.panes.get_mut::<Unattached>(Some(pane))
+    {
+        kept.0 = why;
+    }
 }
 
 fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
@@ -252,6 +277,7 @@ fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
             label,
             address,
             excerpt: None,
+            image: None,
         };
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     });
@@ -410,6 +436,7 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
         label: path.to_owned(),
         address,
         excerpt: None,
+        image: None,
     };
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
 }
@@ -612,7 +639,7 @@ fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
             .and_then(View::from_slug);
         match (picked, view) {
             (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
-            (Some(ATTACH_IMAGE), None) => attach_image(tx),
+            (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
             (Some(ATTACH_FILE), None) => attach(win, tx),
             (Some(picked), None) => set_option(win, pane, fresh, picked),
             (None, None) => {}
@@ -662,6 +689,8 @@ pub struct Composer<'a> {
     pub rewrite: Option<&'a rewrite::Control>,
     /// The reverse-i-search line while one is open: [`history::line`].
     pub search: Option<String>,
+    /// What became of the last image picked: [`Unattached`].
+    pub unattached: Option<&'a str>,
     pub form: Form,
     pub send: Send,
 }
@@ -720,6 +749,11 @@ impl Composer<'_> {
                 .color(colour(tokens.faint))
         });
         let search = (self.search.as_deref()).map(|s| history::row(tokens, self.key, s));
+        let unattached = self.unattached.map(|why| {
+            let said = text(why).font(META);
+            let said = said.key(format!("{}.composer.unattached", self.key));
+            said.color(colour(tokens.faint)).wrap()
+        });
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -749,6 +783,7 @@ impl Composer<'_> {
             .children(held)
             .children(stopping)
             .children(search)
+            .children(unattached)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))

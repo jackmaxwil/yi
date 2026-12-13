@@ -513,6 +513,7 @@ fn attach(win: &mut Win, draft: &Draft) {
         label,
         address: address.part(part),
         excerpt,
+        image: None,
     };
     dispatch(
         win,
