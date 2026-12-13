@@ -48,6 +48,7 @@ pub mod mcp_page;
 pub mod memory;
 pub mod node;
 mod packed;
+pub mod page_host;
 pub mod permission;
 pub mod place;
 pub mod plan;

@@ -12,8 +12,10 @@ use yd_core::feed::{
 };
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::row::Row;
-use yi_browser::{Browser, Update};
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind};
+use yi_browser::Browser;
+pub use yi_browser::{Update, file_path};
+use yi_types::cdp::MouseButton;
+pub use yi_types::cdp::{KeyInput, KeyKind, MouseInput, MouseKind};
 
 use crate::cdp::Design;
 
@@ -99,6 +101,9 @@ pub enum Missing {
     /// drops it, and the pane then only hears that the pipe closed.
     #[error("`yi __fds` would not start Chrome: {0}")]
     Shim(String),
+    /// What a far host said when it would not open the page: its wall's refusal, by name.
+    #[error("{0}")]
+    Host(String),
 }
 
 /// How long the shim may take to start and end `/usr/bin/true`.

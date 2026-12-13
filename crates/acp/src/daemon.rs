@@ -17,6 +17,7 @@ mod host;
 mod lend;
 mod mail;
 mod manage;
+mod page;
 mod peer;
 mod pending;
 mod replay;
@@ -532,6 +533,7 @@ impl Supervisor {
             "_yi/unpair" => self.unpair(client, id, &frame),
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
+            verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
@@ -749,7 +751,7 @@ impl Supervisor {
         }
         // A show is relayed or refused here and now; any other request is held until a client
         // answers it or the worker closes it.
-        if self.worker_asked(&root, &frame, &line) {
+        if self.page_note(&method, &frame, &line) || self.worker_asked(&root, &frame, &line) {
             return;
         }
         self.hold_request(&root, &method, &frame);
@@ -858,7 +860,7 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
-        self.origins.remove(&client);
+        self.page_left(client).await;
         self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {

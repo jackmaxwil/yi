@@ -94,6 +94,13 @@ pub const REWRITE: &str = "_yi/rewrite";
 pub const READ: &str = yi_types::acp_method::READ_METHOD;
 /// A session's committed branch against its base: the files, their counts and the patch.
 pub const BRANCH_DIFF: &str = "_yi/branch_diff";
+/// A browser page on the host for this paired device: open it, send it input, close it.
+pub const PAGE_OPEN: &str = yi_types::acp_page::PAGE_OPEN_METHOD;
+pub const PAGE_INPUT: &str = yi_types::acp_page::PAGE_INPUT_METHOD;
+pub const PAGE_CLOSE: &str = yi_types::acp_page::PAGE_CLOSE_METHOD;
+/// The notification a host page's frames, addresses and end come in.
+pub const PAGE: &str = yi_types::acp_page::PAGE_METHOD;
+pub use yi_types::acp_page::MAX_HTML;
 pub use yi_types::lane::BranchDiff;
 
 pub fn new_thread(cwd: &str) -> Value {

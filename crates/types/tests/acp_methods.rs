@@ -348,3 +348,65 @@ fn newer(value: &Value) -> Value {
     }
     value
 }
+
+/// Dies with a `_yi/page` key renamed or dropped (the phone draws nothing), an input a phone
+/// sends read as another, or a newer client's input kind failing the whole request.
+#[test]
+fn a_recorded_page_note_and_a_phones_inputs_read_as_their_types() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_page::{AcpPageInputParams, AcpPageNote, AcpPageOpenParams, PageInput};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp");
+    let text = std::fs::read_to_string(dir.join("page/page-v1.jsonl"))?;
+    let frames = text.lines().map(serde_json::from_str::<Value>);
+    let frames = frames.collect::<Result<Vec<_>, _>>()?;
+    let of = |method: &str| -> Vec<Value> {
+        let named = frames.iter().filter(|frame| frame["method"] == method);
+        named.map(|frame| frame["params"].clone()).collect()
+    };
+    let notes = of("_yi/page");
+    assert_eq!(notes.len(), 2);
+    for note in &notes {
+        let mut newer = note.clone();
+        newer["zzNewer"] = serde_json::json!([1.5, null]);
+        assert_eq!(through::<AcpPageNote>(note)?, newer);
+    }
+    let frame: AcpPageNote = serde_json::from_value(notes.first().cloned().unwrap_or_default())?;
+    assert_eq!(
+        (frame.seq, frame.page, frame.session_id.as_str()),
+        (Some(1), 1, "s1")
+    );
+    assert!(
+        frame
+            .data
+            .is_some_and(|data| data.starts_with("iVBORw0KGgo"))
+    );
+    let open: AcpPageOpenParams =
+        serde_json::from_value(of("_yi/page_open").into_iter().next().unwrap_or_default())?;
+    assert_eq!(open.url.as_deref(), Some("http://127.0.0.1:3000/"));
+    assert_eq!(
+        (open.page, open.width, open.height, open.peer),
+        (1, Some(390), Some(700), None)
+    );
+    let inputs = of("_yi/page_input")
+        .into_iter()
+        .map(serde_json::from_value::<AcpPageInputParams>);
+    let inputs = inputs.collect::<Result<Vec<_>, _>>()?;
+    let said: Vec<_> = inputs
+        .iter()
+        .map(|ask| (ask.seen, ask.input.clone()))
+        .collect();
+    let scroll = PageInput::Scroll {
+        x: 195,
+        y: 46,
+        dx: 0,
+        dy: 120,
+    };
+    let expected = [
+        (Some(1), None),
+        (None, Some(PageInput::Tap { x: 195, y: 46 })),
+        (None, Some(scroll)),
+        (None, Some(PageInput::Other)),
+        (None, None),
+    ];
+    assert_eq!(said, expected);
+    Ok(())
+}

@@ -4,6 +4,7 @@
 //! The page engine for the browser pane: Moli, or a Chrome or Chromium, driven by CDP over
 //! `--remote-debugging-pipe`, frames as base64 PNG.
 
+mod gate;
 mod origin;
 mod router;
 mod trace_sink;
@@ -14,6 +15,7 @@ pub use origin::{
 
 pub use trace_sink::install_from_env;
 
+pub use gate::Allow;
 pub use router::{Router, Update};
 
 use std::ffi::{OsStr, OsString};
@@ -234,13 +236,14 @@ pub struct Browser {
     outbox: Option<SyncSender<Vec<u8>>>,
     profile: PathBuf,
     origins: Vec<(PathBuf, Origin)>,
+    gate: std::sync::Arc<gate::Gate>,
 }
 
 /// Files a page keeps served at once; the oldest stops when another is opened.
 const ORIGINS: usize = 4;
 
 /// The file a `file://` address names, its `%XX` escapes read back.
-fn file_path(url: &str) -> Option<PathBuf> {
+pub fn file_path(url: &str) -> Option<PathBuf> {
     let path = url.strip_prefix("file://")?;
     let path = path.split(['?', '#']).next()?;
     let mut bytes = Vec::with_capacity(path.len());
@@ -347,8 +350,10 @@ impl Browser {
             return Err(std::io::Error::other("Chrome's pipe was not opened"));
         };
         let (frames, inbox) = sync_channel(64);
-        std::thread::spawn(move || read_frames(stdout, &frames));
         let (outbox, commands) = sync_channel::<Vec<u8>>(256);
+        let gate = std::sync::Arc::new(gate::Gate::default());
+        let (judging, answers) = (std::sync::Arc::clone(&gate), outbox.clone());
+        std::thread::spawn(move || read_frames(stdout, &frames, &judging, &answers));
         std::thread::spawn(move || {
             for bytes in commands {
                 if stdin
@@ -370,7 +375,21 @@ impl Browser {
             outbox: Some(outbox),
             profile: profile.to_owned(),
             origins,
+            gate,
         })
+    }
+
+    /// Pauses every request the page makes until `allow` judges its address; one it refuses, or
+    /// one that cannot be judged, never leaves. Call before the page attaches.
+    pub fn gate(&mut self, allow: Allow) {
+        self.gate.set(allow);
+        self.router.gate();
+    }
+
+    /// Requests the gate refused since the last look.
+    #[must_use]
+    pub fn blocked(&self) -> u64 {
+        self.gate.blocked()
     }
 
     /// Opens `url` in the page; a `file://` one under Moli through its file's origin.
@@ -415,7 +434,14 @@ impl Drop for Browser {
     }
 }
 
-fn read_frames(stdout: impl Read, frames: &SyncSender<Inbound>) {
+/// Reads the engine's pipe. A paused request is answered here and now through `answers`, on
+/// this thread, so a caller that is slow to poll holds up no request of the page's.
+fn read_frames(
+    stdout: impl Read,
+    frames: &SyncSender<Inbound>,
+    gate: &gate::Gate,
+    answers: &SyncSender<Vec<u8>>,
+) {
     let mut reader = BufReader::new(stdout);
     loop {
         let mut frame = Vec::new();
@@ -425,8 +451,14 @@ fn read_frames(stdout: impl Read, frames: &SyncSender<Inbound>) {
             Err(error) => Inbound::Closed(format!("reading Chrome's pipe: {error}")),
             Ok(_) if frame.last() == Some(&0) => {
                 frame.pop();
-                match serde_json::from_slice(&frame) {
-                    Ok(message) => Inbound::Message(Box::new(message)),
+                match serde_json::from_slice::<CdpMessage>(&frame) {
+                    Ok(message) => match gate.answer(&message).map(|answer| answers.send(answer)) {
+                        Some(Ok(())) => continue,
+                        Some(Err(_)) => {
+                            Inbound::Closed("Chrome stopped reading its pipe".to_owned())
+                        }
+                        None => Inbound::Message(Box::new(message)),
+                    },
                     Err(error) => Inbound::Skipped(format!("an unreadable CDP frame: {error}")),
                 }
             }
@@ -583,7 +615,8 @@ mod tests {
     fn one_unreadable_or_oversized_frame_is_skipped_and_the_next_is_read() {
         let pipe = |bytes: Vec<u8>| {
             let (frames, inbox) = sync_channel(8);
-            read_frames(bytes.as_slice(), &frames);
+            let (answers, _unread) = sync_channel(1);
+            read_frames(bytes.as_slice(), &frames, &gate::Gate::default(), &answers);
             inbox.try_iter().collect::<Vec<_>>()
         };
         let good = br#"{"id":1,"result":{}}"#;

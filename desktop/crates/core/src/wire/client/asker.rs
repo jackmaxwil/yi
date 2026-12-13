@@ -22,7 +22,16 @@ pub type Answer = Result<Value, Refusal>;
 pub(super) struct Waiting {
     next: AtomicU64,
     slots: Mutex<HashMap<RequestId, SyncSender<Answer>>>,
+    /// Who hears which notifications: the method, a number its params carry under a key, and
+    /// where its params go.
+    ears: Mutex<Vec<Ear>>,
 }
+
+type Ear = (u64, &'static str, &'static str, u64, SyncSender<Value>);
+
+/// Notifications a source holds unread; one more is dropped, since the server sends the next
+/// only when told the last was seen.
+const HEARD: usize = 16;
 
 impl Waiting {
     /// Invariant: a slot is one entry of a map, so a holder that panicked left no half-made state.
@@ -41,6 +50,31 @@ impl Waiting {
         };
         // Each slot holds one answer, so this never blocks the reader; a call that gave up is gone.
         slot.try_send(answer).ok();
+        true
+    }
+
+    fn ears(&self) -> MutexGuard<'_, Vec<Ear>> {
+        self.ears.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands a notification's params to the source that hears it; false when none does, and
+    /// the frame is the model's.
+    pub(super) fn heard(&self, frame: &Value) -> bool {
+        let Some(method) = frame.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        if frame.get("id").is_some() {
+            return false;
+        }
+        let params = frame.get("params");
+        let ears = self.ears();
+        let ear = ears.iter().find(|(_, heard, key, n, _)| {
+            *heard == method && params.and_then(|p| p.get(*key)?.as_u64()) == Some(*n)
+        });
+        let Some((.., to)) = ear else {
+            return false;
+        };
+        to.try_send(params.cloned().unwrap_or_default()).ok();
         true
     }
 
@@ -83,6 +117,46 @@ impl Asker {
             Ok(()) => Ok(pending),
             Err(_) => Err(Refusal::Unsent),
         }
+    }
+}
+
+impl Asker {
+    /// Queues one notification: no answer comes, so none is waited for.
+    pub fn tell(&self, method: &str, params: Value) -> Result<(), Refusal> {
+        let line = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        let request = Request {
+            id: None,
+            line: line.to_string(),
+        };
+        let sent = self.out.try_send(Out::Send(request));
+        sent.map_err(|_| Refusal::Unsent)
+    }
+
+    /// The server's `method` notifications whose params carry `n` under `key`, from now until
+    /// the [`Heard`] is dropped; they no longer reach the model.
+    pub fn hear(&self, method: &'static str, key: &'static str, n: u64) -> Heard {
+        let (to, notes) = sync_channel(HEARD);
+        let ear = self.waiting.next.fetch_add(1, Ordering::Relaxed);
+        self.waiting.ears().push((ear, method, key, n, to));
+        Heard {
+            ear,
+            notes,
+            waiting: Arc::clone(&self.waiting),
+        }
+    }
+}
+
+/// The notifications one source hears. Dropping it stops the hearing.
+#[derive(Debug)]
+pub struct Heard {
+    ear: u64,
+    pub notes: Receiver<Value>,
+    waiting: Arc<Waiting>,
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        self.waiting.ears().retain(|(ear, ..)| *ear != self.ear);
     }
 }
 
