@@ -61,19 +61,8 @@ fn resolve(spec: &str) -> Result<Model, String> {
     }
     yi_runtime::select_model(provider, id)
 }
-fn resolve_cached(spec: &str) -> Option<Model> {
-    let (provider, id) = spec.split_once('/')?;
-    if provider == "faux" {
-        return Some(faux_model());
-    }
-    yi_runtime::resolve_model(provider, id)
-}
-
 /// A provider whose models arrive from discovery later, so a miss now is not an unknown model.
-fn model_may_be_discovered(spec: &str) -> bool {
-    let Some((provider, _)) = spec.split_once('/') else {
-        return false;
-    };
+fn model_may_be_discovered(provider: &str) -> bool {
     provider == "lyber"
         || config()
             .providers
@@ -87,23 +76,17 @@ fn session_defaults(
     effort: Effort,
     mode: yi_runtime::PermissionMode,
 ) -> Result<Option<yi_acp::SessionDefaults>, String> {
-    if let Some(model) = resolve_cached(spec) {
-        return Ok(Some(yi_acp::SessionDefaults {
-            model,
-            effort,
-            mode,
-        }));
+    let defaults = |model| yi_acp::SessionDefaults {
+        model,
+        effort,
+        mode,
+    };
+    match spec.split_once('/') {
+        Some((provider, id)) if model_may_be_discovered(provider) => {
+            Ok(yi_runtime::resolve_model(provider, id).map(defaults))
+        }
+        _ => resolve(spec).map(|model| Some(defaults(model))),
     }
-    if model_may_be_discovered(spec) {
-        return Ok(None);
-    }
-    resolve(spec).map(|model| {
-        Some(yi_acp::SessionDefaults {
-            model,
-            effort,
-            mode,
-        })
-    })
 }
 
 fn render_text(event: &AgentEvent) -> Option<String> {

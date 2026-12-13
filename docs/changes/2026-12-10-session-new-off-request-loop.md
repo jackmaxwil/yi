@@ -1,6 +1,6 @@
 ---
 issue: Refs #2948
-raise: tests +98, crate cli +33, crate types +6
+raise: tests +98, crate cli +16, crate types +6
 ledger+: custom providers | model discovery runs off the worker's request loop, so an unreachable provider does not hold up session/new or session/list
 cut: crates/acp/src/launch.rs | let Some(defaults) = (self.defaults)() else { | the synchronous session build that ran a dynamic provider's discovery on the request loop; every session now builds on its attach thread
 cut: crates/acp/src/lib.rs | fn attach(&mut self, store: &SharedSession) -> Result<String, String> { | the synchronous attach the request loop called; its only caller was the removed fallback

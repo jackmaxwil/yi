@@ -242,8 +242,8 @@ pub struct BrowserPane {
     scale: u32,
     clicks: Clicks,
     pressed: bool,
-    /// A picture's own bytes: drawn as pixels, with no page engine to fail to paint it.
-    still: Option<String>,
+    /// A picture pane: its own bytes sit in the frame, with no page engine to fail to paint it.
+    still: bool,
 }
 
 impl BrowserPane {
@@ -254,7 +254,7 @@ impl BrowserPane {
             url: url.unwrap_or_else(|| "about:blank".to_owned()),
             engine: Engine::Idle,
             frame: None,
-            still: None,
+            still: false,
             notice: None,
             page: Rect::default(),
             size: (0, 0),
@@ -310,8 +310,8 @@ impl BrowserPane {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let data = yi_types::encoding::base64(&bytes);
-                pane.frame = Some((1, data.clone()));
-                pane.still = Some(data);
+                pane.frame = Some((1, data));
+                pane.still = true;
             }
             Err(error) => pane.fail(error.to_string()),
         }
@@ -321,7 +321,7 @@ impl BrowserPane {
     /// Starts Chrome once the page has a size, follows it, and drains its updates; true when
     /// the pane needs a redraw.
     pub fn pump(&mut self, kitty: bool, cell: (usize, usize), chrome: &mut Chrome) -> bool {
-        if self.still.is_some() || !kitty || self.page.width == 0 || self.page.height == 0 {
+        if self.still || !kitty || self.page.width == 0 || self.page.height == 0 {
             return false;
         }
         let scale = device_scale(cell);
@@ -816,7 +816,7 @@ mod tests {
         assert!(pane.editing.is_none());
         let (_, frame) = pane.frame.as_ref().ok_or("a frame")?;
         assert_eq!(frame, &yi_types::encoding::base64(&png));
-        assert_eq!(pane.still.as_deref(), Some(frame.as_str()));
+        assert!(pane.still);
         assert!(matches!(pane.engine, Engine::Idle));
         std::fs::remove_dir_all(&dir)?;
         Ok(())

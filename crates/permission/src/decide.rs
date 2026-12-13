@@ -303,9 +303,11 @@ pub fn decide(
         );
     }
 
-    if let Some(hold) = holds.iter().filter(|_| !yolo).find(|hold| {
-        hold.pattern.as_str() == call.tool_name || subject.contains(hold.pattern.as_str())
-    }) {
+    if !yolo
+        && let Some(hold) = holds.iter().find(|hold| {
+            hold.pattern.as_str() == call.tool_name || subject.contains(hold.pattern.as_str())
+        })
+    {
         return ask(call, &hold.reason);
     }
 
