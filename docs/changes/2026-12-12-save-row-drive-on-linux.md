@@ -6,4 +6,4 @@ The failed-save drive test no longer waits for a sandbox escalation prompt on Li
 
 This branch also carries the fix from #2945 (five ACP protocol tests that hold a turn open now spawn with `--yolo`), merged in so the gate can pass; see docs/changes/2026-12-12-acp-hold-tests-run-bash.md.
 
-It also corrects two family tests that still expected the 300 s stuck-idle notice after 27304355e raised `STUCK_IDLE_MS` to 960 s; they failed on main itself and held the gate (test) job red.
+It also corrects two family tests and the shared levers fixtures (`evals/levers/default.json`, `levers.json`) that still said the 300 s stuck-idle notice after 27304355e raised `STUCK_IDLE_MS` to 960 s; they failed on main itself and held the gate (test) job red.
