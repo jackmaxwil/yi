@@ -558,17 +558,17 @@ impl KernelManager {
         self.is_running() && self.inner.checkpoints.lossy.load(Ordering::SeqCst)
     }
 
-    /// A cell that ran at all may have bound names, failed or not; a clean one checkpoints.
+    /// A cell that ran at all may have bound names, failed or not, so it checkpoints.
     pub(crate) fn after_user_cell(&self, code: &str, result: &Result<ExecuteResult, ExecuteError>) {
-        let Ok(result) = result else { return };
+        if result.is_err() {
+            return;
+        }
         let checkpoints = &self.inner.checkpoints;
         if self.inner.snapshot.is_some() {
             checkpoints.record(code);
         }
         checkpoints.cells.fetch_add(1, Ordering::SeqCst);
-        if result.status == ExecuteStatus::Ok {
-            self.schedule_snapshot();
-        }
+        self.schedule_snapshot();
     }
 
     pub(crate) fn schedule_snapshot(&self) {
