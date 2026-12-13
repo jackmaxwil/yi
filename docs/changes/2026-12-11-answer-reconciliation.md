@@ -1,6 +1,7 @@
 ---
 issue: Closes #2910
-raise: crate runtime +333, crate tui +242, tests +442
+raise: crate runtime +333, crate tui +238, tests +442
+growth: +571 the answer projection: runtime +333 (session/projection.rs, which records candidate, unchanged and revised outcomes, and the shared draft hold in answer.rs) and tui +238 (app/projection.rs, the held tail answer in commit.rs, history.rs and transcript.rs). Weighed for deletion and cut: the move of render.rs's screen clear into reflow.rs, dropped because #2920 owns that helper, and the headless branch of the frame's commit drain, which is drain_commits already
 shares: #2908 answer projection touches the same TUI app, history, and render files as the transcript work
 decision: a turn has one projected answer candidate, and corrections or owned asynchronous completions replace it in place | the owner showed duplicate answers from refused plain-text drafts and post-answer watcher turns; existing held drafts, queues, and custom-message replay carry the behavior | remove the answer_projection custom-message handling and restore per-turn appended answers
 ledger~: final answer (`answer`) | a turn ends with `answer {summary, text}` | a turn ends with `answer {summary, text}`; candidates, corrections, and watcher or job results replace one projected answer

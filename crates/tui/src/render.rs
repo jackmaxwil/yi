@@ -103,16 +103,12 @@ where
         let _ = terminal.backend_mut().write_all(osc.as_bytes());
     }
     if app.take_pending_clear() {
-        crate::reflow::clear_screen(terminal);
+        clear_screen(terminal);
     }
     // OSC 133 semantic prompt zones: Ghostty and iTerm2 use these to jump
     // between prompts, so a user turn is navigable in the terminal's own UI.
     let mark = std::mem::take(&mut app.pending_prompt_mark);
-    let mut commits: Vec<Line<'static>> = if app.headless {
-        app.take_commits()
-    } else {
-        std::mem::take(&mut app.pending_commit)
-    };
+    let mut commits: Vec<Line<'static>> = app.drain_commits();
     let mode_changed = app.take_pending_repaint();
     schedule_reflow(app);
     if mark {
@@ -931,6 +927,31 @@ pub fn paint_pane(
         }
     }
     thumb
+}
+
+/// The transcript above the viewport belongs to a branch that no longer exists and sits in
+/// scrollback no repaint reaches, so the scrollback goes and the viewport re-anchors.
+fn clear_screen<B>(terminal: &mut crate::terminal::Terminal<B>)
+where
+    B: ratatui::backend::Backend + std::io::Write,
+{
+    // The screen itself is cleared through the backend so the headless screen
+    // clears too; only the scrollback erase (`ESC[3J`) has no backend call.
+    let _ = ratatui::backend::Backend::clear(terminal.backend_mut());
+    let _ = terminal.backend_mut().write_all(b"\x1b[3J");
+    let _ = ratatui::backend::Backend::set_cursor_position(
+        terminal.backend_mut(),
+        ratatui::layout::Position::ORIGIN,
+    );
+    let _ = std::io::Write::flush(terminal.backend_mut());
+    let area = terminal.viewport_area();
+    terminal.set_viewport_area(Rect {
+        x: 0,
+        y: 0,
+        width: area.width,
+        height: area.height,
+    });
+    terminal.invalidate_viewport();
 }
 
 /// A width change invalidates every wrapped row in scrollback. Each event pushes the
