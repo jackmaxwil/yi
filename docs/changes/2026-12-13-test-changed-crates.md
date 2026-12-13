@@ -4,7 +4,7 @@ shares: #2975 the justfile: this branch edits the test recipe, #2975 the publish
 shares: #2954 the justfile: this branch edits the test recipe, #2954 the guardrails recipe
 shares: #2823 the justfile: this branch edits the test recipe, #2823 the publish recipe
 shares: #2943 desktop/justfile: this branch edits the gate recipe, #2943 the ios-check recipe
-shares: #2986 scripts/lane_scope.py: this branch adds the crate narrowing before CASES and two lines under `__main__`, #2986 the pass reuse after scope(); whichever lands second must record a narrowed test pass so a full run never reuses it
+shares: #2986 scripts/lane_scope.py: this branch merges #2986's pass reuse and folds the test and desktop crate set into its fingerprint
 ---
 A pull request's test lane now tests only the crates it changed and every workspace crate that depends on them, instead of all 17 crates and their 6,123 tests. The desktop lane does the same inside the app's own 7-crate workspace.
 
@@ -14,6 +14,8 @@ The whole workspace runs when the PR changes the gate's wiring or any workflow f
 
 Main and the merge queue's candidate still test everything. Neither carries a PR base, so both print `--workspace`. postmerge's `warm` job runs the full test lane on every main commit, and the candidate runs it on every merged result before it lands.
 
+This branch carries #2986's pass reuse, and a narrowed run's crate set is part of its test or desktop fingerprint. A pass recorded over `-p yi-tui -p yi-console -p yi-cli` is reused only by a run that would test those same crates. It never stands for a `--workspace` run, and the candidate and main are always `--workspace` runs. So the merged result is still tested whole before it lands. A `--workspace` fingerprint is the same as it was in #2986.
+
 Examples: a change in yi-tui tests yi-tui, yi-console and yi-cli; one in yi-kernel tests 6 crates; one in yi-types tests all 17. In the app, a yd-ui change tests yd-ui, yd-panes, yi-desktop and yi-phone.
 
-The rules are proven by `lane_scope.py --selfcheck`, which runs in guardrails. A leaf crate tests only itself, yi-types tests every crate, and Cargo.lock, a workflow, a lane script and python/ each test everything. A doc that only yi-oauth's Rust reads picks yi-oauth and its dependents but not yi-types. Each of the six rules (the whole-run list, ownership, the dependents walk, the shared-path rule, naming, and the not-Rust places) is disabled in turn, and the selfcheck must then fail on that rule's own case.
+The rules are proven by `lane_scope.py --selfcheck`, which runs in guardrails. A leaf crate tests only itself, yi-types tests every crate, and Cargo.lock, a workflow, a lane script and python/ each test everything. A doc that only yi-oauth's Rust reads picks yi-oauth and its dependents but not yi-types. A pass over `-p yi-cli` must not match a `--workspace` run's fingerprint, and with the crate set left out of the fingerprint that check must fail. Each of the six rules (the whole-run list, ownership, the dependents walk, the shared-path rule, naming, and the not-Rust places) is disabled in turn, and the selfcheck must then fail on that rule's own case.

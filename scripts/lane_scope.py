@@ -215,7 +215,7 @@ def fingerprint(lane, root=ROOT):
     """The hash of what `lane` reads at HEAD: equal fingerprints, equal verdicts."""
     paths = lane_paths(lane, root)
     body = git(root, "rev-parse", "HEAD^{tree}") + ranged(root) if paths is None else git(root, "ls-tree", "HEAD", "--", *paths)
-    return fold(lane, body)
+    return fold(lane, with_crates(lane, body, root))
 
 
 def passed(row, lane, mark):
@@ -340,6 +340,37 @@ def crate_args(lane, base):
     return ("--workspace" if whole else " ".join(f"-p {name}" for name in sorted(picked))), why
 
 
+@functools.cache
+def lane_crates(lane):
+    """(cargo's package arguments, why) for this run of `lane`; a narrowing is proven or not taken."""
+    try:
+        return crate_args(lane, os.environ.get("PR_BASE", ""))
+    except Exception as err:
+        return "--workspace", f"the crates were unreadable ({type(err).__name__}: {err})"
+
+
+def with_crates(lane, body, root=ROOT):
+    """Invariant: a narrowed test or desktop pass covers only the crates its run tested, so it never stands for a
+    `--workspace` run, which the candidate and main always are. The set is this checkout's; a scratch tree runs whole."""
+    args = lane_crates(lane)[0] if lane in ("test", "desktop") and root == ROOT else "--workspace"
+    return body if args == "--workspace" else f"{body}\ncrates {args}"
+
+
+def crate_pass_selfcheck(refute=True):
+    """A pass over some crates and a run over all of them differ in fingerprint, then the same with the set left out."""
+    from unittest import mock
+    here, marks = sys.modules[__name__], {}
+    with mock.patch.object(here, "lane_paths", lambda lane, root=ROOT: ["justfile"]):
+        for args in ("-p yi-cli", "--workspace"):
+            with mock.patch.object(here, "lane_crates", lambda lane, args=args: (args, "")):
+                marks[args] = fingerprint("test")
+    bad = [] if marks["-p yi-cli"] != marks["--workspace"] else ["a pass over -p yi-cli matches a --workspace run's fingerprint"]
+    if refute:
+        with mock.patch.object(here, "with_crates", lambda lane, body, root=ROOT: body):
+            bad += [] if crate_pass_selfcheck(False) else ["the crate-set case passes with the set left out, so it refutes nothing"]
+    return bad
+
+
 def crates_selfcheck():
     """The narrowing over the real workspaces: yi-cli is a leaf, every member reaches yi-types, desktop/crates/mac feeds only the app."""
     bad, every = [], set(members(ROOT.resolve()))
@@ -367,7 +398,7 @@ def crates_selfcheck():
 def crates_refuted():
     """The crate cases, then each rule disabled in turn, which must fail them."""
     from unittest import mock
-    errs = crates_selfcheck()
+    errs = crates_selfcheck() + crate_pass_selfcheck()
     for rule, (name, stand_in) in CRATE_REFUTES.items():
         with mock.patch.object(sys.modules[__name__], name, stand_in):
             errs += [] if crates_selfcheck() else [f"the crate selfcheck passes with {rule} disabled, so it refutes nothing"]
@@ -481,10 +512,7 @@ def real_selfcheck():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--crates"] and len(sys.argv) == 3:
-        try:
-            args, why = crate_args(sys.argv[2], os.environ.get("PR_BASE", ""))
-        except Exception as err:  # a narrowing is proven or not taken
-            args, why = "--workspace", f"the crates were unreadable ({type(err).__name__}: {err})"
+        args, why = lane_crates(sys.argv[2])
         print(args)
         sys.exit(print(f"lane_scope: {sys.argv[2]} tests {args}: {why}", file=sys.stderr))
     if sys.argv[1:] == ["--selfcheck"] and (refuted := crates_refuted()):
