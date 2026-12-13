@@ -63,6 +63,8 @@ fn joined_as(host: Host, _session: &str, size: (f32, f32)) -> Result<Runtime<Win
     let id = host.session().ok_or("the recording made no session")?;
     let mut app = Runtime::new(init(), view, size, Env::new(true, 3.0));
     app.poll = Some(poll);
+    app.frame(1.0 / 60.0);
+    app.resolve_user_presence(Ok(()))?;
     start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
     until(&mut app, "the link is up", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
@@ -487,6 +489,8 @@ fn with_no_session_shown_each_pane_says_to_open_one() -> Check {
     let (host, _heard) = replay(RECORDED, &std::path::PathBuf::from("."), Some("studio"))?;
     let mut app = Runtime::new(init(), view, WIDE, Env::new(true, 3.0));
     app.poll = Some(poll);
+    app.frame(1.0 / 60.0);
+    app.resolve_user_presence(Ok(()))?;
     start::connect(&mut app.state, Box::new(host), Arc::new(|| {}));
     until(&mut app, "the link is up", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
