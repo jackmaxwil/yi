@@ -56,6 +56,10 @@ pub struct Transcript {
     pub compactions: u32,
     /// Whether the whole branch is in and how many changes have moved it since.
     pub fresh: Freshness,
+    /// Tool ends taken in so far, the count each [`ToolCall::order`] is read against.
+    pub ends: u64,
+    /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
+    pub wrote: u64,
     stored: BTreeSet<EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
@@ -166,6 +170,9 @@ pub struct ToolCall {
     pub started: Option<Millis>,
     pub ended: Option<Millis>,
     pub gate: Option<Gate>,
+    /// Where its end falls among the transcript's [`Transcript::ends`]: 0 until it ends, and for
+    /// a call a whole replay first brought. It orders ends whose clocks are the host's and ours.
+    pub order: u64,
 }
 
 /// Strings longer than this are hashed by their length in [`ToolCall::version`].
@@ -458,15 +465,27 @@ impl Transcript {
 
     /// A call's result, from the event that ends it or the message that stores it.
     fn settle(&mut self, id: String, name: &str, result: Settled, at: Millis) {
+        let next = self.ends.saturating_add(1);
         let call = self.call(id, name);
+        let first = call.ended.is_none();
+        if first {
+            call.order = next;
+        }
         call.state = if shown_failed(result.failed, &result.details) {
             ToolState::Failed
         } else {
             ToolState::Done
         };
         call.output = result.output;
+        let writes = first && yi_types::event::writes(&call.name, &result.details);
         call.details = result.details;
         call.ended.get_or_insert(at);
+        if first {
+            self.ends = next;
+        }
+        if writes {
+            self.wrote = next;
+        }
     }
 
     /// Folds one event of this agent's own stream.
@@ -820,9 +839,18 @@ impl Transcript {
                 (message.at, message.done) = (*at, *done);
             }
         }
+        self.ends = old.ends;
+        self.tools.values_mut().for_each(|call| call.order = 0);
         for (id, was) in old.tools {
             let Some(call) = self.tools.get_mut(&id) else {
                 continue;
+            };
+            call.order = match (was.ended, call.ended) {
+                (None, Some(_)) => {
+                    self.ends = self.ends.saturating_add(1);
+                    self.ends
+                }
+                _ => was.order,
             };
             call.started = was.started.or(call.started);
             call.gate = was.gate.or(call.gate);
@@ -831,6 +859,11 @@ impl Transcript {
                 None => (call.state, call.output) = (was.state, was.output),
             }
         }
+        let writers = self
+            .tools
+            .values()
+            .filter(|c| yi_types::event::writes(&c.name, &c.details));
+        self.wrote = writers.map(|call| call.order).max().unwrap_or(0);
         facts
     }
 
@@ -942,6 +975,58 @@ mod tests {
         assert_eq!(
             writing, 2,
             "the turn being written stays whatever it weighs"
+        );
+        Ok(())
+    }
+
+    /// Dies when a tool's end is ordered by the clock that stamped it: history the host stored an
+    /// hour ahead of this app must not hide an end seen live after it.
+    #[test]
+    fn tool_ends_are_ordered_as_they_arrive_whatever_clock_stamped_them()
+    -> Result<(), Box<dyn Error>> {
+        let ahead = 1_788_000_000_000 + 3_600_000;
+        let stored = |id: &str, call: &str, at: u64| {
+            let message = serde_json::json!({"role": "toolResult", "toolCallId": call, "toolName": "edit",
+                "content": [], "isError": false, "timestamp": at});
+            let entry = serde_json::json!({"type": "message", "id": id, "parentId": null, "seq": 1,
+                "timestamp": at, "message": message});
+            crate::wire::frame::Kept::read(entry)
+        };
+        let mut transcript = Transcript::default();
+        transcript.absorb(stored("e1", "host", ahead), false);
+        let message: AgentMessage = serde_json::from_value(
+            serde_json::json!({"role": "toolResult",
+            "toolCallId": "live", "toolName": "edit", "content": [], "isError": false, "timestamp": 5}),
+        )?;
+        transcript.event(AgentEvent::MessageEnd { message }, Millis(5));
+        let order = |t: &Transcript, id: &str| t.tools.get(id).map(|call| call.order);
+        assert_eq!(
+            (order(&transcript, "host"), order(&transcript, "live")),
+            (Some(1), Some(2))
+        );
+        assert_eq!(transcript.wrote, 2, "the live edit is the last write");
+        let replay = vec![
+            stored("e1", "host", ahead),
+            stored("e2", "live", 5),
+            stored("e3", "old", 1),
+        ];
+        transcript.rebuild(replay);
+        let orders = ["host", "live", "old"].map(|id| order(&transcript, id));
+        assert_eq!(
+            orders,
+            [Some(1), Some(2), Some(0)],
+            "a replay keeps orders; history brings none"
+        );
+        assert_eq!((transcript.ends, transcript.wrote), (2, 2));
+        let message: AgentMessage = serde_json::from_value(
+            serde_json::json!({"role": "toolResult",
+            "toolCallId": "look", "toolName": "read", "content": [], "isError": false, "timestamp": 6}),
+        )?;
+        transcript.event(AgentEvent::MessageEnd { message }, Millis(6));
+        assert_eq!(
+            (transcript.ends, transcript.wrote),
+            (3, 2),
+            "a read is an end, not a write"
         );
         Ok(())
     }

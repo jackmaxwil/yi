@@ -136,6 +136,11 @@ pub fn files(table: Option<&Table>) -> Vec<File> {
     .collect()
 }
 
+/// "file" or "files", as `n` asks.
+pub fn noun(n: u64) -> &'static str {
+    if n == 1 { "file" } else { "files" }
+}
+
 /// The meta a pane's tab shows: "2 files · +54 −1".
 pub fn meta(pane: &PaneCx<'_>) -> String {
     let files = files(pane.model().tables.get(FEED));
@@ -145,7 +150,7 @@ pub fn meta(pane: &PaneCx<'_>) -> String {
             .filter_map(|f| pick(f).parse::<u64>().ok())
             .sum::<u64>()
     };
-    let noun = if files.len() == 1 { "file" } else { "files" };
+    let noun = noun(files.len() as u64);
     format!(
         "{} {noun} · +{} −{}",
         files.len(),
