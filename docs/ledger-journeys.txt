@@ -933,7 +933,8 @@ pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
-daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_host_on_a_waiting_pairing_id_is_refused_and_the_first_keeps_it`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting_host_is_displaced_by_the_daemons_next_wait`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_message_two_that_opens_with_the_refusal_byte_still_pairs`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::openers_that_send_nothing_spend_no_try`
 daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_its_verdict_and_no_handshake_message`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)

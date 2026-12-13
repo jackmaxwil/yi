@@ -134,27 +134,14 @@ fn parse(line: &str) -> Option<(Role, Slot)> {
 
 async fn wait(relay: Arc<Relay>, mut host: TcpStream, held: Held, slot: Slot) {
     let (tx, rx) = oneshot::channel();
-    let from = held.1;
     let ticket = {
         let mut board = relay.board();
-        // Incident: a second host replaced the first, so one sweep of 32,768 public pairing tags
-        // ended every pairing on the relay; a connect slot still yields, so a daemon can retake it.
-        let held_by = board
-            .waiting
-            .get(&slot)
-            .filter(|(_, first)| !first.is_closed());
-        if slot.0 == Purpose::Pair && held_by.is_some() {
-            None
-        } else {
-            board.next = board.next.wrapping_add(1);
-            let ticket = board.next;
-            board.waiting.insert(slot.clone(), (ticket, tx));
-            Some(ticket)
-        }
+        board.next = board.next.wrapping_add(1);
+        let ticket = board.next;
+        board.waiting.insert(slot.clone(), (ticket, tx));
+        ticket
     };
-    let Some(ticket) = ticket else {
-        return refuse(&mut host, from, "a host is already waiting under this id").await;
-    };
+    let from = held.1;
     let idle = relay.limits.idle;
     let ended = tokio::select! {
         arrived = rx => arrived.map_err(|_| Some("another host took this id".to_owned())),
@@ -379,39 +366,6 @@ mod tests {
             joined.err()
         );
         assert!(second.await?.is_ok(), "the second host was not joined");
-        Ok(())
-    }
-
-    /// Dies when a second host on a pairing id displaces the first: a stranger who sweeps the
-    /// public tags as a host would end every pairing waiting on the relay.
-    #[tokio::test]
-    async fn a_second_host_on_a_waiting_pairing_id_is_refused_and_the_first_keeps_it() -> TestResult
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = listener.local_addr()?.to_string();
-        let _relay = tokio::spawn(serve(listener, limits(8, 60_000, 1024)));
-        let host = (Role::Host, Purpose::Pair);
-        let first = tokio::spawn({
-            let url = url.clone();
-            async move { enter(connect(&url).await?, &url, host, "c3", None).await }
-        });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let second = enter(connect(&url).await?, &url, host, "c3", None).await;
-        let Err(why) = second else {
-            return Err("a second host took a waiting pairing id".into());
-        };
-        assert!(
-            why.ends_with("refused: a host is already waiting under this id"),
-            "{why}"
-        );
-        let peer = (Role::Peer, Purpose::Pair);
-        let joined = enter(connect(&url).await?, &url, peer, "c3", None).await;
-        assert!(
-            joined.is_ok(),
-            "the peer missed the first host: {:?}",
-            joined.err()
-        );
-        assert!(first.await?.is_ok(), "the first host lost its place");
         Ok(())
     }
 
