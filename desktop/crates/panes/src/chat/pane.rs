@@ -527,7 +527,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let anchor = chat.map(|chat| chat.anchor.clone()).unwrap_or_default();
     let (reader, timeline) = (anchor.clone(), anchor.clone());
     let zoom = yd_ui::theme::scale::zoom(tokens);
-    let conversation = col()
+    let revealed = chat.is_some_and(|chat| chat.revealed.is_some());
+    let mut conversation = col()
         .key(place.clone())
         .w_full()
         .grow(1.0)
@@ -561,6 +562,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .virtualize(TURN_HEIGHT)
                 .children(items),
         );
+    // A tap off the message whose line is shown hides the line, as one on the message does.
+    if revealed {
+        conversation = conversation
+            .on_press(move |win: &mut Win| chat_mut(win, id, |chat| chat.revealed = None));
+    }
     let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
     // A far host that has not answered is shown read only: nothing typed or chosen here
     // could be sent, and none is kept to send later.

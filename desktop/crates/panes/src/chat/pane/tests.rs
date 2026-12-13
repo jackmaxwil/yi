@@ -768,8 +768,7 @@ fn a_phone_draws_every_turn_open_with_no_turn_line() -> Result<(), Box<dyn Error
 }
 
 /// Dies with "you · 17:40:12" under the person's bubble and the model, time and usage under the
-/// reply on a phone: a tap on a message shows its line, a second tap hides it, and a screen
-/// reader hears it all along.
+/// reply on a phone: a tap on a message shows its line, a second tap or one elsewhere hides it.
 #[test]
 fn a_phone_shows_a_messages_line_only_when_it_is_tapped() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(phone_dogfood, (336.0, 750.0))?;
@@ -803,6 +802,26 @@ fn a_phone_shows_a_messages_line_only_when_it_is_tapped() -> Result<(), Box<dyn 
         rt.frame(0.016);
     }
     assert_eq!(lines(&rt), Vec::<String>::new(), "a second tap hides it");
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    let tree = rt.elements();
+    let meta = tree
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with(".meta")));
+    let [mx, my, mw, mh] = meta.ok_or("the line a tap shows")?.rect;
+    rt.pointer_down(mx + mw / 2.0, my + mh / 2.0);
+    rt.pointer_up(mx + mw / 2.0, my + mh / 2.0);
+    for _ in 0..4 {
+        rt.frame(0.016);
+    }
+    assert_eq!(
+        lines(&rt),
+        Vec::<String>::new(),
+        "a tap off the message hides it"
+    );
     Ok(())
 }
 
