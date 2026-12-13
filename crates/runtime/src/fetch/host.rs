@@ -310,18 +310,13 @@ fn first_existing<'a>(paths: &[&'a str]) -> Option<&'a str> {
     paths.iter().copied().find(|path| Path::new(path).exists())
 }
 
-/// Whether `len` stdout bytes mean stdout hit [`OUTPUT_CAP`] (a character may end a few bytes
-/// short of it): only a cut stdout cuts a list, a chatty stderr does not.
-fn stdout_was_cut(len: usize) -> bool {
-    len.saturating_add(3) >= OUTPUT_CAP
+/// The `docker` locations to try when it is not on the PATH, and none for any other program.
+fn fixed_for(program: &str) -> &'static [&'static str] {
+    if program == "docker" { &DOCKER_AT } else { &[] }
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Ran, String> {
-    run_in(
-        program,
-        args,
-        if program == "docker" { &DOCKER_AT } else { &[] },
-    )
+    run_in(program, args, fixed_for(program))
 }
 
 /// `program` on the PATH, else the first of `fixed` that exists.
@@ -340,13 +335,12 @@ fn run_in(program: &str, args: &[&str], fixed: &[&str]) -> Result<Ran, String> {
     command.args(args);
     let done = yi_tools::run_captured_until(command, None, None, TIMEOUT, OUTPUT_CAP)
         .map_err(|error| format!("{program} could not be run on this host: {error}"))?;
-    let stdout_cut = stdout_was_cut(done.stdout.len());
     Ok(Ran {
         code: done.exit_code,
         stopped: done.cancelled,
         stdout: done.stdout,
         stderr: done.stderr,
-        cut: done.cut.filter(|_| stdout_cut),
+        cut: done.cut.filter(|_| done.stdout_cut),
     })
 }
 
@@ -741,14 +735,15 @@ mod tests {
         );
     }
 
-    /// Dies with a tail read past the size its header names (the log grew meanwhile), which the
-    /// client then reads again from that size, and with a chatty stderr making a list "cut".
+    /// Dies with `docker` run with no fixed paths, so a launchd daemon calls it missing, or any
+    /// other program run with some; and a tail window longer than the log.
     #[test]
-    fn a_tail_reads_no_more_than_the_size_it_names_and_only_stdout_cuts_a_list() {
+    fn only_docker_is_tried_at_fixed_paths_and_a_tail_window_is_the_log_not_more() {
+        assert_eq!(fixed_for("docker"), DOCKER_AT);
+        assert!(fixed_for("docker").contains(&"/usr/local/bin/docker"));
+        assert!(fixed_for("launchctl").is_empty());
         assert_eq!(tail_window(100), (0, 100));
         assert_eq!(tail_window(LOG_TAIL as u64 + 5), (5, LOG_TAIL));
-        assert!(stdout_was_cut(OUTPUT_CAP) && stdout_was_cut(OUTPUT_CAP - 3));
-        assert!(!stdout_was_cut(OUTPUT_CAP / 2));
     }
 
     /// Dies with `docker` called missing under launchd, whose PATH lacks the folder it lives in.
