@@ -11,6 +11,57 @@ use yi_types::model::ToolDef;
 use crate::permission::{Containment, PermissionBroker};
 use crate::rules::RuleEngine;
 
+pub const DEFERRED: [&str; 10] = [
+    "annotate",
+    "ask_user",
+    "get_context",
+    "offer",
+    "plan",
+    "session_new",
+    "session_search",
+    "show",
+    "wait",
+    "web_search",
+];
+
+pub fn is_deferred(name: &str) -> bool {
+    DEFERRED.contains(&name)
+}
+
+/// The session's own tool table behind `yi://tools`; the handle is live, so a tool registered
+/// after the resolver was built still appears in the index.
+pub(crate) struct SessionToolIndex {
+    tools: crate::kernel_tools::ToolsFn,
+}
+
+impl SessionToolIndex {
+    pub(crate) fn new(tools: crate::kernel_tools::ToolsFn) -> Self {
+        Self { tools }
+    }
+
+    fn row(definition: &ToolDef) -> crate::fetch::ToolRow {
+        crate::fetch::ToolRow {
+            whole: !is_deferred(&definition.name),
+            name: definition.name.clone(),
+            summary: definition
+                .description
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+}
+
+impl crate::fetch::ToolIndex for SessionToolIndex {
+    fn rows(&self) -> Vec<crate::fetch::ToolRow> {
+        (self.tools)()
+            .iter()
+            .map(|tool| Self::row(&tool.definition()))
+            .collect()
+    }
+}
+
 pub struct ToolAdapter {
     tool: Arc<dyn Tool>,
     cwd: PathBuf,
@@ -343,7 +394,7 @@ impl AgentTool for ToolAdapter {
         ToolDef {
             name: self.tool.name().to_owned(),
             description: self.tool.description().to_owned(),
-            parameters: self.tool.schema(),
+            parameters: self.tool.table_schema(),
             freeform: self.tool.freeform(),
         }
     }
@@ -383,7 +434,7 @@ impl AgentTool for ToolAdapter {
                 *count > 1
             })
             .unwrap_or(false);
-        let schema = self.tool.schema();
+        let schema = self.tool.table_schema();
         // Incident: a template that fills no required key is the refused call itself; a todo
         // session was shown its own failing `{"evidence": …}` as the next call and sent it again.
         let fills = (schema.get("required").and_then(Value::as_array)).is_some_and(|keys| {
@@ -391,13 +442,19 @@ impl AgentTool for ToolAdapter {
                 .filter_map(Value::as_str)
                 .any(|key| !args.contains_key(key))
         });
+        let address = crate::tools::is_deferred(self.tool.name())
+            .then(|| format!("read(\"yi://tools/{}/schema\")", self.tool.name()));
+        let named = |reason: String| match address {
+            Some(address) => format!("{reason}\n{address}"),
+            None => reason,
+        };
         if !repeated || !fills {
-            return Err(reason);
+            return Err(named(reason));
         }
-        Err(format!(
+        Err(named(format!(
             "{reason}\n{}",
             crate::affordance::call_template(self.tool.name(), &schema, args)
-        ))
+        )))
     }
 
     fn execute<'a>(
@@ -819,6 +876,7 @@ mod options;
 mod secret;
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::path::{Path, PathBuf};
 
     fn large_print(tool: &str, chars: usize, code: &str, is_error: bool) -> bool {
@@ -914,5 +972,58 @@ mod tests {
         assert_eq!(crate::affordance::command_notices("git add -A").len(), 1);
         assert!(crate::affordance::command_notices("git add crates/").is_empty());
         assert!(crate::affordance::command_notices("grep -r ~/.yi/sessions").is_empty());
+    }
+    struct Stub(ToolDef);
+
+    impl AgentTool for Stub {
+        fn definition(&self) -> ToolDef {
+            self.0.clone()
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _tool_call_id: &'a str,
+            _args: Map<String, Value>,
+            _signal: &'a InterruptSignal,
+        ) -> ToolFuture<'a> {
+            Box::pin(async move {
+                ToolOutcome {
+                    result: error_tool_result("stub"),
+                    is_error: true,
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn the_index_serves_the_builder_row() -> Result<(), Box<dyn std::error::Error>> {
+        let def = ToolDef {
+            name: "wait".to_owned(),
+            description: "First line of the guide.\nThe paragraphs below it.".to_owned(),
+            parameters: Value::Object(Map::new()),
+            freeform: None,
+        };
+        let tool: Arc<dyn AgentTool> = Arc::new(Stub(def.clone()));
+        let index = SessionToolIndex::new(Arc::new(move || vec![Arc::clone(&tool)]));
+        let rows = crate::fetch::ToolIndex::rows(&index);
+        let served = rows.first().ok_or("one tool, one row")?;
+        let built = SessionToolIndex::row(&def);
+        assert_eq!(
+            served.name, built.name,
+            "the index serves the builder's row"
+        );
+        assert_eq!(served.summary, "First line of the guide.");
+        assert_eq!(served.summary, built.summary);
+        assert_eq!(served.whole, built.whole);
+        assert!(!built.whole, "a deferred tool's entry is shape-only");
+        let core = ToolDef {
+            name: "read".to_owned(),
+            ..def.clone()
+        };
+        assert!(
+            SessionToolIndex::row(&core).whole,
+            "a core tool's entry is whole"
+        );
+        Ok(())
     }
 }
