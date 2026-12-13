@@ -129,8 +129,15 @@ pub(crate) fn paired_with(
         code.get(..code.len().saturating_sub(1))
             .ok_or("a short code")?
     );
-    let refused = run(&laptop, &["host", "pair", &wrong]).map_err(|why| why.to_string());
-    let told = refused.err().ok_or("a wrong secret paired")?;
+    // Incident: `daemon pair` prints the code before the host's wait reaches the relay, so a
+    // guess sent at once can find no host there; that refusal spends no try, so guess again.
+    let mut told = String::new();
+    let heard = || {
+        let refused = run(&laptop, &["host", "pair", &wrong]).map_err(|why| why.to_string());
+        told = refused.err().ok_or("a wrong secret paired")?;
+        Ok(!told.contains("no host is waiting under this id"))
+    };
+    crate::serve_daemon::wait_until(soon(), heard).map_err(|_| "the host never waited")?;
     assert!(
         told.contains("the code did not match; 2 tries left"),
         "{told}"
