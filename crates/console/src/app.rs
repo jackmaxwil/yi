@@ -94,8 +94,8 @@ pub struct App {
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
     pub(crate) replayed: std::collections::HashSet<SessionId>,
-    /// Chunks of a replay still streaming; drawn once, when its last frame arrives.
-    replay_parts: HashMap<SessionId, (u64, Vec<Entry>)>,
+    /// Chunks of a replay still streaming, per session and child; drawn at its last frame.
+    replay_parts: HashMap<(SessionId, Option<String>), (u64, Vec<Entry>)>,
     /// The first ctrl+c anywhere; a second inside the window quits and leaves the daemon running.
     quit_at: Option<Instant>,
     /// When `_yi/shutdown` went out; the daemon hanging up or two seconds ends the console.

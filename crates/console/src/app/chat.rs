@@ -331,6 +331,7 @@ impl App {
     }
 
     fn heal(&mut self, outbound: &Outbound, id: &SessionId) {
+        self.replay_parts.retain(|(session, _), _| session != id);
         self.seq.insert(id.clone(), None);
         self.resume_offsets.remove(id);
         let pane = self
@@ -351,20 +352,27 @@ impl App {
         replay: &Replay,
         entries: Vec<Entry>,
     ) {
+        let key = (id.clone(), replay.child.clone());
         if !replay.last {
             let slot = (self.replay_parts)
-                .entry(id.clone())
+                .entry(key)
                 .or_insert_with(|| (replay.from, Vec::new()));
             slot.1.extend(entries);
             return;
         }
-        let (from, entries) = match self.replay_parts.remove(id) {
-            Some((first, mut earlier)) => {
+        let merged;
+        let (replay, entries) = match self.replay_parts.remove(&key) {
+            Some((from, mut earlier)) => {
                 earlier.extend(entries);
-                (first, earlier)
+                merged = Replay {
+                    from,
+                    ..replay.clone()
+                };
+                (&merged, earlier)
             }
-            None => (replay.from, entries),
+            None => (replay, entries),
         };
+        let from = replay.from;
         if replay.leaf.is_some() && yi_types::trace::enabled() {
             let mut args = serde_json::Map::new();
             args.insert("session".to_owned(), json!(id.0));
@@ -641,6 +649,7 @@ impl App {
             args.insert("session".to_owned(), json!(session.0));
             yi_types::trace::instant("console.switch", args);
         }
+        self.replay_parts.retain(|(id, _), _| id != session);
         // Invariant: replay streams ahead of the resume response, so wipe and bind happen at
         // send time; an offset skips the wipe only for this pane's session or its parked chat.
         let continuous = self
@@ -994,6 +1003,62 @@ mod tests {
     use super::*;
     use crate::model::Zone;
     use yi_types::subagent::{ChildActivity, ChildId};
+
+    /// Dies with a parent's resume missing its first chunk after a child's replay streamed
+    /// between its frames, or with a cut stream's chunk drawn into the resume that healed it.
+    #[test]
+    fn a_replay_chunk_merges_only_into_its_own_stream() {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/r".to_owned(), theme);
+        let session = SessionId("s-a".to_owned());
+        let chat = app.make_chat(&session);
+        if let Some(pane) = app.state.focused_pane_mut() {
+            pane.content = PaneContent::Session {
+                session: Some(session.clone()),
+                chat: Some(chat),
+            };
+        }
+        let (events, _received) = crate::client::events();
+        let socket = std::env::temp_dir().join("yi-replay-parts.sock");
+        let (outbound, _threads) = crate::client::spawn(socket, events);
+        let absorb =
+            |app: &mut App, from, last, child: Option<&str>, id: &str, parent: Option<&str>| {
+                let replay = Replay {
+                    from,
+                    last,
+                    leaf: Some(id.to_owned()),
+                    name: None,
+                    goal: None,
+                    todos: None,
+                    context_window: None,
+                    child: child.map(str::to_owned),
+                    stats: None,
+                };
+                let entry = Entry::ModelChange {
+                    id: id.to_owned(),
+                    provider: "faux".to_owned(),
+                    model_id: "faux-1".to_owned(),
+                    parent_id: parent.map(str::to_owned),
+                    seq: 0,
+                    timestamp: 0,
+                };
+                app.absorb_replay(&outbound, &session, &replay, vec![entry]);
+            };
+        absorb(&mut app, 0, false, None, "a", None);
+        absorb(&mut app, 0, true, Some("c1"), "x", None);
+        absorb(&mut app, 1, true, None, "b", Some("a"));
+        absorb(&mut app, 0, false, None, "stale", None);
+        let drawn = |app: &mut App| -> Vec<String> {
+            let chats = app.state.chats_mut(&session);
+            let port = chats.first().map(|chat| chat.port.drawn());
+            let ids = port.unwrap_or_default().into_iter().map(Entry::id);
+            ids.map(str::to_owned).collect()
+        };
+        assert_eq!(drawn(&mut app), ["a", "b"]);
+        app.heal(&outbound, &session);
+        absorb(&mut app, 0, true, None, "c", None);
+        assert_eq!(drawn(&mut app), ["c"]);
+    }
 
     /// Dies with a pasted screenshot missing from the prompt or steer request the agent reads:
     /// the agent reads `type`, `mimeType` and `data` of each image block, so a drifted key drops it.
