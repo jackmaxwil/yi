@@ -577,7 +577,7 @@ fn looks_markdown(text: &str) -> bool {
 
 fn cap_row(what: &str, cap: &str, next: &str, theme: &Theme) -> Line<'static> {
     Line::styled(
-        format!("  […] {what} · {cap} · {next}"),
+        format!("  {CUT} {what} · {cap} · {next}"),
         theme.muted_style(),
     )
 }
@@ -597,6 +597,16 @@ fn cap_notice(noun: &str, cap: usize, tail: bool, total: usize, theme: &Theme) -
 
 fn cap_first(total: usize, cap: usize, tail: bool, full: bool) -> Option<usize> {
     (total > cap && !full).then(|| if tail { total.saturating_sub(cap) } else { 0 })
+}
+
+/// The mark a cut row leads with, in every notice the notebook writes.
+const CUT: &str = "[…]";
+
+/// Whether a drawn row says the notebook was cut there: the row a press answers.
+pub(crate) fn is_cut(row: &Line<'_>) -> bool {
+    row.spans
+        .iter()
+        .any(|span| span.content.trim_start().starts_with(CUT))
 }
 
 /// Invariant: the notice sits where the rows it counts were dropped, so a tail cut leads with it.

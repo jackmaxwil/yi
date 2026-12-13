@@ -307,6 +307,7 @@ impl AgentSession {
     }
 
     pub fn set_kernel_service(&self, service: Arc<crate::kernel::KernelService>) {
+        crate::kernel::lifecycle::enroll(&service);
         fill(&self.kernel, service);
     }
 

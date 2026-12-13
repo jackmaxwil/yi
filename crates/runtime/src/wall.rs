@@ -740,7 +740,7 @@ impl Wall {
 fn network_host(url: &str) -> Option<&str> {
     let (scheme, _) = url.split_once("://")?;
     let own = (format!("{scheme}://x").parse::<Url>()).is_ok_and(|url| match url.scheme() {
-        Scheme::External(name) => crate::fetch::OWN_SCHEMES.contains(&name.as_str()),
+        Scheme::External(name) => crate::fetch::host::OWN_SCHEMES.contains(&name.as_str()),
         _ => true,
     });
     let host = bare_host(yi_types::url::url_authority(url).filter(|_| !own)?);
