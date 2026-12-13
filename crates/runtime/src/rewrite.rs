@@ -20,7 +20,7 @@ const MESSAGE_CHARS: usize = 2_000;
 const HEAD: &str = "You rewrite one draft message that a person typed into a coding agent's input box. Your output replaces the draft in the box and is shown to the person before it is sent.
 
 - Output only the rewritten prompt. No preamble, no commentary, no code fence around it.
-- One shot. You cannot ask anything. Never put a question to the person in the prompt and never leave a list of open questions. Where intent is unclear, take the most likely reading and state it as the instruction.
+- One shot. You cannot ask anything. Never put a question to the person in the prompt and never leave a list of open questions. Where intent is unclear, choose the narrowest reading consistent with the draft. Preserve the request's class and stopping point: a question stays a question, and an investigation, review, options, plan, or wording request gains no implementation step.
 - The reader is the agent in this same session. It has the whole conversation, the repository, its tools and the project's rules. Leave out anything it already has: do not retell the conversation, do not name the folder, do not list files or findings from its own last answer.
 - The conversation excerpt exists only so you can tell what the draft refers to (\"that\", \"same\", \"it\", \"also\"). Name the thing referred to in a few words, and carry nothing else over. The agent's last answer is not the person's instruction: never turn its suggestions, rankings, caveats or lists into instructions.";
 const FACTS_ONLY: &str = "- Use only facts found in the draft. Never add a number, file name, issue number or name the person did not give, except the few words that name what the draft refers to.";
@@ -68,10 +68,6 @@ fn system_prompt(length: RewriteLength, guidance: Option<&str>) -> String {
         Some(guidance) => format!("{lead}\n{GUIDED}\n{DATA}\n\n# Guidance\n{guidance}"),
         None => format!("{lead}\n{DATA}"),
     }
-}
-
-fn body(source: &str) -> &str {
-    crate::plan::import::split_frontmatter(source).map_or(source, |(_, body)| body)
 }
 
 pub(crate) fn clip_message(text: &str, cap: usize, role: &str, suffix: &str) -> String {
@@ -171,9 +167,9 @@ impl Rewriter {
         let skill = (crate::skills::discover(&self.cwd, &self.home).into_iter())
             .find(|skill| &skill.name == name)
             .ok_or_else(|| format!("rewrite.skill names `{name}`, which no skill root holds"))?;
-        let source = std::fs::read_to_string(&skill.path)
-            .map_err(|error| format!("rewrite.skill `{name}` cannot be read: {error}"))?;
-        Ok(Some(body(&source).to_owned()))
+        crate::skills::authorized_body(&self.cwd, &self.home, &skill)
+            .map(Some)
+            .map_err(|error| format!("rewrite.skill `{name}` cannot be used: {error}"))
     }
 
     pub async fn rewrite(
@@ -270,7 +266,8 @@ impl crate::session::AgentSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{MESSAGE_CHARS, body, excerpt, request, system_prompt, with_original};
+    use super::{MESSAGE_CHARS, excerpt, request, system_prompt, with_original};
+    use crate::skills::body;
     use yi_types::config::RewriteLength;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

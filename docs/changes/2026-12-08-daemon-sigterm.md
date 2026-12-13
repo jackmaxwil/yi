@@ -1,4 +1,5 @@
 ---
+version: 0.1362.0
 issue: Closes #2762
 raise: crate acp +101, tests +218, comments +9
 cut: none crates/cli/tests/acp_protocol.rs

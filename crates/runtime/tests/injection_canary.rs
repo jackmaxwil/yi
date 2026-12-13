@@ -80,6 +80,7 @@ fn poisoned_project_text_stays_in_the_yard() -> TestResult {
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.start(None, false);

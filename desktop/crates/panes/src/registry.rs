@@ -7,8 +7,8 @@ use yd_ui::pane::{PaneDef, Scene};
 
 use crate::{
     agents, assets, changes, chat, chat_doc, code_view, containers, daemons, debugger, design,
-    files, findings, ipython, logs, lsp, new_chat, notifications, plugin_kit, plugins, remote,
-    report, script_pane, settings, terminal, themes, trace, vms, web,
+    files, findings, hosts, ipython, logs, lsp, new_chat, notifications, plugin_kit, plugins,
+    remote, report, script_pane, settings, terminal, themes, trace, vms, web,
 };
 
 pub const PANES: &[&PaneDef] = &[
@@ -28,6 +28,7 @@ pub const PANES: &[&PaneDef] = &[
     &assets::DEF,
     &containers::DEF,
     &vms::DEF,
+    &hosts::DEF,
     &daemons::DEF,
     &debugger::DEF,
     &lsp::DEF,

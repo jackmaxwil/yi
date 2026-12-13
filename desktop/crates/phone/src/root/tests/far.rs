@@ -1,0 +1,133 @@
+//! New chat on a far host: a fresh phone knows no folder, so one is typed and the host's own
+//! refusal is shown; a thread's `/new` and Esc reach New chat and the way back from it.
+
+use yd_panes::new_chat::view::{CHOOSE, HOST_FOLDER, PROJECT};
+
+use super::*;
+
+const HOST: &str = "studio";
+
+fn type_in(phone: &mut Phone, field: &str, words: &str) -> Check {
+    phone.press(field)?;
+    phone
+        .runtime
+        .key(KeyEvent::from(Key::Text(words.to_owned())));
+    phone.frame();
+    Ok(())
+}
+
+fn has(phone: &Phone, end: &str) -> bool {
+    phone.rect(end).is_ok()
+}
+
+fn new_sessions(phone: &Phone) -> Vec<Value> {
+    let heard = phone.heard.try_iter();
+    heard
+        .filter(|frame| frame["method"] == "session/new")
+        .collect()
+}
+
+/// Dies with a fresh phone, whose host lists no session and whose saved projects are empty, with
+/// no field for a folder, no chooser that is not the phone's own, and a Send that does nothing.
+#[test]
+fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Check {
+    let mut phone = Phone::start_on(ALLOWED, Some(HOST))?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press("shell.new")?;
+    assert!(has(&phone, HOST_FOLDER), "a field for a folder on the host");
+    assert!(!has(&phone, PROJECT), "no folder is known, so no chip");
+
+    type_in(&mut phone, ".composer.input", "run the command")?;
+    phone.press(".composer.send")?;
+    let said = phone.runtime.elements();
+    let said = said
+        .iter()
+        .find(|e| e.key.as_deref() == Some("new-chat.refusal"));
+    let said = said.and_then(|e| e.text.clone());
+    assert_eq!(said.as_deref(), Some("Pick a folder on studio first"));
+    assert!(new_sessions(&phone).is_empty(), "nothing went to the host");
+
+    type_in(&mut phone, HOST_FOLDER, "/srv/tally")?;
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.frame();
+    assert!(
+        !has(&phone, "new-chat.refusal"),
+        "a folder takes the refusal away"
+    );
+    let kept = phone
+        .runtime
+        .state
+        .hub
+        .try_borrow()?
+        .model
+        .settings
+        .projects();
+    assert_eq!(kept, ["/srv/tally"], "a folder used once is kept");
+    phone.press(PROJECT)?;
+    let menu = phone
+        .runtime
+        .popup_menu()
+        .ok_or("the chip opened no menu")?;
+    let last = menu.find(CHOOSE).map(|item| item.title().to_owned());
+    assert_eq!(
+        last.as_deref(),
+        Some("Another folder on studio…"),
+        "the phone's own Files app is not offered as the host's folders"
+    );
+    phone.runtime.resolve_popup(None)?;
+    phone.frame();
+
+    phone.press(".composer.send")?;
+    phone.until("the session is made", |model| {
+        !model.wire.threads.is_empty()
+    })?;
+    let made = new_sessions(&phone);
+    let cwd = made.first().map(|frame| frame["params"]["cwd"].clone());
+    assert_eq!(cwd, Some(Value::from("/srv/tally")));
+    Ok(())
+}
+
+/// Dies with `/new` in a conversation opened from the list showing the list again: the list had
+/// been the thing a fresh window drew, and nothing noticed a conversation had replaced it.
+#[test]
+fn slash_new_in_a_thread_opens_new_chat_not_the_list() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    type_in(&mut phone, ".composer.input", "/new")?;
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.frame();
+    if !has(&phone, "new-chat.composer.input") {
+        phone.runtime.key(KeyEvent::from(Key::Enter));
+        phone.frame();
+    }
+    assert!(has(&phone, "new-chat.composer.input"), "New chat shows");
+    assert!(
+        !has(&phone, "phone.list"),
+        "the list does not take its place"
+    );
+    phone.press("phone.back")?;
+    assert!(has(&phone, "phone.list"), "back is the list");
+    Ok(())
+}
+
+/// Dies with Esc in New chat leaving the window on neither New chat nor a way back to the list.
+#[test]
+fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press("shell.new")?;
+    phone.press(".composer.input")?;
+    phone.runtime.key(KeyEvent::from(Key::Escape));
+    phone.frame();
+    phone.frame();
+    assert!(!has(&phone, "new-chat.composer.input"), "Esc left New chat");
+    phone.rect("phone.back")?;
+    phone.press("phone.back")?;
+    assert!(has(&phone, "phone.list"), "back is the list");
+    phone.press("shell.new")?;
+    assert!(has(&phone, "new-chat.composer.input"), "New opens it again");
+    Ok(())
+}

@@ -41,7 +41,7 @@ fn host(
     let mut registry = yi_runtime::HostRegistry::default();
     let (at, home) = (cwd.to_path_buf(), root.join(session).join("home"));
     let profile = move || Ok(Some(yi_tools::Sandbox::for_workspace(&at, &home, None)));
-    registry.register_exec((cwd.to_path_buf(), None), profile);
+    registry.register_exec((cwd.to_path_buf(), None), profile, None);
     family.host.register(&mut registry);
     (family, registry.with_wall(wall.clone()))
 }

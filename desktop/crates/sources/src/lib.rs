@@ -10,6 +10,7 @@ pub mod docker;
 pub mod fetch;
 pub mod fs;
 pub mod git;
+pub mod hosts;
 pub mod launchd;
 pub mod logs;
 pub mod lsp;

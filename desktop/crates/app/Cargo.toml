@@ -15,7 +15,7 @@ tooling = ["rune/tooling"]
 [dependencies]
 rune = { workspace = true }
 rune-kit = { workspace = true }
-rune-luau = { workspace = true }
+rune-psychoscript = { workspace = true }
 rune-notify = { workspace = true }
 yd-core = { workspace = true }
 yd-mac = { workspace = true }

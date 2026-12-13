@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{Cx, El, ElementInfo, Env, Runtime, col};
-use rune_luau::Data;
+use rune_psychoscript::Data;
 use yd_core::command::tools::fetch::GET;
 use yd_core::feed::SourceCmd;
 use yd_core::ids::WindowId;
@@ -24,23 +24,23 @@ type Check = Result<(), Box<dyn Error>>;
 type Sent = Rc<RefCell<Vec<Effect>>>;
 
 const COUNTER: &str = r#"
-local pane = require("@yi/pane")
-return { view = function(ctx)
-    local n = (ctx.store.get("runs") or 0) + 1
-    ctx.store.set("runs", n)
-    return { pane.stat("Runs", n) }
-end }
+const pane = require("@yi/pane");
+module.exports = { view(ctx) {
+    const n = (ctx.store.get("runs") || 0) + 1;
+    ctx.store.set("runs", n);
+    return [pane.stat("Runs", n)];
+} };
 "#;
 const FOREVER: &str = r#"
-return { view = function(ctx) while true do end end }
+module.exports = { view(ctx) { while (true) {} } };
 "#;
 const ASKS: &str = r#"
-local pane = require("@yi/pane")
-return { view = function(ctx)
-    local q = ctx.http.get("http://ci-ubuntu:9100/queue")
-    ctx.http.get("http://elsewhere:80/")
-    return { pane.stat("Waiting", if q then q.waiting else "-") }
-end }
+const pane = require("@yi/pane");
+module.exports = { view(ctx) {
+    const q = ctx.http.get("http://ci-ubuntu:9100/queue");
+    ctx.http.get("http://elsewhere:80/");
+    return [pane.stat("Waiting", q ? q.waiting : "-")];
+} };
 "#;
 
 fn root(win: &Win, cx: &mut Cx<Win>) -> El {
@@ -58,6 +58,14 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
 
 /// The pane alone, with every effect the window hands on kept in `sent`.
 fn draw(setup: impl FnOnce(&mut Hub)) -> Result<(Runtime<Win>, Sent), Box<dyn Error>> {
+    draw_wide(setup, 316.0)
+}
+
+/// [`draw`] in a pane `width` points across.
+fn draw_wide(
+    setup: impl FnOnce(&mut Hub),
+    width: f32,
+) -> Result<(Runtime<Win>, Sent), Box<dyn Error>> {
     static DEFS: [&PaneDef; 1] = [&DEF];
     let hub = Hub::new(&DEFS, Vec::new());
     let sent: Sent = Rc::default();
@@ -71,7 +79,7 @@ fn draw(setup: impl FnOnce(&mut Hub)) -> Result<(Runtime<Win>, Sent), Box<dyn Er
     let rt = Runtime::new(
         Win::new(hub, WindowId(0)),
         root,
-        (316.0, 388.0),
+        (width, 388.0),
         Env::new(true, 1.0),
     );
     Ok((rt, sent))
@@ -131,13 +139,13 @@ fn editing_the_script_redraws_bumps_the_version_and_keeps_the_store() -> Check {
     let panes = folder("edit")?;
     let dir = panes.join(NAME);
     save(&dir.join("plugin.json"), MANIFEST)?;
-    save(&dir.join("pane.luau"), COUNTER)?;
+    save(&dir.join("pane.js"), COUNTER)?;
     let (mut rt, _) = draw(|hub| open(hub, panes.clone()))?;
     at(&mut rt, 0.0);
     assert!(says(&rt, "Runs"), "first picture: {:?}", texts(&rt));
     assert!(says(&rt, "live · version 1"));
     save(
-        &dir.join("pane.luau"),
+        &dir.join("pane.js"),
         &COUNTER.replace("\"Runs\"", "\"Runs so far\""),
     )?;
     at(&mut rt, 1.5);
@@ -146,6 +154,111 @@ fn editing_the_script_redraws_bumps_the_version_and_keeps_the_store() -> Check {
     assert!(says(&rt, "2"), "the store kept its count: {:?}", texts(&rt));
     let kept = std::fs::read_to_string(dir.join("store.json"))?;
     assert_eq!(kept, "{\"runs\":2}");
+    Ok(())
+}
+
+/// Dies when the author of a pane cannot tell from its folder how it stands: Yi writes the two
+/// files and reads `status.json`, having no eyes on the app.
+#[test]
+fn a_plugins_folder_says_how_it_stands_and_names_a_failing_line() -> Check {
+    let panes = folder("status")?;
+    let dir = panes.join(NAME);
+    save(&dir.join("plugin.json"), MANIFEST)?;
+    save(&dir.join("pane.js"), ASKS)?;
+    let (mut rt, _) = draw(|hub| open(hub, panes.clone()))?;
+    at(&mut rt, 0.0);
+    let status = std::fs::read_to_string(dir.join("status.json"))?;
+    assert_eq!(
+        status,
+        r#"{"version":1,"error":null,"pieces":1,"waiting":[],"ungranted":["ci-ubuntu:9100"]}"#,
+        "drawn, and its host is not switched on yet"
+    );
+    save(&dir.join("pane.js"), super::scenes::BROKEN)?;
+    at(&mut rt, 1.5);
+    let status = std::fs::read_to_string(dir.join("status.json"))?;
+    let error = "\"error\":\"pane.js:6: TypeError: Cannot read properties of null";
+    assert!(
+        status.contains("\"version\":2") && status.contains(error),
+        "the reload and its failing line: {status}"
+    );
+    Ok(())
+}
+
+/// Dies when a stat's label runs past its tile into the next, as RETRYING did over DONE in a
+/// pane 190 points wide beside a chat.
+#[test]
+fn a_stat_label_stays_inside_its_tile_in_a_narrow_pane() -> Check {
+    let setup = SCENES.first().ok_or("no scene")?.setup;
+    let (mut rt, _) = draw_wide(setup, 190.0)?;
+    at(&mut rt, 0.0);
+    let tree = rt.elements();
+    let tiles = tree.iter().enumerate().filter(|(_, e)| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains(".stat.")
+    });
+    let mut seen = 0;
+    for (at, tile) in tiles {
+        let [x, _, w, _] = tile.rect;
+        for label in tree
+            .iter()
+            .filter(|e| e.parent == Some(at) && e.text.is_some())
+        {
+            // A text's box is held to its tile; what it draws is as wide as its words unless cut.
+            let drawn = label.text_size.map_or(0.0, |[wide, _]| wide);
+            let over = label.rect[0] + drawn - x - w;
+            assert!(
+                label.truncate || over <= 0.5,
+                "{:?} runs {over} past its tile",
+                label.text
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen >= 6, "three tiles, a value and a label each: {seen}");
+    Ok(())
+}
+
+/// Dies when a pane on a timer rewrites `status.json` at every refresh: `waiting` holds an
+/// address until its first answer, not each time it is fetched again.
+#[test]
+fn a_timed_refresh_of_an_answered_address_is_not_waited_on() -> Check {
+    let panes = folder("refresh")?;
+    let dir = panes.join(NAME);
+    save(&dir.join("plugin.json"), MANIFEST)?;
+    save(&dir.join("pane.js"), ASKS)?;
+    let (mut rt, sent) = draw(|hub| {
+        super::library::grant(&mut hub.model, NAME, "ci-ubuntu:9100", true);
+        open(hub, panes.clone());
+    })?;
+    at(&mut rt, 0.0);
+    let status = || std::fs::read_to_string(dir.join("status.json"));
+    assert!(
+        status()?.contains(r#""waiting":["http://ci-ubuntu:9100/queue"]"#),
+        "asked and not yet answered: {}",
+        status()?
+    );
+    rt.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            // The row the fetch source writes for an answer: its address, status and body.
+            let row = yd_core::row::Row::new(["get:", URL].concat())
+                .text("url", URL)
+                .text("status", "200")
+                .text("body", r#"{"waiting":3}"#);
+            let event = yd_core::feed::FeedEvent::Upsert(row);
+            let answered = yd_core::msg::Msg::Feed(yd_core::feed::FETCH, event);
+            yd_core::msg::step(&mut hub.model, answered);
+        }
+    });
+    at(&mut rt, 1.2);
+    assert!(status()?.contains(r#""waiting":[]"#), "{}", status()?);
+    let asked = fetches(&sent).len();
+    at(&mut rt, 7.0);
+    assert!(fetches(&sent).len() > asked, "the timer fetched it again");
+    assert!(
+        status()?.contains(r#""waiting":[]"#),
+        "a refresh is not a wait: {}",
+        status()?
+    );
     Ok(())
 }
 
@@ -165,7 +278,35 @@ fn a_script_that_loops_forever_is_stopped_and_says_so() -> Check {
     })?;
     at(&mut rt, 0.0);
     let said = texts(&rt).join(" ");
-    assert!(said.contains("time limit"), "said: {said}");
+    assert!(
+        said.contains("ran longer than 250ms"),
+        "the stop names its limit: {said}"
+    );
+    Ok(())
+}
+
+const REACHES: &str = r#"
+const pane = require("@yi/pane");
+module.exports = { view(ctx) {
+    let files = "none";
+    try { require("fs"); files = "fs"; } catch (e) {}
+    const out = [typeof Date, typeof performance, typeof process, typeof fetch, typeof WebSocket];
+    return [pane.stat("Reach", out.join(" ") + " " + files)];
+} };
+"#;
+
+/// Dies when a plugin gains a way out of the sandbox the kit says it has not: a clock, the
+/// process, a socket or a file module.
+#[test]
+fn a_script_finds_no_clock_process_socket_or_file_module() -> Check {
+    let (mut rt, _) = draw(|hub| {
+        if let Some(library) = library(hub) {
+            library.add(Plugin::new(NAME, MANIFEST, REACHES, ""));
+        }
+    })?;
+    at(&mut rt, 0.0);
+    let none = "undefined undefined undefined undefined undefined none";
+    assert!(says(&rt, none), "it reached: {:?}", texts(&rt));
     Ok(())
 }
 
@@ -362,7 +503,7 @@ fn a_script_that_fails_shows_its_line_over_the_last_picture() -> Check {
     let (mut rt, _) = draw(setup)?;
     at(&mut rt, 0.0);
     let said = texts(&rt).join(" | ");
-    assert!(said.contains("pane.luau:6"), "the line is named: {said}");
+    assert!(said.contains("pane.js:6"), "the line is named: {said}");
     assert!(
         said.contains("detail-front.png"),
         "the last picture stays: {said}"
@@ -371,13 +512,13 @@ fn a_script_that_fails_shows_its_line_over_the_last_picture() -> Check {
 }
 
 const GREEDY: &str = r#"
-local pane = require("@yi/pane")
-return { view = function(ctx)
-    local n = (ctx.store.get("runs") or 0) + 1
-    ctx.store.set("runs", n)
-    for i = 1, 20 do ctx.http.get("http://ci-ubuntu:9100/q" .. tostring(n * 100 + i)) end
-    return { pane.stat("Runs", n) }
-end }
+const pane = require("@yi/pane");
+module.exports = { view(ctx) {
+    const n = (ctx.store.get("runs") || 0) + 1;
+    ctx.store.set("runs", n);
+    for (let i = 1; i <= 20; i++) ctx.http.get("http://ci-ubuntu:9100/q" + (n * 100 + i));
+    return [pane.stat("Runs", n)];
+} };
 "#;
 
 fn greedy(hub: &mut Hub) {

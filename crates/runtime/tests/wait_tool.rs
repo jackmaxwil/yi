@@ -345,6 +345,7 @@ async fn a_subagents_wait_holds_its_turn() -> TestResult {
     let run = armed(&dir, "sess-child", "Seen.");
     let provider = Arc::new(ProviderStream::new(None));
     let below = yi_runtime::RuntimeWiring {
+        compact: Default::default(),
         depth: 1,
         ..crate::wiring::root_wiring(provider, &dir)
     };

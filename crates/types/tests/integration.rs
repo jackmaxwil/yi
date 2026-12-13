@@ -26,6 +26,7 @@ mod scratch_drop;
 mod session_output;
 mod settings;
 mod stream_apply;
+mod task;
 mod text_newtypes;
 mod todo;
 mod todo_record;

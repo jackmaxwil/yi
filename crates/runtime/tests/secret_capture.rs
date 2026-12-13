@@ -108,6 +108,7 @@ async fn custody_after(answer: yi_runtime::AskOutcome) -> Result<Custody, Box<dy
             kernel_prewarm: false,
             mcp_read: None,
             sessions_dir: None,
+            compact: Default::default(),
             kernels: yi_runtime::fetch::KernelServiceMap::new(),
             family_dir: None,
         },

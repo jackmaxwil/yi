@@ -164,7 +164,7 @@ pub(super) fn kwargs_of(
         }
         Some(Isolation::Other(tag)) => {
             return Err(format!(
-                "delegation isolation {tag:?} has no spawn mapping; use \"none\", \"worktree\" or \"container:<image>\""
+                "delegation isolation {tag:?} has no spawn mapping; use \"none\", \"worktree\", \"container:<image>\" or \"boxlite:<image>\""
             ));
         }
     }

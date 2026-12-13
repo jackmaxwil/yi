@@ -27,6 +27,26 @@ fn identity_names_every_tool_the_session_registers() -> TestResult {
     Ok(())
 }
 
+/// A question or investigation asks for a report, not a patch. The always-loaded identity
+/// carries that stopping rule, and diagnosis never silently becomes a fix.
+#[test]
+fn read_only_requests_stop_before_implementation() {
+    let identity = identity_fragment()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let doctrine = doctrine_fragment()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(identity.contains("Questions, investigations, reviews, options, plans, or wording requests do not authorize code changes."));
+    assert!(identity.contains("Start implementation only when the user asks for it."));
+    assert!(identity.contains("Refused: this request does not authorize code changes."));
+    assert!(doctrine.contains("Fix only if the user asked for a fix."));
+    assert!(!doctrine.contains("proceed on the default if the user does not answer"));
+    assert!(!doctrine.contains("could not be. Nothing in between is a stopping point"));
+}
+
 /// A leaf root child keeps the kernel-or-bash teaching and Planning's conduct and loses the
 /// delegation rules and the lift rule; the root reads all four.
 #[test]
@@ -42,6 +62,7 @@ fn a_leaf_is_taught_no_delegation_and_the_root_all_of_it() -> TestResult {
             context_window: 128_000,
             global_skills: Vec::new(),
             pointer: None,
+            source: None,
             can_delegate,
         });
         host.start(None, false);
@@ -392,6 +413,7 @@ fn installed(dir: &std::path::Path, mode: yi_runtime::PermissionMode) -> yi_runt
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     })
 }

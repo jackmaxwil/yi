@@ -9,6 +9,8 @@
 //! | `a_child_of_an_hour_long_root_writes_five_minute_marks` | T1 | Under a root that holds its stable prefix for an hour, the root's request carries `"ttl":"1h"` and its reader child's carries none. | `for_child` clears the long cache. | The child shares the root's `ProviderStream` and writes its own prompt at the 1h price. |
 //! | `one_upstream_switch_puts_the_reading_host_first_in_the_next_request` | T1 | Replies that show OpenRouter moving the conversation to another host once, folded by `cache_miss::attach`, make the root's next request send `provider.order` naming the host that last read the entry. | `attach` hands the pin to `ProviderStream::set_cache_advice`; `stream_raw` reads it into `OpenAiOptions::pin`; `routing_params` writes it. | The pin stops at the fold and the next request leaves host choice to the router, which moves it again. |
 //! | `a_host_that_never_reads_is_skipped_in_the_next_request` | T1 | Three replies of a real Kimi session, each writing the whole prompt on Amazon Bedrock and reading none back, folded by `cache_miss::attach`, make the root's next request send `provider.ignore` naming that host. | `attach` hands the skip to `ProviderStream::set_cache_advice`; `stream_raw` reads it into `OpenAiOptions::avoid`; `routing_params` writes it. | The skip stops at the fold and the router keeps the host, which bills a whole-prompt write on every request. |
+//! | `a_new_session_skips_a_host_its_sibling_convicted` | T1 | A sibling ledger in the same project whose three Kimi replies wrote the whole prompt on Amazon Bedrock and read none makes a new session's first request send `provider.ignore` naming that host. | `attach`'s ledger fold reads the newest sibling ledgers' tails (`seed_hosts`) and adopts their live skips. | Each new session pays three whole-prompt writes on the host before it learns. |
+//! | `a_host_that_fails_twice_is_skipped_in_the_next_request` | T1 | Two in-band 502 replies from Sail Research, the error text a live Kimi session recorded, folded by `cache_miss::attach`, make the root's next request send `provider.ignore` naming that host. | `judge_host` reads the reply's upstream and `host_failure` its status; `HostBook::strike` convicts on the second within ten minutes. | A host out of capacity keeps receiving the route's requests, each one an error. |
 //! | `a_root_whose_ledger_shows_long_pauses_holds_its_history_an_hour_and_its_child_none` | T1 | Replies whose starts sit half an hour apart, folded by `cache_miss::attach` as in production, make the root's next OpenRouter request carry `"ttl":"1h"` on every `cache_control`, and its worker child's (a loop) on none. | `attach` hands `TtlEstimate` to `ProviderStream::set_cache_advice`; the loop asks `StreamFn::cache_ttl`; `for_child` has no estimate (D315). | `attach` never feeds the provider and every pause past five minutes rewrites the prompt; or a child inherits the root's estimate and writes its own prompt at the 1h price. |
 
 use crate::compaction_faux::{faux_model, sse_reply};
@@ -239,15 +241,12 @@ async fn a_root_whose_ledger_shows_long_pauses_holds_its_history_an_hour_and_its
 /// the host that last read the entry first in the next OpenRouter request's `provider.order`.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_upstream_switch_puts_the_reading_host_first_in_the_next_request() -> TestResult {
-    let provider = provider_after(
-        "yi-family-pin",
-        openrouter_claude(),
-        &[
-            ((100, 40_000, 0), "Amazon Bedrock"),
-            ((40_100, 0, 0), "Google Vertex"),
-        ],
-    )
-    .await?;
+    let claude = openrouter_claude();
+    let replies = vec![
+        served(&claude, (100, 40_000, 0), "Amazon Bedrock"),
+        served(&claude, (40_100, 0, 0), "Google Vertex"),
+    ];
+    let provider = provider_after("yi-family-pin", claude, replies).await?;
     assert_eq!(provider, json!({"order": ["amazon-bedrock"]}));
     Ok(())
 }
@@ -263,44 +262,109 @@ async fn a_host_that_never_reads_is_skipped_in_the_next_request() -> TestResult 
         "openrouter",
         "http://openrouter.ai.invalid/api/v1",
     );
-    let provider = provider_after(
-        "yi-family-avoid",
-        kimi,
-        &[
-            ((7, 0, 99_091), "Amazon Bedrock"),
-            ((7, 0, 105_430), "Amazon Bedrock"),
-            ((7, 0, 113_711), "Amazon Bedrock"),
-        ],
-    )
-    .await?;
+    let replies = [99_091, 105_430, 113_711]
+        .map(|write| served(&kimi, (7, 0, write), "Amazon Bedrock"))
+        .to_vec();
+    let provider = provider_after("yi-family-avoid", kimi, replies).await?;
     assert_eq!(provider, json!({"ignore": ["amazon-bedrock"]}));
     Ok(())
 }
 
-/// The `provider` object of the root's next request, once `replies` ((input, read, write),
-/// upstream) were folded by `cache_miss::attach` and their notice was delivered.
+/// Through the production wiring: a sibling session of the same project that convicted a host
+/// within the hour makes a brand-new session's first request skip it, before it pays a write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_skips_a_host_its_sibling_convicted() -> TestResult {
+    use yi_runtime::session_store::{CreateOptions, JsonlRepo, SessionRepo, lock_session};
+    let scratch = Scratch::new("yi-family-sibling-skip")?;
+    let kimi = route(
+        "moonshotai/kimi-k3.1-pro",
+        "openai-completions",
+        "openrouter",
+        "http://openrouter.ai.invalid/api/v1",
+    );
+    let (port, from) = stand_in(sse_reply(&json!({"content": "blue sky"}), "stop"))?;
+    let mut repo = JsonlRepo::new(scratch.join("sessions"), "/tmp".to_owned());
+    let sibling = repo.create(CreateOptions::default())?;
+    for write in [99_091, 105_430, 113_711] {
+        let reply = serde_json::from_value(json!({
+            "role": "assistant", "content": [], "api": kimi.api, "provider": kimi.provider,
+            "model": kimi.id, "stopReason": "toolUse", "timestamp": 0,
+            "diagnostics": [{"type": "upstream", "timestamp": 0,
+                "details": {"provider": "Amazon Bedrock"}}],
+            "usage": {"input": 7, "output": 10, "cacheRead": 0, "cacheWrite": write,
+                "totalTokens": write + 17,
+                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+        }))?;
+        lock_session(&sibling).append_message("main", reply)?;
+    }
+    let fresh = repo.create(CreateOptions::default())?;
+    let (session, _host) = root(&scratch, kimi, port, false)?;
+    yi_runtime::cache_miss::attach(&session);
+    session.attach_store(fresh)?;
+    session.prompt("first turn")?;
+    let mut bodies = Vec::new();
+    let body = body_asking(&mut bodies, &from, "first turn").await?;
+    assert_eq!(
+        body["provider"],
+        json!({"ignore": ["amazon-bedrock"]}),
+        "{body}"
+    );
+    Ok(())
+}
+
+/// Through the production wiring: two OpenRouter 502s from one host inside ten minutes, as
+/// Sail Research answered Kimi on 2026-12-03, make the root's next request skip that host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_fails_twice_is_skipped_in_the_next_request() -> TestResult {
+    let kimi = route(
+        "moonshotai/kimi-k3.1-pro",
+        "openai-completions",
+        "openrouter",
+        "http://openrouter.ai.invalid/api/v1",
+    );
+    let failed = |model: &Model| {
+        let mut reply = served(model, (45_460, 0, 0), "Sail Research");
+        reply["stopReason"] = json!("error");
+        reply["errorMessage"] = json!(
+            "Upstream error from Sail Research: no capacity available for this model right now (upstream Sail Research, code 502, provider_unavailable)"
+        );
+        reply
+    };
+    let replies = vec![failed(&kimi), failed(&kimi)];
+    let provider = provider_after("yi-family-failing", kimi, replies).await?;
+    assert_eq!(provider, json!({"ignore": ["sail-research"]}));
+    Ok(())
+}
+
+/// One reply of `model` from `upstream` with (input, read, write) tokens, as the ledger holds it.
+fn served(model: &Model, (input, read, write): (u64, u64, u64), upstream: &str) -> Value {
+    json!({
+        "role": "assistant", "content": [], "api": model.api, "provider": model.provider,
+        "model": model.id, "stopReason": "stop", "timestamp": 0,
+        "diagnostics": [{"type": "upstream", "timestamp": 0, "details": {"provider": upstream}}],
+        "usage": {"input": input, "output": 10, "cacheRead": read, "cacheWrite": write,
+            "totalTokens": input + read + write + 10,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+    })
+}
+
+/// The `provider` object of the root's next request, once `replies` were folded by
+/// `cache_miss::attach` and their notice was delivered.
 async fn provider_after(
     name: &str,
     model: Model,
-    replies: &[((u64, u64, u64), &str)],
+    replies: Vec<Value>,
 ) -> Result<Value, Box<dyn Error>> {
     let scratch = Scratch::new(name)?;
     let (port, from) = stand_in(sse_reply(&json!({"content": "blue sky"}), "stop"))?;
-    let (session, _host) = root(&scratch, model.clone(), port, false)?;
+    let (session, _host) = root(&scratch, model, port, false)?;
     yi_runtime::cache_miss::attach(&session);
-    for ((input, read, write), upstream) in replies {
-        let reply = serde_json::from_value(json!({
-            "role": "assistant", "content": [], "api": model.api, "provider": model.provider,
-            "model": model.id, "stopReason": "stop", "timestamp": 0,
-            "diagnostics": [{"type": "upstream", "timestamp": 0,
-                "details": {"provider": upstream}}],
-            "usage": {"input": input, "output": 10, "cacheRead": read, "cacheWrite": write,
-                "totalTokens": input + read + write + 10,
-                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
-        }))?;
+    for reply in replies {
         session
             .events_sender()
-            .send(yi_types::event::AgentEvent::MessageEnd { message: reply })?;
+            .send(yi_types::event::AgentEvent::MessageEnd {
+                message: serde_json::from_value(reply)?,
+            })?;
     }
     // The notice is delivered after the advice reaches the provider.
     let mut announced = false;

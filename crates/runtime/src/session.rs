@@ -20,6 +20,7 @@ mod prompting;
 pub mod run;
 mod save;
 mod secrets;
+mod tasks;
 use save::{failed_save, persist_message};
 mod toolset;
 
@@ -97,6 +98,8 @@ struct Shared {
     answer: Mutex<answer::Answering>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
+    /// Fenced MCP prompt text for the current turn's request tail only.
+    mcp_tail: Mutex<Option<String>>,
     reuse: Mutex<yi_types::model::Reuse>,
     reclaimed: Arc<Mutex<crate::reclaim::Cut>>,
     #[cfg(debug_assertions)]
@@ -104,6 +107,7 @@ struct Shared {
     lane: Mutex<Option<Arc<crate::lane::land::LaneHandle>>>,
     telemetry: Mutex<Option<Arc<crate::telemetry::Telemetry>>>,
     todos: Mutex<Option<Arc<crate::todo::TodoStore>>>,
+    tasks: Mutex<Option<Arc<crate::task::TaskStore>>>,
     spec: Mutex<Option<Arc<crate::spec::SpecStore>>>,
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
     deadline: OnceLock<Deadline>,
@@ -174,6 +178,7 @@ struct RunParts {
     compactor: Option<Arc<crate::compaction::Compactor>>,
     on_compacted: Option<Arc<dyn Fn() + Send + Sync>>,
     tool_cwd: Option<std::path::PathBuf>,
+    permission: Option<Arc<crate::permission::PermissionBroker>>,
     wall: crate::wall::Wall,
 }
 
@@ -186,7 +191,6 @@ pub struct AgentSession {
     schedule: Mutex<Option<Arc<crate::schedule::HeartbeatService>>>,
     advisor: Mutex<Option<Arc<crate::advisor::AdvisorRuntime>>>,
     permission: Mutex<Option<Arc<crate::permission::PermissionBroker>>>,
-    claude_hooks: OnceLock<Option<Arc<crate::claude_hooks::Hooks>>>,
     goal: Mutex<Option<Arc<crate::goal::GoalService>>>,
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
     memory: Mutex<Option<Arc<crate::memory::Activity>>>,
@@ -243,6 +247,7 @@ impl AgentSession {
                 signal: InterruptSignal::default(),
                 on_turn_start: Mutex::new(None),
                 environment: Mutex::new(None),
+                mcp_tail: Mutex::new(None),
                 reuse: Mutex::new(yi_types::model::Reuse::Loop),
                 reclaimed: Arc::default(),
                 #[cfg(debug_assertions)]
@@ -250,6 +255,7 @@ impl AgentSession {
                 lane: Mutex::new(None),
                 telemetry: Mutex::new(None),
                 todos: Mutex::new(None),
+                tasks: Mutex::new(None),
                 spec: Mutex::new(None),
                 rules: Mutex::new(None),
                 on_turn_end: Mutex::new(None),
@@ -279,7 +285,6 @@ impl AgentSession {
             schedule: Mutex::new(None),
             advisor: Mutex::new(None),
             permission: Mutex::new(None),
-            claude_hooks: OnceLock::new(),
             goal: Mutex::new(None),
             plan: Mutex::new(None),
             memory: Mutex::new(None),
@@ -325,6 +330,19 @@ impl AgentSession {
 
     pub fn system_prompt(&self) -> String {
         assembled_prompt(&self.shared, &self.config.system_prompt, Host::peek_prompt)
+    }
+
+    /// Why loading this session again would change it: its own system text (`--system`) lives
+    /// in memory alone, so a load from disk drops it (#2469).
+    pub fn reload_refused(&self) -> Option<&'static str> {
+        let own = crate::ext::Slot::new(crate::ext::Rank::User, "system");
+        let host = self.extensions()?;
+        let held = host
+            .lock()
+            .is_ok_and(|host| host.state().slot_text(&own).is_some());
+        held.then_some(
+            "this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead",
+        )
     }
 
     fn prompt_source(&self) -> PromptSource {
@@ -671,6 +689,7 @@ impl AgentSession {
             *slot = Some(store);
         }
         self.todos().iter().for_each(|todos| todos.rehydrate());
+        self.attach_tasks();
         // Invariant: bound last, so a tick owed since the last process finds the ledger and list.
         if let Some(service) = self.heartbeat_service() {
             service.bind_session(id);
@@ -766,6 +785,11 @@ impl AgentSession {
         }
     }
 
+    pub(crate) fn clear_mcp_tail(&self) {
+        if let Ok(mut tail) = self.shared.mcp_tail.lock() {
+            *tail = None;
+        }
+    }
     fn reserve_compaction(&self) -> Option<CompactionRun> {
         let mut status = self.shared.status.lock().ok()?;
         if *status == Status::Running {

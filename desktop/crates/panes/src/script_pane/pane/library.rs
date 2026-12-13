@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use rune_luau::{Data, Script, ScriptOptions};
+use rune_psychoscript::{Data, Script, ScriptOptions};
 use std::borrow::Cow;
 use yd_core::feed::Table;
 use yd_core::ids::SettingKey;
@@ -125,6 +125,8 @@ pub struct Plugin {
     reached: BTreeSet<String>,
     /// The URLs its last run read, the first [`MAX_ADDRESSES`]: answers it still draws from.
     reads: BTreeSet<String>,
+    /// The `status.json` last handed to the disk: written again only when it changes.
+    said: Option<String>,
 }
 
 impl Plugin {
@@ -133,7 +135,9 @@ impl Plugin {
         if let Ok(mut b) = bridge.try_borrow_mut() {
             b.store = host::store_of(store);
         }
-        let options = ScriptOptions::new().setup(host::setup(bridge.clone()));
+        let options = ScriptOptions::new()
+            .with_ui(false)
+            .setup(host::setup(bridge.clone()));
         let start = std::time::Instant::now();
         let script = Script::with_options(name, host::sources(source), options);
         let took = start.elapsed();
@@ -153,6 +157,7 @@ impl Plugin {
             pending: BTreeSet::new(),
             reached: BTreeSet::new(),
             reads: BTreeSet::new(),
+            said: None,
         }
     }
 
@@ -237,7 +242,7 @@ impl Plugin {
 
     /// A button's press, then the view again.
     pub fn press(&mut self, id: &str, inputs: &Inputs<'_>, now: f64) -> Vec<String> {
-        if let Err(e) = self.script.call("press", [Data::String(id.to_owned())]) {
+        if let Err(e) = self.script.query("press", [Data::String(id.to_owned())]) {
             self.error = Some(said(&e));
             return Vec::new();
         }
@@ -249,6 +254,47 @@ impl Plugin {
         let mut b = self.bridge.try_borrow_mut().ok()?;
         let dirty = std::mem::take(&mut b.dirty);
         dirty.then(|| host::store_text(&b.store))
+    }
+
+    /// How the plugin stands, as the `status.json` its author reads: the loaded version, the
+    /// error if any, the pieces drawn, addresses never yet answered and hosts not switched on.
+    pub fn status(&self) -> String {
+        let bridge = self.bridge.try_borrow().ok();
+        let granted = |host: &&String| bridge.as_ref().is_some_and(|b| b.reach.contains(*host));
+        let mut off = self.reach().iter().filter(|host| !granted(host));
+        // An address answered before is being fetched again on its timer, not waited on: left
+        // out, the file is written when something changes and not on every refresh.
+        let answered = |url: &&String| {
+            bridge
+                .as_ref()
+                .is_some_and(|b| b.answers.contains_key(*url))
+        };
+        let mut waiting = self.pending.iter().filter(|url| !answered(url));
+        let list = |items: &mut dyn Iterator<Item = &String>| {
+            Json::Array(items.map(|item| Json::from(item.as_str())).collect())
+        };
+        let error = match (&self.manifest, &self.error) {
+            (Err(why), _) | (Ok(_), Some(why)) => Json::from(why.as_str()),
+            (Ok(_), None) => Json::Null,
+        };
+        let fields = [
+            ("version", Json::from(self.version)),
+            ("error", error),
+            ("pieces", Json::from(self.picture.len())),
+            ("waiting", list(&mut waiting)),
+            ("ungranted", list(&mut off)),
+        ];
+        let fields = fields.into_iter().map(|(k, v)| (k.to_owned(), v));
+        Json::Object(fields.collect()).to_string()
+    }
+
+    /// The status to write, once after each change.
+    fn unsaid(&mut self) -> Option<String> {
+        let now = self.status();
+        (self.said.as_ref() != Some(&now)).then(|| {
+            self.said = Some(now.clone());
+            now
+        })
     }
 
     pub fn store(&self) -> BTreeMap<String, Data> {
@@ -267,10 +313,10 @@ impl Plugin {
             .map(|c| c.to_uppercase().to_string());
         let adds = vec![["adds pane · ", self.title()].concat()];
         let description = match &self.manifest {
-            Ok(_) => "A pane drawn by its pane.luau, in the app.".to_owned(),
+            Ok(_) => "A pane drawn by its pane.js, in the app.".to_owned(),
             Err(why) => why.clone(),
         };
-        let path = self.dir.as_ref().map(|dir| dir.join("pane.luau"));
+        let path = self.dir.as_ref().map(|dir| dir.join("pane.js"));
         Row::new(self.name.as_str())
             .text("letter", letter.unwrap_or_default())
             .text("name", self.name.as_str())
@@ -288,9 +334,18 @@ impl Plugin {
     }
 }
 
-/// An error as the pane shows it: its first line, which names the file and line.
-fn said(error: &rune_luau::ScriptError) -> String {
-    error.summary().replace("[string \"", "").replace("\"]", "")
+/// An error as the pane shows it: its first line, led by the line of `pane.js` it came from,
+/// which the engine names in the first stack frame, as `at view (pane.js:6:68)`.
+fn said(error: &rune_psychoscript::ScriptError) -> String {
+    let what = error.summary();
+    let line = error.message.lines().find_map(|frame| {
+        let (_, at) = frame.split_once("pane.js:")?;
+        at.split(':').next()
+    });
+    match line {
+        Some(line) => format!("pane.js:{line}: {what}"),
+        None => what.to_owned(),
+    }
 }
 
 /// What a run reads from the app: the grants, the fetch source's answers and the feeds.
@@ -489,7 +544,7 @@ impl Library {
             return false;
         };
         let (manifest, source) = match &plugin.dir {
-            Some(dir) => (read(&dir.join("plugin.json")), read(&dir.join("pane.luau"))),
+            Some(dir) => (read(&dir.join("plugin.json")), read(&dir.join("pane.js"))),
             None => (
                 plugin
                     .manifest
@@ -565,6 +620,11 @@ impl Library {
             if let (Some(text), Some(dir)) = (plugin.unsaved(), &plugin.dir) {
                 asks.writes.push((dir.join("store.json"), text));
             }
+            if let Some(dir) = plugin.dir.clone()
+                && let Some(text) = plugin.unsaid()
+            {
+                asks.writes.push((dir.join("status.json"), text));
+            }
         }
         if std::mem::take(&mut self.changed) || !fresh.is_empty() || asks.drawn {
             asks.rows = Some(self.plugins.iter().map(Plugin::row).collect());
@@ -611,13 +671,13 @@ impl Library {
             .retain(|p| p.dir.is_none() || found.iter().any(|(name, _)| *name == p.name));
         for (name, dir) in found {
             let stamp = (
-                modified(&dir.join("pane.luau")),
+                modified(&dir.join("pane.js")),
                 modified(&dir.join("plugin.json")),
             );
             if self.find(&name).is_some_and(|plugin| plugin.seen == stamp) {
                 continue;
             }
-            let (manifest, source) = (read(&dir.join("plugin.json")), read(&dir.join("pane.luau")));
+            let (manifest, source) = (read(&dir.join("plugin.json")), read(&dir.join("pane.js")));
             match self.find_mut(&name) {
                 Some(plugin) => {
                     plugin.seen = stamp;
