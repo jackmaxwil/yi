@@ -1,0 +1,16 @@
+#! solo --size 100x24
+# A numbered list typed into the composer: each Enter offers the next item as a dim marker under the
+# caret, Tab takes it, and the Enter on the empty last item sends the list with no bare marker.
+wait 800
+type 1. gate is red
+key enter
+type run check
+snap offered
+key tab
+type ship it
+key enter
+snap taken
+key enter
+wait-frame 15000 gate is red
+snap sent
+quit
