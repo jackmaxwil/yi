@@ -182,7 +182,8 @@ def held(lane):
     return None
 
 
-def held_selfcheck():
+def held_selfcheck(refute=True):
+    """The draft cases, then the held list emptied, which must fail them; its own refute, so REFUTES stays untouched."""
     from unittest import mock
     bad = []
     for draft, lane, want in (("true", "test", True), ("true", "desktop", True), ("true", "lint", False),
@@ -190,6 +191,8 @@ def held_selfcheck():
         with mock.patch.dict(os.environ, {"PR_DRAFT": draft}):
             if bool(held(lane)) != want:
                 bad.append(f"{lane} with PR_DRAFT={draft!r} read {'held' if not want else 'not held'}")
+    with mock.patch.object(sys.modules[__name__], "HELD", ()):
+        bad += [] if not refute or held_selfcheck(False) else ["the draft cases pass with nothing held, so they refute nothing"]
     return bad
 
 
@@ -252,9 +255,6 @@ READ = pathlib.Path.read_text
 REFUTES = {"transitive": (pathlib.Path, "read_text", unfollowed), "workspace": ("workspace_of", lambda manifest, root: None),
            "config": ("cargo_configs", lambda root, start: []), "named": ("rust_named", lambda root=ROOT, tree="crates": set()),
            "scripts": ("lane_scripts", lambda root=ROOT: set()), "machinery": ("MACHINERY", ())}
-
-
-REFUTES["held"] = ("HELD", ())
 
 
 def selfcheck():
