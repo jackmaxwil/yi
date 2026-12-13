@@ -89,12 +89,20 @@ pub fn line(text: &str, cap: usize) -> String {
     out
 }
 
-/// `HH:MM:SS` of a time.
-// ponytail: UTC; the local offset comes with start-up, which knows the zone.
+/// `HH:MM:SS` of a time, in UTC.
 pub fn clock(at: Millis) -> String {
     let secs = at.0 / 1000;
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
     format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// [`clock`] on the device's own clock when `local`, its time zone and daylight saving then.
+pub fn wall(at: Millis, local: bool) -> String {
+    let Some(ms) = i64::try_from(at.0).ok().filter(|_| local) else {
+        return clock(at);
+    };
+    let at = rune::LocalTime::at(ms);
+    format!("{:02}:{:02}:{:02}", at.hour, at.minute, at.second)
 }
 
 /// A span of work: `3.4 s` under a minute, `2m 5s` past it.
@@ -153,6 +161,8 @@ pub struct Frame<'a> {
     pub every: bool,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
     pub budget: Budget,
+    /// Times read on the device's clock, not UTC.
+    pub local: bool,
     /// The theme's stamp, which a kept answer is drawn again under.
     pub stamp: u64,
     /// The names of the models met in this frame, each looked up once.
@@ -614,7 +624,7 @@ impl Frame<'_> {
             flush(steps, out);
             // A Stop is the person's own act, not a fault: it reads as the turn's meta line.
             out.push(
-                text(format!("Stopped · {}", clock(message.at)))
+                text(format!("Stopped · {}", wall(message.at, self.local)))
                     .key(format!("{key}.stopped"))
                     .font(META)
                     .color(colour(self.tokens.faint)),
@@ -691,7 +701,7 @@ impl Frame<'_> {
             .collect::<Vec<_>>();
         let typed = whole.split(" yi://").next().unwrap_or_default().trim();
         let (shown, total) = clean(typed, MAX_CHARS);
-        let mut meta = format!("you · {}", clock(message.at));
+        let mut meta = format!("you · {}", wall(message.at, self.local));
         if !attached.is_empty() {
             let files = attached
                 .iter()
@@ -883,7 +893,7 @@ impl Frame<'_> {
                 let mut words = format!(
                     "{} · {} · {} · {spent}",
                     self.named(&said.model),
-                    clock(done),
+                    wall(done, self.local),
                     span(done.0.saturating_sub(started.0)),
                 );
                 match place.files {

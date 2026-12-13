@@ -739,6 +739,26 @@ fn a_prompt_to_an_idle_thread_shows_as_the_users_words_at_once() -> Result<(), B
     Ok(())
 }
 
+/// Dies with a message's time read in UTC on a phone eight hours from it: an app that keeps
+/// local time draws each clock on the device's own zone.
+#[test]
+fn a_message_time_reads_on_the_local_clock() -> Result<(), Box<dyn Error>> {
+    let local = |hub: &mut Hub| {
+        scenes::answered_beside(hub);
+        hub.model.local_time = true;
+    };
+    let rt = draw(local, (336.0, 750.0))?;
+    // The scene's prompt is stepped in at 17:57:58 UTC on the mockup's day.
+    let at = rune::LocalTime::at(1_794_679_078_000);
+    let said = format!("you · {:02}:{:02}:{:02}", at.hour, at.minute, at.second);
+    assert!(
+        has(&rt.elements(), &said),
+        "{said} in {}",
+        texts(&rt.elements())
+    );
+    Ok(())
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")

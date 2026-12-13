@@ -491,6 +491,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             moving: running && !cx.is_reduced_motion(),
             every: chat.is_some_and(|chat| chat.every),
             budget: chat.map(|chat| chat.budget).unwrap_or_default(),
+            local: model.local_time,
             stamp: stamp(tokens),
             names: RefCell::default(),
             page,
