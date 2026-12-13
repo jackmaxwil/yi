@@ -86,10 +86,12 @@ echo "path=$d""#;
 pub(crate) fn early() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let paired = ["pair", "unpair"];
+    // A `status` naming no machine is the relay row the pairing verb prints.
+    let local = words.get(2).is_none_or(|word| word.starts_with('-'));
     if words.first().map(String::as_str) != Some("daemon")
-        || words
-            .get(1)
-            .is_none_or(|verb| paired.contains(&verb.as_str()))
+        || words.get(1).is_none_or(|verb| {
+            paired.contains(&verb.as_str()) || (verb.as_str() == "status" && local)
+        })
     {
         return;
     }
