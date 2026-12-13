@@ -1,7 +1,7 @@
 ---
 issue: Closes #2852
 growth: +1029 the QR encoder (`pair/square.rs`, 346 code lines and its two tests: byte mode, level L, versions 1 to 10, the standard's mask penalty), the square's mint and link in the daemon's `_yi/pair_code` (about 60), the terminal drawing and `yi host pair <link>` in the cli (about 100 with its read-back test), the link's shape and parser in yi-types (about 210, strict after review: padding bits, invisible characters, hostnames, ports, IPv6, fragments), the review round's daemon self-check and end notice, terminal width check and link read at the prompt (about 110), and the tests that extend the typed code's refusals to a square; weighed for deletion: `qrcodegen` 1.8.0 in place of the encoder (the same 16.6 KB in a dist-profile probe, 1,302 lines of someone else's to vet, a §18.3 row and a second workspace's register; refused, the encoder is pinned to Apple's at each version's limit instead), a typed code repeated inside the square (refused by the owner's ruling on #2866: a square carries its own 128-bit secret), and the penalty-based mask choice (kept, a fixed mask can draw a block a camera misreads)
-raise: crate acp +583, crate cli +143, crate types +210, tests +331, comments +30
+raise: crate acp +616, crate cli +143, crate types +210, tests +358, comments +32
 shares: #2886 this branch adds one `on_open_url` line to the phone's root.rs and `--info-plist` to the justfile's ios-sim; that lock wraps `hosts::open_link`, the call the line makes
 shares: #2858 this branch adds one `on_open_url` line to the phone's root.rs app()
 shares: #2862 this branch adds one `on_open_url` line to the phone's root.rs app(); chat/messages.rs comes from #2939, the branch this stands on
@@ -32,14 +32,15 @@ typed code is `yi daemon pair code`, as it read before.
   IPv6 address with a port of digits alone, `host` as 1 to 64 characters with no control or
   invisible character (`yi_types::encoding::invisible`, moved from yi-runtime's titles), each
   once and nothing else, no `#fragment`, `%XX` escapes that decode to UTF-8, and at most 1,024
-  bytes; each refusal names the field. The daemon parses its own link before minting a square
-  and refuses by name when a phone would refuse it.
+  bytes; each refusal names the field. The daemon parses its own link before minting a square,
+  and checks it fits one, and refuses by name when a phone would refuse it or it is too long.
 - **The square in a terminal** is two modules a character, the upper half block in the top
   module's colour over the bottom one's, in the 256-colour palette's fixed black (16) and white
   (231) with a two-module white margin, so a light and a dark theme draw the same square. It is
   printed last: printed first, the lines under it scrolled its top off a 24-row terminal. Only a
   terminal gets it; a pipe gets the link alone, and a terminal narrower than the square gets
-  "This terminal is N columns; the square needs 41" and the typed code's command instead.
+  "This terminal is N columns; the square needs M", M the square plus its margin (37, 41 or 45
+  columns for the links hosts write), and the typed code's command instead.
 - **The encoder is Yi's own** (`yi_acp::pair::square`): byte mode at error correction level L,
   versions 1 to 10 (up to 271 bytes, past which the daemon refuses with the link's length), and
   the mask the standard's penalty picks. Under the same mask it writes exactly the matrix Apple's
@@ -60,8 +61,11 @@ typed code is `yi daemon pair code`, as it read before.
   the ink, so it reads dark on light in any theme; the daemon's refusal shows in its own words.
   The square's accessibility label is "pairing code for <host>" and the link is in no text, so
   an app reading the accessibility tree never has the secret. The daemon tells the asker
-  `_yi/pair_code_ended` once it stops waiting under the code, paired, expired or replaced, and
-  the pane drops the square. A Desktop draws a square wherever it is joined: a Mac over ssh is
+  `_yi/pair_code_ended`, naming the request that asked, once it stops waiting under the code
+  (paired, expired or replaced), and the pane drops the square that request drew and no other,
+  so pressing Pair a phone twice keeps the second square. On the phone a pairing is keyed to
+  the link that started it: Cancel drops it and its late answer, and a link arriving while
+  another pairing runs neither relabels nor takes over that pairing's answer. A Desktop draws a square wherever it is joined: a Mac over ssh is
   local to its daemon, and a paired device asks the host's daemon as any client does.
 
 `crates/types/tests/fixtures/pairing-channel-v5.json` records a square code's pairing and

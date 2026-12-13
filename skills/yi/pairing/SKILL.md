@@ -28,9 +28,11 @@ paired laptops is `~/.yi/paired.json`.
   host waits under one code at a time, square or typed; minting either ends the other's wait.
   Both get the same refusals and limits: ten minutes, three wrong tries, one pairing. The link
   is the square as text: paste it at `yi host pair`'s prompt on a laptop. A host whose own link
-  a phone would refuse (its relay is no `host:port`) refuses to mint a square and says why.
-- "This terminal is N columns; the square needs 41": a narrower terminal would wrap every row of
-  it; widen it, or read a typed code out with `yi daemon pair code`. The square is printed last,
+  a phone would refuse (its relay is no `host:port`), or one past the 271 bytes a square holds,
+  refuses to mint a square and says why.
+- "This terminal is N columns; the square needs M": M is the square plus its margin, 37 columns
+  for a link up to 78 bytes, 41 up to 106 (the built-in relay's), 45 up to 134. A narrower
+  terminal would wrap every row; widen it, or read a typed code out with `yi daemon pair code`. The square is printed last,
   so the lines above it are the ones that scroll away. Yi Desktop's Hosts pane has Pair a phone,
   which asks the daemon it is joined to, on this machine or another, for a square, and drops it
   once spent, expired or replaced.
