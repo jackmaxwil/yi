@@ -293,7 +293,8 @@ impl KernelService {
             return Ok(Vec::new());
         };
         if self.lease.get().is_none() {
-            let lease = (broker.egress_lease(wall.clone())).map_err(|error| error.to_string())?;
+            let lease = (broker.egress_lease(wall.clone(), "kernel process"))
+                .map_err(|error| error.to_string())?;
             let _a_racing_boot_keeps_its_own = self.lease.set(lease);
         }
         Ok(self
@@ -457,6 +458,11 @@ impl KernelService {
         let (python, wrap) = match wrap {
             Some(_) => {
                 let python = crate::kernel_bootstrap::venv_python(home, progress).await?;
+                // Incident: a link left at the kernel's own connection directory failed the whole
+                // boot; unlinking the link (never its target) makes the directory afresh instead.
+                if self.connection_dir.is_symlink() {
+                    let _ = std::fs::remove_file(&self.connection_dir);
+                }
                 yi_tools::private_dir(&self.connection_dir).map_err(|error| error.to_string())?;
                 (
                     Some(python),
@@ -1196,7 +1202,7 @@ mod tests {
 
     fn exec_registry() -> HostRegistry {
         let mut registry = HostRegistry::default();
-        registry.register_exec((std::env::temp_dir(), None), || Ok(None));
+        registry.register_exec((std::env::temp_dir(), None), || Ok(None), None);
         registry
     }
 

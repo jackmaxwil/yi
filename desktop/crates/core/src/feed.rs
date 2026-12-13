@@ -26,6 +26,8 @@ pub const LSP: FeedId = FeedId::new("lsp");
 pub const DEBUGGER: FeedId = FeedId::new("debugger");
 /// Containers on this Mac; the `docker` source fills it.
 pub const CONTAINERS: FeedId = FeedId::new("containers");
+/// Machines boxes run on, and the boxes on each; the `hosts` source fills it.
+pub const HOSTS: FeedId = FeedId::new("hosts");
 /// Services on this Mac; the `launchd` source fills it.
 pub const DAEMONS: FeedId = FeedId::new("daemons");
 /// Pages of the built-in browser; the `browser` source fills it.

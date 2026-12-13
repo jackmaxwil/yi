@@ -185,14 +185,13 @@ impl App {
 
     /// A wheel over the pane moves its cursor, so a row past the window is reachable by pointer.
     pub(super) fn settings_wheel(&mut self, pane: PaneId, delta: isize) -> bool {
-        let (_, options) = self.settings_options(pane);
         let Some(settings) = self.settings_pane(pane) else {
             return false;
         };
         if settings.edit.is_some() {
             return true;
         }
-        let last = crate::settings::count(settings, &options).saturating_sub(1);
+        let last = crate::settings::count(settings).saturating_sub(1);
         let moved = if delta >= 0 {
             settings.cursor.saturating_sub(1)
         } else {
@@ -568,7 +567,7 @@ mod tests {
         let tab = yi_types::settings::TABS
             .iter()
             .position(|tab| *tab == "Interface");
-        settings.tab = tab.ok_or("no Interface tab")? + 1;
+        settings.tab = tab.ok_or("no Interface tab")?;
         let row = crate::settings::Target::Row(cursor.ok_or("no theme.dark row")?);
         app.settings_press(&outbound, pane, row);
         Ok((app, chat, pane, outbound))

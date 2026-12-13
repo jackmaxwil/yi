@@ -112,18 +112,18 @@ fn a_stream_that_stalls_after_its_headers_is_not_resent() -> TestResult {
 }
 
 /// Dies with an unset field meaning whatever the build's flag said: the catalog entry that
-/// cannot afford 60 s must be able to say less, and one that says nothing keeps 60.
+/// cannot afford the default must be able to say less, and one that says nothing keeps 900 s.
 #[test]
-fn an_unset_field_keeps_sixty_seconds() {
-    assert_eq!(DEFAULT_READ_TIMEOUT_SECS, 60);
+fn an_unset_field_keeps_the_default_deadline() {
+    assert_eq!(DEFAULT_READ_TIMEOUT_SECS, 900);
     let unset = model("m", "openai-chat", "p", "http://127.0.0.1:0", None);
-    assert_eq!(unset.read_timeout(), Duration::from_secs(60));
+    assert_eq!(unset.read_timeout(), Duration::from_secs(900));
     assert_eq!(deadline(9).read_timeout(), Duration::from_secs(9));
 }
 
 /// Holds the decision row's claim on what the field bounds: ureq applies its read timeout per
 /// read, so a body slower than the deadline completes while a silent gap over it does not. A
-/// total-body bound would have killed every generation past 60 s.
+/// total-body bound would have killed every generation past the deadline.
 #[test]
 fn the_deadline_bounds_the_gap_between_chunks_not_the_whole_body() -> TestResult {
     let (port, _, server) = trickle(Duration::from_millis(300), 6, 1)?;

@@ -3,8 +3,8 @@
 
 use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
 use yd_core::feed::{
-    ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FeedEvent, FeedStatus, LSP, REMOTE,
-    REPORT, VMS, WEB,
+    ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FeedEvent, FeedStatus, HOSTS, LSP,
+    REMOTE, REPORT, VMS, WEB,
 };
 use yd_core::ids::{FeedId, Millis};
 use yd_core::msg::{Msg, step};
@@ -57,6 +57,7 @@ of!(logs, LOGS);
 of!(assets, ASSETS);
 of!(containers, CONTAINERS);
 of!(vms, VMS);
+of!(hosts, HOSTS);
 of!(daemons, DAEMONS);
 of!(debugger, DEBUGGER);
 of!(lsp, LSP);
@@ -116,7 +117,7 @@ const fn server(kind: PaneKind) -> Pane {
     }
 }
 
-const PANES: [Pane; 24] = [
+const PANES: [Pane; 25] = [
     server(PaneKind::Chat),
     pane(PaneKind::Files, files, "Permission denied (os error 13)"),
     pane(
@@ -180,14 +181,14 @@ const PANES: [Pane; 24] = [
     pane(
         PaneKind::Plugins,
         plugins,
-        "panes/queue.luau:12: attempt to index nil with 'state'",
+        "panes/queue.js:12: attempt to index nil with 'state'",
     ),
     server(PaneKind::Settings),
     server(PaneKind::PluginKit),
     pane(
         PaneKind::Script,
         plugins,
-        "panes/queue.luau:12: attempt to index nil with 'state'",
+        "panes/queue.js:12: attempt to index nil with 'state'",
     ),
     pane(
         PaneKind::Design,
@@ -200,6 +201,7 @@ const PANES: [Pane; 24] = [
         "the machine host did not answer within 10 s",
     ),
     server(PaneKind::IPython),
+    pane(PaneKind::Hosts, hosts, "HOME is not set"),
 ];
 
 /// Puts pane `P`'s sources and the link in status `S` of [`SHOWN`].
@@ -302,6 +304,7 @@ pub const SCENES: &[Scene] = states![
     21 "design" [loading offline error],
     22 "remote" [empty loading offline error],
     23 "ipython" [empty loading offline error],
+    24 "hosts" [empty loading offline error],
 ];
 
 #[cfg(test)]

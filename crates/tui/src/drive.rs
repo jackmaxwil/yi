@@ -589,6 +589,7 @@ pub fn run_headless(
     }
 
     let initial_prompt = options.initial_prompt.clone();
+    let start_notice = options.start_notice.take();
     let mut app = App::new(options, theme, keymap, usize::from(width));
     app.set_rows(usize::from(height));
     if frozen {
@@ -601,6 +602,7 @@ pub fn run_headless(
         &host,
         ask_rx,
         Duration::from_millis(16),
+        start_notice,
     );
     let mut port = Arc::clone(&session);
     app.load_history(&mut port);

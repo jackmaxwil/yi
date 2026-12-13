@@ -7,8 +7,10 @@ use yi_types::plan::doc::{BlockedOn, TodoState};
 use yi_types::subagent::{ChildExit, ChildFlag, ChildStatus, ChildUpdate, LoopSignal};
 use yi_types::todo::TodoRecord;
 
-/// A running member with no new record for this long is `stuck` with note `idle Ns`.
-pub const STUCK_IDLE_MS: u64 = 300_000;
+/// A running member with no new record for this long is `stuck` with note `idle Ns`. It has to
+/// outlast the longest a member can be silent inside one read, which is the model read deadline
+/// (900 s by default), or a member still waiting on its own stream is called stuck.
+pub const STUCK_IDLE_MS: u64 = 960_000;
 const RECENT_ENTRIES: usize = 3;
 const CHILDREN_SHOWN: usize = 8;
 pub(crate) const NOTE_CHARS: usize = 120;

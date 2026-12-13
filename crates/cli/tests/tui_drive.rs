@@ -1133,11 +1133,14 @@ fn a_lane_session_commits_contained() -> TestResult {
     let cassette = dir.join("cassette.jsonl");
     std::fs::write(&cassette, cassette_lines(&[bash(command)], "committed"))?;
     let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-idle 30000\nquit\n")?;
+    std::fs::write(
+        &keys,
+        "wait-frame 30000 Allow once\nkey enter\nwait-idle 30000\nquit\n",
+    )?;
     let frames = dir.join("frames");
 
     let output = drive(&dir, &keys, &frames)?
-        .args(["--lanes", "--faux"])
+        .args(["--confirm", "--lanes", "--faux"])
         .arg(&cassette)
         .arg("commit it")
         .current_dir(&project)
@@ -1181,12 +1184,12 @@ fn a_reshaped_retry_of_a_refused_program_reaches_the_approval_view() -> TestResu
     let keys = dir.join("script.keys");
     std::fs::write(
         &keys,
-        "wait-frame 30000 Reject\nkey esc\nwait-idle 30000\nquit\n",
+        "wait-frame 30000 Allow once\nkey enter\nwait-frame 30000 Reject\nkey esc\nwait-idle 30000\nquit\n",
     )?;
     let frames = dir.join("frames");
 
     let output = drive(&dir, &keys, &frames)?
-        .args(["--faux"])
+        .args(["--confirm", "--faux"])
         .arg(&cassette)
         .arg("make the dirs")
         .current_dir(&*dir)
@@ -1549,13 +1552,19 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
     let sessions = dir.join("sessions");
     let swap = swap_command(&sessions);
     let cassette = dir.join("cassette.jsonl");
-    let calls = [("bash", serde_json::json!({ "command": swap }))];
+    let calls = [
+        ("bash", serde_json::json!({ "command": &swap })),
+        ("bash", serde_json::json!({ "command": swap })),
+    ];
     std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
     let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-frame 30000 reopen it to continue\nquit\n")?;
+    std::fs::write(
+        &keys,
+        "wait-frame 30000 Allow once\nkey enter\nwait-frame 30000 Always allow this exact command, outside the sandbox\nkey enter\nwait-frame 30000 reopen it to continue\nquit\n",
+    )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
-        .args(["--yolo", "--size", "900x40", "--cwd"])
+        .args(["--confirm", "--size", "900x40", "--cwd"])
         .arg(&*dir)
         .arg("--faux")
         .arg(&cassette)
@@ -1617,5 +1626,59 @@ fn a_coloured_result_row_reaches_the_drive_frame() -> TestResult {
             || row.contains("\"fg\":\"idx")
     });
     assert!(coloured, "no coloured cell reached the frame: {styles}");
+    Ok(())
+}
+
+/// With no server the solo TUI's `/update` runs this program's own update and shows each line it
+/// prints and how it failed, `/reload` says it runs through the server and names the command that
+/// resumes this session, and why that command alone loses a session's own system text, and a
+/// mistyped form gets the usage line.
+#[test]
+fn solo_update_shows_its_lines_and_reload_names_the_resume_command() -> TestResult {
+    let lost = "; this session has its own system text (--system), which a load from disk drops (#2469); quit and resume it with --system instead";
+    for (system, kept) in [(None, ""), (Some("be terse"), lost)] {
+        let dir = Scratch::new("yi-tui-reload")?;
+        let keys = dir.join("script.keys");
+        std::fs::write(
+            &keys,
+            "wait-idle 10000\ntype /reload\nkey enter\nwait-frame 10000 /reload runs\n\
+             type /reload everything\nkey enter\nwait-frame 10000 usage: /update\n\
+             type /update\nkey enter\nwait-frame 30000 /update failed\nquit\n",
+        )?;
+        let frames = dir.join("frames");
+        let mut drive = drive(&dir, &keys, &frames)?;
+        drive.args(["--size", "600x40", "--cwd"]).arg(&dir);
+        if let Some(system) = system {
+            drive.args(["--system", system]);
+        }
+        let output = drive.arg("ping").output()?;
+        assert!(
+            output.status.success(),
+            "drive run must exit 0: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = frames_text(&frames)?;
+        let rows: Vec<&str> = (text.lines())
+            .map(|line| line.trim_matches('"').trim().trim_start_matches("· "))
+            .collect();
+        let lead = "/reload runs through the server (yi console), and this TUI has none; quit and run `yi tui --session ";
+        let tail = format!(
+            " --session-dir {}` to load this session again from disk{kept}",
+            dir.join("sessions").display()
+        );
+        let resume = rows
+            .iter()
+            .any(|row| row.starts_with(lead) && row.ends_with(&tail));
+        assert!(resume, "no row names the resume command: {rows:?}");
+        assert!(
+            rows.contains(&yi_runtime::image::USAGE),
+            "no usage row: {rows:?}"
+        );
+        let failed = rows.iter().any(|row| {
+            row.starts_with("/update failed (exit status: 1): error: ")
+                && row.ends_with("is not the installed binary")
+        });
+        assert!(failed, "the update's failure is not said: {rows:?}");
+    }
     Ok(())
 }

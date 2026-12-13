@@ -108,6 +108,8 @@ fn escape_during_a_carry_changes_nothing() -> Check {
         mods,
         pressed,
         repeat,
+        text: None,
+        consumed_mods: Mods::default(),
     });
     window.frame(DT);
     window.pointer_up(980.0, 60.0);

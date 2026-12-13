@@ -336,8 +336,24 @@ impl SessionRules {
             });
         }
         match (call.command, context.working_dir.as_deref()) {
-            (Some(command), Some(cwd)) => crate::safety::grant_scope(command)
-                .is_some_and(|scope| allowed(RuleKind::Command, &scope_identity(&scope, cwd))),
+            (Some(command), Some(cwd)) => {
+                let targets = crate::safety::write_targets(command);
+                if !targets.is_empty()
+                    && targets.iter().all(|target| {
+                        let path = crate::resolve_target(target, cwd);
+                        path.ancestors().skip(1).any(|ancestor| {
+                            allowed(
+                                RuleKind::Command,
+                                &identity(&["write", &ancestor.to_string_lossy()]),
+                            )
+                        })
+                    })
+                {
+                    return true;
+                }
+                crate::safety::grant_scope(command)
+                    .is_some_and(|scope| allowed(RuleKind::Command, &scope_identity(&scope, cwd)))
+            }
             _ => false,
         }
     }

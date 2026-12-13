@@ -186,7 +186,7 @@ fn entries(files: &[String], cut: bool) -> Vec<Row> {
     rows
 }
 
-fn entry(path: &str, kind: &str) -> Row {
+pub fn entry(path: &str, kind: &str) -> Row {
     let (parent, name) = path
         .rsplit_once('/')
         .map_or((None, path), |(p, n)| (Some(p), n));
@@ -247,6 +247,12 @@ fn walk(root: &Path) -> (Vec<String>, bool) {
     (files, cut)
 }
 
+pub fn shown(bytes: &[u8]) -> (String, usize, bool) {
+    let text = String::from_utf8_lossy(prefix(bytes, MAX_TEXT)).into_owned();
+    let lines = text.lines().count();
+    (text, lines, bytes.len() > MAX_TEXT)
+}
+
 /// The row `file:<path>`: the text, cut at [`MAX_TEXT`], and its line count.
 pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
@@ -259,9 +265,7 @@ pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     if let Err(why) = opened {
         return row.text("error", why.to_string());
     }
-    let cut = bytes.len() > MAX_TEXT;
-    let text = String::from_utf8_lossy(prefix(&bytes, MAX_TEXT)).into_owned();
-    let lines = text.lines().count();
+    let (text, lines, cut) = shown(&bytes);
     let row = row.text("text", text).text("lines", lines.to_string());
     if cut {
         row.cell("truncated", Value::Flag(true))
@@ -452,18 +456,18 @@ pub(crate) mod tests {
         let (at, base) = (scratch("second-root")?, scratch("second-base")?);
         let panes = base.join("panes");
         std::fs::create_dir_all(panes.join("queue"))?;
-        std::fs::write(panes.join("queue/pane.luau"), "return {}\n")?;
+        std::fs::write(panes.join("queue/pane.js"), "return {}\n")?;
         std::fs::write(base.join("settings.json"), "{}")?;
         std::os::unix::fs::symlink(base.join("settings.json"), panes.join("link.json"))?;
         let also = Some(panes.as_path());
         let path = |rest: &str| base.join(rest).display().to_string();
-        let source = read(&at, also, &path("panes/queue/pane.luau"));
+        let source = read(&at, also, &path("panes/queue/pane.js"));
         assert_eq!(source.words("text"), Some("return {}\n"));
         for outside in ["settings.json", "panes/link.json", "panes/../settings.json"] {
             let row = read(&at, also, &path(outside));
             assert_eq!(row.get("text"), None, "{outside} was read");
         }
-        let unnamed = read(&at, None, &path("panes/queue/pane.luau"));
+        let unnamed = read(&at, None, &path("panes/queue/pane.js"));
         assert_eq!(unnamed.get("text"), None, "read with no second root named");
         Ok(())
     }

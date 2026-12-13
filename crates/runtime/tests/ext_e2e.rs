@@ -29,6 +29,7 @@ fn started(cwd: &Path, home: &Path) -> Host {
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.start(None, false);
@@ -226,6 +227,7 @@ fn the_slot_table_survives_a_resume() -> TestResult {
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     resumed.start(Some(&store), true);
@@ -320,6 +322,7 @@ fn a_session_that_cannot_delegate_is_not_sent_the_orchestrate_protocol() -> Test
                 context_window: 128_000,
                 global_skills: Vec::new(),
                 pointer: None,
+                source: None,
                 can_delegate,
             });
             host.start(None, false);
@@ -1213,6 +1216,7 @@ fn the_catalog_lists_a_home_skill_only_when_config_names_it() -> TestResult {
             context_window: 128_000,
             global_skills,
             pointer: None,
+            source: None,
             can_delegate: true,
         });
         host.start(None, false);
@@ -1247,6 +1251,7 @@ fn the_memory_block_waits_for_the_first_prompt_at_zero_notes() -> TestResult {
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     let feed = std::sync::Arc::new(yi_runtime::memory::Activity::default());
@@ -1310,6 +1315,7 @@ fn the_first_prompt_replaces_the_index_with_the_notes_it_earns() -> TestResult {
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.register(Box::new(yi_runtime::memory::MemoryExt::new(
@@ -1351,6 +1357,7 @@ fn a_resume_keeps_the_block_the_first_prompt_earned() -> TestResult {
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     };
     let mut original = install(options());
@@ -1401,6 +1408,7 @@ fn a_resume_without_a_snapshot_earns_memory_at_its_first_prompt() -> TestResult 
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     resumed.register(Box::new(yi_runtime::memory::MemoryExt::new(
@@ -1572,5 +1580,63 @@ async fn a_session_marks_the_attach_its_host_parked_before_the_first_request() -
         Some("flagged"),
         "the answer is journaled as the mark, not as unscreened: {record:?}"
     );
+    Ok(())
+}
+
+fn skill(home: &Path, name: &str, extra: &str) -> TestResult {
+    let dir = home.join(".yi/skills").join(name);
+    std::fs::create_dir_all(&dir)?;
+    let text = format!("---\nname: {name}\ndescription: {name} it\n{extra}---\n\n# {name}\n");
+    Ok(std::fs::write(dir.join("SKILL.md"), text)?)
+}
+
+/// Dies with a release-binary user's catalog naming a skill that needs Yi's code, or a machine
+/// that has the code never being told where it is.
+#[test]
+fn a_skill_that_needs_the_source_lists_only_when_one_is_configured() -> TestResult {
+    let dir = Scratch::new("yi-ext-source")?;
+    let (home, project, checkout) = (dir.join("home"), dir.join("project"), dir.join("yi"));
+    std::fs::create_dir_all(&project)?;
+    std::fs::create_dir_all(checkout.join("docs"))?;
+    std::fs::write(
+        checkout.join("docs/ARCHITECTURE.md"),
+        "# Yi\n\n```\nversion: 0.1340.0         # bumped per change\n```\n",
+    )?;
+    skill(&home, "unblock", "")?;
+    skill(&home, "self-repair", "needs: source\n")?;
+    let with = |source: Option<String>| {
+        let mut host = install(ExtOptions {
+            cwd: project.clone(),
+            home: home.clone(),
+            mode: yi_runtime::PermissionMode::Auto,
+            user_system: String::new(),
+            schema_instruction: None,
+            context_window: 128_000,
+            global_skills: Vec::new(),
+            pointer: None,
+            source,
+            can_delegate: true,
+        });
+        host.start(None, false);
+        host.system_prompt()
+    };
+    let bare = with(None);
+    assert!(bare.contains("unblock: unblock it"), "{bare}");
+    assert!(
+        !bare.contains("self-repair") && !bare.contains("Yi source:"),
+        "{bare}"
+    );
+
+    let line = yi_runtime::ext::source_line(&checkout, "0.1299.0").ok_or("no line")?;
+    let wanted = format!(
+        "Yi source: {} (installed 0.1299.0, source 0.1340.0).",
+        checkout.display()
+    );
+    assert!(line.starts_with(&wanted), "{line}");
+    let sourced = with(Some(line.clone()));
+    assert!(sourced.contains("self-repair: self-repair it"), "{sourced}");
+    assert!(sourced.contains(&line), "{sourced}");
+
+    assert_eq!(yi_runtime::ext::source_line(&project, "0.1299.0"), None);
     Ok(())
 }

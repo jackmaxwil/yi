@@ -70,8 +70,12 @@ jobs:
       - name: review the head as yi-bot
         env:
           FGJ_TOKEN: ${{ secrets.REVIEW_BOT_TOKEN }}
+          ANTIGRAVITY_OAUTH_TOKEN_JSON: ${{ secrets.ANTIGRAVITY_OAUTH_TOKEN_JSON }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          YI_REVIEW_MODEL: openrouter/anthropic/claude-haiku-5.5
+          YI_REVIEW_MODEL: antigravity/gemini-4-neon
+          REVIEW_THINKING: medium
+          REVIEW_FALLBACK_MODEL: openrouter/anthropic/claude-haiku-5.5
+          REVIEW_MAX_PARALLEL: "2"
           # The owner's hand-written rounds count beside the bot's.
           YI_ROUND_AUTHORS: yi-bot,jack
           # `on` stops a PR's rounds at pr_review.py's CAP_REVIEW; anything else only logs where it would.
@@ -97,9 +101,17 @@ jobs:
           else
             echo "review shadow: off (REVIEW_SHADOW is '${REVIEW_SHADOW:-}', not on)"
           fi
-          if [ -z "${FGJ_TOKEN:-}" ] || [ -z "${OPENROUTER_API_KEY:-}" ]; then
-            echo "review: skipped, the REVIEW_BOT_TOKEN or OPENROUTER_API_KEY secret is not set"
+          if [ -z "${FGJ_TOKEN:-}" ] || { [ -z "${ANTIGRAVITY_OAUTH_TOKEN_JSON:-}" ] && [ -z "${OPENROUTER_API_KEY:-}" ]; }; then
+            echo "review: skipped, REVIEW_BOT_TOKEN or both ANTIGRAVITY_OAUTH_TOKEN_JSON and OPENROUTER_API_KEY are unset"
             exit 0
+          fi
+          if [ -n "${ANTIGRAVITY_OAUTH_TOKEN_JSON:-}" ]; then
+            (
+              umask 077
+              mkdir -p "$HOME/.yi/providers/tokens"
+              printf '%s\n' "$ANTIGRAVITY_OAUTH_TOKEN_JSON" > "$HOME/.yi/providers/tokens/antigravity.json"
+            )
+            unset ANTIGRAVITY_OAUTH_TOKEN_JSON
           fi
           login=$(fgj api --hostname git.example.invalid user | python3 -c 'import json,sys; print(json.load(sys.stdin).get("login", ""))')
           [ "$login" = yi-bot ] || { echo "review: fgj is signed in as '$login', not yi-bot"; exit 1; }

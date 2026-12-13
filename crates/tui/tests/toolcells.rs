@@ -1442,3 +1442,196 @@ fn running_bash_cards_reuse_their_highlighted_commands() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_session_tool_card_shows_an_open_action_for_each_session() -> TestResult {
+    let mut cell = source("session_search", "needle");
+    cell.details = json!({"sessions": [
+        {"id": "s1", "title": "Fix the parser", "prompt": "fix it", "cwd": "/tmp"},
+        {"id": "s2", "title": "Investigate cache", "prompt": "look", "cwd": "/tmp"}
+    ]});
+    let actions = cell.session_actions();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let text = flat(&lines).join("\n");
+    assert!(text.contains("↗ Open session Fix the parser"), "{text}");
+    assert!(text.contains("↗ Open session Investigate cache"), "{text}");
+    Ok(())
+}
+
+/// Dies with a click that sends a bidi override the card spelled out: the user approves text
+/// that reads one way on screen and reaches the model another.
+#[test]
+fn an_offer_click_sends_the_prompt_as_the_card_shows_it() -> TestResult {
+    let mut cell = source("offer", "next");
+    cell.details = json!({"offers": [
+        {"title": "Fix it", "prompt": "run \u{202e}tset\u{1b}[2J", "why": "x"}
+    ]});
+    let sent = cell
+        .offer_actions()
+        .first()
+        .ok_or("no offer")?
+        .prompt
+        .clone();
+    assert_eq!(sent, "run \\u{202e}tset\\u{1b}[2J");
+    let shown = flat(&cell.lines(100, &theme(), TranscriptMode::Normal, 0)).join("\n");
+    assert!(shown.contains(&sent), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn an_offer_card_shows_do_here_and_a_new_parent() -> TestResult {
+    let mut cell = source("offer", "next");
+    cell.details = json!({"offers": [
+        {"title": "Fix the flaky test", "prompt": "Fix it", "why": "It fails"}
+    ]});
+    assert_eq!(cell.offer_actions().len(), 2);
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let text = flat(&lines).join("\n");
+    assert!(text.contains("✓ Do Fix the flaky test here"), "{text}");
+    assert!(
+        text.contains("↗ Start Fix the flaky test in a new parent"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_offer_shows_the_full_model_proposal_before_its_actions() -> TestResult {
+    let mut cell = source("offer", "next");
+    let prompt = format!(
+        "First line: inspect the cache.\n{}\nFinal instruction: keep the data.",
+        "Unicode é and details ".repeat(12)
+    );
+    cell.details = json!({"offers": [{"title": "Inspect", "prompt": prompt}]});
+    for mode in [
+        TranscriptMode::Normal,
+        TranscriptMode::Thinking,
+        TranscriptMode::Verbose,
+    ] {
+        let lines = cell.lines(40, &theme(), mode, 0);
+        let rows = common::flat(&lines);
+        let text = rows.join("\n");
+        assert!(text.contains("Model proposal"), "{text}");
+        assert!(text.contains("First line: inspect the cache."), "{text}");
+        let start = rows
+            .iter()
+            .position(|row| row.contains("First line: inspect the cache."))
+            .ok_or("missing proposal start")?;
+        let finish = rows
+            .iter()
+            .position(|row| row.contains("Final instruction: keep the data."))
+            .ok_or("missing proposal end")?;
+        let body: String = rows
+            .iter()
+            .skip(start.saturating_add(1))
+            .take(finish.saturating_sub(start.saturating_add(1)))
+            .map(|row| row.strip_prefix("│ ").unwrap_or(row))
+            .collect();
+        assert_eq!(
+            body.trim_end(),
+            "Unicode é and details ".repeat(12).trim_end(),
+            "{text}"
+        );
+        let end = text
+            .find("Final instruction: keep the data.")
+            .ok_or("missing proposal end")?;
+        let action = text.find("✓ Do Inspect here").ok_or("missing action")?;
+        assert!(end < action, "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_offer_choice_attributes_the_prompt_to_the_model() -> TestResult {
+    use yi_tui::hits::{OfferAction, OfferTarget, offer_choice_text};
+    for target in [OfferTarget::Here, OfferTarget::NewParent] {
+        let text = offer_choice_text(&OfferAction {
+            title: "Inspect".into(),
+            prompt: "Keep the data".into(),
+            target,
+        });
+        assert!(text.contains("model-proposed"), "{text}");
+        assert!(text.contains("Keep the data"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scrolled_offer_click_targets_the_visible_task() -> TestResult {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let mut app = app();
+    let mut cell = source("offer", "test");
+    cell.details = json!({"offers": [
+        {"title": "First", "prompt": "First prompt"},
+        {"title": "Second", "prompt": "Second prompt"},
+        {"title": "Third", "prompt": "Third prompt"}
+    ]});
+    app.commit_cell(&Cell::Tool(cell));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 12));
+    yi_tui::render::paint_pane(&mut app, None, &mut buffer, Rect::new(2, 1, 90, 7), &mut 0);
+    let hits = app.chat_hits();
+    assert!(!hits.offers.is_empty());
+    for (rect, action) in hits.offers {
+        let row: String = (rect.x..rect.right())
+            .filter_map(|x| buffer.cell((x, rect.y)).map(|cell| cell.symbol()))
+            .collect();
+        assert!(row.contains(&action.title), "{row:?} chose {action:?}");
+    }
+    Ok(())
+}
+#[test]
+fn painted_session_and_offer_rows_target_the_action_they_display() -> TestResult {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use yi_tui::hits::OfferTarget;
+
+    let mut app = app();
+    for (name, details) in [
+        (
+            "session_search",
+            json!({"sessions": [
+                {"id": "a", "title": "Alpha"}, {"id": "b", "title": "Beta"}
+            ]}),
+        ),
+        (
+            "session_new",
+            json!({"sessions": [{"id": "c", "title": "Gamma"}]}),
+        ),
+        (
+            "offer",
+            json!({"offers": [
+                {"title": "Coffee", "prompt": "Make coffee"},
+                {"title": "Tea", "prompt": "Make tea"}
+            ]}),
+        ),
+    ] {
+        let mut cell = source(name, "test");
+        cell.details = details;
+        app.commit_cell(&Cell::Tool(cell));
+    }
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 30));
+    yi_tui::render::paint_pane(&mut app, None, &mut buffer, Rect::new(2, 1, 90, 24), &mut 0);
+    let hits = app.chat_hits();
+    assert_eq!(hits.sessions.len(), 3);
+    assert_eq!(hits.offers.len(), 4);
+    for (rect, action) in hits.sessions {
+        let row: String = (rect.x..rect.right())
+            .filter_map(|x| buffer.cell((x, rect.y)).map(|cell| cell.symbol()))
+            .collect();
+        assert!(row.contains(&action.title), "{row:?} opened {action:?}");
+    }
+    for (rect, action) in hits.offers {
+        let row: String = (rect.x..rect.right())
+            .filter_map(|x| buffer.cell((x, rect.y)).map(|cell| cell.symbol()))
+            .collect();
+        let verb = match action.target {
+            OfferTarget::Here => "✓ Do",
+            OfferTarget::NewParent => "↗ Start",
+        };
+        assert!(
+            row.contains(verb) && row.contains(&action.title),
+            "{row:?} chose {action:?}"
+        );
+    }
+    Ok(())
+}

@@ -269,6 +269,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     options: &app.state.session_options,
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
+                    settings: crate::app::settings_title(app.state.remote.as_ref()),
                 };
                 pane_view_content(pane, &view, inner, theme)
             }
@@ -447,6 +448,7 @@ struct PaneData<'a> {
     options: &'a crate::model::SessionOptions,
     cmd: bool,
     kitty: bool,
+    settings: String,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -527,7 +529,7 @@ fn pane_view_content(
                 .and_then(|id| view.options.get(id));
             let options = options.map_or(&[][..], Vec::as_slice);
             let lines = crate::settings::view(settings, options, view.cmd, width, visible, theme);
-            ("Settings".to_owned(), lines, None)
+            (view.settings.clone(), lines, None)
         }
         PaneContent::Terminal(pty) => {
             let (title, lines) = pty.view(inner, &mut pane.scroll_from_bottom);
@@ -749,8 +751,14 @@ fn paint_chat_pane(
     view.scroll = yi_tui::render::paint_pane(&mut chat.app, goal, buffer, inner, &mut scroll);
     let blank = chat.app.blank_above();
     pane.scroll_from_bottom = scroll;
+    let assist = chat.app.take_assist_hits();
     let found = chat.app.chat_hits();
     crate::hit::offer_chat(app, view.id, found);
+    let assist = assist
+        .into_iter()
+        .map(|(rect, row)| (rect, Hit::Assist(view.id, row)))
+        .collect();
+    crate::hit::offer(app, assist);
     crate::start::chat(app, buffer, inner, view.id, blank, theme);
     if dim {
         crate::chrome::soften(buffer, inner, theme);

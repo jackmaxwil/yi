@@ -301,9 +301,15 @@ fn answered(rig: &mut Rig, what: &str) -> Check {
 
 #[test]
 fn the_lists_recording_through_the_socket_gives_threads_pins_forks_and_settings() -> Check {
-    // Three calls of the recording probe methods this app has no command for.
+    // Three calls of the recording probe methods this app has no command for. Its pin names
+    // no folder, as this app's does since: `pin.jsonl` plays the pin.
     let plan = Plan {
-        skip: &["_yi/branch_diff", "_yi/workdir", "_yi/no_such_method"],
+        skip: &[
+            "_yi/branch_diff",
+            "_yi/workdir",
+            "_yi/no_such_method",
+            "_yi/pin",
+        ],
         ..Plan::default()
     };
     let mut rig = Rig::start(rows("lists.jsonl")?, plan)?;
@@ -315,10 +321,6 @@ fn the_lists_recording_through_the_socket_gives_threads_pins_forks_and_settings(
 
     rig.poll()?;
     rig.until("the list arrives", |model| model.wire.threads.len() == 6)?;
-    rig.run(PIN, live.clone(), None)?;
-    rig.until("the pin is kept", |model| {
-        find(model, LIVE).is_some_and(|thread| thread.pinned == Some(Millis(1_794_735_853_802)))
-    })?;
     rig.run(SEEN, live.clone(), None)?;
     answered(&mut rig, "seen is answered")?;
     rig.poll()?;
@@ -380,5 +382,24 @@ fn the_lists_recording_through_the_socket_gives_threads_pins_forks_and_settings(
         Some(&serde_json::json!(true))
     );
     assert_eq!(said(&the(model, LIVE)?.transcript).len(), 2);
+    rig.finish()
+}
+
+/// Dies with a pin that leaves the thread's folder out, which the console sends and the
+/// server would otherwise look for on disk; then with a pin the answer does not keep.
+#[test]
+fn a_pin_names_its_threads_folder_and_its_answer_is_kept_then_dropped() -> Check {
+    const PINNED: &str = "01a25461-3c03-7361-aa23-276449c940f1";
+    let mut rig = Rig::start(rows("pin.jsonl")?, Plan::default())?;
+    begin(&mut rig, "$OTHER", PINNED)?;
+    let thread = address(Kind::Thread, PINNED)?;
+    rig.run(PIN, thread.clone(), None)?;
+    rig.until("the pin is kept", |model| {
+        find(model, PINNED).is_some_and(|thread| thread.pinned == Some(Millis(1_796_711_988_233)))
+    })?;
+    rig.run(PIN, thread, None)?;
+    rig.until("the unpin is kept", |model| {
+        find(model, PINNED).is_some_and(|thread| thread.pinned.is_none())
+    })?;
     rig.finish()
 }
