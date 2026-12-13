@@ -174,7 +174,9 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
 fn clear(win: &mut Win, pane: PaneId) {
     history::forget(win, pane);
     paste::forget(win, pane);
-    edit(win, pane).clear();
+    // Incident: a field that gave up the keyboard to the Send press was filled again from the
+    // kept draft, so the sent words stayed in the box; both copies are emptied.
+    put(win, pane, String::new());
     sync(win, pane);
 }
 

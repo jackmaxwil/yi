@@ -941,6 +941,33 @@ fn a_session_with_no_context_counted_says_no_bare_zero() {
     assert_eq!(super::meta(&thread), "turn 0 · $0.00");
 }
 
+/// Dies with the sent words back in the box: on a phone the field gives up the keyboard as the
+/// finger lands on Send, and the box was filled again from the pane's kept copy of the draft.
+#[test]
+fn send_pressed_after_the_field_lost_focus_empties_the_box() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::answered_beside, (336.0, 750.0))?;
+    press(&mut rt, "chat-0.composer.input")?;
+    key(&mut rt, Key::Text("and five?".into()), false);
+    // A press on the conversation takes the keyboard from the field.
+    let [x, y, _, _] = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.conversation"))
+        .ok_or("no conversation")?
+        .rect;
+    rt.pointer_down(x + 4.0, y + 4.0);
+    rt.pointer_up(x + 4.0, y + 4.0);
+    rt.frame(0.016);
+    press(&mut rt, "chat-0.composer.send")?;
+    let tree = rt.elements();
+    let field = tree
+        .iter()
+        .find(|e| e.key.as_deref() == Some("chat-0.composer.input"));
+    let words = field.and_then(|e| e.text.as_deref());
+    assert_eq!(words, Some(""), "the box is empty after the send");
+    Ok(())
+}
+
 /// A new app on the server of `resume.jsonl`, whose ask was asked before it started.
 fn restarted(hub: &mut Hub) {
     let lines: Vec<&str> = include_str!("../../../../../fixtures/wire/resume.jsonl")
