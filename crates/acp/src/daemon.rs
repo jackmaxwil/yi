@@ -17,6 +17,7 @@ mod host;
 mod lend;
 mod mail;
 mod manage;
+mod peer;
 mod pending;
 mod replay;
 use client::spawn_client;
@@ -40,6 +41,7 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
+    pub relay: Option<String>,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a
@@ -191,8 +193,7 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     if stopped_marker(socket).exists() {
         return None;
     }
-    let recorded = std::fs::read_to_string(invocation_marker(socket));
-    match recorded {
+    match std::fs::read_to_string(invocation_marker(socket)) {
         Ok(recorded) if flags.is_empty() => Some(recorded.lines().map(str::to_owned).collect()),
         _ => Some(flags.to_vec()),
     }
@@ -286,6 +287,7 @@ pub(crate) struct Supervisor {
     pub(crate) input: mpsc::UnboundedSender<Input>,
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
+    peers: Option<peer::Peers>,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
@@ -535,6 +537,7 @@ impl Supervisor {
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
+            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
@@ -799,8 +802,7 @@ impl Supervisor {
         if named.is_some() {
             entry.name = named;
         }
-        let detached = entry.attached.is_empty();
-        if transition && detached {
+        if transition && entry.attached.is_empty() {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
@@ -812,7 +814,7 @@ impl Supervisor {
         if let Some(owed) = owed {
             return self.refuse_ask(root, &session_id, &frame, &owed);
         }
-        if detached {
+        if watchers.is_empty() {
             return;
         }
         // Fan out to every watcher; for a worker-originated request the first answer wins
@@ -887,8 +889,7 @@ impl Supervisor {
 )]
 pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
+    std::process::Command::new(std::env::current_exe()?)
         .arg("serve")
         .arg("--socket")
         .arg(socket)
@@ -934,6 +935,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             settings_tail: None,
             next_request: 0,
             swap: crate::swap::Swaps::default(),
+            peers: None,
             input: input_tx.clone(),
         };
         supervisor
@@ -941,6 +943,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .image
             .pin(&supervisor.options.socket, !adopt);
         let mut served = handover::Served::new(listener, ledger_writer);
+        supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
         handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
         mail::poll(&supervisor.options.session_dir, input_tx.clone());
         if let Err(error) = served.accept(input_tx.clone()) {
@@ -1052,6 +1055,7 @@ mod tests {
                 session_dir: PathBuf::new(),
                 adopt: false,
                 upgrade_when_stale: false,
+                relay: None,
             },
             ledger,
             workers: HashMap::new(),
@@ -1066,6 +1070,7 @@ mod tests {
             settings_tail: None,
             next_request: 0,
             swap: crate::swap::Swaps::default(),
+            peers: None,
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
@@ -1521,7 +1526,8 @@ mod tests {
             .expect("connect");
         let (server, _) = listener.accept().await.expect("accept");
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        spawn_client(server, 7, input_tx);
+        let (read, write) = server.into_split();
+        spawn_client(read, write, 7, input_tx);
         let Some(Input::Client(_, sink)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };
