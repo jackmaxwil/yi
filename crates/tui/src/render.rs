@@ -103,7 +103,7 @@ where
         let _ = terminal.backend_mut().write_all(osc.as_bytes());
     }
     if app.take_pending_clear() {
-        crate::terminal::clear_screen(terminal);
+        terminal.clear_screen();
     }
     // OSC 133 semantic prompt zones: Ghostty and iTerm2 use these to jump
     // between prompts, so a user turn is navigable in the terminal's own UI.
@@ -249,7 +249,7 @@ fn live_lines(
             filter: pick.filter(),
         });
     }
-    let (rows, found) = crate::roster::lines_with_rows(&children, content_width, theme, &over);
+    let (rows, found) = crate::roster::lines_with(&children, content_width, theme, &over);
     let start = live_lines.len();
     let skip = join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
     let found = found.into_iter().filter_map(|(at, id)| {

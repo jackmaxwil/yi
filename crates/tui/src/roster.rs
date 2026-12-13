@@ -369,21 +369,12 @@ pub fn order(children: &[Child<'_>], filter: &str) -> (Vec<usize>, usize) {
 /// Every live child as one block: a single child is a plain row, more are a framed table.
 /// Invariant: a block leads and trails one blank row, as the cards beside it do.
 pub fn lines(children: &[Child<'_>], width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    lines_with(children, width, theme, &Over::default())
+    lines_with(children, width, theme, &Over::default()).0
 }
 
-/// [`lines`] in agent mode: a jump letter a row, the cursor's row lit, the filter applied.
+/// [`lines`] in agent mode: a jump letter a row, the cursor's row lit, the filter applied; and
+/// for each child row drawn, where it starts and the child it stands for.
 pub fn lines_with(
-    children: &[Child<'_>],
-    width: usize,
-    theme: &Theme,
-    over: &Over<'_>,
-) -> Vec<Line<'static>> {
-    lines_with_rows(children, width, theme, over).0
-}
-
-/// [`lines_with`], and for each row of a child drawn, where it starts and the child it stands for.
-pub fn lines_with_rows(
     children: &[Child<'_>],
     width: usize,
     theme: &Theme,

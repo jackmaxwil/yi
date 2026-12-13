@@ -816,18 +816,12 @@ mod tests {
         }
     }
 
-    /// A roster row answers the mouse: a press opens that child's transcript beside the parent,
-    /// and a press on the row again focuses the pane already showing it.
-    #[test]
-    fn a_press_on_a_roster_row_opens_that_childs_pane() -> Result<(), Box<dyn std::error::Error>> {
-        let theme = Theme::new(ColorTier::TrueColor, true);
-        let mut app = App::new("/repo".to_owned(), theme);
-        let session = crate::model::SessionId("s-roster".to_owned());
-        let mut chat = app.make_chat(&session);
-        chat.app
-            .adopt(&child_update("c1", "First child"), None, None);
-        chat.app
-            .adopt(&child_update("c2", "Second child"), None, None);
+    /// `chat` painted at 80 by 24 and handed to the focused pane, its roster offered as hits.
+    fn offer_roster(
+        app: &mut App,
+        session: crate::model::SessionId,
+        mut chat: Box<crate::model::Chat>,
+    ) -> Result<Rect, Box<dyn std::error::Error>> {
         let home = app.state.focused_pane_id().ok_or("a pane")?;
         let area = Rect::new(0, 0, 80, 24);
         let mut buffer = ratatui::buffer::Buffer::empty(area);
@@ -842,17 +836,35 @@ mod tests {
             panes: vec![(home, area)],
             ..crate::render::Hits::default()
         });
-        crate::hit::offer_chat(&mut app, home, found);
-        let row = app
-            .hits
-            .as_ref()
-            .and_then(|hits| {
-                hits.controls.iter().find_map(|(rect, hit)| match hit {
-                    crate::render::Hit::Child(_, child) if child == "c1" => Some(*rect),
-                    _ => None,
-                })
+        crate::hit::offer_chat(app, home, found);
+        Ok(area)
+    }
+
+    fn child_row(app: &App, wanted: &str) -> Option<Rect> {
+        app.hits
+            .as_ref()?
+            .controls
+            .iter()
+            .find_map(|(rect, hit)| match hit {
+                crate::render::Hit::Child(_, child) if child == wanted => Some(*rect),
+                _ => None,
             })
-            .ok_or("a child row")?;
+    }
+
+    /// A roster row answers the mouse: a press opens that child's transcript beside the parent,
+    /// and a press on the row again focuses the pane already showing it.
+    #[test]
+    fn a_press_on_a_roster_row_opens_that_childs_pane() -> Result<(), Box<dyn std::error::Error>> {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let session = crate::model::SessionId("s-roster".to_owned());
+        let mut chat = app.make_chat(&session);
+        chat.app
+            .adopt(&child_update("c1", "First child"), None, None);
+        chat.app
+            .adopt(&child_update("c2", "Second child"), None, None);
+        let area = offer_roster(&mut app, session, chat)?;
+        let row = child_row(&app, "c1").ok_or("a child row")?;
         let (x, y) = (row.x.saturating_add(1), row.y);
         mouse(&mut app, MouseKind::Down, x, y);
         let child_pane = app.state.panes.iter().find_map(|(id, pane)| {
@@ -906,32 +918,9 @@ mod tests {
         failed.status = yi_types::subagent::ChildStatus::Error;
         failed.error = Some("the tool call failed".to_owned());
         chat.app.adopt(&failed, None, None);
-        let area = Rect::new(0, 0, 80, 24);
-        let mut buffer = ratatui::buffer::Buffer::empty(area);
-        let mut scroll = 0;
-        yi_tui::render::paint_pane(&mut chat.app, None, &mut buffer, area, &mut scroll);
-        let found = chat.app.chat_hits();
-        let home = app.state.focused_pane_id().ok_or("a pane")?;
-        app.state.panes.get_mut(&home).ok_or("the pane")?.content = PaneContent::Session {
-            session: Some(session),
-            chat: Some(chat),
-        };
-        app.hits = Some(crate::render::Hits {
-            panes: vec![(home, area)],
-            ..crate::render::Hits::default()
-        });
-        crate::hit::offer_chat(&mut app, home, found);
+        offer_roster(&mut app, session, chat)?;
         for wanted in ["d1", "f1"] {
-            let row = app
-                .hits
-                .as_ref()
-                .and_then(|hits| {
-                    hits.controls.iter().find_map(|(rect, hit)| match hit {
-                        crate::render::Hit::Child(_, child) if child == wanted => Some(*rect),
-                        _ => None,
-                    })
-                })
-                .ok_or("a row for a child that has ended")?;
+            let row = child_row(&app, wanted).ok_or("a row for a child that has ended")?;
             mouse(&mut app, MouseKind::Down, row.x.saturating_add(1), row.y);
         }
         let opened: Vec<String> = app
