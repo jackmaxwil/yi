@@ -34,6 +34,8 @@ pub enum Hit {
     EditorClose(PaneId, usize),
     /// A notebook row that says the view was cut: the pane whose press shows every row.
     Cut(PaneId),
+    /// A chat pane's completion row. A press inserts that row.
+    Assist(PaneId, usize),
 }
 /// Every pane the last frame drew, in draw order: the ids the offer passes and the snap zone walk.
 pub(crate) fn drawn(app: &App) -> Vec<PaneId> {

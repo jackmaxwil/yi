@@ -115,27 +115,37 @@ impl WebSearchTool {
     }
 }
 
+pub(crate) const GUIDE: &str = "Search current public facts, not anything on this machine: the query leaves the machine and a call costs about $0.01. Reach for it for a library's current release, a person, a price, or a spec that changed after training; the result cites its sources. Look in the tree first when the answer is there.";
+
+pub(crate) fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Search question"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 25, "default": 5},
+            "domains": {"type": "array", "items": {"type": "string"}},
+            "mode": {"type": "string", "enum": ["instant", "fast", "auto", "deep-lite", "deep", "deep-reasoning"], "default": "auto"}
+        },
+        "required": ["query"],
+        "additionalProperties": false
+    })
+}
+
 impl Tool for WebSearchTool {
     fn name(&self) -> &str {
         "web_search"
     }
 
     fn description(&self) -> &str {
-        "Search current public facts with the configured search model: its provider's own search (Anthropic, OpenAI) or OpenRouter with Exa as the default engine; the query leaves this machine and a call costs about $0.01; returns cited sources."
+        "Search current public facts with the configured search model: its provider's own search (Anthropic, OpenAI) or OpenRouter with Exa as the default engine; the query leaves this machine and a call costs about $0.01; returns cited sources. Guide: read(\"yi://tools/web_search\")."
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Search question"},
-                "count": {"type": "integer", "minimum": 1, "maximum": 25, "default": 5},
-                "domains": {"type": "array", "items": {"type": "string"}},
-                "mode": {"type": "string", "enum": ["instant", "fast", "auto", "deep-lite", "deep", "deep-reasoning"], "default": "auto"}
-            },
-            "required": ["query"],
-            "additionalProperties": false
-        })
+        schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {

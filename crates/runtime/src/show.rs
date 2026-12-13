@@ -122,6 +122,17 @@ fn said(result: Option<AcpShowResult>) -> ToolOutput {
     }
 }
 
+pub(crate) fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "address": {"type": "string", "description": "A path, `path:LINE`, `yi://file/PATH#LLINE`, an http or https address, a `kernel://` address, or `job://<id>`."},
+            "strength": {"type": "string", "enum": ["peek", "tab", "front"], "description": "Default `tab`."}
+        },
+        "required": ["address"]
+    })
+}
+
 impl Tool for ShowTool {
     fn name(&self) -> &str {
         "show"
@@ -132,14 +143,11 @@ impl Tool for ShowTool {
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "address": {"type": "string", "description": "A path, `path:LINE`, `yi://file/PATH#LLINE`, an http or https address, a `kernel://` address, or `job://<id>`."},
-                "strength": {"type": "string", "enum": ["peek", "tab", "front"], "description": "Default `tab`."}
-            },
-            "required": ["address"]
-        })
+        schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {

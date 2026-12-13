@@ -1,4 +1,5 @@
 mod docs;
+pub use docs::{ToolIndex, ToolRow};
 mod grep;
 mod job;
 mod log;
@@ -59,6 +60,13 @@ pub trait McpResourceRead: Send + Sync {
     fn connect_server(&self, config: &Path, entry: &str, session: &str) -> Result<String, String> {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
+    }
+
+    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
+    /// child; this trait only carries the request across the crate boundary.
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
     }
 }
 
@@ -463,6 +471,7 @@ pub struct Resolver {
     member_trees: Option<Arc<dyn MemberTrees>>,
     home: Option<PathBuf>,
     screen: crate::classifier::Screeners,
+    tool_index: Option<Arc<dyn ToolIndex>>,
     log: Arc<FetchLog>,
 }
 
@@ -483,6 +492,7 @@ impl Resolver {
             transcripts: None,
             family_dir: None,
             member_trees: None,
+            tool_index: None,
             home: None,
             screen: crate::classifier::Screeners::default(),
             log: Arc::new(FetchLog::new()),
@@ -584,11 +594,6 @@ impl Resolver {
 
     pub fn with_member_trees(mut self, trees: Arc<dyn MemberTrees>) -> Self {
         self.member_trees = Some(trees);
-        self
-    }
-
-    pub fn with_home(mut self, home: PathBuf) -> Self {
-        self.home = Some(home);
         self
     }
 
@@ -804,6 +809,13 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

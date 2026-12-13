@@ -231,6 +231,43 @@ fn connect_list_call_grep_flow_matches_the_mcpc_examples() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones() -> TestResult {
+    let home = mcp_home()?;
+    let connected = yi_mcp(&home, &["connect", "fixture", "@s"])?;
+    assert_eq!(connected.code, 0, "stderr: {}", connected.stderr);
+
+    let positional = yi_mcp(&home, &["@s", "prompt", "review", "src/app.ts", "errors"])?;
+    assert_eq!(positional.code, 0, "stderr: {}", positional.stderr);
+    assert_eq!(positional.stdout.trim(), "Review src/app.ts (errors)");
+
+    let named = yi_mcp(&home, &["@s", "prompt", "review", "path=other", "ignored"])?;
+    assert_eq!(named.code, 0, "stderr: {}", named.stderr);
+    assert_eq!(named.stdout.trim(), "Review other (ignored)");
+
+    let missing = yi_mcp(&home, &["@s", "prompt", "review"])?;
+    assert_eq!(missing.code, 2, "stdout: {}", missing.stdout);
+    assert!(
+        missing.stderr.contains("missing path"),
+        "{}",
+        missing.stderr
+    );
+
+    let json = yi_mcp(
+        &home,
+        &["@s", "prompt", "review", "path=README.md", "--json"],
+    )?;
+    assert_eq!(json.code, 0, "stderr: {}", json.stderr);
+    let value: serde_json::Value = serde_json::from_str(json.stdout.trim())?;
+    assert_eq!(
+        value
+            .pointer("/messages/0/content/text")
+            .and_then(|v| v.as_str()),
+        Some("Review README.md (all)")
+    );
+    Ok(())
+}
+
 /// Dies with `connect` printing the server's whole tool catalog, schemas and all, to a model that
 /// only asked to connect: the row now names the call that lists them, and that call works. Dies
 /// too with the instructions the server wrote for the model, and the capability names that say

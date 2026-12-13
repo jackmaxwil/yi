@@ -64,6 +64,8 @@ pub struct App {
     pub(crate) keymap: Keymap,
     pub(crate) scheduler: FrameScheduler,
     pub(crate) composer: Composer,
+    /// The completion rows the last paint drew: each rectangle and its row in the offer.
+    pub(crate) assist_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub(crate) bottom: Option<Bottom>,
     pub(crate) asked: Vec<crate::question::Question>,
     pub(crate) tree: Option<TreeView>,
@@ -89,6 +91,7 @@ pub struct App {
     pub(crate) pending_focus: Option<String>,
     pub(crate) pending_open_session: Option<crate::hits::SessionAction>,
     pub(crate) clip_read: Option<ClipRead>,
+    pub(crate) model_discovery: Option<Receiver<Vec<yi_types::model::Model>>>,
     pub selection: crate::model::Selection,
     pub(crate) pending_repaint: bool,
     pub(crate) answer: AnswerTrack,
@@ -213,6 +216,7 @@ pub struct App {
 }
 
 mod asks;
+mod assist;
 mod bridge;
 mod children;
 mod command;
@@ -244,6 +248,7 @@ impl App {
             keymap,
             scheduler: FrameScheduler::default(),
             composer: Composer::default(),
+            assist_hits: Vec::new(),
             bottom: None,
             tree: None,
             plan_tree: None,
@@ -267,6 +272,7 @@ impl App {
             pending_focus: None,
             pending_open_session: None,
             clip_read: None,
+            model_discovery: None,
             selection: crate::model::Selection::new(options.model.clone()),
             pending_repaint: false,
             answer: AnswerTrack::default(),

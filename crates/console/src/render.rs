@@ -751,8 +751,14 @@ fn paint_chat_pane(
     view.scroll = yi_tui::render::paint_pane(&mut chat.app, goal, buffer, inner, &mut scroll);
     let blank = chat.app.blank_above();
     pane.scroll_from_bottom = scroll;
+    let assist = chat.app.take_assist_hits();
     let found = chat.app.chat_hits();
     crate::hit::offer_chat(app, view.id, found);
+    let assist = assist
+        .into_iter()
+        .map(|(rect, row)| (rect, Hit::Assist(view.id, row)))
+        .collect();
+    crate::hit::offer(app, assist);
     crate::start::chat(app, buffer, inner, view.id, blank, theme);
     if dim {
         crate::chrome::soften(buffer, inner, theme);
