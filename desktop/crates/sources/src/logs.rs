@@ -22,7 +22,7 @@ const BACKLOG: u64 = 64 * 1024;
 /// Bytes read from one file in one look; the rest waits for the next.
 const CHUNK: u64 = 256 * 1024;
 /// Bytes of an unfinished line held back; past it the line is taken as it stands.
-pub const HELD: usize = 64 * 1024;
+const HELD: usize = 64 * 1024;
 /// Characters of a line kept: another program's output has no bound of its own.
 const LINE_CHARS: usize = 2_000;
 const FIELDS: usize = 8;
