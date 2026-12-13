@@ -233,10 +233,18 @@ impl Supervisor {
         let (home, devices) = (self.options.home.clone(), Arc::clone(&self.pushes.devices));
         tokio::spawn(async move {
             let host = pair::hello().await.name;
-            let paired = pair::paired(&home)
-                .map(|list| list.clients)
-                .unwrap_or_default();
             let registered = pair::pushes(&home).devices.into_iter();
+            let paired = match pair::paired(&home) {
+                Ok(list) => list.clients,
+                Err(why) => {
+                    let said = format!("no post, the paired list is unreadable: {why}");
+                    let mut devices = devices.lock().unwrap_or_else(PoisonError::into_inner);
+                    for (device, _) in registered {
+                        devices.entry(device).or_default().last = Some(said.clone());
+                    }
+                    return;
+                }
+            };
             for (device, handle) in registered.filter(|(device, _)| paired.contains_key(device)) {
                 if !claim(&devices, &device) {
                     continue;
@@ -629,6 +637,33 @@ mod tests {
         let answered = told.try_recv()?;
         let row = format!("push: phone: the last post, to {url}, failed");
         assert!(answered.contains(&row), "{answered}");
+        let _ = std::fs::remove_dir_all(&home);
+        Ok(())
+    }
+
+    /// Dies when an unreadable `paired.json` silences a due post with no row saying why.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_pin_list_posts_nothing_and_its_row_says_why() -> Fallible<()> {
+        let (url, heard) = gateway()?;
+        let home = home("unreadable", &["phone"], &["phone"], &url)?;
+        std::fs::write(
+            home.join(".yi/paired.json"),
+            "{\"version\": 1, \"clients\": {",
+        )?;
+        let (mut supervisor, mut timers) = supervisor(&home);
+        let (near, mut near_told) = mpsc::channel(8);
+        supervisor.clients.insert(8, near);
+        supervisor.origins.insert(8, Origin::Local);
+        state(&mut supervisor, "loose", "idle", Some("end_turn"));
+        tokio::time::advance(PUSH_DELAY).await;
+        fire(&mut supervisor, &mut timers).await;
+        assert!(bodies(heard, Duration::from_secs(3)).await?.is_empty());
+        supervisor.handle_client_line(8, status(8)).await;
+        let row = near_told.try_recv()?;
+        assert!(
+            row.contains("push: phone: no post, the paired list is unreadable: "),
+            "{row}"
+        );
         let _ = std::fs::remove_dir_all(&home);
         Ok(())
     }
