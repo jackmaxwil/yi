@@ -145,6 +145,9 @@ struct Places {
     wake: Waker,
 }
 
+/// A pairing's answer to come, and the link it answers when a link started it.
+type InFlight = (Receiver<Result<Host, String>>, Option<PairLink>);
+
 /// The window's hosts, kept beside the hub: joining another host starts a new hub.
 #[derive(Default)]
 pub struct State {
@@ -155,8 +158,7 @@ pub struct State {
     /// The last refusal, in the words of whoever refused.
     pub said: Option<String>,
     places: Option<Places>,
-    /// The pairing in flight, and the link it answers when a link started it.
-    pairing: Option<(Receiver<Result<Host, String>>, Option<PairLink>)>,
+    pairing: Option<InFlight>,
     /// The joined link's standing refusal, if the host gave one.
     refused: Option<Refusal>,
     /// A square code's link, asked about over every other screen until a tap pairs or cancels.

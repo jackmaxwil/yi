@@ -606,11 +606,11 @@ pub(crate) fn welcoming(code: String, hello: &'static str) -> Result<String, Box
     Ok(at)
 }
 
+/// A held relay's address, the sender that lets its host go, and where it says it is done.
+pub(crate) type Holding = (String, Sender<()>, Receiver<()>);
+
 /// [`welcoming`] for one join, held until `go` is sent; `ended` is sent once the host is done.
-pub(crate) fn holding(
-    code: String,
-    hello: &'static str,
-) -> Result<(String, Sender<()>, Receiver<()>), Box<dyn Error>> {
+pub(crate) fn holding(code: String, hello: &'static str) -> Result<Holding, Box<dyn Error>> {
     let private = *Keys::make()?.private;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let at = listener.local_addr()?.to_string();
