@@ -81,12 +81,19 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&staging, path)
 }
 
-pub fn paired(home: &Path) -> PairedClients {
-    let text = std::fs::read_to_string(paired_path(home)).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or(PairedClients {
-        version: 1,
-        ..Default::default()
-    })
+/// Invariant: an unreadable list is an error, not empty; the next save would drop every pin.
+pub fn paired(home: &Path) -> Result<PairedClients, String> {
+    let path = paired_path(home);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(PairedClients {
+            version: 1,
+            ..Default::default()
+        }),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
 fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
@@ -97,7 +104,7 @@ fn save_paired(home: &Path, list: &PairedClients) -> Result<(), String> {
 
 /// `yi daemon unpair <name>`: false when no client of that name was paired.
 pub fn unpair(home: &Path, name: &str) -> Result<bool, String> {
-    let mut list = paired(home);
+    let mut list = paired(home)?;
     let gone = list.clients.remove(name).is_some();
     if gone {
         save_paired(home, &list)?;
@@ -288,7 +295,7 @@ where
                 .map_err(|error| error.to_string())?;
             say(&mut transport, &mut stream, me).await?;
             let them = hear(&mut transport, &mut stream).await?;
-            let mut list = paired(home);
+            let mut list = paired(home)?;
             let at = crate::daemon::now_ms();
             let entry = PairedClient {
                 key: client,
@@ -303,7 +310,7 @@ where
             let Ok(key) = <[u8; 32]>::try_from(key).map(NoiseKey) else {
                 return refuse(&mut stream, "a malformed key".to_owned()).await;
             };
-            let list = paired(home);
+            let list = paired(home)?;
             let Some((name, _)) = list.clients.iter().find(|(_, client)| client.key == key) else {
                 let why = format!(
                     "this device is not paired with {}; run `yi host pair` with a fresh code from the host",
@@ -527,11 +534,31 @@ mod tests {
         let (host_said, host_key) = paired_with?;
         assert_eq!(host_said.name, "forge");
         assert_eq!(host_key, keys(&host_home, Side::Daemon)?.public);
-        let pinned = paired(&host_home)
+        let pinned = paired(&host_home)?
             .clients
             .get("laptop")
             .map(|client| client.key);
         assert_eq!(pinned, Some(keys(&laptop_home, Side::Client)?.public));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_pin_list_refuses_the_pairing_and_is_not_overwritten() -> TestResult {
+        let (host_home, laptop_home) = (home("corrupt-host")?, home("corrupt-laptop")?);
+        let path = paired_path(&host_home);
+        std::fs::create_dir_all(host_home.join(".yi"))?;
+        std::fs::write(&path, "{\"version\": 1, \"clients\": {\"desk\"")?;
+        let pairing = Pairing::default();
+        let code = pairing.mint()?;
+        let (served, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+        assert!(
+            served.is_err(),
+            "the host paired over a list it could not read"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path)?,
+            "{\"version\": 1, \"clients\": {\"desk\""
+        );
         Ok(())
     }
 
@@ -547,7 +574,7 @@ mod tests {
             paired_with.is_err(),
             "the laptop believed a wrong code paired"
         );
-        assert!(paired(&host_home).clients.is_empty());
+        assert!(paired(&host_home)?.clients.is_empty());
         Ok(())
     }
 
