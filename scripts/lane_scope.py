@@ -186,6 +186,9 @@ def scope(lane, base):
 
 # How far back a lane looks for a pass on its fingerprint: one status read per commit.
 NEAR = 40
+# Invariant: the lookup fails open within this budget. Forty reads at a 20 s timeout could hold a slow forge's scope
+# step for 13 minutes of a 20-minute job; past the budget the lane runs, which costs a run and never a verdict.
+REUSE_SECS, CALL_SECS = 30, 5
 
 
 def lane_paths(lane, root=ROOT):
@@ -232,8 +235,10 @@ def forge():
 
 def reuse(lane, transport, api, root=ROOT):
     """(sha, fingerprint) of the nearest commit that passed `lane` on HEAD's fingerprint, or (None, fingerprint)."""
-    mark = fingerprint(lane, root)
+    mark, end = fingerprint(lane, root), time.monotonic() + REUSE_SECS
     for sha in git(root, "rev-list", f"--max-count={NEAR}", "HEAD", "origin/main").split():
+        if time.monotonic() > end:
+            break
         rows = (transport("GET", f"{api}/commits/{sha}/status?limit=50", None) or {}).get("statuses") or []
         if any(passed(row, lane, mark) for row in rows):
             return sha, mark
@@ -264,7 +269,7 @@ def seed(root):
         (root / name).write_text(body)
 
 
-import functools, json  # noqa: E402  kept beside the crate narrowing it serves
+import functools, json, time  # noqa: E402  kept beside the crate narrowing and the reuse budget
 # The test lane's whole workspace runs when the gate's wiring or any workflow changes, whatever crate the PR touched.
 WHOLE = (*MACHINERY, ".forgejo/workflows")
 
@@ -395,10 +400,27 @@ def crates_selfcheck():
     return bad
 
 
+def budget_selfcheck(refute=True):
+    """A forge that answers each read in 20 s is read twice, not forty times, and then the lane runs."""
+    from unittest import mock
+    here, clock, reads = sys.modules[__name__], [0.0], []
+    def slow(method, url, payload):
+        reads.append(url)
+        clock[0] += 20
+        return {"statuses": []}
+    with mock.patch.object(here, "fingerprint", lambda lane, root=ROOT: "m"), mock.patch.object(time, "monotonic", lambda: clock[0]):
+        sha, _ = reuse("test", slow, "api")
+    bad = [] if sha is None and len(reads) <= 2 else [f"a slow forge was read {len(reads)} times before the lane ran"]
+    if refute:
+        with mock.patch.object(here, "REUSE_SECS", 10 ** 9):
+            bad += [] if budget_selfcheck(False) else ["the slow-forge case passes with no budget, so it refutes nothing"]
+    return bad
+
+
 def crates_refuted():
     """The crate cases, then each rule disabled in turn, which must fail them."""
     from unittest import mock
-    errs = crates_selfcheck() + crate_pass_selfcheck()
+    errs = crates_selfcheck() + crate_pass_selfcheck() + budget_selfcheck()
     for rule, (name, stand_in) in CRATE_REFUTES.items():
         with mock.patch.object(sys.modules[__name__], name, stand_in):
             errs += [] if crates_selfcheck() else [f"the crate selfcheck passes with {rule} disabled, so it refutes nothing"]
@@ -531,7 +553,7 @@ if __name__ == "__main__":
     if api:
         # Lazy: pr_autofix's recipe selfcheck runs this file alone in a scratch tree, with no token and no neighbours.
         from forgejo_pr_comment import send
-        transport = lambda method, url, payload: send(method, url, payload, timeout=20)
+        transport = lambda method, url, payload: send(method, url, payload, timeout=CALL_SECS)
     if sys.argv[1] == "--record":
         # A pass not written costs a later run, never a verdict, so this says why and exits 0.
         try:
