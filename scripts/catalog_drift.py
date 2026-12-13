@@ -7,7 +7,8 @@ facts differ from its nearest bundled sibling's; the weekly job posts it to an i
     catalog_drift.py --issue         -> also upsert the report onto the "Catalog drift" issue
     catalog_drift.py --selfcheck
 """
-import json, os, pathlib, re, sys, urllib.request
+import json, os, pathlib, re, sys, types, urllib.request
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA = ROOT / "crates/ai/data"
@@ -130,6 +131,12 @@ def selfcheck():
     assert sibling("moonshotai/kimi-k4", kimi) == "moonshotai/kimi-k3"
     tied = {"openrouter": ["deepseek/deepseek-r1", "deepseek/deepseek-r5"]}
     assert fact_drift(tied, {"openrouter": ["deepseek/deepseek-r4"]}, rows) == {}, "r4 reads r5, not r1 by sort order"
+    calls, fake = [], types.ModuleType("forgejo_pr_comment")
+    fake.send = lambda method, url, payload, **_: calls.append((method, payload)) or []
+    os.environ.setdefault("FORGEJO_API_URL", "http://forge"), os.environ.setdefault("FORGEJO_REPOSITORY", "o/r")
+    with mock.patch.dict(sys.modules, {"forgejo_pr_comment": fake}):
+        upsert_issue("body", "Nightly release failed", assignees=["jack"])
+    assert calls == [("GET", None), ("POST", {"title": "Nightly release failed", "body": "body", "assignees": ["jack"]})], calls
     print("ok   catalog_drift selfcheck")
 
 
