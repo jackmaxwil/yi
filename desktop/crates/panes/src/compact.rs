@@ -561,7 +561,10 @@ fn switcher(look: &Look<'_>) -> Option<El> {
 /// A panel with something to show: its name, one live line, and a dot while it is news.
 fn tile(look: &Look<'_>, kind: PaneKind) -> El {
     let tokens = look.tokens;
-    let line = has::line(look.hub, look.window, kind);
+    let line = match has::failed(look.hub, look.window, kind) {
+        true => Some("not available".to_owned()),
+        false => has::line(look.hub, look.window, kind),
+    };
     let news = look.news(kind);
     let key = format!("{KEY}.all.{}", kind.slug());
     let said = line.as_deref().unwrap_or_default();

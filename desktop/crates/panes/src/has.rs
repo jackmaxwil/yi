@@ -26,13 +26,18 @@ fn rows(table: Option<&Table>) -> bool {
 /// Whether `kind` has something to show in `window`: rows, a page, a file, a failure. A kind
 /// with no test here always has.
 fn has(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    filled(hub, window, kind) || failed(hub, window, kind)
+}
+
+/// Whether `kind`'s feed failed and left it nothing to show: its pane says why.
+pub fn failed(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let feed = match kind {
-        PaneKind::Files => Some(files::pane::FEED),
-        PaneKind::Changes => Some(changes::pane::FEED),
-        PaneKind::Web => Some(web::pane::FEED),
-        _ => None,
+        PaneKind::Files => files::pane::FEED,
+        PaneKind::Changes => changes::pane::FEED,
+        PaneKind::Web => web::pane::FEED,
+        _ => return false,
     };
-    filled(hub, window, kind) || feed.is_some_and(|feed| failing(hub.model.tables.get(feed)))
+    failing(hub.model.tables.get(feed)) && !filled(hub, window, kind)
 }
 
 /// [`has`] without failures: the kind has rows, a page or a file, so a change to it is news.

@@ -845,7 +845,7 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
 }
 
 /// Dies with a news dot on Changes reading "0 files": a feed that failed brings its pane, but a
-/// failure with nothing in it is no news.
+/// failure with nothing in it is no news, and its tile says it is not available.
 #[test]
 fn a_panel_with_nothing_in_it_carries_no_news_dot() -> Check {
     use yd_core::feed::{CHANGES, FeedEvent, FeedStatus};
@@ -862,6 +862,13 @@ fn a_panel_with_nothing_in_it_carries_no_news_dot() -> Check {
         "Changes says why it is empty"
     );
     assert!(!live(&runtime, "narrow.all.changes.dot"), "and is no news");
+    let shown = runtime.elements();
+    let tile = by_key(&shown, "narrow.all.changes").ok_or("no tile")?;
+    assert_eq!(
+        tile.label.as_deref(),
+        Some("Changes, not available"),
+        "not 0 files"
+    );
     Ok(())
 }
 
