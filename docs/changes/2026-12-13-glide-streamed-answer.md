@@ -1,4 +1,5 @@
 ---
+version: 0.1475.0
 issue: Closes #2982
 shares: #2973 edits other parts of messages.rs; this touches only the open turn's growth stack
 shares: #2968 edits other parts of messages.rs; this touches only the open turn's growth stack
