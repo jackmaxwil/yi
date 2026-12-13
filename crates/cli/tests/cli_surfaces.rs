@@ -1925,21 +1925,23 @@ fn the_shipped_completions_offer_every_verb_and_flag_help_names() -> TestResult 
     Ok(())
 }
 
-/// Dies with a verb whose zsh subcommand arm is written twice: zsh takes the first arm that
-/// matches, so the second one's subcommands are never offered.
+/// A shell takes the first case arm that matches, so a verb's second arm offers nothing.
 #[test]
-fn the_zsh_completion_has_one_subcommand_arm_per_verb() -> TestResult {
-    let zsh = shipped_completion("zsh")?;
-    let arms = zsh
-        .split_once("case $words[1] in\n")
-        .and_then(|(_, rest)| rest.split_once("esac"))
-        .map(|(arms, _)| arms)
-        .ok_or("no subcommand case in yi.zsh")?;
-    let mut seen = std::collections::BTreeSet::new();
-    for verb in arms.lines().filter_map(|arm| arm.trim().split_once(')')) {
-        assert!(seen.insert(verb.0), "a second {} arm in yi.zsh", verb.0);
+fn each_verb_has_one_subcommand_arm_in_bash_and_zsh() -> TestResult {
+    for shell in ["bash", "zsh"] {
+        let text = shipped_completion(shell)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim().split_once(')').map(|(arm, _)| arm))
+            .filter(|arm| !arm.is_empty() && arm.chars().all(|c| c.is_ascii_lowercase()))
+            .filter(|arm| !seen.insert(*arm))
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{shell} repeats the case arm of {twice:?}"
+        );
     }
-    assert!(seen.contains("daemon"), "{seen:?}");
     Ok(())
 }
 

@@ -42,7 +42,6 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
-    /// `serve --relay`: the relay this daemon dials and waits at, so paired laptops reach it.
     pub relay: Option<String>,
 }
 
@@ -195,8 +194,7 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     if stopped_marker(socket).exists() {
         return None;
     }
-    let recorded = std::fs::read_to_string(invocation_marker(socket));
-    match recorded {
+    match std::fs::read_to_string(invocation_marker(socket)) {
         Ok(recorded) if flags.is_empty() => Some(recorded.lines().map(str::to_owned).collect()),
         _ => Some(flags.to_vec()),
     }
@@ -531,10 +529,10 @@ impl Supervisor {
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
-            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
-            method if self.pty(client, id.as_ref(), method, &frame) => {}
             "_yi/unpair" => self.unpair(client, id, &frame),
+            method if self.pty(client, id.as_ref(), method, &frame) => {}
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
@@ -797,8 +795,7 @@ impl Supervisor {
         if named.is_some() {
             entry.name = named;
         }
-        let detached = entry.attached.is_empty();
-        if transition && detached {
+        if transition && entry.attached.is_empty() {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
@@ -810,7 +807,7 @@ impl Supervisor {
         if let Some(owed) = owed {
             return self.refuse_ask(root, &session_id, &frame, &owed);
         }
-        if detached {
+        if watchers.is_empty() {
             return;
         }
         // Fan out to every watcher; for a worker-originated request the first answer wins
@@ -863,8 +860,8 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
-        self.swap.versions.remove(&client);
         self.origins.remove(&client);
+        self.swap.versions.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
@@ -885,8 +882,7 @@ impl Supervisor {
 )]
 pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
+    std::process::Command::new(std::env::current_exe()?)
         .arg("serve")
         .arg("--socket")
         .arg(socket)
@@ -1366,11 +1362,10 @@ mod tests {
         Ok(())
     }
 
-    /// Dies when a paired device can mint a pairing code and so keep a way in after it is
-    /// unpaired: only the host's own machine pairs new devices.
+    /// Dies when a paired device is refused a pairing code: a paired phone or Mac pairs the next
+    /// device, so its `_yi/pair_code` goes as far as a local client's does.
     #[tokio::test]
-    async fn a_peer_may_not_mint_a_pairing_code_and_a_local_client_is_not_refused_for_it()
-    -> Result<(), String> {
+    async fn a_peer_mints_a_pairing_code_as_a_local_client_does() -> Result<(), String> {
         let mut supervisor = supervisor_with_rows();
         let ((far, mut far_seen), (near, mut near_seen)) = (mpsc::channel(4), mpsc::channel(4));
         supervisor.clients.extend([(7, far), (8, near)]);
@@ -1380,13 +1375,10 @@ mod tests {
         let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/pair_code"});
         supervisor.handle_client_line(7, ask.clone()).await;
         supervisor.handle_client_line(8, ask).await;
-        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
-        assert!(
-            refused.contains("pairs new devices, so it is refused for phone"),
-            "{refused}"
-        );
+        let peer = far_seen.try_recv().map_err(|error| error.to_string())?;
         let local = near_seen.try_recv().map_err(|error| error.to_string())?;
         assert!(local.contains("dials no relay"), "{local}");
+        assert_eq!(peer, local, "the peer was answered differently");
         Ok(())
     }
 

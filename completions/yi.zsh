@@ -107,7 +107,7 @@ _yi() {
                 sessions) _values 'subcommand' list show rm ;;
                 host) _values 'subcommand' pair forget connect ;;
                 worker) _values 'subcommand' replace ;;
-                daemon) _values 'subcommand' pair status unpair send upgrade remove checkout ;;
+                daemon) _values 'subcommand' pair unpair send status upgrade remove checkout ;;
             esac
             ;;
     esac

@@ -15,12 +15,6 @@ pub fn base64url_nopad(bytes: &[u8]) -> String {
     encode(bytes, URL_SAFE, false)
 }
 
-/// Lowercase hex, two digits a byte.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Invariant: inlined so the orb's per-frame call compiles at yi-orb's opt-level 3, not this
 /// crate's dist `z`, which ran per-frame orb code several times slower.
 #[inline]

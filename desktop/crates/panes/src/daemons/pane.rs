@@ -22,6 +22,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::desc::DESC;
 use super::feed::{COMMANDS, ask_bar};
+use crate::far;
 
 use super::states::WORDS;
 
@@ -105,7 +106,7 @@ fn each(table: Option<&Table>) -> impl Iterator<Item = &Row> {
     let rows = table
         .into_iter()
         .flat_map(|table| (0..table.len()).filter_map(move |at| table.get(at)));
-    rows.filter(|row| row.parent.is_none())
+    rows.filter(|row| row.parent.is_none() && row.id.as_str() != far::NOTE)
 }
 
 fn count(table: Option<&Table>, state: Dot) -> usize {
@@ -118,7 +119,10 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
     let total = each(pane.model().tables.get(FEED)).count();
     let tab = Tab {
         count: u32::try_from(total).ok().filter(|total| *total > 0),
-        meta: format!("this Mac · {total}"),
+        meta: format!(
+            "{} · {total}",
+            far::host(pane.model()).unwrap_or("this Mac")
+        ),
         ..Tab::of(PaneKind::Daemons)
     };
     Tabs {
@@ -131,7 +135,13 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
 fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
     let tokens = pane.tokens();
     let left = vec![
-        chip(tokens, Chip::Plain, "This Mac", None, true),
+        chip(
+            tokens,
+            Chip::Plain,
+            far::host(pane.model()).unwrap_or("This Mac"),
+            None,
+            true,
+        ),
         lead(tokens, &format!("{} running", count(table, Dot::Run))),
         text(format!("{} failed", count(table, Dot::Fail)))
             .font(LABEL)
@@ -146,8 +156,9 @@ fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
 
 fn base(pane: &PaneCx<'_>, key: &str) -> El {
     let tokens = pane.tokens();
+    let whose = far::host(pane.model()).unwrap_or("this Mac");
     let legend = vec![
-        text("Login means it starts when you log in to this Mac")
+        text(format!("Login means it starts when you log in to {whose}"))
             .font(META)
             .color(colour(tokens.faint)),
     ];
@@ -157,6 +168,9 @@ fn base(pane: &PaneCx<'_>, key: &str) -> El {
 fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Daemons);
     let table = pane.model().tables.get(FEED);
+    let note = far::note(table).map(|say| far::line(pane, &key, say));
+    let listed = table.map(far::rows);
+    let table = listed.as_deref();
     let tokens = pane.tokens();
     col()
         .key(key.clone())
@@ -165,6 +179,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(headline(pane, &key, table))
         .children(ask_bar(pane))
+        .children(note)
         .child(worded(
             pane,
             PaneKind::Daemons,

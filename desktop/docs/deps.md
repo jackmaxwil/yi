@@ -35,7 +35,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 | Source | Revision | What it is |
 |---|---|---|
-| the Rune fork | `039e60013a2e87d3e232ce238a9801d189f9d4df` | branch `yi-desktop`, rebased onto upstream `dev@f879114b5` (2026-12-08): the titlebar patch and the two pacing patches of `docs/rune-patches.md`. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
+| the Rune fork | `16113b575fe58bfb457e10ec8c8630650862bb09` | branch `yi-desktop`: the fork at `039e60013a2e87d3e232ce238a9801d189f9d4df` (upstream `dev@f879114b5`, 2026-12-08, with the titlebar and the two pacing patches of `docs/rune-patches.md`) plus one commit, the iOS face check. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
 
 ## What later waves use instead of a new dependency
 

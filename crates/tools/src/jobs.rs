@@ -913,6 +913,7 @@ pub fn run_or_background(
                         kill_error: None,
                         spill: None,
                         rows: Vec::new(),
+                        stdout_cut: false,
                     })))
                 }
             }
@@ -1354,6 +1355,7 @@ mod tests {
                 spill: None,
                 kill_error: Some("/bin/sh: No such file or directory".to_owned()),
                 rows: Vec::new(),
+                stdout_cut: false,
             },
         );
         let report = registry().release(id)?;
@@ -1560,6 +1562,7 @@ mod tests {
             spill: None,
             cut: None,
             rows: Vec::new(),
+            stdout_cut: false,
         }
     }
 
