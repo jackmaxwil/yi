@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use snow::{Builder, HandshakeState, TransportState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
-use yi_types::pairing::{KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode};
+use yi_types::pairing::{
+    KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode, hex,
+};
 
 const PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 const KK: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
@@ -119,10 +121,6 @@ fn derive(code: &PairingCode, info: &'static [u8]) -> Result<[u8; 32], String> {
         .and_then(|okm| okm.fill(&mut out))
         .map_err(|_| "HKDF refused a 32-byte key".to_owned())?;
     Ok(out)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The relay id a pairing waits under: only someone holding the code can name it.
