@@ -495,14 +495,33 @@ fn fresh(phone: &Phone) -> Result<bool, Box<dyn Error>> {
 
 /// A session of 207 recorded lines, many tool calls: the conversation is longer than a phone.
 const LONG: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
+/// The steps after the fourth opened in place, so the conversation is longer than the grid's
+/// pane at its floor below the row the reader keeps.
+const OPENED: [&str; 3] = ["t6", "t7", "t8"];
 
 /// The long conversation opened in a phone's window, settled on its newest line.
 fn long() -> Result<Runtime<Win>, Box<dyn Error>> {
+    long_with(&[])
+}
+
+/// [`long`] with the steps `opened` opened in place.
+fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut win = init();
     yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LONG)?;
     let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
     let id = LONG.get(at..at + 36).ok_or("short id")?;
     shown::show(&mut win, ThreadId::new(id));
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        let chats: Vec<PaneId> = hub.model.grid.panes.iter().map(|pane| pane.id).collect();
+        for pane in chats {
+            if let Some(chat) = hub.panes.get_mut::<yd_panes::chat::pane::Chat>(Some(pane)) {
+                let open = opened
+                    .iter()
+                    .map(|id| yd_core::reduce::turns::CallId::new(*id));
+                chat.steps = open.collect();
+            }
+        }
+    }
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);
@@ -544,7 +563,7 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
         "a conversation opens on its newest line"
     );
     let end = offset(&runtime)?;
-    runtime.wheel(x + w / 2.0, y + h / 2.0, 150.0);
+    runtime.wheel(x + w / 2.0, y + h / 2.0, end / 2.0);
     frames(&mut runtime, SIZE);
     let read = offset(&runtime)?;
     assert!(
@@ -588,7 +607,7 @@ fn steps(runtime: &Runtime<Win>) -> Result<Vec<(String, f32)>, Box<dyn Error>> {
 /// the same offset puts the row read wholly off the top of the grid's pane.
 #[test]
 fn a_resize_across_the_floor_keeps_the_row_read_at_the_top() -> Check {
-    let mut runtime = long()?;
+    let mut runtime = long_with(&OPENED)?;
     // Read with the keyboard up, as the reply is being written: the conversation is a strip.
     runtime.set_keyboard_inset(336.0);
     frames(&mut runtime, SIZE);

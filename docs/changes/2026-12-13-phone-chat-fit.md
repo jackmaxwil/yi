@@ -27,6 +27,9 @@ points wide, whose chat pane is about 289 of the view's points).
   Searched, Edited, Waited, a job's and a watch's clock) draws no verb word: the command or path
   starts at the icon. The verb stays in the row's label for a screen reader; a tool with no icon
   of its own (`ipython`, `todo`) keeps its name. A Mac's rows are unchanged.
+- An allowed call answered within a second of being asked no longer carries an `Allowed · waited
+  0:00` line under it, on a phone or a Mac: nobody waited, and five of them filled a phone's
+  screen. A denial, and an allow a person took a second or more over, keep the line.
 - A phone's child row names the child by what it ran, its latest call's command or path, else
   its task, where a Mac's names it by its host name (`Bash50 4`). The host name stays in the
   row's label.

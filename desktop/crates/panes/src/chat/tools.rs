@@ -517,6 +517,12 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     }
     let receipt = call.gate.and_then(|gate| {
         let (allowed, answered) = (gate.allowed?, gate.answered?);
+        // Incident: five `Allowed · waited 0:00` lines filled a phone's screen. An allow that
+        // came within a second was nobody's wait; a denial or a person's answer keeps its line.
+        let instant = answered.0.saturating_sub(gate.asked.0) < 1_000;
+        if allowed && instant {
+            return None;
+        }
         let said = if allowed { "Allowed" } else { "Denied" };
         let words = format!("{said} · waited {}", waited(gate.asked, answered));
         let ink = if allowed { tokens.ok } else { tokens.bad };

@@ -529,3 +529,36 @@ fn the_bar_spreads_its_buttons_evenly_across_a_phone() -> Check {
     }
     Ok(())
 }
+
+/// Dies with `Allowed · waited 0:00` under each of the recorded turn's five allowed calls,
+/// answered the moment they were asked; a person's twelve-second wait keeps its receipt.
+#[test]
+fn only_an_allowed_call_that_waited_on_its_answer_keeps_a_receipt() -> Check {
+    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let receipts: Vec<&str> = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.as_deref().filter(|key| key.ends_with(".receipt")))
+        .collect();
+    assert!(receipts.is_empty(), "{receipts:?}");
+    drop(shown);
+    // The recording answers its ask at once; a person took twelve seconds over it.
+    let mut runtime = phone_at(recording("approval-allow")?, usize::MAX, PRO)?;
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let threads = hub.model.wire.threads.values_mut();
+            let gates = threads.flat_map(|thread| thread.transcript.tools.values_mut());
+            for gate in gates.filter_map(|call| call.gate.as_mut()) {
+                let later = gate.asked.0.saturating_add(12_000);
+                gate.answered = Some(yd_core::ids::Millis(later));
+            }
+        }
+    });
+    rest(&mut runtime);
+    let shown = runtime.elements();
+    let kept = ending(&shown, ".receipt").ok_or("the waited call lost its receipt")?;
+    let said = row_text(&shown, kept.key.as_deref().unwrap_or_default())?;
+    assert_eq!(said, "Allowed · waited 0:12");
+    Ok(())
+}
