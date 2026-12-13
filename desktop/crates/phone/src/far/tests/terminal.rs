@@ -2,10 +2,8 @@
 //! host and runs nothing here, output is drawn once and in order, and lost output is said.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::sync::Arc;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -15,8 +13,7 @@ use yd_core::feed::{FeedStatus, SourceCmd, TERMINAL};
 use yd_core::ids::{RowId, ThreadId};
 use yd_core::inbox::{Inbox, inbox};
 use yd_core::model::Model;
-use yd_core::wire::client::{Client, Config, Link, Stream};
-use yd_core::wire::event::Down;
+use yd_core::wire::client::{Client, Config, UnixLink};
 use yd_sources::browser::decoded;
 use yd_sources::pty::Screen;
 
@@ -38,7 +35,6 @@ fn recorded() -> Result<Vec<(bool, Value)>, serde_json::Error> {
 
 /// A host that answers a terminal's calls as the recording did and, after an input, sends the
 /// output frames at `after_input` (indexes among the recording's `_yi/pty` frames).
-#[derive(Clone)]
 struct Shelled {
     hello: Value,
     frames: Vec<(bool, Value)>,
@@ -49,67 +45,67 @@ struct Shelled {
 }
 
 impl Shelled {
-    fn serve(&self, stream: &UnixStream) -> Option<()> {
-        let mut to = stream.try_clone().ok()?;
-        let output: Vec<&Value> = (self.frames.iter())
-            .filter(|(_, frame)| frame["method"] == "_yi/pty")
-            .map(|(_, frame)| frame)
-            .collect();
-        for line in BufReader::new(stream).lines().map_while(Result::ok) {
-            let asked: Value = serde_json::from_str(&line).ok()?;
-            let method = asked["method"].as_str().unwrap_or_default().to_owned();
-            self.heard.send(asked.clone()).ok();
-            let mut answer = match method.as_str() {
-                "initialize" => self.hello.clone(),
-                _ => {
-                    let reads_on = asked["params"].get("after").is_some();
-                    let reply = |call: &Value| {
-                        let of = |(sent, f): &&(bool, Value)| !sent && f["id"] == call["id"];
-                        self.frames.iter().find(of).map(|(_, reply)| reply.clone())
-                    };
-                    let calls = self.frames.iter().filter(|(sent, call)| {
-                        let same = call["params"].get("after").is_some() == reads_on;
-                        *sent && call["method"] == method && same
-                    });
-                    let refused = self.gone && reads_on;
-                    let mut replies = calls.filter_map(|(_, call)| reply(call));
-                    let found = replies.find(|reply| reply.get("error").is_some() == refused);
-                    let Some(answer) = found else { continue };
-                    answer
-                }
-            };
-            answer["id"] = asked["id"].clone();
-            writeln!(to, "{answer}").ok()?;
-            if method == "_yi/pty_input" {
-                for at in &self.after_input {
-                    writeln!(to, "{}", output.get(*at)?).ok()?;
-                }
+    /// Answers lines until the client hangs up or one cannot be answered.
+    fn serve(&self, stream: &UnixStream) {
+        let Ok(mut to) = stream.try_clone() else {
+            return;
+        };
+        let lines = BufReader::new(stream).lines().map_while(Result::ok);
+        for line in lines {
+            if self.answer(&line, &mut to).is_none() {
+                return;
             }
         }
-        Some(())
+    }
+
+    /// The recorded reply to one call, then the output frames an input brings.
+    fn answer(&self, line: &str, to: &mut UnixStream) -> Option<()> {
+        let asked: Value = serde_json::from_str(line).ok()?;
+        let method = asked["method"].as_str().unwrap_or_default();
+        self.heard.send(asked.clone()).ok();
+        let reads_on = asked["params"].get("after").is_some();
+        let reply = |call: &Value| {
+            let of = |(sent, f): &&(bool, Value)| !sent && f["id"] == call["id"];
+            self.frames.iter().find(of).map(|(_, reply)| reply.clone())
+        };
+        let calls = self.frames.iter().filter(|(sent, call)| {
+            let same = call["params"].get("after").is_some() == reads_on;
+            *sent && call["method"] == method && same
+        });
+        let refused = self.gone && reads_on;
+        let mut replies = calls.filter_map(|(_, call)| reply(call));
+        let recorded = replies.find(|reply| reply.get("error").is_some() == refused);
+        let hello = (method == "initialize").then(|| self.hello.clone());
+        // A call the recording does not hold gets no answer, as from a host that lacks the verb.
+        let Some(mut answer) = hello.or(recorded) else {
+            return Some(());
+        };
+        answer["id"] = asked["id"].clone();
+        writeln!(to, "{answer}").ok()?;
+        let output = (self.frames.iter()).filter(|(_, frame)| frame["method"] == "_yi/pty");
+        let output: Vec<&Value> = output.map(|(_, frame)| frame).collect();
+        let after = (method == "_yi/pty_input").then_some(self.after_input.as_slice());
+        after
+            .unwrap_or_default()
+            .iter()
+            .try_for_each(|at| writeln!(to, "{}", output.get(*at)?).ok())
     }
 }
 
-impl Link for Shelled {
-    fn open(&mut self) -> Result<Stream, Down> {
-        let failed = |error: std::io::Error| Down::Closed(error.to_string());
-        let (ours, theirs) = UnixStream::pair().map_err(failed)?;
-        let host = self.clone();
-        std::thread::spawn(move || host.serve(&theirs));
-        let (read, shut) = (
-            ours.try_clone().map_err(failed)?,
-            ours.try_clone().map_err(failed)?,
-        );
-        Ok(Stream {
-            read: Box::new(read),
-            write: Box::new(ours),
-            close: Arc::new(move || drop(shut.shutdown(Shutdown::Both))),
-        })
-    }
-
-    fn far(&self) -> Option<String> {
-        Some("studio".to_owned())
-    }
+/// Serves `host` on a socket of its own, which the app's own link dials as it dials a daemon.
+fn listening(host: Shelled) -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("yi-far-terminal-{}-{n}.sock", std::process::id());
+    let socket = std::env::temp_dir().join(name);
+    let _stale = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket)?;
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            host.serve(&stream);
+        }
+    });
+    Ok(socket)
 }
 
 /// One far terminal tab running against the recorded host.
@@ -120,6 +116,13 @@ struct Tab {
     inbox: Inbox,
     model: Model,
     _client: Client,
+    socket: PathBuf,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        let _gone = std::fs::remove_file(&self.socket);
+    }
 }
 
 fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Error>> {
@@ -134,9 +137,10 @@ fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Err
         gone,
         heard,
     };
+    let socket = listening(host)?;
     let (sender, inbox) = inbox(|| {});
     let config = Config {
-        link: Box::new(host),
+        link: Box::new(UnixLink::new(socket.clone(), None)),
         poll: None,
         client: "yi-phone",
     };
@@ -154,6 +158,7 @@ fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Err
         inbox,
         model: Model::default(),
         _client: client,
+        socket,
     })
 }
 
