@@ -137,17 +137,17 @@ fn flush(shared: &Shared, key: &Key) -> (bool, bool, bool) {
         loop {
             let from = watcher.at.clamp(start, head);
             let gap = from.saturating_sub(watcher.at);
-            let skip = usize::try_from(from.saturating_sub(start)).unwrap_or(usize::MAX);
-            let chunk: Vec<u8> = ring.iter().skip(skip).take(CHUNK).copied().collect();
-            let next = from.saturating_add(wide(chunk.len()));
+            let next = from.saturating_add(head.saturating_sub(from).min(wide(CHUNK)));
             let end = ended && !watcher.told_end && next == head;
-            if chunk.is_empty() && gap == 0 && !end {
+            if next == from && gap == 0 && !end {
                 return true;
             }
             if sink.max_capacity().saturating_sub(sink.capacity()) >= QUEUED {
                 behind = true;
                 return true;
             }
+            let skip = usize::try_from(from.saturating_sub(start)).unwrap_or(usize::MAX);
+            let chunk: Vec<u8> = ring.iter().skip(skip).take(CHUNK).copied().collect();
             let output = AcpPtyOutput {
                 session_id: key.session.clone(),
                 terminal_id: key.id.clone(),

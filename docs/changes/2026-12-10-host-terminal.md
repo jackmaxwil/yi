@@ -77,6 +77,8 @@ can attach to a session by resuming it.
   pairing is refused with the file's path, the parse error and "mend or remove it on the host",
   said on both sides, and the file is left as it is. It used to read as empty, so the next
   pairing rewrote it with one device and locked out every device paired before.
+- A client held back for sixteen unread frames costs its shell no copy of the output: the queue
+  is checked before a frame is built, under the lock the shell's reader takes.
 
 This branch carries #2865's stack (#2822, #2817), merged here against main: `yi daemon pair`,
 `unpair <name>` and a `status` with no machine go to the pairing handler and the rest to main's,
