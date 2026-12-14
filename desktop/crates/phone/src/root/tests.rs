@@ -231,7 +231,17 @@ impl Phone {
         Err("the composer never came back above the bar".into())
     }
 
+    /// Presses the element keyed `…end`, scrolled into view first as a finger scrolls to it: a
+    /// tile pushed below the bar was pressed through the bar and opened nothing.
     pub(crate) fn press(&mut self, end: &str) -> Check {
+        let shown = self.runtime.elements();
+        let mut found = shown.iter().filter(|e| !e.exiting);
+        let key = found.find_map(|e| e.key.clone().filter(|key| key.ends_with(end)));
+        if let Some(key) = key {
+            let reveal = rune::accesskit::Action::ScrollIntoView;
+            self.runtime.accessibility_action(&key, reveal, None);
+            self.frame();
+        }
         let [x, y, w, h] = self.rect(end)?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         self.runtime.pointer_down(x, y);
