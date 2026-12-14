@@ -190,6 +190,7 @@ fn relaunched_with_no_route_the_last_state_shows_read_only_and_nothing_is_sent()
         runtime,
         heard: said,
     };
+    phone.answer(Ok(()))?;
     phone.until("the host is tried", |_| tried.load(Ordering::Relaxed) > 0)?;
 
     let reference = played_whole()?;
@@ -206,8 +207,9 @@ fn relaunched_with_no_route_the_last_state_shows_read_only_and_nothing_is_sent()
         texts(&phone)
     );
 
+    phone.press("phone.back")?;
     phone.press(&format!("shell.thread.{SESSION}.sidebar-row"))?;
-    phone.rect("phone.back")?;
+    phone.rect("narrow.back")?;
     assert!(
         phone.rect(".composer.input").is_err(),
         "the composer is on offline"

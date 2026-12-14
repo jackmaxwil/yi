@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::present;
 
 /// The keywords `rlm.run` takes; the host refuses any other by name.
-pub const RLM_RUN_KWARGS: [&str; 22] = [
+pub const RLM_RUN_KWARGS: [&str; 23] = [
     "name",
     "model",
     "thinking",
@@ -30,6 +30,7 @@ pub const RLM_RUN_KWARGS: [&str; 22] = [
     "turns",
     "schema",
     "readers",
+    "host",
 ];
 
 /// `rlm.run` payload. `kwargs` stays open JSON: the host parses each of [`RLM_RUN_KWARGS`] itself,

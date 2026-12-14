@@ -9,19 +9,17 @@ use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifier
 use serde_json::{Value, json};
 use yi_tui::app::command_channel;
 use yi_tui::input::handle_terminal_event;
-use yi_tui::{AskChoice, AskRequest, Command, Reply, TuiOptions, UiEvent};
+use yi_tui::{Command, Reply, TuiOptions, UiEvent};
 use yi_types::entry::Entry;
 use yi_types::event::AgentEvent;
 use yi_types::subagent::{ChildId, ChildStatus, ChildUpdate};
 
-use super::port::{
-    Config, Decoded, PortRequest, RemotePort, Replay, config_of, decode, option_for,
-};
+use super::port::{Config, Decoded, PortRequest, RemotePort, Replay, config_of, decode};
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::keys::Action;
 use crate::layout::PaneId;
-use crate::model::{Chat, PaneContent, PendingAsk, SessionId};
+use crate::model::{Chat, PaneContent, SessionId};
 
 const CHILD_ROW_CAP: usize = 32;
 
@@ -243,6 +241,12 @@ impl App {
                     },
                     None => UiEvent::Agent((*event).clone()),
                 });
+                if let Some(child_id) = &child {
+                    self.fan_out_child(id, child_id, || UiEvent::Child {
+                        child_id: child_id.clone(),
+                        event: (*event).clone(),
+                    });
+                }
             }
             Decoded::Gap => self.heal(outbound, id),
             Decoded::Replay(replay, entries) => self.absorb_replay(outbound, id, &replay, entries),
@@ -331,6 +335,7 @@ impl App {
     }
 
     fn heal(&mut self, outbound: &Outbound, id: &SessionId) {
+        self.replay_parts.retain(|(session, _), _| session != id);
         self.seq.insert(id.clone(), None);
         self.resume_offsets.remove(id);
         let pane = self
@@ -351,19 +356,40 @@ impl App {
         replay: &Replay,
         entries: Vec<Entry>,
     ) {
+        let key = (id.clone(), replay.child.clone());
+        if !replay.last {
+            let slot = (self.replay_parts)
+                .entry(key)
+                .or_insert_with(|| (replay.from, Vec::new()));
+            slot.1.extend(entries);
+            return;
+        }
+        let merged;
+        let (replay, entries) = match self.replay_parts.remove(&key) {
+            Some((from, mut earlier)) => {
+                earlier.extend(entries);
+                merged = Replay {
+                    from,
+                    ..replay.clone()
+                };
+                (&merged, earlier)
+            }
+            None => (replay, entries),
+        };
+        let from = replay.from;
         if replay.leaf.is_some() && yi_types::trace::enabled() {
             let mut args = serde_json::Map::new();
             args.insert("session".to_owned(), json!(id.0));
             args.insert(
                 "entries".to_owned(),
-                json!(replay.from.saturating_add(entries.len() as u64)),
+                json!(from.saturating_add(entries.len() as u64)),
             );
             yi_types::trace::instant("console.replayed", args);
         }
         self.seq.insert(id.clone(), None);
         self.replayed.insert(id.clone());
         if replay.child.is_none() {
-            self.absorb_history(outbound, id, &entries, replay.from == 0);
+            self.absorb_history(outbound, id, &entries, from == 0);
         }
         if let (Some(name), Some(row)) = (&replay.name, self.state.sessions.get_mut(id)) {
             row.name = Some(name.clone());
@@ -371,9 +397,6 @@ impl App {
         for chat in self.state.chats_mut(id) {
             if replay.child.is_none() {
                 chat.port.absorb_replay(replay, entries.clone());
-                if replay.from == 0 {
-                    chat.app.replay_todos(&chat.port);
-                }
             }
             if let Some(stats) = replay.stats.as_ref().filter(|_| replay.child.is_none()) {
                 chat.app.seed_ledger(stats);
@@ -382,19 +405,21 @@ impl App {
                 chat.app.set_context_window(window);
             }
         }
-        let (child, from) = (replay.child.clone(), replay.from);
-        self.fan_out(id, || {
-            UiEvent::Reply(match &child {
-                Some(child_id) => Reply::ChildHistory {
+        let child = replay.child.clone();
+        match &child {
+            Some(child_id) => self.fan_out_child(id, child_id, || {
+                UiEvent::Reply(Reply::ChildHistory {
                     child_id: child_id.clone(),
                     entries: entries.clone(),
-                },
-                // A replay from the root is the branch as it now stands: the
-                // rewound shape resets before it replays.
-                None if from == 0 => rewound_reply(entries.clone()),
-                None => Reply::History(entries.clone()),
-            })
-        });
+                })
+            }),
+            // A replay from the root is the branch as it now stands: the
+            // rewound shape resets before it replays.
+            None if from == 0 => {
+                self.fan_out(id, || UiEvent::Reply(rewound_reply(entries.clone())))
+            }
+            None => self.fan_out(id, || UiEvent::Reply(Reply::History(entries.clone()))),
+        }
     }
 
     /// Runs on the reply to a resume or a rewind, which the daemon sends after the replay's last
@@ -472,101 +497,6 @@ impl App {
         }
     }
 
-    /// The ask lands in one pane per session: the focused one if it shows the session,
-    /// else the lowest; none yet, and it waits for a pane to open.
-    pub(super) fn offer_ask(&mut self, request_id: String, params: acp::RequestPermissionRequest) {
-        let session = SessionId(params.session_id.0.to_string());
-        let focused = self.state.focused_pane_id();
-        let mut targets: Vec<PaneId> = self
-            .state
-            .panes
-            .iter()
-            .filter(|(_, pane)| {
-                pane.session() == Some(&session)
-                    && matches!(pane.content, PaneContent::Session { chat: Some(_), .. })
-            })
-            .map(|(pane_id, _)| *pane_id)
-            .collect();
-        targets.sort();
-        let target = targets
-            .iter()
-            .find(|pane_id| Some(**pane_id) == focused)
-            .or_else(|| targets.first())
-            .copied();
-        let Some(pane_id) = target else {
-            if self.state.orphan_asks.len() < 32 {
-                self.state.orphan_asks.push((request_id, params));
-            }
-            return;
-        };
-        let title = self.ask_title(&params.title);
-        let Some(PaneContent::Session {
-            chat: Some(chat), ..
-        }) = self
-            .state
-            .panes
-            .get_mut(&pane_id)
-            .map(|pane| &mut pane.content)
-        else {
-            return;
-        };
-        let grants = crate::app::port::grant_labels(&params.options);
-        let (tx, rx) = std::sync::mpsc::channel();
-        chat.ask = Some(PendingAsk {
-            request_id,
-            reply: rx,
-            options: params.options,
-        });
-        let _ = chat.events.0.send(UiEvent::Ask(AskRequest {
-            title,
-            description: params
-                .description
-                .clone()
-                .unwrap_or_else(|| "the agent asks for permission".to_owned()),
-            grants,
-            reply: tx,
-            tool_call_id: None,
-        }));
-        self.dirty = true;
-    }
-
-    pub(super) fn deliver_orphan_asks(&mut self, session: &SessionId) {
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.state.orphan_asks)
-            .into_iter()
-            .partition(|(_, params)| *params.session_id.0 == *session.0);
-        self.state.orphan_asks = rest;
-        for (request_id, params) in mine {
-            self.offer_ask(request_id, params);
-        }
-    }
-
-    fn answer_ask(&mut self, outbound: &Outbound, ask: PendingAsk, choice: Option<AskChoice>) {
-        // A popup that closed without a verdict is a rejection, never a hung worker.
-        let option = option_for(choice.unwrap_or(AskChoice::Reject), &ask.options);
-        let outcome = json!({"outcome": "selected", "optionId": option});
-        self.reply_ask(outbound, ask.request_id, outcome);
-    }
-
-    /// Incident: an ask lived only in its pane's chat, so a closed pane or a quit left the
-    /// worker blocked on an answer nobody could give; the worker reads `cancelled` as a refusal.
-    pub(super) fn cancel_ask(&mut self, outbound: &Outbound, request_id: String) {
-        self.reply_ask(outbound, request_id, json!({"outcome": "cancelled"}));
-    }
-
-    pub fn cancel_asks(&mut self, outbound: &Outbound) {
-        for request_id in self.state.take_asks() {
-            self.cancel_ask(outbound, request_id);
-        }
-    }
-
-    fn reply_ask(&mut self, outbound: &Outbound, request_id: String, outcome: Value) {
-        let response = json!({"jsonrpc": "2.0", "id": request_id, "result": {"outcome": outcome}});
-        if !outbound.send(&response) {
-            self.note("send failed: permission answer not delivered");
-        }
-        self.dirty = true;
-    }
-
     /// A chat already on the session keeps its draft; the replay that follows resets the
     /// transcript. Any other content gives way to a fresh chat.
     pub(super) fn bind_pane(&mut self, pane_id: PaneId, session: &SessionId) {
@@ -627,6 +557,7 @@ impl App {
             args.insert("session".to_owned(), json!(session.0));
             yi_types::trace::instant("console.switch", args);
         }
+        self.replay_parts.retain(|(id, _), _| id != session);
         // Invariant: replay streams ahead of the resume response, so wipe and bind happen at
         // send time; an offset skips the wipe only for this pane's session or its parked chat.
         let continuous = self
@@ -679,21 +610,30 @@ impl App {
         let clock = self.clock;
         let ids: Vec<PaneId> = self.state.panes.keys().copied().collect();
         for pane_id in ids {
-            let Some(session) = self
-                .state
-                .panes
-                .get(&pane_id)
-                .and_then(|pane| pane.session().cloned())
+            let Some(session) =
+                self.state
+                    .panes
+                    .get(&pane_id)
+                    .and_then(|pane| match &pane.content {
+                        PaneContent::Session { session, .. } => session.clone(),
+                        PaneContent::Child { session, .. } => Some(session.clone()),
+                        _ => None,
+                    })
             else {
                 continue;
             };
-            let Some(PaneContent::Session {
-                chat: Some(chat), ..
-            }) = self
+            let Some(chat) = self
                 .state
                 .panes
                 .get_mut(&pane_id)
                 .map(|pane| &mut pane.content)
+                .and_then(|content| match content {
+                    PaneContent::Session {
+                        chat: Some(chat), ..
+                    }
+                    | PaneContent::Child { chat, .. } => Some(chat.as_mut()),
+                    _ => None,
+                })
             else {
                 continue;
             };
@@ -980,6 +920,62 @@ mod tests {
     use super::*;
     use crate::model::Zone;
     use yi_types::subagent::{ChildActivity, ChildId};
+
+    /// Dies with a parent's resume missing its first chunk after a child's replay streamed
+    /// between its frames, or with a cut stream's chunk drawn into the resume that healed it.
+    #[test]
+    fn a_replay_chunk_merges_only_into_its_own_stream() {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/r".to_owned(), theme);
+        let session = SessionId("s-a".to_owned());
+        let chat = app.make_chat(&session);
+        if let Some(pane) = app.state.focused_pane_mut() {
+            pane.content = PaneContent::Session {
+                session: Some(session.clone()),
+                chat: Some(chat),
+            };
+        }
+        let (events, _received) = crate::client::events();
+        let socket = std::env::temp_dir().join("yi-replay-parts.sock");
+        let (outbound, _threads) = crate::client::spawn(socket, events);
+        let absorb =
+            |app: &mut App, from, last, child: Option<&str>, id: &str, parent: Option<&str>| {
+                let replay = Replay {
+                    from,
+                    last,
+                    leaf: Some(id.to_owned()),
+                    name: None,
+                    goal: None,
+                    todos: None,
+                    context_window: None,
+                    child: child.map(str::to_owned),
+                    stats: None,
+                };
+                let entry = Entry::ModelChange {
+                    id: id.to_owned(),
+                    provider: "faux".to_owned(),
+                    model_id: "faux-1".to_owned(),
+                    parent_id: parent.map(str::to_owned),
+                    seq: 0,
+                    timestamp: 0,
+                };
+                app.absorb_replay(&outbound, &session, &replay, vec![entry]);
+            };
+        absorb(&mut app, 0, false, None, "a", None);
+        absorb(&mut app, 0, true, Some("c1"), "x", None);
+        absorb(&mut app, 1, true, None, "b", Some("a"));
+        absorb(&mut app, 0, false, None, "stale", None);
+        let drawn = |app: &mut App| -> Vec<String> {
+            let chats = app.state.chats_mut(&session);
+            let port = chats.first().map(|chat| chat.port.drawn());
+            let ids = port.unwrap_or_default().into_iter().map(Entry::id);
+            ids.map(str::to_owned).collect()
+        };
+        assert_eq!(drawn(&mut app), ["a", "b"]);
+        app.heal(&outbound, &session);
+        absorb(&mut app, 0, true, None, "c", None);
+        assert_eq!(drawn(&mut app), ["c"]);
+    }
 
     /// Dies with a pasted screenshot missing from the prompt or steer request the agent reads:
     /// the agent reads `type`, `mimeType` and `data` of each image block, so a drifted key drops it.

@@ -157,9 +157,9 @@ fn the_recorded_pairing_opens_and_is_written_again_byte_for_byte() -> Check {
     let random = spake_random(&doc)?;
     let mut host = played(&doc, "pairing")?;
     let fixed = (Some(&ephemeral), Some(&random));
-    // The recording ends at the joiner's hello, as a host that sends no last word does.
+    // The recording ends on the host's last word, empty: the host pinned the joiner.
     let (them, pinned, kept) = pair_over(&mut host, &client(&doc)?, &code, &me, fixed)?;
-    assert_eq!(kept, Kept::Unsaid, "no last word came");
+    assert_eq!(kept, Kept::Said, "the host's verdict was read");
     assert_eq!(
         NoiseKey(pinned.0).hex(),
         text(&doc, "/host/public")?,

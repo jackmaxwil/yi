@@ -1,18 +1,20 @@
 //! Chat pane: the conversation, the approval card and the composer.
 
 pub mod agents;
+mod anchor;
 pub mod child;
 pub mod environment;
 mod finder;
 pub mod moves;
 pub(crate) mod scenes;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod tree;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Tx, col, el, row, spacer};
 use yd_core::ids::{PaneId, ThreadId};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::{Run as State, Thread};
@@ -27,14 +29,15 @@ use yd_ui::theme::look::{colour, stamp};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{Frame, count};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
+use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
 
 use crate::copy::empty::{SERVER, THREADLESS, down, threadless};
 use crate::copy::labels;
 
+pub use anchor::Anchor;
 pub use environment::carry;
 
 /// What one chat pane remembers: the ask it has up and where it is read. The thread it
@@ -45,6 +48,14 @@ pub struct Chat {
     pub pick: usize,
     /// The reader scrolled up, so the conversation does not follow its tail.
     pub away: bool,
+    /// Where the reader last scrolled to, in points, set by their own input: what a pane that was
+    /// drawn again from nothing (a window crossing the grid's floor) is scrolled back to.
+    pub read: Rc<Cell<f32>>,
+    /// The conversation is about to be drawn again from nothing: its first layout scrolls it back
+    /// to `read` instead of opening on its newest line.
+    pub rewind: Rc<Cell<bool>>,
+    /// The row the reader has at the top, which a redraw from nothing brings back to the top.
+    pub anchor: Anchor,
     /// Earlier turns the reader folded to their one line, by number.
     pub folded: Vec<u32>,
     /// Steps opened in place to show their whole command and what it printed.
@@ -60,6 +71,55 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
+    /// How much of a turn is drawn open, which the composer's plus menu picks.
+    pub view: View,
+    /// The bytes of drawn words this pane keeps before it draws the tail and says so.
+    pub budget: Budget,
+    /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
+    pub every: bool,
+}
+
+/// How much of a turn the pane draws open, as the terminal's transcript modes: compact folds
+/// thoughts and steps to their line, reasoning opens the thoughts, verbose every step too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum View {
+    #[default]
+    Compact,
+    Reasoning,
+    Verbose,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::Compact, View::Reasoning, View::Verbose];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Compact => "Compact",
+            View::Reasoning => "Reasoning",
+            View::Verbose => "Verbose",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            View::Compact => "compact",
+            View::Reasoning => "reasoning",
+            View::Verbose => "verbose",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<View> {
+        View::ALL.into_iter().find(|view| view.slug() == slug)
+    }
+
+    /// Whether a thought, or else a step, is drawn open before the reader presses it.
+    pub fn opens(self, thought: bool) -> bool {
+        match self {
+            View::Compact => false,
+            View::Reasoning => thought,
+            View::Verbose => true,
+        }
+    }
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -73,6 +133,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/mockup",
             stage: Stage::View(framed),
             setup: scenes::mockup,
+        },
+        Scene {
+            name: "chat/four-answers",
+            stage: Stage::View(framed),
+            setup: scenes::four_answers,
         },
         Scene {
             name: "chat/streaming",
@@ -123,6 +188,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/plan-dropped",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-swamped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_swamped,
         },
         Scene {
             name: "chat/plan-groups",
@@ -305,6 +375,18 @@ pub fn meta(thread: &Thread) -> String {
     format!("turn {turns} · {used} · ${:.2}", thread.cost())
 }
 
+/// Asks every scrolled-up conversation to open where its reader left it when next drawn anew:
+/// at the row they had at the top, or at the offset in points when that row is not drawn.
+pub fn rewind(hub: &Hub) {
+    for pane in &hub.model.grid.panes {
+        let kept = hub.panes.get::<Chat>(Some(pane.id));
+        if let Some(chat) = kept.filter(|chat| chat.away && pane.kind == PaneKind::Chat) {
+            chat.rewind.set(true);
+            chat.anchor.rewind();
+        }
+    }
+}
+
 pub(crate) fn chat_mut(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Chat)) {
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(chat) = hub.panes.get_mut::<Chat>(Some(pane))
@@ -397,6 +479,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             folded,
             folder: yd_ui::shown::works_in(pane.hub, thread),
             steps,
+            view: chat.map(|chat| chat.view).unwrap_or_default(),
             plans,
             queued: &queued,
             tokens,
@@ -405,12 +488,20 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             now: model.now,
             held: !waiting.is_empty(),
             moving: running && !cx.is_reduced_motion(),
+            every: chat.is_some_and(|chat| chat.every),
+            budget: chat.map(|chat| chat.budget).unwrap_or_default(),
             stamp: stamp(tokens),
             names: RefCell::default(),
             page,
             live,
             asked: agents::Asked::of(pane),
             plan_calls: std::cell::OnceCell::new(),
+            anchor: chat.map(|chat| &chat.anchor),
+            changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
+                && model
+                    .grid
+                    .home_of(id)
+                    .is_some_and(|window| crate::has::shows(pane.hub, window, PaneKind::Changes)),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],
@@ -421,6 +512,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     };
     let place = format!("{key}.conversation");
     let follow = place.clone();
+    let read = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.read));
+    let rewind = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.rewind));
+    let back = (place.clone(), Rc::clone(&read));
+    let anchor = chat.map(|chat| chat.anchor.clone()).unwrap_or_default();
+    let (reader, timeline) = (anchor.clone(), anchor.clone());
+    let zoom = yd_ui::theme::scale::zoom(tokens);
     let conversation = col()
         .key(place.clone())
         .w_full()
@@ -431,9 +528,23 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
+        .on_layout_tx(move |_: &mut Win, [_, y, _, _], tx: &mut Tx| {
+            anchor.place(y, zoom);
+            if rewind.replace(false) {
+                tx.scroll_to_y(back.0.clone(), back.1.get());
+                anchor.restore(tx);
+            }
+        })
+        .on_scroll_offset(move |at: ScrollPos| {
+            if matches!(at.source, ScrollSource::Direct | ScrollSource::Momentum) {
+                read.set(at.offset[1]);
+                reader.read();
+            }
+        })
         // The framework's timeline: a row that grows glides, and the pinned tail follows it.
         .child(
-            reading(col())
+            timeline
+                .timeline(reading(col()))
                 .key(format!("{key}.timeline"))
                 .py(6.0)
                 .gap(crate::chat::messages::GAP)
@@ -483,6 +594,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
         (None, false) => Some(composer(pane, &key, thread)),
     };
+    let own = thread.filter(|_| bound.is_none());
+    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, cx));
     let tint = if pane.focused {
         tokens.glass_pane_focus
     } else {
@@ -500,6 +613,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             reading(col())
                 .pb(6.0)
                 .gap(8.0)
+                .children(orb)
                 .children(
                     thread
                         .and(down(pane))
@@ -532,6 +646,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         thread,
         starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: thread
             .map(|t| model.wire.queued(&t.id).collect())
             .unwrap_or_default(),
@@ -545,6 +660,9 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         rewrite: pane.state(),
         search: crate::chat::composer::history::line(pane),
+        unattached: pane
+            .state::<crate::chat::composer::Unattached>()
+            .and_then(|u| u.0.as_deref()),
         form: Form::Pane,
         send: Send::Prompt,
     }

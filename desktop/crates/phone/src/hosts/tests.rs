@@ -113,7 +113,7 @@ fn threads_asking_at_the_first_run_get_one_key_pair_and_the_store_keeps_it() -> 
 #[test]
 fn a_refusal_shows_under_the_code_in_the_words_of_whoever_refused() -> Check {
     let relay = refusing("no host waits here".to_owned(), UNPAIRED)?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     let dir = scratch("add")?;
     phone.runtime.update(|win, _| {
         begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
@@ -175,7 +175,7 @@ fn a_saved_host_is_joined_at_start_and_forgetting_it_opens_add_a_host() -> Check
     };
     let (dir, cache) = (scratch("saved")?, scratch("saved-cache")?);
     save(&dir, std::slice::from_ref(&host))?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     let (kept, views) = (dir.clone(), cache.clone());
     phone.runtime.update(|win, _| {
         begin(
@@ -240,7 +240,7 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
     };
     let dir = scratch("two")?;
     save(&dir, &[forge, other])?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     phone.runtime.update(|win, _| {
         begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
     });
@@ -299,7 +299,7 @@ fn a_square_codes_link_asks_first_and_its_tap_meets_the_host_it_names() -> Check
     };
     let dir = scratch("square")?;
     save(&dir, std::slice::from_ref(&studio))?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     // As at launch: the link comes before the start, which joins the saved host.
     phone.runtime.update(|win, _| open_link(win, &url));
     phone.runtime.update(|win, _| {
@@ -364,7 +364,7 @@ fn a_links_host_is_kept_only_on_a_second_tap_under_the_name_it_gave_itself() -> 
     let relay = welcoming(code.as_str().to_owned(), hello)?;
     let url = format!("yi://pair/{}?relay={relay}&host=forge", code.as_str());
     let dir = scratch("met")?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     phone.runtime.update(|win, _| {
         begin(
             win,
@@ -440,7 +440,7 @@ fn cancel_during_a_links_pairing_keeps_nothing_it_brings_back() -> Check {
     let (relay, go, ended) = holding(code.as_str().to_owned(), EVIL)?;
     let url = format!("yi://pair/{}?relay={relay}&host=forge", code.as_str());
     let dir = scratch("cancelled")?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     phone.runtime.update(|win, _| {
         begin(
             win,
@@ -473,7 +473,7 @@ fn a_link_arriving_during_a_typed_pairing_leaves_its_answer_alone() -> Check {
     let code = PairingCode::parse("7K4M-2P9Q")?;
     let (relay, go, ended) = holding(code.as_str().to_owned(), EVIL)?;
     let dir = scratch("typed-then-link")?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     phone.runtime.update(|win, _| {
         begin(
             win,
@@ -506,7 +506,7 @@ fn a_second_link_during_a_links_pairing_does_not_rename_the_first() -> Check {
     let (relay, go, ended) = holding(code.as_str().to_owned(), EVIL)?;
     let url = format!("yi://pair/{}?relay={relay}&host=forge", code.as_str());
     let dir = scratch("two-links")?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     phone.runtime.update(|win, _| {
         begin(
             win,

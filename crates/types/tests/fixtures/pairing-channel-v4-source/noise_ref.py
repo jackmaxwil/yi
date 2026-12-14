@@ -129,7 +129,8 @@ class Sym:
 
 
 def xxpsk0(prologue, psk, i_s, i_e, r_s, r_e, hellos):
-    """The pairing frames as both sides write them: msg1, msg2, msg3, host hello, joiner hello."""
+    """The pairing frames as both sides write them: msg1, msg2, msg3, host hello, joiner hello,
+    then the host's verdict, empty for success."""
     st = Sym("Noise_XXpsk0_25519_ChaChaPoly_SHA256", prologue)
     st.mix_key_and_hash(psk)
     m1 = pub(i_e); st.mix_hash(m1); st.mix_key(m1)
@@ -145,7 +146,8 @@ def xxpsk0(prologue, psk, i_s, i_e, r_s, r_e, hellos):
     k1, k2 = st.split()
     host_hello = seal(k2, noise_nonce(0), b"", hellos[0])
     joiner_hello = seal(k1, noise_nonce(0), b"", hellos[1])
-    return [m1, m2, m3, host_hello, joiner_hello]
+    verdict = seal(k2, noise_nonce(1), b"", b"")
+    return [m1, m2, m3, host_hello, joiner_hello, verdict]
 
 
 def kk(prologue, i_s, i_e, r_s, r_e, request, reply):

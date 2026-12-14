@@ -1,7 +1,9 @@
 ---
+version: 0.1497.0
+decisions: D888
 issue: Closes #2851
 growth: +878 SPAKE2 before the pairing handshake, the guess cap counted at SPAKE2 messages, the host's refusals, the daemon waiting again under the code's remaining life, the 5 s limit before message 1, and their tests in pair.rs and daemon/peer.rs (about 600 of the lines), of which the stalling-host stream is about 70; weighed for deletion: that stream (kept, without it no test isolates the joiner's own time limit) and the PBKDF2 step with its constants and dev-profile override (deleted)
-raise: crate acp +886, crate types +14, tests +632, comments +31
+raise: crate acp +925, crate types +14, crate runtime +5, tests +661, comments +32
 shares: #2861 this branch stands on its branch and edits the pair.rs, replay.rs and pairing_wire.rs it changes or adds
 shares: #2822 the pair.rs this edits is the one it adds, below #2861
 shares: #2859 its YI_DESIGN.md hunks are the resolver table and the method table, apart from the rows of 18.3 this edits, and its acp lib.rs lines are a module and a method beside the pairing branches' own; this branch does not edit lib.rs

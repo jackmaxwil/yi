@@ -200,6 +200,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = yd_ui::shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
+    let orbed = yd_panes::chat::orb::tick(win, tx);
     let told = notify::poll(win);
     let hover = yd_ui::code::state::tick(win, tx);
     let followed = yd_panes::lsp::marks::follow(win, tx);
@@ -219,7 +220,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     seen::poll(win);
     start::keep(win);
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
-    let heard = heard || pointed || edited;
+    let heard = heard || pointed || edited || orbed;
     heard || themed || scripted || bound || asked || watched
 }
 
@@ -298,7 +299,11 @@ pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = notify::install(app(), hub);
     // The owner, 2026-12-07: closing the last window leaves the app, its agents and its status
     // item running; the item, the Dock or ⌘Q brings it back or ends it.
-    let app = if native { app.keep_running() } else { app };
+    let app = match native {
+        true => app.keep_running(),
+        // A headless run has no system menu to draw: its picture shows a pop-up in the window.
+        false => yd_ui::menu::popup::install(app),
+    };
     let handle = app.handle();
     app.on_ready(move |window| {
         let (window, app) = (window.clone(), handle.clone());

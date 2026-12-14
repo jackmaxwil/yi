@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use yi_browser::{Browser, BrowserEngine, Update};
 use yi_tui::colors::Theme;
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind as CdpMouse};
+use yi_types::cdp::{KeyInput, MouseButton, MouseInput, MouseKind as CdpMouse};
 
 use crate::app::{App, MouseKind};
 use crate::layout::PaneId;
@@ -242,6 +242,8 @@ pub struct BrowserPane {
     scale: u32,
     clicks: Clicks,
     pressed: bool,
+    /// A picture pane: its own bytes sit in the frame, with no page engine to fail to paint it.
+    still: bool,
 }
 
 impl BrowserPane {
@@ -252,6 +254,7 @@ impl BrowserPane {
             url: url.unwrap_or_else(|| "about:blank".to_owned()),
             engine: Engine::Idle,
             frame: None,
+            still: false,
             notice: None,
             page: Rect::default(),
             size: (0, 0),
@@ -300,10 +303,25 @@ impl BrowserPane {
         )
     }
 
+    pub fn picture(path: &std::path::Path) -> Self {
+        let mut pane = Self::new(None);
+        pane.editing = None;
+        pane.url = path.display().to_string();
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let data = yi_types::encoding::base64(&bytes);
+                pane.frame = Some((1, data));
+                pane.still = true;
+            }
+            Err(error) => pane.fail(error.to_string()),
+        }
+        pane
+    }
+
     /// Starts Chrome once the page has a size, follows it, and drains its updates; true when
     /// the pane needs a redraw.
     pub fn pump(&mut self, kitty: bool, cell: (usize, usize), chrome: &mut Chrome) -> bool {
-        if !kitty || self.page.width == 0 || self.page.height == 0 {
+        if self.still || !kitty || self.page.width == 0 || self.page.height == 0 {
             return false;
         }
         let scale = device_scale(cell);
@@ -682,42 +700,29 @@ impl Clicks {
 pub fn key_inputs(key: &KeyEvent) -> Vec<KeyInput> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let modifiers = u8::from(ctrl) * 2 + u8::from(key.modifiers.contains(KeyModifiers::SHIFT)) * 8;
-    let named = |name: &str, vk: u32| (name.to_owned(), None, vk);
-    let (name, text, vk) = match key.code {
+    let name = match key.code {
         KeyCode::Char(c) => {
-            let upper = c.to_ascii_uppercase();
             let typed = c.is_ascii_alphanumeric() || c == ' ';
-            let vk = if typed { u32::from(upper) } else { 0 };
-            (c.to_string(), (!ctrl).then(|| c.to_string()), vk)
+            let vk = u32::from(c.to_ascii_uppercase());
+            let (text, vk) = ((!ctrl).then(|| c.to_string()), if typed { vk } else { 0 });
+            return KeyInput::pair(&c.to_string(), text, vk, modifiers).into();
         }
-        KeyCode::Enter => ("Enter".to_owned(), Some("\r".to_owned()), 13),
-        KeyCode::Backspace => named("Backspace", 8),
-        KeyCode::Tab => named("Tab", 9),
-        KeyCode::Esc => named("Escape", 27),
-        KeyCode::PageUp => named("PageUp", 33),
-        KeyCode::PageDown => named("PageDown", 34),
-        KeyCode::End => named("End", 35),
-        KeyCode::Home => named("Home", 36),
-        KeyCode::Left => named("ArrowLeft", 37),
-        KeyCode::Up => named("ArrowUp", 38),
-        KeyCode::Right => named("ArrowRight", 39),
-        KeyCode::Down => named("ArrowDown", 40),
-        KeyCode::Delete => named("Delete", 46),
+        KeyCode::Enter => "Enter",
+        KeyCode::Backspace => "Backspace",
+        KeyCode::Tab => "Tab",
+        KeyCode::Esc => "Escape",
+        KeyCode::PageUp => "PageUp",
+        KeyCode::PageDown => "PageDown",
+        KeyCode::End => "End",
+        KeyCode::Home => "Home",
+        KeyCode::Left => "ArrowLeft",
+        KeyCode::Up => "ArrowUp",
+        KeyCode::Right => "ArrowRight",
+        KeyCode::Down => "ArrowDown",
+        KeyCode::Delete => "Delete",
         _ => return Vec::new(),
     };
-    let down = KeyInput {
-        kind: KeyKind::KeyDown,
-        key: name,
-        text,
-        windows_virtual_key_code: vk,
-        modifiers,
-    };
-    let up = KeyInput {
-        kind: KeyKind::KeyUp,
-        text: None,
-        ..down.clone()
-    };
-    vec![down, up]
+    KeyInput::named(name, modifiers).map_or_else(Vec::new, Vec::from)
 }
 
 fn frame_ids(pane: PaneId) -> [u32; 2] {
@@ -785,6 +790,24 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_pane_carries_the_files_own_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let shot = dir.join("shot.png");
+        let png = b"\x89PNG\r\n\x1a\n".to_vec();
+        std::fs::write(&shot, &png)?;
+        let pane = BrowserPane::picture(&shot);
+        assert_eq!(pane.url, shot.display().to_string());
+        assert!(pane.editing.is_none());
+        let (_, frame) = pane.frame.as_ref().ok_or("a frame")?;
+        assert_eq!(frame, &yi_types::encoding::base64(&png));
+        assert!(pane.still);
+        assert!(matches!(pane.engine, Engine::Idle));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 
     /// Dies with a linked picture drawn as its bytes rather than fitted into its rows, typed as
     /// the wrong image, or a linked page wrapped as a picture instead of run as itself.

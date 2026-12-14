@@ -12,9 +12,7 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
-use yd_core::feed::{
-    CHAT_PAGE, FeedEvent, FeedStatus, NOTEBOOK, REMOTE, REPORT, SourceCmd, TERMINAL, WEB,
-};
+use yd_core::feed::{FeedEvent, FeedStatus, REMOTE, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
 use yd_core::ids::{FeedId, SettingKey};
 use yd_core::inbox::{Sender, inbox};
@@ -443,7 +441,7 @@ impl Running {
             let chrome = Chrome::installed();
             let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
             // The frame is decoded here, on the source's thread, into the pane's own picture.
-            let show = move |png: Vec<u8>| screen.push_png(&png).map_err(|why| why.to_string());
+            let show = move |png: Vec<u8>| screen.push_picture(&png).map_err(|why| why.to_string());
             builder.spawn(move || browser::serve(launch, show, out, rx).ok())
         } else if feed.source == REMOTE.source {
             let screen = self.page(feed).ok_or("no pane shows this screen")?;
@@ -460,34 +458,9 @@ impl Running {
     /// The screen a page is drawn to: the web pane's for the first page of the browser
     /// source, the report pane's for its second. The first pane of the kind has the page.
     fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
-        use yd_panes::{live_page, remote, report, web};
         let hub = self.hub.upgrade()?;
         let hub = hub.try_borrow().ok()?;
-        let kind = match feed {
-            WEB => PaneKind::Web,
-            REPORT => PaneKind::Report,
-            REMOTE => PaneKind::Remote,
-            NOTEBOOK => PaneKind::IPython,
-            CHAT_PAGE => PaneKind::Chat,
-            _ => return None,
-        };
-        // ponytail: one page a kind; a page a pane when two web panes are wanted at once.
-        let panes = hub.model.grid.panes.iter();
-        let ids = panes.filter(|pane| pane.kind == kind).map(|pane| pane.id);
-        ids.chain([yd_ui::pane::SCENE_PANE]).find_map(|pane| {
-            let pane = Some(pane);
-            match kind {
-                PaneKind::Report => {
-                    Some(hub.panes.get::<report::pane::State>(pane)?.screen.clone())
-                }
-                PaneKind::Remote => {
-                    Some(hub.panes.get::<remote::pane::State>(pane)?.screen.clone())
-                }
-                PaneKind::IPython => Some(hub.panes.get::<live_page::Page>(pane)?.screen.clone()),
-                PaneKind::Chat => Some(hub.panes.get::<live_page::Page>(None)?.screen.clone()),
-                _ => Some(hub.panes.get::<web::pane::State>(pane)?.screen.clone()),
-            }
-        })
+        yd_panes::live_page::screen_of(&hub, feed)
     }
 
     /// The screen a terminal tab draws and how to start its shell: a terminal ask names
@@ -568,7 +541,7 @@ mod tests {
     use std::error::Error;
     use std::time::Instant;
 
-    use yd_core::feed::FILES;
+    use yd_core::feed::{FILES, REPORT};
     use yd_core::ids::Millis;
 
     use super::*;

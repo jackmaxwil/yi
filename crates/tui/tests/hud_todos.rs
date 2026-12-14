@@ -72,8 +72,7 @@ fn text(line: &ratatui::text::Line<'_>) -> String {
 }
 
 fn panel(list: &TodoList, width: usize) -> Vec<String> {
-    let lines =
-        yi_tui::planpanel::lines(list, None, width, &theme(), yi_tui::planpanel::Drops::Fresh);
+    let lines = yi_tui::planpanel::lines(list, None, width, &theme());
     lines
         .iter()
         .map(text)

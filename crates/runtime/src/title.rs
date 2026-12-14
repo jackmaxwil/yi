@@ -155,6 +155,11 @@ pub(crate) fn first_line<'a>(
 
 pub use yi_types::encoding::invisible;
 
+/// A character a person sees: neither a control nor one [`invisible`] names.
+pub fn shown(ch: char) -> bool {
+    !ch.is_control() && !invisible(ch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::clean;

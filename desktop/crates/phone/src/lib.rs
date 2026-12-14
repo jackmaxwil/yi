@@ -4,8 +4,8 @@
 #![deny(clippy::string_slice)]
 
 pub mod cache;
-pub mod far;
 pub mod hosts;
 pub mod link;
 pub mod root;
+pub mod scenes;
 pub mod start;

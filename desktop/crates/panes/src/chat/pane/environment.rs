@@ -12,7 +12,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::SLASH;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::todos::{self, LIST_ROWS, TodoState, dropped};
+use yd_core::reduce::todos::{self, LIST_ROWS, TodoState};
 use yd_core::reduce::turns::ToolState;
 use yd_core::row::{Dot, Row};
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
@@ -615,9 +615,8 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
         let mut at = 0_usize;
         for (n, group) in groups.iter().enumerate() {
             if groups.len() > 1 && at < LIST_ROWS {
-                let counted = group.rows.iter().filter(|item| !dropped(item));
-                let finished = counted.clone().filter(|item| todos::done(item)).count();
-                let said = format!("{} · {finished} of {}", group.name, counted.count());
+                let finished = group.rows.iter().filter(|item| todos::done(item)).count();
+                let said = format!("{} · {finished} of {}", group.name, group.rows.len());
                 out.push(muted(tokens, &said).key(format!("{key}.environment.group.{n}")));
             }
             for item in &group.rows {

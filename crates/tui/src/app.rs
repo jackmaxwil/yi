@@ -72,10 +72,15 @@ pub struct App {
     pub(crate) plan_tree: Option<crate::plantree::PlanTreeView>,
     pub(crate) plan_progress: Option<crate::hud::PlanProgress>,
     pub(crate) todos: Option<yi_types::todo::TodoList>,
-    pub(crate) dropped_at: HashMap<crate::planpanel::DropKey, Option<Instant>>,
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
+    pub(crate) answer_commit: Vec<Line<'static>>,
+    pub(crate) answer_start: Option<usize>,
+    /// A resumed history keeps its earlier rows out of the terminal, so it opens at the last turn.
+    pub(crate) resume_quiet: bool,
+    /// Whether a resume lands on the last turn instead of printing every earlier row.
+    pub(crate) resume_tail: bool,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
     pub(crate) pending_rewind: Option<String>,
@@ -97,6 +102,7 @@ pub struct App {
     pub(crate) answer: AnswerTrack,
     pub(crate) pending_prompt_mark: bool,
     pub(crate) pane: bool,
+    pub(crate) headless: bool,
     /// §17.3: the `Yi` mark at rest and one looping pose per agent state; one orb, never two.
     pub(crate) orb: yi_orb::Orb,
     pub(crate) history: crate::history::History,
@@ -211,6 +217,9 @@ pub struct App {
     pub(crate) pane_follow: Option<((usize, usize), TranscriptMode, usize, usize)>,
     pub(crate) follow: yi_types::config::FollowMode,
     pub(crate) pane_rows: PaneRows,
+    /// Where the pointer last stood: the row under it lights when its cell can open.
+    pub(crate) hover: Option<(u16, u16)>,
+    pub(crate) hover_child: Option<String>,
 }
 
 mod asks;
@@ -228,6 +237,7 @@ pub(crate) use crate::transcript::AnswerTrack;
 pub(crate) use pane::PaneRows;
 mod commit;
 mod options;
+pub(crate) mod projection;
 mod steps;
 mod stream;
 mod working;
@@ -252,10 +262,11 @@ impl App {
             plan_tree: None,
             plan_progress: None,
             todos: None,
-            dropped_at: HashMap::new(),
             plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
+            answer_commit: Vec::new(),
+            answer_start: None,
             pending_open_tree: false,
             pending_open_plan_tree: false,
             pending_rewind: None,
@@ -276,6 +287,9 @@ impl App {
             answer: AnswerTrack::default(),
             pending_prompt_mark: false,
             pane: false,
+            headless: false,
+            resume_quiet: false,
+            resume_tail: false,
             orb: yi_orb::Orb::default(),
             history: crate::history::History::default(),
             reflow: crate::reflow::ReflowState::default(),
@@ -368,6 +382,8 @@ impl App {
             pane_follow: None,
             follow,
             pane_rows: PaneRows::default(),
+            hover: None,
+            hover_child: None,
         };
         app.set_assist(crate::assist::Assist::native(app.options.assist.clone()));
         app.branch = crate::port::git_branch(&app.options.cwd);
@@ -375,7 +391,17 @@ impl App {
         app
     }
 
+    pub(crate) fn mark_headless(&mut self) {
+        self.headless = true;
+    }
     pub fn take_commits(&mut self) -> Vec<Line<'static>> {
+        self.flush_answer_commit();
+        std::mem::take(&mut self.pending_commit)
+    }
+    pub(crate) fn drain_commits(&mut self) -> Vec<Line<'static>> {
+        if self.headless || self.pane {
+            self.flush_answer_commit();
+        }
         std::mem::take(&mut self.pending_commit)
     }
 
@@ -463,6 +489,8 @@ impl App {
     }
 
     pub(crate) fn open_user_turn(&mut self) {
+        self.flush_answer_commit();
+        self.answer.seal();
         if self.user_turns > 0 {
             self.commit_cell(&Cell::Divider);
         }
@@ -580,14 +608,7 @@ impl App {
                 let text = user_text(&content);
                 match attribution {
                     Attribution::Unproven | Attribution::Host(_) => {
-                        let carded = text.starts_with("[subagent ")
-                            && (self.tasks.keys().chain(&self.retired_tasks))
-                                .any(|id| text.contains(&format!("({id})")));
-                        if !carded {
-                            let cell =
-                                crate::port::user_cell(&self.history, text, false, &attribution);
-                            self.commit_cell(&cell);
-                        }
+                        projection::host_message(self, &attribution, &text);
                     }
                     Attribution::User | Attribution::Task => {
                         if let Some(at) = self.steering.iter().position(|queued| *queued == text) {
@@ -856,6 +877,7 @@ pub fn run_tui(
 
     let mut app = App::new(options, theme, keymap, usize::from(cols));
     app.set_rows(usize::from(rows));
+    app.resume_tail = true;
     app.kitty = yi_orb::kitty::supported();
     app.theme.visuals = app.kitty && crate::visual::engine_ready();
 
@@ -875,8 +897,7 @@ pub fn run_tui(
             .min(
                 app.reveal_wake()
                     .min(app.assist_wake())
-                    .min(app.suggest_wake())
-                    .min(app.drops_wake()),
+                    .min(app.suggest_wake()),
             )
             .min(
                 control

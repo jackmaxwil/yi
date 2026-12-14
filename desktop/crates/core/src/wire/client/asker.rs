@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -22,7 +22,12 @@ pub type Answer = Result<Value, Refusal>;
 pub(super) struct Waiting {
     next: AtomicU64,
     slots: Mutex<HashMap<RequestId, SyncSender<Answer>>>,
+    /// The sources that listen for a notification, by its method.
+    heard: Mutex<Vec<(String, SyncSender<Value>)>>,
 }
+
+/// Notifications a listening source may have unread; one more is dropped, never queued.
+const HEARD: usize = 256;
 
 impl Waiting {
     /// Invariant: a slot is one entry of a map, so a holder that panicked left no half-made state.
@@ -42,6 +47,28 @@ impl Waiting {
         // Each slot holds one answer, so this never blocks the reader; a call that gave up is gone.
         slot.try_send(answer).ok();
         true
+    }
+
+    /// Hands a notification's params to the sources listening for its method; false when none
+    /// is. A full listener misses this one, which its feed's own byte count shows it.
+    pub(super) fn tell(&self, frame: &Value) -> bool {
+        let Some(method) = frame.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        let params = frame.get("params").unwrap_or(&Value::Null);
+        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut any = false;
+        heard.retain(|(wanted, slot)| {
+            if wanted != method {
+                return true;
+            }
+            any = true;
+            !matches!(
+                slot.try_send(params.clone()),
+                Err(TrySendError::Disconnected(_))
+            )
+        });
+        any
     }
 
     /// The connection is gone: no call sent on it will be answered.
@@ -86,7 +113,30 @@ impl Asker {
     }
 }
 
-/// One call sent and not yet answered. Dropping it gives the call up; a late answer is dropped.
+impl Asker {
+    /// Queues one notification: no answer comes, so none is waited for.
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), Refusal> {
+        let line = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        let request = Request {
+            id: None,
+            line: line.to_string(),
+        };
+        let sent = self.out.try_send(Out::Send(request));
+        sent.map_err(|_| Refusal::Unsent)
+    }
+
+    /// Every later notification of `method`, its params; dropping the receiver stops it.
+    pub fn hear(&self, method: &str) -> Receiver<Value> {
+        let (slot, heard) = sync_channel(HEARD);
+        let listening = self.waiting.heard.lock();
+        let mut listening = listening.unwrap_or_else(PoisonError::into_inner);
+        listening.push((method.to_owned(), slot));
+        heard
+    }
+}
+
+/// One call sent and not yet answered. Dropping it gives the call up: a late answer falls to the
+/// model, which has no record of the call and ignores it.
 #[derive(Debug)]
 pub struct Pending {
     id: RequestId,

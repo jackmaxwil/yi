@@ -38,6 +38,18 @@ pub(crate) struct Peers {
 }
 
 impl Peers {
+    fn status(&self) -> String {
+        let row = self
+            .row
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match self.pairing.note() {
+            Some(note) => format!("{row}; pairing: {note}"),
+            None => row,
+        }
+    }
+
     pub(crate) fn start(
         options: &super::DaemonOptions,
         next: &Arc<AtomicU64>,
@@ -217,7 +229,8 @@ impl super::Supervisor {
         }
     }
 
-    /// `_yi/relay_status`: the one-line state of this daemon's road through the relay.
+    /// `_yi/relay_status`: the state of this daemon's road through the relay, and a row per
+    /// device a push was tried for; a paired device reads only its own.
     fn relay_status(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
         let row = self.peers.as_ref().map_or_else(
@@ -225,18 +238,13 @@ impl super::Supervisor {
                 "off; start the daemon with `yi serve --relay` to reach it from paired laptops"
                     .to_owned()
             },
-            |peers| {
-                let row = peers
-                    .row
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                match peers.pairing.note() {
-                    Some(note) => format!("{row}; pairing: {note}"),
-                    None => row,
-                }
-            },
+            Peers::status,
         );
+        let pushes = self.pushes.rows(&self.origin(client));
+        let row = std::iter::once(row)
+            .chain(pushes)
+            .collect::<Vec<_>>()
+            .join("\n");
         self.send_client(
             client,
             super::result_frame(id, serde_json::Value::String(row)),
@@ -266,6 +274,7 @@ impl super::Supervisor {
         for gone in &doomed {
             let _ = self.input.send(Input::ClientClosed(*gone));
         }
+        self.forget_push(&asked.name);
         let closed = u64::try_from(doomed.len()).unwrap_or(u64::MAX);
         self.send_client(
             client,
@@ -395,6 +404,32 @@ mod tests {
         assert!(
             knock(&peers, &new).await.is_ok(),
             "the newer code is not waiting"
+        );
+        Ok(())
+    }
+
+    /// Dies when `yi daemon status` loses the note that wrong tries spent the live code.
+    #[tokio::test]
+    async fn the_status_row_says_when_wrong_tries_spent_the_code() -> TestResult {
+        let peers = relayed("spent").await?;
+        let code = typed(&peers).await?;
+        let shown = code.as_str();
+        let last = if shown.ends_with('Z') { "Y" } else { "Z" };
+        let cut = shown
+            .get(..shown.len().saturating_sub(1))
+            .ok_or("a short code")?;
+        let wrong = PairingCode::parse(&format!("{cut}{last}"))?;
+        let laptop = std::env::temp_dir().join(format!("yi-peer-spent-{}", std::process::id()));
+        for _ in 0..pair::CODE_ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let stream = knock(&peers, &wrong).await?;
+            let missed = pair::pair(stream, &laptop, &wrong, &pair::hello().await).await;
+            assert!(missed.is_err(), "a wrong secret paired");
+        }
+        let row = peers.status();
+        assert!(
+            row.ends_with(&format!("; pairing: {}", pair::SPENT)),
+            "{row}"
         );
         Ok(())
     }

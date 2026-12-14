@@ -1,10 +1,5 @@
 ---
 issue: Closes #2834
-raise: crate cli +12, comments +2
-shares: #2863 this branch stands on its branch and edits the phone crate's start.rs, root.rs, cache.rs, lib.rs and manifest, and desktop/docs/deps.md, which it changes or adds
-shares: #2866 its stack (#2861, #2822, #2817) is merged into this branch; the merge commit resolves that stack against main in daemon.rs, commands.rs, config.rs, settings.rs, the completions and cli.md
-shares: #2817 main and its branch each added a `hosts` row to crates/types/src/settings.json and docs/reference/config.md; this branch keeps one row, which #2817 owes when it merges main
-shares: #2822 it stands on #2817 and carries the same two `hosts` rows in settings.json and config.md
 ---
 The phone app pairs with a host by its eight-character code and carries Yi's protocol to it
 through `yi relay`, sealed end to end.

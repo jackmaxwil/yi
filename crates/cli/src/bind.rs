@@ -104,7 +104,7 @@ fn show(checkout: &Checkout, yi: &std::path::Path) -> Result<String, String> {
 #[cfg(feature = "tui")]
 pub(crate) fn remote(
     args: &Args,
-    dial: impl Fn(&str) -> yi_console::client::Dial,
+    dial: impl Fn(&str) -> Result<yi_console::client::Dial, String>,
 ) -> Result<Option<(String, String)>, String> {
     let here =
         std::env::current_dir().map_err(|error| format!("the working directory: {error}"))?;
@@ -120,7 +120,7 @@ pub(crate) fn remote(
     let mut unbound = held.as_ref().is_none_or(|id| {
         !workspace::read_bindings(&yi).is_ok_and(|bound| bound.0.contains_key(id))
     });
-    let link = dial(&host);
+    let link = dial(&host)?;
     let rows = workspaces(&link, &host, WorkspacesParams::default())?;
     if let Some(row) = rows
         .iter()

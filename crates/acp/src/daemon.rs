@@ -1,25 +1,31 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::{path::PathBuf, process::Stdio};
+use std::path::PathBuf;
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
+use yi_runtime::slash::{daemon_ledger_path, read_daemon_ledger};
 use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
 use crate::method::params_of;
-use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
+use yi_types::acp_method::AcpPinParams;
+
 mod client;
 pub(crate) mod handover;
 mod host;
 mod lend;
 mod mail;
 mod manage;
+mod page;
 mod peer;
 mod pending;
+mod pty;
+mod push;
 mod replay;
-use client::Origin;
+use client::{Origin, spawn_client};
 mod settings;
 mod show;
 mod turns;
@@ -65,6 +71,7 @@ pub(crate) enum Input {
     SwapTimeout(String, u64, crate::swap::Stage),
     Mail(Vec<Waiting>),
     Answer(ClientId, String),
+    PushDue(String, u64),
     Upgrade(handover::Trigger),
     Shutdown,
 }
@@ -170,9 +177,7 @@ impl SessionEntry {
         }
     }
 }
-fn ledger_path(socket: &std::path::Path) -> PathBuf {
-    socket.with_extension("ledger.json")
-}
+const PIN_USAGE: &str = "_yi/pin takes a sessionId and a bool pinned";
 
 pub fn stopped_marker(socket: &std::path::Path) -> PathBuf {
     socket.with_extension("stopped")
@@ -192,24 +197,10 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     if stopped_marker(socket).exists() {
         return None;
     }
-    let recorded = std::fs::read_to_string(invocation_marker(socket));
-    match recorded {
+    match std::fs::read_to_string(invocation_marker(socket)) {
         Ok(recorded) if flags.is_empty() => Some(recorded.lines().map(str::to_owned).collect()),
         _ => Some(flags.to_vec()),
     }
-}
-
-/// Invariant: the ledger is written whole through a rename (D118), so a reader sees one
-/// version or none; the read is bounded because the file is a peer's to grow.
-const LEDGER_MAX_BYTES: u64 = 1 << 20;
-
-pub fn read_ledger(socket: &std::path::Path) -> Option<DaemonLedger> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(ledger_path(socket))
-        .and_then(|file| file.take(LEDGER_MAX_BYTES).read_to_string(&mut text))
-        .ok()?;
-    serde_json::from_str::<DaemonLedger>(&text).ok()
 }
 
 fn spawn_ledger_writer(
@@ -233,7 +224,7 @@ fn spawn_ledger_writer(
 }
 
 fn load_ledger(socket: &std::path::Path) -> HashMap<String, SessionEntry> {
-    read_ledger(socket)
+    read_daemon_ledger(socket)
         .map(|ledger| {
             ledger
                 .sessions
@@ -289,11 +280,12 @@ pub(crate) struct Supervisor {
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
     peers: Option<peer::Peers>,
+    pushes: push::Pushes,
+    terminals: pty::Terminals,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
-
 pub(crate) fn result_frame(id: Value, result: Value) -> String {
     crate::update::result_envelope(id, result).to_string()
 }
@@ -311,42 +303,47 @@ impl Supervisor {
         let _ = self.ledger.send(ledger);
     }
 
-    fn mark_seen(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
-        let Some(id) = id else { return };
-        let asked: AcpSeenParams = crate::method::parse(params_of(frame));
-        let _adopted = self.ensure_session(frame);
-        match self.sessions.get_mut(&asked.session_id) {
-            Some(entry) => {
-                entry.unseen = 0;
-                self.persist();
-                self.send_client(client, result_frame(id, crate::method::empty()));
-            }
-            None => self.send_client(client, error_frame(id, -32602, "unknown sessionId")),
-        }
-    }
-
-    /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one.
     fn pin(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let asked: AcpPinParams = crate::method::parse(params_of(frame));
-        let (Some(session_id), Some(pinned)) = (asked.session_id, asked.pinned) else {
-            let refused = error_frame(id, -32602, "_yi/pin takes a sessionId and a bool pinned");
-            return self.send_client(client, refused);
+        let answer = match asked.pinned {
+            Some(pinned) => self.set_pin(frame, Some(pinned)),
+            None => Err(PIN_USAGE),
         };
-        if pinned && let Some(cwd) = asked.cwd {
+        let frame = match answer {
+            Ok(at) => result_frame(id, crate::method::pin(at)),
+            Err(why) => error_frame(id, -32602, why),
+        };
+        self.send_client(client, frame);
+    }
+
+    /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one; `None`
+    /// flips the pin, which is what `/pin` asks. The answer is when it was pinned, if it is.
+    pub(crate) fn set_pin(
+        &mut self,
+        frame: &Value,
+        pinned: Option<bool>,
+    ) -> Result<Option<u64>, &'static str> {
+        let asked: AcpPinParams = crate::method::parse(params_of(frame));
+        let session_id = asked.session_id.ok_or(PIN_USAGE)?;
+        if pinned != Some(false)
+            && let Some(cwd) = asked.cwd
+        {
             self.sessions
                 .entry(session_id.clone())
                 .or_insert_with(|| SessionEntry::new(cwd, None));
         } else {
             let _adopted = self.ensure_session(frame);
         }
-        let Some(entry) = self.sessions.get_mut(&session_id) else {
-            return self.send_client(client, error_frame(id, -32602, "unknown sessionId"));
-        };
+        let entry = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or("unknown sessionId")?;
+        let pinned = pinned.unwrap_or(entry.pinned_ms.is_none());
         entry.pinned_ms = pinned.then(|| entry.pinned_ms.unwrap_or_else(now_ms));
-        let reply = crate::method::pin(entry.pinned_ms);
+        let at = entry.pinned_ms;
         self.persist();
-        self.send_client(client, result_frame(id, reply));
+        Ok(at)
     }
 
     async fn worker_for(&mut self, root: &str) -> Result<(), String> {
@@ -528,10 +525,15 @@ impl Supervisor {
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
-            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &frame),
             "_yi/unpair" => self.unpair(client, id, &frame),
+            "_yi/push_register" | "_yi/push_forget" => {
+                self.push_request(client, id, &method, &frame);
+            }
+            method if self.pty(client, id.as_ref(), method, &frame) => {}
+            "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
+            verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
@@ -593,6 +595,7 @@ impl Supervisor {
             Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage).await,
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
+            Input::PushDue(session_id, number) => self.push_due(session_id, number),
             Input::Upgrade(_) | Input::Shutdown => {}
         }
     }
@@ -749,7 +752,7 @@ impl Supervisor {
         }
         // A show is relayed or refused here and now; any other request is held until a client
         // answers it or the worker closes it.
-        if self.worker_asked(&root, &frame, &line) {
+        if self.page_note(&method, &frame, &line) || self.worker_asked(&root, &frame, &line) {
             return;
         }
         self.hold_request(&root, &method, &frame);
@@ -776,6 +779,7 @@ impl Supervisor {
             return;
         };
         let transition = state.is_some();
+        let turned = push::turned(entry.last_state.as_deref(), &frame);
         let owed = mail::owed_by_ask(entry, &method, &frame, state.as_deref());
         if let Some(state) = state {
             entry.last_event_ms = now_ms();
@@ -793,8 +797,7 @@ impl Supervisor {
         if named.is_some() {
             entry.name = named;
         }
-        let detached = entry.attached.is_empty();
-        if transition && detached {
+        if transition && entry.attached.is_empty() {
             entry.unseen = entry.unseen.saturating_add(1);
         }
         let watchers: Vec<ClientId> = entry.attached.iter().copied().collect();
@@ -803,10 +806,11 @@ impl Supervisor {
         if transition || renamed {
             self.persist();
         }
+        self.arm_push(&session_id, turned);
         if let Some(owed) = owed {
             return self.refuse_ask(root, &session_id, &frame, &owed);
         }
-        if detached {
+        if watchers.is_empty() {
             return;
         }
         // Fan out to every watcher; for a worker-originated request the first answer wins
@@ -859,15 +863,14 @@ impl Supervisor {
 
     async fn handle_client_closed(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.page_left(client).await;
         self.swap.versions.remove(&client);
-        self.origins.remove(&client);
         self.lender_left(client);
         for entry in self.sessions.values_mut() {
             entry.attached.remove(&client);
             turns::forget(entry, client);
         }
-        self.sessions
-            .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
+        self.drop_unconfirmed();
         let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
             .extract_if(|_, request| request.client == client)
             .collect();
@@ -882,8 +885,7 @@ impl Supervisor {
 )]
 pub fn spawn_detached(socket: &std::path::Path, worker_args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
+    std::process::Command::new(std::env::current_exe()?)
         .arg("serve")
         .arg("--socket")
         .arg(socket)
@@ -912,11 +914,9 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
         let _recorded = record_invocation(&options.socket, &options.worker_args);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        let (ledger, ledger_writer) = spawn_ledger_writer(ledger_path(&options.socket));
+        let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
         let adopt = options.adopt;
-        let mut served = handover::Served::new(listener, ledger_writer);
         let mut supervisor = Supervisor {
-            peers: peer::Peers::start(&options, &served.next_client, &input_tx),
             sessions: load_ledger(&options.socket),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
@@ -932,12 +932,17 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             settings_tail: None,
             next_request: 0,
             swap: crate::swap::Swaps::default(),
+            peers: None,
+            pushes: push::Pushes::default(),
+            terminals: pty::Terminals::default(),
             input: input_tx.clone(),
         };
         supervisor
             .swap
             .image
             .pin(&supervisor.options.socket, !adopt);
+        let mut served = handover::Served::new(listener, ledger_writer);
+        supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
         handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
         mail::poll(&supervisor.options.session_dir, input_tx.clone());
         if let Err(error) = served.accept(input_tx.clone()) {
@@ -1066,6 +1071,8 @@ mod tests {
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            pushes: push::Pushes::default(),
+            terminals: pty::Terminals::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
@@ -1329,7 +1336,7 @@ mod tests {
         let (server, mut far) = tokio::io::duplex(1024);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (read, write) = tokio::io::split(server);
-        client::spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
+        spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
         let Some(Input::Client(_, sink, _)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };
@@ -1680,7 +1687,7 @@ mod tests {
         let (server, mut far) = tokio::io::duplex(1024);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (read, write) = tokio::io::split(server);
-        client::spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
+        spawn_client(read, write, 7, Origin::Peer("phone".to_owned()), input_tx);
         let Some(Input::Client(_, sink, origin)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };
@@ -1705,7 +1712,7 @@ mod tests {
         let (server, _) = listener.accept().await.expect("accept");
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (read, write) = server.into_split();
-        client::spawn_client(read, write, 7, Origin::Local, input_tx);
+        spawn_client(read, write, 7, Origin::Local, input_tx);
         let Some(Input::Client(_, sink, _)) = input_rx.recv().await else {
             return Err("the client must register its sink".to_owned());
         };

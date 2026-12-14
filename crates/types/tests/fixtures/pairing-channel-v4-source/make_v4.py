@@ -57,10 +57,10 @@ NOTE = (
     "where the host would send its SPAKE2 message it may instead send 01 then a reason (the "
     "code is spent, expired or gone), and where it would send message 2 it may instead send "
     "01 then 'the code did not match; N tries left' or '...; this code was spent by wrong "
-    "attempts...'. Comes with #2865, not recorded here: the host then ends the pairing with "
-    "one more encrypted frame, empty for success or else the refusal reason as text. Connect "
-    "is Noise_KK with prologue 'yi kk v1' then the client public key; its request and reply "
-    "are plaintext each way."
+    "attempts...'. Last, the host ends the pairing with one more frame sealed under its "
+    "transport key: empty for success, as recorded here, or else the refusal reason as text. "
+    "Connect is Noise_KK with prologue 'yi kk v1' then the client public key; its request "
+    "and reply are plaintext each way."
 )
 
 
@@ -92,7 +92,7 @@ def build(version=4):
     noise = nr.xxpsk0(b"yi pair v1", psk, client, pair_e[0], host, pair_e[1],
                       (compact(hellos[0]), compact(hellos[1])))
     pairing = [("client", b"\x01"), ("host", b"\x00"), ("client", msg_a), ("host", msg_b)]
-    pairing += list(zip(["client", "host", "client", "host", "client"], noise))
+    pairing += list(zip(["client", "host", "client", "host", "client", "host"], noise))
     kk = nr.kk(b"yi kk v1" + nr.pub(client), client, connect_e[0], host, connect_e[1],
                request.encode(), reply.encode())
     connect = [("client", b"\x02" + nr.pub(client)), ("host", b"\x00")]

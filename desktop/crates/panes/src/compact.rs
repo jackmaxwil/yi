@@ -1,0 +1,593 @@
+//! A window too narrow for the grid: a top row, the one pane it is filled with, and a bottom
+//! bar of Chat, the two panels used last, and All, which lists every panel by its name.
+
+use rune::{
+    Cursor, Cx, Drag, El, Icon, Phase, ScrollSpec, SwipeEdge, TextStyle, Tx, col, el, row, text,
+};
+use yd_core::grid::step::GridMsg;
+use yd_core::ids::{PaneId, WindowId};
+use yd_core::kind::Kind;
+use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
+use yd_core::reduce::threads::Thread;
+use yd_core::row::Dot;
+use yd_core::tokens::{Rgba, Tokens};
+use yd_ui::chrome::tabs::icon_of;
+use yd_ui::grid_view::view::narrow::{self, One, Screen};
+use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
+use yd_ui::kit::icons::glyph;
+use yd_ui::kit::label::section;
+use yd_ui::kit::status::thread_dot;
+use yd_ui::line_icon;
+use yd_ui::pane::PaneCx;
+use yd_ui::shown;
+use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
+use yd_ui::theme::scale::{
+    HOVER_QUIET, LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, zoom,
+};
+use yd_ui::win::{Hub, Win, dispatch};
+
+use crate::{has, thread_list};
+
+static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
+static ALL: Icon = line_icon!(
+    "all",
+    r#"<path d="M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z"/>"#
+);
+
+/// The key every part of the narrow view sits under.
+pub const KEY: &str = "narrow";
+/// A bar button's word: 10 points on the glass under a phone's zoom, as a tab bar's are.
+const WORD: TextStyle = TextStyle::new(7.5, MEDIUM).lh(10.0);
+/// How far in from an edge of the window a swipe between panels may start, and how far it
+/// must travel to count, in the view's points.
+pub const EDGE: f32 = 16.0;
+pub const SWIPE: f32 = 40.0;
+
+/// What one frame of the narrow view reads.
+struct Look<'a> {
+    hub: &'a Hub,
+    tokens: &'a Tokens,
+    window: WindowId,
+    kept: One,
+    thread: Option<&'a Thread>,
+    /// The pane the window is filled with, and its kind.
+    pane: Option<(PaneId, PaneKind)>,
+}
+
+/// Whether `pane` is a child agent's conversation. A pane about a file is a panel like any other.
+fn of_child(hub: &Hub, pane: PaneId) -> bool {
+    let about = hub.model.grid.thing(pane);
+    about.is_some_and(|thing| thing.kind() == Kind::Agent)
+}
+
+impl Look<'_> {
+    /// Whether the pane drawn is a child agent's conversation.
+    fn child(&self) -> bool {
+        self.pane.is_some_and(|(pane, _)| of_child(self.hub, pane))
+    }
+
+    /// The panel the bar lights: the kind drawn, unless All or a child's conversation is up.
+    fn lit(&self) -> Option<PaneKind> {
+        let on_pane = self.kept.screen == Screen::Pane && !self.child();
+        self.pane.map(|(_, kind)| kind).filter(|_| on_pane)
+    }
+
+    /// The two panels between Chat and All, as this session's bar has them.
+    fn slots(&self) -> [Option<PaneKind>; 2] {
+        self.kept.bar(self.thread.map(|thread| &thread.id)).kinds()
+    }
+
+    /// Whether a pane of `kind` in this window has not been drawn since it arrived or was
+    /// pointed at: the grid's own word, which a filled window keeps for all but its fill.
+    fn news(&self, kind: PaneKind) -> bool {
+        let grid = &self.hub.model.grid;
+        let here = |pane: PaneId| grid.home_of(pane) == Some(self.window);
+        let unseen =
+            |pane: &yd_core::grid::windows::Pane| pane.kind == kind && pane.unseen && here(pane.id);
+        grid.panes.iter().any(unseen)
+    }
+
+    fn dot(&self) -> Dot {
+        let wire = &self.hub.model.wire;
+        self.thread
+            .map_or(Dot::Idle, |thread| thread_list::dot(wire, thread))
+    }
+}
+
+/// Shows the panel of `kind`, which fills the window and takes its place in the bar. With no
+/// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
+fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    let about = win.hub.try_borrow().ok().and_then(|hub| {
+        let grid = &hub.model.grid;
+        let listed = grid.listed(win.window);
+        let mut panes = listed.iter().filter(|entry| entry.kind == kind);
+        let plain = panes.clone().any(|entry| grid.thing(entry.pane).is_none());
+        let about = panes.find(|entry| !of_child(&hub, entry.pane));
+        about.map(|entry| entry.pane).filter(|_| !plain)
+    });
+    match about {
+        Some(pane) => {
+            dispatch(win, Msg::Grid(GridMsg::Front(pane)));
+            act(win, tx, Act::Focus(pane));
+        }
+        None => {
+            show_pane(win, tx, kind);
+        }
+    }
+    narrow::change(win, |one| one.screen = Screen::Pane);
+}
+
+fn screen(win: &mut Win, to: Screen) {
+    narrow::change(win, |one| one.screen = to);
+}
+
+/// The dot a button or a tile carries: 5 points, in `ink`.
+fn mark(key: String, ink: Rgba) -> El {
+    el().key(key).size(4.0, 4.0).radius(2.0).fill(colour(ink))
+}
+
+/// One button of the bar, keyed by `slug`, the bar tall. `dot` is the ink of its dot.
+fn bar_button(
+    look: &Look<'_>,
+    named: (&str, &str),
+    icon: &'static Icon,
+    lit: bool,
+    dot: Option<Rgba>,
+) -> El {
+    let tokens = look.tokens;
+    let ink = if lit { tokens.fg } else { tokens.faint };
+    let (slug, name) = named;
+    let key = format!("{KEY}.bar.{slug}");
+    let state = if lit { ", shown" } else { "" };
+    let news = if dot.is_some() { ", something new" } else { "" };
+    let drawing = el()
+        .child(glyph(icon, 15.0, ink))
+        .children(dot.map(|ink| mark(format!("{key}.dot"), ink).absolute(13.0, -1.0)));
+    col()
+        .key(key)
+        .role("tab")
+        .label(format!("{name}{state}{news}"))
+        .grow(1.0)
+        .w(0.0)
+        .min_w(0.0)
+        .h_full()
+        .center()
+        .gap(2.0)
+        .cursor(Cursor::Pointer)
+        .press(colour(PRESS.of(tokens)))
+        .child(drawing)
+        .child(text(name).font(WORD).color(colour(ink)).truncate())
+}
+
+/// The bar: Chat, the two panels this session used last, All. An empty slot keeps its room, so
+/// Chat and All never move.
+fn bar(look: &Look<'_>, under: f32) -> El {
+    let tokens = look.tokens;
+    let lit = look.lit();
+    let waits = matches!(look.dot(), Dot::Need | Dot::Ask) && lit != Some(PaneKind::Chat);
+    let chat = bar_button(
+        look,
+        (PaneKind::Chat.slug(), PaneKind::Chat.title()),
+        icon_of(PaneKind::Chat),
+        lit == Some(PaneKind::Chat),
+        waits.then_some(tokens.need),
+    )
+    .on_press_tx(|win: &mut Win, tx: &mut Tx| go(win, tx, PaneKind::Chat));
+    let slots = look.slots();
+    let middle = slots.map(|slot| match slot {
+        Some(kind) => {
+            let dot = look.news(kind).then_some(tokens.accent);
+            bar_button(
+                look,
+                (kind.slug(), kind.title()),
+                icon_of(kind),
+                lit == Some(kind),
+                dot,
+            )
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        }
+        None => el().grow(1.0).w(0.0),
+    });
+    // All carries a dot for news the bar has no button for.
+    let outside = |kind: &&PaneKind| !slots.contains(&Some(**kind)) && **kind != PaneKind::Chat;
+    let news = PaneKind::ALL
+        .iter()
+        .filter(outside)
+        .any(|kind| look.news(*kind));
+    let on_all = look.kept.screen == Screen::All;
+    let dot = (news && !on_all).then_some(tokens.accent);
+    let all = bar_button(look, ("all", "All"), &ALL, on_all, dot)
+        .on_press(|win: &mut Win| screen(win, Screen::All));
+    col()
+        .key(format!("{KEY}.bar"))
+        .role("tablist")
+        .label("Panels")
+        .w_full()
+        .pb(under)
+        .border_sides([1.0, 0.0, 0.0, 0.0], colour(LINE_BAR.of(tokens)))
+        .child(
+            row()
+                .w_full()
+                .h(tokens.bar)
+                .child(chat)
+                .children(middle)
+                .child(all),
+        )
+}
+
+/// What the top row calls the screen: the session, or the child agent whose chat is drawn.
+fn title(look: &Look<'_>) -> String {
+    let own = look
+        .thread
+        .map(|thread| thread.title.as_deref().unwrap_or(thread.id.as_str()));
+    let child = look
+        .pane
+        .filter(|_| look.child() && look.kept.screen == Screen::Pane);
+    let named = child.and_then(|(pane, kind)| {
+        let context = PaneCx {
+            hub: look.hub,
+            pane,
+            focused: false,
+            edits: None,
+        };
+        tabs_of(&context, kind)
+            .active()
+            .map(|tab| tab.title.clone())
+    });
+    named.unwrap_or_else(|| own.unwrap_or("Yi").to_owned())
+}
+
+/// The session's state in a word, for the right of the top row. Idle says nothing.
+fn state(dot: Dot) -> &'static str {
+    match dot {
+        Dot::Need | Dot::Ask => "Waits on you",
+        Dot::Work | Dot::Run => "Working",
+        Dot::Fail => "Failed",
+        Dot::Done => "Done",
+        Dot::Pause | Dot::Stop => "Stopped",
+        Dot::Idle => "",
+    }
+}
+
+/// The top row: back, what is shown, and the session's state. Back from a child agent's
+/// conversation is its parent's; from anywhere else it is the thread list.
+fn top(look: &Look<'_>) -> El {
+    let tokens = look.tokens;
+    let up = look.child() && look.kept.screen == Screen::Pane;
+    let does = if up {
+        "Back to the chat"
+    } else {
+        "All sessions"
+    };
+    let back = row()
+        .key(format!("{KEY}.back"))
+        .role("button")
+        .label(does)
+        .size(tokens.row, tokens.row)
+        .center()
+        .cursor(Cursor::Pointer)
+        .press(colour(PRESS.of(tokens)))
+        .child(glyph(&BACK, 14.0, tokens.dim))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| match up {
+            true => go(win, tx, PaneKind::Chat),
+            false => screen(win, Screen::Threads),
+        });
+    let dot = look.dot();
+    let said = state(dot);
+    let ink = if matches!(dot, Dot::Need | Dot::Ask) {
+        tokens.need
+    } else {
+        tokens.dim
+    };
+    let standing = row()
+        .key(format!("{KEY}.state"))
+        .gap(5.0)
+        .center_y()
+        .child(thread_dot(tokens, dot, 6.0, false))
+        .children((!said.is_empty()).then(|| text(said).font(META).color(colour(ink))));
+    row()
+        .key(format!("{KEY}.top"))
+        .w_full()
+        .h(tokens.row)
+        .pr(tokens.gutter + 4.0)
+        .gap(2.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
+        .child(back)
+        .child(
+            text(title(look))
+                .key(format!("{KEY}.title"))
+                .font(TITLE)
+                .color(colour(tokens.fg))
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(standing)
+}
+
+/// A panel with something to show: its name, one live line, and a dot while it is news.
+fn tile(look: &Look<'_>, kind: PaneKind) -> El {
+    let tokens = look.tokens;
+    let line = has::line(look.hub, look.window, kind);
+    let news = look.news(kind);
+    let key = format!("{KEY}.all.{}", kind.slug());
+    let said = line.as_deref().unwrap_or_default();
+    let new = if news { ", something new" } else { "" };
+    let head = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(glyph(icon_of(kind), 13.0, tokens.dim))
+        .child(
+            text(kind.title())
+                .font(TextStyle {
+                    weight: SEMIBOLD,
+                    ..BODY
+                })
+                .color(colour(tokens.fg))
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .children(news.then(|| mark(format!("{key}.dot"), tokens.accent)));
+    col()
+        .key(key)
+        .role("button")
+        .label(format!("{}, {said}{new}", kind.title()))
+        .w_full()
+        .min_h(tokens.row * 1.5)
+        .px(9.0)
+        .py(8.0)
+        .gap(3.0)
+        .justify_center()
+        .radius(RADIUS_CARD.of(tokens))
+        .fill(colour(SOFT.of(tokens)))
+        .cursor(Cursor::Pointer)
+        .press(colour(PRESS.of(tokens)))
+        .child(head)
+        .children(line.map(|line| {
+            text(line)
+                .font(LABEL)
+                .color(colour(tokens.dim))
+                .truncate()
+                .min_w(0.0)
+        }))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+}
+
+/// A panel with nothing to show: its name, dimmer. One a far client lacks is not pressed: it
+/// would open an empty pane.
+fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El {
+    let tokens = look.tokens;
+    let ink = if opens { tokens.dim } else { tokens.faint };
+    let item = row()
+        .key(format!("{KEY}.all.{}", kind.slug()))
+        .w_full()
+        .h(tokens.row)
+        .px(9.0)
+        .gap(7.0)
+        .center_y()
+        .radius(RADIUS_CARD.of(tokens))
+        .child(glyph(icon_of(kind), 12.0, tokens.faint))
+        .child(
+            text(kind.title())
+                .font(LABEL)
+                .color(colour(ink))
+                .truncate()
+                .min_w(0.0),
+        );
+    if !opens {
+        return item.label(format!("{}, not on this device yet", kind.title()));
+    }
+    item.role("button")
+        .label(format!("{}, nothing to show yet", kind.title()))
+        .cursor(Cursor::Pointer)
+        .hover(colour(HOVER_QUIET.of(tokens)))
+        .press(colour(PRESS.of(tokens)))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+}
+
+/// Items two to a line, the last line padded so every item is half the width.
+fn pairs(items: Vec<El>, gap: f32) -> Vec<El> {
+    let mut lines = Vec::new();
+    let mut items = items.into_iter();
+    while let Some(first) = items.next() {
+        let cell = |item: Option<El>| el().grow(1.0).w(0.0).min_w(0.0).children(item);
+        let second = items.next();
+        lines.push(
+            row()
+                .w_full()
+                .gap(gap)
+                .child(cell(Some(first)))
+                .child(cell(second)),
+        );
+    }
+    lines
+}
+
+/// All: every kind of panel by its own name. Those with something to show are tiles; the rest
+/// sit under "Nothing to show yet", the ones a far client lacks last, each group with its reason.
+fn all(look: &Look<'_>) -> El {
+    let tokens = look.tokens;
+    let (live, rest): (Vec<PaneKind>, Vec<PaneKind>) = PaneKind::ALL
+        .iter()
+        .partition(|kind| has::shows(look.hub, look.window, **kind));
+    let tiles = pairs(live.iter().map(|kind| tile(look, *kind)).collect(), 8.0);
+    let mut list = col()
+        .w_full()
+        .px(tokens.gutter + 4.0)
+        .py(10.0)
+        .gap(8.0)
+        .children(tiles);
+    let empty: Vec<El> = rest
+        .iter()
+        .filter(|kind| has::lacks(**kind).is_none())
+        .map(|kind| quiet(look, *kind, true))
+        .collect();
+    if !rest.is_empty() {
+        let heading = section(tokens, "Nothing to show yet", None, None);
+        list = list.child(heading.key(format!("{KEY}.all.nothing")).px(5.0).mt(6.0));
+    }
+    list = list.children(pairs(empty, 8.0));
+    for reason in has::LACKS {
+        let lacking = rest
+            .iter()
+            .filter(|kind| has::lacks(**kind) == Some(reason));
+        let items: Vec<El> = lacking.map(|kind| quiet(look, *kind, false)).collect();
+        if items.is_empty() {
+            continue;
+        }
+        let why = text(reason)
+            .font(META)
+            .color(colour(tokens.faint))
+            .px(9.0)
+            .mt(8.0);
+        list = list.child(why).children(pairs(items, 8.0));
+    }
+    col()
+        .key(format!("{KEY}.all"))
+        .role("list")
+        .label("All panels")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(list)
+}
+
+/// The thread list, the narrow window's home: a heading, then every session.
+fn threads(win: &Win, look: &Look<'_>, under: f32) -> El {
+    let tokens = look.tokens;
+    let heading = row()
+        .key(format!("{KEY}.threads"))
+        .w_full()
+        .h(tokens.row)
+        .px(tokens.gutter + 4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
+        .child(text("Sessions").font(TITLE).color(colour(tokens.fg)));
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pb(under)
+        .child(heading)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(4.0)
+                .child(thread_list::view(win, look.hub, tokens.row, |_| None)),
+        )
+}
+
+/// The bar's panels in order, for a swipe: Chat, the slots that hold one, All.
+fn order(look: &Look<'_>) -> Vec<Option<PaneKind>> {
+    let slots = look.slots().into_iter().flatten().map(Some);
+    let chat = std::iter::once(Some(PaneKind::Chat));
+    chat.chain(slots).chain(std::iter::once(None)).collect()
+}
+
+/// A swipe in from an edge goes to the bar's next panel on that side; All is the last, and
+/// before Chat is the thread list. From a child agent's conversation, back is its parent's.
+fn swipe(
+    win: &mut Win,
+    drag: &mut Drag,
+    tx: &mut Tx,
+    order: &[Option<PaneKind>],
+    at: Option<usize>,
+    back: bool,
+) {
+    let far = if back {
+        drag.dx >= SWIPE
+    } else {
+        drag.dx <= -SWIPE
+    };
+    if drag.phase != Phase::Up || drag.cancelled() || !far {
+        return;
+    }
+    let next = match (at, back) {
+        (None, true) => return go(win, tx, PaneKind::Chat),
+        (Some(0), true) => return screen(win, Screen::Threads),
+        (Some(at), true) => at.checked_sub(1),
+        (Some(at), false) => at.checked_add(1),
+        (None, false) => None,
+    };
+    match next.and_then(|next| order.get(next)) {
+        Some(Some(kind)) => go(win, tx, *kind),
+        Some(None) => screen(win, Screen::All),
+        None => {}
+    }
+}
+
+/// The narrow window: every point is the view's, zoomed so its body text is the size a
+/// phone's tokens ask for. `win` must be narrow ([`narrow::set`]) for a press to change it.
+pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    noted(win, hub, cx, None)
+}
+
+/// [`view`] with `note`, a line of the host app's own, under the top row or over the list.
+pub fn noted(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>) -> El {
+    let tokens = &hub.model.tokens;
+    let k = zoom(tokens);
+    cx.zoom(k);
+    let kept = narrow::of(hub, win.window).cloned().unwrap_or_default();
+    // The host's insets are the window's points; a scene poses its own for a picture.
+    let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
+    let [over, _, under, _] = safe.map(|inset| inset / k);
+    let under = under.max(keyboard / k);
+    let grid = &hub.model.grid;
+    let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
+    let pane = pane.and_then(|pane| Some((pane, grid.kind(pane)?)));
+    let look = Look {
+        hub,
+        tokens,
+        window: win.window,
+        thread: shown::thread(hub, win.window),
+        kept,
+        pane,
+    };
+    let root = col().key(KEY).w_full().h_full().pt(over);
+    if look.kept.screen == Screen::Threads {
+        return root.children(note).child(threads(win, &look, under));
+    }
+    let body = match (look.kept.screen, pane) {
+        (Screen::Pane, Some((pane, kind))) => bare(win, hub, cx, pane, kind),
+        _ => all(&look),
+    };
+    let order = order(&look);
+    let at = match look.kept.screen {
+        Screen::All => order.len().checked_sub(1),
+        _ => order
+            .iter()
+            .position(|kind| kind.is_some() && *kind == look.lit()),
+    };
+    let (left, right) = (order.clone(), order);
+    // Invariant: Rune widens an edge's band by the host's inset in the window's points; the
+    // band is the view's, so what the zoom would have taken off the inset comes off here.
+    let [_, inset_right, _, inset_left] = cx.safe_area();
+    let band = |inset: f32| (EDGE + inset / k - inset).max(0.0);
+    root.on_edge_drag(
+        SwipeEdge::Left,
+        band(inset_left),
+        move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
+            swipe(win, drag, tx, &left, at, true);
+        },
+    )
+    .on_edge_drag(
+        SwipeEdge::Right,
+        band(inset_right),
+        move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
+            swipe(win, drag, tx, &right, at, false);
+        },
+    )
+    .child(top(&look))
+    .children(note)
+    .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+    .child(bar(&look, under))
+}

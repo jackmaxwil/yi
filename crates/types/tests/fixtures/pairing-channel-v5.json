@@ -65,6 +65,10 @@
       {
         "from": "client",
         "hex": "a80669c56c2c754df7551dc344b1c4f3d55935fc52d0931cfdfaa51e7ae0ee58acbe1ec96b1ccb15cb066d8102dc60c854b673f9ae6ff6c6865e68f7faf3e6"
+      },
+      {
+        "from": "host",
+        "hex": "c6e1ef7e27d4560019949845246fe627"
       }
     ]
   },
