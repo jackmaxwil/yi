@@ -2874,6 +2874,9 @@ fn a_client_lists_the_sessions_commits_and_opens_one() -> TestResult {
         &dir,
         &[&who[..], &["commit", "-q", "-m", "Write the notes"]].concat(),
     )?;
+    std::fs::write(dir.join("notes.txt"), "notes\nmore\n")?;
+    let later = [&who[..], &["commit", "-qam", "Add a line"]].concat();
+    git_in(&dir, &later)?;
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
     let mut ask = |id: &str, more: Value| -> Result<Value, Box<dyn Error>> {
@@ -2881,9 +2884,15 @@ fn a_client_lists_the_sessions_commits_and_opens_one() -> TestResult {
         Ok(answer["result"].clone())
     };
     let listed = ask("3", json!({}))?;
-    let first = &listed["commits"][0];
-    assert_eq!(first["subject"], "Write the notes", "{listed}");
-    assert_eq!(first["files"], json!(["notes.txt"]), "{listed}");
+    let count = |listed: &Value| listed["commits"].as_array().map(Vec::len);
+    assert_eq!(count(&listed), Some(2), "{listed}");
+    // Both commits were made just now: a `since` in 2096 keeps neither.
+    let since = ask("6", json!({"since": 4_000_000_000_000_u64}))?;
+    assert_eq!(count(&since), Some(0), "{since}");
+    let skipped = ask("7", json!({"skip": 1}))?;
+    let first = &skipped["commits"][0];
+    assert_eq!(first["subject"], "Write the notes", "{skipped}");
+    assert_eq!(first["files"], json!(["notes.txt"]), "{skipped}");
     let sha = first["sha"].as_str().ok_or("no sha")?.to_owned();
     let opened = ask("4", json!({"commit": sha}))?;
     let patch = opened["patch"].as_str().unwrap_or_default();
