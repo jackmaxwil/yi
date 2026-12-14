@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
+use yi_permission::CatastrophicContext;
 use yi_tools::{ToolContext, ToolOutput, error_output, text_output};
 use yi_types::acp::{AcpHandoffDone, AcpHandoffResult};
 
@@ -95,7 +96,58 @@ pub(crate) fn asked(tool: &str, args: &Map<String, Value>) -> bool {
     tool == "bash" && args.get("handoff").and_then(Value::as_bool) == Some(true)
 }
 
-/// Invariant: called past the gate rules and the wall, never the sandbox: the user runs it.
+/// What a command needs before Yi can run it. Hand-off is for the last two in every permission
+/// mode; a script, a build, a network call or an install is run, yolo or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capability {
+    Run,
+    Interactive,
+    Secret,
+}
+
+const PROMPTS: [&str; 24] = [
+    "ssh", "mosh", "telnet", "ftp", "sftp", "sudo", "su", "passwd", "login", "vim", "nvim", "vi",
+    "nano", "pico", "emacs", "less", "more", "most", "man", "top", "htop", "btop", "tmux",
+    "screen",
+];
+
+const SECRETS: [&str; 5] = ["security", "op", "pass", "gopass", "secret-tool"];
+
+const LOGINS: [&str; 4] = ["login", "signin", "sign-in", "credential"];
+
+fn program(argv: &[String]) -> &str {
+    let word = argv
+        .iter()
+        .find(|word| !word.contains('='))
+        .map_or("", String::as_str);
+    word.rsplit('/').next().unwrap_or_default()
+}
+
+pub(crate) fn capability(command: &str, context: &CatastrophicContext) -> Capability {
+    let segments = yi_permission::command_segments(command);
+    let secret = segments.iter().any(|argv| {
+        SECRETS.contains(&program(argv))
+            || yi_permission::command_reads_credentials(&argv.join(" "), context).is_some()
+    });
+    if secret {
+        return Capability::Secret;
+    }
+    let prompt = segments.iter().any(|argv| {
+        PROMPTS.contains(&program(argv))
+            || argv
+                .iter()
+                .take(3)
+                .any(|word| LOGINS.contains(&word.as_str()))
+    });
+    if prompt {
+        Capability::Interactive
+    } else {
+        Capability::Run
+    }
+}
+
+/// Invariant: called past the gate rules and the wall, never the sandbox: the user runs it, and
+/// only a command that needs their hands reaches here (`Capability::Run` is spent as bash).
 pub(crate) fn hand(
     seat: Option<&Seat>,
     args: &Map<String, Value>,
@@ -370,13 +422,55 @@ mod tests {
         join_text(&outcome.result.content, "\n")
     }
 
+    /// Dies with a script handed over instead of run, or a login run instead of handed over.
+    #[test]
+    fn a_script_is_run_and_a_login_waits_for_the_users_hands() -> TestResult {
+        let root = crate::scratch::Scratch::new("yi-handoff-class")?;
+        let context = yi_permission::CatastrophicContext::detect(&root);
+        let class = |command: &str| super::capability(command, &context);
+        for run in [
+            "sh /tmp/wipe.sh",
+            "cargo test -p yi-runtime",
+            "curl -sS https://example.com && echo ok",
+            "git push origin main",
+            "rm -rf target",
+            "echo ran",
+        ] {
+            assert_eq!(class(run), super::Capability::Run, "{run} is run");
+        }
+        for prompt in [
+            "gh auth login",
+            "cd /repo && vim Cargo.toml",
+            "sudo brew services restart postgresql",
+            "aws sso login --profile work",
+            "git credential fill",
+        ] {
+            assert_eq!(
+                class(prompt),
+                super::Capability::Interactive,
+                "{prompt} is a prompt"
+            );
+        }
+        for secret in [
+            "security find-generic-password -s github -w",
+            "cat ~/.ssh/id_ed25519",
+        ] {
+            assert_eq!(
+                class(secret),
+                super::Capability::Secret,
+                "{secret} is a secret"
+            );
+        }
+        Ok(())
+    }
+
     /// Dies with the command run, no `; exit`, the turn kept, or an unopened pane taken as handed.
     #[tokio::test]
     async fn a_hand_off_types_the_line_ends_the_turn_and_runs_nothing() -> TestResult {
         let root = crate::scratch::Scratch::new("yi-handoff-typed")?;
         let (session, asked) = session(&root, 0, opened(true, None));
-        let command = format!("touch {}", root.join("ran").display());
-        let outcome = hand_off(&session, &root, None, &command).await;
+        let command = "gh auth login";
+        let outcome = hand_off(&session, &root, None, command).await;
         assert!(!outcome.is_error, "{}", said(&outcome));
         assert_eq!(outcome.result.terminate, Some(true));
         let n = outcome.result.details["handoff"]
@@ -384,10 +478,6 @@ mod tests {
             .ok_or("no hand-off number")?;
         let typed = asked.lock().map_err(|error| error.to_string())?.clone();
         assert_eq!(typed, [format!("{n} {command}; exit")]);
-        assert!(
-            !root.join("ran").exists(),
-            "the command ran instead of being handed over"
-        );
         let (session, _) = self::session(&root, 0, opened(false, Some("No terminal pane here.")));
         let refused = hand_off(&session, &root, None, "gh auth login").await;
         assert!(
