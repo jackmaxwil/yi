@@ -84,9 +84,8 @@ pub const LACKS: [&str; 3] = [
     "These are scripting on a Mac",
 ];
 
-/// Why a client with no source of its own has nothing of `kind`, for the kinds whose data a
-/// host must send and does not ([`yd_core::reduce::state::Wire::served`]) or that only run on a
-/// Mac. None for a kind the wire or the host already feeds.
+/// Why a client with no source of its own has nothing of `kind`: a host that does not send it
+/// ([`yd_core::reduce::state::Wire::served`]), or a Mac-only kind. None when something feeds it.
 pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
     use PaneKind::*;
     let [host, editor, scripting] = LACKS;

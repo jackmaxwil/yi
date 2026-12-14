@@ -846,9 +846,8 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     Ok(())
 }
 
-/// Dies with Changes and Code under "The host does not send these yet" on a phone whose host
-/// sends them, and with Hosts pressable though no host sends it: All groups a panel by what the
-/// host serves this app, and what it does not is under a plain heading.
+/// Dies with Changes and Code listed as not sent on a phone whose host sends them, or Hosts
+/// pressable though no host sends it: All groups a panel by what the host serves this app.
 #[test]
 fn all_lists_as_missing_only_what_the_host_does_not_serve() -> Check {
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
