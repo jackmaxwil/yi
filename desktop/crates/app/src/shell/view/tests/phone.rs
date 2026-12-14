@@ -595,15 +595,8 @@ fn a_first_launch_bar_holds_the_defaults_this_host_offers() -> Check {
 /// Sets the bar's setting to `panels`, each used later than the one before.
 fn hold(runtime: &mut Runtime<Win>, panels: &'static [PaneKind]) {
     runtime.update(move |win, _| {
-        use yd_core::settings::store::{
-            SettingsMsg,
-            bar::{BAR, Bar},
-        };
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            let mut held = Bar::read(&hub.model.settings);
-            panels.iter().for_each(|kind| held.used(*kind));
-            let set = SettingsMsg::Set(yd_core::ids::SettingKey::new(BAR), Some(held.value()));
-            yd_core::msg::step(&mut hub.model, yd_core::msg::Msg::Settings(set));
+            crate::shell::view::scenes::hold(&mut hub.model, panels);
         }
     });
     rest(runtime);
