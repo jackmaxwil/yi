@@ -17,7 +17,7 @@ const PAD: (f32, f32) = (8.0, 4.0);
 
 type Sent = Rc<RefCell<Vec<SourceCmd>>>;
 
-fn view(win: &Win, _: &mut Cx<Win>) -> El {
+fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let Ok(hub) = win.hub.try_borrow() else {
         return col();
     };
@@ -27,10 +27,16 @@ fn view(win: &Win, _: &mut Cx<Win>) -> El {
         focused: true,
         edits: None,
     };
-    match pane.state::<Shells>().and_then(|s| s.tabs.first()) {
+    let body = match pane.state::<Shells>().and_then(|s| s.tabs.first()) {
         Some(shell) => surface(&pane, shell),
         None => col(),
-    }
+    };
+    let root = col().w_full().h_full().child(body);
+    rune_kit::root(root, crate::menu::command_box::layer(win, &hub, cx)).on_paste(
+        |win: &mut Win, text: &str, tx: &mut rune::Tx| {
+            super::paste(win, text, tx);
+        },
+    )
 }
 
 /// A surface in a window of `size`, its screen fed `bytes`, and every command it sends.
@@ -167,6 +173,83 @@ fn a_drag_selects_and_copy_takes_it() -> Result<(), Box<dyn Error>> {
     rt.frame(1.0 / 60.0);
     let copied = clipboard.text().map(|t| t.to_string());
     assert_eq!(copied.as_deref(), Some("line\nsecond"));
+    Ok(())
+}
+
+/// The rows of the open menu, top to bottom, by the command each runs.
+fn menu_rows(rt: &Runtime<Win>) -> Vec<String> {
+    let prefix = format!("{}.row.", crate::menu::context::KEY);
+    let rows = rt.elements().into_iter().filter(|e| !e.exiting);
+    let rows = rows.filter_map(|e| Some((e.key?.strip_prefix(&prefix)?.to_owned(), e.rect[1])));
+    let mut rows: Vec<(String, f32)> = rows.collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows.into_iter().map(|(row, _)| row).collect()
+}
+
+fn press_row(rt: &mut Runtime<Win>, row: &str) -> Result<(), Box<dyn Error>> {
+    let key = format!("{}.row.{row}", crate::menu::context::KEY);
+    let shown = rt.elements();
+    let found = shown
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()));
+    let [x, y, w, h] = found.ok_or_else(|| format!("no {key}"))?.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    Ok(())
+}
+
+/// Dies with a shell's menu on a selection leading with the thing rows, or with Copy and Paste
+/// that move nothing: Copy takes the selection, Paste sends the clipboard to the shell.
+#[test]
+fn a_shells_menu_leads_with_copy_and_paste() -> Result<(), Box<dyn Error>> {
+    let (mut rt, sent) = runtime((600.0, 400.0), b"first line\r\nsecond line\r\n")?;
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let (cw, ch) = cell();
+    let at = |col: f32, row: f32| (PAD.0 + col * cw + cw / 2.0, PAD.1 + row * ch + ch / 2.0);
+    let (x, y) = at(6.0, 0.0);
+    rt.pointer_down(x, y);
+    let (x, y) = at(5.0, 1.0);
+    rt.pointer_move(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let rows = menu_rows(&rt);
+    assert_eq!(
+        rows.get(..2),
+        Some(["selection.copy".to_owned(), "selection.paste".to_owned()].as_slice()),
+        "{rows:?}"
+    );
+    press_row(&mut rt, "selection.copy")?;
+    assert_eq!(
+        clipboard.text().map(|t| t.to_string()).as_deref(),
+        Some("line\nsecond")
+    );
+    clipboard.set_text("ls\n");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    sent.borrow_mut().clear();
+    press_row(&mut rt, "selection.paste")?;
+    let typed: Vec<u8> = sent
+        .borrow()
+        .iter()
+        .filter_map(|ask| match ask {
+            SourceCmd::Input(bytes) => Some(bytes.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(String::from_utf8_lossy(&typed).contains("ls"), "{typed:?}");
     Ok(())
 }
 

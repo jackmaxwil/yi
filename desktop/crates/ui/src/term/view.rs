@@ -14,7 +14,7 @@ use crate::pane::{PaneCx, Scene};
 use crate::term::keys;
 use crate::term::screen::{Cell, Palette, Selection, page};
 use crate::theme::look::CODE_LINE;
-use crate::win::{Win, dispatch};
+use crate::win::{Hub, Win, dispatch};
 use state::{FEED, Shell, Shells, Surface, Tab, lock};
 
 pub const SCENES: &[Scene] = &[];
@@ -225,17 +225,51 @@ pub fn send(win: &mut Win, feed: FeedId, ask: SourceCmd) {
     dispatch(win, Msg::Source(feed, ask));
 }
 
+/// The text selected on a surface, from the page scrolled back to when it is scrolled.
+fn selected_on(s: &Surface) -> Option<String> {
+    let sel = s.selection?;
+    let parser = lock(&s.parser);
+    Some(if s.back > 0 {
+        sel.text(page(parser.screen(), &lock(&s.lines), s.back).screen())
+    } else {
+        sel.text(parser.screen())
+    })
+}
+
+/// The text selected on the shell pane `pane` shows; None for no shell or no selection.
+pub fn selected(hub: &Hub, pane: PaneId) -> Option<String> {
+    let shells = hub.panes.get::<Shells>(Some(pane))?;
+    let Tab::Shell(feed) = shells.active else {
+        return None;
+    };
+    selected_on(&shells.shell(feed)?.surface)
+}
+
+/// The shell pane `pane` shows: None for a pane with no shells.
+pub fn shown_shell(hub: &Hub, pane: PaneId) -> Option<FeedId> {
+    match hub.panes.get::<Shells>(Some(pane))?.active {
+        Tab::Shell(feed) => Some(feed),
+        Tab::Agent => None,
+    }
+}
+
+/// Pastes the clipboard into the shell pane `pane` shows: it takes the keyboard, and the
+/// root's paste goes to the screen that has it.
+pub fn paste_into(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let feed = win
+        .hub
+        .try_borrow()
+        .ok()
+        .and_then(|hub| shown_shell(&hub, pane));
+    if let Some(feed) = feed {
+        tx.focus(screen_key(pane, feed), false);
+        tx.request_paste();
+    }
+}
+
 fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('c') {
-        let copied = with(win, pane, feed, |s| {
-            let sel = s.selection?;
-            let parser = lock(&s.parser);
-            Some(if s.back > 0 {
-                sel.text(page(parser.screen(), &lock(&s.lines), s.back).screen())
-            } else {
-                sel.text(parser.screen())
-            })
-        });
+        let copied = with(win, pane, feed, |s| selected_on(s));
         return match copied.flatten() {
             Some(text) => {
                 tx.copy(text);
