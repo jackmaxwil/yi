@@ -71,6 +71,7 @@ mod scratch;
 pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_files;
 pub mod session_tools;
 pub mod settings;
 mod show;

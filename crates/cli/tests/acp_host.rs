@@ -3659,6 +3659,7 @@ fn a_clients_plan_op_in_another_spelling_is_refused_unasked() -> TestResult {
             "{payload} was not refused unasked: {ask:?} {reply}"
         );
     }
+    prompt_until_idle(&mut client, "p1", &session, "hi")?;
     client.finish()?;
     let mut next = spawn(&dir, &flags)?;
     next.request("1", "initialize", json!({"protocolVersion": 2}))?;

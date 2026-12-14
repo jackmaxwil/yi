@@ -519,6 +519,7 @@ impl AcpState {
             }
             "session/close" => {
                 let id = Self::session_id(params)?;
+                self.reap_untyped(&id);
                 if self.building.contains_key(&id) {
                     self.settle(&id);
                 }
