@@ -1,6 +1,7 @@
 ---
 issue: Closes #3056
 shares: #3050 its phone tests and start.rs sit beside this stack's in separate functions; neither rewrites the other's
+shares: #3057 it adds host listing to hosts.rs and its own phone tests; this adds hosts::chip beside hosts::bar and touches neither
 cut: desktop/crates/panes/src/new_chat/view.rs | true => (Form::Pane, "Describe it, or paste an error", PHONE_GREETING), | the owner asked for a blank box on a phone, as an iOS message field is
 cut: desktop/crates/phone/src/root.rs | .child(hosts::bar(win, &hub)); | Hosts is the right end of the top row on a phone, not a row of its own
 cut: none desktop/crates/phone/src/root/tests.rs
