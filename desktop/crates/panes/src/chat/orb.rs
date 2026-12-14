@@ -134,9 +134,10 @@ fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32) -> Shape {
 pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>) -> Option<El> {
     let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
     // Incident: on a phone the keyboard, an approval card, the orb and the composer took
-    // every point of the transcript; while the keyboard is up the orb gives its row back.
+    // every point of the transcript; while the keyboard is up the orb and its loop go.
     let posed = narrow::of(hub, window).and_then(|one| one.insets);
     if posed.map_or_else(|| cx.keyboard_inset(), |(_, keyboard)| keyboard) > 0.0 {
+        LIT.with(|windows| windows.try_borrow_mut().map(|mut w| w.remove(&window)).ok());
         return None;
     }
     let still = cx.is_reduced_motion();

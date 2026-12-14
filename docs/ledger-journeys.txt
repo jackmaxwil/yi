@@ -975,4 +975,4 @@ daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_
 console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
 TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
 desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
-desktop app | `desktop/crates/app/src/shell/view/tests/touch.rs` (T0: with the keyboard up, a phone transcript keeps room above an approval card)
+desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room` (T0, `just check` inside `desktop/`)
