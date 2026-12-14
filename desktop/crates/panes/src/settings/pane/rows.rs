@@ -38,7 +38,7 @@ pub struct Look {
     /// and no scope switch.
     pub phone: bool,
     /// The shown thread's models, `(id, name)`.
-    pub models: Vec<(String, String)>,
+    pub models: std::rc::Rc<[(String, String)]>,
 }
 
 /// Asks Yi to run one engine verb; its answer redraws every engine row.
