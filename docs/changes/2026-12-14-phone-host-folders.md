@@ -1,4 +1,5 @@
 ---
+version: 0.1526.0
 issue: Closes #3020
 cut: none desktop/crates/panes/src/new_chat/view.rs
 cut: none desktop/crates/phone/src/start.rs
