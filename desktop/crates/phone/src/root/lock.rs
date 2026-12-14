@@ -96,10 +96,11 @@ pub fn active(win: &mut Win, active: bool, _: &mut Tx) {
     }
 }
 
-/// Whether an open app is inactive, so its screen is covered for the switcher's picture.
+/// Incident: a cover drawn while merely inactive stayed up after Allow Paste until a tap, as
+/// Rune's iOS host draws no frame on becoming active again; only the background covers now.
 pub fn covered(win: &Win) -> bool {
     let gate = win.local.get::<Gate>(None);
-    gate.is_some_and(|gate| gate.inactive && gate.lock == Lock::Open)
+    gate.is_some_and(|gate| gate.hidden_at.is_some() && gate.lock == Lock::Open)
 }
 
 /// Moves the app's last trip to the background `by` further into the past.

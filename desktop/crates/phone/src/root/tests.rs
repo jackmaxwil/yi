@@ -1018,21 +1018,21 @@ fn leave(runtime: &mut Runtime<Win>) {
 }
 
 #[test]
-fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+fn going_away_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
     let mut runtime = unlocked()?;
-    runtime.window_focus(false);
-    runtime.frame(TICK);
+    leave(&mut runtime);
     assert!(shows(&runtime, "phone.lock"));
     Ok(())
 }
 
-/// Dies with Face ID asked again after a system prompt: paste permission, a share sheet or a
+/// Dies with Face ID asked again or the lock drawn under a system prompt: paste permission or a
 /// banner makes the app inactive for a moment, which is not leaving it.
 #[test]
 fn a_system_prompt_over_the_app_leaves_it_open() -> Check {
     let mut runtime = unlocked()?;
     runtime.window_focus(false);
     runtime.frame(TICK);
+    assert!(!shows(&runtime, "phone.lock"), "covered under the prompt");
     runtime.window_focus(true);
     runtime.frame(TICK);
     assert!(runtime.user_presence().is_none(), "asked again");
