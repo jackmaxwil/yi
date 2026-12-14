@@ -3,6 +3,7 @@
 
 mod diff;
 mod host;
+mod machines;
 mod page;
 mod terminal;
 #[cfg(test)]
@@ -20,7 +21,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
-    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, REPORT, SourceCmd, WEB,
+    ASSETS, CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, REMOTE, REPORT,
+    SourceCmd, VMS, WEB,
 };
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
@@ -57,6 +59,9 @@ pub fn source(feed: FeedId) -> Option<Source> {
         DAEMONS => Some(host::daemons),
         LOGS => Some(host::logs),
         FOLDERS => Some(folders),
+        VMS => Some(machines::vms),
+        ASSETS => Some(machines::assets),
+        REMOTE => Some(machines::remote),
         feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
@@ -64,7 +69,7 @@ pub fn source(feed: FeedId) -> Option<Source> {
 
 /// The panels the far sources fill, each with the feed it reads: Code reads through Files, and
 /// Design through the page Browser shows. A phone's All lists every other panel as one it lacks.
-pub const SERVED: [(PaneKind, FeedId); 9] = [
+pub const SERVED: [(PaneKind, FeedId); 12] = [
     (PaneKind::Files, FILES),
     (PaneKind::Code, FILES),
     (PaneKind::Changes, CHANGES),
@@ -74,14 +79,23 @@ pub const SERVED: [(PaneKind, FeedId); 9] = [
     (PaneKind::Web, WEB),
     (PaneKind::Report, REPORT),
     (PaneKind::Design, WEB),
+    (PaneKind::Vms, VMS),
+    (PaneKind::Assets, ASSETS),
+    (PaneKind::Remote, REMOTE),
 ];
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
-pub const WATCHED: [(FeedId, PaneKind); 3] = [
+pub const WATCHED: [(FeedId, PaneKind); 6] = [
     (LOGS, PaneKind::Logs),
     (CONTAINERS, PaneKind::Containers),
     (DAEMONS, PaneKind::Daemons),
+    (VMS, PaneKind::Vms),
+    (ASSETS, PaneKind::Assets),
+    (REMOTE, PaneKind::Remote),
 ];
+
+/// The feeds the machines adapter fills, told which adapter answers as Desktop tells them.
+pub const MACHINES: [FeedId; 3] = [VMS, ASSETS, REMOTE];
 
 /// The host the far sources call, and the session whose folder they read.
 #[derive(Debug, Clone)]

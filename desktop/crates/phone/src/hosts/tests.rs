@@ -214,6 +214,7 @@ fn a_saved_host_is_joined_at_start_and_forgetting_it_opens_add_a_host() -> Check
             "the row says why, as the host did"
         );
     }
+    phone.press("phone.hosts.row.forge")?;
     phone.press("phone.hosts.forget.forge")?;
     let state_now = state(&phone.runtime)?;
     assert_eq!(
@@ -556,5 +557,117 @@ fn a_second_link_during_a_links_pairing_does_not_rename_the_first() -> Check {
         .as_ref()
         .map(|(_, named)| named.clone());
     assert_eq!(named.as_deref(), Some("forge"), "{:?}", shown(&phone));
+    Ok(())
+}
+
+/// The words of the element keyed `key`, or its label when it draws none itself.
+fn said(phone: &Phone, key: &str) -> String {
+    let shown = phone.runtime.elements();
+    let found = shown.iter().find(|e| e.key.as_deref() == Some(key));
+    found
+        .and_then(|e| e.text.clone().or_else(|| e.label.clone()))
+        .unwrap_or_default()
+}
+
+/// Dies with Hosts empty while the phone is joined to its own Mac (the owner's screenshot of
+/// 2026-12-14), the joined host not first, or its card without the Yi it runs and its work.
+#[test]
+fn hosts_lists_the_joined_host_first_with_its_yi_and_its_work() -> Check {
+    let dir = scratch("joined")?;
+    let (forge, _) = forge("relay.example:7421")?;
+    save(&dir, std::slice::from_ref(&forge))?;
+    let mut phone = Phone::start(crate::root::tests::ALLOWED)?;
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            dir.clone(),
+            None,
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+    });
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, state::Link::Up { .. })
+    })?;
+    phone.press("phone.hosts.open")?;
+    let [_, mac, _, tall] = phone.rect("phone.hosts.row.This Mac")?;
+    let [_, other, _, _] = phone.rect("phone.hosts.row.forge")?;
+    let [_, add, _, _] = phone.rect("phone.hosts.add")?;
+    assert!(
+        mac < other && other < add,
+        "joined, then paired, then Add: {mac} {other} {add}"
+    );
+    assert!(tall >= CARD, "a card a finger hits at a glance: {tall}");
+    let shown: Vec<String> = phone
+        .runtime
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.starts_with("Yi 0.") && t.ends_with("sessions in 0 folders")),
+        "{shown:?}"
+    );
+    assert_eq!(
+        said(&phone, "phone.hosts.back"),
+        "Sessions",
+        "as every other screen says it"
+    );
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let rows = hub
+        .model
+        .tables
+        .get(yd_core::feed::HOSTS)
+        .ok_or("no Hosts rows")?;
+    let names: Vec<_> = (0..rows.len())
+        .filter_map(|at| rows.get(at))
+        .map(|row| row.id.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["host:this Mac", "host:forge"],
+        "the Hosts panel lists them too"
+    );
+    Ok(())
+}
+
+/// Dies with a host that cannot be renamed or unpaired from its details, or a new name lost
+/// on the next start.
+#[test]
+fn a_hosts_details_rename_it_on_disk_and_unpair_it() -> Check {
+    let dir = scratch("detail")?;
+    let (forge, _) = forge("relay.example:7421")?;
+    save(&dir, std::slice::from_ref(&forge))?;
+    let mut phone = Phone::start(crate::root::tests::ALLOWED)?;
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            dir.clone(),
+            None,
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+    });
+    phone.press("phone.hosts.open")?;
+    phone.press("phone.hosts.info.forge")?;
+    let shown: Vec<String> = phone
+        .runtime
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(shown.iter().any(|t| t == "Never seen"), "{shown:?}");
+    phone.press("phone.hosts.name")?;
+    phone
+        .runtime
+        .key(KeyEvent::from(rune::Key::Text(" mini".into())));
+    phone.frame();
+    phone.press("phone.hosts.rename")?;
+    let names: Vec<String> = load(&dir).into_iter().map(|host| host.name).collect();
+    assert_eq!(names, ["forge mini"], "kept on disk");
+    phone.press("phone.hosts.forget.forge mini")?;
+    assert_eq!(load(&dir), [], "unpaired here");
     Ok(())
 }

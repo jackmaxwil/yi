@@ -814,3 +814,63 @@ fn a_phone_opens_browser_from_all_and_the_host_opens_the_page() -> Check {
     })?;
     Ok(())
 }
+
+/// Dies with VMs greyed on a phone, or its list not what a Mac's shows: no machine host until
+/// one is named in Settings, then the named adapter's rows.
+#[test]
+fn a_phone_lists_vms_as_the_macs_machines_adapter_does() -> Check {
+    use yd_core::command::tools::remote::NO_HOST;
+    use yd_core::feed::VMS;
+    use yd_core::ids::SettingKey;
+    use yd_core::settings::schema::SettingValue;
+    use yd_core::settings::store::SettingsMsg;
+
+    let at = files_project("vms")?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    // A phone held tall enough that All's every tile is on screen without a scroll.
+    app.set_viewport((390.0, 1400.0), 3.0);
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.vms")?;
+    until(&mut app, "VMs says no machine host is named", |model| {
+        model.tables.get(VMS).map(Table::status) == Some(&FeedStatus::Error(NO_HOST.to_owned()))
+    })?;
+    let recorded = Some(SettingValue::Text("recorded".into()));
+    let named = SettingsMsg::Set(SettingKey::fixed(yd_panes::remote::pane::ADAPTER), recorded);
+    dispatch(&mut app.state, Msg::Settings(named));
+    until(&mut app, "the recorded machines are listed", |model| {
+        !rows(model.tables.get(VMS)).is_empty()
+    })?;
+    Ok(())
+}
+
+/// Dies with Remote desktop greyed on a phone, its screen asked before the pane holds one ("no
+/// pane shows this page"), or the recorded machine's picture never drawn.
+#[test]
+fn a_phone_shows_the_recorded_machines_screen_in_remote_desktop() -> Check {
+    use yd_core::feed::REMOTE;
+    use yd_core::ids::SettingKey;
+    use yd_core::settings::schema::SettingValue;
+    use yd_core::settings::store::SettingsMsg;
+
+    let at = files_project("remote")?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    app.set_viewport((390.0, 1400.0), 3.0);
+    let recorded = Some(SettingValue::Text("recorded".into()));
+    let named = SettingsMsg::Set(SettingKey::fixed(yd_panes::remote::pane::ADAPTER), recorded);
+    dispatch(&mut app.state, Msg::Settings(named));
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.remote")?;
+    until(
+        &mut app,
+        "the recorded machine's screen is drawn",
+        |model| {
+            let table = model.tables.get(REMOTE);
+            table.map(Table::status) == Some(&FeedStatus::Live) && !rows(table).is_empty()
+        },
+    )?;
+    Ok(())
+}
