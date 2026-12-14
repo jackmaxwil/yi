@@ -3,6 +3,7 @@
 use yi_types::message::{AgentMessage, Attribution, Content, HostSource, StopReason, UserContent};
 pub use yi_types::notice::Level;
 
+use crate::ids::AgentId;
 use crate::reduce::turns::{Body, Message};
 
 /// One block of what was said, as a pane draws it.
@@ -81,6 +82,14 @@ impl Message {
             }
             _ => None,
         }
+    }
+
+    /// The child whose ending this message is the host's word on, which its own row says.
+    pub fn told_end(&self) -> Option<AgentId> {
+        let Body::Message(body) = &self.body else {
+            return None;
+        };
+        crate::reduce::agents::told(body).map(|(_, id, _)| id)
     }
 
     /// What the message says; none for a kind no pane shows, a tool's result among them.

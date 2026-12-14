@@ -193,11 +193,12 @@ fn the_queue_shows_its_second_ask() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn an_allowed_ask_folds_to_a_receipt_under_its_step() -> Result<(), Box<dyn Error>> {
+fn an_allowed_ask_folds_into_its_step() -> Result<(), Box<dyn Error>> {
     let rt = draw(scenes::allowed, (600.0, 600.0))?;
     let tree = rt.elements();
     assert!(has(&tree, "echo one > one.txt"), "the step is missing");
-    assert!(has(&tree, "Allowed"), "no receipt: {}", texts(&tree));
+    // The recording answers at once: nobody waited, so no receipt says so.
+    assert!(!has(&tree, "Allowed"), "{}", texts(&tree));
     assert!(
         !has(&tree, "Run a command"),
         "the answered card is still drawn"

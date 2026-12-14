@@ -646,7 +646,7 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
             row()
                 .w_full()
                 .justify_center()
-                .child(crate::chat::orb::mark(tokens, crate::chat::orb::SIDE)),
+                .child(crate::chat::orb::mark(tokens, crate::chat::orb::SIDE, 1.0)),
         )
         .child(
             text("What are we working on?")

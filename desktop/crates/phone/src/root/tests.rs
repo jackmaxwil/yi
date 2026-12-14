@@ -242,9 +242,7 @@ fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>
     let row = format!("shell.thread.{thread}.sidebar-row");
     // The narrow view is zoomed: its points are the window's over the zoom.
     let k = phone.runtime.zoom();
-    // The hosts row heads the list, so it is what sits under the notch.
-    let [_, top, _, _] = phone.rect("phone.hosts.open")?;
-    let [_, _, wide, _] = phone.rect("narrow.threads")?;
+    let [_, top, wide, _] = phone.rect("narrow.threads")?;
     assert!(
         (top - INSETS[0] / k).abs() < 0.01 && (wide - SIZE.0 / k).abs() < 0.01,
         "the list is under the notch and across the window: {top} {wide}"
@@ -451,6 +449,30 @@ fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
     Ok(())
 }
 
+/// Dies with no bar under the list the app opens on, then under New chat: the bar is the phone
+/// shell's, under every screen.
+#[test]
+fn the_bar_is_under_the_list_and_new_chat() -> Check {
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
+    phone.answer(Ok(()))?;
+    phone.rect("new-chat.composer.input")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under New chat")?;
+    phone.press("phone.back")?;
+    phone.rect("narrow.threads")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under the list")?;
+    Ok(())
+}
+
 #[test]
 fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let mut runtime = Runtime::new(init(), view, (720.0, 1000.0), Env::new(true, 2.0));
@@ -604,14 +626,33 @@ fn fresh(phone: &Phone) -> Result<bool, Box<dyn Error>> {
 
 /// A session of 207 recorded lines, many tool calls: the conversation is longer than a phone.
 const LONG: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
+/// The steps after the fourth opened in place, so the conversation is longer than the grid's
+/// pane at its floor below the row the reader keeps.
+const OPENED: [&str; 3] = ["t6", "t7", "t8"];
 
 /// The long conversation opened in a phone's window, settled on its newest line.
 fn long() -> Result<Runtime<Win>, Box<dyn Error>> {
+    long_with(&[])
+}
+
+/// [`long`] with the steps `opened` opened in place.
+fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut win = init();
     yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LONG)?;
     let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
     let id = LONG.get(at..at + 36).ok_or("short id")?;
     shown::show(&mut win, ThreadId::new(id));
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        let chats: Vec<PaneId> = hub.model.grid.panes.iter().map(|pane| pane.id).collect();
+        for pane in chats {
+            if let Some(chat) = hub.panes.get_mut::<yd_panes::chat::pane::Chat>(Some(pane)) {
+                let open = opened
+                    .iter()
+                    .map(|id| yd_core::reduce::turns::CallId::new(*id));
+                chat.steps = open.collect();
+            }
+        }
+    }
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);
@@ -662,7 +703,7 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
         "a conversation opens on its newest line"
     );
     let end = offset(&runtime)?;
-    runtime.wheel(x + w / 2.0, y + h / 2.0, 150.0);
+    runtime.wheel(x + w / 2.0, y + h / 2.0, end / 2.0);
     frames(&mut runtime, SIZE);
     let read = offset(&runtime)?;
     assert!(
@@ -706,7 +747,7 @@ fn steps(runtime: &Runtime<Win>) -> Result<Vec<(String, f32)>, Box<dyn Error>> {
 /// the same offset puts the row read wholly off the top of the grid's pane.
 #[test]
 fn a_resize_across_the_floor_keeps_the_row_read_at_the_top() -> Check {
-    let mut runtime = long()?;
+    let mut runtime = long_with(&OPENED)?;
     // Read with the keyboard up, as the reply is being written: the conversation is a strip.
     runtime.set_keyboard_inset(336.0);
     frames(&mut runtime, SIZE);
@@ -912,6 +953,15 @@ fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
     );
     phone.runtime.key(KeyEvent::from(Key::Enter));
     phone.answer(Err(UserPresenceError::Cancelled))?;
+    phone.runtime.key(KeyEvent {
+        key: Key::Command('n'),
+        mods: rune::Mods {
+            cmd: true,
+            ..rune::Mods::default()
+        },
+    });
+    phone.frame();
+    assert!(!fresh(&phone)?, "a locked shortcut cannot open New chat");
     phone.rect("phone.unlock")?;
     phone.press("phone.unlock")?;
     phone.answer(Err(UserPresenceError::Failed("Face not recognized".into())))?;

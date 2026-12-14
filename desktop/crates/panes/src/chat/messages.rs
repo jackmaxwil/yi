@@ -432,6 +432,10 @@ impl Frame<'_> {
                 out.push(waits::watched(self.tokens, &key, &watch));
                 continue;
             }
+            let ended = message.told_end();
+            if ended.is_some_and(|id| self.thread.agents.iter().any(|agent| agent.id == id)) {
+                continue;
+            }
             if let Some(notice) = message.notice() {
                 plan.said(self, &mut steps);
                 flush(&mut steps, out);
