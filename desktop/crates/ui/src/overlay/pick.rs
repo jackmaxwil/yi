@@ -99,8 +99,8 @@ fn thread_row(hub: &Hub, key: &str) -> Option<Thing> {
     Some(Thing::at(&hub.model, thread.address().ok()?))
 }
 
-/// A project's header in the sidebar, `shell.group.<folder name>.sidebar-label`: the folder its
-/// newest thread runs in.
+/// Invariant: the sidebar groups threads by folder name, so one project header stands for every
+/// folder of that name, and its menu acts on the folder the group's newest thread runs in.
 fn project_label(hub: &Hub, key: &str) -> Option<Thing> {
     let name = key
         .strip_prefix("shell.group.")?
