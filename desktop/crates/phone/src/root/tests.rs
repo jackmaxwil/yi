@@ -463,16 +463,15 @@ fn the_bar_is_under_the_list_and_new_chat() -> Check {
         heard: channel().1,
     };
     phone.answer(Ok(()))?;
-    phone.rect("narrow.threads")?;
-    phone
-        .rect("narrow.bar.chat")
-        .map_err(|_| "no bar under the list")?;
-    phone.press("shell.new")?;
-    phone.frame();
     phone.rect("new-chat.composer.input")?;
     phone
         .rect("narrow.bar.chat")
         .map_err(|_| "no bar under New chat")?;
+    phone.press("phone.back")?;
+    phone.rect("narrow.threads")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under the list")?;
     Ok(())
 }
 
