@@ -1,4 +1,6 @@
 ---
+version: 0.1485.0
+decisions: D884
 issue: Closes #2910
 raise: crate runtime +333, crate tui +238, tests +480
 growth: +571 the answer projection: runtime +333 (session/projection.rs, which records candidate, unchanged and revised outcomes, and the shared draft hold in answer.rs) and tui +238 (app/projection.rs, the held tail answer in commit.rs, history.rs and transcript.rs). Weighed for deletion and cut: the move of render.rs's screen clear into reflow.rs, dropped because #2920 owns that helper, and the headless branch of the frame's commit drain, which is drain_commits already
