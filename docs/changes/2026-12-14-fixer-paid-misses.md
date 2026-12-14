@@ -1,6 +1,7 @@
 ---
 issue: Refs #2754
 cut: none scripts/pr_autofix.py
+shares: #3002 it moves a gate fix's end and its slow waits in pr_autofix.py; this adds the desktop lane's base check and a rules_note pattern elsewhere in it
 decision: the autofixer's scratch lives under `fx` beside the checkout, not `autofix-tmp`, so a socket a desktop test binds in the clone's target/ fits Linux's 107-byte path; a desktop lane red whose stopped test binary fails the same tests at the base in the worker is handed off at $0 naming them, since `cargo test` runs nothing after that binary; and a guardrail row that names its script, as a crash with no FAIL row of its own does, hands the turn that guardrail's rule | from 2026-12-10 to 2026-12-13 four fixes were paid and left their PR red: #2867's three ($2.31) began each attempt at `yi-desktop`'s quit test, whose socket path in the fixer's clone was 111 bytes, red at every head and at main in the worker alone, which hid the PR's own red behind it; #2896's ($1.05) lost its first turn in 16 s to the 64,500-token Opus limit (#2882 since) and met a crashed `check_scan.py` row that carried no rule | rename `fx` back to `autofix-tmp` in autofix.yml, and drop `stopped_at_base` and its call in `lane_failures`, and the script-path form in `rules_note`'s pattern
 ---
 The autofixer stops paying for a desktop test that only its own runner fails, and stops hiding a pull request's real failure behind it.
