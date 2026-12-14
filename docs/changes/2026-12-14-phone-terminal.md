@@ -1,0 +1,18 @@
+---
+issue: Closes #3016
+cut: desktop/crates/panes/src/terminal/states.rs | "Open a new tab with + to try again.", | a failed or ended shell carries a Start a new shell button instead of sending the reader to find a +
+---
+The phone's Terminal starts, restarts and types like a phone app (the owner's simulator session
+of 2026-12-13).
+
+- Terminal stays in the phone's bar in a session that has run no command: the phone starts a
+  shell on the host from any session, so its button no longer comes and goes.
+- A shell that ended, or could not start, says so and offers a button that starts another, on a
+  phone and a Mac alike, instead of telling the reader to open a new tab with `+`. A state's
+  source line reads in the body font, not code.
+- A start the host refuses is tried once more on its own before its error shows; a second
+  refusal is said.
+- Opening the Terminal tab lands on a live shell: a live one is attached to again, and one that
+  died is hung up and replaced with no press.
+- A tap on the shell raises the iPhone's keyboard, and a row of keys over it gives what the
+  keyboard lacks: Esc, Tab, the arrows, `|`, `~`, `/` and a held Ctrl.
