@@ -91,8 +91,8 @@ pub static MONITOR: Icon = line_icon!(
     "monitor",
     r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#
 );
-static PULSE: Icon = line_icon!("pulse", r#"<path d="M3 12h4l3-7 4 14 3-7h4"/>"#);
-static DROP: Icon = line_icon!(
+pub static PULSE: Icon = line_icon!("pulse", r#"<path d="M3 12h4l3-7 4 14 3-7h4"/>"#);
+pub static DROP: Icon = line_icon!(
     "drop",
     r#"<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>"#
 );
