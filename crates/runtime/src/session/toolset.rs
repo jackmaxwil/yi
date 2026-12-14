@@ -74,7 +74,7 @@ impl AgentSession {
     ) -> impl Iterator<Item = Arc<dyn yi_loop::AgentTool>> {
         let cwd = (self.tool_cwd.lock().ok()).and_then(|slot| slot.clone());
         let (cwd, permission) = (cwd.unwrap_or_default(), self.permission_broker());
-        let spills = self.spills.lock().ok().and_then(|dir| dir.clone());
+        let spills = self.shared.spills.lock().ok().and_then(|dir| dir.clone());
         let selector = self.selector.lock().ok().and_then(|slot| slot.clone());
         let (rules, wall, store) = (self.rules_engine(), self.wall(), self.store_handle());
         let (shared, ext) = (Arc::clone(&self.shared), self.ext_hook());

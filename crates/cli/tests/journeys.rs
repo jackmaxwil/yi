@@ -180,6 +180,49 @@ fn write_script(
     Ok(script.display().to_string())
 }
 
+/// Dies with a correction that never replaces the earlier candidate in the real binary: the
+/// session must hold one candidate and one revised projection.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_plain_text_correction_records_one_candidate_and_one_revision() -> TestResult {
+    let journey = Journey::new("answer-reconcile")?;
+    let cassette = journey.root.join("answer.jsonl");
+    std::fs::write(
+        &cassette,
+        concat!(
+            r#"{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"todo","arguments":{"op":"init","items":["write the note"]}}],"api":"faux","provider":"faux","model":"faux-1","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse","timestamp":0}"#,
+            "\n",
+            r#"{"role":"assistant","content":[{"type":"text","text":"The count is 336."}],"api":"faux","provider":"faux","model":"faux-1","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":0}"#,
+            "\n",
+            r#"{"role":"assistant","content":[{"type":"toolCall","id":"t3","name":"todo","arguments":{"op":"done","label":"write the note","evidence":"`true` exit 0"}}],"api":"faux","provider":"faux","model":"faux-1","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse","timestamp":0}"#,
+            "\n",
+            r#"{"role":"assistant","content":[{"type":"toolCall","id":"t4","name":"answer","arguments":{"summary":"The count is 356.","text":"The count is 356."}}],"api":"faux","provider":"faux","model":"faux-1","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse","timestamp":0}"#,
+        ),
+    )?;
+    let path = cassette.to_string_lossy();
+    let output = succeeded(
+        &journey.yi(&["ask", "--faux", &path, "--yolo", "check the count"])?,
+        "the corrected ask",
+    )?;
+    assert!(output.contains("356"), "{output}");
+    let stored = first_session_file(&journey.root.join("home/sessions"))?;
+    let mut outcomes = Vec::new();
+    for line in std::fs::read_to_string(stored)?.lines() {
+        let entry: Value = serde_json::from_str(line)?;
+        if entry["message"]["customType"] == "answer_projection" {
+            outcomes.push(
+                entry["message"]["details"]["outcome"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            );
+        }
+    }
+    assert_eq!(outcomes, vec!["candidate", "revised"]);
+    journey.reclaim();
+    Ok(())
+}
+
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn a_red_goal_check_refuses_the_completion_claim_and_the_plan_surface_mints_no_principal()
