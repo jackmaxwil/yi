@@ -993,3 +993,6 @@ desktop app | `root::tests::a_failed_check_is_asked_again_once_on_coming_back` (
 desktop app | `root::tests::all::every_panel_the_host_serves_is_a_tile_on_all` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::all::all_reads_the_host_feeds_its_tiles_speak_for` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::all::an_empty_ipython_runs_code_to_start_its_kernel` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::folders::the_folder_chip_opens_an_ios_menu_of_six_folders` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_long_draft_grows_new_chats_box_to_two_fifths_of_the_room` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::hosts_is_the_right_end_of_new_chats_top_row_and_the_lists_heading` (T0, `just check` inside `desktop/`)
