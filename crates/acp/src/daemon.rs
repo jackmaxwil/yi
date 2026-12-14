@@ -14,6 +14,8 @@ use crate::method::params_of;
 use yi_types::acp_method::AcpPinParams;
 
 mod client;
+pub(crate) use client::{error_frame, result_frame};
+mod feed;
 pub(crate) mod handover;
 mod host;
 mod lend;
@@ -280,14 +282,9 @@ pub(crate) struct Supervisor {
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
     peers: Option<peer::Peers>,
+    shared: feed::Shared,
     pushes: push::Pushes,
     terminals: pty::Terminals,
-}
-pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
-}
-pub(crate) fn result_frame(id: Value, result: Value) -> String {
-    crate::update::result_envelope(id, result).to_string()
 }
 
 impl Supervisor {
@@ -532,6 +529,7 @@ impl Supervisor {
                 self.push_request(client, id, &method, &frame);
             }
             method if self.pty(client, id.as_ref(), method, &frame) => {}
+            verb if feed::VERBS.contains(&verb) => self.feed(client, id, &method, &frame),
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
@@ -581,9 +579,7 @@ impl Supervisor {
                     self.relay_notification(root, session_id, to, line);
                 }
             }
-            Input::WorkerReply(root, frame) => {
-                self.forward_response_to_worker(&root, frame).await;
-            }
+            Input::WorkerReply(root, frame) => self.forward_response_to_worker(&root, frame).await,
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
                     self.swap_exited(&root).await;
@@ -934,6 +930,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
             input: input_tx.clone(),
@@ -1072,6 +1069,7 @@ mod tests {
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
             input,

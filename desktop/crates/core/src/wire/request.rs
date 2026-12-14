@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 
-use crate::ids::{AgentId, EntryId, ThreadId};
+use crate::ids::{AgentId, EntryId, FeedId, ThreadId};
+use crate::row::Rows;
 
 /// The id a request carries and its answer echoes. This app's own are numbers, in the order
 /// sent; a recording may hold any JSON, kept as its text.
@@ -102,6 +103,25 @@ pub const PAGE_CLOSE: &str = yi_types::acp_page::PAGE_CLOSE_METHOD;
 /// The notification a host page's frames, addresses and end come in.
 pub const PAGE: &str = yi_types::acp_page::PAGE_METHOD;
 pub use yi_types::acp_page::MAX_HTML;
+pub const FEED_PUT: &str = yi_types::acp_feed::FEED_PUT_METHOD;
+pub const FEED_GET: &str = yi_types::acp_feed::FEED_GET_METHOD;
+/// The notification a client hears when Desktop on its host puts a shared feed's rows.
+pub const FEED: &str = yi_types::acp_feed::FEED_METHOD;
+pub use yi_types::acp_feed::{AcpFeed, FEED_PUT_EVERY_MS};
+
+/// `_yi/feed_put`'s params: a shared feed's rows, each as Desktop's row serializes.
+pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
+    let rows = (0..table.len()).filter_map(|at| table.get(at));
+    let rows = rows
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .collect();
+    let put = AcpFeed {
+        feed: feed.source.to_owned(),
+        rows,
+        ..AcpFeed::default()
+    };
+    serde_json::to_value(put).unwrap_or_default()
+}
 /// A session folder's commits a page at a time, or one's patch.
 pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
 pub use yi_types::lane::CommitsResult;

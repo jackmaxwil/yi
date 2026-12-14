@@ -96,6 +96,8 @@ pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
             Some(served) if served.contains(&kind) => None,
             _ => Some(host),
         },
+        // Desktop on the host puts these on its daemon for a far client to read.
+        LanguageServers | Debugger | Plugins if served.is_some_and(|s| s.contains(&kind)) => None,
         LanguageServers | Debugger => Some(editor),
         Plugins | PluginKit | Script => Some(scripting),
         // A shell starts on the host from any session, so Terminal is never wanting.

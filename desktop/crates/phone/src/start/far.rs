@@ -5,6 +5,7 @@ mod diff;
 mod host;
 mod machines;
 mod page;
+mod shared;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -21,8 +22,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
-    ASSETS, CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, REMOTE, REPORT,
-    SourceCmd, VMS, WEB,
+    ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FOLDERS, FeedEvent, FeedStatus, LSP,
+    REMOTE, REPORT, SourceCmd, VMS, WEB,
 };
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
@@ -34,6 +35,7 @@ use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{
     BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, READ,
 };
+use yd_panes::script_pane::pane::library::FEED as PLUGINS;
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 use yd_sources::git::commits::{self, Commits, of_host};
 use yd_ui::screen::surface::Screen;
@@ -62,6 +64,7 @@ pub fn source(feed: FeedId) -> Option<Source> {
         VMS => Some(machines::vms),
         ASSETS => Some(machines::assets),
         REMOTE => Some(machines::remote),
+        LSP | DEBUGGER | PLUGINS => Some(shared::shared),
         feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
@@ -69,7 +72,7 @@ pub fn source(feed: FeedId) -> Option<Source> {
 
 /// The panels the far sources fill, each with the feed it reads: Code reads through Files, and
 /// Design through the page Browser shows. A phone's All lists every other panel as one it lacks.
-pub const SERVED: [(PaneKind, FeedId); 12] = [
+pub const SERVED: [(PaneKind, FeedId); 15] = [
     (PaneKind::Files, FILES),
     (PaneKind::Code, FILES),
     (PaneKind::Changes, CHANGES),
@@ -82,6 +85,9 @@ pub const SERVED: [(PaneKind, FeedId); 12] = [
     (PaneKind::Vms, VMS),
     (PaneKind::Assets, ASSETS),
     (PaneKind::Remote, REMOTE),
+    (PaneKind::LanguageServers, LSP),
+    (PaneKind::Debugger, DEBUGGER),
+    (PaneKind::Plugins, PLUGINS),
 ];
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.

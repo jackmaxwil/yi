@@ -12,16 +12,18 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
-use yd_core::feed::{FeedEvent, FeedStatus, REMOTE, SourceCmd, TERMINAL, WEB};
+use yd_core::feed::{DEBUGGER, FeedEvent, FeedStatus, LSP, REMOTE, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
 use yd_core::ids::{FeedId, SettingKey};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::CANCEL_ASKS;
+use yd_core::row::Rows;
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
 use yd_core::wire::client::{Client, Clock, Config, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
+use yd_core::wire::request::{FEED_PUT, FEED_PUT_EVERY_MS, feed_put};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::browser::{self, Chrome};
 use yd_sources::machines;
@@ -74,6 +76,8 @@ pub struct Running {
     inbox: Sender,
     clock: Clock,
     hub: Weak<RefCell<Hub>>,
+    /// Each shared feed's table version last put on the daemon, and when.
+    shared: HashMap<FeedId, (u64, Instant)>,
 }
 
 /// Where the hub keeps the running app, so the sink, `poll` and quitting share it.
@@ -349,6 +353,42 @@ fn join_within(mut threads: Vec<JoinHandle<Option<()>>>, grace: Duration) -> usi
     }
 }
 
+/// The feeds Desktop puts on its daemon for a paired phone, which has no editor or plugins.
+const SHARED: [FeedId; 3] = [LSP, DEBUGGER, yd_panes::script_pane::pane::library::FEED];
+
+/// Puts each shared feed's rows on the daemon when its table changed, at most once per
+/// `FEED_PUT_EVERY_MS`, the daemon's own limit; a change inside it is put when the wait ends.
+pub fn share(win: &Win, tx: &mut rune::Tx) {
+    let (Some(run), Ok(hub)) = (running(win), win.hub.try_borrow()) else {
+        return;
+    };
+    let Ok(mut run) = run.try_borrow_mut() else {
+        return;
+    };
+    let (now, every) = (Instant::now(), Duration::from_millis(FEED_PUT_EVERY_MS));
+    for feed in SHARED {
+        let Some(table) = hub.model.tables.get(feed) else {
+            continue;
+        };
+        let last = run.shared.get(&feed).copied();
+        if last.is_some_and(|(version, _)| version == table.version()) {
+            continue;
+        }
+        if let Some(wait) = last.and_then(|(_, at)| every.checked_sub(now.duration_since(at))) {
+            tx.wake_after(wait);
+            continue;
+        }
+        let put = feed_put(feed, table);
+        let sent = run
+            .client
+            .as_ref()
+            .map(|client| client.asker().notify(FEED_PUT, put));
+        if matches!(sent, Some(Ok(()))) {
+            run.shared.insert(feed, (table.version(), now));
+        }
+    }
+}
+
 fn running(win: &Win) -> Option<Rc<RefCell<Running>>> {
     let hub = win.hub.try_borrow().ok()?;
     hub.panes.get::<Started>(None)?.0.clone()
@@ -364,6 +404,7 @@ impl Running {
             inbox,
             clock,
             hub,
+            shared: HashMap::new(),
         }
     }
 
