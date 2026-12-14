@@ -284,6 +284,13 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .fill(colour(hub.model.tokens.window))
         .on_secondary_press_local(yd_ui::menu::context::press)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
+        .children(lock::covered(win).then(|| {
+            // Over the app, not in its place: the app under it keeps its focus.
+            let cover = col().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+            cover
+                .fill(colour(hub.model.tokens.window))
+                .child(lock::view(win, &hub))
+        }))
 }
 
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords

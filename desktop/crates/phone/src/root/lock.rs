@@ -1,5 +1,7 @@
 //! Until a face or the passcode opens it, the window shows only the lock, so nothing can be
-//! typed, pressed or sent. It shuts as the app opens and stops being active (the switcher too).
+//! typed, pressed or sent. It shuts as the app opens and after a background past a grace.
+
+use std::time::{Duration, Instant};
 
 use rune::{El, Tx, UserPresenceError, UserPresenceOptions, col, row, text};
 use yd_ui::theme::look::{BODY, colour};
@@ -29,7 +31,12 @@ struct Gate {
     up: Option<u64>,
     /// The app is inactive (Rune's window focus): the system cancels a check asked before it.
     inactive: bool,
+    /// When the app last went to the background, while it is there.
+    hidden_at: Option<Instant>,
 }
+
+/// How long an open app may sit in the background and come back still open.
+pub const GRACE: Duration = Duration::from_secs(30);
 
 /// Whether the window may show the app. A window that never set its lock is shut.
 pub fn open(win: &Win) -> bool {
@@ -59,23 +66,47 @@ pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
     asks
 }
 
-/// `App::on_visibility`: going away shuts the lock, and an answer still to come counts for
-/// nothing, so coming back asks again.
+/// `App::on_visibility`: an open app shuts once it was away past [`GRACE`]; one not open
+/// shuts as it goes, so an answer still to come counts for nothing and coming back asks again.
 pub fn away(win: &mut Win, visible: bool, _: &mut Tx) {
-    if let (false, Some(gate)) = (visible, win.local.get_mut::<Gate>(None)) {
+    let Some(gate) = win.local.get_mut::<Gate>(None) else {
+        return;
+    };
+    if !visible {
+        gate.hidden_at = Some(Instant::now());
+        if gate.lock != Lock::Open {
+            gate.lock = Lock::Due;
+        }
+        return;
+    }
+    let long = gate
+        .hidden_at
+        .take()
+        .is_some_and(|at| at.elapsed() >= GRACE);
+    if long {
         gate.lock = Lock::Due;
     }
 }
 
-/// `App::on_focus`, which Rune calls as iOS makes the app inactive or active: an open app
-/// shuts. A check that is up stays, since its own sheet makes the app inactive.
+/// `App::on_focus`, which Rune calls as iOS makes the app inactive or active. Inactive is not
+/// away: a system prompt or the switcher only covers the app, and the lock keeps its state.
 pub fn active(win: &mut Win, active: bool, _: &mut Tx) {
-    let Some(gate) = win.local.get_mut::<Gate>(None) else {
-        return;
-    };
-    gate.inactive = !active;
-    if !active && gate.lock == Lock::Open {
-        gate.lock = Lock::Due;
+    if let Some(gate) = win.local.get_mut::<Gate>(None) {
+        gate.inactive = !active;
+    }
+}
+
+/// Whether an open app is inactive, so its screen is covered for the switcher's picture.
+pub fn covered(win: &Win) -> bool {
+    let gate = win.local.get::<Gate>(None);
+    gate.is_some_and(|gate| gate.inactive && gate.lock == Lock::Open)
+}
+
+/// Moves the app's last trip to the background `by` further into the past.
+#[cfg(test)]
+pub fn age(win: &mut Win, by: Duration) {
+    if let Some(gate) = win.local.get_mut::<Gate>(None) {
+        gate.hidden_at = gate.hidden_at.and_then(|at| at.checked_sub(by));
     }
 }
 
