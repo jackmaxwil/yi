@@ -56,11 +56,6 @@ def holder(snap, pr):
     return lambda reviewed, head: snap.get("holds", number, base, reviewed, head, also=(snap.merged,))
 
 
-def tier():
-    """What a lens launch runs on, as `pr_review.read_pr` asks it: the model, the thinking and the ask path."""
-    return f"{os.environ.get('YI_REVIEW_MODEL') or ''}/{r.REVIEW_THINKING}/{r.ask_path()}"
-
-
 def review_acts(snap, number, swept=None):
     """`pr_review.cmd_review` on PR `number`: skip, a cap notice, a twin still standing, or a round with the lenses it asks,
     after the sweep's note when the sweep chose head `swept` as its review job failed (`pr_review.moved`)."""
@@ -175,7 +170,7 @@ def rendered(acts, repo, call=("review", 0)):
             elif act.kind == "round":
                 plan = act.what
                 rows.append(("round", f"#{number}", f"edit of comment {plan['edit']} on {head[:10]}" if plan["edit"] else f"new round on {head[:10]}"))
-                rows += [("launch", f"#{number} {lens} lens", f"{head[:10]} {tier()}") for lens in plan["lenses"]]
+                rows += [("launch", f"#{number} {lens} lens", f"{head[:10]} {r.ask_path()}") for lens in plan["lenses"]]
     code = exit_of(acts, call)
     return rows + ([("exit", "call", str(code))] if code is not None else [])
 
@@ -183,8 +178,8 @@ def rendered(acts, repo, call=("review", 0)):
 def live_writes(replay, posted=None):
     """The tick's writes, lens launches and exit on the tape, in `rendered`'s shape: a round is a new comment, an edit of
     the comment it finishes, or a void. What only a round's answers or the forge's refusals decide is left out (a
-    refuter's launch, the undraft after a round, a round posted beside an edit the forge refused), as is a write retried
-    with the same bytes. `posted` collects each new round's findings by PR, which `compare` reads."""
+    refuter's launch, a lens's model and its relaunch on the fallback model, the undraft after a round, a round posted
+    beside an edit the forge refused), as is a write retried with the same bytes. `posted` collects each new round's findings by PR, which `compare` reads."""
     rows, rounds, posted = [], set(), {} if posted is None else posted
     for row in replay.rows:
         command = row["command"]
@@ -193,8 +188,9 @@ def live_writes(replay, posted=None):
             continue
         if row["seam"] == "ask":
             got = row["launch"]
-            if got.get("what", "").endswith(" lens"):
-                rows.append(("launch", f"#{got.get('pr')} {got['what']}", f"{got.get('head', '')[:10]} {got.get('model')}/{got.get('thinking')}/{got.get('path')}"))
+            found = ("launch", f"#{got.get('pr')} {got.get('what', '')}", f"{got.get('head', '')[:10]} {got.get('path')}")
+            if found[1].endswith(" lens") and found not in rows:
+                rows.append(found)
             continue
         if row["seam"] != "fgj" or command[1:2] != ["api"] or "-X" not in command or command[command.index("-X") + 1] == "GET":
             continue
@@ -269,6 +265,8 @@ def compare(path, call):
             elif ours.startswith("new") and theirs.startswith("edit") and not r.same_findings(posted.get(who, []), {"findings": plans[who]["was"]}):
                 verdict = "explained: answers"
         shown, verdict = shadow.cells(at, ours, theirs, verdict, rows, act, (told or [""])[-1])
+        if verdict == "unread" and theirs is None:
+            shown[1] = shadow.clip(f"unread: {lacking.get(who) or lacking.get('#0')}")
         rows.append([who, heads.get(who, ""), *shown, verdict])
     for who, what in lacking.items():
         if who not in {row[0] for row in rows}:
@@ -309,6 +307,8 @@ def bench(specs, stub=True):
             heads[n] = sh("rev-parse", "HEAD")
             # A body that passes intake, so a round on it can read clean and the draft leave draft after it.
             body = "".join(f"## {title}\n\nNone: a selfcheck's bench.\n\n" for title in REQUIRED)
+            # Incident: this quoted line in a body, once taped, broke the listing's JSON and left every round unread.
+            body += 'and then gave the keys: "Tab, enter, and right arrow are accepted"\n'
             pulls[n] = {"number": n, "title": f"{r.DRAFT if spec.get('draft') else ''}PR {n}", "body": body, "state": "open", "base": {"ref": "main"},
                         "head": {"sha": heads[n], "ref": f"t{n}", "repo": {"full_name": repo}}}
             notes[n] = spec.get("notes", lambda sha: [])(heads[n])
@@ -418,6 +418,26 @@ def bench_compared(tapes):
         if verdict != "differed" or not any(row[4] == "differed: first" and row[2] == "absent" for row in rows):
             bad.append(f"{name} dropped from the tape read {verdict}: {rows}"[:600])
         planted.unlink()
+    # A lens relaunched on the fallback model after the first refused is the provider's answer, not a second decision.
+    relaunched = []
+    for line in lines:
+        row = json.loads(line)
+        if row["seam"] == "ask" and row["launch"]["what"].endswith(" lens"):
+            first = {**row, "launch": {**row["launch"], "model": "antigravity/primary", "thinking": "xhigh"}}
+            relaunched += [json.dumps(first), json.dumps({**row, "launch": {**row["launch"], "model": "openrouter/fallback", "thinking": ""}})]
+        else:
+            relaunched.append(line)
+    planted = tmp_copy(relaunched, lambda row: True)
+    verdict, rows = shadow_of(planted, ("review", 1))
+    if relaunched == lines or verdict != "matched":
+        bad.append(f"lenses launched on another model and relaunched on the fallback read {verdict}: {rows}"[:600])
+    planted.unlink()
+    # A read the tape lacks names itself in the program's cell, so the day's table says which.
+    planted = tmp_copy(lines, lambda row: not (row["seam"] == "fgj" and row["command"][-1].endswith("/pulls/1")))
+    verdict, rows = shadow_of(planted, ("review", 1))
+    if verdict != "unread" or not any(row[3].startswith("unread: the tape holds no answer") for row in rows):
+        bad.append(f"a round over a tape without its pull request read {verdict}: {rows}"[:600])
+    planted.unlink()
     # The live retry edited round 1 in place; posted as a new round with the same findings, it reads differed, not matched.
     edit = tapes["review", 3].read_text().splitlines()
     as_new = [re.sub(r'"PATCH", "([^"]*)/issues/comments/\d+"', r'"POST", "\1/issues/3/comments"', line) for line in edit]
