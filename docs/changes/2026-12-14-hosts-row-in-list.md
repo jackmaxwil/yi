@@ -1,4 +1,5 @@
 ---
+version: 0.1517.0
 shares: #2943 it adds one `on_open_url` line to root.rs's app(); this branch changes only the narrow list's note in view()
 shares: #3015 it changes the back row and Settings in root.rs and their tests; this branch changes only the narrow list's note and the under-the-notch check in `opened`
 shares: #3018 it changes the composer and its tests; this branch changes only the narrow list's note in root.rs's view() and the under-the-notch check in `opened`
