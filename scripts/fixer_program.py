@@ -70,6 +70,15 @@ def live_writes(rows):
     return out
 
 
+def named(command):
+    """A call as its unread row names it: an API call by method and path, so a clipped cell still shows which read."""
+    parts = [str(part) for part in command]
+    return f"{parts[parts.index('-X') + 1]} {parts[parts.index('-X') + 2].split('/', 3)[-1]}" if parts[:2] == ["fgj", "api"] and "-X" in parts else " ".join(parts)
+
+
+SINCE = re.compile(r"since=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
+
+
 class Desk(tape.Replay):
     """The snapshot: the tape's answers to the pass's calls, the n-th call of a kind answered as the live pass's n-th was,
     so a read after the pass's own write sees what the live one saw; the program's writes are recorded, answered as the
@@ -84,7 +93,7 @@ class Desk(tape.Replay):
 
     def nth(self, seam, command, given, env=None):
         at = tape.key(seam, tape.scrub([str(part) for part in command], env), tape.scrub(tape.as_text(given)[0], env))
-        held, n = self.order.get(at, []), self.served.get(at, 0)
+        held, n = self.order.get(at) or self.order.get(self.near(at), []), self.served.get(at, 0)
         self.served[at] = n + 1
         row = held[min(n, len(held) - 1)] if held else None
         if row:
@@ -102,8 +111,19 @@ class Desk(tape.Replay):
         try:
             return super().answer(seam, command, given, options)
         except tape.Untaped:
-            self.lacking.setdefault(self.on, " ".join(map(str, command)))
+            self.lacking.setdefault(self.on, named(command))
             raise
+
+    def near(self, at):
+        """The taped read `at` names but for a `since=` a minute or less off: the live pass stamped it with its own second,
+        which the program, on the clock of the answer before, can fall a second short of."""
+        stamp = SINCE.search(at)
+        if not stamp:
+            return None
+        when = lambda found: datetime.datetime.strptime(found.group(1), "%Y-%m-%dT%H:%M:%SZ").timestamp()
+        close = [(abs(when(other) - when(stamp)), key) for key in self.order
+                 if (other := SINCE.search(key)) and SINCE.sub("", key) == SINCE.sub("", at)]
+        return min(close)[1] if close and min(close)[0] <= 60 else None
 
     def fact(self, seam, *key):
         row = self.nth(seam, [seam, *map(str, key)], None)
@@ -505,6 +525,24 @@ def bench_cases():
         verdict, rows = shadow_of(path)
         if decided(said) != [(16, "waiting", "defer")] or verdict != "matched":
             bad.append(f"a head waiting on main's own red was decided {decided(said)}, and the program read {verdict}: {rows}"[:900])
+    # A live clock that moves between calls stamps the late starts' `since=` a second past the program's clock.
+    moving = [FIXED_NOW]
+
+    def tick():
+        moving[0] += 0.7
+        return moving[0]
+    with bench({2: SPECS[2], 4: SPECS[4]}) as (tmp, sent):
+        with mock.patch.object(time, "time", tick):
+            path, said = live_pass(tmp, "ticking.jsonl")
+        verdict, rows = shadow_of(path)
+        if verdict != "matched":
+            bad.append(f"a pass whose clock moved between its calls read {verdict}: {rows}"[:900])
+        # The late starts' read dropped: the unread row names that read, not the command's first words.
+        planted = tmp / "unstarted.jsonl"
+        planted.write_text("".join(line + "\n" for line in path.read_text().splitlines() if "comments?since=" not in line))
+        verdict, rows = shadow_of(planted)
+        if not any(row[3].startswith("unread: the tape holds no answer to GET issues/comments?since=") for row in rows):
+            bad.append(f"a pass without its late starts' read named {rows}"[:600])
     # A lost row the live pass sealed is posted and a forged one kept; the program, holding no token, reads both alike.
     token = {"FGJ_TOKEN": "the bench's push token"}
     with mock.patch.dict(os.environ, token):
