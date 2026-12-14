@@ -1733,15 +1733,16 @@ def run_gates(tree, scripts, secs=LANE_SECS):
 def main_fails(clone):
     """{script: output} of each guardrail origin/main fails in a scratch tree of it, but one that runs cargo, which builds or fetches."""
     runner = sh(clone, "git", "show", "origin/main:scripts/guardrails/check_guardrails.sh", check=False).stdout
-    scripts = re.findall(r'^run "\$PY" scripts/guardrails/(check_\w+\.py)$', runner, re.M)
-    if not scripts:
-        return {}
+    scripts, said = re.findall(r'^run "\$PY" scripts/guardrails/(check_\w+\.py)$', runner, re.M), {}
     try:
-        with scratch_worktree(clone, "origin/main") as tree:
-            return run_gates(tree, [name for name in scripts if '"cargo"' not in (tree / "scripts/guardrails" / name).read_text(errors="replace")])
+        if scripts:
+            with scratch_worktree(clone, "origin/main") as tree:
+                said = run_gates(tree, [name for name in scripts if '"cargo"' not in (tree / "scripts/guardrails" / name).read_text(errors="replace")])
     except (RuntimeError, OSError) as err:
         print(f"autofix: origin/main's own gates went unread, so it reads green: {err}"[:300], file=sys.stderr)
-        return {}
+    # The shadow runs no gate and makes no worktree, so it reads main's failures back from the tape.
+    tape.mark("main-fails", ["main-fails", str(clone)], fails=said)
+    return said
 
 
 # A refusal's item: a detail line that opens with the path it names. A gate's advice under its items opens with none.
