@@ -276,6 +276,12 @@ pub fn thing_at(hub: &Hub, key: &str) -> Option<Thing> {
 /// The nearest thing at or above the element at `path`, a tree path as Rune gives one: its
 /// keyed ancestors joined by `/`. A key may hold `/` itself, so every run of parts is tried.
 pub fn find(hub: &Hub, path: &str) -> Option<Found> {
+    // Invariant: Rune writes a key holding `/` as `#!` with `/` and `%` escaped; undone here.
+    let parts = path.split('/').map(|part| match part.strip_prefix("#!") {
+        Some(key) => key.replace("%2F", "/").replace("%25", "%"),
+        None => part.to_owned(),
+    });
+    let path = &parts.collect::<Vec<_>>().join("/");
     let cuts: Vec<usize> = path.match_indices('/').map(|(at, _)| at).collect();
     let ends = cuts.iter().copied().chain([path.len()]).rev();
     let keys = ends.flat_map(|end| {
