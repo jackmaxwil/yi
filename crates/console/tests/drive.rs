@@ -4233,8 +4233,8 @@ fn the_slash_popup_runs_a_verb_on_the_worker() -> TestResult {
     )
 }
 
-/// `/pin` in a chat goes to the daemon as a slash line, and its answer re-lists at once, so
-/// the row moves under PINNED without waiting out the five-second list poll.
+/// `/pin` in a chat goes to the daemon as a slash line, and its answer re-lists at once: the row
+/// is under PINNED within two seconds of Enter, well inside the five-second list poll.
 #[test]
 fn slash_pin_lifts_the_session_under_pinned_at_once() -> TestResult {
     let pinned_alpha = |frame: &Value| {
@@ -4253,8 +4253,8 @@ fn slash_pin_lifts_the_session_under_pinned_at_once() -> TestResult {
          wait-frame 5000 replayed world\n\
          type /pin\n\
          key enter\n\
-         wait-frame 5000 ran /pin on the worker\n\
-         wait-frame 1000 PINNED 1\n\
+         wait-frame 2000 PINNED 1\n\
+         wait-frame 1000 ran /pin on the worker\n\
          quit\n",
     )
 }

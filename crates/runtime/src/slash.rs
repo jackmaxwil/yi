@@ -79,7 +79,7 @@ pub fn daemon_socket() -> std::path::PathBuf {
 
 /// A solo session's pin goes through the daemon, which owns the one ledger every list reads;
 /// the folder lets it pin a session it never served.
-fn pin(session: &AgentSession) -> String {
+fn pin(session: &AgentSession, socket: &std::path::Path) -> String {
     use std::io::{BufRead, Write};
     let Some(store) = session.store() else {
         return "/pin: this session has no store to pin".to_owned();
@@ -92,9 +92,8 @@ fn pin(session: &AgentSession) -> String {
     let params = serde_json::json!({"sessionId": id, "cwd": cwd, "line": "pin"});
     let request =
         serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/slash", "params": params});
-    let socket = daemon_socket();
     let answered = (|| -> std::io::Result<Option<String>> {
-        let mut stream = std::os::unix::net::UnixStream::connect(&socket)?;
+        let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
         writeln!(stream, "{request}")?;
         for line in std::io::BufReader::new(stream).lines() {
@@ -160,7 +159,7 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
         "advisor" => advisor(session, args),
         "plan" => plan(session),
         "goal" => goal(session),
-        "pin" => pin(session),
+        "pin" => pin(session, &daemon_socket()),
         "permissions" => permissions(session, args),
         "lanes" => lane_verb(session, "lanes", args),
         "land" => lane_verb(session, "land", args),
@@ -785,6 +784,57 @@ mod tests {
                 .is_some_and(|line| line.ends_with("named 2")),
             "{text}"
         );
+        Ok(())
+    }
+
+    /// Dies with the solo `/pin` sending a frame the daemon cannot read, or losing its answer
+    /// behind another frame on the socket.
+    #[test]
+    fn the_solo_pin_asks_the_daemon_for_this_session_and_says_its_answer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::session_store::SessionRepo;
+        use std::io::{BufRead, Write};
+        let dir = std::env::temp_dir().join(format!("yi-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let socket = dir.join("d.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+        let daemon = std::thread::spawn(move || -> Option<serde_json::Value> {
+            let (mut stream, _) = listener.accept().ok()?;
+            let mut line = String::new();
+            let reader = stream.try_clone().ok()?;
+            std::io::BufReader::new(reader).read_line(&mut line).ok()?;
+            writeln!(
+                stream,
+                r#"{{"jsonrpc":"2.0","method":"_yi/notice","params":{{}}}}"#
+            )
+            .ok()?;
+            writeln!(
+                stream,
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"text":"pinned"}}}}"#
+            )
+            .ok()?;
+            serde_json::from_str(&line).ok()
+        });
+        let session = idle_session();
+        let mut repo = crate::session_store::JsonlRepo::new(dir.join("s"), "/repo".to_owned());
+        let store = repo.create(crate::session_store::CreateOptions::default())?;
+        let id = crate::session_store::lock_session(&store)
+            .metadata()
+            .id
+            .clone();
+        session.attach_store(store)?;
+        let said = super::pin(&session, &socket);
+        let asked = daemon.join().map_err(|_| "the daemon panicked")?;
+        let asked = asked.ok_or("the daemon read no frame")?;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(said, "/pin: pinned");
+        let params = &asked["params"];
+        assert_eq!(asked["method"], "_yi/slash");
+        assert_eq!(
+            (&params["sessionId"], &params["line"]),
+            (&serde_json::json!(id), &serde_json::json!("pin"))
+        );
+        assert!(params["cwd"].is_string(), "{asked}");
         Ok(())
     }
 }
