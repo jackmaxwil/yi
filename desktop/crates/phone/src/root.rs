@@ -256,7 +256,11 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         (body, [0.0; 4], k)
     } else if narrow {
         // The narrow view zooms its own text and keeps clear of the insets itself.
-        let body = compact::noted(win, &hub, cx, saved(&hub));
+        let note = col()
+            .w_full()
+            .child(hosts::bar(win, &hub))
+            .children(saved(&hub));
+        let body = compact::noted(win, &hub, cx, Some(note));
         (body, [0.0; 4], scale::zoom(&hub.model.tokens))
     } else {
         cx.zoom(1.0);
