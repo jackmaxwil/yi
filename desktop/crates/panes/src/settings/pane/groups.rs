@@ -128,20 +128,16 @@ fn icon_of(group: &str) -> &'static rune::Icon {
 pub(super) fn says(rows: &[Setting], group: &str, models: &[(String, String)]) -> String {
     use yd_core::settings::schema::{Control, SettingValue};
     let rows: Vec<&Setting> = rows.iter().filter(|row| row.group == group).collect();
-    let named = |row: &&Setting| match row.effective() {
-        Some(SettingValue::Text(id)) => models.iter().find(|(value, _)| value == id),
-        _ => None,
-    };
-    let words = rows
-        .iter()
-        .filter_map(|row| match (&row.control, named(row)) {
-            (_, Some((_, name))) => Some(crate::chat::messages::short(name).to_owned()),
+    let words = rows.iter().filter_map(|row| {
+        match (&row.control, super::controls::model_name(row, models)) {
+            (_, Some(name)) => Some(name),
             (Control::Select(_) | Control::Segmented(_) | Control::Theme(_), None) => {
                 let said = yd_core::settings::store::value::shown(row);
                 (row.effective().is_some() && !said.contains('/')).then_some(said)
             }
             _ => None,
-        });
+        }
+    });
     let mut kept: Vec<String> = Vec::new();
     for word in words {
         if !kept.contains(&word) {

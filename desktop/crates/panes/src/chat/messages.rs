@@ -101,11 +101,8 @@ pub fn line(text: &str, cap: usize) -> String {
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or_default();
-    let (mut out, total) = clean(first, cap);
-    if total > cap {
-        out.push('…');
-    }
-    out
+    let (out, _) = clean(first, usize::MAX);
+    yd_core::reduce::state::cut(&out, cap)
 }
 
 /// `HH:MM:SS` of a time, in UTC.

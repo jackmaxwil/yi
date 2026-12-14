@@ -46,23 +46,25 @@ fn few(names: Vec<String>) -> String {
     }
 }
 
+/// The shown session's name for the model `setting` holds, shortened as the chat names it.
+pub(super) fn model_name(setting: &Setting, models: &[(String, String)]) -> Option<String> {
+    let Some(SettingValue::Text(id)) = setting.effective() else {
+        return None;
+    };
+    let (_, name) = models.iter().find(|(value, _)| value == id)?;
+    Some(crate::chat::messages::short(name).to_owned())
+}
+
 /// The value as a person reads it: a model by its name, folders by their last part, panels by
 /// their titles, a count by what it counts. Ids, paths and raw lists are a file's words.
 fn said(setting: &Setting, models: &[(String, String)]) -> String {
     use yd_core::settings::store::{FOLDED, PROJECTS, bar::BAR};
     let last = |path: &str| crate::thread_list::project(path).to_owned();
-    let named = |id: &str| {
-        models
-            .iter()
-            .find(|(value, _)| value == id)
-            .map(|(_, name)| name)
-    };
+    if let Some(name) = model_name(setting, models) {
+        return name;
+    }
     let names = || listed(setting).unwrap_or_default().into_iter();
     match (setting.key.as_str(), setting.effective()) {
-        (_, Some(SettingValue::Text(id))) if named(id).is_some() => {
-            let name = named(id).map_or("", String::as_str);
-            crate::chat::messages::short(name).to_owned()
-        }
         (_, Some(SettingValue::Text(id))) if setting.control == Control::Model => last(id),
         (BAR, Some(SettingValue::Json(_))) => {
             let title = |slug: String| match PaneKind::from_slug(&slug) {
