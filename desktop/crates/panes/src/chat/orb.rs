@@ -50,8 +50,8 @@ fn tone(tokens: &Tokens) -> Tone {
 thread_local! {
     // ponytail: a closed window's entry stays; its poll no longer runs, so it never wakes.
     static LIT: RefCell<HashMap<WindowId, Lit>> = RefCell::default();
-    // The resting mark by side in points, for the theme on show only.
-    static MARKS: RefCell<Vec<(u32, Tone, LiveShape)>> = RefCell::default();
+    // The resting mark by side and weight, for the theme on show only.
+    static MARKS: RefCell<Vec<([u32; 2], Tone, LiveShape)>> = RefCell::default();
 }
 
 impl Lit {
@@ -166,7 +166,7 @@ pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>)
         .gap(10.0)
         .center_y();
     if resting {
-        return Some(row.child(mark(tokens, REST)));
+        return Some(row.child(mark(tokens, REST, BOLD)));
     }
     let word = want.map(|state| text(state.label()).font(BODY).color(colour(tokens.fg)));
     Some(
@@ -175,17 +175,19 @@ pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>)
     )
 }
 
-/// The `Yi` mark at rest, `side` points square, painted once a size and theme.
-pub fn mark(tokens: &Tokens, side: f32) -> El {
+/// The `Yi` mark at rest, `side` points square with its dots `weight` times wide, painted
+/// once a size, weight and theme.
+pub fn mark(tokens: &Tokens, side: f32, weight: f32) -> El {
     let tone = tone(tokens);
+    let at = [side.to_bits(), weight.to_bits()];
     let shape = MARKS.with(|marks| {
         let mut marks = marks.try_borrow_mut().ok()?;
         marks.retain(|(_, kept, _)| *kept == tone);
-        let kept = marks.iter().find(|(at, _, _)| *at == side.to_bits());
+        let kept = marks.iter().find(|(drawn, _, _)| *drawn == at);
         let shape = kept.map(|(_, _, shape)| shape.clone()).unwrap_or_else(|| {
             let frame = Orb::default().frame(Duration::ZERO, None);
-            let shape = LiveShape::new(paint(&frame, tone, side, BOLD));
-            marks.push((side.to_bits(), tone, shape.clone()));
+            let shape = LiveShape::new(paint(&frame, tone, side, weight));
+            marks.push((at, tone, shape.clone()));
             shape
         });
         Some(shape)
@@ -196,7 +198,7 @@ pub fn mark(tokens: &Tokens, side: f32) -> El {
             &Orb::default().frame(Duration::ZERO, None),
             tone,
             side,
-            BOLD,
+            weight,
         )),
     };
     mark.size(side, side)
