@@ -155,6 +155,8 @@ fn pin_button(tokens: &Tokens, item: &Item) -> Option<El> {
     } else {
         tokens.faint
     };
+    // A finger's theme makes the pin a finger's size, so unpinning never opens the row instead.
+    let side = HIT.of(tokens).max(16.0);
     let button = el()
         .key(["shell.pin.", item.form, ".", &item.id].concat())
         .label(if item.pinned {
@@ -162,7 +164,7 @@ fn pin_button(tokens: &Tokens, item: &Item) -> Option<El> {
         } else {
             "Pin to the top"
         })
-        .size(16.0, 16.0)
+        .size(side, side)
         .center()
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)

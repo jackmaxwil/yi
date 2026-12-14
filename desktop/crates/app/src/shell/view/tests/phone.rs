@@ -1049,3 +1049,26 @@ fn back_is_each_screens_parent_and_the_list_keeps_its_place() -> Check {
     );
     Ok(())
 }
+
+/// Dies with a pinned row's mark a 16-point target on a phone, where a finger needs 44 to unpin
+/// it without opening the chat under it.
+#[test]
+fn a_pinned_rows_mark_is_a_fingers_size_on_a_phone() -> Check {
+    let recorded = include_str!("../../../../../../fixtures/wire/turn.jsonl");
+    let mut runtime = phone(recorded)?;
+    let thread = made(recorded)?;
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        let pinned = hub.model.wire.threads.get_mut(&thread).ok_or("no thread")?;
+        pinned.pinned = Some(yd_core::ids::Millis(1_794_679_000_000));
+    }
+    tap(&mut runtime, "narrow.back")?;
+    let key = ["shell.pin.pinned.", thread.as_str()].concat();
+    let shown = runtime.elements();
+    let mark = by_key(&shown, &key).ok_or("the pinned row has no mark")?;
+    // The narrow view is zoomed: its points on the glass are its own times the zoom.
+    let k = runtime.zoom();
+    let [_, _, wide, high] = mark.rect.map(|side| side * k);
+    assert!(wide >= 43.5 && high >= 43.5, "a {wide}x{high} target");
+    Ok(())
+}
