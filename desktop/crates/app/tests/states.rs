@@ -11,7 +11,7 @@ use rune::{ElementInfo, Runtime};
 use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, LSP};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
-use yd_ui::states::status::{LOADING_AFTER, UNSENT};
+use yd_ui::states::status::{LOADING_AFTER, OLDER, UNSENT};
 use yd_ui::win::{Win, dispatch};
 
 use support::scene::{WINDOW, runtime};
@@ -341,5 +341,33 @@ fn a_panel_the_computer_does_not_send_says_only_that() -> Check {
         .filter(|t| !t.trim().is_empty())
         .collect();
     assert_eq!(said, ["Could not read the changes", UNSENT], "{said:?}");
+    Ok(())
+}
+
+/// Showed "Check that the thread's folder is still there" above "update it there": a host too
+/// old for the read says only to update its Yi.
+#[test]
+fn a_panel_whose_host_is_too_old_says_only_to_update_it() -> Check {
+    let mut rt = settled("changes/error")?;
+    let why = format!("Yi on this Mac {OLDER}");
+    let old = FeedStatus::Error(why.clone());
+    rt.update(move |win: &mut Win, _| dispatch(win, Msg::Feed(CHANGES, FeedEvent::Status(old))));
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+    let all = rt.elements();
+    let block = |e: &&ElementInfo| e.path.contains("/changes-0") && e.path.contains(".state/");
+    let said: Vec<String> = all
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter(block)
+        .filter_map(|e| e.text.clone())
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    assert_eq!(
+        said,
+        ["Could not read the changes", why.as_str()],
+        "{said:?}"
+    );
     Ok(())
 }

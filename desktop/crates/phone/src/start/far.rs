@@ -159,7 +159,7 @@ pub(super) fn plain(host: &Host, why: &Refusal) -> String {
     match why {
         Refusal::Server { code, .. } if *code == UNKNOWN_METHOD => {
             let name = host.name();
-            format!("Yi on {name} is older than this app: update it there to use this")
+            format!("Yi on {name} {}", yd_ui::states::status::OLDER)
         }
         why => why.to_string(),
     }
