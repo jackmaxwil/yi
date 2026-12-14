@@ -136,3 +136,27 @@ fn binds_at_once_lose_no_binding() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with a host whose folder holds more than the cap answering with every name, or cutting
+/// without saying how many it left out.
+#[test]
+fn a_folder_listing_stops_at_its_cap_and_counts_the_rest() -> TestResult {
+    let dir = Scratch::new("yi-folders-cap")?;
+    let at = dir.join("many");
+    for n in 0..workspace::FOLDERS_CAP {
+        std::fs::create_dir_all(at.join(format!("f{n:04}")))?;
+    }
+    let full = workspace::folders(&at)?;
+    assert_eq!(
+        (full.folders.len(), full.more),
+        (workspace::FOLDERS_CAP, None)
+    );
+    std::fs::create_dir_all(at.join("f9999"))?;
+    let over = workspace::folders(&at)?;
+    assert_eq!(
+        (over.folders.len(), over.more),
+        (workspace::FOLDERS_CAP, Some(1))
+    );
+    assert_eq!(over.folders.last().map(String::as_str), Some("f0999"));
+    Ok(())
+}

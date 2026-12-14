@@ -523,6 +523,7 @@ impl Supervisor {
             "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
+            yi_types::workspace::FOLDERS_METHOD => self.folders(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),

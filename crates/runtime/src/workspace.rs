@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use yi_types::workspace::{Bindings, Home, WorkspaceId, WorkspaceRow, Workspaces};
+use yi_types::workspace::{Bindings, FoldersResult, Home, WorkspaceId, WorkspaceRow, Workspaces};
 
 const GIT_KEY: &str = "yi.workspace";
 pub const BINDINGS: &str = "bindings.json";
@@ -118,6 +118,35 @@ pub fn listing(yi: &Path) -> Result<Vec<WorkspaceRow>, String> {
             path,
         })
         .collect())
+}
+
+/// Folders one `_yi/folders` answer names; the rest are counted in `more`.
+pub const FOLDERS_CAP: usize = 1000;
+
+/// The folders in `at`, by name in case-blind order, hidden ones left out: what a client picking
+/// where a new session starts is shown. A link to a folder is a folder.
+pub fn folders(at: &Path) -> Result<FoldersResult, String> {
+    if !at.is_absolute() {
+        return Err(format!(
+            "{}: a folder is named by its absolute path",
+            at.display()
+        ));
+    }
+    let listed = std::fs::read_dir(at).map_err(|error| format!("{}: {error}", at.display()))?;
+    let mut folders: Vec<String> = listed
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    folders.sort_by_key(|name| name.to_lowercase());
+    let more = folders.len().saturating_sub(FOLDERS_CAP);
+    folders.truncate(FOLDERS_CAP);
+    Ok(FoldersResult {
+        path: at.display().to_string(),
+        folders,
+        more: (more > 0).then(|| u64::try_from(more).unwrap_or(u64::MAX)),
+    })
 }
 
 pub fn origin(checkout: &Path) -> Option<String> {
