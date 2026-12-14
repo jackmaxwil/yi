@@ -443,6 +443,21 @@ fn new_chat_is_one_press_from_the_lists_header_and_from_all() -> Check {
     Ok(())
 }
 
+/// Dies with Terminal gone from the bar in a session that has run no command yet: the phone
+/// starts a shell on the host from any session, so its button does not come and go.
+#[test]
+fn the_bar_offers_terminal_before_any_command_ran() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.rect("new-chat.composer.input")?;
+    phone
+        .rect("narrow.bar.terminal")
+        .map_err(|_| "no Terminal under New chat")?;
+    Ok(())
+}
+
 /// Dies with a send from the phone's New chat leaving New chat up: the session is made, the
 /// words go to it as its first prompt, and its conversation fills the window.
 #[test]

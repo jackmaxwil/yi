@@ -4,11 +4,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use yd_core::feed::{FeedStatus, SourceCmd, TERMINAL};
 use yd_core::ids::{RowId, ThreadId};
 use yd_core::inbox::{Inbox, inbox};
@@ -45,6 +46,8 @@ struct Shelled {
     gone: bool,
     /// The byte a plain open is answered from: past 0 for a shell found already running.
     from: u64,
+    /// Plain opens still to refuse, as a host whose shell could not spawn refuses one.
+    refusing: Arc<AtomicU64>,
     heard: Sender<Value>,
 }
 
@@ -68,6 +71,14 @@ impl Shelled {
         let method = asked["method"].as_str().unwrap_or_default();
         self.heard.send(asked.clone()).ok();
         let reads_on = asked["params"].get("after").is_some();
+        let fresh = method == "_yi/pty_open" && !reads_on;
+        if fresh && self.refusing.load(Ordering::SeqCst) > 0 {
+            self.refusing.fetch_sub(1, Ordering::SeqCst);
+            let error =
+                json!({"code": -32603, "message": "the shell could not start: fork failed"});
+            let said = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+            return writeln!(to, "{said}").ok();
+        }
         let reply = |call: &Value| {
             let of = |(sent, f): &&(bool, Value)| !sent && f["id"] == call["id"];
             self.frames.iter().find(of).map(|(_, reply)| reply.clone())
@@ -123,6 +134,7 @@ struct Tab {
     heard: Receiver<Value>,
     inbox: Inbox,
     model: Model,
+    refusing: Arc<AtomicU64>,
     _client: Client,
     socket: PathBuf,
 }
@@ -143,6 +155,7 @@ fn tab_from(
     from: u64,
 ) -> Result<Tab, Box<dyn std::error::Error>> {
     let (heard, said) = channel();
+    let refusing = Arc::new(AtomicU64::new(0));
     let hello = Host::recorded(FILES_RECORDED, Path::new("/nowhere"), Some("studio"))?.hello;
     let host = Shelled {
         hello,
@@ -150,6 +163,7 @@ fn tab_from(
         after_input: after_input.to_vec(),
         gone,
         from,
+        refusing: Arc::clone(&refusing),
         heard,
     };
     let socket = listening(host)?;
@@ -172,6 +186,7 @@ fn tab_from(
         heard: said,
         inbox,
         model: Model::default(),
+        refusing,
         _client: client,
         socket,
     })
@@ -411,5 +426,39 @@ fn closing_a_tab_closes_its_shell_on_the_host_and_going_away_does_not() -> Check
         closes(&away).is_empty(),
         "a tab that went away closed its shell"
     );
+    Ok(())
+}
+
+/// Dies with a shell that could not start once left at its error until the person presses
+/// Start: a start the host refuses is tried once more on its own, and a second refusal is said.
+#[test]
+fn a_refused_start_is_tried_once_more_before_the_error_shows() -> Check {
+    let mut tab = tab(&[], false)?;
+    tab.refusing.store(1, Ordering::SeqCst);
+    tab.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    let status = |model: &Model| {
+        model
+            .tables
+            .get(TERMINAL.instance(TAB))
+            .map(|t| t.status().clone())
+    };
+    tab.until("the second try starts it", |_, model| {
+        status(model) == Some(FeedStatus::Live)
+    })?;
+    let opens = |tab: &Tab| {
+        let calls: Vec<Value> = tab.heard.try_iter().collect();
+        calls
+            .iter()
+            .filter(|c| c["method"] == "_yi/pty_open")
+            .count()
+    };
+    assert_eq!(opens(&tab), 2, "one refused start and one more try");
+    let mut twice = tab_from(&[], false, 0)?;
+    twice.refusing.store(2, Ordering::SeqCst);
+    twice.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
+    twice.until("the error", |_, model| {
+        matches!(status(model), Some(FeedStatus::Error(_)))
+    })?;
+    assert_eq!(opens(&twice), 2, "tried once more, not again and again");
     Ok(())
 }

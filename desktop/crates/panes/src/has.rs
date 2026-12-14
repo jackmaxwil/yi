@@ -81,11 +81,12 @@ pub fn lacks(kind: PaneKind) -> Option<&'static str> {
     use PaneKind::*;
     let [host, editor, scripting] = LACKS;
     match kind {
-        Files | Code | Changes | Terminal | Logs | Containers | Daemons | Web | Design | Report
-        | Remote | Vms | Assets => Some(host),
+        Files | Code | Changes | Logs | Containers | Daemons | Web | Design | Report | Remote
+        | Vms | Assets => Some(host),
         LanguageServers | Debugger => Some(editor),
         Plugins | PluginKit | Script => Some(scripting),
-        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Hosts => None,
+        // A shell starts on the host from any session, so Terminal is never wanting.
+        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Hosts | Terminal => None,
     }
 }
 
