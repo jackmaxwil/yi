@@ -32,7 +32,7 @@ use yd_ui::theme::scale::{
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
-use crate::chat::messages::line;
+use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, chat_mut, shown};
 
 pub mod editor;
@@ -669,15 +669,6 @@ fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
             (None, None) => {}
         }
     });
-}
-
-/// A model's name without a trailing build or date number: "DeepSeek V4.1 Flash 1017" is
-/// "DeepSeek V4.1 Flash".
-fn short(name: &str) -> &str {
-    match name.rsplit_once(' ') {
-        Some((kept, last)) if last.len() >= 4 && last.bytes().all(|b| b.is_ascii_digit()) => kept,
-        _ => name,
-    }
 }
 
 /// An effort as the model chip marks it: the two long names cut to three letters.

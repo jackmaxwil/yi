@@ -40,6 +40,7 @@ const FAMILIES: (&str, &str) = ("System Font", "ui-monospace");
 pub fn init() -> Win {
     let hub = Hub::new(yd_panes::registry::PANES, Vec::new());
     if let Ok(mut hub) = hub.try_borrow_mut() {
+        hub.model.local_time = true;
         let declared = yd_panes::registry::settings().cloned();
         hub.model.settings.rows.extend(declared);
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
