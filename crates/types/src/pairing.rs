@@ -145,22 +145,24 @@ pub struct PushMessage {
 
 /// Crockford base32: no I, L, O or U, so a misread letter is a digit or nothing.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-pub const CODE_CHARS: usize = 15;
+pub const CODE_CHARS: usize = 8;
+/// The first three characters (15 bits) are a public meeting tag; the other five stay secret.
+pub const TAG_CHARS: usize = 3;
 
-/// Fifteen base32 characters, 75 bits; shown on the host, typed on the laptop, never stored.
+/// Eight base32 characters, 40 bits; shown on the host, typed on the laptop, never stored.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingCode(String);
 
 impl PairingCode {
-    /// The first 75 of the 80 random bits make the code.
+    /// The 40 random bits, five to a character, most significant first.
     #[must_use]
-    pub fn from_random(bytes: [u8; 10]) -> Self {
+    pub fn from_random(bytes: [u8; 5]) -> Self {
         let bits = bytes
             .iter()
-            .fold(0u128, |acc, byte| (acc << 8) | u128::from(*byte));
+            .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
         let code = (0..CODE_CHARS)
             .map(|at| {
-                let shift = 80usize.saturating_sub(5usize.saturating_mul(at.saturating_add(1)));
+                let shift = 40usize.saturating_sub(5usize.saturating_mul(at.saturating_add(1)));
                 let index = usize::try_from((bits >> shift) & 31).unwrap_or(0);
                 char::from(ALPHABET.get(index).copied().unwrap_or(b'0'))
             })
@@ -197,14 +199,19 @@ impl PairingCode {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        self.0.get(..TAG_CHARS).unwrap_or_default()
+    }
 }
 
-/// Grouped in threes for reading aloud: `7K4-M2P-9QX-RB2-T6H`.
+/// Grouped in fours for reading aloud: `7K4M-2P9Q`.
 impl std::fmt::Display for PairingCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let chars: Vec<char> = self.0.chars().collect();
         let groups: Vec<String> = chars
-            .chunks(3)
+            .chunks(4)
             .map(|group| group.iter().collect())
             .collect();
         f.write_str(&groups.join("-"))

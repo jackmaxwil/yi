@@ -115,20 +115,47 @@ pub(crate) fn paired_with(
     let daemon = crate::reaped::Reaped(daemon);
     let socket = socket.display().to_string();
     let status = ["daemon", "status", "--socket", &socket];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !run(&host, &status)?.contains("relay: waiting at") {
-        if std::time::Instant::now() > deadline {
-            return Err(format!(
-                "the daemon never reached the relay: {}",
-                run(&host, &status)?
-            )
-            .into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    let soon = || std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let reached = || Ok(run(&host, &status)?.contains("relay: waiting at"));
+    crate::serve_daemon::wait_until(soon(), reached).map_err(|_| {
+        let row = run(&host, &status).unwrap_or_default();
+        format!("the daemon never reached the relay: {row}")
+    })?;
     let shown = run(&host, &["daemon", "pair", "--socket", &socket])?;
     let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
-    let paired = run(&laptop, &["host", "pair", code])?;
+    let last = if code.ends_with('Z') { "Y" } else { "Z" };
+    let wrong = format!(
+        "{}{last}",
+        code.get(..code.len().saturating_sub(1))
+            .ok_or("a short code")?
+    );
+    // Incident: `daemon pair` prints the code before the host's wait reaches the relay, so a
+    // guess sent at once can find no host there; that refusal spends no try, so guess again.
+    let mut told = String::new();
+    let heard = || {
+        let refused = run(&laptop, &["host", "pair", &wrong]).map_err(|why| why.to_string());
+        told = refused.err().ok_or("a wrong secret paired")?;
+        Ok(!told.contains("no host is waiting under this id"))
+    };
+    crate::serve_daemon::wait_until(soon(), heard).map_err(|_| "the host never waited")?;
+    assert!(
+        told.contains("the code did not match; 2 tries left"),
+        "{told}"
+    );
+    drop(relay);
+    let relay = yi_command(&host)
+        .args(["relay", &url])
+        .stdout(quiet())
+        .stderr(quiet())
+        .spawn()?;
+    let relay = crate::reaped::Reaped(relay);
+    let mut paired = None;
+    let again = || {
+        paired = run(&laptop, &["host", "pair", code]).ok();
+        Ok(paired.is_some())
+    };
+    crate::serve_daemon::wait_until(soon(), again).map_err(|_| "the host never waited again")?;
+    let paired = paired.ok_or("the host never waited again")?;
     let name = paired
         .strip_prefix("Paired with ")
         .and_then(|rest| rest.split(" (").next())
