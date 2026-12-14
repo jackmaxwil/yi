@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod edits;
 mod lines;
 mod merge;
 mod scenes;
@@ -39,6 +40,11 @@ pub const FEED: FeedId = yd_core::feed::CHANGES;
 /// line of its file, a file's header (`.row.<path>`) the file.
 fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
     let (_, row) = key.split_once(".row.")?;
+    // An unkeyed part inside a row, `<row>/#n`, is no thing: the row one key up is.
+    if row.contains("/#") {
+        return None;
+    }
+    let row = row.strip_prefix("edit:").unwrap_or(row);
     let line = row.rsplit_once(".L").and_then(|(at, n)| {
         let number = n.parse::<u32>().ok().filter(|n| *n > 0)?;
         let mut parts = at.rsplitn(3, ':');
@@ -112,6 +118,8 @@ pub struct File {
     pub added: String,
     pub removed: String,
     pub diff: Option<FileDiff>,
+    /// The tree a chat's edit landed in, when it is not the chat's own folder.
+    pub folder: Option<String>,
 }
 
 /// The changed files in the order the feed sent them.
@@ -131,6 +139,7 @@ pub fn files(table: Option<&Table>) -> Vec<File> {
             added: cell("added"),
             removed: cell("removed"),
             diff,
+            folder: None,
         })
     })
     .collect()
@@ -199,7 +208,9 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
     let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
-    let files = files(table);
+    let ours = pane.thread().map(edits::edits).unwrap_or_default();
+    let count = ours.len();
+    let files: Vec<File> = ours.into_iter().chain(files(table)).collect();
     if files.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
@@ -256,7 +267,7 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
         .children(said)
-        .child(body(tokens, &key, pane.pane, files, state))
+        .child(body(tokens, &key, pane.pane, (files, count), state))
 }
 
 fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) -> El {
@@ -291,9 +302,11 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         })
 }
 
-/// Every file's header, lines and comments on one list of virtual rows.
-fn body(tokens: &Tokens, key: &str, pane: PaneId, files: Vec<File>, state: &State) -> El {
-    let items = lines::items(&files, state);
+/// Every file's header, lines and comments on one list of virtual rows; the first `ours` files
+/// are the chat's own edits.
+fn body(tokens: &Tokens, key: &str, pane: PaneId, files: (Vec<File>, usize), state: &State) -> El {
+    let (files, ours) = files;
+    let items = lines::items(&files, state, ours);
     let mut version = DefaultHasher::new();
     (&items, &state.draft, &state.confirm).hash(&mut version);
     for comment in &state.comments {
@@ -307,6 +320,7 @@ fn body(tokens: &Tokens, key: &str, pane: PaneId, files: Vec<File>, state: &Stat
         items,
         comments: state.comments.clone(),
         draft: state.draft.clone(),
+        ours,
     });
     let (keyed, built) = (draw.clone(), draw.clone());
     let stack = col()

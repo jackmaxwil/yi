@@ -422,10 +422,12 @@ impl Card<'_> {
         let each = changes.iter().map(|change| {
             let path = change.path.as_str();
             // Yi edits in the thread's lane, `<home>/.yi/lanes/<lane>/<slot>/`, a copy of the folder.
-            let lane = path.split_once("/.yi/lanes/").and_then(|(_, rest)| {
-                let (_, rest) = rest.split_once('/')?;
-                Some(rest.split_once('/')?.1)
-            });
+            let lane = path
+                .split_once(yd_core::address::LANES)
+                .and_then(|(_, rest)| {
+                    let (_, rest) = rest.split_once('/')?;
+                    Some(rest.split_once('/')?.1)
+                });
             let inside = lane.unwrap_or_else(|| yd_core::address::in_folder(path, folder));
             let mut words = line(inside, MAX_LINE);
             words.push_str(&format!(" +{}", change.added));
