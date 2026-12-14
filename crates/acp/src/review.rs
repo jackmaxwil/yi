@@ -20,6 +20,22 @@ pub(crate) fn branch_diff(session: &AgentSession, cwd: &Path, params: &Value) ->
     serde_json::to_value(diff).unwrap_or(Value::Null)
 }
 
+/// `_yi/commits`: the session folder's commits since a time, a page at a time, or one's patch.
+pub(crate) fn commits(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
+    let asked: yi_types::lane::CommitsParams = crate::method::parse(params);
+    let root = root(session, cwd);
+    let found = match asked.commit {
+        Some(sha) => yi_runtime::environment::commit_patch(&root, &sha).map(|patch| {
+            yi_types::lane::CommitsResult {
+                patch: Some(patch),
+                ..Default::default()
+            }
+        }),
+        None => yi_runtime::environment::commits(&root, asked.since, asked.skip),
+    };
+    serde_json::to_value(found).unwrap_or(Value::Null)
+}
+
 pub(crate) fn why(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
     let asked: AcpWhyParams = crate::method::parse(params);
     why_answers(&root(session, cwd), &asked.path, &asked.lines)

@@ -686,6 +686,9 @@ impl AcpState {
                 Ok(method::empty())
             }
             "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
+            yi_types::lane::COMMITS_METHOD => {
+                Ok(crate::review::commits(&found?.0, &self.cwd, params))
+            }
             "_yi/slash" => {
                 let (session, session_id) = found?;
                 let asked: AcpSlashParams = method::parse(params);

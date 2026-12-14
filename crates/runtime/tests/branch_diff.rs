@@ -200,3 +200,80 @@ fn a_big_branch_diff_is_whole_and_a_cut_one_ends_on_a_file_and_says_so() -> Test
     );
     Ok(())
 }
+
+/// Dies with a chat's Changes showing commits from before it began, every commit of a long history
+/// at once with no word of the rest, or a pressed commit whose diff is not its own.
+#[test]
+fn commits_since_a_time_come_a_page_at_a_time_with_their_patch() -> TestResult {
+    let dir = Scratch::new("yi-commits-page")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    let page = yi_runtime::environment::COMMITS_PAGE;
+    for n in 0..=page + 1 {
+        std::fs::write(root.join("count.txt"), format!("{n}\n"))?;
+        git(&["add", "."])?;
+        let date = format!("--date=@{}", 1_000_000 + n * 60);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the committer date sets when a commit was made"
+        )]
+        let made = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(["commit", "-q", &date, "-m", &format!("count {n}")])
+            .env(
+                "GIT_COMMITTER_DATE",
+                format!("@{} +0000", 1_000_000 + n * 60),
+            )
+            .status()?;
+        if !made.success() {
+            return Err("git commit failed".into());
+        }
+    }
+    let all = yi_runtime::environment::commits(&root, None, 0).ok_or("no log")?;
+    assert_eq!(
+        (all.commits.len(), all.more),
+        (page, true),
+        "a page, and more to come"
+    );
+    let newest = all.commits.first().ok_or("no commit")?;
+    let subject = format!("count {}", page + 1);
+    assert_eq!(
+        (newest.subject.as_str(), newest.files.as_slice()),
+        (subject.as_str(), ["count.txt".to_owned()].as_slice())
+    );
+    let rest = yi_runtime::environment::commits(&root, None, page as u64).ok_or("no log")?;
+    assert_eq!(
+        (rest.commits.len(), rest.more),
+        (2, false),
+        "the page after it"
+    );
+    let since = (1_000_000 + 50 * 60) * 1000;
+    let recent = yi_runtime::environment::commits(&root, Some(since), 0).ok_or("no log")?;
+    let said: Vec<&str> = recent.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(
+        said,
+        [format!("count {}", page + 1), format!("count {page}")],
+        "only since then"
+    );
+    let patch = yi_runtime::environment::commit_patch(&root, &newest.sha).ok_or("no patch")?;
+    assert!(
+        patch.contains(&format!("-{page}\n+{}", page + 1)),
+        "{patch}"
+    );
+    assert_eq!(
+        yi_runtime::environment::commit_patch(&root, "HEAD; rm -rf"),
+        None,
+        "a hash only"
+    );
+    Ok(())
+}

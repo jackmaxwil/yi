@@ -155,6 +155,44 @@ pub struct BranchDiffParams {
     pub extra: serde_json::Map<String, Value>,
 }
 
+/// `_yi/commits`: the commits in a session's folder since a time, newest first, or one's patch.
+pub const COMMITS_METHOD: &str = "_yi/commits";
+
+/// `_yi/commits` params: `since` in unix milliseconds, `skip` the commits a client already shows;
+/// `commit` asks for that commit's patch in place of the list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    #[serde(default)]
+    pub skip: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+/// One commit as `_yi/commits` lists it: its short hash, subject, unix seconds and files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRow {
+    pub sha: String,
+    pub subject: String,
+    pub at: u64,
+    pub files: Vec<String>,
+}
+
+/// `_yi/commits` result: a page of commits and whether older ones remain, or one commit's patch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitsResult {
+    #[serde(default)]
+    pub commits: Vec<CommitRow>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+}
+
 /// The branch a session or child holds in its tree.
 pub fn branch_for_session(session: &str) -> String {
     format!("yi/{session}")

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yi_types::event::AgentEvent;
+use yi_types::lane::{CommitRow, CommitsResult};
 use yi_types::message::{AgentMessage, ENVIRONMENT_TAG};
 
 use crate::session::{AgentSession, EnvironmentFn};
@@ -174,6 +175,67 @@ fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::Bra
         numstat_z: z("--numstat"),
         name_status_z: z("--name-status"),
         untracked_cut,
+    })
+}
+
+/// Commits one `_yi/commits` page lists; `more` says older ones remain.
+pub const COMMITS_PAGE: usize = 50;
+
+/// The commits on `root`'s HEAD made since `since` (unix milliseconds), newest first, past the
+/// `skip` newest: a page of [`COMMITS_PAGE`]. None where git cannot read `root`.
+pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResult> {
+    let (count, skip) = (format!("-n{}", COMMITS_PAGE + 1), format!("--skip={skip}"));
+    let format = "--format=%x1e%h%x1f%ct%x1f%s";
+    let args = ["log", "--no-color", format, "--name-only", &count, &skip];
+    let out = crate::lane::capture(root, "git", &args, PROBE).ok()?;
+    let row = |record: &str| {
+        let (head, files) = record.split_once('\n').unwrap_or((record, ""));
+        let mut parts = head.split('\x1f');
+        let (sha, at, subject) = (parts.next()?, parts.next()?, parts.next()?);
+        let files = files
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned);
+        Some(CommitRow {
+            sha: sha.to_owned(),
+            subject: subject.to_owned(),
+            at: at.trim().parse().ok()?,
+            files: files.collect(),
+        })
+    };
+    let listed: Vec<CommitRow> = out.split('\x1e').filter_map(row).collect();
+    // Invariant: git's `--since` reads no bare epoch, so the time is cut here, newest first.
+    let since = since.map_or(0, |ms| ms / 1000);
+    let mut commits: Vec<CommitRow> = listed
+        .iter()
+        .take_while(|c| c.at >= since)
+        .cloned()
+        .collect();
+    let more = commits.len() > COMMITS_PAGE;
+    commits.truncate(COMMITS_PAGE);
+    Some(CommitsResult {
+        commits,
+        more,
+        patch: None,
+    })
+}
+
+/// The patch commit `sha` made in `root`, cut at 4 MiB with a `[…]` row naming the rest; None
+/// for a name that is not a hash, or one git does not know.
+pub fn commit_patch(root: &Path, sha: &str) -> Option<String> {
+    if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let cap = 4 << 20;
+    let args = ["show", "--no-color", "--format=", sha];
+    let label = format!("git show {sha}");
+    let out = crate::lane::capture_named(root, &label, "git", &args, PROBE, cap, None).ok()?;
+    Some(match out.truncated {
+        false => out.stdout,
+        true => format!(
+            "{}\n[… the patch is cut at its cap of {cap} bytes; `git show {sha}` on the host has the rest]\n",
+            prefix(&out.stdout, cap)
+        ),
     })
 }
 
