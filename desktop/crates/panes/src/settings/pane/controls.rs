@@ -50,10 +50,7 @@ fn few(names: Vec<String>) -> String {
 /// their titles, a count by what it counts. Ids, paths and raw lists are a file's words.
 fn said(setting: &Setting, models: &[(String, String)]) -> String {
     use yd_core::settings::store::{FOLDED, PROJECTS, bar::BAR};
-    let last = |path: &str| {
-        let part = path.rsplit('/').find(|part| !part.is_empty());
-        part.unwrap_or(path).to_owned()
-    };
+    let last = |path: &str| crate::thread_list::project(path).to_owned();
     let named = |id: &str| {
         models
             .iter()

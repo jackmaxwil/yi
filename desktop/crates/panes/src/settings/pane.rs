@@ -271,7 +271,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let window = pane.hub.model.grid.window_of(pane.pane);
     let thread = window.and_then(|window| yd_ui::shown::thread(pane.hub, window));
     let choices = thread.and_then(|thread| thread.option("model"));
-    let models: Vec<(String, String)> = choices.map_or_else(Vec::new, |option| {
+    let models: std::rc::Rc<[(String, String)]> = choices.map_or_else(Default::default, |option| {
         let each = option.options.iter();
         each.map(|c| (c.value.clone(), c.name.clone())).collect()
     });

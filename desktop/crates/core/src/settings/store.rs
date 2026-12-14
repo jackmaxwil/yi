@@ -101,12 +101,7 @@ impl Settings {
 
     /// The known project folders, newest first, at most [`MAX_PROJECTS`].
     pub fn projects(&self) -> Vec<String> {
-        let all: Vec<String> = match self.value(PROJECTS) {
-            Some(SettingValue::Json(raw)) => serde_json::from_str(raw).unwrap_or_default(),
-            // A file written before the list was one: a line a folder.
-            Some(SettingValue::Text(text)) => text.lines().map(str::to_owned).collect(),
-            _ => Vec::new(),
-        };
+        let all = self.names(PROJECTS);
         let kept = all
             .iter()
             .map(|line| line.trim())
@@ -116,8 +111,15 @@ impl Settings {
 
     /// The projects the thread list folds, by name.
     pub fn folded(&self) -> Vec<String> {
-        match self.value(FOLDED) {
+        self.names(FOLDED)
+    }
+
+    /// A list of names kept under `key`: a JSON list, or a line a name as files written before
+    /// the projects list was JSON keep it.
+    fn names(&self, key: &str) -> Vec<String> {
+        match self.value(key) {
             Some(SettingValue::Json(raw)) => serde_json::from_str(raw).unwrap_or_default(),
+            Some(SettingValue::Text(text)) => text.lines().map(str::to_owned).collect(),
             _ => Vec::new(),
         }
     }
