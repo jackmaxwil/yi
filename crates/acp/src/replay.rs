@@ -70,6 +70,13 @@ pub(crate) fn branch_after(
     Ok((u64::try_from(from).unwrap_or(u64::MAX), keep))
 }
 
+fn push_separated(text: &mut String, sep: char, part: &str) {
+    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+        text.push(sep);
+    }
+    text.push_str(part);
+}
+
 /// The model reads text, resource links and images it accepts; every other block gets a row
 /// saying it was cut. Images come back as `(mime_type, base64 data)`.
 pub(crate) fn prompt_parts(params: &Value) -> (String, Vec<(String, String)>) {
@@ -90,19 +97,9 @@ pub(crate) fn prompt_parts(params: &Value) -> (String, Vec<(String, String)>) {
             continue;
         }
         match (field("type"), field("text"), field("uri")) {
-            (Some("text"), Some(part), _) => {
-                // Incident: two text blocks were stored as "Only for this sessionReply with…".
-                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                    text.push('\n');
-                }
-                text.push_str(part);
-            }
-            (Some("resource_link"), _, Some(uri)) => {
-                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                    text.push(' ');
-                }
-                text.push_str(uri);
-            }
+            // Incident: two text blocks were stored as "Only for this sessionReply with…".
+            (Some("text"), Some(part), _) => push_separated(&mut text, '\n', part),
+            (Some("resource_link"), _, Some(uri)) => push_separated(&mut text, ' ', uri),
             (Some("text"), None, _) => dropped.push((index, "text", "it has no text field".to_owned())),
             (Some("resource_link"), _, None) => {
                 dropped.push((index, "resource_link", "it has no uri field".to_owned()));

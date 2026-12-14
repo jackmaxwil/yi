@@ -2240,7 +2240,7 @@ fn a_resource_link_in_a_prompt_reaches_the_model() -> TestResult {
 }
 
 /// Dies with "Only for this sessionReply with one word" stored and shown: a prompt's text blocks
-/// are the person's lines, so each starts a line of its own.
+/// are the person's lines, so each starts a line of its own, after a link as after text.
 #[test]
 fn a_prompts_text_blocks_reach_the_model_a_line_apart() -> TestResult {
     let dir = temp_dir("strict-lines")?;
@@ -2253,6 +2253,8 @@ fn a_prompts_text_blocks_reach_the_model_a_line_apart() -> TestResult {
         json!([
             {"type": "text", "text": "Only for this session"},
             {"type": "text", "text": "Reply with one word: what is 1+1?"},
+            {"type": "resource_link", "uri": "file:///repo/sums.md", "name": "sums.md"},
+            {"type": "text", "text": "Use the sheet."},
         ]),
     )?;
     let frames = read_allowing(&mut client, is_idle)?;
@@ -2263,7 +2265,7 @@ fn a_prompts_text_blocks_reach_the_model_a_line_apart() -> TestResult {
         .ok_or("no user_message")?;
     assert_eq!(
         text,
-        "Only for this session\nReply with one word: what is 1+1?"
+        "Only for this session\nReply with one word: what is 1+1? file:///repo/sums.md\nUse the sheet."
     );
     client.finish()
 }
