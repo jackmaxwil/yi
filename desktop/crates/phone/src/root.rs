@@ -280,7 +280,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
 /// run what they do on the Mac.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    command_box::keys(win, event, tx)
+    lock::open(win) && command_box::keys(win, event, tx)
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells

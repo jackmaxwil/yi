@@ -33,6 +33,8 @@ const ASKS: &str = include_str!("../../../../../fixtures/wire/child-ask.jsonl");
 const CACHED: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
 /// A real server's turn of eight tool calls, a long `git … && printf …` command first.
 const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
+/// A real server's kernel cells: output, a picture, an error.
+const KERNEL: &str = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
 /// A real server's turn whose child, `sleeper`, was stopped from the app.
 const STOPPED: &str = include_str!("../../../../../fixtures/wire/child-turn.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
@@ -167,6 +169,16 @@ pub const SCENES: &[Scene] = &[
         name: "shell/narrow-bar",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_bar,
+    },
+    Scene {
+        name: "shell/narrow-kernel",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_kernel,
+    },
+    Scene {
+        name: "shell/narrow-switch",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_switch,
     },
     Scene {
         name: "shell/narrow-list",
@@ -357,6 +369,51 @@ fn phone_bar(hub: &mut Hub) {
     let thread = built(hub, &BUILT);
     git(hub);
     narrowed(hub, thread);
+}
+
+/// The kernel's first cell as a model writes two more lines: the path the owner saw cut at a
+/// phone's edge, and `sha256sum` of nothing. Assignments, so its recorded outputs still hold.
+pub(crate) fn kernel_read() -> String {
+    let path = "\\npath = 'desktop/crates/ui/src/grid_view/view.rs'\\ndigest = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'";
+    let first = "print('a warning', file=sys.stderr)";
+    let cells = KERNEL.replace(first, &format!("{first}{path}"));
+    let one = cells
+        .lines()
+        .take_while(|line| !line.contains("from IPython.display"));
+    one.map(|line| format!("{line}\n")).collect()
+}
+
+/// The IPython panel on a phone, over [`kernel_read`]'s cells.
+fn phone_kernel(hub: &mut Hub) {
+    recorded_on_phone(hub, &kernel_read());
+    on_book(hub);
+}
+
+/// [`phone_kernel`] with a second session beside it, the top row's switcher open.
+fn phone_switch(hub: &mut Hub) {
+    recorded_on_phone(hub, KERNEL);
+    let _ = play(&mut hub.model, TOOLS);
+    on_book(hub);
+    narrow::edit(hub, MAIN, |one| one.switching = true);
+}
+
+/// The IPython panel fills the phone's window.
+fn on_book(hub: &mut Hub) {
+    used(hub, &[PaneKind::IPython]);
+    let book = hub
+        .model
+        .grid
+        .panes
+        .iter()
+        .find(|pane| pane.kind == PaneKind::IPython);
+    let book = book.map(|pane| pane.id);
+    if let Some(grips) = hub.panes.get_mut::<yd_ui::grid_view::view::Grips>(None) {
+        let mut grip = grips.of(MAIN);
+        grip.focus = book;
+        grips.set(MAIN, grip);
+    }
+    narrow::set(hub, MAIN, true);
+    narrow::edit(hub, MAIN, |one| one.screen = Screen::Pane);
 }
 
 /// All with every pane of Everything fed, as a host that sends each kind would leave it.

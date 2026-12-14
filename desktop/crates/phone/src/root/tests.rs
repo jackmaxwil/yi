@@ -955,6 +955,15 @@ fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
     );
     phone.runtime.key(KeyEvent::from(Key::Enter));
     phone.answer(Err(UserPresenceError::Cancelled))?;
+    phone.runtime.key(KeyEvent {
+        key: Key::Command('n'),
+        mods: rune::Mods {
+            cmd: true,
+            ..rune::Mods::default()
+        },
+    });
+    phone.frame();
+    assert!(!fresh(&phone)?, "a locked shortcut cannot open New chat");
     phone.rect("phone.unlock")?;
     phone.press("phone.unlock")?;
     phone.answer(Err(UserPresenceError::Failed("Face not recognized".into())))?;

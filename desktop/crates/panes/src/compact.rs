@@ -19,7 +19,7 @@ use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::icon_of;
 use yd_ui::grid_view::view::narrow::{self, One, Screen};
 use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
-use yd_ui::kit::icons::glyph;
+use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::label::section;
 use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
@@ -45,6 +45,8 @@ pub const KEY: &str = "narrow";
 const SLOTS_SHOWN: f32 = (SLOTS + 2) as f32;
 /// A bar button's word: 10 points on the glass under a phone's zoom, as a tab bar's are.
 const WORD: TextStyle = TextStyle::new(7.5, MEDIUM).lh(10.0);
+/// Sessions the top row's switcher lists, the ones worked in last.
+const RECENT: usize = 5;
 /// How far in from an edge of the window a swipe between panels may start, and how far it
 /// must travel to count, in the view's points.
 pub const EDGE: f32 = 16.0;
@@ -99,6 +101,19 @@ impl Look<'_> {
     /// Whether the pane drawn is a child agent's conversation.
     fn child(&self) -> bool {
         self.pane.is_some_and(|(pane, _)| of_child(self.hub, pane))
+    }
+
+    /// The kind of the pane drawn, on the pane screen.
+    fn drawn(&self) -> Option<PaneKind> {
+        let kind = self.pane.map(|(_, kind)| kind);
+        kind.filter(|_| self.kept.screen == Screen::Pane)
+    }
+
+    /// Whether the top row names the session: everywhere but a child's conversation and a
+    /// panel about the Mac or the app, which shows the same in every session.
+    fn sessioned(&self) -> bool {
+        let wide = self.drawn().is_some_and(PaneKind::wide);
+        !wide && !(self.child() && self.drawn().is_some())
     }
 
     /// The panel the bar lights: the kind drawn, unless All or a child's conversation is up;
@@ -157,11 +172,11 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
             show_pane(win, tx, kind);
         }
     }
-    narrow::change(win, |one| one.screen = Screen::Pane);
+    screen(win, Screen::Pane);
 }
 
 fn screen(win: &mut Win, to: Screen) {
-    narrow::change(win, |one| one.screen = to);
+    narrow::change(win, |one| (one.screen, one.switching) = (to, false));
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.
@@ -256,11 +271,13 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         )
 }
 
-/// What the top row calls the screen: the session, or the child agent whose chat is drawn.
+/// What the top row calls the screen: the session, the child agent whose chat is drawn, or a
+/// panel about the Mac or the app.
 fn title(look: &Look<'_>) -> String {
-    let own = look
-        .thread
-        .map(|thread| thread.title.as_deref().unwrap_or(thread.id.as_str()));
+    if let Some(kind) = look.drawn().filter(|kind| kind.wide()) {
+        return kind.title().to_owned();
+    }
+    let own = look.thread.map(named);
     let child = look
         .pane
         .filter(|_| look.child() && look.kept.screen == Screen::Pane);
@@ -290,11 +307,18 @@ fn state(dot: Dot) -> &'static str {
     }
 }
 
-/// The top row: back, what is shown, and the session's state. Back from a child agent's
-/// conversation is its parent's; from anywhere else it is the thread list.
+/// A session's name: its title, else its id.
+fn named(thread: &Thread) -> &str {
+    thread.title.as_deref().unwrap_or(thread.id.as_str())
+}
+
+/// The top row: back, what is shown, and the session's state. Back from a panel or a child
+/// agent's conversation is the session's chat; from the chat or All it is the thread list.
 fn top(look: &Look<'_>) -> El {
     let tokens = look.tokens;
-    let up = look.child() && look.kept.screen == Screen::Pane;
+    let up = look
+        .drawn()
+        .is_some_and(|kind| kind != PaneKind::Chat || look.child());
     let does = if up {
         "Back to the chat"
     } else {
@@ -335,16 +359,106 @@ fn top(look: &Look<'_>) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
         .child(back)
-        .child(
-            text(title(look))
-                .key(format!("{KEY}.title"))
-                .font(TITLE)
-                .color(colour(tokens.fg))
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        )
+        .child(named_row(look))
         .child(standing)
+}
+
+/// The top row's name; where it names the session, the way to switch to another.
+fn named_row(look: &Look<'_>) -> El {
+    let tokens = look.tokens;
+    let title = title(look);
+    let words = text(title.clone())
+        .key(format!("{KEY}.title"))
+        .font(TITLE)
+        .color(colour(tokens.fg))
+        .truncate()
+        .shrink()
+        .min_w(0.0);
+    let held = row().grow(1.0).min_w(0.0).h(tokens.row).gap(4.0).center_y();
+    let held = held.child(words);
+    if !look.sessioned() {
+        return held;
+    }
+    let open = look.kept.switching;
+    held.key(format!("{KEY}.session"))
+        .role("button")
+        .label(format!("{title}, switch session"))
+        .cursor(Cursor::Pointer)
+        .child(glyph(&DOWN, 12.0, tokens.dim))
+        .on_press(move |win: &mut Win| narrow::change(win, |one| one.switching = !open))
+}
+
+/// The sessions worked in last, under the top row: a press shows one in place, and the panel
+/// drawn follows it, as a session's panels follow the session a window shows on a Mac.
+fn switcher(look: &Look<'_>) -> Option<El> {
+    if !look.kept.switching || !look.sessioned() {
+        return None;
+    }
+    let tokens = look.tokens;
+    let wire = &look.hub.model.wire;
+    let mut roots = shown::roots(wire);
+    roots.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
+    let follow = look.drawn().filter(|_| !look.child());
+    let rows = roots.iter().take(RECENT).map(|thread| {
+        let id = thread.id.clone();
+        let here = look.thread.is_some_and(|shown| shown.id == id);
+        let ink = if here { tokens.fg } else { tokens.dim };
+        row()
+            .key(format!("{KEY}.sessions.{}", id.as_str()))
+            .role("button")
+            .label(named(thread).to_owned())
+            .w_full()
+            .h(tokens.row)
+            .px(tokens.gutter + 4.0)
+            .gap(8.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .press(colour(PRESS.of(tokens)))
+            .child(thread_dot(
+                tokens,
+                thread_list::dot(wire, thread),
+                6.0,
+                false,
+            ))
+            .child(
+                text(named(thread).to_owned())
+                    .font(BODY)
+                    .color(colour(ink))
+                    .truncate(),
+            )
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                shown::show(win, id.clone());
+                // The grid hears of the session now, not at the next poll, so the panel
+                // opened next is the new session's and not the old one's, still docked.
+                has::tell(win, tx);
+                match follow {
+                    Some(kind) => go(win, tx, kind),
+                    None => screen(win, Screen::Pane),
+                }
+            })
+    });
+    let every = row()
+        .key(format!("{KEY}.sessions.all"))
+        .role("button")
+        .label("All sessions")
+        .w_full()
+        .h(tokens.row)
+        .px(tokens.gutter + 4.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .press(colour(PRESS.of(tokens)))
+        .child(
+            text(format!("All {} sessions", roots.len()))
+                .font(META)
+                .color(colour(tokens.dim)),
+        )
+        .on_press(|win: &mut Win| screen(win, Screen::Threads));
+    let list = col()
+        .key(format!("{KEY}.sessions"))
+        .w_full()
+        .children(rows)
+        .child(every);
+    Some(list.border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens))))
 }
 
 /// A panel with something to show: its name, one live line, and a dot while it is news.
@@ -633,6 +747,7 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
         },
     )
     .child(top(&look))
+    .children(switcher(&look))
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(body))
     .child(bar(&look, under))

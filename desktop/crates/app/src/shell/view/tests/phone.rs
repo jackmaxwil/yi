@@ -1,7 +1,7 @@
 //! A phone's window, 390 by 844: one pane at a time, a bar that keeps the two panels used
 //! last, and All, which says of each recorded session the panels its own lines call for.
 
-use yd_core::ids::AgentId;
+use yd_core::ids::{AgentId, ThreadId};
 use yd_core::pane::PaneKind::{self, Agents, Changes, Chat, Code, Files, IPython, Terminal, Trace};
 use yd_panes::chat::pane::child::open_spawned;
 use yd_ui::grid_view::view::{narrow, show_pane};
@@ -350,8 +350,8 @@ fn a_panel_that_arrives_behind_the_fill_carries_a_dot_until_it_is_in_front() -> 
     Ok(())
 }
 
-/// Dies with "Back to the chat" on a file's code pane when any pane about a thing is taken for
-/// a child's conversation.
+/// Dies with no session switch on a file's code pane when any pane about a thing is taken for
+/// a child's conversation, whose top row names the child.
 #[test]
 fn a_code_pane_about_a_file_is_a_panel() -> Check {
     use yd_core::address::uri::Address;
@@ -363,8 +363,10 @@ fn a_code_pane_about_a_file_is_a_panel() -> Check {
     rest(&mut runtime);
     assert_eq!(filled(&runtime)?, Some(Code));
     let shown = runtime.elements();
-    let back = by_key(&shown, "narrow.back").ok_or("no back")?;
-    assert_eq!(back.label.as_deref(), Some("All sessions"));
+    assert!(
+        by_key(&shown, "narrow.session").is_some(),
+        "the session's own panel"
+    );
     Ok(())
 }
 
@@ -673,5 +675,129 @@ fn the_bar_is_drawn_under_the_session_list_with_chat_lit() -> Check {
     let shown = runtime.elements();
     let chat = by_key(&shown, "narrow.bar.chat").ok_or("no bar under the list")?;
     assert_eq!(chat.label.as_deref(), Some("Chat, shown"));
+    Ok(())
+}
+
+/// A phone over the kernel's six cells, then a second session of two cells fed beside it: the
+/// first session, the second.
+fn two_sessions() -> Result<(Runtime<Win>, ThreadId, ThreadId), Box<dyn Error>> {
+    let (first, second) = (recording("kernel-cells")?, recording("tools-turn")?);
+    let mut runtime = phone_in(first, usize::MAX, PRO)?;
+    feed(&mut runtime, second, 0, usize::MAX);
+    rest(&mut runtime);
+    Ok((runtime, made(first)?, made(second)?))
+}
+
+/// The IPython pane's header: the session's title and its cells.
+fn notebook(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
+    let shown = runtime.elements();
+    let header = ending(&shown, ".pane-header").ok_or("no IPython header")?;
+    let key = header.key.as_deref().ok_or("no key")?;
+    row_text(&shown, key)
+}
+
+/// Dies with the first session's six cells under the second session's name: a session's panel
+/// opened from the bar is the session's the person is in, both ways.
+#[test]
+fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
+    let (mut runtime, first, second) = two_sessions()?;
+    let ways = [
+        (first.clone(), "6 cells"),
+        (second, "2 cells"),
+        (first, "6 cells"),
+    ];
+    for (thread, cells) in ways {
+        let named = thread.as_str().to_owned();
+        runtime.update(move |win, _| {
+            yd_ui::shown::show(win, thread.clone());
+            narrow::opened(win);
+        });
+        rest(&mut runtime);
+        if !bar(&runtime).contains(&"ipython".to_owned()) {
+            tap(&mut runtime, "narrow.bar.all")?;
+            tap(&mut runtime, "narrow.all.ipython")?;
+        } else {
+            tap(&mut runtime, "narrow.bar.ipython")?;
+        }
+        assert_eq!(filled(&runtime)?, Some(IPython));
+        assert_eq!(title(&runtime)?, named);
+        assert!(
+            notebook(&runtime)?.ends_with(cells),
+            "{named}: {}",
+            notebook(&runtime)?
+        );
+    }
+    Ok(())
+}
+
+/// Dies with no switch in the top row, then with the first session's cells after a switch:
+/// the panel follows the session picked, and back is that session's chat.
+#[test]
+fn the_top_row_switches_session_and_the_panel_follows() -> Check {
+    let (mut runtime, first, second) = two_sessions()?;
+    runtime.update(move |win, _| yd_ui::shown::show(win, first.clone()));
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.ipython")?;
+    assert!(notebook(&runtime)?.ends_with("6 cells"));
+    tap(&mut runtime, "narrow.session")?;
+    tap(
+        &mut runtime,
+        &format!("narrow.sessions.{}", second.as_str()),
+    )?;
+    assert!(!live(&runtime, "narrow.sessions"), "the list closes");
+    assert_eq!(filled(&runtime)?, Some(IPython), "the panel stays");
+    assert_eq!(title(&runtime)?, second.as_str());
+    assert!(notebook(&runtime)?.ends_with("2 cells"));
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(filled(&runtime)?, Some(Chat), "back is the chat");
+    assert_eq!(title(&runtime)?, second.as_str(), "the session switched to");
+    Ok(())
+}
+
+/// Dies with Settings under the session's name with a switch: a panel about the app shows
+/// the same in every session, so its top row names it and offers no session.
+#[test]
+fn a_panel_about_the_app_names_itself_and_ignores_the_session() -> Check {
+    let (mut runtime, first, second) = two_sessions()?;
+    runtime.update(move |win, _| yd_ui::shown::show(win, first.clone()));
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    assert_eq!(filled(&runtime)?, Some(PaneKind::Settings));
+    assert_eq!(title(&runtime)?, "Settings");
+    assert!(!live(&runtime, "narrow.session"), "no switch");
+    runtime.update(move |win, _| yd_ui::shown::show(win, second.clone()));
+    rest(&mut runtime);
+    assert_eq!(filled(&runtime)?, Some(PaneKind::Settings));
+    assert_eq!(title(&runtime)?, "Settings");
+    Ok(())
+}
+
+/// Dies with the code 66 points in, past a 38-point `In` column, then with the digest on two
+/// lines, past the edge: a cell's prompt sits over its code, and a long word breaks inside.
+#[test]
+fn a_cells_long_words_wrap_inside_a_phones_width() -> Check {
+    let cells = super::super::scenes::kernel_read();
+    let mut runtime = phone_in(&cells, usize::MAX, PRO)?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.ipython")?;
+    let shown = runtime.elements();
+    let drawn = |word: &str| {
+        let line = shown.iter().filter(|e| !e.exiting);
+        let mut line = line.into_iter();
+        let found = line.find(|e| e.text.as_deref().is_some_and(|t| t.starts_with(word)));
+        found.map(|e| e.rect).ok_or(format!("no {word} drawn"))
+    };
+    let one = drawn("import sys")?[3];
+    let [x, _, w, h] = drawn("digest = ")?;
+    let edge = ending(&shown, "narrow.bar").ok_or("no bar")?.rect[2];
+    assert!(
+        x < 40.0 && x + w <= edge,
+        "{x}, {w}: the code is indented past its prompt"
+    );
+    // The 64 hex digits are wider than the line: under `digest =` they take two lines.
+    assert!(
+        h >= 3.0 * one - 0.5,
+        "{h} for lines of {one}: the digest runs off the edge"
+    );
     Ok(())
 }
