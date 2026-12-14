@@ -363,15 +363,35 @@ impl Wire {
 
     /// Prompts sent to `thread` that the server has not taken yet, oldest first.
     pub fn queued(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
-        let (to, unsent, thread) = (thread.clone(), thread.clone(), thread.clone());
-        let held = self.held.iter().filter(move |held| held.thread == to);
-        let pending = self
-            .pending
+        self.prompts(thread, true)
+    }
+
+    /// [`Wire::queued`] less [`Wire::sending`]: the prompts that wait their turn.
+    pub fn behind(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        self.prompts(thread, self.runs(thread))
+    }
+
+    /// Prompts on their way to `thread` while it runs nothing: the person's words, before the
+    /// turn they start shows them.
+    pub fn sending(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let idle = !self.runs(thread);
+        self.prompting(thread).filter(move |_| idle)
+    }
+
+    fn prompting(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let thread = thread.clone();
+        self.pending
             .values()
             .filter_map(move |pending| match &pending.asked {
                 Asked::Prompt { thread: to, text } if *to == thread => Some(text.as_str()),
                 _ => None,
-            });
+            })
+    }
+
+    fn prompts(&self, thread: &ThreadId, sent: bool) -> impl Iterator<Item = &str> + use<'_> {
+        let (to, unsent) = (thread.clone(), thread.clone());
+        let held = self.held.iter().filter(move |held| held.thread == to);
+        let pending = self.prompting(thread).filter(move |_| sent);
         let later = self
             .later
             .iter()
