@@ -71,7 +71,9 @@ mod tests {
         let (elsewhere, reached) = answering("200 OK", String::new())?;
         for status in ["302 Found", "307 Temporary Redirect"] {
             let moved = format!("location: {elsewhere}\r\n");
-            let (gateway, _) = answering(status, moved)?;
+            // Incident: a dropped receiver shut the listener after one answer, so the client's
+            // retry under load met a refused connect instead of the redirect.
+            let (gateway, _held) = answering(status, moved)?;
             let posted = super::post(&gateway, "{}");
             let code = status.split(' ').next().unwrap_or_default();
             let said = format!("the gateway answered HTTP {code}");
