@@ -113,6 +113,8 @@ pub struct File {
     pub added: String,
     pub removed: String,
     pub diff: Option<FileDiff>,
+    /// The tree a chat's edit landed in, when it is not the chat's own folder.
+    pub folder: Option<String>,
 }
 
 /// The changed files in the order the feed sent them.
@@ -132,6 +134,7 @@ pub fn files(table: Option<&Table>) -> Vec<File> {
             added: cell("added"),
             removed: cell("removed"),
             diff,
+            folder: None,
         })
     })
     .collect()

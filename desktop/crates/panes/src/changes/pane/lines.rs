@@ -199,6 +199,11 @@ impl Draw {
                     }),
             )
             .children(fresh.then(|| faint(tokens, "new file")))
+            .children(
+                file.folder
+                    .as_deref()
+                    .map(|folder| faint(tokens, &format!("in {folder}"))),
+            )
             .child(spacer())
             .child(
                 text(counts)
