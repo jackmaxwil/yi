@@ -498,7 +498,9 @@ fn branch(model: &Model) -> Option<String> {
     let table = model.tables.get(CHANGES)?;
     let repo: &Row = table.find(&RowId::new("repo"))?;
     let name = repo.words("base").or_else(|| repo.words("branch"))?;
-    Some(line(name, 60))
+    // Incident: a phone's host names its base by commit, and the chip read "on branch 629762f0".
+    let commit = name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit());
+    (!commit).then(|| line(name, 60))
 }
 
 /// The repository's checkouts a new thread can work in, `(branch, path)`, as git lists them.
@@ -629,7 +631,11 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .children(branch(model).map(|base| {
             let on = picked(model, &folder).map_or(base, |(branch, _)| line(&branch, 60));
             let menu = !checkouts(model).is_empty();
-            let chip = chip(tokens, &format!("on branch {on}"), menu).key(BRANCH);
+            let label = match on.as_str() {
+                "(detached)" => "detached head".to_owned(),
+                on => format!("on branch {on}"),
+            };
+            let chip = chip(tokens, &label, menu).key(BRANCH);
             if menu {
                 chip.on_press_tx(branches)
             } else {
