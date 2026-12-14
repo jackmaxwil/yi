@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
-use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought};
+use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought, unlisted};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
@@ -238,7 +238,7 @@ fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
         .inline_code_font(12.0 / 13.5, 400.0)
         .list(18.0, 2.0);
     let plain = shown.replace('`', "");
-    let body = Markdown::new(shown)
+    let body = Markdown::new(unlisted(&shown))
         .streaming(streaming)
         .selectable(true)
         .wrap_anywhere(true)
@@ -487,7 +487,7 @@ impl Page<'_> {
             .split_whitespace()
             .filter_map(|word| word.parse::<yd_core::address::uri::Address>().ok())
             .collect::<Vec<_>>();
-        let typed = said.split(" yi://").next().unwrap_or_default().trim();
+        let typed = crate::chat::messages::typed(said);
         let (shown, _) = clean(typed, MAX_TEXT);
         let mut facts = vec![clock(message.at), "you".to_owned()];
         if !attached.is_empty() {

@@ -43,9 +43,7 @@ pub(crate) fn prompts(thread: &Thread) -> Vec<String> {
             Block::Thinking(_) | Block::Call(_) => None,
         });
         let whole: String = words.collect();
-        // The server stores what was attached as addresses after the words typed.
-        let typed = whole.split(" yi://").next().unwrap_or_default();
-        typed.trim().to_owned()
+        crate::chat::messages::typed(&whole).to_owned()
     });
     typed.filter(|words| !words.is_empty()).collect()
 }
