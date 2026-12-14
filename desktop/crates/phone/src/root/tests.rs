@@ -391,7 +391,6 @@ fn a_phone_draws_no_key_chords() -> Check {
         thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
     }
     phone.frame();
-    phone.rect(".composer.rewrite")?;
     let shown = phone.runtime.elements();
     let chords: Vec<String> = shown
         .iter()
@@ -985,6 +984,68 @@ fn the_list_stays_at_its_top_when_newer_threads_arrive_above_its_first_row() -> 
     assert!(
         rows >= top,
         "the list's first row is under its top, not above it: {rows} < {top}"
+    );
+    Ok(())
+}
+
+/// The composer's words in the window.
+fn drafted(runtime: &Runtime<Win>) -> Option<String> {
+    let shown = runtime.elements();
+    let field = shown.iter().find(|e| {
+        !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.ends_with(".composer.input"))
+    });
+    field.and_then(|e| e.text.clone())
+}
+
+/// Dies with words typed in one session's box showing in the next session's: the phone's one
+/// chat pane follows the session shown, and its draft followed the pane, not the session.
+#[test]
+fn a_draft_stays_with_the_session_it_was_typed_in() -> Check {
+    let send = LISTED
+        .lines()
+        .find(|line| line.contains("\"session/list\""))
+        .ok_or("no ask")?;
+    let listed = LISTED
+        .lines()
+        .find(|line| line.contains("\"sessions\":[{"))
+        .ok_or("no list")?;
+    let mut win = init();
+    yd_core::wire::replay::play(
+        &mut win.hub.try_borrow_mut()?.model,
+        &format!("{send}\n{listed}\n"),
+    )?;
+    let (one, two) = (
+        ThreadId::new("01a1de97-d02c-79c2-940c-f7bb1e2b2cd8"),
+        ThreadId::new("01a1de97-c28d-7c67-a51d-8d977b7c7930"),
+    );
+    shown::show(&mut win, one.clone());
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    pass(&mut runtime)?;
+    frames(&mut runtime, SIZE);
+    let [x, y, w, h] = place(&runtime, ".composer.input")?;
+    runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+    runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    runtime.frame(TICK);
+    runtime.key(KeyEvent::from(Key::Text("only for the first".into())));
+    frames(&mut runtime, SIZE);
+    assert_eq!(drafted(&runtime).as_deref(), Some("only for the first"));
+    runtime.update(move |win, _| shown::show(win, two.clone()));
+    frames(&mut runtime, SIZE);
+    assert_eq!(
+        drafted(&runtime).as_deref(),
+        Some(""),
+        "the second session's box"
+    );
+    runtime.update(move |win, _| shown::show(win, one.clone()));
+    frames(&mut runtime, SIZE);
+    assert_eq!(
+        drafted(&runtime).as_deref(),
+        Some("only for the first"),
+        "the first session's words wait in its box"
     );
     Ok(())
 }

@@ -125,13 +125,6 @@ const SPECS: &[(&str, Control, SettingValue)] = &[
     ),
 ];
 
-fn capital(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
 /// A mockup row as a setting: its words and value from the row, the rest from [`SPECS`].
 fn setting(row: &Row) -> Option<Setting> {
     let key = row.words("key")?;
@@ -153,7 +146,7 @@ fn setting(row: &Row) -> Option<Setting> {
     };
     Some(Setting {
         key: yd_core::ids::SettingKey::new(key),
-        group: capital(key.split_once('.')?.0).into(),
+        group: crate::logs::desc::capitalised(key.split_once('.')?.0).into(),
         name: row.words("setting")?.to_owned().into(),
         description: row.words("description")?.to_owned().into(),
         control: control.clone(),

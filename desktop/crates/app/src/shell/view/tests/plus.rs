@@ -1,5 +1,5 @@
 //! The phone composer at an iPhone 17 Pro's 402 points: a plus button whose menu attaches,
-//! picks the permission mode and the view, beside a model chip short enough to leave room.
+//! picks the permission mode, the model, the improve length and the view, beside the box.
 
 use rune::FileHandle;
 use yd_panes::chat::pane::{Chat, View};
@@ -12,6 +12,7 @@ const SIZE: (f32, f32) = (402.0, 874.0);
 const SCENE: &str = "shell/narrow-composer";
 const PLUS: &str = "chat-8.composer.plus";
 const MODEL: &str = "chat-8.composer.model";
+const INPUT: &str = "chat-8.composer.input";
 const SEND: &str = "chat-8.composer.send";
 /// A JPEG a real encoder wrote, standing in for the library's compatible copy of a photo.
 const JPEG: &[u8] =
@@ -34,9 +35,14 @@ fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
     Ok(found.rect)
 }
 
-/// Opens the plus menu in `pane`'s composer and picks `id` from it.
+/// Opens the plus menu in `pane`'s composer and picks `id` from it, through its setting's own
+/// list when it has one (`view=reasoning` under `go.view`).
 fn pick(runtime: &mut Runtime<Win>, pane: &str, id: &str) -> Check {
     tap(runtime, &format!("{pane}.composer.plus"))?;
+    if let Some((which, _)) = id.split_once('=') {
+        runtime.resolve_popup(Some(&format!("go.{which}")))?;
+        rest(runtime);
+    }
     let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
     menu.find(id)
         .ok_or_else(|| format!("the menu has no {id}"))?;
@@ -45,53 +51,79 @@ fn pick(runtime: &mut Runtime<Win>, pane: &str, id: &str) -> Check {
     Ok(())
 }
 
+/// Dies with the model chip between the box and Send: the owner asked for the plus, the box and
+/// Send alone on a phone's row, and the model named, short, in the plus menu.
 #[test]
-fn the_row_holds_the_plus_and_a_short_model_chip_drawn_whole_before_send() -> Check {
-    let runtime = composer()?;
+fn the_row_holds_the_plus_the_box_and_send_and_the_menu_names_the_model() -> Check {
+    let mut runtime = composer()?;
     let shown = runtime.elements();
     assert!(
-        by_key(&shown, "chat-8.composer.mode").is_none(),
-        "the mode is in the plus menu, not a chip"
+        by_key(&shown, MODEL).is_none(),
+        "the model is in the plus menu, not a chip"
     );
-    let ([px, _, pw, _], [mx, _, mw, _], [sx, ..]) = (
+    let ([px, _, pw, _], [ix, _, iw, _], [sx, ..]) = (
         rect(&runtime, PLUS)?,
-        rect(&runtime, MODEL)?,
+        rect(&runtime, INPUT)?,
         rect(&runtime, SEND)?,
     );
-    assert!(px + pw <= mx && mx + mw < sx, "plus, the model, then send");
-    // Invariant: a chip squeezed to fit is narrower than in a window with room to spare.
-    let mut wide = unframed_at(SCENE, (900.0, SIZE.1))?;
-    rest(&mut wide);
-    let room = rect(&wide, MODEL)?[2];
-    assert!(
-        (mw - room).abs() < 0.5,
-        "the chip is cut to {mw} of its {room} points"
+    assert!(px + pw <= ix && ix + iw <= sx, "plus, the box, then send");
+    tap(&mut runtime, PLUS)?;
+    let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
+    let model = menu
+        .find("picker.model")
+        .map(|item| item.title().to_owned());
+    assert_eq!(
+        model.as_deref(),
+        Some("Model · DeepSeek V4.1 Flash · minimal ›")
     );
-    assert_eq!(row_text(&shown, MODEL)?, "DeepSeek V4.1 Flash min");
     Ok(())
 }
 
+/// Dies with a phone's plus menu listing every mode and view: each setting is one row saying
+/// what is in force, its choices a list of their own.
 #[test]
 fn the_plus_menu_offers_attach_the_modes_and_the_views_and_a_pick_sets_the_mode() -> Check {
     let mut runtime = composer()?;
     let lines = sent(&runtime)?;
     tap(&mut runtime, PLUS)?;
     let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
-    for id in [
-        "attach.image",
-        "attach.file",
-        "mode=ask",
-        "mode=auto",
-        "view=reasoning",
-    ] {
-        assert!(menu.find(id).is_some_and(|item| !item.is_checked()), "{id}");
-    }
-    for id in ["mode=yolo", "view=compact"] {
+    let said = |id: &str| menu.find(id).map(|item| item.title().to_owned());
+    assert!(said("attach.image").is_some() && said("attach.file").is_some());
+    assert_eq!(said("go.view").as_deref(), Some("View · Compact ›"));
+    assert_eq!(said("go.mode").as_deref(), Some("Permissions · yolo ›"));
+    assert!(
+        menu.find("mode=ask").is_none(),
+        "the modes are a list of their own"
+    );
+    runtime.resolve_popup(Some("go.view"))?;
+    rest(&mut runtime);
+    let views = runtime.popup_menu().ok_or("View opened no list")?;
+    assert!(
+        views
+            .find("view=reasoning")
+            .is_some_and(|item| !item.is_checked())
+    );
+    assert!(
+        views
+            .find("view=compact")
+            .is_some_and(|item| item.is_checked())
+    );
+    runtime.resolve_popup(Some("back"))?;
+    rest(&mut runtime);
+    runtime.resolve_popup(Some("go.mode"))?;
+    rest(&mut runtime);
+    let modes = runtime.popup_menu().ok_or("Permissions opened no list")?;
+    for id in ["mode=ask", "mode=auto"] {
         assert!(
-            menu.find(id).is_some_and(|item| item.is_checked()),
-            "{id} is the one picked"
+            modes.find(id).is_some_and(|item| !item.is_checked()),
+            "{id}"
         );
     }
+    assert!(
+        modes
+            .find("mode=yolo")
+            .is_some_and(|item| item.is_checked())
+    );
     runtime.resolve_popup(Some("mode=ask"))?;
     rest(&mut runtime);
     let sets: Vec<String> = (lines.borrow().iter())

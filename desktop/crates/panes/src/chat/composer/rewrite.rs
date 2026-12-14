@@ -309,6 +309,8 @@ pub(super) fn marker(
             )
         }
         (_, Kind::AsTyped) => "as typed · enter sends".to_owned(),
+        // A phone picks the length from the plus menu: an idle draft draws no line.
+        (_, Kind::Draft) if HIT.of(tokens) > 0.0 => return None,
         (_, Kind::Draft) => {
             let now = kept.position(start);
             let slots: Vec<El> = ORDER
@@ -345,6 +347,28 @@ pub(super) fn marker(
         }
     };
     Some(row().key(key).child(dim(said)))
+}
+
+/// The plus menu's Improve rows on a phone, `improve=<length>`, the length in use checked; none
+/// without a rewriter model.
+pub(super) fn items(kept: Option<&Control>, thread: Option<&Thread>) -> Vec<rune::PopupItem> {
+    let Some(start) = thread.and_then(|thread| thread.rewriter) else {
+        return Vec::new();
+    };
+    let now = kept.unwrap_or(&Control::default()).position(Some(start));
+    let title = |slot| crate::logs::desc::capitalised(label(slot));
+    let item = |slot| {
+        let id = format!("improve={}", label(slot));
+        rune::PopupItem::new(id, title(slot)).checked(slot == now)
+    };
+    ORDER.iter().map(|slot| item(*slot)).collect()
+}
+
+/// The length the plus menu's `improve=<length>` row picked.
+pub(super) fn picked(win: &mut Win, pane: PaneId, id: &str) -> bool {
+    let named = id.strip_prefix("improve=");
+    let slot = ORDER.into_iter().find(|slot| named == Some(label(*slot)));
+    slot.map(|slot| pick(win, pane, slot)).is_some()
 }
 
 fn pick(win: &mut Win, pane: PaneId, slot: Option<RewriteLength>) {
