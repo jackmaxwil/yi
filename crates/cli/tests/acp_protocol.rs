@@ -115,6 +115,21 @@ impl AcpClient {
         Ok(())
     }
 
+    /// One `_yi/*` call on `session` with `more` params beside its id: the last frame answered.
+    pub(crate) fn ask_session(
+        &mut self,
+        id: &str,
+        method: &str,
+        session: &str,
+        more: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        let mut params = json!({"sessionId": session});
+        let more = more.as_object().cloned().unwrap_or_default();
+        params.as_object_mut().ok_or("params")?.extend(more);
+        let frames = self.request(id, method, params)?;
+        Ok(frames.last().ok_or("no reply")?.clone())
+    }
+
     #[track_caller]
     pub(crate) fn request(
         &mut self,
@@ -2862,11 +2877,8 @@ fn a_client_lists_the_sessions_commits_and_opens_one() -> TestResult {
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
     let mut ask = |id: &str, more: Value| -> Result<Value, Box<dyn Error>> {
-        let mut asked = json!({"sessionId": session_id});
-        let more = more.as_object().cloned().unwrap_or_default();
-        asked.as_object_mut().ok_or("params")?.extend(more);
-        let frames = client.request(id, "_yi/commits", asked)?;
-        Ok(frames.last().ok_or("no reply")?["result"].clone())
+        let answer = client.ask_session(id, "_yi/commits", &session_id, more)?;
+        Ok(answer["result"].clone())
     };
     let listed = ask("3", json!({}))?;
     let first = &listed["commits"][0];
@@ -2890,13 +2902,10 @@ fn a_far_client_reads_the_hosts_worker_log_by_address() -> TestResult {
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
     let mut read = |id: &str, address: &str, page: Value| -> Result<Value, Box<dyn Error>> {
-        let mut asked = json!({"sessionId": session_id, "address": address});
-        asked
-            .as_object_mut()
-            .ok_or("params")?
-            .extend(page.as_object().cloned().unwrap_or_default());
-        let frames = client.request(id, "_yi/read", asked)?;
-        Ok(frames.last().ok_or("no reply")?.clone())
+        let mut more = json!({"address": address});
+        let page = page.as_object().cloned().unwrap_or_default();
+        more.as_object_mut().ok_or("params")?.extend(page);
+        client.ask_session(id, "_yi/read", &session_id, more)
     };
     let whole = read("3", "log://worker", json!({}))?;
     assert_eq!(
