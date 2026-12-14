@@ -24,6 +24,7 @@ pub const SCENES: &[Scene] = &[("start/mockup", mockup), ("start/ink", ink)];
 
 /// New chat on the mockup's project, three threads waiting.
 fn mockup(win: &mut Win) {
+    crate::root::lock::scene(win);
     shown::choose(win, "/work/atlas-api".to_owned());
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         for scene in yd_panes::new_chat::view::SCENES {

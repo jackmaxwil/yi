@@ -8,7 +8,7 @@ mod finder;
 pub mod moves;
 pub(crate) mod scenes;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod tree;
 
 use std::cell::{Cell, RefCell};
@@ -29,8 +29,8 @@ use yd_ui::theme::look::{colour, stamp};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn};
-use crate::chat::messages::{Frame, count};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
+use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
 
@@ -73,6 +73,10 @@ pub struct Chat {
     pub answers: Vec<(CallId, String)>,
     /// How much of a turn is drawn open, which the composer's plus menu picks.
     pub view: View,
+    /// The bytes of drawn words this pane keeps before it draws the tail and says so.
+    pub budget: Budget,
+    /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
+    pub every: bool,
 }
 
 /// How much of a turn the pane draws open, as the terminal's transcript modes: compact folds
@@ -184,6 +188,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/plan-dropped",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-swamped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_swamped,
         },
         Scene {
             name: "chat/plan-groups",
@@ -479,6 +488,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             now: model.now,
             held: !waiting.is_empty(),
             moving: running && !cx.is_reduced_motion(),
+            every: chat.is_some_and(|chat| chat.every),
+            budget: chat.map(|chat| chat.budget).unwrap_or_default(),
             stamp: stamp(tokens),
             names: RefCell::default(),
             page,
@@ -583,6 +594,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
         (None, false) => Some(composer(pane, &key, thread)),
     };
+    let still = cx.is_reduced_motion();
+    let own = thread.filter(|_| bound.is_none());
+    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, still));
     let tint = if pane.focused {
         tokens.glass_pane_focus
     } else {
@@ -600,6 +614,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             reading(col())
                 .pb(6.0)
                 .gap(8.0)
+                .children(orb)
                 .children(
                     thread
                         .and(down(pane))
@@ -632,6 +647,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         thread,
         starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: thread
             .map(|t| model.wire.queued(&t.id).collect())
             .unwrap_or_default(),

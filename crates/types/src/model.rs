@@ -444,13 +444,8 @@ impl LlmContext {
         let parts = (&self.schema, &self.tools, &self.system_prompt);
         // A tuple writes the bytes `json!([..]).to_string()` did, with no tree or string between.
         let _infallible = serde_json::to_writer(&mut hasher, &parts);
-        hasher
-            .0
-            .finalize()
-            .iter()
-            .take(8)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        let digest = hasher.0.finalize();
+        crate::pairing::hex(digest.get(..8).unwrap_or_default())
     }
 }
 

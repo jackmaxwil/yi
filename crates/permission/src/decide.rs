@@ -128,8 +128,8 @@ fn denial(reason: impl Into<String>, recoverable_by: RecoverableBy, remedy: &str
     }
 }
 
-/// Invariant: catastrophic denylist (every mode, yolo included) > write scope > configured deny >
-/// session rule > configured allow/ask > hold > mode fallback. ponytail: memoize if decide profiles.
+/// Invariant: catastrophic denylist (every mode) > write scope > configured deny > session rule >
+/// configured allow/ask > credential-store deny/ask > hold > mode; yolo skips configured asks and holds.
 pub fn decide(
     call: &ToolCall<'_>,
     mode: PermissionMode,
@@ -251,11 +251,12 @@ pub fn decide(
         }
         None => {}
     }
-
-    if let Some(rule) = config_rules
-        .iter()
-        .find(|rule| rule.action != ConfigRuleAction::Deny && rule.matches(call.tool_name, subject))
-    {
+    let yolo = mode == PermissionMode::Yolo;
+    if let Some(rule) = config_rules.iter().find(|rule| {
+        let skipped =
+            rule.action == ConfigRuleAction::Deny || (yolo && rule.action == ConfigRuleAction::Ask);
+        !skipped && rule.matches(call.tool_name, subject)
+    }) {
         match rule.action {
             ConfigRuleAction::Allow => {
                 return Decision::Allow {
@@ -302,9 +303,11 @@ pub fn decide(
         );
     }
 
-    if let Some(hold) = holds.iter().find(|hold| {
-        hold.pattern.as_str() == call.tool_name || subject.contains(hold.pattern.as_str())
-    }) {
+    if !yolo
+        && let Some(hold) = holds.iter().find(|hold| {
+            hold.pattern.as_str() == call.tool_name || subject.contains(hold.pattern.as_str())
+        })
+    {
         return ask(call, &hold.reason);
     }
 

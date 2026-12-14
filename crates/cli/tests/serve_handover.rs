@@ -935,7 +935,17 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
         "an update with nothing new moved the server"
     );
 
-    let _moving = client.send("a", "_yi/slash", line("reload all"));
+    // Incident: sent unread, a refusal while the resumed session still built sat out the exit
+    // wait; the resume answers from disk, and a reload onto an unchanged file is not held.
+    let mut all = Vec::new();
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        all = ask("a", "_yi/slash", line("reload all"))?;
+        Ok(!text(&all).unwrap_or_default().contains("is still starting"))
+    })?;
+    assert!(
+        text(&all).is_some_and(|said| said.contains(" now serves yi ")),
+        "/reload all did not hand over: {all:?}"
+    );
     wait_until(Instant::now() + Duration::from_secs(60), || {
         Ok(old.0.try_wait()?.is_some())
     })?;

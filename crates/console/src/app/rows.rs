@@ -71,6 +71,7 @@ impl App {
             );
         }
         self.mark_seen(outbound, &session);
+        self.apply_launch_mode(outbound, &session);
         if let Some(prompt) = self.pending_prompts.remove(&session) {
             let mut placed = false;
             for chat in self.state.chats_mut(&session) {

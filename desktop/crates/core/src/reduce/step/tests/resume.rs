@@ -105,10 +105,11 @@ fn a_whole_replay_over_a_live_transcript_changes_nothing_but_the_ledger() -> Che
     assert_eq!((ledger.message_count, ledger.cost_total), (4, 0.0));
     // Rows 61 to 63: a resume from where the last one ended sends no entries.
     let again = played(&recording("resume.jsonl")?)?.0;
+    let mut read = thread(&again, THREAD)?.transcript.clone();
+    read.fresh = now.transcript.fresh;
     assert_eq!(
-        thread(&again, THREAD)?.transcript,
-        now.transcript,
-        "an empty replay changed the transcript"
+        read, now.transcript,
+        "an empty replay changed the transcript beyond its freshness"
     );
     Ok(())
 }

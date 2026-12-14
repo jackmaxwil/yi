@@ -29,7 +29,7 @@ use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour};
 use yd_ui::theme::scale::{HIT, LINE_SOFT, SOFT};
 use yd_ui::win::{Hub, Win, dispatch};
 
-use crate::chat::composer::{Composer, Form, Send, drawn};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::line;
 use crate::chat_doc::view::{SIDE, WIDTH, top};
 
@@ -587,6 +587,7 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         thread: shown,
         starting: &fresh,
         draft: drawn(&pane),
+        refused: refused(&pane),
         queued: Vec::new(),
         held: false,
         files: None,
@@ -641,6 +642,12 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .max_w(WIDTH)
         .px(SIDE)
         .gap(14.0)
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(crate::chat::orb::mark(tokens, crate::chat::orb::SIDE)),
+        )
         .child(
             text("What are we working on?")
                 .font(greeting)

@@ -7,10 +7,13 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::widgets::Widget;
 use tui_textarea::{CursorMove, TextArea};
-use unicode_width::UnicodeWidthChar;
 
 use crate::transcript::show_controls;
 
+mod layout;
+mod marker;
+
+use self::layout::{GROWTH, cell_width, cursor_row, width_of, wrap};
 struct HistorySearch {
     original: String,
     query: String,
@@ -31,6 +34,8 @@ pub struct Composer {
     pub(crate) assist: crate::assist::Assist,
     recalled: bool,
     group: Option<Group>,
+    marker: Option<String>,
+    marker_refused: Option<String>,
     foot: Option<ratatui::text::Line<'static>>,
     foot_at: std::cell::Cell<Option<(u16, u16)>>,
     pub(crate) rewrite: crate::rewrite::Rewrite,
@@ -64,6 +69,8 @@ impl Default for Composer {
             assist: crate::assist::Assist::default(),
             recalled: false,
             group: None,
+            marker: None,
+            marker_refused: None,
             foot: None,
             foot_at: std::cell::Cell::new(None),
             rewrite: crate::rewrite::Rewrite::default(),
@@ -146,6 +153,7 @@ impl Composer {
             typed,
         };
         self.assist.sync(&at);
+        self.sync_marker();
     }
 
     pub(crate) fn assist_open(&self) -> bool {
@@ -602,10 +610,11 @@ impl Composer {
     /// The submission and the images its markers still name: deleting a marker drops its image.
     pub fn take_message(&mut self) -> Option<(String, Vec<crate::clipboard::ClipImage>)> {
         let text = self.text();
-        if text.trim().is_empty() {
+        let sent = crate::list::strip_end(&text);
+        if sent.trim().is_empty() {
             return None;
         }
-        let expanded = self.expand_markers(&text);
+        let expanded = self.expand_markers(sent);
         self.history.push(text.clone());
         self.history_index = None;
         self.search = None;
@@ -661,7 +670,10 @@ impl Composer {
         let rows = usize::from(rows);
         // Invariant: the box never takes more than 38.2% of the pane, the golden split.
         let cap = (rows.saturating_mul(382) / 1000).saturating_sub(2).max(1);
-        let want = wrapped.len().max(1);
+        let want = wrapped
+            .len()
+            .max(1)
+            .saturating_add(usize::from(self.marker.is_some()));
         let step = GROWTH
             .iter()
             .copied()
@@ -699,6 +711,7 @@ impl Composer {
         let selection = self.textarea.selection_range();
         let style = self.textarea.style();
         let cursor_style = self.textarea.cursor_style();
+        let mut marker_at = None;
         let rows = wrapped.iter().enumerate().skip(self.top);
         for (y, (index, &(line, start, end))) in (inner.top()..inner.bottom()).zip(rows) {
             let text = lines.get(line).map(String::as_str).unwrap_or_default();
@@ -733,6 +746,10 @@ impl Composer {
                 );
                 x = next;
                 col += 1;
+            }
+
+            if index == cursor {
+                marker_at = Some(y.saturating_add(1));
             }
             if index == cursor
                 && cursor_col == end
@@ -769,64 +786,14 @@ impl Composer {
                 buffer.set_stringn(at, y, shown, room, self.assist.dim_style());
             }
         }
-    }
-}
-
-/// Invariant: each step is about the golden ratio past the last, so a long paste moves the
-/// layout a handful of times rather than once per row.
-const GROWTH: [usize; 10] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89];
-
-/// Incident: the textarea counted logical lines, so a long paragraph sat on one row and
-/// scrolled sideways. Rows here are `(line, start char, end char)`, word-wrapped by display width.
-fn wrap(lines: &[String], width: usize) -> Vec<(usize, usize, usize)> {
-    let mut rows = Vec::new();
-    for (line, text) in lines.iter().enumerate() {
-        let (mut start, mut used, mut space) = (0, 0, None);
-        for (at, ch) in text.chars().enumerate() {
-            let cells = cell_width(ch);
-            if used + cells > width && at > start {
-                let cut = space.filter(|&cut| cut > start).unwrap_or(at);
-                rows.push((line, start, cut));
-                used = text.chars().skip(cut).take(at - cut).map(cell_width).sum();
-                start = cut;
-                space = None;
-            }
-            used += cells;
-            if ch == ' ' {
-                space = Some(at + 1);
-            }
+        if let Some(marker) = self.marker()
+            && let Some(y) = marker_at.filter(|y| *y < inner.bottom())
+        {
+            let room = usize::from(inner.right().saturating_sub(inner.left()));
+            buffer.set_stringn(inner.left(), y, marker, room, self.assist.dim_style());
         }
-        rows.push((line, start, text.chars().count()));
-    }
-    rows
-}
-
-/// Invariant: the width [`show_controls`] gives the char, or wrapping and the cursor drift from
-/// the row the render draws.
-fn cell_width(ch: char) -> usize {
-    match ch {
-        '\t' => crate::markdown::TAB_STOP,
-        c if c.is_control() => 1,
-        c => c.width().unwrap_or(0),
     }
 }
-
-fn cursor_row(rows: &[(usize, usize, usize)], line: usize, col: usize) -> usize {
-    rows.iter()
-        .rposition(|&(l, start, _)| l == line && start <= col)
-        .unwrap_or(0)
-}
-
-fn width_of(text: Option<&String>, from: usize, to: usize) -> usize {
-    text.map_or(0, |text| {
-        text.chars()
-            .skip(from)
-            .take(to.saturating_sub(from))
-            .map(cell_width)
-            .sum()
-    })
-}
-
 /// `Some(true)` for an undo chord, `Some(false)` for a redo one.
 fn history_key(key: &KeyEvent) -> Option<bool> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

@@ -166,7 +166,7 @@ fn saved_prompts(sessions: &Path) -> Result<Vec<String>, Box<dyn Error>> {
 }
 
 /// Dies with `yi attach` reaching a daemon of its own or a copy of the stream: a second client
-/// that attaches later replays the same twelve committed messages the first one wrote.
+/// that attaches later replays the same twelve prompts and answers the first one wrote.
 #[test]
 fn two_attached_clients_see_the_same_twelve_messages() -> TestResult {
     let dir = Scratch::new("yi-attach-two")?;
@@ -185,7 +185,20 @@ fn two_attached_clients_see_the_same_twelve_messages() -> TestResult {
     }
     let mut second = Attached::spawn(&home, &socket)?;
     let seen = second.messages("r2", &session_id, &dir)?;
-    assert_eq!(seen.len(), 12, "six prompts and six answers: {seen:?}");
+    // Invariant: hidden records (an answer projection) replay too, and are neither.
+    let talk = seen.iter().filter(|entry| {
+        matches!(
+            entry["message"]["role"].as_str(),
+            Some("user" | "assistant")
+        )
+    });
+    assert_eq!(talk.count(), 12, "six prompts and six answers: {seen:?}");
+    let mut hidden = seen.iter().map(|entry| &entry["message"]);
+    let hidden = hidden.all(|m| m["role"] != "custom" || m["customType"] == "answer_projection");
+    assert!(
+        hidden,
+        "the only other replayed entries are answer projections: {seen:?}"
+    );
     assert_eq!(
         first.messages("r1", &session_id, &dir)?,
         seen,
@@ -366,6 +379,131 @@ fn a_client_a_revision_away_is_refused_by_name_at_initialize() -> TestResult {
     assert!(
         said.contains("yi 0.0.1") && said.contains("run `yi update` where the client runs"),
         "{older}"
+    );
+    Ok(())
+}
+
+/// A `tailscale` that reports the scrubbed tailnet fixture, and an `ssh` that resolves `forge` to
+/// its MagicDNS name, answers the probe with `probe`, and otherwise runs `yi attach` on `socket`.
+fn tailnet_tools(dir: &Path, socket: &Path, probe: &str) -> Result<String, Box<dyn Error>> {
+    let tools = dir.join("bin");
+    std::fs::create_dir_all(&tools)?;
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime/tests/fixtures/tailnet/status.json");
+    let scripts = [
+        (
+            "tailscale",
+            format!("#!/bin/sh\ncat '{}'\n", fixture.display()),
+        ),
+        (
+            "ssh",
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" '<end>' >> '{argv}'\nfor word; do last=$word; done\n\
+                 case \" $* \" in *' -G '*) echo hostname forge.example-tailnet.invalid; exit 0;; esac\n\
+                 if [ \"$last\" = true ]; then {probe}; fi\n\
+                 exec '{bin}' attach --socket '{socket}'\n",
+                argv = dir.join("ssh.argv").display(),
+                bin = bin().display(),
+                socket = socket.display(),
+            ),
+        ),
+    ];
+    for (name, script) in scripts {
+        std::fs::write(tools.join(name), script)?;
+        std::fs::set_permissions(
+            tools.join(name),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )?;
+    }
+    Ok(format!(
+        "{}:{}",
+        tools.display(),
+        std::env::var("PATH").unwrap_or_default()
+    ))
+}
+
+/// Dies with a tailnet peer reached as a plain ssh host: the link trusts the keys the tailnet
+/// lists, and the status row names the path, read from `tailscale status`, while it is up.
+#[test]
+fn the_console_on_a_tailnet_peer_trusts_its_keys_and_names_its_path() -> TestResult {
+    let dir = Scratch::new("yi-console-tailnet")?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let path = tailnet_tools(&dir, &socket, "exit 0")?;
+    let keys = dir.join("script.keys");
+    std::fs::write(&keys, "wait-frame 8000 forge · direct\nquit\n")?;
+    let frames = dir.join("frames");
+    let status = yi_command(&dir.join("home"))
+        .args(["console", "--headless", "--on", "forge", "--cwd"])
+        .arg(&root)
+        .arg("--keys")
+        .arg(&keys)
+        .arg("--frames")
+        .arg(&frames)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .status()?;
+    let shown = crate::session_files::frames_text(&frames).unwrap_or_default();
+    let row = shown.lines().find(|row| row.contains("forge · direct"));
+    assert!(
+        status.success() && row.is_some(),
+        "console exited {status}: {shown}"
+    );
+    let argv = std::fs::read_to_string(dir.join("ssh.argv"))?;
+    let link = argv
+        .split("<end>")
+        .find(|call| call.contains("exec yi attach"));
+    let known = (link.unwrap_or_default().lines())
+        .find_map(|line| line.strip_prefix("GlobalKnownHostsFile="))
+        .and_then(|files| files.rsplit_once(" \""))
+        .map(|(_, file)| file.trim_end_matches('"').to_owned())
+        .ok_or_else(|| format!("ssh ran without the tailnet's keys: {argv}"))?;
+    let listed = std::fs::read_to_string(known)?;
+    assert_eq!(listed.lines().count(), 3, "{listed}");
+    assert!(
+        listed
+            .lines()
+            .all(|line| line.contains(",forge.example-tailnet.invalid,")),
+        "{listed}"
+    );
+    Ok(())
+}
+
+/// Dies with a refused tailnet login shown as a console that never connects: the refusal and
+/// what to run are said, and `yi` exits, before any console opens.
+#[test]
+fn a_tailnet_peer_that_refuses_the_login_is_named_before_the_console_opens() -> TestResult {
+    let dir = Scratch::new("yi-console-refused")?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let refusal = "tailscale: tailnet policy does not permit you to SSH to this node";
+    let probe = format!(
+        "echo '{refusal}' >&2; echo 'Connection closed by 192.0.2.2 port 22' >&2; exit 255"
+    );
+    let path = tailnet_tools(&dir, &dir.join("no.sock"), &probe)?;
+    let keys = dir.join("script.keys");
+    std::fs::write(&keys, "quit\n")?;
+    let output = yi_command(&dir.join("home"))
+        .args(["console", "--headless", "--on", "forge", "--cwd"])
+        .arg(&root)
+        .arg("--keys")
+        .arg(&keys)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .output()?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains(refusal), "ssh's own words: {said}");
+    assert!(
+        said.contains("add an ssh rule for it to the tailnet policy file"),
+        "{said}"
+    );
+    let argv = std::fs::read_to_string(dir.join("ssh.argv"))?;
+    assert!(
+        !argv.contains("yi attach"),
+        "the console dialed after a refusal: {argv}"
     );
     Ok(())
 }

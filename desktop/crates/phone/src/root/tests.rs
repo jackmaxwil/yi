@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Key, KeyEvent, Runtime, UserPresenceError};
 use serde_json::Value;
 use yd_core::command::table::{Route, Run as Ran};
 use yd_core::grid::step::GridMsg;
@@ -123,16 +123,31 @@ impl Phone {
         });
         let rows = rows.collect::<Result<Vec<_>, serde_json::Error>>()?;
         let (heard, said) = channel();
-        let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
-        runtime.poll = Some(poll);
-        runtime.on_key = Some(on_key);
+        let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
         runtime.set_safe_area(INSETS);
         let link = Box::new(Recorded { rows, heard, far });
         start::connect(&mut runtime.state, link, Arc::new(|| {}));
-        Ok(Self {
+        let mut phone = Self {
             runtime,
             heard: said,
-        })
+        };
+        phone.answer(Ok(()))?;
+        Ok(phone)
+    }
+
+    /// Answers the face check the app has up, as the system would.
+    fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
+        self.frame();
+        self.runtime.resolve_user_presence(said)?;
+        self.frame();
+        Ok(())
+    }
+
+    /// The app goes to the background and comes back.
+    fn away(&mut self) {
+        self.runtime.set_live_visible(false);
+        self.frame();
+        self.runtime.set_live_visible(true);
     }
 
     fn frame(&mut self) {
@@ -318,22 +333,24 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
     Ok(())
 }
 
-/// A phone at rest on a host's socket, the recording unplayed.
-fn idle() -> Phone {
+/// A phone at rest with no host, unlocked.
+fn idle() -> Result<Phone, Box<dyn Error>> {
     let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.set_safe_area(INSETS);
-    Phone {
+    let mut phone = Phone {
         runtime,
         heard: channel().1,
-    }
+    };
+    phone.answer(Ok(()))?;
+    Ok(phone)
 }
 
 /// Dies with the app opening on the list, as it did: New chat shows first, the list is one press
 /// or one swipe from the left edge away, and the list's New row comes back to New chat.
 #[test]
 fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check {
-    let mut phone = idle();
+    let mut phone = idle()?;
     phone.frame();
     phone.rect("new-chat.composer.input")?;
     assert!(
@@ -406,7 +423,7 @@ fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
 /// Theme, and the window draws Ink at a phone's sizes and keeps it in the settings.
 #[test]
 fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
-    let mut phone = idle();
+    let mut phone = idle()?;
     phone.frame();
     phone.press("phone.themes")?;
     phone.press(".row.ink")?;
@@ -438,6 +455,8 @@ fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
 fn at_the_grids_floor_the_list_sits_beside_the_grid() -> Check {
     let mut runtime = Runtime::new(init(), view, (720.0, 1000.0), Env::new(true, 2.0));
     runtime.poll = Some(poll);
+    runtime.frame(1.0 / 60.0);
+    runtime.resolve_user_presence(Ok(()))?;
     runtime.update(|win, _| {
         shown::leave(win);
     });
@@ -499,6 +518,7 @@ fn a_window_draws_the_narrow_view_under_720_points_and_the_grid_at_720() -> Chec
     for (width, wide) in [(719.0, false), (720.0, true), (1024.0, true)] {
         let mut runtime = Runtime::new(init(), view, (width, 1000.0), Env::new(true, 2.0));
         runtime.poll = Some(poll);
+        pass(&mut runtime)?;
         runtime.update(|win, _| {
             shown::leave(win);
         });
@@ -595,8 +615,17 @@ fn long() -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);
+    pass(&mut runtime)?;
     frames(&mut runtime, SIZE);
     Ok(runtime)
+}
+
+/// Past the face check the app asks first, as one the system passed.
+fn pass(runtime: &mut Runtime<Win>) -> Check {
+    runtime.frame(1.0 / 60.0);
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(1.0 / 60.0);
+    Ok(())
 }
 
 fn frames(runtime: &mut Runtime<Win>, size: (f32, f32)) {
@@ -753,5 +782,294 @@ fn on_an_ipad_nothing_a_finger_must_hit_is_under_44_points() -> Check {
 /// whatever the window does with it.
 #[test]
 fn the_app_the_ipad_runs_has_the_key_hook() {
-    assert!(spec().on_key.is_some());
+    assert!(spec(true).on_key.is_some());
+}
+
+/// Five threads `session/list` gave, recorded from `yi serve`.
+const LISTED: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
+
+/// A list first drawn from one thread under another heading stays at its top when the host's
+/// forty arrive: the rows above that thread show, not scroll off to keep it where it was.
+#[test]
+fn the_list_stays_at_its_top_when_newer_threads_arrive_above_its_first_row() -> Check {
+    let send = LISTED
+        .lines()
+        .find(|line| line.contains("\"session/list\""))
+        .ok_or("no ask")?;
+    let listed = LISTED
+        .lines()
+        .find(|line| line.contains("\"sessions\":[{"))
+        .ok_or("no list")?;
+    let mut row: Value = serde_json::from_str(listed)?;
+    let one = row["frame"]["result"]["sessions"][0].clone();
+    let mut many = Vec::new();
+    for copy in 0..40u64 {
+        let mut session = one.clone();
+        session["sessionId"] = format!("01a1de97-0000-7000-8000-{copy:012}").into();
+        session["_meta"]["yi"]["lastEventMs"] = (1_794_735_853_801 - copy * 1000).into();
+        many.push(session);
+    }
+    let mut last = many.last().cloned().ok_or("no rows")?;
+    last["cwd"] = "$PROJECT".into();
+    row["frame"]["result"]["sessions"] = Value::Array(vec![last]);
+    let alone = format!("{send}\n{row}\n");
+    row["frame"]["result"]["sessions"] = Value::Array(many);
+    let all = format!("{send}\n{row}\n");
+    let win = init();
+    yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, &alone)?;
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    pass(&mut runtime)?;
+    frames(&mut runtime, SIZE);
+    tap(&mut runtime, "phone.back", 1)?;
+    frames(&mut runtime, SIZE);
+    yd_core::wire::replay::play(&mut runtime.state.hub.try_borrow_mut()?.model, &all)?;
+    frames(&mut runtime, SIZE);
+    let [_, top, _, _] = place(&runtime, "shell.sidebar.scroll")?;
+    let [_, rows, _, _] = place(&runtime, "shell.sidebar.rows")?;
+    assert!(
+        rows >= top,
+        "the list's first row is under its top, not above it: {rows} < {top}"
+    );
+    Ok(())
+}
+
+/// Whether an element keyed `key` is on screen.
+/// What an unlocked phone shows first: New chat's box.
+const OPEN: &str = "new-chat.composer.input";
+
+fn shows(runtime: &Runtime<Win>, key: &str) -> bool {
+    let shown = runtime.elements();
+    shown
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn the_app_opens_locked_and_only_a_passed_check_opens_it() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(1.0 / 60.0);
+    assert!(runtime.user_presence().is_some(), "opening asks");
+    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
+    // The toolkit pinned today answers this on iOS: the app stays shut and says why.
+    for refused in [
+        UserPresenceError::Unavailable,
+        UserPresenceError::NotEnrolled,
+    ] {
+        runtime.resolve_user_presence(Err(refused))?;
+        runtime.frame(1.0 / 60.0);
+        assert!(
+            runtime.user_presence().is_none(),
+            "a refusal does not ask again by itself"
+        );
+        assert!(shows(&runtime, "phone.unlock") && !shows(&runtime, OPEN));
+        let [x, y, w, h] = runtime
+            .elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("phone.unlock"))
+            .ok_or("no Unlock")?
+            .rect;
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.user_presence().is_some(), "Unlock asks again");
+    }
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(1.0 / 60.0);
+    assert!(shows(&runtime, OPEN) && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+#[test]
+fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
+    dispatch(
+        &mut phone.runtime.state,
+        Msg::Command(Route::Wire, Ran::new(NEW).on(place)),
+    );
+    phone.until("the session is listed", |model| {
+        state(model, THREAD).is_some()
+    })?;
+    phone.press("phone.back")?;
+    phone.press(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    phone.press(".composer.input")?;
+    phone
+        .runtime
+        .key(KeyEvent::from(Key::Text("run the command".into())));
+    phone.frame();
+
+    phone.away();
+    phone.frame();
+    assert!(phone.runtime.user_presence().is_some(), "coming back asks");
+    assert!(
+        phone.rect(".composer.send").is_err(),
+        "Send is not on screen"
+    );
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.answer(Err(UserPresenceError::Cancelled))?;
+    phone.rect("phone.unlock")?;
+    phone.press("phone.unlock")?;
+    phone.answer(Err(UserPresenceError::Failed("Face not recognized".into())))?;
+    let heard: Vec<Value> = phone.heard.try_iter().collect();
+    let methods: Vec<_> = heard.iter().map(|frame| frame["method"].as_str()).collect();
+    assert_eq!(
+        methods,
+        [Some("initialize"), Some("session/new")],
+        "nothing went out"
+    );
+
+    phone.press("phone.unlock")?;
+    phone.answer(Ok(()))?;
+    phone.press(".composer.send")?;
+    phone.until("the ask arrives", |model| model.wire.asks.len() == 1)?;
+    let heard: Vec<Value> = phone.heard.try_iter().collect();
+    let prompt = heard.first().ok_or("no prompt")?;
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "run the command");
+    Ok(())
+}
+
+const TICK: f64 = 1.0 / 60.0;
+
+/// The app at phone size, opened past its first check.
+fn unlocked() -> Result<Runtime<Win>, Box<dyn Error>> {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, OPEN), "a passed check opens");
+    Ok(runtime)
+}
+
+/// Presses the element keyed `key` `times` times before the next frame runs.
+fn tap(runtime: &mut Runtime<Win>, key: &str, times: usize) -> Check {
+    let shown = runtime.elements();
+    let found = shown.iter().find(|e| e.key.as_deref() == Some(key));
+    let [x, y, w, h] = found.ok_or_else(|| format!("nothing keyed {key}"))?.rect;
+    for _ in 0..times {
+        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    }
+    runtime.frame(TICK);
+    Ok(())
+}
+
+/// iOS's order going to the background: inactive first, then hidden.
+fn leave(runtime: &mut Runtime<Win>) {
+    runtime.window_focus(false);
+    runtime.set_live_visible(false);
+    runtime.frame(TICK);
+}
+
+#[test]
+fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+    let mut runtime = unlocked()?;
+    runtime.window_focus(false);
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
+    Ok(())
+}
+
+#[test]
+fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "shown but not active yet"
+    );
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_some(), "active again, it asks");
+    Ok(())
+}
+
+#[test]
+fn a_second_unlock_waits_for_the_check_that_is_up() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Err(UserPresenceError::Cancelled))?;
+    runtime.frame(TICK);
+    tap(&mut runtime, "phone.unlock", 2)?;
+    runtime.frame(TICK);
+    assert!(!shows(&runtime, "phone.unlock"), "no refusal of its own");
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, OPEN), "the check that was up opens it");
+    Ok(())
+}
+
+#[test]
+fn coming_back_before_the_old_check_answers_waits_for_it_then_asks() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_some());
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(!shows(&runtime, "phone.unlock"), "no refusal of its own");
+    // The system cancels the check from before the app left; only then is a new one asked.
+    runtime.resolve_user_presence(Err(UserPresenceError::Cancelled))?;
+    runtime.frame(TICK);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_some(), "a new check is up");
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, OPEN));
+    Ok(())
+}
+
+#[test]
+fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.window_focus(false);
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(shows(&runtime, OPEN), "the pass under the sheet opens");
+    Ok(())
+}
+
+/// Dies with a held finger on a row doing nothing: the phone has no pointer to rest on a row,
+/// so a long press is its way to the row's menu, whose pin is the Mac's own.
+#[test]
+fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
+    dispatch(
+        &mut phone.runtime.state,
+        Msg::Command(Route::Wire, Ran::new(NEW).on(place)),
+    );
+    phone.until("the session is listed", |model| {
+        state(model, THREAD).is_some()
+    })?;
+    phone.press("phone.back")?;
+    for _ in 0..30 {
+        phone.frame();
+    }
+    let [x, y, w, h] = phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    phone.runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    let held = Instant::now();
+    while held.elapsed() < Duration::from_millis(800) {
+        phone.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    phone.runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    phone.frame();
+    phone.rect("window.context-menu.row.thread.pin")?;
+    Ok(())
 }

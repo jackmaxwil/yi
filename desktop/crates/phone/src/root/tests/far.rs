@@ -75,8 +75,9 @@ fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Chec
         Some("Another folder on studio…"),
         "the phone's own Files app is not offered as the host's folders"
     );
-    phone.runtime.resolve_popup(None)?;
-    phone.frame();
+    // The phone draws its menus in the window: a press off the menu dismisses it.
+    phone.press("window.popup-scrim")?;
+    assert!(!has(&phone, "window.popup-menu"), "the menu went");
 
     phone.press(".composer.send")?;
     phone.until("the session is made", |model| {
