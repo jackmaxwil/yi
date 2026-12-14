@@ -171,6 +171,8 @@ fn an_edit_shows_its_diff_with_the_added_line_tinted() -> Check {
         &painted(&runtime, KIND_GLYPH, &output)?,
         colour(t.ok)
     ));
+    // The edit folds first: open, it and the orb on the composer leave the diff below the fold.
+    tap(&mut runtime, &format!("{edit}.verb"))?;
     let diff = open(&mut runtime, "t8")?;
     let fills = painted(&runtime, KIND_RECT, &format!("{diff}.output"))?;
     assert!(

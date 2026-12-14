@@ -16,7 +16,7 @@ mod composer;
 mod plan;
 mod tree;
 
-fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
+pub(crate) fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     let Ok(hub) = win.hub.try_borrow() else {
         return rune::col();
     };
@@ -29,7 +29,7 @@ fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     (DEF.view)(&pane, cx)
 }
 
-fn draw(setup: fn(&mut Hub), size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
+pub(crate) fn draw(setup: fn(&mut Hub), size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
     static DEFS: [&yd_ui::pane::PaneDef; 1] = [&DEF];
     let hub = Hub::new(&DEFS, Vec::new());
     setup(&mut *hub.try_borrow_mut()?);

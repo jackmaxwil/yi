@@ -304,16 +304,20 @@ impl Message {
         }
     }
 
-    /// The ids of the tool calls it makes, read in place.
-    pub fn calls(&self) -> impl Iterator<Item = &str> {
-        let blocks = match &self.body {
+    /// An answer's blocks as written, newest last; none for any other kind of message.
+    pub fn blocks(&self) -> &[Content] {
+        match &self.body {
             Body::Message(message) => match message.as_ref() {
                 AgentMessage::Assistant { content, .. } => content.as_slice(),
                 _ => &[],
             },
             Body::Raw(_) => &[],
-        };
-        blocks.iter().filter_map(|block| match block {
+        }
+    }
+
+    /// The ids of the tool calls it makes, read in place.
+    pub fn calls(&self) -> impl Iterator<Item = &str> {
+        self.blocks().iter().filter_map(|block| match block {
             Content::ToolCall { id, .. } => Some(id.as_str()),
             _ => None,
         })

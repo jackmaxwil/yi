@@ -624,6 +624,12 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .px(SIDE)
         .gap(14.0)
         .child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(crate::chat::orb::mark(tokens, crate::chat::orb::SIDE)),
+        )
+        .child(
             row().w_full().justify_center().mb(4.0).child(
                 text("What are we working on?")
                     .font(READ_GREETING)

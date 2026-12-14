@@ -4980,6 +4980,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "yi-orb",
  "yi-types",
 ]
 
@@ -5004,6 +5005,7 @@ dependencies = [
  "yd-core",
  "yd-ui",
  "yi-browser",
+ "yi-orb",
 ]
 
 [[package]]
@@ -5066,6 +5068,14 @@ dependencies = [
  "yd-sources",
  "yd-ui",
  "yi-browser",
+]
+
+[[package]]
+name = "yi-orb"
+version = "0.2.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "yi-types",
 ]
 
 [[package]]

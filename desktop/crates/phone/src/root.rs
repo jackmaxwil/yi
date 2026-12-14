@@ -260,7 +260,8 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    asked || settled || drained || shown || rested
+    let orbed = yd_panes::chat::orb::tick(win, tx);
+    asked || settled || drained || shown || rested || orbed
 }
 
 fn spec(native: bool) -> AppSpec<Win> {
