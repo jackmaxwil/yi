@@ -11,7 +11,8 @@ use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
 use crate::method::params_of;
-use yi_types::acp_method::{AcpPinParams, AcpSeenParams};
+use yi_types::acp_method::AcpPinParams;
+
 mod client;
 pub(crate) mod handover;
 mod host;
@@ -21,6 +22,7 @@ mod manage;
 mod peer;
 mod pending;
 mod pty;
+mod push;
 mod replay;
 use client::{Origin, spawn_client};
 mod settings;
@@ -68,6 +70,7 @@ pub(crate) enum Input {
     SwapTimeout(String, u64, crate::swap::Stage),
     Mail(Vec<Waiting>),
     Answer(ClientId, String),
+    PushDue(String, u64),
     Upgrade(handover::Trigger),
     Shutdown,
 }
@@ -276,6 +279,7 @@ pub(crate) struct Supervisor {
     settings_tail: Option<tokio::task::JoinHandle<()>>,
     cwd_from_disk: HashMap<String, Option<String>>,
     peers: Option<peer::Peers>,
+    pushes: push::Pushes,
     terminals: pty::Terminals,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
@@ -296,20 +300,6 @@ impl Supervisor {
                 .collect(),
         };
         let _ = self.ledger.send(ledger);
-    }
-
-    fn mark_seen(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
-        let Some(id) = id else { return };
-        let asked: AcpSeenParams = crate::method::parse(params_of(frame));
-        let _adopted = self.ensure_session(frame);
-        match self.sessions.get_mut(&asked.session_id) {
-            Some(entry) => {
-                entry.unseen = 0;
-                self.persist();
-                self.send_client(client, result_frame(id, crate::method::empty()));
-            }
-            None => self.send_client(client, error_frame(id, -32602, "unknown sessionId")),
-        }
     }
 
     fn pin(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
@@ -536,6 +526,9 @@ impl Supervisor {
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
             "_yi/unpair" => self.unpair(client, id, &frame),
+            "_yi/push_register" | "_yi/push_forget" => {
+                self.push_request(client, id, &method, &frame);
+            }
             method if self.pty(client, id.as_ref(), method, &frame) => {}
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
@@ -600,6 +593,7 @@ impl Supervisor {
             Input::SwapTimeout(root, id, stage) => self.swap_timeout(&root, id, stage).await,
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
+            Input::PushDue(session_id, number) => self.push_due(session_id, number),
             Input::Upgrade(_) | Input::Shutdown => {}
         }
     }
@@ -783,6 +777,7 @@ impl Supervisor {
             return;
         };
         let transition = state.is_some();
+        let turned = push::turned(entry.last_state.as_deref(), &frame);
         let owed = mail::owed_by_ask(entry, &method, &frame, state.as_deref());
         if let Some(state) = state {
             entry.last_event_ms = now_ms();
@@ -809,6 +804,7 @@ impl Supervisor {
         if transition || renamed {
             self.persist();
         }
+        self.arm_push(&session_id, turned);
         if let Some(owed) = owed {
             return self.refuse_ask(root, &session_id, &frame, &owed);
         }
@@ -935,6 +931,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
             input: input_tx.clone(),
         };
@@ -1072,6 +1069,7 @@ mod tests {
             next_request: 0,
             swap: crate::swap::Swaps::default(),
             peers: None,
+            pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
             input,
         };

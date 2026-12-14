@@ -198,8 +198,8 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let open = lock::open(win);
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
     let (body, pad, zoom) = if !open {
-        // No box or command layer over the lock: nothing under it can be reached.
         cx.zoom(1.0);
+        // No box or command layer over the lock: nothing under it can be reached.
         (lock::view(win, &hub), [top, right, under, left], 1.0)
     } else if shown::fresh(&hub, win.window) && !listing && narrow {
         let page = new_chat::view::body(win, &hub, cx);
@@ -226,11 +226,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         fit.zoom.set(zoom);
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = if open {
-        let body = boxes::over(body, &hub, cx);
-        rune_kit::root(body, command_box::layer(win, &hub, cx))
-    } else {
-        body
+    let body = match open {
+        true => rune_kit::root(
+            boxes::over(body, &hub, cx),
+            command_box::layer(win, &hub, cx),
+        ),
+        false => body,
     };
     let [pt, pr, pb, pl] = pad;
     col()

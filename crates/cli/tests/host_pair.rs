@@ -246,3 +246,95 @@ fn a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection()
     assert!(!again.status.success(), "{}", text(&again));
     Ok(())
 }
+
+/// The bodies a gateway on this machine receives, each answered 200.
+fn gateway() -> Result<(String, std::sync::mpsc::Receiver<String>), Box<dyn Error>> {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/v1/push", listener.local_addr()?);
+    let (said, bodies) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = std::io::BufReader::new(stream);
+            let (mut length, mut header) = (0, String::new());
+            while reader.read_line(&mut header).unwrap_or(0) > 2 {
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                header.clear();
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let _ = reader.get_mut().write_all(ok);
+            if said
+                .send(String::from_utf8_lossy(&body).into_owned())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok((url, bodies))
+}
+
+impl Connection {
+    /// Sends one request and reads past notifications to its answer.
+    fn answer(&mut self, id: u32, method: &str, params: &str) -> Result<String, Box<dyn Error>> {
+        let mut line = self.ask(id, method, params)?;
+        let needle = format!(r#""id":{id}"#);
+        while !line.contains(&needle) {
+            line = self
+                .lines
+                .recv_timeout(std::time::Duration::from_secs(30))?;
+        }
+        Ok(line)
+    }
+}
+
+/// Dies when a run that ends with no client attached reaches no registered phone, reaches it
+/// twice, or drops the session's name or carries any field past the six of the body.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes()
+-> Result<(), Box<dyn Error>> {
+    let short = Scratch::new("yh-push")?;
+    let (url, bodies) = gateway()?;
+    let pair = paired_through_a_local_relay(&short)?;
+    let mut phone = Connection::open(&pair)?;
+    phone.answer(1, "initialize", r#"{"protocolVersion":2}"#)?;
+    let register = format!(r#"{{"gateway":"{url}","token":"t-phone","environment":"sandbox"}}"#);
+    let taken = phone.answer(2, "_yi/push_register", &register)?;
+    assert!(taken.contains(r#""result""#), "{taken}");
+    drop(phone);
+    let repo = short.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let session = crate::serve_daemon::mailed_session(&short.join("sessions"), &repo)?;
+    let body = bodies.recv_timeout(std::time::Duration::from_secs(90))?;
+    let body: serde_json::Value = serde_json::from_str(&body)?;
+    let fields: Vec<&String> = body.as_object().ok_or("not an object")?.keys().collect();
+    assert_eq!(
+        fields,
+        [
+            "token",
+            "environment",
+            "host",
+            "sessionId",
+            "sessionName",
+            "kind"
+        ],
+        "{body}"
+    );
+    assert_eq!(body["sessionId"], session.as_str());
+    assert_eq!(body["sessionName"], "sleeper");
+    assert_eq!(body["host"], pair.name.as_str());
+    assert_eq!(body["kind"], "done");
+    let wait = std::time::Duration::from_secs(25);
+    assert!(
+        bodies.recv_timeout(wait).is_err(),
+        "a second post for one turn"
+    );
+    let status = run(&pair.host, &["daemon", "status", "--socket", &pair.socket])?;
+    assert!(status.contains(": the last post was delivered"), "{status}");
+    Ok(())
+}
