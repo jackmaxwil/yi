@@ -1,6 +1,6 @@
 //! The shell's scenes, built by playing the mockup's threads through the wire reducer.
 
-use rune::{Cx, El, col};
+use rune::{Cx, El};
 use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
@@ -12,6 +12,7 @@ use yd_core::pane::PaneKind;
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::carried::{Carried, Hands};
+use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::grid_view::view::{Grip, Grips};
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::win::{Hub, Win};
@@ -115,8 +116,43 @@ pub const SCENES: &[Scene] = &[
     },
     Scene {
         name: "shell/thread-list",
-        stage: Stage::View(thread_list),
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_threads,
+    },
+    Scene {
+        name: "shell/narrow",
+        stage: Stage::View(yd_panes::compact::view),
         setup: phone,
+    },
+    Scene {
+        name: "shell/narrow-approval",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_approval,
+    },
+    Scene {
+        name: "shell/narrow-keyboard",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_keyboard,
+    },
+    Scene {
+        name: "shell/narrow-all",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_all,
+    },
+    Scene {
+        name: "shell/narrow-all-fed",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_all_fed,
+    },
+    Scene {
+        name: "shell/ipad-narrow",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone,
+    },
+    Scene {
+        name: "shell/ipad-wide",
+        stage: Stage::View(ipad),
+        setup: ipad_wide,
     },
     Scene {
         name: "shell/new-chat",
@@ -124,22 +160,6 @@ pub const SCENES: &[Scene] = &[
         setup: new_chat,
     },
 ];
-
-/// The mockup's threads and nothing else: no git feed, so no `CHANGES` table.
-fn listed_only(hub: &mut Hub) {
-    played(hub, MOCKUP);
-    yd_ui::shown::pick(hub, MAIN, ThreadId::new(SHOWN));
-}
-
-/// The list alone, filling its window; `tools/harness/scenes.py` renders it at 390 by 844.
-fn thread_list(win: &Win, hub: &Hub, _: &mut Cx<Win>) -> El {
-    col().w_full().h_full().child(yd_panes::thread_list::view(
-        win,
-        hub,
-        hub.model.tokens.row,
-        |_| None,
-    ))
-}
 
 /// The status bar's git row and the mockup's repositories, as the git feed reports them.
 fn repositories() -> Vec<Row> {
@@ -180,10 +200,86 @@ pub fn mockup(hub: &mut Hub) {
     git(hub);
 }
 
-/// The mockup's threads in tokens sized for a finger, as a phone draws them.
+/// An iPhone's safe area: the status bar and island over, the home bar under.
+const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
+/// An iPhone's keyboard, in points from the bottom of the window.
+const KEYBOARD: f32 = 336.0;
+
+/// A phone's window on the chat scene `chat` builds and the mockup's threads: no feed of this
+/// Mac's, the chat alone in a narrow window, tokens sized for a finger, a phone's insets.
+fn on_phone(hub: &mut Hub, chat: &'static str) {
+    crate::root::blank(hub, MAIN);
+    let thread = built(hub, &[(PaneKind::Chat, chat)]);
+    narrowed(hub, thread);
+}
+
+/// The window as a phone's: its thread picked, phone tokens, narrow, an iPhone's insets.
+fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
+    if let Some(thread) = thread {
+        yd_ui::shown::pick(hub, MAIN, thread);
+    }
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+    narrow::set(hub, MAIN, true);
+    narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, 0.0)));
+}
+
+/// The mockup's session in a phone's window: its chat, with the command it waits on.
 fn phone(hub: &mut Hub) {
-    listed_only(hub);
-    hub.model.tokens = hub.model.tokens.clone().touch(1.0);
+    on_phone(hub, "chat/mockup");
+}
+
+/// An iPad's window at its full width: the thread list beside the grid, as the phone app's root
+/// draws it, in the wide touch tokens and the mockup's session.
+fn ipad_wide(hub: &mut Hub) {
+    mockup(hub);
+    hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
+}
+
+fn ipad(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    yd_panes::thread_list::beside(win, hub, cx, "shell.ipad.list")
+}
+
+/// The thread list, a phone's home.
+fn phone_threads(hub: &mut Hub) {
+    phone(hub);
+    narrow::edit(hub, MAIN, |one| one.screen = Screen::Threads);
+}
+
+/// The bar under the chat, whose approval card offers its four answers: Run, Always, Deny, Never.
+fn phone_approval(hub: &mut Hub) {
+    on_phone(hub, "chat/four-answers");
+}
+
+fn phone_keyboard(hub: &mut Hub) {
+    phone(hub);
+    narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, KEYBOARD)));
+}
+
+/// All, after Agents and then Trace were opened: both are in the bar.
+fn phone_all(hub: &mut Hub) {
+    phone(hub);
+    used(hub, &[PaneKind::Agents, PaneKind::Trace]);
+}
+
+/// All with every pane of Everything fed, as a host that sends each kind would leave it.
+fn phone_all_fed(hub: &mut Hub) {
+    let thread = built(hub, &BUILT);
+    git(hub);
+    narrowed(hub, thread);
+    used(hub, &[PaneKind::Changes, PaneKind::Files]);
+}
+
+/// Opens each of `kinds` as a press on its tile would have, then shows All.
+fn used(hub: &mut Hub, kinds: &[PaneKind]) {
+    let thread = yd_ui::shown::thread(hub, MAIN).map(|thread| thread.id.clone());
+    for kind in kinds {
+        let (window, kind) = (MAIN, *kind);
+        step(&mut hub.model, Msg::Grid(GridMsg::Open { window, kind }));
+        let thread = thread.clone();
+        narrow::edit(hub, MAIN, |one| one.used(thread, kind));
+    }
+    narrow::set(hub, MAIN, true);
+    narrow::edit(hub, MAIN, |one| one.screen = Screen::All);
 }
 
 /// The repositories' rows, beside whatever changes the feed already holds.
@@ -273,7 +369,14 @@ fn places(hub: &mut Hub) {
 /// The mockup's first frame: the sidebar, the bars, and every pane of Everything in the
 /// state its own `<slug>/mockup` scene builds, moved from the scene's pane to the grid's.
 fn everything(hub: &mut Hub) {
-    for (kind, name) in BUILT {
+    built(hub, &BUILT);
+    git(hub);
+}
+
+/// Each of `panes` in the state its scene builds, then the shell's threads round the chat's,
+/// which is returned.
+fn built(hub: &mut Hub, panes: &[(PaneKind, &str)]) -> Option<ThreadId> {
+    for &(kind, name) in panes {
         let mut scenes = yd_panes::registry::scenes();
         if let Some(scene) = scenes.find(|scene| scene.name == name) {
             (scene.setup)(hub);
@@ -289,15 +392,8 @@ fn everything(hub: &mut Hub) {
     }
     // The shell's recording, aimed at the thread the chat's scene made. What that scene
     // already holds stays out: the reconnect, the replay, a third ask and its sixth agent.
-    let Some(thread) = hub
-        .model
-        .wire
-        .listed()
-        .first()
-        .map(|thread| thread.id.clone())
-    else {
-        return;
-    };
+    let listed = hub.model.wire.listed();
+    let thread = listed.first().map(|thread| thread.id.clone())?;
     let skipped = [
         "\"method\":\"initialize\"",
         "\"_yi/replay\"",
@@ -309,7 +405,7 @@ fn everything(hub: &mut Hub) {
         .filter(|line| !skipped.iter().any(|part| line.contains(part)));
     let shell = lines.collect::<Vec<_>>().join("\n");
     played(hub, &shell.replace(SHOWN, thread.as_str()));
-    git(hub);
+    Some(thread)
 }
 
 /// The parent's chat and its child's, side by side, as Open Agent Chat shows them.

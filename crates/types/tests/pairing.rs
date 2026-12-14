@@ -1,7 +1,10 @@
 //! Fixtures are files `yi serve --relay` and `yi host pair` wrote in a real pairing through a
 //! relay, scrubbed: the private key and the paired laptop key are replaced, the machine renamed `laptop`.
 
-use yi_types::pairing::{KeyFile, NoiseKey, PairCodeResult, PairedClients, PairingCode};
+use yi_types::pairing::{
+    KeyFile, NoiseKey, PairCodeResult, PairedClients, PairingCode, PushDevices, PushKind,
+    PushMessage,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -19,6 +22,34 @@ fn the_key_and_paired_files_round_trip_byte_for_byte() -> TestResult {
     let laptop = parsed.clients.get("laptop").ok_or("no laptop entry")?;
     assert_eq!(laptop.paired_ms, 1_796_782_967_054);
     assert_eq!(serde_json::to_string_pretty(&parsed)?, paired);
+    Ok(())
+}
+
+/// `push.json` is the file a real daemon wrote for a `_yi/push_register` through a relay, and each
+/// message is the body its gateway caught, with the machine renamed; a gateway parses the body.
+/// v3 is a named session's body, v2 a body with no name, v1 one from before the name was cut.
+#[test]
+fn the_push_file_and_the_gateways_body_round_trip_byte_for_byte() -> TestResult {
+    let file = include_str!("fixtures/pairing-push-devices-v1.json");
+    let parsed: PushDevices = serde_json::from_str(file)?;
+    let phone = parsed.devices.get("phone").ok_or("no phone entry")?;
+    assert_eq!(phone.environment, "sandbox");
+    assert_eq!(serde_json::to_string_pretty(&parsed)?, file);
+    let named = include_str!("fixtures/pairing-push-message-v3.json");
+    let parsed: PushMessage = serde_json::from_str(named)?;
+    assert_eq!(parsed.session_name.as_deref(), Some("sleeper"));
+    assert_eq!(serde_json::to_string(&parsed)?, named);
+    for body in [
+        include_str!("fixtures/pairing-push-message-v2.json"),
+        include_str!("fixtures/pairing-push-message-v1.json"),
+    ] {
+        let parsed: PushMessage = serde_json::from_str(body)?;
+        assert_eq!(parsed.kind, PushKind::Done);
+        assert_eq!(serde_json::to_string(&parsed)?, body);
+    }
+    let newer: PushKind = serde_json::from_str(r#""nudge""#)?;
+    assert_eq!(newer, PushKind::Other("nudge".to_owned()));
+    assert_eq!(serde_json::to_string(&newer)?, r#""nudge""#);
     Ok(())
 }
 

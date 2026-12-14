@@ -166,7 +166,7 @@ fn saved_prompts(sessions: &Path) -> Result<Vec<String>, Box<dyn Error>> {
 }
 
 /// Dies with `yi attach` reaching a daemon of its own or a copy of the stream: a second client
-/// that attaches later replays the same twelve committed messages the first one wrote.
+/// that attaches later replays the same twelve prompts and answers the first one wrote.
 #[test]
 fn two_attached_clients_see_the_same_twelve_messages() -> TestResult {
     let dir = Scratch::new("yi-attach-two")?;
@@ -185,7 +185,20 @@ fn two_attached_clients_see_the_same_twelve_messages() -> TestResult {
     }
     let mut second = Attached::spawn(&home, &socket)?;
     let seen = second.messages("r2", &session_id, &dir)?;
-    assert_eq!(seen.len(), 12, "six prompts and six answers: {seen:?}");
+    // Invariant: hidden records (an answer projection) replay too, and are neither.
+    let talk = seen.iter().filter(|entry| {
+        matches!(
+            entry["message"]["role"].as_str(),
+            Some("user" | "assistant")
+        )
+    });
+    assert_eq!(talk.count(), 12, "six prompts and six answers: {seen:?}");
+    let mut hidden = seen.iter().map(|entry| &entry["message"]);
+    let hidden = hidden.all(|m| m["role"] != "custom" || m["customType"] == "answer_projection");
+    assert!(
+        hidden,
+        "the only other replayed entries are answer projections: {seen:?}"
+    );
     assert_eq!(
         first.messages("r1", &session_id, &dir)?,
         seen,

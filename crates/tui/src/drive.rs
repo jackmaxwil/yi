@@ -592,6 +592,7 @@ pub fn run_headless(
     let start_notice = options.start_notice.take();
     let mut app = App::new(options, theme, keymap, usize::from(width));
     app.set_rows(usize::from(height));
+    app.mark_headless();
     if frozen {
         app.set_clock(crate::motion::Clock::Fixed(Instant::now()));
         session.provider().faux_time.freeze();

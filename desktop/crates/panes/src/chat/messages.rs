@@ -12,13 +12,15 @@ use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::Address;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::said::{Level, Notice};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{CallId, Message, ToolState, Transcript, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
+use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::RADIUS_CARET;
+use yd_ui::theme::scale::{HIT, RADIUS_CARET};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -151,6 +153,10 @@ pub struct Frame<'a> {
     pub asked: crate::chat::pane::agents::Asked<'a>,
     /// Every plan call of the transcript, read once a frame however many turns hold one.
     pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
+    /// A finger's window with changes to show: the count of files a turn changed opens them.
+    pub changes: bool,
+    /// Where the pane's reader is, which each turn and its rows report to.
+    pub anchor: Option<&'a crate::chat::pane::Anchor>,
 }
 
 impl Frame<'_> {
@@ -361,11 +367,23 @@ impl Frame<'_> {
     /// One turn as one keyed row of the timeline, so the timeline lays out only the turns near
     /// the window; the timeline's gap is kept between the turn's own rows.
     fn turn(&self, part: &str, rows: Vec<El>) -> El {
+        let rows = rows.into_iter().map(|row| {
+            let key = row.key_ref().map(str::to_owned);
+            self.mark(row, key)
+        });
         col()
             .key(format!("{}.turns.{part}", self.key))
             .w_full()
             .gap(GAP)
             .children(rows)
+    }
+
+    /// `row`, reporting where it sits to the pane's anchor, which scrolls back to it by `key`.
+    pub(crate) fn mark(&self, row: El, key: Option<String>) -> El {
+        match self.anchor {
+            Some(anchor) => anchor.row(row, key),
+            None => row,
+        }
     }
 
     /// Incident: each answer read its whole turn again to count changed files, 3,600 reads
@@ -496,7 +514,7 @@ impl Frame<'_> {
         row()
             .key(format!("{}.turn.{}", self.key, turn.number))
             .w_full()
-            .h(18.0)
+            .h(HIT.of(self.tokens).max(18.0))
             .gap(5.0)
             .center_y()
             .cursor(Cursor::Pointer)
@@ -820,11 +838,27 @@ impl Frame<'_> {
             }
         };
         let tint = colour(self.tokens.faint);
-        text(words)
+        let line = text(words)
             .key(format!("{key}.meta"))
             .font(META.lh(13.0))
             .color(tint)
-            .truncate()
+            .truncate();
+        if !self.changes || place.files == 0 || message.done.is_none() {
+            return line;
+        }
+        // Changes has no button in a narrow window's bar: this line is the way to it.
+        row()
+            .key(format!("{key}.changed"))
+            .role("button")
+            .label("Show the changes")
+            .w_full()
+            .h(HIT.of(self.tokens))
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .child(line.min_w(0.0))
+            .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+                show_pane(win, tx, PaneKind::Changes);
+            })
     }
 
     /// [`model_name`] of `id`. Incident: every answer looked its model up among the thread's

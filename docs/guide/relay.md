@@ -6,6 +6,10 @@ connections that name the same rendezvous id and carries their bytes. It holds n
 nothing, and it sees only Noise ciphertext. It can drop or delay traffic, and it learns which keys
 talk when, but it cannot read, change or pair.
 
+The push gateway beside it is the one exception. When a paired phone registers for pushes, the host
+posts to the gateway a session's id and name, the host's name and the kind of wait (`ask`, `done`,
+`failed`), with the phone's token; the gateway and Apple learn those, and nothing else of a session.
+
 ## Run it
 
 ```bash

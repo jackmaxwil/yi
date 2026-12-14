@@ -19,7 +19,7 @@ use crate::render::Hit;
 use crate::render::{NAME_WIDTH, status_style};
 use yi_tui::orb::OrbState;
 use yi_tui::port::SessionPort;
-use yi_types::status_mark::StatusMark;
+use yi_types::status_mark::{PIN_MARK, StatusMark};
 use yi_types::subagent::{ChildFlag, ChildStatus, ChildUpdate};
 
 pub struct SidebarRow {
@@ -553,7 +553,10 @@ fn session_rows(
     let icon = spans.pop();
     spans.pop();
     spans.push(Span::styled("  ".to_owned(), on_row(Style::default())));
-    spans.push(Span::styled(pad_cells(&label, cols), on_row(name_style)));
+    let pin = row.pinned.map_or(String::new(), |_| format!(" {PIN_MARK}"));
+    let named = pad_cells(&label, cols.saturating_sub(pin.width()));
+    spans.push(Span::styled(named, on_row(name_style)));
+    spans.push(Span::styled(pin, on_row(theme.dim_style())));
     spans.push(Span::styled(" ".to_owned(), on_row(Style::default())));
     spans.extend(icon);
     spans.push(Span::styled(tail.to_owned(), on_row(theme.dim_style())));

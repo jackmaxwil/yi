@@ -114,7 +114,7 @@ jobs:
       matrix:
         lane: [lint, guardrails, test, desktop]
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.lane == 'desktop' && 30 || 20 }}
+    timeout-minutes: 30
     steps:
       - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -134,6 +134,12 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # On main the desktop lane would skip as unchanged, so `always` builds it for the key every pull request reads.
       - run: just lane "${{ matrix.lane == 'desktop' && 'desktop always' || matrix.lane }}"
+      # Main's pass on these inputs is one the next candidate and every PR branched from here can reuse.
+      - env:
+          FORGEJO_API_URL: ${{ github.api_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: '"$(scripts/py.sh)" scripts/lane_scope.py --record ${{ matrix.lane }}'
 
   # The version, the changelog and the decision log are views written from docs/changes (#975).
   # Off until the repository variable RECORD_CHANGES is `on`: the push to main needs a token that

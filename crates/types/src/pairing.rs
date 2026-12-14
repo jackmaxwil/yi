@@ -86,6 +86,63 @@ pub struct PairedClient {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// `~/.yi/push.json` on a host, mode 0600: where to post when a session waits, by paired name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushDevices {
+    pub version: u32,
+    #[serde(default)]
+    pub devices: BTreeMap<String, PushHandle>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `_yi/push_register` params and one `push.json` entry: the gateway, and the device's token there.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushHandle {
+    pub gateway: String,
+    pub token: String,
+    pub environment: String,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Invariant: whoever holds the token can push to the phone, so no log line shows it.
+impl std::fmt::Debug for PushHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            gateway,
+            environment,
+            ..
+        } = self;
+        write!(f, "PushHandle({gateway}, {environment}, token …)")
+    }
+}
+
+/// What a session turned to; a kind a newer host sends decodes to `Other`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushKind {
+    Ask,
+    Done,
+    Failed,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// The whole body a host posts to a gateway: the device's own token, the host's name, a session
+/// id, the session's name when it has one, and a kind. A gateway parses these bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushMessage {
+    pub token: String,
+    pub environment: String,
+    pub host: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+    pub kind: PushKind,
+}
+
 /// Crockford base32: no I, L, O or U, so a misread letter is a digit or nothing.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub const CODE_CHARS: usize = 8;

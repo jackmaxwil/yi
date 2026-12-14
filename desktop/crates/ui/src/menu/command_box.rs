@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use rune::{Chord, Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, text, text_input};
+use rune::{Chord, Cx, El, Key, KeyEvent, KeyPlatform, TextEdit, Tx, col, el, text, text_input};
 use rune_kit::{Placement, PopupItem, PopupList, popover};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::COPY_ADDRESS;
@@ -230,11 +230,10 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         Ok(hub) => keymap(&hub),
         Err(_) => return false,
     };
-    let pressed = |(key, _): &(&str, CommandId)| {
-        let chord = key.parse::<Chord>().ok();
-        chord.is_some_and(|chord| chord.matches_tx(event, tx))
-    };
-    let hit = map.bound().find(pressed).map(|(_, id)| id);
+    let hit = map
+        .bound()
+        .find(|(key, _)| bound(key, event, tx))
+        .map(|(_, id)| id);
     let Some(id) = hit else { return false };
     let mut asked = Run::new(id);
     // Incident: Return on New chat answered another thread's ask, with no card in view. A key
@@ -248,6 +247,13 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         asked = asked.on(Target::Thing(thread));
     }
     run(win, tx, asked) != Ran::Unknown
+}
+
+/// Whether `event` is the map's chord `key`. The map's chords name the ⌘ the menus draw, so they
+/// resolve as the Mac's whatever host built the app: an iPad's ⌘N is ⌘N on a Linux gate too.
+pub(crate) fn bound(key: &str, event: &KeyEvent, tx: &Tx) -> bool {
+    let chord = key.parse::<Chord>().ok();
+    chord.is_some_and(|chord| chord.matches_tx_on(event, tx, KeyPlatform::Mac))
 }
 
 /// The window's menus over `base`: the command box and the right-click menu, when open.

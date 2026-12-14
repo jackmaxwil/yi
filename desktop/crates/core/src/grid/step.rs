@@ -164,6 +164,8 @@ pub fn step(grid: &mut Windows, change: GridMsg) -> Vec<Effect> {
         GridMsg::Front(pane) => tab(pane),
         _ => false,
     };
+    // What a telling found filling its window: a pane that arrives then is behind it.
+    let filling = told.and_then(|window| Some((window, grid.fills(window)?)));
     let Ok(ops) = apply(&mut next, change) else {
         return Vec::new();
     };
@@ -171,9 +173,19 @@ pub fn step(grid: &mut Windows, change: GridMsg) -> Vec<Effect> {
         next.filled.clear();
     }
     // A pane that is drawn has been seen: its tab carries no dot once it is behind again.
+    // Invariant: a filled window draws its fill alone, so a pane docked behind it is not seen.
     if next.panes.iter().any(|pane| pane.unseen) {
-        let layouts = next.windows.iter().map(|window| &window.layout);
-        let drawn = layouts.flat_map(|layout| layout.docked().map(|(pane, _)| pane));
+        let alone = |id: WindowId| {
+            let was = filling.filter(|(window, _)| *window == id);
+            next.fills(id).or(was.map(|(_, pane)| pane))
+        };
+        let drawn = next
+            .windows
+            .iter()
+            .flat_map(|window| match alone(window.id) {
+                Some(pane) => vec![pane],
+                None => window.layout.docked().map(|(pane, _)| pane).collect(),
+            });
         let drawn: BTreeSet<PaneId> = drawn.collect();
         for pane in next.panes.iter_mut() {
             pane.unseen = pane.unseen && !drawn.contains(&pane.id);

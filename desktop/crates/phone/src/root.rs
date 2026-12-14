@@ -1,22 +1,25 @@
-//! The one window's root: the thread list or a conversation under 720 points, the grid beside
-//! the list at or over it, inside the safe area and above the keyboard.
+//! The one window's root: the narrow view under 720 points, the grid beside the thread list at
+//! or over it, inside the safe area and above the keyboard.
 
-use rune::{App, AppSpec, Cursor, Cx, El, Tx, col, row, text};
+use std::cell::Cell;
+
+use rune::{App, AppSpec, Cursor, Cx, El, KeyEvent, Tx, col, row, text};
 use yd_core::command::table::Target;
 use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{CommandId, WindowId};
+use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
-use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
-use yd_panes::{new_chat, thread_list};
-use yd_ui::grid_view::view::{alone, grid};
+use yd_core::tokens::Tokens;
+use yd_panes::{compact, new_chat, thread_list};
+use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
 use yd_ui::shown;
 use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale;
 use yd_ui::win::{Hub, Win, drain};
 
 use crate::{cache, start};
@@ -28,10 +31,6 @@ mod tests;
 pub const MAIN: WindowId = WindowId(0);
 /// The faces the window names: plain text and code, as Desktop's.
 const FAMILIES: (&str, &str) = ("System Font", "ui-monospace");
-/// The smallest a finger hits reliably, which the back row is as tall as.
-const HIT: f32 = 44.0;
-/// The thread list's width beside the grid.
-const LIST_W: f32 = 280.0;
 
 pub fn init() -> Win {
     let hub = Hub::new(yd_panes::registry::PANES, Vec::new());
@@ -67,6 +66,7 @@ fn list_is(hub: &mut Hub, on: bool) {
 fn home(win: &mut Win) {
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         list_is(&mut hub, true);
+        narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Threads);
     }
     shown::start(win);
 }
@@ -83,6 +83,8 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         }
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
             list_is(&mut hub, false);
+            // Leaving New chat (Esc) lands on the conversation, under the narrow view's way back.
+            narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Pane);
         }
         tx.focus_when_shown("new-chat.composer.input", false);
         return true;
@@ -92,13 +94,62 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         || yd_panes::chat::pane::carry(win, tx, command, target)
 }
 
-/// The thread list filling its place; picking a row leaves it for the conversation.
-fn list(win: &Win, hub: &Hub) -> El {
-    col()
-        .key("phone.list")
-        .h_full()
-        .children(saved(hub))
-        .child(thread_list::view(win, hub, hub.model.tokens.row, |_| None))
+/// The theme the window opened with and the shape it was last fitted to. The touch sizes are
+/// made from the theme each time: they are not a theme to make sizes from again.
+#[derive(Default)]
+struct Fit {
+    theme: Option<Tokens>,
+    narrow: Option<bool>,
+    text: u32,
+    /// The zoom the last run drew at; 0 before the first.
+    zoom: Cell<f32>,
+    /// The pane the person had filled on the wide side, while the window is narrow: the narrow
+    /// view fills a pane of its own, and widening gives this one back.
+    filled: Option<PaneId>,
+}
+
+/// Fits the window to its width: phone tokens under the grid's floor, touch sizes at the Mac's
+/// type over it. Only the narrow view's fill of one pane comes and goes; nothing else is touched.
+fn fit(win: &Win, narrow: bool, text: f32) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let Hub { model, panes, .. } = &mut *hub;
+    let Some(fit) = panes.get_mut::<Fit>(None) else {
+        return;
+    };
+    let first = fit.narrow.is_none();
+    if fit.narrow == Some(narrow) && fit.text == text.to_bits() {
+        return;
+    }
+    let flipped = !first && fit.narrow != Some(narrow);
+    let back = if flipped && narrow {
+        fit.filled = model.grid.fills(win.window);
+        None
+    } else {
+        fit.filled.take().filter(|_| flipped)
+    };
+    let theme = fit
+        .theme
+        .get_or_insert_with(|| model.tokens.clone())
+        .clone();
+    (fit.narrow, fit.text) = (Some(narrow), text.to_bits());
+    model.tokens = match narrow {
+        true => scale::phone(theme, text),
+        false => scale::wide(theme, text),
+    };
+    // Drawn again from nothing, a conversation opens on its newest line: the reader goes back.
+    if flipped {
+        yd_panes::chat::pane::rewind(&hub);
+    }
+    narrow::set(&mut hub, win.window, narrow);
+    if let Some(pane) = back.filter(|pane| hub.model.grid.kind(*pane).is_some()) {
+        step(&mut hub.model, Msg::Grid(GridMsg::Fill(pane)));
+    }
+    // The app opens on the list of threads; a window dragged narrow later keeps what it shows.
+    if first && narrow && shown::fresh(&hub, win.window) {
+        narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Threads);
+    }
 }
 
 /// The line under the header that says the view is the saved one, or what the cache let go.
@@ -116,13 +167,13 @@ fn saved(hub: &Hub) -> Option<El> {
     )
 }
 
-/// The row over a conversation that goes back to the thread list.
+/// The row over New chat that goes back to the thread list.
 fn back(hub: &Hub) -> El {
     let tokens = &hub.model.tokens;
     row()
         .key("phone.back")
         .label("Threads")
-        .h(HIT)
+        .h(scale::HIT.of(tokens))
         .w_full()
         .px(12.0)
         .center_y()
@@ -131,66 +182,69 @@ fn back(hub: &Hub) -> El {
         .child(text("‹ Threads").font(BODY).color(colour(tokens.dim)))
 }
 
-/// A narrow window: the list, or the conversation under a way back. The narrow view of #2830
-/// (a top row, the filled pane, the bottom bar) replaces this one call.
-fn compact(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
-    // The pane fills its parent: it gets the room under the back row, not the window's.
-    let under = col().w_full().grow(1.0).min_h(0.0);
-    col()
-        .w_full()
-        .h_full()
-        .child(back(hub))
-        .children(saved(hub))
-        .child(under.child(alone(win, hub, cx, PaneKind::Chat)))
-}
-
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
+    // Incident: the size is in the last run's zoomed points; read as it is, a narrow window had
+    // to grow past the floor times the narrow view's zoom (about 1,000 points) to get the grid.
+    let kept = win.hub.try_borrow().ok();
+    let zoomed = kept.and_then(|hub| hub.panes.get::<Fit>(None).map(|fit| fit.zoom.get()));
+    let narrow = cx.window_size().0 * zoomed.unwrap_or(1.0).max(1.0) < MIN_WINDOW.w;
+    fit(win, narrow, cx.system_text_scale());
     let Ok(hub) = win.hub.try_borrow() else {
         return col();
     };
     let [top, right, bottom, left] = cx.safe_area();
     let under = bottom.max(cx.keyboard_inset());
-    let narrow = cx.window_size().0 < MIN_WINDOW.w;
-    let open = lock::open(win);
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let body = if !open {
+    let open = lock::open(win);
+    let (body, pad, zoom) = if !open {
+        cx.zoom(1.0);
         // No box or command layer over the lock: nothing under it can be reached.
-        lock::view(win, &hub)
+        (lock::view(win, &hub), [top, right, under, left], 1.0)
     } else if shown::fresh(&hub, win.window) && !listing {
-        let under = col().w_full().grow(1.0).min_h(0.0);
-        let page = under.child(new_chat::view::body(win, &hub, cx));
-        col().w_full().h_full().child(back(&hub)).child(page)
-    } else if shown::fresh(&hub, win.window) {
-        list(win, &hub).w_full()
+        cx.zoom(1.0);
+        let page = col().w_full().grow(1.0).min_h(0.0);
+        let page = page.child(new_chat::view::body(win, &hub, cx));
+        let body = col().w_full().h_full().child(back(&hub)).child(page);
+        (body, [top, right, under, left], 1.0)
     } else if narrow {
-        compact(win, &hub, cx)
+        // The narrow view zooms its own text and keeps clear of the insets itself.
+        let body = compact::noted(win, &hub, cx, saved(&hub));
+        (body, [0.0; 4], scale::zoom(&hub.model.tokens))
     } else {
-        let beside = col().grow(1.0).min_w(0.0).h_full();
-        row()
-            .w_full()
-            .h_full()
-            .child(list(win, &hub).w(LIST_W))
-            .child(beside.child(grid(win, &hub, cx)))
+        cx.zoom(1.0);
+        let beside = thread_list::beside(win, &hub, cx, "phone.list");
+        let body = col().w_full().h_full().children(saved(&hub)).child(beside);
+        (body, [top, right, under, left], 1.0)
     };
+    if let Some(fit) = hub.panes.get::<Fit>(None) {
+        fit.zoom.set(zoom);
+    }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = if open {
-        rune_kit::root(
+    let body = match open {
+        true => rune_kit::root(
             boxes::over(body, &hub, cx),
             command_box::layer(win, &hub, cx),
-        )
-    } else {
-        body
+        ),
+        false => body,
     };
+    let [pt, pr, pb, pl] = pad;
     col()
         .key("root")
         .w_full()
         .h_full()
         .fill(colour(hub.model.tokens.window))
-        .pt(top)
-        .pr(right)
-        .pb(under)
-        .pl(left)
+        .on_secondary_press_local(yd_ui::menu::context::press)
+        .pt(pt)
+        .pr(pr)
+        .pb(pb)
+        .pl(pl)
         .child(body)
+}
+
+/// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
+/// run what they do on the Mac.
+pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
+    command_box::keys(win, event, tx)
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
@@ -209,16 +263,21 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     asked || settled || drained || shown || rested
 }
 
-/// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
-/// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
-pub fn app(native: bool) -> App<Win> {
-    App::new(AppSpec {
+fn spec(native: bool) -> AppSpec<Win> {
+    AppSpec {
         min_size: Some((320.0, 480.0)),
         families: FAMILIES,
         setup: native.then_some(start::setup),
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new("Yi", (390.0, 844.0), init, view)
-    })
-    .on_visibility(lock::away)
-    .on_focus(lock::active)
+    }
+}
+
+/// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
+/// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
+pub fn app(native: bool) -> App<Win> {
+    App::new(spec(native))
+        .on_visibility(lock::away)
+        .on_focus(lock::active)
 }
