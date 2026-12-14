@@ -30,6 +30,8 @@ rune-notify = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f29158
 yi-types = { path = "../crates/types" }
 # Yi's client-local browser crate: Chrome frames for the web pane.
 yi-browser = { path = "../crates/browser" }
+# Yi's thought-orb engine: the agent's states as loops and the morphs between them.
+yi-orb = { path = "../crates/orb" }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }

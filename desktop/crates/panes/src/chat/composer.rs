@@ -4,15 +4,15 @@
 use std::path::Path;
 
 use rune::{
-    Cursor, El, FileDialogOptions, Icon, KeyEvent, PopupItem, PopupMenu, TextEdit, TextStyle, Tx,
-    auto_grow, col, el, row, spacer, text, text_input,
+    Cursor, El, FileDialogOptions, Icon, KeyEvent, PhotoPickerError, PhotoPickerOptions, PopupItem,
+    PopupMenu, TextEdit, TextStyle, Tx, auto_grow, col, el, row, spacer, text, text_input,
 };
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{FILES, Table};
-use yd_core::ids::{CommandId, PaneId};
+use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{CANCEL, CHILD_ANSWER, NEW, PROMPT, SEND_QUEUED, SET_OPTION};
@@ -25,15 +25,15 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown::DRAFT;
-use yd_ui::theme::look::{BODY, META, READ_PROSE, colour};
+use yd_ui::theme::look::{BODY, LABEL, META, READ_PROSE, colour};
 use yd_ui::theme::scale::{
-    COMPOSER, COMPOSER_PANE, HIT, LINE_MENU, RADIUS_BUTTON, RADIUS_COMPOSER,
+    COMPOSER, COMPOSER_PANE, HIT, LINE_MENU, PRESS, RADIUS_BUTTON, RADIUS_COMPOSER,
 };
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
 use crate::chat::messages::line;
-use crate::chat::pane::shown;
+use crate::chat::pane::{View, chat_mut, shown};
 
 use crate::copy::labels;
 
@@ -141,6 +141,9 @@ fn sync(win: &mut Win, pane: PaneId) {
     };
     // Typing is no message of the model's: the composer says the person is here.
     hub.model.acted = true;
+    if let Some(kept) = hub.panes.get_mut::<Unattached>(Some(pane)) {
+        kept.0 = None;
+    }
     if let Some(kept) = hub.panes.get_mut::<Draft>(Some(pane)) {
         *kept = draft;
     }
@@ -219,10 +222,60 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
     dispatch(win, Msg::Attach(AttachMsg::Clear));
 }
 
-/// Opens the Mac's file chooser; the file chosen is attached to the next prompt.
+/// Opens the system's file chooser; the file chosen is attached to the next prompt.
 fn attach(_: &mut Win, tx: &mut Tx) {
+    choose(tx, "Attach a File", Vec::new());
+}
+
+/// Image types the chooser offers where the system has no photo library to pick from.
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic"];
+
+/// Opens the photo library, or on a system with none the chooser over image files; the image
+/// picked is attached to the next prompt, or the box says why it was not.
+fn attach_image(tx: &mut Tx, pane: PaneId) {
+    let images = || {
+        vec![(
+            "Images".to_owned(),
+            IMAGES.iter().map(|e| (*e).to_owned()).collect(),
+        )]
+    };
+    tx.pick_photos(
+        PhotoPickerOptions::new(),
+        move |win: &mut Win, picked, tx: &mut Tx| match picked {
+            Ok(handles) => {
+                let handles = handles.unwrap_or_default();
+                let said = handles.iter().find_map(|h| image::picked(win, h));
+                note(win, pane, said);
+            }
+            Err(PhotoPickerError::Unsupported) => choose(tx, "Attach an Image", images()),
+            Err(PhotoPickerError::Failed(why)) => {
+                note(
+                    win,
+                    pane,
+                    Some(format!("The photo library failed: {}", line(&why, 120))),
+                );
+                choose(tx, "Attach an Image", images());
+            }
+        },
+    );
+}
+
+/// What became of the last image picked, if not sent whole: over the box until the draft changes.
+#[derive(Default)]
+pub struct Unattached(pub Option<String>);
+
+fn note(win: &mut Win, pane: PaneId, why: Option<String>) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(kept) = hub.panes.get_mut::<Unattached>(Some(pane))
+    {
+        kept.0 = why;
+    }
+}
+
+fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
     let options = FileDialogOptions {
-        title: "Attach a File".to_owned(),
+        title: title.to_owned(),
+        filters,
         ..FileDialogOptions::default()
     };
     tx.open_file(options, |win: &mut Win, chosen, _tx: &mut Tx| {
@@ -238,6 +291,7 @@ fn attach(_: &mut Win, tx: &mut Tx) {
             label,
             address,
             excerpt: None,
+            image: None,
         };
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     });
@@ -408,6 +462,7 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
         label: path.to_owned(),
         address,
         excerpt: None,
+        image: None,
     };
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
 }
@@ -535,22 +590,105 @@ fn picker(
         menu,
         anchor.as_str(),
         move |win: &mut Win, picked, _tx: &mut Tx| {
-            let Some(picked) = picked else {
-                return;
-            };
-            let text = Some(picked.to_owned());
-            let run = match fresh {
-                true => Some(Run {
-                    text,
-                    ..Run::new(SET_OPTION)
-                }),
-                false => thread_run(win, pane, SET_OPTION, text),
-            };
-            if let Some(run) = run {
-                dispatch(win, Msg::Command(Route::Wire, run));
+            if let Some(picked) = picked {
+                set_option(win, pane, fresh, picked);
             }
         },
     );
+}
+
+/// Sets `<option>=<value>` on the pane's thread, or on the thread New chat (`fresh`) makes.
+fn set_option(win: &mut Win, pane: PaneId, fresh: bool, picked: &str) {
+    let text = Some(picked.to_owned());
+    let run = match fresh {
+        true => Some(Run {
+            text,
+            ..Run::new(SET_OPTION)
+        }),
+        false => thread_run(win, pane, SET_OPTION, text),
+    };
+    if let Some(run) = run {
+        dispatch(win, Msg::Command(Route::Wire, run));
+    }
+}
+
+const ATTACH_IMAGE: &str = "attach.image";
+const ATTACH_FILE: &str = "attach.file";
+
+/// The plus button's menu: attach an image or a file, the permission mode, and how much of
+/// a turn the pane draws open. A heading is a row nothing picks.
+fn actions(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool) -> PopupMenu {
+    let heading = |id: &str, words: &str| PopupItem::new(id, words).enabled(false);
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new(ATTACH_IMAGE, "Attach Image").symbol("photo"))
+        .item(PopupItem::new(ATTACH_FILE, "Attach File").symbol("paperclip"));
+    let thread = match fresh {
+        true => yd_ui::shown::thread(hub, window),
+        false => shown(hub, pane),
+    };
+    let starting = fresh.then(|| hub.model.wire.fresh());
+    let modes = thread.map(|thread| groups(hub, thread, &["mode"], starting.as_deref()));
+    let modes = modes.unwrap_or_default().into_iter().flatten();
+    let modes: Vec<PopupItem> = modes
+        .map(|(id, name, picked)| PopupItem::new(id, name).checked(picked))
+        .collect();
+    if !modes.is_empty() {
+        menu = menu
+            .separator()
+            .item(heading("heading.mode", "Permission Mode"))
+            .items(modes);
+    }
+    let chat = hub.panes.get::<crate::chat::pane::Chat>(Some(pane));
+    if let (false, Some(chat)) = (fresh, chat) {
+        let views = View::ALL.iter().map(|view| {
+            let id = format!("view={}", view.slug());
+            PopupItem::new(id, view.name()).checked(*view == chat.view)
+        });
+        menu = menu
+            .separator()
+            .item(heading("heading.view", "View"))
+            .items(views);
+    }
+    menu
+}
+
+/// Opens the plus button's menu at `anchor` and carries out what is picked.
+fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return;
+    };
+    let menu = actions(&hub, win.window, pane, fresh);
+    drop(hub);
+    tx.popup_menu(menu, anchor, move |win: &mut Win, picked, tx: &mut Tx| {
+        let view = picked
+            .and_then(|picked| picked.strip_prefix("view="))
+            .and_then(View::from_slug);
+        match (picked, view) {
+            (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
+            (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
+            (Some(ATTACH_FILE), None) => attach(win, tx),
+            (Some(picked), None) => set_option(win, pane, fresh, picked),
+            (None, None) => {}
+        }
+    });
+}
+
+/// A model's name without a trailing build or date number: "DeepSeek V4.1 Flash 1017" is
+/// "DeepSeek V4.1 Flash".
+fn short(name: &str) -> &str {
+    match name.rsplit_once(' ') {
+        Some((kept, last)) if last.len() >= 4 && last.bytes().all(|b| b.is_ascii_digit()) => kept,
+        _ => name,
+    }
+}
+
+/// An effort as the model chip marks it: the two long names cut to three letters.
+fn mark(effort: &str) -> &str {
+    match effort {
+        "minimal" => "min",
+        "medium" => "med",
+        other => other,
+    }
 }
 
 /// What the composer draws from.
@@ -579,6 +717,8 @@ pub struct Composer<'a> {
     pub rewrite: Option<&'a rewrite::Control>,
     /// The reverse-i-search line while one is open: [`history::line`].
     pub search: Option<String>,
+    /// What became of the last image picked: [`Unattached`].
+    pub unattached: Option<&'a str>,
     pub form: Form,
     pub send: Send,
 }
@@ -637,6 +777,11 @@ impl Composer<'_> {
                 .color(colour(tokens.faint))
         });
         let search = (self.search.as_deref()).map(|s| history::row(tokens, self.key, s));
+        let unattached = self.unattached.map(|why| {
+            let said = text(why).font(META);
+            let said = said.key(format!("{}.composer.unattached", self.key));
+            said.color(colour(tokens.faint)).wrap()
+        });
         let frame = col().key(format!("{}.composer", self.key)).w_full();
         let frame = match self.form {
             Form::Pane => frame
@@ -666,6 +811,7 @@ impl Composer<'_> {
             .children(held)
             .children(stopping)
             .children(search)
+            .children(unattached)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))
@@ -765,8 +911,8 @@ impl Composer<'_> {
         self.thread.is_some_and(busy) && self.send == Send::Prompt
     }
 
-    /// The model with its effort, and the mode, as the thread's options name them.
-    fn options(&self) -> (Option<String>, Option<String>) {
+    /// The model's short name with its effort's, and the mode, as the thread's options name them.
+    fn options(&self) -> (Option<(String, Option<String>)>, Option<String>) {
         let fresh = matches!(self.send, Send::New(_));
         let starting = fresh.then_some(self.starting);
         // Invariant: New chat never names the shown thread's setting; an unknown default says so.
@@ -777,28 +923,41 @@ impl Composer<'_> {
         let effort = self
             .thread
             .and_then(|t| picked(t, "thought_level", starting));
-        let model = named("model", "Default model").map(|model| match effort {
-            Some(effort) => format!("{model} · {effort}"),
-            None => model,
-        });
+        let effort = effort.map(|effort| mark(&effort).to_owned());
+        let model = named("model", "Default model").map(|model| (short(&model).to_owned(), effort));
         (model, named("mode", "Default mode"))
     }
 
-    /// The model and mode chips: each a press that opens the picker of its options.
-    fn menu(&self, words: String, part: &'static str, ids: &'static [&'static str]) -> El {
+    /// A chip whose press opens the picker of the options `ids`.
+    fn menu(&self, face: El, part: &'static str, ids: &'static [&'static str]) -> El {
         let (pane, fresh) = (self.pane, matches!(self.send, Send::New(_)));
         let anchor = format!("{}.composer.{part}", self.key);
         let open = anchor.clone();
-        let face = match self.form {
-            Form::Pane => chip(self.tokens, Chip::Plain, &words, None, false),
-            Form::Reading { .. } => self.reading_chip(words, None),
-        };
         yd_ui::kit::button::finger(face, self.tokens)
             .key(anchor)
             .cursor(Cursor::Pointer)
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
                 picker(win, tx, pane, ids, open.clone(), fresh)
             })
+    }
+
+    /// The plus button, at the row's start: its press opens [`actions`].
+    fn plus(&self) -> El {
+        let tokens = self.tokens;
+        let (pane, fresh) = (self.pane, matches!(self.send, Send::New(_)));
+        let anchor = format!("{}.composer.plus", self.key);
+        let open = anchor.clone();
+        let side = HIT.of(tokens).max(22.0);
+        row()
+            .key(anchor)
+            .size(side, side)
+            .center()
+            .radius(RADIUS_BUTTON.of(tokens))
+            .cursor(Cursor::Pointer)
+            .press(colour(PRESS.of(tokens)))
+            .label("Attach, permission mode and view")
+            .child(glyph(&PLUS, 14.0, tokens.dim))
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, pane, &open, fresh))
     }
 
     /// A reading-size chip: 11.5 dim on 22, after the icon `lead`.
@@ -847,22 +1006,30 @@ impl Composer<'_> {
     }
 
     fn chips(&self) -> El {
-        let (model, mode) = self.options();
-        let model = model.map(|words| self.menu(words, "model", MODEL));
-        let mode = mode.map(|words| self.menu(words, "mode", &["mode"]));
+        let tokens = self.tokens;
+        let hit = HIT.of(tokens);
+        let model = self.options().0.map(|(name, effort)| {
+            let mark = effort.map(|effort| text(effort).font(LABEL).color(colour(tokens.faint)));
+            let face = chip(tokens, Chip::Plain, &name, None, false).children(mark);
+            self.menu(face, "model", MODEL).shrink().min_w(hit)
+        });
         row()
             .w_full()
-            .h(HIT.of(self.tokens).max(22.0))
-            .gap(8.0)
+            .h(hit.max(22.0))
+            .gap(4.0)
             .center_y()
-            .children(model.map(|chip| chip.shrink().min_w(HIT.of(self.tokens))))
-            .children(mode.map(|chip| chip.shrink().min_w(HIT.of(self.tokens))))
+            .child(self.plus())
+            .children(model)
             .child(spacer())
-            .child(self.button(22.0, RADIUS_BUTTON.of(self.tokens)))
+            .child(self.button(22.0, RADIUS_BUTTON.of(tokens)))
     }
 
     fn reading_chips(&self) -> El {
         let (model, mode) = self.options();
+        let model = model.map(|(name, effort)| match effort {
+            Some(effort) => format!("{name} · {effort}"),
+            None => name,
+        });
         let attach_chip = self.reading_chip(labels::ATTACH.to_owned(), Some(&PLUS));
         row()
             .w_full()
@@ -877,8 +1044,10 @@ impl Composer<'_> {
                     .on_press_tx(attach),
             )
             .child(spacer())
-            .children(mode.map(|words| self.menu(words, "mode", &["mode"])))
-            .children(model.map(|words| self.menu(words, "model", MODEL)))
+            .children(
+                mode.map(|words| self.menu(self.reading_chip(words, None), "mode", &["mode"])),
+            )
+            .children(model.map(|words| self.menu(self.reading_chip(words, None), "model", MODEL)))
             .child(self.button(28.0, 8.0).ml(4.0))
     }
 }

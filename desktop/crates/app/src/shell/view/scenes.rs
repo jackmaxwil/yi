@@ -129,6 +129,11 @@ pub const SCENES: &[Scene] = &[
         setup: phone,
     },
     Scene {
+        name: "shell/narrow-composer",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_composer,
+    },
+    Scene {
         name: "shell/narrow-approval",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_approval,
@@ -312,6 +317,23 @@ fn ipad(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
 fn phone_threads(hub: &mut Hub) {
     phone(hub);
     narrow::edit(hub, MAIN, |one| one.screen = Screen::Threads);
+}
+
+/// What a Yi server offers a session, as the owner's phone met it: a model named with its build
+/// number, a thinking level, and the three permission modes with yolo picked.
+const SERVED: &str = r#"[{"configId":"model","name":"Model","type":"select","currentValue":"deepseek/deepseek-v4.1-flash-1017","options":[{"value":"deepseek/deepseek-v4.1-flash-1017","name":"DeepSeek V4.1 Flash 1017"},{"value":"anthropic/claude-opus-5-5","name":"Claude Opus 5.5"}]},{"configId":"thought_level","name":"Thinking level","type":"select","currentValue":"minimal","options":[{"value":"minimal","name":"minimal"},{"value":"low","name":"low"},{"value":"medium","name":"medium"},{"value":"high","name":"high"}]},{"configId":"mode","name":"Permission mode","type":"select","currentValue":"yolo","options":[{"value":"ask","name":"ask"},{"value":"auto","name":"auto"},{"value":"yolo","name":"yolo"}]}]"#;
+
+/// The phone's chat on the options a real server sends, the composer's row as it reads there.
+pub fn phone_composer(hub: &mut Hub) {
+    phone(hub);
+    let Some(thread) = yd_ui::shown::thread(hub, MAIN).map(|t| t.id.as_str().to_owned()) else {
+        return;
+    };
+    let body = format!(r#""sessionUpdate":"_yi/config","configOptions":{SERVED}"#);
+    let update = format!(
+        r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{thread}","update":{{{body}}}}}}}}}"#
+    );
+    let _ = play(&mut hub.model, &update);
 }
 
 /// The bar under the chat, whose approval card offers its four answers: Run, Always, Deny, Never.

@@ -265,7 +265,8 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    asked || settled || drained || shown || rested
+    let orbed = yd_panes::chat::orb::tick(win, tx);
+    asked || settled || drained || shown || rested || orbed
 }
 
 fn spec(native: bool) -> AppSpec<Win> {
@@ -282,7 +283,9 @@ fn spec(native: bool) -> AppSpec<Win> {
 /// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
 /// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
 pub fn app(native: bool) -> App<Win> {
-    App::new(spec(native))
-        .on_visibility(lock::away)
-        .on_focus(lock::active)
+    yd_ui::menu::popup::install(
+        App::new(spec(native))
+            .on_visibility(lock::away)
+            .on_focus(lock::active),
+    )
 }

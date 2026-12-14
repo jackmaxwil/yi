@@ -1,0 +1,210 @@
+//! The TUI's thought-orb pinned on the composer: [`yi_orb::Orb`]'s frames painted as discs in
+//! Rune's own vector drawing, one orb a window, stepped by the window's poll.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::Duration;
+
+use rune::{Color, El, LiveShape, Shape, Tx, canvas, canvas_live, row, text};
+use yd_core::ids::{PaneId, WindowId};
+use yd_core::reduce::threads::Thread;
+use yd_core::tokens::Tokens;
+use yd_ui::theme::look::{BODY, colour};
+use yd_ui::win::{Hub, Win};
+use yi_orb::{Orb, OrbFrame, OrbState};
+
+#[cfg(test)]
+mod tests;
+
+/// Points on a side of the orb while a turn runs: three body lines, beside one line of words.
+pub const SIDE: f32 = 48.0;
+/// The resting mark's side: a signature on the composer's edge, not a picture.
+const REST: f32 = 22.0;
+/// The engine's canvas, in its own units.
+const CANVAS: f32 = 64.0;
+/// Incident: a surface that stops repainting hands its next frame an unbounded gap, and one
+/// unclamped step consumed a whole animation; a step here is at most one frame.
+pub(crate) const FRAME: f64 = 1.0 / 60.0;
+
+/// One window's orb: what it shows, the shape its canvases follow, and when it last stepped.
+pub(crate) struct Lit {
+    orb: Orb,
+    shape: LiveShape,
+    at: Option<f64>,
+    /// Reduced motion: the state's entry pose, held.
+    still: bool,
+    /// The ink and the ground the shape was painted in, so a theme change repaints a still orb.
+    tone: Tone,
+}
+
+type Tone = [Color; 2];
+
+fn tone(tokens: &Tokens) -> Tone {
+    [colour(tokens.fg), colour(tokens.window)]
+}
+
+thread_local! {
+    // ponytail: a closed window's entry stays; its poll no longer runs, so it never wakes.
+    static LIT: RefCell<HashMap<WindowId, Lit>> = RefCell::default();
+    // The resting mark by side in points, for the theme on show only.
+    static MARKS: RefCell<Vec<(u32, Tone, LiveShape)>> = RefCell::default();
+}
+
+impl Lit {
+    pub(crate) fn new(want: Option<OrbState>, tokens: &Tokens) -> Self {
+        let mut orb = Orb::showing(want);
+        let tone = tone(tokens);
+        let shape = LiveShape::new(paint(&orb.frame(Duration::ZERO, want), tone, SIDE));
+        Self {
+            orb,
+            shape,
+            at: None,
+            still: false,
+            tone,
+        }
+    }
+
+    /// One frame toward `want` at the clock's `now`; true while the orb still moves and owes
+    /// the next frame. At rest nothing is painted and nothing wakes.
+    pub(crate) fn step(&mut self, want: Option<OrbState>, now: f64, tokens: &Tokens) -> bool {
+        if self.still {
+            let shown = want.map_or(self.orb.at_rest(None), |state| self.orb.holding(state));
+            if shown {
+                return false;
+            }
+            self.orb = Orb::showing(want);
+            self.at = None;
+            self.shape.set(paint(
+                &self.orb.frame(Duration::ZERO, want),
+                tone(tokens),
+                SIDE,
+            ));
+            return false;
+        }
+        if self.orb.at_rest(want) {
+            self.at = None;
+            return false;
+        }
+        let gap = self.at.map_or(0.0, |at| (now - at).clamp(0.0, FRAME));
+        self.at = Some(now);
+        let dt = Duration::try_from_secs_f64(gap).unwrap_or_default();
+        self.tone = tone(tokens);
+        self.shape
+            .set(paint(&self.orb.frame(dt, want), self.tone, SIDE));
+        true
+    }
+
+    /// Paints the frame on show again in a theme's new colours; a still orb steps no frame.
+    pub(crate) fn retone(&mut self, want: Option<OrbState>, tokens: &Tokens) {
+        if self.tone != tone(tokens) {
+            self.tone = tone(tokens);
+            let frame = self.orb.frame(Duration::ZERO, want);
+            self.shape.set(paint(&frame, self.tone, SIDE));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shape(&self) -> Shape {
+        self.shape.get()
+    }
+}
+
+/// Discs in z order, each drawn between the ground and the ink by its depth, as the kitty
+/// painter does over a terminal's ground.
+fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32) -> Shape {
+    let k = side / CANVAS;
+    let dots = frame.dots.iter();
+    dots.fold(Shape::with_capacity(frame.dots.len()), |shape, dot| {
+        let lit = (1.0 - dot.white.clamp(0.0, 1.0)) as f32;
+        let mix = |g: f32, i: f32| g + (i - g) * lit;
+        let colour = Color {
+            r: mix(ground.r, ink.r),
+            g: mix(ground.g, ink.g),
+            b: mix(ground.b, ink.b),
+            a: dot.a.clamp(0.0, 1.0) as f32,
+        };
+        let (x, y, r) = (dot.x as f32 * k, dot.y as f32 * k, dot.r as f32 * k);
+        shape.rounded_rect([x - r, y - r, 2.0 * r, 2.0 * r], r, colour)
+    })
+}
+
+/// The orb on the composer's top edge, above any card there, with its state's word, so it is
+/// always what sits over where you type; at rest the small `Yi` mark.
+pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, still: bool) -> Option<El> {
+    let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
+    let tokens = &hub.model.tokens;
+    let want = thread.orb(&hub.model.wire);
+    let (shape, resting) = LIT.with(|windows| {
+        let mut windows = windows.try_borrow_mut().ok()?;
+        let lit = windows
+            .entry(window)
+            .or_insert_with(|| Lit::new(want, tokens));
+        lit.still = still;
+        lit.retone(want, tokens);
+        Some((lit.shape.clone(), lit.orb.at_rest(want)))
+    })?;
+    let row = row()
+        .key(format!("{key}.orb"))
+        .w_full()
+        .gap(10.0)
+        .center_y();
+    if resting {
+        return Some(row.child(mark(tokens, REST)));
+    }
+    let word = want.map(|state| text(state.label()).font(BODY).color(colour(tokens.fg)));
+    Some(
+        row.child(canvas_live(&shape).size(SIDE, SIDE))
+            .children(word),
+    )
+}
+
+/// The `Yi` mark at rest, `side` points square, painted once a size and theme.
+pub fn mark(tokens: &Tokens, side: f32) -> El {
+    let tone = tone(tokens);
+    let shape = MARKS.with(|marks| {
+        let mut marks = marks.try_borrow_mut().ok()?;
+        marks.retain(|(_, kept, _)| *kept == tone);
+        let kept = marks.iter().find(|(at, _, _)| *at == side.to_bits());
+        let shape = kept.map(|(_, _, shape)| shape.clone()).unwrap_or_else(|| {
+            let frame = Orb::default().frame(Duration::ZERO, None);
+            let shape = LiveShape::new(paint(&frame, tone, side));
+            marks.push((side.to_bits(), tone, shape.clone()));
+            shape
+        });
+        Some(shape)
+    });
+    let mark = match shape {
+        Some(shape) => canvas_live(&shape),
+        None => canvas(paint(
+            &Orb::default().frame(Duration::ZERO, None),
+            tone,
+            side,
+        )),
+    };
+    mark.size(side, side)
+}
+
+/// Steps the orb of the window's shown thread one frame and asks for the next while it moves.
+/// A live-only change, but for the frame it comes to rest: the view then swaps in the mark.
+pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return false;
+    };
+    let window = win.window;
+    let fresh = yd_ui::shown::fresh(&hub, window);
+    let thread = yd_ui::shown::thread(&hub, window).filter(|_| !fresh);
+    let want = thread.and_then(|thread| thread.orb(&hub.model.wire));
+    let (moving, settled) = LIT
+        .with(|windows| {
+            let mut windows = windows.try_borrow_mut().ok()?;
+            let lit = windows.get_mut(&window)?;
+            let was = lit.at.is_some();
+            let moving = lit.step(want, tx.t(), &hub.model.tokens);
+            Some((moving, was && !moving))
+        })
+        .unwrap_or_default();
+    if moving {
+        tx.wake_after(Duration::ZERO);
+    }
+    settled
+}

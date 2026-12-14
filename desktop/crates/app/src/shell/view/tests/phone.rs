@@ -49,16 +49,20 @@ fn phone(recording: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
 
 /// [`phone`] over the first `to` lines of the recording.
 fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
-    phone_at(recording, to, SIZE)
+    phone_in(recording, to, SIZE)
 }
 
 /// [`phone_to`] in a window of `size`.
-fn phone_at(recording: &str, to: usize, size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
-    phone_in(recording, to, size, None)
+pub(super) fn phone_in(
+    recording: &str,
+    to: usize,
+    size: (f32, f32),
+) -> Result<Runtime<Win>, Box<dyn Error>> {
+    phone_kept(recording, to, size, None)
 }
 
-/// [`phone_at`] whose settings file is in `kept`, as the phone app keeps its own.
-fn phone_in(
+/// [`phone_in`] whose settings file is in `kept`, as the phone app keeps its own.
+fn phone_kept(
     recording: &str,
     to: usize,
     size: (f32, f32),
@@ -396,7 +400,7 @@ fn ending<'a>(shown: &'a [ElementInfo], ends: &str) -> Option<&'a ElementInfo> {
 /// result, the verb and the result columns sized for a Mac: the command takes the row first.
 #[test]
 fn a_phones_tool_row_gives_the_command_its_room_before_the_result() -> Check {
-    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let row = ending(&shown, ".step.t1").ok_or("no row for the git command")?;
     let command = ending(&shown, ".step.t1.target").ok_or("no command")?;
@@ -426,7 +430,7 @@ fn row_key(shown: &[ElementInfo], ends: &str) -> Result<String, Box<dyn Error>> 
 /// row's label still says it to a screen reader, and a tool with no icon keeps its name.
 #[test]
 fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() -> Check {
-    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let shown = runtime.elements();
     for (step, said) in [
         ("t1", "Open Ran"),
@@ -447,7 +451,7 @@ fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() ->
 /// Now column, so the name is what the child was given to run.
 #[test]
 fn a_phones_child_row_says_what_the_child_ran() -> Check {
-    let runtime = phone_at(recording("child-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("child-turn")?, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let name = ending(&shown, ".spawned.sub-cbcfaa6f.name").ok_or("no child row")?;
     let ran = name.text.as_deref().unwrap_or_default();
@@ -471,7 +475,7 @@ fn a_child_whose_end_came_only_as_its_notice_reads_stopped_with_its_clock_still(
         "two updates and the trail say it"
     );
     assert!(!cut.contains(exit), "none says it now");
-    let mut runtime = phone_at(&cut, usize::MAX, PRO)?;
+    let mut runtime = phone_in(&cut, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let state = ending(&shown, ".spawned.sub-cbcfaa6f.state").ok_or("no child row")?;
     assert_eq!(state.text.as_deref(), Some("Stopped"));
@@ -505,7 +509,7 @@ fn a_child_whose_end_came_only_as_its_notice_reads_stopped_with_its_clock_still(
 /// child the server does not hold, and its refusal is the server's last word on it.
 #[test]
 fn a_child_the_server_does_not_hold_reads_ended_with_no_stop() -> Check {
-    let runtime = phone_at(recording("child-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("child-turn")?, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let state = ending(&shown, ".spawned.no-such-child.state").ok_or("no row")?;
     assert_eq!(state.text.as_deref(), Some("Ended"));
@@ -533,7 +537,7 @@ fn tabs(runtime: &Runtime<Win>) -> Result<(Vec<Rect>, Rect), Box<dyn Error>> {
 /// fifth of the bar each, centred, as an iOS tab bar's are.
 #[test]
 fn the_bars_buttons_are_a_fifth_of_it_each_and_centred() -> Check {
-    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let (tabs, bar) = tabs(&runtime)?;
     assert_eq!(tabs.len(), 3, "Chat, Terminal and All");
     for tab in &tabs {
@@ -550,7 +554,7 @@ fn the_bars_buttons_are_a_fifth_of_it_each_and_centred() -> Check {
 /// answered the moment they were asked; a person's twelve-second wait keeps its receipt.
 #[test]
 fn only_an_allowed_call_that_waited_on_its_answer_keeps_a_receipt() -> Check {
-    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let receipts: Vec<&str> = shown
         .iter()
@@ -560,7 +564,7 @@ fn only_an_allowed_call_that_waited_on_its_answer_keeps_a_receipt() -> Check {
     assert!(receipts.is_empty(), "{receipts:?}");
     drop(shown);
     // The recording answers its ask at once; a person took twelve seconds over it.
-    let mut runtime = phone_at(recording("approval-allow")?, usize::MAX, PRO)?;
+    let mut runtime = phone_in(recording("approval-allow")?, usize::MAX, PRO)?;
     runtime.update(|win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
             let threads = hub.model.wire.threads.values_mut();
@@ -583,7 +587,7 @@ fn only_an_allowed_call_that_waited_on_its_answer_keeps_a_receipt() -> Check {
 /// Changes, Terminal and Logs, each this host offers; it sends no changes or logs, so Terminal.
 #[test]
 fn a_first_launch_bar_holds_the_defaults_this_host_offers() -> Check {
-    let runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     assert_eq!(bar(&runtime), ["chat", "terminal", "all"]);
     Ok(())
 }
@@ -609,7 +613,7 @@ fn hold(runtime: &mut Runtime<Win>, panels: &'static [PaneKind]) {
 /// not offer (it sends no files) keeps its slot but draws no button.
 #[test]
 fn a_panel_the_host_does_not_offer_takes_no_button() -> Check {
-    let mut runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     hold(&mut runtime, &[Files, Trace, Agents]);
     assert_eq!(bar(&runtime), ["chat", "agents", "trace", "all"]);
     Ok(())
@@ -619,7 +623,7 @@ fn a_panel_the_host_does_not_offer_takes_no_button() -> Check {
 /// bar in the slot used longest ago, and the others keep theirs.
 #[test]
 fn a_panel_opened_from_all_enters_the_bar_and_the_others_keep_their_slots() -> Check {
-    let mut runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let open = |runtime: &mut Runtime<Win>, tile: &str| -> Check {
         tap(runtime, "narrow.bar.all")?;
         tap(runtime, &format!("narrow.all.{tile}"))
@@ -644,7 +648,7 @@ fn a_panel_opened_from_all_enters_the_bar_and_the_others_keep_their_slots() -> C
 fn the_bar_survives_a_restart() -> Check {
     let folder = std::env::temp_dir().join(format!("yd-bar-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
-    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
+    let mut runtime = phone_kept(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.agents")?;
     let held = bar(&runtime);
@@ -658,7 +662,7 @@ fn the_bar_survives_a_restart() -> Check {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let again = phone_in(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
+    let again = phone_kept(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
     let after = bar(&again);
     std::fs::remove_dir_all(&folder)?;
     assert_eq!(after, held, "restarted");
@@ -669,7 +673,7 @@ fn the_bar_survives_a_restart() -> Check {
 /// on the list Chat is lit.
 #[test]
 fn the_bar_is_drawn_under_the_session_list_with_chat_lit() -> Check {
-    let mut runtime = phone_at(recording("tools-turn")?, usize::MAX, PRO)?;
+    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     runtime.update(|win, _| narrow::change(win, |one| one.screen = narrow::Screen::Threads));
     rest(&mut runtime);
     assert!(live(&runtime, "narrow.threads"), "the list is up");
