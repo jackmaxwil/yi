@@ -22,7 +22,7 @@ pub const SIDE: f32 = 48.0;
 /// Incident: at 22 points in the dots' depth shading the resting mark read as a stray grey
 /// label, smaller than the reply text; it is the orb's name, so it is drawn larger and heavier.
 const REST: f32 = 36.0;
-/// How much wider and darker the mark's dots are than the moving orb's.
+/// How much wider the mark's dots are drawn than the moving orb's; its pose is in full ink.
 const BOLD: f32 = 1.6;
 /// The engine's canvas, in its own units.
 const CANVAS: f32 = 64.0;
@@ -120,7 +120,7 @@ fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32, weight: f32) -> Shape
     let k = side / CANVAS;
     let dots = frame.dots.iter();
     dots.fold(Shape::with_capacity(frame.dots.len()), |shape, dot| {
-        let lit = ((1.0 - dot.white.clamp(0.0, 1.0)) as f32 * weight).min(1.0);
+        let lit = (1.0 - dot.white.clamp(0.0, 1.0)) as f32;
         let mix = |g: f32, i: f32| g + (i - g) * lit;
         let colour = Color {
             r: mix(ground.r, ink.r),

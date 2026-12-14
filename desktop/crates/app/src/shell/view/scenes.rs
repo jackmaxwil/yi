@@ -208,7 +208,7 @@ pub fn mockup(hub: &mut Hub) {
 /// An iPhone's safe area: the status bar and island over, the home bar under.
 const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
 /// An iPhone's keyboard, in points from the bottom of the window.
-const KEYBOARD: f32 = 336.0;
+pub(crate) const KEYBOARD: f32 = 336.0;
 
 /// A phone's window on the chat scene `chat` builds and the mockup's threads: no feed of this
 /// Mac's, the chat alone in a narrow window, tokens sized for a finger, a phone's insets.

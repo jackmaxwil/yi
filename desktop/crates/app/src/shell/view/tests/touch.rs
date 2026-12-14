@@ -99,7 +99,11 @@ fn an_orb_the_keyboard_hides_asks_for_no_frames() -> Check {
     assert!(next(&mut runtime), "the orb on the approval card is still");
     {
         let mut hub = runtime.state.hub.try_borrow_mut()?;
-        let keyboard = |one: &mut One| one.insets = one.insets.map(|(safe, _)| (safe, 336.0));
+        let keyboard = |one: &mut One| {
+            one.insets = one
+                .insets
+                .map(|(safe, _)| (safe, crate::shell::view::scenes::KEYBOARD))
+        };
         narrow::edit(&mut hub, crate::root::MAIN, keyboard);
     }
     runtime.invalidate();
