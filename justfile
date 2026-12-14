@@ -55,13 +55,15 @@ test:
     {{py}} scripts/test_tmp_test.py
     {{py}} scripts/suite_home_test.py
     {{py}} scripts/baseline_test.py
+    # A pull request tests the crates it changed and their dependents; main and the candidate test the workspace.
+    crates=$({{py}} scripts/lane_scope.py --crates test)
     if command -v cargo-nextest >/dev/null; then
       # CI runners are three or four cores; a dev machine is not, and `local` widens the subprocess group.
       profile=local
       [ -z "${CI:-}" ] || profile=default
-      cargo nextest run --workspace --profile "$profile" -- --skip linked_tables
+      cargo nextest run $crates --profile "$profile" -- --skip linked_tables
     else
-      scripts/test_tmp.sh cargo test --workspace -- --test-threads=1 --skip linked_tables
+      scripts/test_tmp.sh cargo test $crates -- --test-threads=1 --skip linked_tables
     fi
     # A workspace build unifies proptest's regex-syntax, which links every Unicode table, so the
     # table guards see only what the binary ships when yi-cli's graph resolves the features alone.
