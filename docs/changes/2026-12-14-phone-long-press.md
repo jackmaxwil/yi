@@ -1,4 +1,5 @@
 ---
+version: 0.1521.0
 issue: Closes #3029
 shares: #3018 it changes the composer's rows in files/pane.rs, and adds composer tests to the app's phone tests and root/tests.rs; this branch changes only a Files row's drag and adds long-press tests
 shares: #3028 it adds All and bar tests to the app's phone tests and a keyboard test to root/tests.rs; this branch adds long-press tests

@@ -1,4 +1,5 @@
 ---
+version: 0.1519.0
 issue: Refs #2847
 cut: none desktop/crates/phone/src/hosts.rs
 shares: #2943 both add to the phone's hosts.rs and link.rs and one line to root.rs's app(): #2943 the square code's link handler, this branch the push hooks beside it; git merges them as adjacent lines

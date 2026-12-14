@@ -1,4 +1,6 @@
 ---
+version: 0.1520.0
+decisions: D896
 issue: Refs #2754
 cut: none scripts/pr_autofix.py
 shares: #3002 it moves a gate fix's end and its slow waits in pr_autofix.py; this adds the desktop lane's base check and a rules_note pattern elsewhere in it
