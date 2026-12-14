@@ -147,8 +147,12 @@ def too_late(lanes, left):
 def slow_waits(notes, sha, now):
     """Whether this head waits after `slow` rows in a row: each retries the next pass until the third raises the runner alarm,
     then an hour, doubling to RETRY_AFTER. Incident: #2966's second slow row put its next try an hour out, on a runner's load."""
-    run = slow_run(notes, sha)
-    return run >= SLOW_ALARM and max(pr_review.when(r.get("at")) for r in head_rows(notes, sha, "slow")) + min(3600 * 2 ** (run - SLOW_ALARM), RETRY_AFTER) > now
+    return backing_off(head_rows(notes, sha, "slow"), slow_run(notes, sha), SLOW_ALARM, now)
+
+
+def backing_off(rows, count, free, now):
+    """Whether `count` stops past `free` in a row still wait: an hour after the newest of `rows`, doubling each, to RETRY_AFTER."""
+    return count >= free and max(pr_review.when(r.get("at")) for r in rows) + min(3600 * 2 ** (count - free), RETRY_AFTER) > now
 
 
 def borrowed(ends, wall, need):
@@ -3702,7 +3706,7 @@ def resting(notes, sha, now):
     if any(pr_review.when(row.get("at")) + RETRY_AFTER > now for row in head_rows(notes, sha, "broke")):
         return True
     put = [r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]
-    return len(put) >= DEFERS and max(pr_review.when(row.get("at")) for row in put) + min(3600 * 2 ** (len(put) - DEFERS), RETRY_AFTER) > now
+    return backing_off(put, len(put), DEFERS, now)
 
 
 def merged_lately(notes):
