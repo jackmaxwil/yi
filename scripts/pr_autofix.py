@@ -1138,14 +1138,14 @@ def ceilings(clone, at, fork):
 
 
 def merge_floor(clone, path, fork, at):
-    """The production lines git's merge of `at` into HEAD leaves in `path`, each conflict at its longer side alone: what a fix
+    """The production lines git's merge of `at` into HEAD leaves in `path`, each conflict at its side with more production lines: what a fix
     that drops neither side's lines commits at least. Incident: #2823's daemon.rs merged to 1002 against 1000 and five Opus attempts met it."""
     with tempfile.TemporaryDirectory(prefix="yi-autofix-floor-") as tmp:
         sides = [pathlib.Path(tmp) / name for name in ("head", "fork", "base")]
         for side, rev in zip(sides, ("HEAD", fork, at)):
             side.write_text(sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout)
         merged = sh(clone, "git", "merge-file", "-p", *map(str, sides), check=False).stdout
-    longer = lambda m: max(m.group(1), m.group(2), key=lambda side: side.count("\n"))
+    longer = lambda m: max(m.group(1), m.group(2), key=check_file_size.production)
     return check_file_size.production(HUNK.sub(longer, merged))
 
 

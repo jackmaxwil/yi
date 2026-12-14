@@ -1932,6 +1932,13 @@ def floor_selfcheck(m):
             got = str(err)
         if got != [(path, 1000, 1000)]:
             errs.append(f"a stacked head whose merge holds 1000 lines read {got!r}, not told its room")
+        # A conflict whose side with more lines is a test item: the hook counts the other side's three production lines.
+        fork = commit(fns("h", 995), "-b", "test-main", "main")
+        main = commit(fns("h", 995)[:500] + fns("main_arm", 3) + fns("h", 995)[501:])
+        test = ["#[cfg(test)]", "fn t() {", "    a();", "    b();", "}"]
+        commit(fns("h", 995)[:500] + test + fns("h", 995)[501:], "-b", "test-pr", fork)
+        if (got := m.ceilings(tmp, main, fork)) != [(path, 997, 1000)]:
+            errs.append(f"a conflict whose longer side is a test item read {got!r}, not main's three production lines counted")
     finally:
         m.shutil.rmtree(tmp, ignore_errors=True)
     calls = []
