@@ -416,8 +416,7 @@ fn a_phone_draws_no_key_chords() -> Check {
 /// behind New chat, which kept the screen.
 #[test]
 fn the_bar_under_new_chat_opens_what_it_names() -> Check {
-    let mut phone = idle();
-    phone.answer(Ok(()))?;
+    let mut phone = idle()?;
     phone.rect("new-chat.composer.input")?;
     phone.press("narrow.bar.all")?;
     phone.rect("narrow.all.new")?;
@@ -1237,7 +1236,13 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
 /// sit a third further down and right than they were: the lock goes the frame the check passes.
 #[test]
 fn the_lock_is_gone_the_frame_the_check_passes() -> Check {
-    let mut phone = idle();
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
     phone.answer(Ok(()))?;
     let shown = phone.runtime.elements();
     let left: Vec<_> = shown

@@ -262,6 +262,7 @@ fn the_bar_is_the_same_in_every_session_and_a_thread_picked_opens_on_its_chat() 
     rest(&mut runtime);
     let held = bar(&runtime);
     assert!(held.contains(&"agents".to_owned()) && held.contains(&"trace".to_owned()));
+    tap(&mut runtime, "narrow.bar.chat")?;
     tap(&mut runtime, "narrow.back")?;
     let other = "shell.thread.tidy-ci-cache-keys.sidebar-row";
     tap(&mut runtime, other)?;
@@ -937,7 +938,10 @@ fn a_phones_settings_cards_are_quiet_and_say_what_a_person_reads() -> Check {
 fn trace_settings_and_themes_each_have_their_own_glyph() {
     let names = [Trace, PaneKind::Settings, PaneKind::Themes]
         .map(|kind| yd_ui::chrome::tabs::icon_of(kind).name);
-    assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{names:?}");
+    assert!(
+        names[0] != names[1] && names[1] != names[2] && names[0] != names[2],
+        "{names:?}"
+    );
 }
 
 /// Dies with the code 66 points in, past a 38-point `In` column, then with the digest on two
@@ -1032,11 +1036,12 @@ fn back_is_each_screens_parent_and_the_list_keeps_its_place() -> Check {
         All,
         "a panel opened from All goes back to All"
     );
-    tap(&mut runtime, "narrow.bar.changes")?;
-    assert_eq!(at(&runtime)?.1, Some(Changes));
+    // Trace took a slot in the bar when it was opened from All.
+    tap(&mut runtime, "narrow.bar.trace")?;
+    assert_eq!(at(&runtime)?.1, Some(Trace));
     assert!(!live(&runtime, "narrow.back"), "a bar tab has no back");
     swipe(&mut runtime, 2.0, 160.0);
-    assert_eq!(at(&runtime)?.1, Some(Changes), "nor does a swipe move it");
+    assert_eq!(at(&runtime)?.1, Some(Trace), "nor does a swipe move it");
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.settings")?;
     let shown = runtime.elements();
