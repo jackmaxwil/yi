@@ -512,9 +512,8 @@ fn the_plus_menu_stays_clear_of_the_status_bar() -> Check {
     Ok(())
 }
 
-/// Dies with a Theme button on New chat, which is for starting work, and then with the theme
-/// kept from the first fit: Ink is picked in the gallery Settings opens, and the window draws
-/// Ink at a phone's sizes and keeps it in the settings.
+/// Dies with a Theme button on New chat, or a theme kept from the first fit: Ink picked in the
+/// gallery Settings opens is drawn at a phone's sizes and kept in the settings.
 #[test]
 fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
     let mut phone = idle()?;

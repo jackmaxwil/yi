@@ -286,9 +286,8 @@ fn swipe(runtime: &mut Runtime<Win>, from: f32, to: f32) {
     rest(runtime);
 }
 
-/// Dies with a swipe in from the left moving a top level, or with no edge hearing a finger: from
-/// the left a swipe does what the back arrow does, nothing on All or a bar tab and the list from a
-/// chat; from the right it is the bar's next tab.
+/// Dies with a swipe from the left doing other than the back arrow (nothing on All or a bar tab,
+/// the list from a chat), or a swipe from the right not moving to the bar's next tab.
 #[test]
 fn a_swipe_in_from_the_left_is_back_and_from_the_right_the_next_tab() -> Check {
     let mut runtime = unframed_at("shell/narrow-all-fed", SIZE)?;
@@ -699,9 +698,8 @@ fn the_bar_is_drawn_under_the_session_list_with_chat_lit() -> Check {
     Ok(())
 }
 
-/// A phone over the kernel's six cells, then a second session of two cells fed beside it: the
-/// first session, the second.
-/// The first words of `kernel-cells` and of `tools-turn`, which name their unnamed sessions.
+/// The first words of `kernel-cells` and of `tools-turn`, which name their unnamed sessions:
+/// a phone over the kernel's six cells, then a second session of two cells fed beside it.
 const FIRST_SAID: (&str, &str) = (
     "Run the kernel cells, then reply done.",
     "Make exactly these tool calls, one at a time, in this order,…",
@@ -801,9 +799,8 @@ fn a_panel_about_the_app_names_itself_and_ignores_the_session() -> Check {
     Ok(())
 }
 
-/// Dies with Settings' groups, settings and text side by side in a phone's width, the settings
-/// squeezed to nothing between them, and with Appearance lit as if picked before any was: on a
-/// phone the groups are a list a group opens from.
+/// Dies with Settings' groups, settings and text squeezed side by side in a phone's width, or
+/// Appearance lit before any was picked: on a phone the groups are a list a group opens from.
 #[test]
 fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
@@ -849,9 +846,8 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     Ok(())
 }
 
-/// Dies with a phone's Settings a bare column of group names, and each group's rows carrying the
-/// Mac's scope switch and setting keys: the list gives each group an icon, a line of what it
-/// holds and a way in, and a group opens under its own title with a setting's name and value.
+/// Dies with a phone's Settings a bare column of names whose rows carry the Mac's scope switch and
+/// keys: each group has an icon and a line of what it holds, and opens under its own title.
 #[test]
 fn a_phones_settings_list_says_what_each_group_holds() -> Check {
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
@@ -886,9 +882,8 @@ fn a_phones_settings_list_says_what_each_group_holds() -> Check {
     Ok(())
 }
 
-/// Dies with a phone's Settings cards a bright tile under every row, its groups saying "on · on",
-/// a model's raw id, and the footer drawn over the last group: the cards are a quiet step above the
-/// window, a group says what a person reads, and the list scrolls clear of everything under it.
+/// Dies with bright tiles under every settings row, a group saying "on · on" or a model's raw id,
+/// or the footer over the last group: the cards are quiet and say what a person reads.
 #[test]
 fn a_phones_settings_cards_are_quiet_and_say_what_a_person_reads() -> Check {
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
@@ -987,10 +982,8 @@ fn at(runtime: &Runtime<Win>) -> Result<Place, Box<dyn Error>> {
     Ok((screen, kind, thread.map(|thread| thread.id.clone())))
 }
 
-/// Dies at the first screen whose back is not its fixed parent, as an iPhone's is: a chat's is
-/// the session list, whatever was shown before; a panel opened from All goes back to All; a
-/// Settings group to its list; the list, All and the bar's own tabs have no back, and a swipe in
-/// from the left does what the arrow does. The list keeps its scroll when a chat goes back to it.
+/// Dies at the first screen whose back is not its fixed parent, as on an iPhone: chat to list,
+/// panel to All, group to Settings; the list, All and bar tabs have none; the list keeps its place.
 #[test]
 fn back_is_each_screens_parent_and_the_list_keeps_its_place() -> Check {
     use narrow::Screen::{All, Pane, Threads};
