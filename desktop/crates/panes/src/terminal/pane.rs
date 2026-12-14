@@ -491,6 +491,22 @@ pub fn type_in(win: &mut Win, tx: &mut Tx, line: &str) -> bool {
     true
 }
 
+/// Opening Terminal lands on a live shell: one that ended or could not start is replaced by a
+/// new one, as the "Start a new shell" press does, and a live one is attached to again.
+pub(crate) fn revive(win: &mut Win, pane: PaneId) {
+    let dead = win.hub.try_borrow().ok().and_then(|hub| {
+        let Tab::Shell(feed) = hub.panes.get::<Shells>(Some(pane))?.active else {
+            return None;
+        };
+        let status = hub.model.tables.get(feed).map(Table::status);
+        matches!(status, Some(FeedStatus::Offline | FeedStatus::Error(_))).then_some(feed)
+    });
+    if let Some(feed) = dead {
+        open(win, pane);
+        close(win, pane, feed);
+    }
+}
+
 /// Closes a shell tab and tells its source to hang the shell up.
 fn close(win: &mut Win, pane: PaneId, feed: FeedId) {
     let closed = win.hub.try_borrow_mut().ok().and_then(|mut hub| {

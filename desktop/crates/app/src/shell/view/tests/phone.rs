@@ -798,3 +798,65 @@ fn a_cells_long_words_wrap_inside_a_phones_width() -> Check {
     );
     Ok(())
 }
+
+/// The Terminal pane this phone fills and the feed of the shell it shows.
+fn shown_shell(
+    runtime: &Runtime<Win>,
+) -> Result<(yd_core::ids::PaneId, yd_core::ids::FeedId), Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let pane = hub
+        .model
+        .grid
+        .fills(root::MAIN)
+        .ok_or("nothing fills the window")?;
+    let shells = hub
+        .panes
+        .get::<yd_ui::term::view::state::Shells>(Some(pane));
+    match shells.map(|shells| shells.active) {
+        Some(yd_ui::term::view::state::Tab::Shell(feed)) => Ok((pane, feed)),
+        _ => Err("no shell is shown".into()),
+    }
+}
+
+/// Dies with Terminal reopened on a shell that could not start, waiting for a press of "Start a
+/// new shell", or with a live shell left for a second one: opening the tab lands on a live shell.
+#[test]
+fn opening_terminal_replaces_a_dead_shell_and_keeps_a_live_one() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.terminal")?;
+    let (pane, first) = shown_shell(&runtime)?;
+    let say = |runtime: &mut Runtime<Win>, status: yd_core::feed::FeedStatus| {
+        runtime.update(move |win, _| {
+            yd_ui::win::dispatch(
+                win,
+                yd_core::msg::Msg::Feed(first, yd_core::feed::FeedEvent::Status(status.clone())),
+            )
+        });
+        rest(runtime);
+    };
+    say(&mut runtime, yd_core::feed::FeedStatus::Live);
+    tap(&mut runtime, "narrow.bar.chat")?;
+    tap(&mut runtime, "narrow.bar.terminal")?;
+    assert_eq!(
+        shown_shell(&runtime)?,
+        (pane, first),
+        "a live shell is attached to again"
+    );
+    say(
+        &mut runtime,
+        yd_core::feed::FeedStatus::Error("the shell could not start".to_owned()),
+    );
+    tap(&mut runtime, "narrow.bar.chat")?;
+    tap(&mut runtime, "narrow.bar.terminal")?;
+    let (again, fresh) = shown_shell(&runtime)?;
+    assert_eq!(again, pane, "the same pane");
+    assert_ne!(fresh, first, "a new shell starts with no press");
+    let hub = runtime.state.hub.try_borrow()?;
+    let shells = hub
+        .panes
+        .get::<yd_ui::term::view::state::Shells>(Some(pane))
+        .ok_or("no shells")?;
+    assert!(shells.shell(first).is_none(), "the dead one is hung up");
+    Ok(())
+}
+

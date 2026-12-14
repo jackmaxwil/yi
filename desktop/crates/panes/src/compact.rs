@@ -173,6 +173,19 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
         }
     }
     screen(win, Screen::Pane);
+    if kind == PaneKind::Terminal {
+        let listed = win
+            .hub
+            .try_borrow()
+            .map(|hub| hub.model.grid.listed(win.window));
+        let terminals = listed
+            .into_iter()
+            .flatten()
+            .filter(|e| e.kind == PaneKind::Terminal);
+        for pane in terminals.map(|entry| entry.pane).collect::<Vec<_>>() {
+            crate::terminal::pane::revive(win, pane);
+        }
+    }
 }
 
 fn screen(win: &mut Win, to: Screen) {
