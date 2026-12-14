@@ -328,7 +328,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
                 Ok(Some(answer)) => {
                     let mut rows = diff::rows(root, &answer);
-                    rows.extend(listed(host, &session, &commits));
+                    rows.extend(listed(host, &session, &commits, &answer.base));
                     mirror.publish(&out, rows)?;
                 }
                 Ok(None) => {
@@ -345,7 +345,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
 
 /// The folder's commits, the pages asked for, as the host's `_yi/commits` lists them; none from
 /// a host that predates the call.
-fn listed(host: &Host, session: &ThreadId, commits: &Commits) -> Vec<Row> {
+fn listed(host: &Host, session: &ThreadId, commits: &Commits, base: &str) -> Vec<Row> {
     let (mut all, mut more) = (Vec::new(), false);
     for page in 0..commits.pages {
         let skip = page.saturating_mul(commits::PAGE);
@@ -360,6 +360,14 @@ fn listed(host: &Host, session: &ThreadId, commits: &Commits) -> Vec<Row> {
         if !more {
             break;
         }
+    }
+    // Invariant: the host lists HEAD newest first, so what comes before the base is the branch's.
+    // The base is cut to 8 characters and a listed hash to git's short form: either may be longer.
+    let mut ahead = !base.is_empty();
+    for commit in &mut all {
+        let at_base = base.starts_with(&commit.sha) || commit.sha.starts_with(base);
+        ahead = ahead && !at_base;
+        commit.ahead = ahead;
     }
     commits.rows(&all, more)
 }

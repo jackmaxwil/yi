@@ -469,19 +469,23 @@ fn other(win: &mut Win, tx: &mut Tx) {
     }
 }
 
-/// Where a folder sits, a home spelled `~`, as the dim line under its name. The home is the
-/// host's, not this device's, so any `/Users/<name>` or `/home/<name>` reads as `~`.
+/// Where a folder sits, as the dim line under its name.
 fn parent(folder: &str) -> String {
     let up = Path::new(folder)
         .parent()
         .map(Path::display)
         .map(|p| p.to_string());
-    let up = up.unwrap_or_default();
-    let mut parts = up.splitn(4, '/');
+    tilde(&up.unwrap_or_default())
+}
+
+/// `path` with its home spelled `~`. The home is the host's, not this device's, so any
+/// `/Users/<name>` or `/home/<name>` reads as `~`.
+pub fn tilde(path: &str) -> String {
+    let mut parts = path.splitn(4, '/');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(""), Some("Users" | "home"), Some(_), None) => "~".to_owned(),
         (Some(""), Some("Users" | "home"), Some(_), Some(rest)) => format!("~/{rest}"),
-        _ => up,
+        _ => path.to_owned(),
     }
 }
 

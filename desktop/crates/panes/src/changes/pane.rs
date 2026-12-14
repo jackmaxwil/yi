@@ -117,9 +117,9 @@ pub struct State {
 
 use yd_core::feed::Commit;
 
-/// The commits made since `since` (unix seconds), newest first, and whether older ones made
-/// since may remain: the source lists from the newest, so one listed before `since` ends them.
-pub fn commits(table: Option<&Table>, since: u64) -> (Vec<Commit>, bool) {
+/// The commits the chat's checkout made since `since` (unix seconds), newest first, and whether
+/// more may remain; true last. With none, the folder's recent commits, false last.
+pub fn commits(table: Option<&Table>, since: u64) -> (Vec<Commit>, bool, bool) {
     let rows = table
         .into_iter()
         .flat_map(|t| (0..t.len()).filter_map(|i| t.get(i)));
@@ -138,13 +138,22 @@ pub fn commits(table: Option<&Table>, since: u64) -> (Vec<Commit>, bool) {
             at: number("at"),
             files: usize::try_from(number("files")).unwrap_or(0),
             patch: row.words("patch").map(str::to_owned),
+            ahead: matches!(row.get("ahead"), Some(yd_core::row::Value::Flag(true))),
         });
     }
     listed.sort_by_key(|commit| std::cmp::Reverse(commit.at));
     let all = listed.len();
-    listed.retain(|commit| commit.at >= since);
-    let more = more && listed.len() == all;
-    (listed, more)
+    // Incident: a checkout at its base listed main's own merges as "Commits in this chat".
+    let ours: Vec<Commit> = listed
+        .iter()
+        .filter(|commit| commit.ahead && commit.at >= since)
+        .cloned()
+        .collect();
+    if ours.is_empty() {
+        return (listed, more, false);
+    }
+    let more = more && ours.len() == all;
+    (ours, more, true)
 }
 
 /// When the chat began, in unix seconds: its UUIDv7 id's time, else its first message kept.
@@ -270,7 +279,14 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
     let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
     let ours = pane.thread().map(edits::edits).unwrap_or_default();
-    let (commits, more) = commits(table, pane.thread().map_or(0, born));
+    let (commits, more, made) = commits(table, pane.thread().map_or(0, born));
+    let heading = match pane.thread().map(|thread| thread.cwd.as_str()) {
+        _ if made => "Commits in this chat".to_owned(),
+        Some(cwd) if !cwd.is_empty() => {
+            format!("Recent commits in {}", crate::new_chat::view::tilde(cwd))
+        }
+        _ => "Recent commits".to_owned(),
+    };
     let open = state.commit.as_ref();
     let open = open.and_then(|sha| commits.iter().position(|c| &c.sha == sha));
     let patch = open.and_then(|c| commits.get(c)?.patch.as_deref());
@@ -343,7 +359,7 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
         .children(said)
-        .child(body(pane, &key, (files, parts), (commits, state)))
+        .child(body(pane, &key, (files, parts), (commits, heading, state)))
 }
 
 fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) -> El {
@@ -384,7 +400,7 @@ fn body(
     pane: &PaneCx<'_>,
     key: &str,
     (files, parts): (Vec<File>, lines::Parts),
-    (commits, state): (Vec<Commit>, &State),
+    (commits, heading, state): (Vec<Commit>, String, &State),
 ) -> El {
     let (tokens, now) = (pane.tokens(), pane.model().now);
     let items = lines::items(&files, state, &parts);
@@ -405,6 +421,7 @@ fn body(
         ours: parts.ours,
         open: state.commit.clone().unwrap_or_default(),
         commits,
+        heading,
         now,
     });
     let (keyed, built) = (draw.clone(), draw.clone());

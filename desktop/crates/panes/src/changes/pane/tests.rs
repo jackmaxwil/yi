@@ -654,11 +654,57 @@ fn edited_with(rows: Vec<yd_core::row::Row>) -> Result<(Runtime<Win>, Sent, u64)
 }
 
 /// A commit row as the source sends it, `at` seconds after the chat began.
+/// A commit `at` seconds after the chat began; one after it is the chat's checkout's own.
 fn commit_row(sha: &str, subject: &str, at: i64) -> yd_core::row::Row {
     yd_core::row::Row::new(format!("commit:{sha}"))
         .text("subject", subject)
         .text("at", at.to_string())
         .text("files", "1")
+        .cell("ahead", yd_core::row::Value::Flag(at > 0))
+}
+
+/// The words of the commits' heading, as drawn.
+fn heading(rt: &Runtime<Win>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| e.path.contains("changes-0.section.1"))
+        .find_map(|e| e.text)
+}
+
+/// Dies with "Commits in this chat" over main's own merges. The real chat 01a2712f made no
+/// commit: its checkout sat at its base e12f00404, and git listed what main had merged before.
+#[test]
+fn a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such() -> Result<(), Box<dyn Error>>
+{
+    // The lane's own `git log -3`, at its seconds after the chat's id was minted; none is ahead.
+    let real = [
+        ("e12f00404", "Record the change files main landed", 71_219),
+        (
+            "374c003d5",
+            "Merge pull request 'List a chat's commits in Changes' (#3039)",
+            70_318,
+        ),
+        ("89cbe292f", "Record the change files main landed", 69_118),
+    ];
+    let mut rows: Vec<yd_core::row::Row> = real
+        .iter()
+        .map(|(sha, subject, at)| {
+            commit_row(sha, subject, *at).cell("ahead", yd_core::row::Value::Flag(false))
+        })
+        .collect();
+    rows.push(commits_row(true));
+    let (rt, _, _) = edited_with(rows)?;
+    let said = heading(&rt).ok_or("no commits heading")?;
+    assert!(
+        said.starts_with("Recent commits in "),
+        "the heading says: {said}"
+    );
+    let shown = sections(&rt);
+    assert!(
+        shown.iter().any(|key| key == "commit.e12f00404"),
+        "{shown:?}"
+    );
+    Ok(())
 }
 
 fn commits_row(more: bool) -> yd_core::row::Row {
@@ -729,7 +775,7 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
     rt.frame(1.0 / 60.0);
     assert_eq!(ran(&sent), [(COMMIT_OPEN, Some("2cc2cc2".to_owned()))]);
     let patch = "diff --git a/notes.txt b/notes.txt\nindex 1b2c3d4..5e6f7a8 100644\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-hello\n+hello, world\n";
-    let read = commit_row("2cc2cc2", "Fix the notes", 0)
+    let read = commit_row("2cc2cc2", "Fix the notes", 120)
         .text("at", "")
         .text("patch", patch);
     {

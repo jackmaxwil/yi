@@ -37,7 +37,8 @@ impl Commits {
             let row = Row::new(["commit:", &c.sha].concat())
                 .text("subject", &c.subject)
                 .text("at", c.at.to_string())
-                .text("files", c.files.to_string());
+                .text("files", c.files.to_string())
+                .cell("ahead", Value::Flag(c.ahead));
             match self.patches.get(&c.sha) {
                 Some(patch) => row.text("patch", cut(patch.clone())),
                 None => row,
@@ -57,6 +58,7 @@ pub fn of_host(row: &yi_types::lane::CommitRow) -> Commit {
         at: row.at,
         files: row.files.len(),
         patch: None,
+        ahead: false,
     }
 }
 
@@ -75,6 +77,14 @@ pub fn log(root: &Path, pages: usize) -> Option<(Vec<Commit>, bool)> {
     let mut listed: Vec<Commit> = text.split('\x1e').filter_map(parse).collect();
     let more = listed.len() > shown;
     listed.truncate(shown);
+    let range = super::base(root).map(|base| format!("{base}..HEAD"));
+    let ours = range.and_then(|range| git(root, &["rev-list", &range], b"").ok());
+    let ours = ours
+        .map(|out| String::from_utf8_lossy(&out).into_owned())
+        .unwrap_or_default();
+    for commit in &mut listed {
+        commit.ahead = ours.lines().any(|full| full.starts_with(&commit.sha));
+    }
     Some((listed, more))
 }
 
@@ -89,6 +99,7 @@ fn parse(record: &str) -> Option<Commit> {
         at: at.trim().parse().ok()?,
         files: files.lines().filter(|line| !line.is_empty()).count(),
         patch: None,
+        ahead: false,
     })
 }
 
@@ -138,6 +149,32 @@ mod tests {
         let opened = patch(&at, &newest.sha).ok_or("no patch")?;
         assert!(opened.contains(&format!("+{PAGE}")), "{opened}");
         assert_eq!(patch(&at, "HEAD"), None);
+        Ok(())
+    }
+
+    /// Dies with main's own commits marked as a checkout's: only those on its branch past main
+    /// are ahead, which Changes lists as the chat's.
+    #[test]
+    fn only_a_branchs_commits_past_main_are_ahead() -> Result<(), Box<dyn Error>> {
+        let at = scratch("commits-ahead")?;
+        sh(&at, &["init", "-q", "-b", "main"])?;
+        sh(&at, &["config", "user.name", "t"])?;
+        sh(&at, &["config", "user.email", "t@t"])?;
+        for (n, words) in ["on main", "branch", "lane work"].iter().enumerate() {
+            if n == 1 {
+                sh(&at, &["switch", "-qc", "yi/lane"])?;
+                continue;
+            }
+            std::fs::write(at.join("n.txt"), words)?;
+            sh(&at, &["add", "-A"])?;
+            sh(&at, &["commit", "-qm", words])?;
+        }
+        let (listed, _) = log(&at, 1).ok_or("no log")?;
+        let marked: Vec<(&str, bool)> = listed
+            .iter()
+            .map(|c| (c.subject.as_str(), c.ahead))
+            .collect();
+        assert_eq!(marked, [("lane work", true), ("on main", false)]);
         Ok(())
     }
 }
