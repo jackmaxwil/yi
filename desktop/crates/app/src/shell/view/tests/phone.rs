@@ -1193,3 +1193,77 @@ fn opening_terminal_replaces_a_dead_shell_and_keeps_a_live_one() -> Check {
     assert!(shells.shell(first).is_none(), "the dead one is hung up");
     Ok(())
 }
+
+/// Holds a finger on `key` as long as a person does for a menu, then lifts it.
+fn long_press(runtime: &mut Runtime<Win>, key: &str) -> Check {
+    let shown = runtime.elements();
+    let [x, y, w, h] = by_key(&shown, key).ok_or_else(|| format!("no {key}"))?.rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    // Incident: a wall-clock hold drew too few frames on a loaded machine, and Rune times a hold
+    // by its frame clock, so the press lifted as a tap (#3011). 48 frames are 0.8 s.
+    for _ in 0..48 {
+        runtime.frame(1.0 / 60.0);
+    }
+    runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    rest(runtime);
+    Ok(())
+}
+
+/// Dies with a held finger on a Files row taken as a tap that opens the folder, and no menu: the
+/// row's drag to attach took the hold that a phone's right-click is.
+#[test]
+fn a_long_press_on_a_files_row_opens_its_menu_and_not_the_folder() -> Check {
+    use yd_core::feed::{FILES, FeedEvent};
+    use yd_core::row::Row;
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    let mut child = Row::new("src/a.rs")
+        .text("kind", "file")
+        .text("name", "a.rs");
+    child.parent = Some(yd_core::ids::RowId::new("src"));
+    let rows = vec![
+        Row::new("src").text("kind", "dir").text("name", "src"),
+        child,
+    ];
+    runtime.update(move |win, _| {
+        yd_ui::win::dispatch(
+            win,
+            yd_core::msg::Msg::Feed(FILES, FeedEvent::Reset(rows.clone())),
+        );
+    });
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.files")?;
+    let shown = runtime.elements();
+    let row = shown
+        .iter()
+        .filter_map(|e| e.key.clone())
+        .find(|k| k.ends_with(".row.src"));
+    let row = row.ok_or("no src row")?;
+    long_press(&mut runtime, &row)?;
+    assert!(
+        live(&runtime, yd_ui::menu::context::KEY),
+        "the hold opens the row's menu"
+    );
+    let opened = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .any(|k| k.ends_with(".row.src/a.rs"));
+    assert!(!opened, "the hold is not a tap as well");
+    Ok(())
+}
+
+/// Dies with a held finger on a shell opening nothing: the screen's drag for selecting text took
+/// the hold that a phone's right-click is, so the Mac's shell menu never came.
+#[test]
+fn a_long_press_on_a_shell_opens_its_menu() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.terminal")?;
+    let (pane, feed) = shown_shell(&runtime)?;
+    long_press(&mut runtime, &yd_ui::term::view::screen_key(pane, feed))?;
+    assert!(
+        live(&runtime, yd_ui::menu::context::KEY),
+        "the hold opens the shell's menu"
+    );
+    Ok(())
+}

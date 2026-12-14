@@ -422,6 +422,7 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 ]
             }
         }
+        Kind::Place => const { &[plain(wire::NEW, "New chat here", Icon::Plus)] },
         Kind::Comment
         | Kind::Step
         | Kind::Turn
@@ -434,7 +435,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
         | Kind::Theme
         | Kind::ThemeValue
         | Kind::Check
-        | Kind::Place
         | Kind::StandingCheck
         | Kind::Property => &[],
     }

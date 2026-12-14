@@ -66,6 +66,8 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
     })
     .on_key(move |win: &mut Win, ev: &KeyEvent, tx: &mut Tx| key(win, id, feed, ev, tx))
     .on_drag(move |win: &mut Win, d: &mut Drag, tx: &mut Tx| drag(win, id, feed, d, tx))
+    // Invariant: a touch press with a drag and no secondary press of its own has no long press.
+    .on_secondary_press_local(crate::menu::context::press)
     .on_wheel(move |win: &mut Win, e: WheelEvent, _: &mut Tx| wheel(win, id, feed, e));
     col()
         .w_full()
