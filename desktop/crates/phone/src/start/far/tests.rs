@@ -817,8 +817,6 @@ fn a_phone_lists_vms_as_the_macs_machines_adapter_does() -> Check {
     let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
-    // A phone held tall enough that All's every tile is on screen without a scroll.
-    app.set_viewport((390.0, 1400.0), 3.0);
     press(&mut app, "narrow.bar.all")?;
     press(&mut app, "narrow.all.vms")?;
     until(&mut app, "VMs says no machine host is named", |model| {
@@ -846,7 +844,6 @@ fn a_phone_shows_the_recorded_machines_screen_in_remote_desktop() -> Check {
     let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
-    app.set_viewport((390.0, 1400.0), 3.0);
     let recorded = Some(SettingValue::Text("recorded".into()));
     let named = SettingsMsg::Set(SettingKey::fixed(yd_panes::remote::pane::ADAPTER), recorded);
     dispatch(&mut app.state, Msg::Settings(named));

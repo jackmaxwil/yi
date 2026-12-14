@@ -1,6 +1,7 @@
 ---
 issue: Closes #3054
 cut: none desktop/crates/phone/src/hosts.rs
+cut: none desktop/crates/phone/src/start.rs
 ledger+: desktop app | on a phone, VMs, Assets and Remote desktop open and show what the Mac shows for the same Machine host setting, the recorded machine's screen included; the Hosts panel lists the joined and the paired hosts; the Hosts screen lists the current host first as a card with how it is joined, its Yi and its sessions, then the paired hosts and Add a host, and a host's details rename it, unpair it and say when it was last seen (`start::far::tests::a_phone_lists_vms_as_the_macs_machines_adapter_does`, `start::far::tests::a_phone_shows_the_recorded_machines_screen_in_remote_desktop`, `hosts::tests::hosts_lists_the_joined_host_first_with_its_yi_and_its_work`, `hosts::tests::a_hosts_details_rename_it_on_disk_and_unpair_it`, T0)
 ---
 VMs, Assets, Remote desktop and Hosts open on a phone, and its Hosts screen lists the host it is
