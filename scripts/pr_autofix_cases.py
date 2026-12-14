@@ -1436,6 +1436,51 @@ def classes_selfcheck(m):
                 errs.append(f"a merge past SPLIT was handed off saying {err}")
     finally:
         m.shutil.rmtree(tmp, ignore_errors=True)
+    return errs + paid_misses_selfcheck(m)
+
+
+def paid_misses_selfcheck(m):
+    """#2867's paid misses: a desktop lane red on a test the worker fails at the base too (a socket path the clone made too long)
+    is handed off before any turn, and a red the base passes still goes to the model. #2896's: a guardrail that crashed with no
+    FAIL row of its own still hands the turn its rule. The lane fixture is that test's real failure, run from a path as long."""
+    errs, tmp, bins = [], *(m.pathlib.Path(m.tempfile.mkdtemp(prefix=p)) for p in ("yi-autofix-paid-", "yi-autofix-paid-bin-"))
+    lane = m.STOPS / "lane-desktop-socket.txt"
+    test = "start::tests::quitting_writes_a_cancelled_answer_for_the_ask_that_waits"
+    try:
+        git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        (tmp / "desktop").mkdir()
+        (tmp / "desktop/Cargo.toml").write_text("[workspace]\n")
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (bins / "just").write_text(f"#!/bin/sh\ncat '{lane}'\nexit 1\n")
+        (bins / "cargo").write_text(f"#!/bin/sh\necho \"$PWD $*\" > '{bins}/args'\n[ -f '{bins}/red' ] || exit 0\ncat '{lane}'\nexit 101\n")
+        for stand_in in ("just", "cargo"):
+            (bins / stand_in).chmod(0o755)
+        with m.mock.patch.dict(m.os.environ, {"PATH": f"{bins}:{m.os.environ['PATH']}"}):
+            for red in (True, False):
+                m.stopped_at_base.cache_clear()
+                (bins / "args").unlink(missing_ok=True)
+                (bins / "red").write_text("") if red else (bins / "red").unlink()
+                try:
+                    got = m.lane_failures(tmp, ["desktop"])[0]
+                except m.Handoff as err:
+                    got = err
+                args = (bins / "args").read_text() if (bins / "args").exists() else "no run"
+                crossed = isinstance(got, m.Handoff) and m.rebuilt(m.sent(got)["raised"], m.sent(got)["args"])
+                if red and not (isinstance(crossed, m.Handoff) and test in str(crossed)):
+                    errs.append(f"#2867's desktop test, red at the base in the worker too, read {got!r}, not a hand-off naming it")
+                if not red and (not isinstance(got, str) or test not in got):
+                    errs.append(f"a desktop test the base passes read {got!r}, not a refusal for the model")
+                if not args.split()[0].endswith("/desktop") or f"-p yi-desktop --lib -- --exact {test}" not in args:
+                    errs.append(f"the base ran cargo as {args!r}, not the stopped binary's test alone in its desktop workspace")
+    finally:
+        m.stopped_at_base.cache_clear()
+        m.shutil.rmtree(tmp, ignore_errors=True)
+        m.shutil.rmtree(bins, ignore_errors=True)
+    crashed = ("FAIL /usr/local/bin/python3.12 scripts/guardrails/check_scan.py --changed (exit 1, printed no FAIL line)\n"
+               "  Traceback (most recent call last):\n")
+    if "The scan gate's rule, from scripts/guardrails/check_scan.py" not in m.rules_note(crashed):
+        errs.append("#2896's crashed check_scan.py row handed its turn no rule")
     return errs
 
 

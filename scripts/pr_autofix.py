@@ -1632,8 +1632,9 @@ def refusal_blocks(refused):
 
 def rules_note(refused):
     """Each refusing guardrail's own rule, its source's docstring, so a turn knows the law and not only the verdict."""
-    docs = {gate: ast.get_docstring(ast.parse(path.read_text())) for gate in refusal_blocks(refused)[0]
-            if re.fullmatch(r"\w+", gate) and (path := ROOT / f"scripts/guardrails/check_{gate}.py").is_file()}
+    # Incident: #2896's crashed check_scan.py row named its interpreter, so the turn got no rule.
+    docs = {gate: ast.get_docstring(ast.parse(path.read_text())) for gate in re.findall(r"^FAIL (?:\S* ?scripts/guardrails/check_)?(\w+)", refused, re.M)
+            if (path := ROOT / f"scripts/guardrails/check_{gate}.py").is_file()}
     return "".join(f"\n\nThe {gate} gate's rule, from scripts/guardrails/check_{gate}.py:\n{doc}" for gate, doc in docs.items() if doc)
 
 
@@ -2195,6 +2196,18 @@ def at_base(clone, base_ref, failed):
         return failing_in(base, failed)[0]
 
 
+@functools.cache
+def stopped_at_base(clone, base_ref, flags, tests):
+    """Whether the base here fails all `tests` of the binary `flags` name. Incident: #2867 paid at a test only the worker failed."""
+    try:
+        with scratch_worktree(clone, f"origin/{base_ref}") as base:
+            ran = subprocess.run(["cargo", "test", "--profile", "gate", *flags.split(), "--", "--exact", *tests], cwd=base / "desktop",
+                                 capture_output=True, text=True, env=scrubbed(), timeout=lane_secs("desktop"))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return False
+    return set(tests) <= set(LIBTEST.findall(ran.stdout + ran.stderr))
+
+
 def failing_rows(lines, names):
     """The FAIL rows of tests named in `names`, the lines after each one's panic, and the `Error:` a test returned, once each."""
     rows, test = [], None
@@ -2225,6 +2238,10 @@ def lane_failures(clone, lanes, base_ref="main", alike=None):
         output = ran.stdout + ran.stderr
         if hit := INFRA.search(output):
             raise RuntimeError(f"`just lane {lane}` failed on the runner, not on this code ({hit.group(0)!r}), so no turn is bought; a later pass tries again")
+        stop, tests = re.findall(r"^error: test failed, to rerun pass `(.*)`$", output, re.M), tuple(sorted(set(LIBTEST.findall(output))))
+        if lane.startswith("desktop") and stop and tests and stopped_at_base(clone, base_ref, stop[-1], tests):
+            raise Handoff(f"the fixer's worker fails {', '.join(tests)} at origin/{base_ref} too, where `cargo test` stops, so no edit "
+                          f"to this head turns `just lane {lane}` green there")
         failed = failed_tests(output) if lane == "test" else set()
         theirs = at_base(clone, base_ref, failed) if failed else set()
         shared |= theirs
@@ -6499,13 +6516,12 @@ def checks():
     import pr_autofix_cases
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
-        PASSWD = box / "passwd"
-        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(sys.modules[__name__])
+        PASSWD, module = box / "passwd", sys.modules[__name__]
+        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + pr_autofix_cases.streak_cases(sys.modules[__name__]) + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + pr_autofix_cases.main_red_selfcheck(sys.modules[__name__]) + pr_autofix_cases.classes_selfcheck(sys.modules[__name__]) + pr_autofix_cases.chatter_selfcheck(sys.modules[__name__]) + pr_autofix_cases.day_sign_selfcheck(sys.modules[__name__]) + pr_autofix_cases.foreign_status_cases(sys.modules[__name__])
+        errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
         errs += books_selfcheck()
         errs += refusals_selfcheck()
-        module = sys.modules[__name__]
         for name, off in (("the bots rule", mock.patch.object(forge_pr, "bots", lambda number: False)),
                           ("the model call's price", mock.patch.object(module, "charge", lambda *a: None)),
                           ("the shared-red wait", mock.patch.object(module, "shared_wait", lambda *a: None))):
