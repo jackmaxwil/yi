@@ -1,6 +1,7 @@
 //! A browser page that lives on the far host: its frames heard as `_yi/page` notifications,
 //! each acknowledged so the host sends the newest next, and a finger's input sent back.
 
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use yd_core::wire::request::{MAX_HTML, PAGE, PAGE_CLOSE, PAGE_INPUT, PAGE_OPEN};
 use yd_sources::browser::{KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, serve};
 use yd_sources::lsp::protocol::path_of;
 
-use super::{Host, until};
+use super::{Host, UNKNOWN_METHOD, address, plain, relative, until, whole};
 
 /// How often an open page tells the host it is still watched: the host closes a page it has
 /// not heard from in ten minutes, and a person reading sends nothing else.
@@ -40,20 +41,45 @@ struct FarPage {
     alive: Instant,
 }
 
-/// What `_yi/page_open` is sent for `url`: the address, or a page file of this client's as `html`,
-/// since the host cannot read this client's disk.
-fn asked(url: &str) -> Result<Value, Missing> {
+/// What `_yi/page_open` is sent for `url`: the address, or a page file as `html`, read from this
+/// client's disk when it is there, else from the host's, where the agent writes a report.
+fn asked(host: &Host, session: &ThreadId, url: &str) -> Result<Value, Missing> {
     let Some(path) = url.split(['?', '#']).next().and_then(path_of) else {
         return Ok(json!({ "url": url }));
     };
     let too_big = || Missing::Host(format!("the page is over {MAX_HTML} bytes (MAX_HTML)"));
-    let read = |error: std::io::Error| Missing::Host(format!("{}: {error}", path.display()));
-    let size = std::fs::metadata(&path).map_err(read)?.len();
-    if usize::try_from(size).map_or(true, |size| size > MAX_HTML) {
-        return Err(too_big());
+    let html = match std::fs::metadata(&path) {
+        Ok(meta) if usize::try_from(meta.len()).map_or(true, |size| size > MAX_HTML) => {
+            return Err(too_big());
+        }
+        Ok(_) => std::fs::read_to_string(&path)
+            .map_err(|error| Missing::Host(format!("{}: {error}", path.display())))?,
+        Err(_) => host_file(host, session, &path)?,
+    };
+    match html.len() > MAX_HTML {
+        true => Err(too_big()),
+        false => Ok(json!({ "html": html })),
     }
-    let html = std::fs::read_to_string(&path).map_err(read)?;
-    Ok(json!({ "html": html }))
+}
+
+/// A page file on the host, read by its `local://` address: the host's read serves no `file://`,
+/// so only a file inside the session's folder can be read.
+fn host_file(host: &Host, session: &ThreadId, path: &Path) -> Result<String, Missing> {
+    let folder = host.folder();
+    let rel = path
+        .to_str()
+        .zip(folder.as_deref())
+        .and_then(|(path, root)| relative(root, path));
+    let Some(rel) = rel else {
+        let at = folder.map_or("none is named".to_owned(), |root| {
+            root.display().to_string()
+        });
+        return Err(Missing::Host(format!(
+            "{} is outside the session's folder ({at}), which is all the host reads for a phone",
+            path.display()
+        )));
+    };
+    whole(host, session, &address(&rel, false), MAX_HTML).map_err(Missing::Host)
 }
 
 impl FarPage {
@@ -84,13 +110,16 @@ impl FarPage {
     /// Opens `url` under this page's number; the host closes what the number named before.
     // ponytail: scale 1, since a frame at 2 is four times the bytes over a relay.
     fn send(&mut self, url: &str) -> Result<(), Missing> {
-        let mut params = asked(url)?;
+        let mut params = asked(&self.host, &self.session, url)?;
         (params["page"], params["jpeg"]) = (json!(self.page), json!(true));
         (params["width"], params["height"]) = (json!(self.size.0), json!(self.size.1));
         let sent = self.host.ask(&self.session, PAGE_OPEN, params);
         let answer = sent.and_then(|pending| pending.wait(until()));
-        // The host's own words: its wall's refusal names the entry.
+        // The host's own words: its wall's refusal names the entry; a host too old says so.
         answer.map(drop).map_err(|why| match why {
+            Refusal::Server { code, .. } if code == UNKNOWN_METHOD => {
+                Missing::Host(plain(&self.host, &why))
+            }
             Refusal::Server { message, .. } => Missing::Host(message),
             other => Missing::Host(other.to_string()),
         })
@@ -230,6 +259,7 @@ mod tests {
     use yd_core::row::Rows;
     use yd_core::wire::client::{Client, Config, Link, Stream};
     use yd_core::wire::event::Down;
+    use yd_core::wire::request::READ;
     use yd_ui::screen::surface::Screen;
 
     use super::*;
@@ -244,6 +274,8 @@ mod tests {
     const REFUSAL: &str = "Permission denied: Denied by the reviewer wall: _yi/page_open targets \
         https://walled.example, which this agent's deny_url covers.";
     const PATIENCE: Duration = Duration::from_secs(20);
+    /// A report the agent wrote on the host, at a path no phone has.
+    const HOST_PAGE: &str = "file:///Users/agent/work/report%20one.html";
 
     /// A host that opens any page but one behind its wall, and sends an address and a frame.
     #[derive(Clone)]
@@ -260,6 +292,11 @@ mod tests {
                     Some("initialize") => {
                         let hello = json!({"protocolVersion": 2, "info": {"version": "test"}});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": hello})]
+                    }
+                    Some(PAGE_OPEN) if params["url"] == "https://old.example/" => {
+                        let error =
+                            json!({"code": -32601, "message": "unknown method _yi/page_open"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "error": error})]
                     }
                     Some(PAGE_OPEN) if params["url"] == "https://walled.example/" => {
                         let error = json!({"code": -32602, "message": REFUSAL});
@@ -278,6 +315,20 @@ mod tests {
                             json!({"jsonrpc": "2.0", "id": id, "result": {}}),
                             note("url", params["url"].clone()),
                             frame,
+                        ]
+                    }
+                    Some(READ) if params["address"] == "local://report%20one.html" => {
+                        let text = json!({"text": "<p>on the host</p>"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
+                    // The host's own words for an address its read does not serve.
+                    Some(READ) => {
+                        let at = params["address"].as_str().unwrap_or_default();
+                        let why = format!(
+                            "{at}: external scheme file is a tool call under permission, not a free read"
+                        );
+                        vec![
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": why}}),
                         ]
                     }
                     // The frame after the first is a JPEG: a page that turned to a photograph.
@@ -328,19 +379,11 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a far page that draws nothing, never tells the host a frame was seen (so the
-    /// host sends no second one), loses a tap, or hides the wall's own words behind its own.
+    /// Dies with a far page that draws nothing, never says a frame was seen, loses a tap, hides
+    /// the wall's words behind its own, or shows a too-old host's unknown method, not "update".
     #[test]
     fn a_far_page_draws_the_hosts_frame_says_it_saw_it_and_sends_a_tap_back() -> Check {
-        let (heard, said) = channel();
-        let (sender, inbox) = inbox(|| {});
-        let config = Config {
-            link: Box::new(Peer(heard)),
-            poll: None,
-            client: "test",
-        };
-        let client = Client::spawn(config, sender.clone(), yd_sources::server::clock())?;
-        let host = Host::new(client.asker(), "studio".to_owned());
+        let (host, said, (_client, sender, inbox)) = peer()?;
         host.aim(Some(ThreadId::new("s1")));
         let screen = Screen::default();
         host.show(WEB, screen.clone());
@@ -370,6 +413,13 @@ mod tests {
             inbox.drain(&mut model);
             let status = model.tables.get(WEB).map(|table| table.status().clone());
             status == Some(FeedStatus::Error(REFUSAL.to_owned()))
+        })?;
+        tx.send(open("https://old.example/"))?;
+        until("a host too old for pages says to update it", || {
+            inbox.drain(&mut model);
+            let status = model.tables.get(WEB).map(|table| table.status().clone());
+            let older = format!("Yi on studio {}", yd_ui::states::status::OLDER);
+            status == Some(FeedStatus::Error(older))
         })?;
         tx.send(open("http://127.0.0.1:3000/"))?;
         let mut asked = None;
@@ -422,10 +472,33 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a page file whose name holds a space or a `#` never found, as the Report pane
-    /// names them, or with a file one byte past the host's cap sent for the host to refuse.
+    /// A host that answers only what [`Peer`] answers, what it was asked, and the app's inbox.
+    type Peered = (
+        Host,
+        std::sync::mpsc::Receiver<Value>,
+        (Client, yd_core::inbox::Sender, yd_core::inbox::Inbox),
+    );
+
+    fn peer() -> Result<Peered, Box<dyn std::error::Error>> {
+        let (heard, said) = channel();
+        let (sender, inbox) = inbox(|| {});
+        let config = Config {
+            link: Box::new(Peer(heard)),
+            poll: None,
+            client: "test",
+        };
+        let client = Client::spawn(config, sender.clone(), yd_sources::server::clock())?;
+        let host = Host::new(client.asker(), "studio".to_owned());
+        Ok((host, said, (client, sender, inbox)))
+    }
+
+    /// Dies with a page file named with a space or `#` never found, a file a byte past the cap
+    /// sent for the host to refuse, or a host report asked by a `file://` address its read refuses.
     #[test]
     fn a_page_file_is_read_by_its_escaped_address_up_to_the_hosts_cap() -> Check {
+        let (host, said, _client) = peer()?;
+        let session = ThreadId::new("s1");
+        let asked = |url: &str| asked(&host, &session, url);
         let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         let dir = target.join(format!("yi-phone-pages-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
@@ -435,6 +508,20 @@ mod tests {
         assert_eq!(
             asked("https://example.com/a%20b")?["url"],
             "https://example.com/a%20b"
+        );
+        host.root("/Users/agent/work".into());
+        assert_eq!(asked(HOST_PAGE)?, json!({"html": "<p>on the host</p>"}));
+        let outside = asked("file:///Users/agent/notes.html").map_err(|why| why.to_string());
+        assert!(
+            outside
+                .as_ref()
+                .is_err_and(|why| why.contains("outside the session's folder")),
+            "{outside:?}"
+        );
+        let read = said.try_iter().find(|call| call["method"] == READ);
+        assert_eq!(
+            read.map(|call| call["params"]["sessionId"].clone()),
+            Some(json!("s1"))
         );
 
         let whole = format!("file://{}/whole.html", dir.display());

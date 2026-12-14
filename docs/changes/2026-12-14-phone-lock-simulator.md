@@ -1,4 +1,6 @@
 ---
+version: 0.1533.0
+decisions: D897
 issue: Closes #3042
 cut: desktop/crates/phone/src/root/lock.rs | UserPresenceError::NotEnrolled => "Set a passcode on this phone to use Yi.".to_owned(), | a phone with no passcode or face now opens Yi, so nothing asks it to set one
 decision: a simulator build starts with the phone's lock off, and a phone with no passcode or face opens Yi | a simulator can present no face, so every launch waited on a Face ID sheet until it timed out, and a phone with no security of its own was locked out for good | set the phone.lock default to true for every build

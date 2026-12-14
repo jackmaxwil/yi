@@ -3,6 +3,7 @@
 
 mod diff;
 mod host;
+mod machines;
 mod page;
 mod terminal;
 #[cfg(test)]
@@ -12,7 +13,7 @@ mod walk;
 pub use terminal::{ATTACH_EVERY, ENDED_ROW, NEW_ROW, terminal};
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,7 +21,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
-    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, WEB,
+    ASSETS, CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, REMOTE, REPORT,
+    SourceCmd, VMS, WEB,
 };
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
@@ -57,28 +59,43 @@ pub fn source(feed: FeedId) -> Option<Source> {
         DAEMONS => Some(host::daemons),
         LOGS => Some(host::logs),
         FOLDERS => Some(folders),
+        VMS => Some(machines::vms),
+        ASSETS => Some(machines::assets),
+        REMOTE => Some(machines::remote),
         feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
 }
 
-/// The panels the far sources fill, each with the feed it reads: Code reads through Files. A
-/// phone's All lists every other panel a host must send as one it lacks.
-pub const SERVED: [(PaneKind, FeedId); 6] = [
+/// The panels the far sources fill, each with the feed it reads: Code reads through Files, and
+/// Design through the page Browser shows. A phone's All lists every other panel as one it lacks.
+pub const SERVED: [(PaneKind, FeedId); 12] = [
     (PaneKind::Files, FILES),
     (PaneKind::Code, FILES),
     (PaneKind::Changes, CHANGES),
     (PaneKind::Logs, LOGS),
     (PaneKind::Containers, CONTAINERS),
     (PaneKind::Daemons, DAEMONS),
+    (PaneKind::Web, WEB),
+    (PaneKind::Report, REPORT),
+    (PaneKind::Design, WEB),
+    (PaneKind::Vms, VMS),
+    (PaneKind::Assets, ASSETS),
+    (PaneKind::Remote, REMOTE),
 ];
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
-pub const WATCHED: [(FeedId, PaneKind); 3] = [
+pub const WATCHED: [(FeedId, PaneKind); 6] = [
     (LOGS, PaneKind::Logs),
     (CONTAINERS, PaneKind::Containers),
     (DAEMONS, PaneKind::Daemons),
+    (VMS, PaneKind::Vms),
+    (ASSETS, PaneKind::Assets),
+    (REMOTE, PaneKind::Remote),
 ];
+
+/// The feeds the machines adapter fills, told which adapter answers as Desktop tells them.
+pub const MACHINES: [FeedId; 3] = [VMS, ASSETS, REMOTE];
 
 /// The host the far sources call, and the session whose folder they read.
 #[derive(Debug, Clone)]
@@ -86,6 +103,8 @@ pub struct Host {
     asker: Asker,
     name: String,
     session: Arc<Mutex<Option<ThreadId>>>,
+    /// The session's folder on the host, which its `local://` addresses are relative to.
+    folder: Arc<Mutex<Option<PathBuf>>>,
     /// The screen each page feed's frames are drawn to, named before its source starts.
     screens: Arc<Mutex<HashMap<FeedId, Screen>>>,
 }
@@ -97,6 +116,7 @@ impl Host {
             asker,
             name,
             session: Arc::default(),
+            folder: Arc::default(),
             screens: Arc::default(),
         }
     }
@@ -122,6 +142,19 @@ impl Host {
         let changed = *aimed != session;
         *aimed = session;
         changed
+    }
+
+    /// Names the host folder the session's `local://` addresses are read relative to.
+    pub fn root(&self, folder: PathBuf) {
+        *self.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
+    }
+
+    /// The folder last sent to the far sources: a session shown in it sends no new one.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
+        self.folder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn session(&self) -> Option<ThreadId> {
@@ -403,6 +436,30 @@ fn paged(answer: &Value) -> (&str, Option<u64>) {
     }
 }
 
+/// The text at `address` on the host, a page at a time until it passes `cap` bytes or ends.
+// ponytail: one page in flight at a time; ask the pages of a long file at once if it reads slowly.
+pub(super) fn whole(
+    host: &Host,
+    session: &ThreadId,
+    address: &str,
+    cap: usize,
+) -> Result<String, String> {
+    let (mut text, mut offset) = (String::new(), Some(1));
+    while let Some(from) = offset.filter(|_| text.len() <= cap) {
+        let asked = json!({"address": address, "offset": from, "limit": PAGE});
+        let answer = host
+            .call(session, READ, asked)
+            .map_err(|why| plain(host, &why))?;
+        let (page, next) = paged(&answer);
+        if next.is_some_and(|next| next <= from) {
+            return Err(format!("the host's read did not move past offset {from}"));
+        }
+        text.push_str(page);
+        offset = next;
+    }
+    Ok(text)
+}
+
 /// `path` relative to the session's folder `root`, or none when it names a place outside it.
 fn relative(root: &Path, path: &str) -> Option<String> {
     let path = Path::new(path);
@@ -439,29 +496,15 @@ fn same(host: &Host, session: &ThreadId, root: &Path, row: &Row) -> bool {
 }
 
 /// The row `file:<path>` as `fs` makes it: the text a page at a time, cut at [`MAX_TEXT`].
-// ponytail: one page in flight at a time; ask the pages of a long file at once if it reads slowly.
 fn read(host: &Host, session: &ThreadId, root: &Path, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
     let Some(rel) = relative(root, path) else {
         return row.text("error", "the path is outside the working folder");
     };
-    let (mut text, mut offset) = (String::new(), Some(1));
-    while let Some(from) = offset.filter(|_| text.len() <= MAX_TEXT) {
-        let asked = json!({"address": address(&rel, false), "offset": from, "limit": PAGE});
-        let answer = match host.call(session, READ, asked) {
-            Ok(answer) => answer,
-            Err(why) => return row.text("error", why.to_string()),
-        };
-        let (page, next) = paged(&answer);
-        if next.is_some_and(|next| next <= from) {
-            return row.text(
-                "error",
-                format!("the host's read did not move past offset {from}"),
-            );
-        }
-        text.push_str(page);
-        offset = next;
-    }
+    let text = match whole(host, session, &address(&rel, false), MAX_TEXT) {
+        Ok(text) => text,
+        Err(why) => return row.text("error", why),
+    };
     let (text, lines, truncated) = shown(text.as_bytes());
     let row = row.text("text", text).text("lines", lines.to_string());
     if truncated {
