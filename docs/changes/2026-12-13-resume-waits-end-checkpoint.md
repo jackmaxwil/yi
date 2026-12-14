@@ -1,4 +1,5 @@
 ---
+version: 0.1530.0
 issue: Closes #2997
 raise: tests +31, comments +6, crate runtime +32, crate acp +28
 shares: #2980 its host-browser methods and this branch's resume wait are separate lines in the worker's request loop and separate tests
