@@ -138,16 +138,24 @@ impl Host {
         self.asker.send(method, params)
     }
 
+    /// A call the host did not answer in time is asked once more before the panel says so.
     fn call(&self, session: &ThreadId, method: &str, params: Value) -> Answer {
-        self.ask(session, method, params)?.wait(until())
+        // Incident: the first read after the daemon restarted waited on its worker starting,
+        // timed out, and left Changes failed until the chat was opened again.
+        match self.ask(session, method, params.clone())?.wait(until()) {
+            Err(Refusal::TimedOut) => self.ask(session, method, params)?.wait(until()),
+            answer => answer,
+        }
     }
 }
 
-/// When a call sent now has waited as long as any request of the app's own may.
+/// As long as any request of the app's own may wait; a test's host times out sooner.
+const WAIT: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { DEADLINE.0 });
+
+/// When a call sent now has waited [`WAIT`].
 fn until() -> Instant {
     let now = Instant::now();
-    now.checked_add(Duration::from_millis(DEADLINE.0))
-        .unwrap_or(now)
+    now.checked_add(WAIT).unwrap_or(now)
 }
 
 fn failed(out: &FeedTx, why: &str) -> Result<(), Closed> {

@@ -188,6 +188,8 @@ pub(super) struct Host {
     /// While set, the host knows no `_yi/read`, `_yi/branch_diff` or `_yi/folders`: a Yi older
     /// than the phone.
     pub(super) old: Arc<AtomicBool>,
+    /// Set once, the next `_yi/branch_diff` goes unanswered: a worker still starting.
+    pub(super) slow: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -223,6 +225,7 @@ impl Host {
             refusing: Arc::default(),
             dropping: Arc::default(),
             old: Arc::default(),
+            slow: Arc::default(),
         })
     }
 
@@ -261,6 +264,9 @@ impl Host {
             }
             if asked["method"] == "_yi/read" && self.dropping.swap(false, Ordering::SeqCst) {
                 return None;
+            }
+            if asked["method"] == "_yi/branch_diff" && self.slow.swap(false, Ordering::SeqCst) {
+                continue;
             }
             let method = asked["method"].as_str().unwrap_or_default();
             let recorded = self
@@ -732,6 +738,28 @@ fn a_local_link_reads_files_and_changes_from_its_daemon() -> Check {
     assert!(host.heard().iter().any(|call| call["method"] == "_yi/read"));
     let hub = app.state.hub.try_borrow()?;
     assert_eq!(hub.model.wire.far, None, "still this Mac's own daemon");
+    Ok(())
+}
+
+/// Dies with "the server did not answer in time" over Changes: a host whose worker was still
+/// starting when the first diff was asked is asked again, and its answer fills the panel.
+#[test]
+fn a_diff_the_host_answered_late_is_asked_again() -> Check {
+    let at = files_project("late")?;
+    let host = Host::recorded(FILES_RECORDED, &at, None)?;
+    host.slow.store(true, Ordering::SeqCst);
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    until(
+        &mut app,
+        "the changes are read on the second ask",
+        |model| rows(model.tables.get(CHANGES)).len() > 1,
+    )?;
+    assert_eq!(
+        diffs(&host.heard()),
+        2,
+        "asked once more, not again and again"
+    );
     Ok(())
 }
 
