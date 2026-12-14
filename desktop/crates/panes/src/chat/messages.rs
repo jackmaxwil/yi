@@ -1091,11 +1091,12 @@ pub(crate) fn thought(
     open: bool,
     font: rune::TextStyle,
 ) -> Vec<El> {
-    let (faint, held) = (colour(tokens.faint), key.to_owned());
+    let (faint, held, shut) = (colour(tokens.faint), key.to_owned(), id.clone());
     let said = (!open).then(|| text(line(words, 160)).font(font).color(faint).truncate());
     let face = row()
         .key(key)
         .w_full()
+        .min_h(HIT.of(tokens))
         .gap(5.0)
         .center_y()
         .cursor(Cursor::Pointer)
@@ -1110,9 +1111,13 @@ pub(crate) fn thought(
         })
         .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
         .children(said.map(|said| said.grow(1.0).min_w(0.0)));
+    // A finger closes an open thought anywhere on it: on a phone its header is far above.
     let whole = open.then(|| {
         let whole = text(words).key(format!("{key}.whole")).font(font);
-        whole.color(faint).wrap()
+        whole
+            .color(faint)
+            .wrap()
+            .on_press(move |win: &mut Win| toggle(win, pane, &shut))
     });
     std::iter::once(face).chain(whole).collect()
 }

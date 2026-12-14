@@ -1426,3 +1426,60 @@ fn a_thread_past_the_panes_byte_budget_draws_its_tail_and_offers_the_rest()
     );
     Ok(())
 }
+
+/// [`scenes::thought`] in a finger's theme.
+fn phone_thought(hub: &mut Hub) {
+    scenes::thought(hub);
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+}
+
+/// A finger's tap at the middle of `key`'s drawn rect.
+fn tap_at(rt: &mut Runtime<Win>, key: &str, at: f64) -> Result<(), Box<dyn Error>> {
+    let tree = rt.elements();
+    let hit = tree
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key));
+    let [x, y, w, h] = hit.ok_or_else(|| format!("no {key}"))?.rect;
+    rt.touch(1, rune::TouchPhase::Started, x + w / 2.0, y + h / 2.0, at);
+    rt.touch(
+        1,
+        rune::TouchPhase::Ended,
+        x + w / 2.0,
+        y + h / 2.0,
+        at + 0.05,
+    );
+    rt.frame(0.016);
+    Ok(())
+}
+
+/// Dies with an opened thought a finger cannot close on a phone: its header was a strip one glyph
+/// tall above the whole thought, and a tap on the thought itself did nothing.
+#[test]
+fn a_phones_open_thought_closes_on_a_tap_on_it_or_its_header() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(phone_thought, (390.0, 320.0))?;
+    let face = "chat-0.message.0.thought.0";
+    let whole = format!("{face}.whole");
+    tap_at(&mut rt, face, 0.0)?;
+    let tall = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(face));
+    let tall = tall.map_or(0.0, |e| e.rect[3]);
+    let finger = yd_ui::theme::scale::HIT.of(&rt.state.hub.try_borrow()?.model.tokens);
+    assert!(
+        tall + 0.5 >= finger,
+        "the header is a finger's height: {tall} of {finger}"
+    );
+    tap_at(&mut rt, &whole, 1.0)?;
+    assert!(
+        !has(&rt.elements(), "Write the answer now, mark todos done."),
+        "a tap on it closes it"
+    );
+    tap_at(&mut rt, face, 2.0)?;
+    tap_at(&mut rt, face, 3.0)?;
+    assert!(
+        !has(&rt.elements(), "Write the answer now, mark todos done."),
+        "the header closes it too"
+    );
+    Ok(())
+}
