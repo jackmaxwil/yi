@@ -1,4 +1,5 @@
 ---
+version: 0.1505.0
 issue: Closes #3005
 shares: #2973 one word in desktop/crates/app/src/shell/view/scenes.rs, the phone keyboard's height made pub(crate) for a test, apart from that PR's session panels
 shares: #2968 one word in desktop/crates/app/src/shell/view/scenes.rs, the phone keyboard's height made pub(crate) for a test, apart from that PR's scenes

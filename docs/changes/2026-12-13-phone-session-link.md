@@ -1,4 +1,6 @@
 ---
+version: 0.1506.0
+decisions: D892
 issue: Closes #2970
 shares: #2971 chat/pane.rs and its scenes come from #2867, the base this branch stands on through #2968; this branch does not edit them
 decision: a narrow window's top row names the session for every panel of a kind a session owns (the kinds `PaneKind::wide` says are not about the Mac or the app), lists the five sessions worked in last on a press, and the panel drawn follows the one picked; back from a panel is the session's chat | the owner, 2026-12-13: "Some things are tied to specific sessions. For example, ipython is. There should be some session navigation and sticky session linking"; a Mac already scopes those kinds to the session a window shows, so the phone uses the same rule | revert compact.rs's `switcher` and `sessioned`
