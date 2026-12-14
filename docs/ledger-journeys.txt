@@ -935,6 +935,7 @@ daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_canno
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+final answer (`answer`) | `journeys::a_plain_text_correction_records_one_candidate_and_one_revision` (T2)
 ACP v2 server | `acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
 MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
@@ -949,3 +950,7 @@ daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served` (T2)
+console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
+TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
+desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
