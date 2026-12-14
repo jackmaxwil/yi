@@ -77,32 +77,14 @@ fn one(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     always || has(hub, window, kind)
 }
 
-/// The reasons [`lacks`] gives, in the order a list of every panel says them.
-pub const LACKS: [&str; 3] = [
-    "Needs the Mac app",
-    "These run beside the editor on a Mac",
-    "These are scripting on a Mac",
-];
+/// The one reason [`lacks`] gives, as a list of every panel says it.
+pub const LACKS: [&str; 1] = ["Needs the Mac app"];
 
-/// Why a client with no source of its own has nothing of `kind`: a host that does not send it
-/// ([`yd_core::reduce::state::Wire::served`]), or a Mac-only kind. None when something feeds it.
+/// Why `kind` has nothing on a client whose host fills its panels: the host does not serve it
+/// ([`yd_core::reduce::state::Wire::served`]). None on an app that reads its own.
 pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
-    use PaneKind::*;
-    let [host, editor, scripting] = LACKS;
-    let served = hub.model.wire.served.as_ref();
-    match kind {
-        Files | Code | Changes | Logs | Containers | Daemons | Web | Design | Report | Remote
-        | Vms | Assets | Hosts => match served {
-            Some(served) if served.contains(&kind) => None,
-            _ => Some(host),
-        },
-        // Desktop on the host puts these on its daemon for a far client to read.
-        LanguageServers | Debugger | Plugins if served.is_some_and(|s| s.contains(&kind)) => None,
-        LanguageServers | Debugger => Some(editor),
-        Plugins | PluginKit | Script => Some(scripting),
-        // A shell starts on the host from any session, so Terminal is never wanting.
-        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Terminal => None,
-    }
+    let served = hub.model.wire.served.as_ref()?;
+    (!served.contains(&kind)).then_some(LACKS[0])
 }
 
 /// Whether a list of every panel shows `kind` as one with something in it: [`kinds`] has it,

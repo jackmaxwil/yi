@@ -1,7 +1,7 @@
 //! Desktop's language servers, debugger and plugins as Desktop on the host puts them on its
 //! daemon: the newest set when the panel opens, then each set the daemon passes on.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -10,7 +10,10 @@ use yd_core::inbox::{Closed, FeedTx};
 use yd_core::row::Row;
 use yd_core::wire::request::{AcpFeed, FEED, FEED_GET};
 
-use super::{Host, plain, until};
+use yd_core::pane::PaneKind;
+use yd_core::wire::client::Asker;
+
+use super::{Host, SHARED, plain, until};
 
 /// How long a wait for the next set lasts before the panel's asks are looked at again.
 const LOOK: Duration = Duration::from_millis(250);
@@ -32,6 +35,30 @@ pub fn shared(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(),
             Ok(note) if note["feed"] == name => reset(&out, note)?,
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
+
+/// Says each panel of [`SHARED`] the host serves on `found`: one Desktop put before the phone
+/// joined, then each one Desktop puts first while it is joined. Ends when the link or app does.
+pub fn offered(asker: &Asker, found: &Sender<PaneKind>, wake: &dyn Fn()) {
+    let heard = asker.hear(FEED);
+    let said = |kind: PaneKind| {
+        let sent = found.send(kind).is_ok();
+        wake();
+        sent
+    };
+    for (kind, feed) in SHARED {
+        let asked = asker.send(FEED_GET, json!({ "feed": feed.source }));
+        let set = asked.and_then(|pending| pending.wait(until()));
+        if set.is_ok_and(|set| !set.is_null()) && !said(kind) {
+            return;
+        }
+    }
+    for note in heard {
+        let kind = SHARED.iter().find(|(_, feed)| note["feed"] == feed.source);
+        if kind.is_some_and(|(kind, _)| !said(*kind)) {
+            return;
         }
     }
 }
@@ -95,6 +122,27 @@ mod tests {
             Some(FeedStatus::Live)
         );
         tx.send(SourceCmd::Close)?;
+        Ok(())
+    }
+
+    /// Dies with a phone that greys Language servers or Debugger though Desktop on the host
+    /// serves it, or lists one Desktop never put: the panels are the host's to say.
+    #[test]
+    fn a_phone_lists_only_the_panels_desktop_on_the_host_has_put() -> Check {
+        use yd_core::pane::PaneKind::{Debugger, LanguageServers};
+        let (host, _said, _client) = peer()?;
+        let (found, heard) = std::sync::mpsc::channel();
+        let asker = host.asker.clone();
+        std::thread::spawn(move || offered(&asker, &found, &|| {}));
+        let mut said = Vec::new();
+        until("Desktop's later debugger put is heard", || {
+            said.extend(heard.try_iter());
+            said.contains(&Debugger)
+        })?;
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        said.extend(heard.try_iter());
+        // Each put names its panel again; the phone's list keeps one of each.
+        assert_eq!(said, [LanguageServers, LanguageServers, Debugger]);
         Ok(())
     }
 }

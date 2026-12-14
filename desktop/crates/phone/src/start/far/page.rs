@@ -294,12 +294,20 @@ pub(super) mod tests {
                         let hello = json!({"protocolVersion": 2, "info": {"version": "test"}});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": hello})]
                     }
+                    // Desktop has put no debugger set yet, then puts one.
+                    Some(FEED_GET) if params["feed"] == "debugger" => {
+                        let put = json!({"feed": "debugger", "rows": []});
+                        vec![
+                            json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                            json!({"jsonrpc": "2.0", "method": FEED, "params": put}),
+                        ]
+                    }
                     // Desktop's language servers, the set cut; then a newer, empty set.
                     Some(FEED_GET) => {
                         let server = Row::new("server:rust").text("name", "rust-analyzer");
                         let cut = "[… 500 of 501 rows (MAX_FEED_ROWS 500); the rest are in Desktop on the host]";
                         let set = json!({"feed": params["feed"], "rows": [server], "cut": cut});
-                        let other = json!({"feed": "debugger", "rows": [server]});
+                        let other = json!({"feed": "plugins", "rows": [server]});
                         let newer = json!({"feed": params["feed"], "rows": []});
                         vec![
                             json!({"jsonrpc": "2.0", "id": id, "result": set}),

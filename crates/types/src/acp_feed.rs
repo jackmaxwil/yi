@@ -10,8 +10,8 @@ pub const FEED_PUT_METHOD: &str = "_yi/feed_put";
 pub const FEED_GET_METHOD: &str = "_yi/feed_get";
 /// The notification every other client hears when a feed's rows change.
 pub const FEED_METHOD: &str = "_yi/feed";
-/// The feeds a Desktop may share: its language servers, its debugger and its plugins.
-pub const SHARED_FEEDS: [&str; 3] = ["lsp", "debugger", "plugins"];
+/// The feeds a Desktop may share: its language servers and its debugger.
+pub const SHARED_FEEDS: [&str; 2] = ["lsp", "debugger"];
 /// Rows kept of one put; past it the daemon keeps the first and says so in [`AcpFeed::cut`].
 pub const MAX_FEED_ROWS: usize = 500;
 /// The least time between two puts of one feed, in milliseconds; a faster put is refused by name.

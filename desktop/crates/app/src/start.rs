@@ -353,8 +353,8 @@ fn join_within(mut threads: Vec<JoinHandle<Option<()>>>, grace: Duration) -> usi
     }
 }
 
-/// The feeds Desktop puts on its daemon for a paired phone, which has no editor or plugins.
-const SHARED: [FeedId; 3] = [LSP, DEBUGGER, yd_panes::script_pane::pane::library::FEED];
+/// The feeds Desktop puts on its daemon for a paired phone, which runs no editor of its own.
+const SHARED: [FeedId; 2] = [LSP, DEBUGGER];
 
 /// Puts each shared feed's rows on the daemon when its table changed, at most once per
 /// `FEED_PUT_EVERY_MS`, the daemon's own limit; a change inside it is put when the wait ends.

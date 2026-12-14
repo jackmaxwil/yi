@@ -77,6 +77,8 @@ fn phone_kept(
         }
         root::blank(&mut hub, root::MAIN);
         hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+        // A phone whose host serves nothing of its own: only what its wire fills.
+        hub.model.wire.served = Some(PaneKind::WIRED.to_vec());
         yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
         if let Some(folder) = kept {
             use yd_panes::settings::pane::file::{Disk, restore};
