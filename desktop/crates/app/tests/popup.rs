@@ -10,17 +10,19 @@ use std::process::Command;
 
 type Check = Result<(), Box<dyn Error>>;
 
-/// The element tree the window draws after the composer's control `part` is tapped, at an
-/// iPhone 17 Pro's 402 points, with its white space taken out.
+/// The element tree the window draws after each key in `keys` is tapped, the composer's controls
+/// named by `part`, at an iPhone 17 Pro's 402 points, with its white space taken out.
 #[allow(
     clippy::disallowed_methods,
     reason = "the test runs the app's own headless binary, as `just scenes` does"
 )]
-fn tapped(part: &str) -> Result<String, Box<dyn Error>> {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("popup-{part}"));
+fn tapped(part: &str, then: Option<&str>) -> Result<String, Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("popup-{part}-{then:?}"));
     std::fs::create_dir_all(&dir)?;
     let (script, tree) = (dir.join("script.json"), dir.join("tree.json"));
-    let tap = format!(r#"[{{"t":0.2,"type":"tap","key":"chat-8.composer.{part}"}}]"#);
+    let first = format!(r#"{{"t":0.2,"type":"tap","key":"chat-8.composer.{part}"}}"#);
+    let next = then.map(|key| format!(r#",{{"t":0.6,"type":"tap","key":"{key}"}}"#));
+    let tap = format!("[{first}{}]", next.unwrap_or_default());
     std::fs::write(&script, tap)?;
     let ran = Command::new(env!("CARGO_BIN_EXE_yi-desktop"))
         .args([
@@ -53,7 +55,7 @@ fn item(tree: &str, id: &str, label: &str) -> bool {
 
 #[test]
 fn the_plus_menu_and_the_model_picker_are_drawn_in_the_window() -> Check {
-    let plus = tapped("plus")?;
+    let plus = tapped("plus", None)?;
     for (id, label) in [
         ("attach.image", "Attach Image"),
         ("attach.file", "Attach File"),
@@ -71,7 +73,8 @@ fn the_plus_menu_and_the_model_picker_are_drawn_in_the_window() -> Check {
         fill.is_some_and(|fill| fill.ends_with("ff")),
         "an opaque menu, not {fill:?}"
     );
-    let model = tapped("model")?;
+    // A phone's model picker is a row of the plus menu.
+    let model = tapped("plus", Some("window.popup-item-picker.model"))?;
     let id = "model=deepseek/deepseek-v4.1-flash-1017";
     assert!(
         item(&model, id, "DeepSeek V4.1 Flash 1017"),
