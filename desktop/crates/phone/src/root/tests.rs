@@ -940,3 +940,33 @@ fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
     );
     Ok(())
 }
+
+/// Dies with a held finger on a row doing nothing: the phone has no pointer to rest on a row,
+/// so a long press is its way to the row's menu, whose pin is the Mac's own.
+#[test]
+fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
+    dispatch(
+        &mut phone.runtime.state,
+        Msg::Command(Route::Wire, Ran::new(NEW).on(place)),
+    );
+    phone.until("the session is listed", |model| {
+        state(model, THREAD).is_some()
+    })?;
+    let [x, y, w, h] = phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    phone.runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    let held = Instant::now();
+    while held.elapsed() < Duration::from_millis(800) {
+        phone.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    phone.runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    phone.frame();
+    phone.rect("window.context-menu.row.thread.pin")?;
+    Ok(())
+}

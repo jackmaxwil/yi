@@ -22,6 +22,7 @@ Type `/` in a chat to open the list, Tab to fill the highlighted command and Ent
 | `/permissions` | show the permission mode |
 | `/compact` | compact the session |
 | `/sessions` | list sessions |
+| `/pin` | pin or unpin this session atop every list |
 | `/lanes` | show the lanes |
 | `/land` | land the lane |
 | `/discard` | discard the lane |

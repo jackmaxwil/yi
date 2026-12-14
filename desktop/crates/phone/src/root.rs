@@ -239,6 +239,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .fill(colour(hub.model.tokens.window))
+        .on_secondary_press_local(yd_ui::menu::context::press)
         .pt(pt)
         .pr(pr)
         .pb(pb)

@@ -99,8 +99,8 @@ fn info(args: &Args) -> i32 {
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let socket = shells::daemon_socket(args);
     let daemon = if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-        let sessions =
-            yi_acp::daemon::read_ledger(&socket).map_or(0, |ledger| ledger.sessions.len());
+        let sessions = yi_runtime::slash::read_daemon_ledger(&socket)
+            .map_or(0, |ledger| ledger.sessions.len());
         format!("listening, {sessions} sessions in the ledger")
     } else {
         "not running".to_owned()
