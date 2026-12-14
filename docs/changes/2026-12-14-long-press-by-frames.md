@@ -1,4 +1,5 @@
 ---
+version: 0.1511.0
 issue: Closes #3011
 shares: #3015 it moves the phone's narrow-view tests in root/tests.rs; this branch changes only the long-press test's hold loop
 shares: #3018 it adds composer tests to root/tests.rs; this branch changes only the long-press test's hold loop
