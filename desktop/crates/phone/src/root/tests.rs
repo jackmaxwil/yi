@@ -1243,9 +1243,6 @@ fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
     Ok(())
 }
 
-/// 0.8 s of frames at 60 a second: a hold Rune takes for a long press.
-const HELD_FRAMES: usize = 48;
-
 /// Dies with a held finger on a row doing nothing, or its menu naming keys: a long press is a
 /// phone's way to the row's menu, whose pin is the Mac's own.
 #[test]
@@ -1263,12 +1260,26 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
         state(model, THREAD).is_some()
     })?;
     phone.press("phone.back")?;
+    hold(&mut phone, &format!("shell.thread.{THREAD}.sidebar-row"))?;
+    phone.rect("window.context-menu.row.thread.pin")?;
+    // Showed "⌘⇧P" on its rows and "Hold ⌥ for the system menu" under them: a phone has neither.
+    let shown = phone.runtime.elements();
+    let said = shown.iter().filter_map(|e| e.text.as_deref());
+    let keyed: Vec<&str> = said.filter(|t| t.contains(['⌘', '⌥'])).collect();
+    assert!(keyed.is_empty(), "keys a phone has none of: {keyed:?}");
+    Ok(())
+}
+
+/// 0.8 s of frames at 60 a second: a hold Rune takes for a long press.
+const HELD_FRAMES: usize = 48;
+
+/// Holds a finger on `key` as long as a person does for a menu, then lifts it.
+fn hold(phone: &mut Phone, key: &str) -> Check {
     // The list glides in from New chat's place: hold the row only once it has stopped moving.
-    let row = format!("shell.thread.{THREAD}.sidebar-row");
-    let mut at = phone.rect(&row)?;
+    let mut at = phone.rect(key)?;
     for _ in 0..240 {
         phone.frame();
-        let now = phone.rect(&row)?;
+        let now = phone.rect(key)?;
         if now == at {
             break;
         }
@@ -1284,12 +1295,35 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     }
     phone.runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
     phone.frame();
-    phone.rect("window.context-menu.row.thread.pin")?;
-    // Showed "⌘⇧P" on its rows and "Hold ⌥ for the system menu" under them: a phone has neither.
+    Ok(())
+}
+
+/// Dies with a held project header doing nothing, or folding the project as a tap does: its menu
+/// starts a chat in that folder, as the Mac's right-click on it does.
+#[test]
+fn a_long_press_on_a_project_header_opens_its_menu_and_does_not_fold_it() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press("phone.back")?;
+    let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
+    dispatch(
+        &mut phone.runtime.state,
+        Msg::Command(Route::Wire, Ran::new(NEW).on(place)),
+    );
+    phone.until("the session is listed", |model| {
+        state(model, THREAD).is_some()
+    })?;
     let shown = phone.runtime.elements();
-    let said = shown.iter().filter_map(|e| e.text.as_deref());
-    let keyed: Vec<&str> = said.filter(|t| t.contains(['⌘', '⌥'])).collect();
-    assert!(keyed.is_empty(), "keys a phone has none of: {keyed:?}");
+    let header = shown.iter().filter_map(|e| e.key.clone());
+    let header = header
+        .into_iter()
+        .find(|k| k.starts_with("shell.group.") && k.ends_with(".sidebar-label"));
+    let header = header.ok_or("no project header")?;
+    hold(&mut phone, &header)?;
+    phone.rect("window.context-menu.row.thread.new")?;
+    phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
     Ok(())
 }
 

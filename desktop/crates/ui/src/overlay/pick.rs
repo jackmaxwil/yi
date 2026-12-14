@@ -99,6 +99,26 @@ fn thread_row(hub: &Hub, key: &str) -> Option<Thing> {
     Some(Thing::at(&hub.model, thread.address().ok()?))
 }
 
+/// A project's header in the sidebar, `shell.group.<folder name>.sidebar-label`: the folder its
+/// newest thread runs in.
+fn project_label(hub: &Hub, key: &str) -> Option<Thing> {
+    let name = key
+        .strip_prefix("shell.group.")?
+        .strip_suffix(".sidebar-label")?;
+    let named = |cwd: &str| cwd.rsplit('/').find(|part| !part.is_empty()) == Some(name);
+    let threads = hub
+        .model
+        .wire
+        .threads
+        .values()
+        .filter(|thread| named(&thread.cwd));
+    let newest = threads.max_by_key(|thread| thread.last_activity)?;
+    Some(Thing::at(
+        &hub.model,
+        Address::new(Kind::Place, &newest.cwd).ok()?,
+    ))
+}
+
 /// A pane's tab, `<pane key>.tab-<tab id>.pane-tab`, named by its title.
 fn tab(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
     let (_, id) = key.strip_suffix(".pane-tab")?.rsplit_once(".tab-")?;
@@ -247,7 +267,9 @@ fn own(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
 /// What the element keyed `key` stands for, under its kind's name: the one lookup the boxes,
 /// pick mode and the right-click menu share. Nothing for an element that is no thing.
 pub fn thing_at(hub: &Hub, key: &str) -> Option<Thing> {
-    let thing = thread_row(hub, key).or_else(|| in_pane(hub, key))?;
+    let thing = thread_row(hub, key)
+        .or_else(|| project_label(hub, key))
+        .or_else(|| in_pane(hub, key))?;
     Some(thing.named(&hub.model))
 }
 
