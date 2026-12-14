@@ -372,15 +372,16 @@ fn narrow(pane: &PaneCx<'_>) -> bool {
     window.is_some_and(|window| yd_ui::grid_view::view::narrow::of(pane.hub, window).is_some())
 }
 
-/// The Settings pane that fills a narrow window with a group or a search open, whose back is its
-/// list of groups.
+/// The Settings pane that fills a narrow window with anything but its list of groups open (a
+/// group, the changed settings, a search), whose back is that list.
 pub fn open_group(hub: &Hub, window: WindowId) -> Option<PaneId> {
     let pane = hub.model.grid.fills(window)?;
     let kind = hub.model.grid.kind(pane)?;
     let one = yd_ui::grid_view::view::narrow::of(hub, window)?;
     let shown = one.screen == yd_ui::grid_view::view::narrow::Screen::Pane;
     let state = hub.panes.get::<State>(Some(pane))?;
-    let open = state.group.is_some() || !state.search.trim().is_empty();
+    let open =
+        state.group.is_some() || state.tab != Which::Group || !state.search.trim().is_empty();
     (kind == PaneKind::Settings && shown && open).then_some(pane)
 }
 

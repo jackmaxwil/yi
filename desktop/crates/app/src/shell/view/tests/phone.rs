@@ -1072,3 +1072,46 @@ fn a_pinned_rows_mark_is_a_fingers_size_on_a_phone() -> Check {
     assert!(wide >= 43.5 && high >= 43.5, "a {wide}x{high} target");
     Ok(())
 }
+/// Dies with the changed-settings view, or a search, opened from the bar's Settings with no back:
+/// only the list of groups is a top level, and every view under it goes back to it.
+#[test]
+fn every_view_under_the_settings_list_goes_back_to_it() -> Check {
+    use yd_panes::settings::pane::state::{State, Tab};
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    tap(&mut runtime, "narrow.back")?;
+    tap(&mut runtime, "narrow.bar.settings")?;
+    assert!(
+        !live(&runtime, "narrow.back"),
+        "the list from the bar has no back"
+    );
+    let pane = {
+        let hub = runtime.state.hub.try_borrow()?;
+        hub.model.grid.fills(root::MAIN).ok_or("no pane")?
+    };
+    type Open = fn(&mut State);
+    let under: [(&str, Open); 3] = [
+        ("a group", |s| s.group = Some("Chat".to_owned())),
+        ("the changed settings", |s| s.tab = Tab::Changed),
+        ("a search", |s| s.search = "theme".to_owned()),
+    ];
+    for (view, open) in under {
+        runtime.update(move |win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut()
+                && let Some(state) = hub.panes.get_mut::<State>(Some(pane))
+            {
+                open(state);
+            }
+        });
+        rest(&mut runtime);
+        assert!(live(&runtime, "narrow.back"), "{view} has no back");
+        tap(&mut runtime, "narrow.back")?;
+        assert!(
+            !live(&runtime, "narrow.back"),
+            "{view}'s back is not the list"
+        );
+    }
+    Ok(())
+}
+
