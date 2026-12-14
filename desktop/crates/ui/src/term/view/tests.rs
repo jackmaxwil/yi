@@ -253,6 +253,45 @@ fn a_shells_menu_leads_with_copy_and_paste() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Dies with a finger's hold on a selection dropping it before the menu opens: the hold's own
+/// touch-down cleared it, so a phone's shell menu never offered Copy.
+#[test]
+fn a_held_finger_keeps_the_selection_for_copy() -> Result<(), Box<dyn Error>> {
+    let (mut rt, _) = runtime((600.0, 400.0), b"first line\r\nsecond line\r\n")?;
+    let (cw, ch) = cell();
+    let at = |col: f32, row: f32| (PAD.0 + col * cw + cw / 2.0, PAD.1 + row * ch + ch / 2.0);
+    let ((x0, y0), (x1, y1)) = (at(6.0, 0.0), at(5.0, 1.0));
+    rt.touch(1, rune::TouchPhase::Started, x0, y0, 0.0);
+    rt.frame(1.0 / 60.0);
+    rt.touch(1, rune::TouchPhase::Moved, x1, y1, 0.05);
+    rt.frame(1.0 / 60.0);
+    rt.touch(1, rune::TouchPhase::Ended, x1, y1, 0.1);
+    rt.frame(1.0 / 60.0);
+    let selected = |s: &Shells| {
+        s.tabs
+            .first()
+            .is_some_and(|t| t.surface.selection.is_some())
+    };
+    assert!(with_shells(&rt, selected)?, "the finger's drag selects");
+    rt.touch(2, rune::TouchPhase::Started, x1, y1, 1.0);
+    let held = std::time::Instant::now();
+    while held.elapsed() < std::time::Duration::from_millis(800) {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    rt.touch(2, rune::TouchPhase::Ended, x1, y1, 1.8);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let rows = menu_rows(&rt);
+    assert_eq!(
+        rows.first().map(String::as_str),
+        Some("selection.copy"),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 /// Dies with scrollback that stops at one screen: the wheel must reach lines the parser
 /// itself no longer holds, and a key must bring the live screen back.
 #[test]

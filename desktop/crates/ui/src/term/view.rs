@@ -339,13 +339,17 @@ fn drag(win: &mut Win, pane: PaneId, feed: FeedId, d: &mut Drag, tx: &mut Tx) {
     with(win, pane, feed, |s| {
         let at = cell_at(&lock(&s.parser), d.x, d.y);
         match d.phase {
-            Phase::Down => {
-                s.anchor = Some(at);
-                s.selection = None;
-            }
+            // A press keeps the selection until it moves or lifts: a finger's hold on it is
+            // the menu that copies it.
+            Phase::Down => s.anchor = Some(at),
+            Phase::Up if d.cancelled() => {}
             Phase::Move | Phase::Up => {
                 let moved = s.anchor.filter(|anchor| *anchor != at);
-                s.selection = moved.map(|anchor| Selection { anchor, head: at })
+                match moved {
+                    Some(anchor) => s.selection = Some(Selection { anchor, head: at }),
+                    None if d.phase == Phase::Up => s.selection = None,
+                    None => {}
+                }
             }
         }
     });
