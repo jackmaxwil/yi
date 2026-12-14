@@ -1,5 +1,6 @@
 ---
 issue: Refs #3034
+shares: #3000 it adds the resume route to crates/acp/src/lib.rs; this branch adds the `_yi/commits` method name and its route there
 raise: comments +7
 raise: crate acp +19
 raise: crate runtime +62
