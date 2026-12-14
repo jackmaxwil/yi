@@ -356,13 +356,7 @@ pub(super) fn items(kept: Option<&Control>, thread: Option<&Thread>) -> Vec<rune
         return Vec::new();
     };
     let now = kept.unwrap_or(&Control::default()).position(Some(start));
-    let title = |slot| {
-        let word = label(slot);
-        let mut letters = word.chars();
-        letters.next().map_or(String::new(), |first| {
-            first.to_uppercase().chain(letters).collect()
-        })
-    };
+    let title = |slot| crate::logs::desc::capitalised(label(slot));
     let item = |slot| {
         let id = format!("improve={}", label(slot));
         rune::PopupItem::new(id, title(slot)).checked(slot == now)
