@@ -37,6 +37,8 @@ pub struct Look {
     /// A phone's rows: a setting's name and what it does beside its value, with no key line
     /// and no scope switch.
     pub phone: bool,
+    /// The shown thread's models, `(id, name)`.
+    pub models: Vec<(String, String)>,
 }
 
 /// Asks Yi to run one engine verb; its answer redraws every engine row.
@@ -122,6 +124,7 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
                 key: &format!("{}.control.{skey}", look.key),
                 tokens,
                 field,
+                models: &look.models,
             },
             setting,
         ),
@@ -144,18 +147,18 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
         .grow(1.0)
         .min_w(NAMED)
         .gap(2.0)
-        .child(
+        .child(fit(
             text(setting.name.to_string())
                 .font(name)
-                .color(colour(tokens.fg))
-                .truncate(),
-        )
-        .child(
+                .color(colour(tokens.fg)),
+            look.phone,
+        ))
+        .child(fit(
             text(setting.description.to_string())
                 .font(LABEL)
-                .color(colour(tokens.dim))
-                .truncate(),
-        )
+                .color(colour(tokens.dim)),
+            look.phone,
+        ))
         .children((!look.phone).then(|| {
             row()
                 .gap(8.0)
@@ -163,17 +166,26 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
                 .child(text(note(setting)).font(code).color(colour(tokens.faint)))
                 .children(reset)
         }));
-    let mark = setting.changed().then(|| {
-        el().absolute(4.0, 9.0)
+    // A phone marks a changed row with a small accent dot: the Mac's bar read as a loud stripe.
+    let mark = setting.changed().then(|| match look.phone {
+        true => el()
+            .key(format!("{}.changed.{skey}", look.key))
+            .absolute(3.0, ROW / 2.0 - 3.0)
+            .size(5.0, 5.0)
+            .radius(2.5)
+            .fill(colour(tokens.accent)),
+        false => el()
+            .absolute(4.0, 9.0)
             .size(2.0, ROW - 18.0)
             .radius(1.0)
-            .fill(colour(tokens.need))
+            .fill(colour(tokens.need)),
     });
-    row()
-        .key(format!("{}.row.{skey}", look.key))
-        .w_full()
-        .h(ROW)
-        .pl(12.0)
+    let line = row().key(format!("{}.row.{skey}", look.key)).w_full();
+    let line = match look.phone {
+        true => line.min_h(ROW).py(10.0),
+        false => line.h(ROW),
+    };
+    line.pl(12.0)
         .pr(8.0)
         .gap(16.0)
         .center_y()
@@ -184,6 +196,14 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
         .children(mark)
         .child(lines)
         .child(control)
+}
+
+/// A phone's name and description wrap to two lines before they are cut; a Mac's take one.
+fn fit(words: El, phone: bool) -> El {
+    match phone {
+        true => words.max_lines(2),
+        false => words.truncate(),
+    }
 }
 
 /// A number that moves when a kept row must be drawn again: what it shows, and how.

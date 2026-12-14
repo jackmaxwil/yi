@@ -268,20 +268,6 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         None => None,
     };
     let searching = Some(state.search.as_str()).filter(|words| !words.trim().is_empty());
-    let look = rows::Look {
-        pane: pane.pane,
-        key: key.clone(),
-        tokens: tokens.clone(),
-        editing: state.editing.clone(),
-        engines: model.wire.local.clone(),
-        phone: narrow(pane),
-    };
-    let tint = tokens.pane_tint.alpha(if pane.focused {
-        tokens.glass_pane_focus
-    } else {
-        tokens.glass_pane
-    });
-    let phone = narrow(pane);
     let window = pane.hub.model.grid.window_of(pane.pane);
     let thread = window.and_then(|window| yd_ui::shown::thread(pane.hub, window));
     let choices = thread.and_then(|thread| thread.option("model"));
@@ -289,6 +275,21 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         let each = option.options.iter();
         each.map(|c| (c.value.clone(), c.name.clone())).collect()
     });
+    let look = rows::Look {
+        pane: pane.pane,
+        key: key.clone(),
+        tokens: tokens.clone(),
+        editing: state.editing.clone(),
+        engines: model.wire.local.clone(),
+        phone: narrow(pane),
+        models: models.clone(),
+    };
+    let tint = tokens.pane_tint.alpha(if pane.focused {
+        tokens.glass_pane_focus
+    } else {
+        tokens.glass_pane
+    });
+    let phone = narrow(pane);
     let drawn = groups::Drawn {
         pane: pane.pane,
         key: &key,
