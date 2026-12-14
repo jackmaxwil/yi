@@ -146,7 +146,7 @@ impl SessionEntry {
 
     /// Invariant: no worker survives the daemon, so a stored `running` or
     /// `requires_action` is a turn that died; it reloads as idle.
-    fn from_stored(stored: DaemonLedgerEntry) -> Self {
+    pub(crate) fn from_stored(stored: DaemonLedgerEntry) -> Self {
         Self {
             last_state: stored.last_state.map(|_| "idle".to_owned()),
             unseen: stored.unseen,
@@ -231,16 +231,11 @@ fn spawn_ledger_writer(
     (sender, writer)
 }
 
-fn load_ledger(socket: &std::path::Path) -> HashMap<String, SessionEntry> {
-    read_ledger(socket)
-        .map(|ledger| {
-            ledger
-                .sessions
-                .into_iter()
-                .map(|(id, entry)| (id, SessionEntry::from_stored(entry)))
-                .collect()
-        })
-        .unwrap_or_default()
+fn load_ledger(
+    socket: &std::path::Path,
+    session_dir: &std::path::Path,
+) -> HashMap<String, SessionEntry> {
+    crate::ledger::load(socket, session_dir)
 }
 
 fn prompt_title(frame: &Value) -> Option<String> {
@@ -497,6 +492,19 @@ impl Supervisor {
                 self.forward_to_worker(&root, client, id, frame).await;
             }
             "session/list" => {
+                // A row whose file went is dropped, unless a worker, a client or a resume still
+                // holds the session: the deferred open has no file yet and must keep routing.
+                let present = yi_runtime::session_files::ids(&self.options.session_dir);
+                let before = self.sessions.len();
+                self.sessions.retain(|id, entry| {
+                    present.contains(id)
+                        || entry.loaded
+                        || entry.provisional
+                        || !entry.attached.is_empty()
+                });
+                if self.sessions.len() != before {
+                    self.persist();
+                }
                 // With a cwd the list is the worker's persisted repo; without
                 // one it is the daemon's live map plus the unseen ledger.
                 if let Some(root) = frame
@@ -920,7 +928,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let (ledger, ledger_writer) = spawn_ledger_writer(ledger_path(&options.socket));
         let adopt = options.adopt;
         let mut supervisor = Supervisor {
-            sessions: load_ledger(&options.socket),
+            sessions: load_ledger(&options.socket, &options.session_dir),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
             options,
@@ -1035,6 +1043,45 @@ mod tests {
             !path.with_extension("json.tmp").exists(),
             "the temp file was renamed"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Dies with a list naming a conversation whose file a shell deleted, or dropping one whose
+    /// file is still there.
+    #[test]
+    fn only_a_stored_row_whose_file_is_still_there_reloads() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("yi-ledger-load-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let socket = dir.join("daemon.sock");
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(sessions.join("proj")).map_err(|error| error.to_string())?;
+        std::fs::write(sessions.join("proj/1_kept.jsonl"), "")
+            .map_err(|error| error.to_string())?;
+        let (ledger, writer) = spawn_ledger_writer(ledger_path(&socket));
+        let entry = |cwd: &str| DaemonLedgerEntry {
+            cwd: cwd.to_owned(),
+            unseen: 0,
+            last_state: None,
+            last_event_ms: 0,
+            name: None,
+            pinned_ms: None,
+            extra: BTreeMap::new(),
+        };
+        ledger
+            .send(DaemonLedger {
+                sessions: [
+                    ("kept".to_owned(), entry("/repo")),
+                    ("gone".to_owned(), entry("/repo")),
+                ]
+                .into_iter()
+                .collect(),
+            })
+            .map_err(|error| error.to_string())?;
+        drop(ledger);
+        writer.join().map_err(|_| "writer panicked".to_owned())?;
+        let rows = crate::ledger::load(&socket, &sessions);
+        assert_eq!(rows.keys().collect::<Vec<_>>(), ["kept"]);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
