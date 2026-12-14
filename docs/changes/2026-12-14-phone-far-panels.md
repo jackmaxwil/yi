@@ -1,4 +1,5 @@
 ---
+version: 0.1525.0
 issue: Closes #3027
 shares: #3025 it changes the phone test harness's start and join helpers in root/tests.rs and the push registration in start.rs's connect; this branch adds one keyboard test in root/tests.rs and sets the served panels in connect, and its root.rs lines come from #3015 below it
 shares: #3026 it moves the Hosts row in root.rs and one test helper in root/tests.rs; this branch adds one keyboard test in root/tests.rs, and its root.rs lines come from #3015 below it

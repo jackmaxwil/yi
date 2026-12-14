@@ -249,7 +249,7 @@ pub fn recent(hub: &Hub) -> Vec<String> {
             break;
         }
         // Incident: a checkout of Yi's, named "0", was offered as a project and a thread ran in it.
-        let lane = folder.contains("/.yi/lanes/");
+        let lane = folder.contains(yd_core::address::LANES);
         if !folder.is_empty()
             && !lane
             && !out.contains(&folder)

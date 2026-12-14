@@ -36,6 +36,11 @@ impl Ink {
 /// The least a thing a finger presses measures, in the view's points. A Mac's theme has none.
 pub const HIT: Num = Num("space.hit", 0.0);
 
+/// Whether `tokens` are a finger's theme: one with a hit size, which has no keys and no drag.
+pub fn touch(tokens: &Tokens) -> bool {
+    HIT.of(tokens) > 0.0
+}
+
 /// How far a window drawn in `tokens` zooms: its body size over the one every view is set in.
 pub fn zoom(tokens: &Tokens) -> f32 {
     let k = tokens.size_body / BODY.size;
