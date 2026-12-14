@@ -1057,10 +1057,18 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
         state(model, THREAD).is_some()
     })?;
     phone.press("phone.back")?;
-    for _ in 0..30 {
+    // The list glides in from New chat's place: hold the row only once it has stopped moving.
+    let row = format!("shell.thread.{THREAD}.sidebar-row");
+    let mut at = phone.rect(&row)?;
+    for _ in 0..240 {
         phone.frame();
+        let now = phone.rect(&row)?;
+        if now == at {
+            break;
+        }
+        at = now;
     }
-    let [x, y, w, h] = phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    let [x, y, w, h] = at;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     phone.runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
     let held = Instant::now();
