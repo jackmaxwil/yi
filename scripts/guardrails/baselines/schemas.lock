@@ -664,6 +664,8 @@
   "wire::UnknownFact": "#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(transparent)] pub struct UnknownFact(Map<String, Value>);",
   "wire::UnknownMutation": "#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(transparent)] pub struct UnknownMutation(Map<String, Value>);",
   "workspace::Bindings": "#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(transparent)] pub struct Bindings(pub BTreeMap<WorkspaceId, Home>);",
+  "workspace::FoldersParams": "#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = \"camelCase\")] pub struct FoldersParams { #[serde(default, skip_serializing_if = \"Option::is_none\")] pub path: Option<String>, }",
+  "workspace::FoldersResult": "#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = \"camelCase\")] pub struct FoldersResult { pub path: String, pub folders: Vec<String>, #[serde(default, skip_serializing_if = \"Option::is_none\")] pub more: Option<u64>, }",
   "workspace::Home": "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(from = \"String\", into = \"String\")] pub enum Home { Local, Host(String), }",
   "workspace::WorkspaceId": "#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)] #[serde(transparent)] pub struct WorkspaceId(String);",
   "workspace::WorkspaceRow": "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = \"camelCase\")] pub struct WorkspaceRow { pub workspace: WorkspaceId, pub path: String, #[serde(default, skip_serializing_if = \"Option::is_none\")] pub origin: Option<String>, }",
