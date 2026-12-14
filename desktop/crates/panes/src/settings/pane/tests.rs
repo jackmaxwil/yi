@@ -580,4 +580,15 @@ fn a_groups_line_names_its_model_and_counts_its_switches() {
         row("c", Control::Toggle, SettingValue::Flag(true)),
     ];
     assert_eq!(super::groups::says(&switches, "Models", &[]), "2 of 3 on");
+    let choices = || Control::Select(Cow::Borrowed(&[]));
+    let twice = [
+        row("x", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
+        row("y", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
+        Setting {
+            value: None,
+            ..row("z", choices(), SettingValue::Flag(true))
+        },
+    ];
+    let said = super::groups::says(&twice, "Models", &[]);
+    assert_eq!(said, "moli", "said once, an unset choice left out");
 }

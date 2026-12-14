@@ -138,11 +138,17 @@ pub(super) fn says(rows: &[Setting], group: &str, models: &[(String, String)]) -
             (_, Some((_, name))) => Some(crate::chat::messages::short(name).to_owned()),
             (Control::Select(_) | Control::Segmented(_) | Control::Theme(_), None) => {
                 let said = yd_core::settings::store::value::shown(row);
-                (!said.contains('/')).then_some(said)
+                (row.effective().is_some() && !said.contains('/')).then_some(said)
             }
             _ => None,
         });
-    let words: Vec<String> = words.take(2).collect();
+    let mut kept: Vec<String> = Vec::new();
+    for word in words {
+        if !kept.contains(&word) {
+            kept.push(word);
+        }
+    }
+    let words: Vec<String> = kept.into_iter().take(2).collect();
     if !words.is_empty() {
         return words.join(" · ");
     }
