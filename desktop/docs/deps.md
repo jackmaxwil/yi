@@ -19,6 +19,7 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `rustix` | 0.38 (`fs`, `process`, `std`, `stdio`; yd-sources adds `pty`, `termios`) | yd-sources | The PTY and its window size. The crate Yi's console uses. |
 | `base64` | 0.22 (`std`) | yd-sources, yd-panes | Decodes browser frames and carries a far terminal's bytes in yd-sources; encodes photos and pasted images in yd-panes for a far host. Already in the lock through Rune. |
 | `png` | 0.18 (no default features) | yd-ui | Decodes a browser frame to RGBA on the source's thread, into the one `Pixels` a screen draws. The version Rune itself depends on, so no crate enters the lock; Rune's own `ImageCache::load` decodes on a worker into a new image and cannot fill a screen's fixed `Pixels`. |
+| `zune-jpeg` | 0.5.15 (`neon`, `std`, `x86`) | yd-ui | Decodes a far host page's JPEG frame to RGBA on the source's thread, into the one `Pixels` a screen draws: a photograph is 27 KB a frame as JPEG and 800 KB as PNG, which over a relay is a tap answered in under a second or in six. Already in the lock through Rune at this version, so no crate enters it; Rune's `ImageCache::load` decodes a JPEG on a worker into a new `Image`, where a `Screen` fills its own `Pixels` from an RGBA buffer the source's thread has in hand (#2932, the owner's word for the manifest). |
 | `objc2` | 0.5.2 | yd-mac | The Objective-C runtime binding Rune itself links for AppKit. |
 | `block2` | 0.5 | none | Declared for AppKit callbacks; the status items did not need it. |
 | `objc2-foundation` | 0.2.2 | yd-mac | Foundation types for the status items; Rune's version. |
@@ -45,7 +46,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 | Docker, launchd, git | The `docker`, `launchctl` and `git` commands, started in `yd-sources`, their JSON or text read with `serde_json` and `str`. |
 | Language servers, debug adapters | Hand-written message types over `serde_json` on the child's stdio. |
 | Watching theme and settings files | A worker thread that compares modification times. |
-| PNG frames from the browser | `base64` in the source, then `png` in `yd_ui::screen::surface::Screen::push_png`, into `Pixels`. |
+| PNG frames from the browser | `base64` in the source, then `png` in `yd_ui::screen::surface::Screen::push_png`, into `Pixels`. A far host page's frame is a PNG or a JPEG: `Screen::push_picture` reads which from its first bytes and decodes a JPEG with `zune-jpeg`. |
 | An async runtime | None: threads and bounded channels. |
 
 ## What `just supply` reports in Rune's tree

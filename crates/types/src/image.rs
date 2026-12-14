@@ -242,6 +242,12 @@ pub fn strict_base64_head(data: &str) -> Option<Vec<u8>> {
     is_strict_base64(data).then(|| decode_base64(body.get(..32).unwrap_or(body)))
 }
 
+/// Whether strict base64 `data` opens with the magic number of the image type `mime_type` names.
+#[must_use]
+pub fn base64_has_magic(mime_type: &str, data: &str) -> bool {
+    strict_base64_head(data).is_some_and(|head| has_magic_number(mime_type, &head))
+}
+
 /// Whether `head` opens with the magic number of the provider image type `mime_type` names; any
 /// other type has none to check.
 #[must_use]

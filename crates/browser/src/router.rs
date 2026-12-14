@@ -10,7 +10,7 @@ use yi_types::cdp::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// A screencast frame, base64 PNG as Chrome sent it.
+    /// A screencast frame as Chrome sent it, base64: PNG, or JPEG after [`Router::lossy`].
     Frame(String),
     Url(String),
     /// A navigation Chrome could not finish; the page stays usable.
@@ -25,6 +25,8 @@ pub enum Update {
     Answer(u64, Result<Value, String>),
 }
 
+/// The JPEG quality a lossy screencast is sent at.
+const JPEG_QUALITY: u8 = 50;
 /// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
 /// router only as this listener's `console.error`, installed before the page's own scripts.
 const LISTENER: &str = "addEventListener('error',e=>console.error('uncaught: '+e.message));\
@@ -52,6 +54,8 @@ pub struct Router {
     watching: bool,
     frozen: bool,
     gated: bool,
+    /// The JPEG quality frames are asked for at; none asks for PNG.
+    jpeg: bool,
     /// The engine answered that it pauses requests.
     pausing: bool,
 }
@@ -70,6 +74,7 @@ impl Router {
             watching: false,
             frozen: false,
             gated: false,
+            jpeg: false,
             pausing: false,
         };
         router.call(
@@ -89,6 +94,14 @@ impl Router {
     /// page attaches. An engine that refuses fails the page: nothing loads ungated.
     pub fn gate(&mut self) {
         self.gated = true;
+    }
+
+    /// Asks for JPEG frames until the next page view, which starts as PNG again: a photograph
+    /// is a tenth the bytes as JPEG, a flat page fewer as PNG. The screencast restarts once.
+    pub fn lossy(&mut self) {
+        if !std::mem::replace(&mut self.jpeg, true) && self.session.is_some() {
+            self.cast();
+        }
     }
 
     /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
@@ -178,6 +191,8 @@ impl Router {
                     return None;
                 }
                 let url = frame.get("url")?.as_str()?.to_owned();
+                // One restart a page view: the new page starts as PNG whatever the last was.
+                self.jpeg = false;
                 self.cast();
                 Some(Update::Url(url))
             }
@@ -280,9 +295,12 @@ impl Router {
             self.size.1.saturating_mul(self.scale),
         );
         self.call(Waiting::Other, "Page.stopScreencast", json!({}));
-        let cast = json!({
+        let mut cast = json!({
             "format": "png", "maxWidth": width, "maxHeight": height, "everyNthFrame": 1,
         });
+        if self.jpeg {
+            (cast["format"], cast["quality"]) = (json!("jpeg"), json!(JPEG_QUALITY));
+        }
         self.call(Waiting::Other, "Page.startScreencast", cast);
     }
 
