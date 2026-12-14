@@ -243,7 +243,9 @@ fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>
     let row = format!("shell.thread.{thread}.sidebar-row");
     // The narrow view is zoomed: its points are the window's over the zoom.
     let k = phone.runtime.zoom();
-    let [_, top, wide, _] = phone.rect("narrow.threads")?;
+    // The hosts row heads the list, so it is what sits under the notch.
+    let [_, top, _, _] = phone.rect("phone.hosts.open")?;
+    let [_, _, wide, _] = phone.rect("narrow.threads")?;
     assert!(
         (top - INSETS[0] / k).abs() < 0.01 && (wide - SIZE.0 / k).abs() < 0.01,
         "the list is under the notch and across the window: {top} {wide}"
