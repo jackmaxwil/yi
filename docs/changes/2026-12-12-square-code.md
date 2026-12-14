@@ -1,4 +1,6 @@
 ---
+version: 0.1513.0
+decisions: D894
 issue: Closes #2852
 growth: +1029 the QR encoder (`pair/square.rs`, 346 code lines and its two tests: byte mode, level L, versions 1 to 10, the standard's mask penalty), the square's mint and link in the daemon's `_yi/pair_code` (about 60), the terminal drawing and `yi host pair <link>` in the cli (about 100 with its read-back test), the link's shape and parser in yi-types (about 210, strict after review: padding bits, invisible characters, hostnames, ports, IPv6, fragments), the review round's daemon self-check and end notice, terminal width check and link read at the prompt (about 110), and the tests that extend the typed code's refusals to a square; weighed for deletion: `qrcodegen` 1.8.0 in place of the encoder (the same 16.6 KB in a dist-profile probe, 1,302 lines of someone else's to vet, a §18.3 row and a second workspace's register; refused, the encoder is pinned to Apple's at each version's limit instead), a typed code repeated inside the square (refused by the owner's ruling on #2866: a square carries its own 128-bit secret), and the penalty-based mask choice (kept, a fixed mask can draw a block a camera misreads)
 raise: crate acp +616, crate cli +143, crate types +210, tests +358, comments +32

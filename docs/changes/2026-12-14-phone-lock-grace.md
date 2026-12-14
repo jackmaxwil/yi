@@ -1,4 +1,6 @@
 ---
+version: 0.1514.0
+decisions: D895
 issue: Closes #3023
 shares: #3015 it moves the narrow view's back and on_pane in root.rs and its tests in root/tests.rs; this branch changes the lock's poll in root.rs and the lock tests
 shares: #3018 it adds composer tests to root/tests.rs; this branch changes the lock tests
