@@ -1,6 +1,7 @@
 //! The composer: the draft, the model, effort and mode chips, send and stop, and what is
 //! queued. One box in two sizes: the pane's, and the reading size of the document and New chat.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rune::{
@@ -12,7 +13,7 @@ use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{FILES, Table};
-use yd_core::ids::{CommandId, PaneId, WindowId};
+use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{CANCEL, CHILD_ANSWER, NEW, PROMPT, SEND_QUEUED, SET_OPTION};
@@ -100,6 +101,52 @@ pub enum Form {
     Reading { gap: f32 },
 }
 
+/// The words of the other sessions this pane has shown, and the session its draft is of: the
+/// pane follows the session a window shows, and a draft belongs to one session.
+#[derive(Default)]
+struct Parked {
+    thread: Option<ThreadId>,
+    drafts: BTreeMap<ThreadId, TextEdit>,
+}
+
+/// The session the pane shows now, when its draft is another's.
+fn elsewhere(hub: &Hub, pane: PaneId) -> Option<Option<ThreadId>> {
+    let parked = hub.panes.get::<Parked>(Some(pane))?;
+    let now = shown(hub, pane).map(|thread| thread.id.clone());
+    (parked.thread.is_some() && parked.thread != now).then_some(now)
+}
+
+/// Parks the draft of the session the pane showed and takes up the shown one's; the first
+/// session met claims the draft as it stands.
+fn follow(win: &mut Win, pane: PaneId) {
+    let Win { hub, edits, .. } = win;
+    let Ok(mut hub) = hub.try_borrow_mut() else {
+        return;
+    };
+    let now = shown(&hub, pane).map(|thread| thread.id.clone());
+    let Some(next) = elsewhere(&hub, pane) else {
+        if let Some(parked) = hub.panes.get_mut::<Parked>(Some(pane)) {
+            parked.thread = parked.thread.take().or(now);
+        }
+        return;
+    };
+    let own = edits.entry(field(pane, DRAFT)).or_default();
+    let Some(parked) = hub.panes.get_mut::<Parked>(Some(pane)) else {
+        return;
+    };
+    let taken = next.as_ref().and_then(|next| parked.drafts.remove(next));
+    let mut taken = taken.unwrap_or_default();
+    taken.focused = own.focused;
+    let left = std::mem::replace(own, taken.clone());
+    if let Some(was) = parked.thread.take() {
+        parked.drafts.insert(was, left);
+    }
+    parked.thread = next;
+    if let Some(kept) = hub.panes.get_mut::<Draft>(Some(pane)) {
+        kept.0 = taken;
+    }
+}
+
 /// Whether the window's field is the one to trust: it holds the keyboard, or it still says
 /// what the hub last heard. Otherwise another window changed the draft since.
 fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {
@@ -108,6 +155,7 @@ fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {
 
 /// The field Rune edits: this window's own, seeded from the hub's draft.
 fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
+    follow(win, pane);
     let Win { hub, edits, .. } = win;
     let hub = hub.try_borrow().ok();
     let kept = hub
@@ -123,6 +171,10 @@ fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
 /// The field to draw. Invariant: Rune keeps focus and caret in the edit the view draws, so
 /// this is the one `on_edit` returns whenever the window has it.
 pub fn drawn<'a>(pane: &PaneCx<'a>) -> Option<&'a TextEdit> {
+    if let Some(now) = elsewhere(pane.hub, pane.pane) {
+        let parked = pane.state::<Parked>();
+        return parked.and_then(|parked| parked.drafts.get(now.as_ref()?));
+    }
     let kept = pane.state::<Draft>();
     let own = pane
         .edits
@@ -174,7 +226,9 @@ fn thread_run(win: &Win, pane: PaneId, command: CommandId, words: Option<String>
 fn clear(win: &mut Win, pane: PaneId) {
     history::forget(win, pane);
     paste::forget(win, pane);
-    edit(win, pane).clear();
+    // Incident: a field that gave up the keyboard to the Send press was filled again from the
+    // kept draft, so the sent words stayed in the box; both copies are emptied.
+    put(win, pane, String::new());
     sync(win, pane);
 }
 
@@ -467,6 +521,7 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
 
 /// Sets the draft to `text`, the caret at its end.
 fn put(win: &mut Win, pane: PaneId, text: String) {
+    follow(win, pane);
     // The hub's copy first: a field that lost the keyboard is seeded again from it.
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(draft) = hub.panes.get_mut::<Draft>(Some(pane))
@@ -611,41 +666,92 @@ fn set_option(win: &mut Win, pane: PaneId, fresh: bool, picked: &str) {
 }
 
 const ATTACH_IMAGE: &str = "attach.image";
+/// The plus menu's row that opens the model picker, on a phone.
+const MODEL_PICKER: &str = "picker.model";
 const ATTACH_FILE: &str = "attach.file";
 
-/// The plus button's menu: attach an image or a file, the permission mode, and how much of
-/// a turn the pane draws open. A heading is a row nothing picks.
-fn actions(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool) -> PopupMenu {
-    let heading = |id: &str, words: &str| PopupItem::new(id, words).enabled(false);
-    let mut menu = PopupMenu::new()
-        .item(PopupItem::new(ATTACH_IMAGE, "Attach Image").symbol("photo"))
-        .item(PopupItem::new(ATTACH_FILE, "Attach File").symbol("paperclip"));
+/// The settings the plus menu holds, by id and as named: each one row on a phone, its choices a
+/// list of their own.
+const SETTINGS: [(&str, &str); 3] = [
+    ("mode", "Permissions"),
+    ("improve", "Improve"),
+    ("view", "View"),
+];
+
+/// The choices of the plus menu's setting `which`, the one in force checked.
+fn choices(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool, which: &str) -> Vec<PopupItem> {
     let thread = match fresh {
         true => yd_ui::shown::thread(hub, window),
         false => shown(hub, pane),
     };
     let starting = fresh.then(|| hub.model.wire.fresh());
-    let modes = thread.map(|thread| groups(hub, thread, &["mode"], starting.as_deref()));
-    let modes = modes.unwrap_or_default().into_iter().flatten();
-    let modes: Vec<PopupItem> = modes
-        .map(|(id, name, picked)| PopupItem::new(id, name).checked(picked))
-        .collect();
-    if !modes.is_empty() {
-        menu = menu
-            .separator()
-            .item(heading("heading.mode", "Permission Mode"))
-            .items(modes);
+    match which {
+        "mode" => {
+            let modes = thread.map(|thread| groups(hub, thread, &["mode"], starting.as_deref()));
+            let modes = modes.unwrap_or_default().into_iter().flatten();
+            modes
+                .map(|(id, name, on)| PopupItem::new(id, name).checked(on))
+                .collect()
+        }
+        "improve" if HIT.of(&hub.model.tokens) > 0.0 => {
+            rewrite::items(hub.panes.get::<rewrite::Control>(Some(pane)), thread)
+        }
+        "view" => match (fresh, hub.panes.get::<crate::chat::pane::Chat>(Some(pane))) {
+            (false, Some(chat)) => View::ALL
+                .iter()
+                .map(|view| {
+                    let id = format!("view={}", view.slug());
+                    PopupItem::new(id, view.name()).checked(*view == chat.view)
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
-    let chat = hub.panes.get::<crate::chat::pane::Chat>(Some(pane));
-    if let (false, Some(chat)) = (fresh, chat) {
-        let views = View::ALL.iter().map(|view| {
-            let id = format!("view={}", view.slug());
-            PopupItem::new(id, view.name()).checked(*view == chat.view)
-        });
-        menu = menu
-            .separator()
-            .item(heading("heading.view", "View"))
-            .items(views);
+}
+
+/// The plus button's menu: attachments and the [`SETTINGS`], under a heading each (a row nothing
+/// picks); on a phone or a narrow window each is one row, its choices opened in the menu's place.
+fn actions(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool) -> PopupMenu {
+    let heading = |id: &str, words: &str| PopupItem::new(id, words).enabled(false);
+    let touch = HIT.of(&hub.model.tokens) > 0.0;
+    let rows = touch || yd_ui::grid_view::view::narrow::of(hub, window).is_some();
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new(ATTACH_IMAGE, "Attach Image").symbol("photo"))
+        .item(PopupItem::new(ATTACH_FILE, "Attach File").symbol("paperclip"))
+        .separator();
+    for (which, name) in SETTINGS {
+        let items = choices(hub, window, pane, fresh, which);
+        if items.is_empty() {
+            continue;
+        }
+        if rows {
+            let now = items
+                .iter()
+                .find(|item| item.is_checked())
+                .map(PopupItem::title);
+            let said = now.map_or_else(|| format!("{name} ›"), |now| format!("{name} · {now} ›"));
+            menu = menu.item(PopupItem::new(format!("go.{which}"), said));
+        } else {
+            let id = format!("heading.{which}");
+            menu = menu.separator().item(heading(&id, name)).items(items);
+        }
+        // A phone's composer row is the plus, the box and Send: the model is here.
+        if which == "mode" && touch {
+            let thread = match fresh {
+                true => yd_ui::shown::thread(hub, window),
+                false => shown(hub, pane),
+            };
+            let starting = fresh.then(|| hub.model.wire.fresh());
+            let model = thread.and_then(|t| picked(t, "model", starting.as_deref()));
+            let effort = thread.and_then(|t| picked(t, "thought_level", starting.as_deref()));
+            let named = match (model, effort) {
+                (Some(model), Some(effort)) => format!("Model · {} · {effort} ›", short(&model)),
+                (Some(model), None) => format!("Model · {} ›", short(&model)),
+                (None, _) => "Model ›".to_owned(),
+            };
+            menu = menu.item(PopupItem::new(MODEL_PICKER, named).symbol("cpu"));
+        }
     }
     menu
 }
@@ -657,18 +763,58 @@ fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
     };
     let menu = actions(&hub, win.window, pane, fresh);
     drop(hub);
+    let open = anchor.to_owned();
     tx.popup_menu(menu, anchor, move |win: &mut Win, picked, tx: &mut Tx| {
-        let view = picked
-            .and_then(|picked| picked.strip_prefix("view="))
-            .and_then(View::from_slug);
-        match (picked, view) {
-            (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
-            (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
-            (Some(ATTACH_FILE), None) => attach(win, tx),
-            (Some(picked), None) => set_option(win, pane, fresh, picked),
-            (None, None) => {}
+        if picked == Some(MODEL_PICKER) {
+            return picker(win, tx, pane, MODEL, open.clone(), fresh);
         }
+        if let Some(which) = picked.and_then(|picked| picked.strip_prefix("go.")) {
+            return setting(win, tx, pane, &open, fresh, which);
+        }
+        apply(win, tx, pane, fresh, picked);
     });
+}
+
+/// The choices of the plus menu's setting `which` in the menu's place, under a row back to it.
+fn setting(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool, which: &str) {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return;
+    };
+    let name = SETTINGS
+        .iter()
+        .find(|(id, _)| *id == which)
+        .map_or(which, |(_, name)| name);
+    let items = choices(&hub, win.window, pane, fresh, which);
+    drop(hub);
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("back", format!("‹ {name}")))
+        .separator();
+    let open = anchor.to_owned();
+    tx.popup_menu(
+        menu.items(items),
+        anchor,
+        move |win: &mut Win, picked, tx: &mut Tx| match picked {
+            Some("back") => act(win, tx, pane, &open, fresh),
+            picked => apply(win, tx, pane, fresh, picked),
+        },
+    );
+}
+
+/// Carries out the plus menu's pick `picked`: an attachment, a view, a rewrite or an option.
+fn apply(win: &mut Win, tx: &mut Tx, pane: PaneId, fresh: bool, picked: Option<&str>) {
+    if picked.is_some_and(|id| rewrite::picked(win, pane, id)) {
+        return;
+    }
+    let view = picked
+        .and_then(|picked| picked.strip_prefix("view="))
+        .and_then(View::from_slug);
+    match (picked, view) {
+        (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
+        (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
+        (Some(ATTACH_FILE), None) => attach(win, tx),
+        (Some(picked), None) => set_option(win, pane, fresh, picked),
+        (None, None) => {}
+    }
 }
 
 /// An effort as the model chip marks it: the two long names cut to three letters.
@@ -792,7 +938,19 @@ impl Composer<'_> {
             Form::Pane => self.chips(),
             Form::Reading { .. } => self.reading_chips(),
         };
-        let boxed = frame.child(auto_grow(field, 1, lines)).child(chips);
+        let boxed = match HIT.of(tokens) > 0.0 {
+            // A phone's row: the plus, the box and Send, on the box's last line as it grows.
+            true => frame.child(
+                row()
+                    .w_full()
+                    .items_end()
+                    .gap(4.0)
+                    .child(self.plus())
+                    .child(auto_grow(field, 1, lines).grow(1.0).min_w(0.0))
+                    .child(self.button(22.0, HIT.of(tokens) / 2.0)),
+            ),
+            false => frame.child(auto_grow(field, 1, lines)).child(chips),
+        };
         col()
             .w_full()
             .gap(4.0)

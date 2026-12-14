@@ -36,3 +36,12 @@ fn encode(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
     }
     out
 }
+
+/// Invariant: shown text never carries a character that reorders or hides other text; controls
+/// are each caller's to drop.
+#[must_use]
+pub fn invisible(ch: char) -> bool {
+    matches!(ch, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}

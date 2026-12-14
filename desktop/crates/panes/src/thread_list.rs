@@ -18,7 +18,7 @@ use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
 use yd_ui::grid_view::view::{grid, narrow};
-use yd_ui::kit::icons::glyph;
+use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
@@ -29,7 +29,6 @@ use yd_ui::theme::scale::{DOT_HOLLOW, HIT, HOVER_QUIET, LINE_BRANCH, LINE_PICKED
 use yd_ui::win::{Hub, Win};
 
 pub static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
-static OPEN: Icon = line_icon!("open", r#"<path d="M6 9l6 6 6-6"/>"#);
 static SHUT: Icon = line_icon!("shut", r#"<path d="M9 6l6 6-6 6"/>"#);
 /// Tree connectors, drawn in a box as wide as the gutter and cut at the row's height.
 static STUB: Icon = Icon {
@@ -336,7 +335,7 @@ fn folding(tokens: &Tokens, name: &str, folded: bool, label: El) -> El {
     let (shape, does) = if folded {
         (&SHUT, "open")
     } else {
-        (&OPEN, "fold")
+        (&DOWN, "fold")
     };
     let project = name.to_owned();
     label

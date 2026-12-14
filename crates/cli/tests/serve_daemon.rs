@@ -261,6 +261,43 @@ pub(crate) fn new_session(
 }
 /// A dynamic provider's model list must not hold the worker's request loop: the new session and
 /// the session list answer while that lookup is still in flight.
+/// Dies with a phone's New chat unable to show the host's folders: it has no session yet, so a
+/// session-scoped read cannot list them, and a daemon that routes `_yi/folders` to a worker fails.
+#[test]
+fn a_client_with_no_session_lists_the_hosts_home_and_any_folder_by_path() -> TestResult {
+    let dir = Scratch::new("yi-folders")?;
+    let home = dir.home()?;
+    for folder in ["src/b", "src/A", "src/.git", "src/Écoles"] {
+        std::fs::create_dir_all(home.join(folder))?;
+    }
+    std::fs::write(home.join("src/notes.txt"), "a file is not a folder")?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &[])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let homed = client.request("h", "_yi/folders", json!({}))?;
+    assert_eq!(
+        homed["result"]["path"],
+        home.display().to_string(),
+        "{homed}"
+    );
+    let names = homed["result"]["folders"].as_array().ok_or("no folders")?;
+    assert!(names.contains(&json!("src")), "{homed}");
+    let src = home.join("src").display().to_string();
+    let listed = client.request("s", "_yi/folders", json!({"path": src}))?;
+    assert_eq!(
+        listed["result"]["folders"],
+        json!(["A", "b", "Écoles"]),
+        "{listed}"
+    );
+    let relative = client.request("r", "_yi/folders", json!({"path": "src"}))?;
+    assert_eq!(
+        relative["error"]["message"], "src: a folder is named by its absolute path",
+        "{relative}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_hanging_model_list_does_not_hold_up_session_new_or_list() -> TestResult {
     let dir = Scratch::new("yi-startup-discovery")?;

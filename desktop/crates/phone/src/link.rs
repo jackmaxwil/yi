@@ -125,7 +125,7 @@ fn noise<'a>(pattern: &str) -> Result<Builder<'a>, String> {
 
 /// Text from the relay or a host, for the screen: no control character, none that hides ink
 /// or turns the line, and at most `max` characters.
-fn words(bytes: &[u8], max: usize) -> String {
+pub(crate) fn words(bytes: &[u8], max: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut clean = text.chars().filter(|c| !c.is_control() && !hidden(*c));
     let mut said: String = clean.by_ref().take(max).collect();

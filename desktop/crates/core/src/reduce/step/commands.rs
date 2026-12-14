@@ -66,6 +66,8 @@ pub const MANAGE_ACT: CommandId = CommandId("manage.act");
 pub const SETTINGS_READ: CommandId = CommandId("settings.read");
 /// The setting a `setting` address names takes the text as its value, read as JSON.
 pub const SETTINGS_WRITE: CommandId = CommandId("settings.write");
+/// Asks the daemon this app is joined to for a square code a phone's camera pairs by.
+pub const PAIR_SQUARE: CommandId = CommandId("pair.square");
 /// A local engine verb, the text (`status`, `install splash`, `start mlx <model>`, `stop llama-cpp`).
 pub const LOCAL_RUN: CommandId = CommandId("local.run");
 /// Asks for a child agent's whole conversation, aimed at [`child_address`].
@@ -218,6 +220,9 @@ impl Wire {
             LOCAL_RUN => {
                 let args = text.unwrap_or("status");
                 self.call(request::LOCAL, json!({"args": args}), at, out);
+            }
+            PAIR_SQUARE => {
+                self.call(request::PAIR_CODE, json!({"square": true}), at, out);
             }
             ALLOW => self.choose(&run.target, Choice::Allow, out),
             ALWAYS => self.choose(&run.target, Choice::Always, out),

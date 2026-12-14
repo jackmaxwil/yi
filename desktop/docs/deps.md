@@ -8,7 +8,7 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `rfd` | 0.17.2, through Rune's `native-file-dialog` | rune | The Mac's open and folder panels. Measured: one crate more in the macOS graph (its `objc2` 0.6 family is already there), the dist binary 41,442,768 to 41,500,464 bytes (+57,696), nine lock entries that build only for Linux (the feature also turns on Rune's `dbus`; `cargo audit` lists three of them as allowed unmaintained warnings). Considered: an `NSOpenPanel` in `yd-mac`, which cannot sit behind Rune's dialog seam without patching Rune, so the native path would be a second one no headless test reaches. |
 | `rune-kit` | the fork at the pinned revision (feature `markdown`) | yd-ui, yd-panes, yi-desktop, yi-phone | Rune's components: Markdown, `FileTree`, `DiffView`, syntax colour, tab strip, pop-ups. |
 | `rune-psychoscript` | the fork at the pinned revision | yd-panes, yi-desktop | Script panes: upstream Rune's sandboxed JavaScript engine, pure Rust. It brings `psychoscript` (from git, pinned by Rune) and the `oxc` parser crates. |
-| `rune-notify` | the fork at the pinned revision | yi-desktop | System notifications. |
+| `rune-notify` | the fork at the pinned revision | yi-desktop, yi-phone | System notifications. |
 | `yi-types` | `../crates/types` | yd-core, yd-sources, yi-phone | Yi's wire and session types; in yd-sources, the browser's mouse and key input (`cdp::MouseInput`, `KeyInput`) that `yi-browser` takes; in yi-phone, the pairing channel's constants and shapes (`pairing`, `pairing_wire`), read and never copied. |
 | `yi-browser` | `../crates/browser` | yd-sources, yd-panes, yi-desktop | Yi's client-local browser crate: Chrome frames and input for the web pane in yd-sources; in yd-panes the page file a fence or a picture is written as; in yi-desktop the trace sink. Adds no crate to the lock beyond itself. yi-phone links it through both and starts nothing with it: a page opens through the web feed, which the phone refuses. |
 | `yi-orb` | `../crates/orb` | yd-core, yd-panes | The thought-orb the TUI draws: its states, their loops and the morphs between them. yd-core reads a thread's state with `OrbState::of_turn`, the order and the wait, tool and plan tables the TUI reads; yd-panes steps the `Orb` and draws its frames as discs. Its kitty painter is compiled and never called. Adds no crate to the lock beyond itself: `miniz_oxide` 0.9.1 is already there. |
@@ -43,7 +43,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 | Source | Revision | What it is |
 |---|---|---|
-| the Rune fork | `f574cf0f291580eee06b4247986735bf3b1b2b06` | branch `yi-desktop`: the fork at `039e60013a2e87d3e232ce238a9801d189f9d4df` (upstream `dev@f879114b5`, 2026-12-08, with the titlebar and the two pacing patches of `docs/rune-patches.md`) plus two commits, the iOS face check and the iOS touch through the zoom. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
+| the Rune fork | `dc2d14f931dbe7e8cd3e736ef433f68920b67ef7` | branch `yi-desktop`: the fork at `039e60013a2e87d3e232ce238a9801d189f9d4df` (upstream `dev@f879114b5`, 2026-12-08, with the titlebar and the two pacing patches of `docs/rune-patches.md`) plus three commits, the iOS face check, the iOS touch through the zoom and UIKit's view of an app-side select-all. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
 
 ## What later waves use instead of a new dependency
 

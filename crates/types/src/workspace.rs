@@ -106,3 +106,26 @@ pub struct WorkspacesParams {
 pub struct WorkspacesResult {
     pub workspaces: Vec<WorkspaceRow>,
 }
+
+/// `_yi/folders`: a client with no session yet lists one folder of the host, to pick where a new
+/// session starts.
+pub const FOLDERS_METHOD: &str = "_yi/folders";
+
+/// `_yi/folders` params: `path` is absolute on the host; absent, the host's home folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldersParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// `_yi/folders` result: the folder listed, the folders in it by name, sorted, hidden ones left
+/// out, and how many more there were past the host's cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldersResult {
+    pub path: String,
+    pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<u64>,
+}

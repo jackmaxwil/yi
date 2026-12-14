@@ -957,6 +957,8 @@ pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
 final answer (`answer`) | `journeys::a_plain_text_correction_records_one_candidate_and_one_revision` (T2)
 ACP v2 server | `acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_square_ends_the_typed_codes_wait_and_pairs_under_its_own_link`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
 MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
 MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)
@@ -980,3 +982,4 @@ desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_m
 desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room` (T0, `just check` inside `desktop/`)
 desktop app | `shell::view::tests::touch::an_orb_the_keyboard_hides_asks_for_no_frames` (T0, `just check` inside `desktop/`)
 desktop app | `shell::view::tests::phone::all_lists_as_missing_only_what_the_host_does_not_serve` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_long_press_on_a_project_header_opens_its_menu_and_does_not_fold_it` (T0, `just check` inside `desktop/`)

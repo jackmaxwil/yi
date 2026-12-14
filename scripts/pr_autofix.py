@@ -1120,16 +1120,36 @@ NEAR, SPLIT = 50, 50
 
 def ceilings(clone, at, fork):
     """[(path, production lines the hook will count, its limit)] for each src file the PR changed within NEAR lines of the
-    file_size limit: the hook judges from `at` (the base's tip for a merge), with the PR's own growth since `fork` on top.
-    Raises Handoff when one is past it by more than SPLIT, a cut no fix makes."""
+    file_size limit: the hook judges from `at` (the base's tip for a merge) what the head holds, or what git's merge holds.
+    Raises Handoff when a merge is past it at all, or a head by more than SPLIT: a cut no fix makes."""
     out = []
     for path in filter(_common.SRC.match, listed(clone, "diff", "--name-only", fork, "HEAD", "--", "crates")):
         head, was, base = (check_file_size.production(sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout) for rev in ("HEAD", fork, at))
-        lines, limit = base + head - was, check_file_size.ceiling(base)
+        lines, limit = merge_floor(clone, path, fork, at) if at != fork else head, check_file_size.ceiling(base)
         out += [(path, lines, limit)] if lines + NEAR > limit else []
-    if over := [f"{path}: about {n} production lines, {n - cap} past its {cap}" for path, n, cap in out if n - cap > SPLIT]:
+    over = [f"{path}: about {n} production lines, {n - cap} past its {cap}" for path, n, cap in out if n - cap > (0 if at != fork else SPLIT)]
+    if over and at != fork:
+        raise Handoff(f"file_size refuses this merge before any fix: git's merge of {at} leaves {'; '.join(over)}, taking only the longer "
+                      "side of each conflict, and a conflict fix drops neither side. Split the file at a seam on this branch, moving at "
+                      "least that many lines out, then merge the base; the split is the PR author's")
+    if over:
         raise Handoff("file_size refuses any commit here until a file is split at a seam, which is the PR author's: " + "; ".join(over))
     return out
+
+
+def merge_floor(clone, path, fork, at):
+    """The production lines git's merge of `at` into HEAD leaves in `path`, each conflict at its side with more production lines: what a fix
+    that drops neither side's lines commits at least. Incident: #2823's daemon.rs merged to 1002 against 1000 and five Opus attempts met it."""
+    with tempfile.TemporaryDirectory(prefix="yi-autofix-floor-") as tmp:
+        sides = [pathlib.Path(tmp) / name for name in ("head", "fork", "base")]
+        for side, rev in zip(sides, ("HEAD", fork, at)):
+            side.write_text(sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout)
+        merged = sh(clone, "git", "merge-file", "-p", *map(str, sides), check=False).stdout
+    longer = lambda m: max(m.group(1), m.group(2), key=check_file_size.production)
+    return check_file_size.production(HUNK.sub(longer, merged))
+
+
+HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.M | re.S)
 
 
 def blanked(gate, line):
@@ -1645,8 +1665,9 @@ def refusal_blocks(refused):
 
 def rules_note(refused):
     """Each refusing guardrail's own rule, its source's docstring, so a turn knows the law and not only the verdict."""
-    docs = {gate: ast.get_docstring(ast.parse(path.read_text())) for gate in refusal_blocks(refused)[0]
-            if re.fullmatch(r"\w+", gate) and (path := ROOT / f"scripts/guardrails/check_{gate}.py").is_file()}
+    # Incident: #2896's crashed check_scan.py row named its interpreter, so the turn got no rule.
+    docs = {gate: ast.get_docstring(ast.parse(path.read_text())) for gate in re.findall(r"^FAIL (?:\S* ?scripts/guardrails/check_)?(\w+)", refused, re.M)
+            if (path := ROOT / f"scripts/guardrails/check_{gate}.py").is_file()}
     return "".join(f"\n\nThe {gate} gate's rule, from scripts/guardrails/check_{gate}.py:\n{doc}" for gate, doc in docs.items() if doc)
 
 
@@ -1848,8 +1869,21 @@ def climbed(answer, model, refused, prompt, check, ends, need=0, schema=None, wh
         refused = judged(check, said)
     if refused:
         why = "the time left" if ends - time.time() - need < MIN_TURN else "the attempt's turns"
-        raise Missed(f"{who} still refuses after {len(log)} turn(s), {why} spent:\n{refused}\n\nWhat the turns tried:\n" + "\n".join(log))
+        spent_out(answer, log, refused, who)
+        raise Missed(f"{who} still refuses after {turns_said(answer, log)}, {why} spent:\n{refused}\n\nWhat the turns tried:\n" + "\n".join(log))
     return model, log, said
+
+
+def turns_said(answer, log):
+    """The attempt's turns and how many of them met this refusal. Incident: #2823 read "after 0 turn(s)" when the merge had spent three."""
+    return f"{sum(answer.__dict__.get('used', Counter()).values())} turn(s), {len(log)} of them at this refusal"
+
+
+def spent_out(answer, log, refused, who):
+    """Hand off a file_size refusal the turns ran out on: every turn was told the limit, and no tier splits a file. Incident: #2823's
+    merge spent all three turns, the hook's file_size refusal met none, and each miss was retried a tier up, five times, $5.80."""
+    if "file_size" in refusal_blocks(refused)[0]:
+        raise Handoff(f"{who} still refuses file_size after {turns_said(answer, log)}; splitting the file at a seam is the PR author's:\n{refused}")
 
 
 SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
@@ -2200,12 +2234,34 @@ def failing_in(cwd, pairs, secs=LANE_SECS):
     return pairs & failed_tests(ran.stdout + ran.stderr), ran.returncode
 
 
-def at_base(clone, base_ref, failed):
+def at_base(clone, base_ref, failed, run=failing_in):
     """Which of `failed` also fail at the base, in the same environment: those are the runner's.
     Incident: a spill test on a full /tmp, then a documents test under a disk TMPDIR, failed only
     in the fixer's runs, and #1111's Opus fix was not pushed for a test CI passes."""
     with scratch_worktree(clone, f"origin/{base_ref}") as base:
-        return failing_in(base, failed)[0]
+        return run(base, failed)[0]
+
+
+def libtest_in(cwd, tests, args):
+    """`failing_in` for the desktop lane's own `cargo test`: which of the (lane, test) `tests` fail its run with `args`, and the run."""
+    ran = subprocess.run(["cargo", "test", "--profile", "gate", *args], cwd=cwd / "desktop", capture_output=True, text=True,
+                         env=scrubbed(), timeout=lane_secs("desktop"))
+    return {t for t in tests if t[1] in LIBTEST.findall(ran.stdout + ran.stderr)}, ran
+
+
+def past_base(clone, base_ref, output):
+    """The desktop lane's failing tests in the binary `cargo test` stopped at that fail at the base here too, and the lane run on
+    past them; a Handoff when nothing else fails. Incident: #2867 paid three fixes at a test only the worker failed, at main too."""
+    stop, mine = re.findall(r"^error: test failed, to rerun pass `(.*)`$", output, re.M), {("desktop", t) for t in LIBTEST.findall(output)}
+    theirs = stop and mine and at_base(clone, base_ref, mine, lambda base, t: libtest_in(base, t, [*stop[-1].split(), "--", "--exact", *(n for _, n in t)]))
+    if not theirs:
+        return set(), output
+    scope = sh(clone / "desktop", sys.executable, "../scripts/lane_scope.py", "--crates", "desktop", env=scrubbed()).stdout.split()
+    ran = libtest_in(clone, set(), [*scope, "--no-fail-fast", "--", "--exact", *(a for _, n in theirs for a in ("--skip", n))])[1]
+    if not ran.returncode:
+        raise Handoff(f"the fixer's worker fails {', '.join(sorted(n for _, n in theirs))} at origin/{base_ref} too, and `just lane desktop` "
+                      "passes here without them, so its red is the worker's and no edit to this head changes it")
+    return theirs, ran.stdout + ran.stderr
 
 
 def failing_rows(lines, names):
@@ -2239,7 +2295,7 @@ def lane_failures(clone, lanes, base_ref="main", alike=None):
         if hit := INFRA.search(output):
             raise RuntimeError(f"`just lane {lane}` failed on the runner, not on this code ({hit.group(0)!r}), so no turn is bought; a later pass tries again")
         failed = failed_tests(output) if lane == "test" else set()
-        theirs = at_base(clone, base_ref, failed) if failed else set()
+        theirs, output = (at_base(clone, base_ref, failed) if failed else set(), output) if not lane.startswith("desktop") else past_base(clone, base_ref, output)
         shared |= theirs
         own |= failed - theirs
         lines = output.splitlines()
@@ -3901,7 +3957,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     # alarm, then doubling from an hour; a broken attempt after the window its comment named; deferrals past DEFERS, doubling.
     if not now_asked and (slow_waits(notes, sha, time.time()) or resting(notes, sha, time.time())):
         return "waiting"
-    if not now_asked and handed_off(notes, sha, kind, rnd["n"] if rnd and kind == "findings" else ""):
+    # Invariant: only a person's ask passes a hand-off, as it passes a failed head: the queue labels `autofix` on what it cannot merge.
+    if handed_off(notes, sha, kind, rnd["n"] if rnd and kind == "findings" else "") and not person():
         return "waiting"
     # Invariant: a PR that edits the bots deploys them the moment it lands, so no bot answers it (the owner, 2026-11-24).
     try:
@@ -4701,8 +4758,11 @@ def waits_selfcheck():
             if attempt("o/r", pr, AREA) != want:
                 errs.append(f"a hand-off {why} did not read {want}")
         notes[:] = [meta(now - 60, "handoff", extra=gate)]
-        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != "handoff":
-            errs.append("the `autofix` label did not ask a held hand-off to try now")
+        for adder, want in (("jack", "handoff"), (pr_review.BOT, "waiting")):
+            added = [{"type": "label", "label": {"name": "autofix"}, "body": "1", "user": {"login": adder}}]
+            with mock.patch.object(pr_queue, "timeline", lambda number, secs, added=added: added):
+                if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != want:
+                    errs.append(f"the `autofix` label {adder} added to a held hand-off did not read {want}")
         if not handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", 3):
             errs.append("a hand-off of round 3 did not hold round 3")
         if handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", 4):
@@ -5646,62 +5706,6 @@ def unbuilt_cases():
     return errs
 
 
-def deletion_cases():
-    """A modify/delete conflict is decided by who deleted: the PR's deletion of a file main changed stands with no model call
-    (#2596's shape), and a file main deleted that the PR edits is the model's question, its answer committed either way."""
-    errs = []
-    for name, pr_deletes, resolve, want in (
-            ("the PR deleted what main changed", True, None, False),
-            ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
-            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True),
-            ("main deleted what the PR changed, and the model ran git rm", False, lambda repo: sh(repo, "git", "rm", "-q", "fixture.json"), False)):
-        with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
-            repo, asked = pathlib.Path(tmp), []
-            git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
-            git("init", "-q", "-b", "main")
-            (repo / "fixture.json").write_text('{"rows": 1}\n')
-            git("add", "-A"), git("commit", "-qm", "base"), git("checkout", "-q", "-b", "topic")
-            for deletes in (pr_deletes, not pr_deletes):
-                if deletes:
-                    git("rm", "-q", "fixture.json")
-                else:
-                    (repo / "fixture.json").write_text('{"rows": 2}\n')
-                git("commit", "-qam", "one side"), git("checkout", "-q", "main" if git("branch", "--show-current").stdout.strip() == "topic" else "topic")
-            git("update-ref", "refs/remotes/origin/main", "main")
-
-            def answer(prompt, model, *_):
-                asked.append(prompt)
-                if resolve:
-                    resolve(repo)
-                return {"summary": "decided"}
-            try:
-                summary, _, touched = resolve_in(repo, {"number": 9, "title": "t"}, "main", answer)
-                committed = git("commit", "-qm", "the fix")
-            except (RuntimeError, Missed) as err:
-                errs.append(f"{name}: {err}"[:300])
-                continue
-            kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
-            said = "`fixture.json`: deleted by this pull request; main's change to it since the fork was not carried"
-            fitting = not asked and said in summary if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
-            if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
-                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
-                            f"touched {touched}: {(asked or [summary])[0][:200]!r}")
-    # The model sees main's change to a kept deletion up to CUT_LINES, and the cut says so where it is made.
-    with tempfile.TemporaryDirectory(prefix="yi-autofix-cut-") as tmp:
-        repo = pathlib.Path(tmp)
-        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
-        git("init", "-q", "-b", "main"), (repo / "fixture.json").write_text("{}\n"), git("add", "-A"), git("commit", "-qm", "base")
-        base = git("rev-parse", "HEAD").stdout.strip()
-        # A diff of one file is five header lines and the removed `{}` around the added lines: at the limit, then one past.
-        for lines in (CUT_LINES - 6, CUT_LINES - 5):
-            git("checkout", "-q", "-B", "main", base), (repo / "fixture.json").write_text("".join(f"{n}\n" for n in range(lines)))
-            git("commit", "-qam", "grow"), git("update-ref", "refs/remotes/origin/main", "main"), git("checkout", "-q", "--detach", base)
-            shown = main_changes(repo, "main", ["fixture.json"])
-            if (f"[… kept {CUT_LINES} of {CUT_LINES + 1} lines, cut at pr_autofix.CUT_LINES" in shown) != (lines + 6 > CUT_LINES) or shown.count("\n+") > CUT_LINES:
-                errs.append(f"main's {lines}-line change read {shown.count(chr(10))} line(s), the cut {'named' if '[… kept' in shown else 'unnamed'}")
-    return errs
-
-
 def marker_name_cases():
     """Markers left in a conflicted file are refused whatever its name: a space, a non-ASCII letter, a leading dash."""
     odd = ("a b.txt", "\u00f1and\u00fa.txt", "-dash.txt")
@@ -5865,22 +5869,6 @@ def unanswered_cases():
         forge_pr.set_label("o/r", 1, ids, "autofix", True)
         forge_pr.set_label("o/r", 1, ids, "autofix", False)
         spent_today("o/r")
-    return errs
-
-
-def base_lane_selfcheck():
-    errs, rows, saved = [], {}, (forge_pr.git, forge_pr.fgj_api)
-    try:
-        forge_pr.git = lambda *a, **k: "c0\nc1" if a[0] == "rev-list" else ""
-        forge_pr.fgj_api = lambda method, path, payload=None, timeout=None: {"statuses": rows[path.split("/")[-2]]}
-        for newest, want in ((("failure", "Has been cancelled"), forge_pr.UNREAD), (("success", "Has been skipped"), forge_pr.UNREAD)):
-            rows.update(c0=[{"context": "pr / gate (test) (push)", "status": newest[0], "description": newest[1]}],
-                        c1=[{"context": "pr / gate (test) (push)", "status": "success", "description": "Successful in 9m"}])
-            got = base_lane("o/r", "main")
-            if got != want:
-                errs.append(f"a base whose newest test lane was {newest[1]!r} read {got!r}, not {want!r}, by walking to an older green run")
-    finally:
-        forge_pr.git, forge_pr.fgj_api = saved
     return errs
 
 
@@ -6514,13 +6502,12 @@ def checks():
     import pr_autofix_cases
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
-        PASSWD = box / "passwd"
-        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(sys.modules[__name__])
+        PASSWD, module = box / "passwd", sys.modules[__name__]
+        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + pr_autofix_cases.base_lane_selfcheck(module) + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + pr_autofix_cases.streak_cases(sys.modules[__name__]) + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + pr_autofix_cases.main_red_selfcheck(sys.modules[__name__]) + pr_autofix_cases.classes_selfcheck(sys.modules[__name__]) + pr_autofix_cases.chatter_selfcheck(sys.modules[__name__]) + pr_autofix_cases.day_sign_selfcheck(sys.modules[__name__]) + pr_autofix_cases.foreign_status_cases(sys.modules[__name__])
+        errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.floor_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
         errs += books_selfcheck()
         errs += refusals_selfcheck()
-        module = sys.modules[__name__]
         for name, off in (("the bots rule", mock.patch.object(forge_pr, "bots", lambda number: False)),
                           ("the model call's price", mock.patch.object(module, "charge", lambda *a: None)),
                           ("the shared-red wait", mock.patch.object(module, "shared_wait", lambda *a: None))):
@@ -7147,6 +7134,7 @@ def checks():
             errs.append(f"a provider 429 read {said} with labels {labelled}, not deferred and unlabelled")
         errs += __import__("pr_autofix_cases").spent_selfcheck(module, labelled)
         errs += __import__("pr_autofix_cases").main_red_flow_selfcheck(module, labelled)
+        errs += __import__("pr_autofix_cases").handoff_hold_selfcheck(module, labelled)
         # The label clears itself inside attempt(), where it runs: an aged failure row releases the PR
         # and an 11-hour one does not. Delete that branch and the first case reads stopped.
         module.conflicts = lambda pr, push=False: []

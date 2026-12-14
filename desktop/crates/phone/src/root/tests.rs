@@ -86,6 +86,15 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
             .find(|(_, (received, frame))| !received && frame["method"].as_str() == method);
         // A call the recorded client never made, such as the list poll, gets no answer.
         let Some((found, (_, recorded))) = next else {
+            if method == Some("_yi/push_register") {
+                heard.send(asked.clone()).ok();
+                let refused = asked["params"]["token"] == "dead";
+                let said = serde_json::json!({"code": -32602, "message": "no longer paired"});
+                let mut frame = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"]});
+                frame[if refused { "error" } else { "result" }] =
+                    if refused { said } else { serde_json::json!({}) };
+                writeln!(to, "{frame}").ok()?;
+            }
             continue;
         };
         heard.send(asked.clone()).ok();
@@ -107,32 +116,48 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
 
 pub(crate) struct Phone {
     pub(crate) runtime: Runtime<Win>,
-    heard: Receiver<Value>,
+    pub(crate) heard: Receiver<Value>,
 }
 
 impl Phone {
-    fn start(recording: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start(recording: &str) -> Result<Self, Box<dyn Error>> {
         Self::start_on(recording, None)
     }
 
     /// The recording played by a host named `far`, another machine, or this one.
-    fn start_on(recording: &str, far: Option<&'static str>) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start_on(
+        recording: &str,
+        far: Option<&'static str>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+        runtime.set_safe_area(INSETS);
+        let heard = channel().1;
+        let mut phone = Self { runtime, heard };
+        phone.join_on(recording, far)?;
+        phone.answer(Ok(()))?;
+        Ok(phone)
+    }
+
+    /// Joins the recorded host over a new connection, as picking a host does.
+    pub(crate) fn join(&mut self, recording: &str) -> Result<(), Box<dyn Error>> {
+        self.join_on(recording, None)
+    }
+
+    fn join_on(
+        &mut self,
+        recording: &str,
+        far: Option<&'static str>,
+    ) -> Result<(), Box<dyn Error>> {
         let rows = recording.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
             Ok((row["dir"] == "recv", row["frame"].clone()))
         });
         let rows = rows.collect::<Result<Vec<_>, serde_json::Error>>()?;
         let (heard, said) = channel();
-        let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
-        runtime.set_safe_area(INSETS);
+        self.heard = said;
         let link = Box::new(Recorded { rows, heard, far });
-        start::connect(&mut runtime.state, link, Arc::new(|| {}));
-        let mut phone = Self {
-            runtime,
-            heard: said,
-        };
-        phone.answer(Ok(()))?;
-        Ok(phone)
+        start::connect(&mut self.runtime.state, link, Arc::new(|| {}));
+        Ok(())
     }
 
     /// The app at phone size, joined to nothing, past the face check.
@@ -147,7 +172,7 @@ impl Phone {
     }
 
     /// Answers the face check the app has up, as the system would.
-    fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
+    pub(crate) fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
         self.frame();
         self.runtime.resolve_user_presence(said)?;
         self.frame();
@@ -155,9 +180,10 @@ impl Phone {
     }
 
     /// The app goes to the background and comes back.
-    fn away(&mut self) {
+    pub(crate) fn away(&mut self) {
         self.runtime.set_live_visible(false);
         self.frame();
+        lock::age(&mut self.runtime.state, lock::GRACE);
         self.runtime.set_live_visible(true);
     }
 
@@ -242,7 +268,9 @@ fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>
     let row = format!("shell.thread.{thread}.sidebar-row");
     // The narrow view is zoomed: its points are the window's over the zoom.
     let k = phone.runtime.zoom();
-    let [_, top, wide, _] = phone.rect("narrow.threads")?;
+    // The hosts row heads the list, so it is what sits under the notch.
+    let [_, top, _, _] = phone.rect("phone.hosts.open")?;
+    let [_, _, wide, _] = phone.rect("narrow.threads")?;
     assert!(
         (top - INSETS[0] / k).abs() < 0.01 && (wide - SIZE.0 / k).abs() < 0.01,
         "the list is under the notch and across the window: {top} {wide}"
@@ -420,7 +448,6 @@ fn a_phone_draws_no_key_chords() -> Check {
         thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
     }
     phone.frame();
-    phone.rect(".composer.rewrite")?;
     let shown = phone.runtime.elements();
     let chords: Vec<String> = shown
         .iter()
@@ -1019,6 +1046,68 @@ fn the_list_stays_at_its_top_when_newer_threads_arrive_above_its_first_row() -> 
     Ok(())
 }
 
+/// The composer's words in the window.
+fn drafted(runtime: &Runtime<Win>) -> Option<String> {
+    let shown = runtime.elements();
+    let field = shown.iter().find(|e| {
+        !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.ends_with(".composer.input"))
+    });
+    field.and_then(|e| e.text.clone())
+}
+
+/// Dies with words typed in one session's box showing in the next session's: the phone's one
+/// chat pane follows the session shown, and its draft followed the pane, not the session.
+#[test]
+fn a_draft_stays_with_the_session_it_was_typed_in() -> Check {
+    let send = LISTED
+        .lines()
+        .find(|line| line.contains("\"session/list\""))
+        .ok_or("no ask")?;
+    let listed = LISTED
+        .lines()
+        .find(|line| line.contains("\"sessions\":[{"))
+        .ok_or("no list")?;
+    let mut win = init();
+    yd_core::wire::replay::play(
+        &mut win.hub.try_borrow_mut()?.model,
+        &format!("{send}\n{listed}\n"),
+    )?;
+    let (one, two) = (
+        ThreadId::new("01a1de97-d02c-79c2-940c-f7bb1e2b2cd8"),
+        ThreadId::new("01a1de97-c28d-7c67-a51d-8d977b7c7930"),
+    );
+    shown::show(&mut win, one.clone());
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    pass(&mut runtime)?;
+    frames(&mut runtime, SIZE);
+    let [x, y, w, h] = place(&runtime, ".composer.input")?;
+    runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+    runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    runtime.frame(TICK);
+    runtime.key(KeyEvent::from(Key::Text("only for the first".into())));
+    frames(&mut runtime, SIZE);
+    assert_eq!(drafted(&runtime).as_deref(), Some("only for the first"));
+    runtime.update(move |win, _| shown::show(win, two.clone()));
+    frames(&mut runtime, SIZE);
+    assert_eq!(
+        drafted(&runtime).as_deref(),
+        Some(""),
+        "the second session's box"
+    );
+    runtime.update(move |win, _| shown::show(win, one.clone()));
+    frames(&mut runtime, SIZE);
+    assert_eq!(
+        drafted(&runtime).as_deref(),
+        Some("only for the first"),
+        "the first session's words wait in its box"
+    );
+    Ok(())
+}
+
 /// Whether an element keyed `key` is on screen.
 /// What an unlocked phone shows first: New chat's box.
 const OPEN: &str = "new-chat.composer.input";
@@ -1160,11 +1249,50 @@ fn leave(runtime: &mut Runtime<Win>) {
 }
 
 #[test]
-fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+fn going_away_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    assert!(shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with Face ID asked again or the lock drawn under a system prompt: paste permission or a
+/// banner makes the app inactive for a moment, which is not leaving it.
+#[test]
+fn a_system_prompt_over_the_app_leaves_it_open() -> Check {
     let mut runtime = unlocked()?;
     runtime.window_focus(false);
     runtime.frame(TICK);
-    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
+    assert!(!shows(&runtime, "phone.lock"), "covered under the prompt");
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_none(), "asked again");
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with the lock armed by a glance at another app, or left open after a long one: only a
+/// background longer than the grace asks again.
+#[test]
+fn only_a_background_past_the_grace_asks_again() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "a short background asked"
+    );
+    leave(&mut runtime);
+    lock::age(&mut runtime.state, lock::GRACE);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_some(),
+        "a long background did not ask"
+    );
     Ok(())
 }
 
@@ -1172,6 +1300,7 @@ fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check 
 fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
     let mut runtime = unlocked()?;
     leave(&mut runtime);
+    lock::age(&mut runtime.state, lock::GRACE);
     runtime.set_live_visible(true);
     runtime.frame(TICK);
     assert!(
@@ -1233,8 +1362,8 @@ fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
     Ok(())
 }
 
-/// Dies with a held finger on a row doing nothing: the phone has no pointer to rest on a row,
-/// so a long press is its way to the row's menu, whose pin is the Mac's own.
+/// Dies with a held finger on a row doing nothing, or its menu naming keys: a long press is a
+/// phone's way to the row's menu, whose pin is the Mac's own.
 #[test]
 fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     let mut phone = Phone::start(ALLOWED)?;
@@ -1250,12 +1379,26 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
         state(model, THREAD).is_some()
     })?;
     phone.press("phone.back")?;
+    hold(&mut phone, &format!("shell.thread.{THREAD}.sidebar-row"))?;
+    phone.rect("window.context-menu.row.thread.pin")?;
+    // Showed "⌘⇧P" on its rows and "Hold ⌥ for the system menu" under them: a phone has neither.
+    let shown = phone.runtime.elements();
+    let said = shown.iter().filter_map(|e| e.text.as_deref());
+    let keyed: Vec<&str> = said.filter(|t| t.contains(['⌘', '⌥'])).collect();
+    assert!(keyed.is_empty(), "keys a phone has none of: {keyed:?}");
+    Ok(())
+}
+
+/// 0.8 s of frames at 60 a second: a hold Rune takes for a long press.
+const HELD_FRAMES: usize = 48;
+
+/// Holds a finger on `key` as long as a person does for a menu, then lifts it.
+fn hold(phone: &mut Phone, key: &str) -> Check {
     // The list glides in from New chat's place: hold the row only once it has stopped moving.
-    let row = format!("shell.thread.{THREAD}.sidebar-row");
-    let mut at = phone.rect(&row)?;
+    let mut at = phone.rect(key)?;
     for _ in 0..240 {
         phone.frame();
-        let now = phone.rect(&row)?;
+        let now = phone.rect(key)?;
         if now == at {
             break;
         }
@@ -1264,14 +1407,42 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     let [x, y, w, h] = at;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     phone.runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
-    let held = Instant::now();
-    while held.elapsed() < Duration::from_millis(800) {
+    // Incident: a wall-clock hold drew too few frames on a loaded machine, and Rune times a hold
+    // by its frame clock, so the press lifted as a tap and opened the session (#3011).
+    for _ in 0..HELD_FRAMES {
         phone.frame();
-        std::thread::sleep(Duration::from_millis(10));
     }
     phone.runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
     phone.frame();
-    phone.rect("window.context-menu.row.thread.pin")?;
+    Ok(())
+}
+
+/// Dies with a held project header doing nothing, or folding the project as a tap does: its menu
+/// starts a chat in that folder, as the Mac's right-click on it does.
+#[test]
+fn a_long_press_on_a_project_header_opens_its_menu_and_does_not_fold_it() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press("phone.back")?;
+    let place = thread_list::thing(Kind::Place, "$PROJECT").ok_or("no place")?;
+    dispatch(
+        &mut phone.runtime.state,
+        Msg::Command(Route::Wire, Ran::new(NEW).on(place)),
+    );
+    phone.until("the session is listed", |model| {
+        state(model, THREAD).is_some()
+    })?;
+    let shown = phone.runtime.elements();
+    let header = shown.iter().filter_map(|e| e.key.clone());
+    let header = header
+        .into_iter()
+        .find(|k| k.starts_with("shell.group.") && k.ends_with(".sidebar-label"));
+    let header = header.ok_or("no project header")?;
+    hold(&mut phone, &header)?;
+    phone.rect("window.context-menu.row.thread.new")?;
+    phone.rect(&format!("shell.thread.{THREAD}.sidebar-row"))?;
     Ok(())
 }
 

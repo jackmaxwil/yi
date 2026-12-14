@@ -1,4 +1,5 @@
 ---
+version: 0.1515.0
 issue: Closes #3014
 cut: desktop/crates/phone/src/root.rs | let set = word(tokens, "phone.themes", "Theme").on_press_tx(themes); | themes are a Settings group on a phone; New chat's row keeps only the way to the list
 cut: desktop/crates/phone/src/root.rs | struct Listing(bool); | New chat is told apart from the list by the narrow view's screen, not a flag back also had to set
