@@ -279,6 +279,7 @@ impl Running {
             if host.aim(session) {
                 self.read_at = wrote;
             }
+            host.root(folder.clone());
             self.root = Some(folder.clone());
         }
         if ask == SourceCmd::Close {

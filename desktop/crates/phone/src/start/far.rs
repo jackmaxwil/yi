@@ -13,7 +13,7 @@ mod walk;
 pub use terminal::{ATTACH_EVERY, ENDED_ROW, NEW_ROW, terminal};
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,6 +103,8 @@ pub struct Host {
     asker: Asker,
     name: String,
     session: Arc<Mutex<Option<ThreadId>>>,
+    /// The session's folder on the host, which its `local://` addresses are relative to.
+    folder: Arc<Mutex<Option<PathBuf>>>,
     /// The screen each page feed's frames are drawn to, named before its source starts.
     screens: Arc<Mutex<HashMap<FeedId, Screen>>>,
 }
@@ -114,6 +116,7 @@ impl Host {
             asker,
             name,
             session: Arc::default(),
+            folder: Arc::default(),
             screens: Arc::default(),
         }
     }
@@ -139,6 +142,18 @@ impl Host {
         let changed = *aimed != session;
         *aimed = session;
         changed
+    }
+
+    /// Names the host folder the session's `local://` addresses are read relative to.
+    pub fn root(&self, folder: PathBuf) {
+        *self.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        self.folder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn session(&self) -> Option<ThreadId> {

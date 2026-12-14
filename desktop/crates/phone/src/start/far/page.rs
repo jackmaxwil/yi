@@ -1,6 +1,7 @@
 //! A browser page that lives on the far host: its frames heard as `_yi/page` notifications,
 //! each acknowledged so the host sends the newest next, and a finger's input sent back.
 
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use yd_core::wire::request::{MAX_HTML, PAGE, PAGE_CLOSE, PAGE_INPUT, PAGE_OPEN};
 use yd_sources::browser::{KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, serve};
 use yd_sources::lsp::protocol::path_of;
 
-use super::{Host, UNKNOWN_METHOD, plain, until, whole};
+use super::{Host, UNKNOWN_METHOD, address, plain, relative, until, whole};
 
 /// How often an open page tells the host it is still watched: the host closes a page it has
 /// not heard from in ten minutes, and a person reading sends nothing else.
@@ -53,12 +54,32 @@ fn asked(host: &Host, session: &ThreadId, url: &str) -> Result<Value, Missing> {
         }
         Ok(_) => std::fs::read_to_string(&path)
             .map_err(|error| Missing::Host(format!("{}: {error}", path.display())))?,
-        Err(_) => whole(host, session, url, MAX_HTML).map_err(Missing::Host)?,
+        Err(_) => host_file(host, session, &path)?,
     };
     match html.len() > MAX_HTML {
         true => Err(too_big()),
         false => Ok(json!({ "html": html })),
     }
+}
+
+/// A page file on the host, read by its `local://` address: the host's read serves no `file://`,
+/// so only a file inside the session's folder can be read.
+fn host_file(host: &Host, session: &ThreadId, path: &Path) -> Result<String, Missing> {
+    let folder = host.folder();
+    let rel = path
+        .to_str()
+        .zip(folder.as_deref())
+        .and_then(|(path, root)| relative(root, path));
+    let Some(rel) = rel else {
+        let at = folder.map_or("none is named".to_owned(), |root| {
+            root.display().to_string()
+        });
+        return Err(Missing::Host(format!(
+            "{} is outside the session's folder ({at}), which is all the host reads for a phone",
+            path.display()
+        )));
+    };
+    whole(host, session, &address(&rel, false), MAX_HTML).map_err(Missing::Host)
 }
 
 impl FarPage {
@@ -296,9 +317,19 @@ mod tests {
                             frame,
                         ]
                     }
-                    Some(READ) if params["address"] == HOST_PAGE => {
+                    Some(READ) if params["address"] == "local://report%20one.html" => {
                         let text = json!({"text": "<p>on the host</p>"});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
+                    // The host's own words for an address its read does not serve.
+                    Some(READ) => {
+                        let at = params["address"].as_str().unwrap_or_default();
+                        let why = format!(
+                            "{at}: external scheme file is a tool call under permission, not a free read"
+                        );
+                        vec![
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": why}}),
+                        ]
                     }
                     // The frame after the first is a JPEG: a page that turned to a photograph.
                     Some(PAGE_INPUT) if params["seen"] == 1 => {
@@ -352,15 +383,7 @@ mod tests {
     /// the wall's words behind its own, or shows a too-old host's unknown method, not "update".
     #[test]
     fn a_far_page_draws_the_hosts_frame_says_it_saw_it_and_sends_a_tap_back() -> Check {
-        let (heard, said) = channel();
-        let (sender, inbox) = inbox(|| {});
-        let config = Config {
-            link: Box::new(Peer(heard)),
-            poll: None,
-            client: "test",
-        };
-        let client = Client::spawn(config, sender.clone(), yd_sources::server::clock())?;
-        let host = Host::new(client.asker(), "studio".to_owned());
+        let (host, said, (_client, sender, inbox)) = peer()?;
         host.aim(Some(ThreadId::new("s1")));
         let screen = Screen::default();
         host.show(WEB, screen.clone());
@@ -449,11 +472,11 @@ mod tests {
         Ok(())
     }
 
-    /// A host that answers only what [`Peer`] answers, and what it was asked.
+    /// A host that answers only what [`Peer`] answers, what it was asked, and the app's inbox.
     type Peered = (
         Host,
         std::sync::mpsc::Receiver<Value>,
-        (Client, yd_core::inbox::Inbox),
+        (Client, yd_core::inbox::Sender, yd_core::inbox::Inbox),
     );
 
     fn peer() -> Result<Peered, Box<dyn std::error::Error>> {
@@ -464,13 +487,13 @@ mod tests {
             poll: None,
             client: "test",
         };
-        let client = Client::spawn(config, sender, yd_sources::server::clock())?;
+        let client = Client::spawn(config, sender.clone(), yd_sources::server::clock())?;
         let host = Host::new(client.asker(), "studio".to_owned());
-        Ok((host, said, (client, inbox)))
+        Ok((host, said, (client, sender, inbox)))
     }
 
     /// Dies with a page file named with a space or `#` never found, a file a byte past the cap
-    /// sent for the host to refuse, or a report only the host has read from this disk.
+    /// sent for the host to refuse, or a host report asked by a `file://` address its read refuses.
     #[test]
     fn a_page_file_is_read_by_its_escaped_address_up_to_the_hosts_cap() -> Check {
         let (host, said, _client) = peer()?;
@@ -486,7 +509,15 @@ mod tests {
             asked("https://example.com/a%20b")?["url"],
             "https://example.com/a%20b"
         );
+        host.root("/Users/agent/work".into());
         assert_eq!(asked(HOST_PAGE)?, json!({"html": "<p>on the host</p>"}));
+        let outside = asked("file:///Users/agent/notes.html").map_err(|why| why.to_string());
+        assert!(
+            outside
+                .as_ref()
+                .is_err_and(|why| why.contains("outside the session's folder")),
+            "{outside:?}"
+        );
         let read = said.try_iter().find(|call| call["method"] == READ);
         assert_eq!(
             read.map(|call| call["params"]["sessionId"].clone()),
