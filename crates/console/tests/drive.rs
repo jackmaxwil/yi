@@ -4233,24 +4233,31 @@ fn the_slash_popup_runs_a_verb_on_the_worker() -> TestResult {
     )
 }
 
-/// `/pin` in a chat goes to the daemon as a slash line, and its answer re-lists at once: the row
-/// is under PINNED within two seconds of Enter, well inside the five-second list poll.
+/// `/pin` in a chat goes to the daemon as a slash line, and its answer re-lists at once. The
+/// script waits for the five-second poll's own row first, so only the re-list lands in the window.
 #[test]
 fn slash_pin_lifts_the_session_under_pinned_at_once() -> TestResult {
-    let pinned_alpha = |frame: &Value| {
-        let row = json!({"sessionId": "s-alpha", "cwd": "/tmp/demo-root", "title": "s-alpha",
-            "_meta": {"yi": {"attached": true, "pinnedMs": 5}}});
-        vec![ok(frame, json!({"sessions": [row]}))]
-    };
+    fn listed(frame: &Value, pinned: Value) -> Vec<Value> {
+        let row = |id: &str, pin: &Value| {
+            json!({"sessionId": id, "cwd": "/tmp/demo-root",
+            "title": id, "_meta": {"yi": {"attached": id == "s-alpha", "pinnedMs": pin}}})
+        };
+        let rows = [row("s-alpha", &pinned), row("s-polled", &Value::Null)];
+        vec![ok(frame, json!({"sessions": rows}))]
+    }
+    let polled = |frame: &Value| listed(frame, Value::Null);
+    let pinned = |frame: &Value| listed(frame, json!(5));
     let mut fixture = session_fixture();
+    fixture.push(Step::Expect("session/list", polled));
     fixture.push(Step::Expect("_yi/slash", slash_reply));
-    fixture.push(Step::Expect("session/list", pinned_alpha));
+    fixture.push(Step::Expect("session/list", pinned));
     run(
         "slash-pin",
         fixture,
         "wait-frame 5000 s-alpha\n\
          key enter\n\
          wait-frame 5000 replayed world\n\
+         wait-frame 8000 s-polled\n\
          type /pin\n\
          key enter\n\
          wait-frame 2000 PINNED 1\n\

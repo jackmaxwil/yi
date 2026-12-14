@@ -1,7 +1,7 @@
 ---
 issue: Closes #2995
 growth: +233 the daemon's `/pin` verb and the one `set_pin` both pin calls share, the solo `/pin` client and the pin-ordered `/sessions` listing in yi-runtime (the ledger reader moved there from yi-acp, not copied), the palette's pin key and the sidebar and palette marks in the console, and their in-file tests; weighed for deletion: a second pin store in the session file (a new noun beside the ledger, cut), a solo fallback that writes the ledger itself with no daemon (cut, the daemon owns the file), and a rail mark (cut, the rail lists pins first already)
-raise: tests +212, comments +8, crate acp +43, crate console +23, crate runtime +166, crate tui +1, crate types +3
+raise: tests +219, comments +8, crate acp +43, crate console +23, crate runtime +166, crate tui +1, crate types +3
 decision: `/pin` is the daemon's own slash verb, answered from its ledger for any client and toggling the pin `_yi/pin` sets, so a pin made on any surface shows on every list; the solo TUI pins through the default daemon's socket with its `cwd`, and lists pins from that daemon's ledger file | the owner asked to "add pinnable chats across tui, desktop, and ios", and the ledger already held every pin the console, Desktop and phone lists draw; a second store per app, or a pin fact in the session file, would be a new noun beside it | drop the `pin` arm of the daemon's slash verbs and the solo port's `pin`
 shares: #2992 phone root.rs only gains one secondary-press handler on the root column
 shares: #2988 thread_list.rs only adds a pin button and mark to a row; phone root.rs one handler; root/tests.rs one appended test; context.rs only makes PIN_ICON public
