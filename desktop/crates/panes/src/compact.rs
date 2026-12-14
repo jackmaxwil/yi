@@ -192,60 +192,64 @@ fn screen(win: &mut Win, to: Screen) {
     });
 }
 
-/// [`go`] as a move back can return from.
-fn goto(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    narrow::visit(win);
+/// A panel picked from All, which is then its back.
+fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     go(win, tx, kind);
+    narrow::change(win, |one| one.from_all = true);
 }
 
-/// [`screen`] as a move back can return from.
-fn move_to(win: &mut Win, to: Screen) {
-    narrow::visit(win);
-    screen(win, to);
+/// A bar tab: a top level, with no back.
+fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    go(win, tx, kind);
+    narrow::change(win, |one| one.from_all = false);
 }
 
-/// Back from New chat: where the window was before it, else the thread list.
-pub fn back(win: &mut Win, tx: &mut Tx) {
-    if !retrace(win, tx) {
-        screen(win, Screen::Threads);
+/// Where a screen's back goes: its fixed parent, as an iPhone's does, never where the reader
+/// was before. Tabs are not moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Up {
+    /// A chat's: the session list.
+    List,
+    /// A panel opened from All.
+    All,
+    /// A child agent's conversation: its parent's chat.
+    Chat,
+    /// An open Settings group: its list.
+    Group,
+}
+
+/// The parent of what `window` shows; none for a top level: the list, All and the bar's tabs.
+fn parent(hub: &Hub, window: WindowId) -> Option<Up> {
+    if crate::settings::pane::open_group(hub, window).is_some() {
+        return Some(Up::Group);
+    }
+    let one = narrow::of(hub, window)?;
+    let grid = &hub.model.grid;
+    let pane = grid.fills(window).filter(|_| one.screen == Screen::Pane)?;
+    match grid.kind(pane)? {
+        PaneKind::Chat if of_child(hub, pane) => Some(Up::Chat),
+        PaneKind::Chat => Some(Up::List),
+        _ if one.from_all => Some(Up::All),
+        _ => None,
     }
 }
 
-/// Back to where the window was before its last move: an open Settings group's list first, then
-/// the trail. False when nothing was kept to go back to.
-fn retrace(win: &mut Win, tx: &mut Tx) -> bool {
-    if crate::settings::pane::close_group(win) {
-        return true;
-    }
-    let Some(stop) = narrow::back_to(win) else {
-        return false;
-    };
-    let now = win
+/// Goes to the parent of what the window shows, if it has one.
+fn back(win: &mut Win, tx: &mut Tx) {
+    let up = win
         .hub
         .try_borrow()
         .ok()
-        .and_then(|hub| narrow::here(&hub, win.window));
-    match &stop.thread {
-        None => shown::start(win),
-        Some(id) if now.as_ref().and_then(|now| now.thread.as_ref()) != Some(id) => {
-            shown::show(win, id.clone());
-            has::tell(win, tx);
+        .and_then(|hub| parent(&hub, win.window));
+    match up {
+        Some(Up::Group) => {
+            crate::settings::pane::close_group(win);
         }
-        Some(_) => {}
+        Some(Up::List) => screen(win, Screen::Threads),
+        Some(Up::All) => screen(win, Screen::All),
+        Some(Up::Chat) => go(win, tx, PaneKind::Chat),
+        None => {}
     }
-    let known = |pane: PaneId| {
-        let hub = win.hub.try_borrow().ok();
-        hub.is_some_and(|hub| hub.model.grid.kind(pane).is_some())
-    };
-    if let Some(pane) = stop.pane.filter(|pane| known(*pane)) {
-        if stop.thread.is_some() {
-            shown::leave(win);
-        }
-        dispatch(win, Msg::Grid(GridMsg::Front(pane)));
-        act(win, tx, Act::Focus(pane));
-    }
-    screen(win, stop.screen);
-    true
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.
@@ -298,7 +302,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         lit == Some(PaneKind::Chat),
         waits.then_some(tokens.need),
     )
-    .on_press_tx(|win: &mut Win, tx: &mut Tx| goto(win, tx, PaneKind::Chat));
+    .on_press_tx(|win: &mut Win, tx: &mut Tx| tab(win, tx, PaneKind::Chat));
     let slots = look.slots();
     let middle = slots.iter().map(|kind| {
         let kind = *kind;
@@ -310,7 +314,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
             lit == Some(kind),
             dot,
         )
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| goto(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| tab(win, tx, kind))
     });
     // All carries a dot for news the bar has no button for.
     let outside = |kind: &&PaneKind| !slots.contains(*kind) && **kind != PaneKind::Chat;
@@ -321,7 +325,6 @@ fn bar(look: &Look<'_>, under: f32) -> El {
     let on_all = look.kept.screen == Screen::All;
     let dot = (news && !on_all).then_some(tokens.accent);
     let all = bar_button(look, ("all", "All"), &ALL, on_all, dot).on_press(|win: &mut Win| {
-        narrow::visit(win);
         shown::leave(win);
         screen(win, Screen::All);
     });
@@ -379,36 +382,29 @@ fn state(dot: Dot) -> &'static str {
     }
 }
 
-/// The top row: back, what is shown, and the session's state. Back from a panel or a child
-/// agent's conversation is the session's chat; from the chat or All it is the thread list.
+/// The top row: back to the screen's parent where it has one ([`parent`]), what is shown, and
+/// the session's state.
 fn top(look: &Look<'_>) -> El {
     let tokens = look.tokens;
-    let up = look
-        .drawn()
-        .is_some_and(|kind| kind != PaneKind::Chat || look.child());
-    let does = if up {
-        "Back to the chat"
-    } else {
-        "All sessions"
+    let up = parent(look.hub, look.window);
+    let does = match up {
+        Some(Up::List) => "All sessions",
+        Some(Up::All) => "Back to All",
+        Some(Up::Chat) => "Back to the chat",
+        Some(Up::Group) | None => "All settings",
     };
-    let back = row()
-        .key(format!("{KEY}.back"))
-        .role("button")
-        .label(does)
-        .size(tokens.row, tokens.row)
-        .center()
-        .cursor(Cursor::Pointer)
-        .press(colour(PRESS.of(tokens)))
-        .child(glyph(&BACK, 14.0, tokens.dim))
-        // With nothing kept to go back to, back is a level up: a panel's chat, else the list.
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-            if !retrace(win, tx) {
-                match up {
-                    true => go(win, tx, PaneKind::Chat),
-                    false => screen(win, Screen::Threads),
-                }
-            }
-        });
+    let back = up.map(|_| {
+        row()
+            .key(format!("{KEY}.back"))
+            .role("button")
+            .label(does)
+            .size(tokens.row, tokens.row)
+            .center()
+            .cursor(Cursor::Pointer)
+            .press(colour(PRESS.of(tokens)))
+            .child(glyph(&BACK, 14.0, tokens.dim))
+            .on_press_tx(self::back)
+    });
     let dot = look.dot();
     let said = state(dot);
     let ink = if matches!(dot, Dot::Need | Dot::Ask) {
@@ -422,15 +418,22 @@ fn top(look: &Look<'_>) -> El {
         .center_y()
         .child(thread_dot(tokens, dot, 6.0, false))
         .children((!said.is_empty()).then(|| text(said).font(META).color(colour(ink))));
+    // A top level has no back: its name starts where the list's heading does.
+    let lead = if back.is_none() {
+        tokens.gutter + 4.0
+    } else {
+        0.0
+    };
     row()
         .key(format!("{KEY}.top"))
         .w_full()
         .h(tokens.row)
+        .pl(lead)
         .pr(tokens.gutter + 4.0)
         .gap(2.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
-        .child(back)
+        .children(back)
         .child(named_row(look))
         .child(standing)
 }
@@ -499,7 +502,6 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                     .truncate(),
             )
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                narrow::visit(win);
                 shown::show(win, id.clone());
                 // The grid hears of the session now, not at the next poll, so the panel
                 // opened next is the new session's and not the old one's, still docked.
@@ -525,7 +527,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                 .font(META)
                 .color(colour(tokens.dim)),
         )
-        .on_press(|win: &mut Win| move_to(win, Screen::Threads));
+        .on_press(|win: &mut Win| screen(win, Screen::Threads));
     let list = col()
         .key(format!("{KEY}.sessions"))
         .w_full()
@@ -581,7 +583,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| goto(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
 /// A panel with nothing to show: its name, dimmer. One a far client lacks is not pressed: it
@@ -613,7 +615,7 @@ fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El {
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
         .press(colour(PRESS.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| goto(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -769,23 +771,16 @@ fn swipe(
     if drag.phase != Phase::Up || drag.cancelled() || !far {
         return;
     }
-    // A swipe in from the left is back, as an iPhone's is; with nothing kept, the bar's panel
-    // before this one.
-    if back && retrace(win, tx) {
-        return;
+    // A swipe in from the left does what the back arrow does, and nothing where there is none.
+    if back {
+        return self::back(win, tx);
     }
-    let next = match (at, back) {
-        (None, true) => return go(win, tx, PaneKind::Chat),
-        (Some(0), true) => return screen(win, Screen::Threads),
-        (Some(at), true) => at.checked_sub(1),
-        (Some(at), false) => at.checked_add(1),
-        (None, false) => None,
-    };
-    match next.and_then(|next| order.get(next)) {
-        Some(Some(kind)) if back => go(win, tx, *kind),
-        Some(Some(kind)) => goto(win, tx, *kind),
-        Some(None) if back => screen(win, Screen::All),
-        Some(None) => move_to(win, Screen::All),
+    match at
+        .and_then(|at| at.checked_add(1))
+        .and_then(|next| order.get(next))
+    {
+        Some(Some(kind)) => tab(win, tx, *kind),
+        Some(None) => screen(win, Screen::All),
         None => {}
     }
 }

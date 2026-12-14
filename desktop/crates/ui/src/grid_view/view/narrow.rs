@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, ThreadId, WindowId};
+use yd_core::ids::{PaneId, WindowId};
 use yd_core::msg::{Msg, step};
 
 use super::focused;
@@ -32,69 +32,10 @@ pub struct One {
     /// The safe area and keyboard a scene poses for a picture: top, right, bottom, left, then
     /// the keyboard, in window points. With none the host's own are read.
     pub insets: Option<([f32; 4], f32)>,
-    /// Where the window was before each move, newest last: back goes to the last.
-    pub trail: Vec<Stop>,
+    /// The panel that fills was opened from All, which is then its back; from the bar it has none.
+    pub from_all: bool,
     /// How far the thread list was scrolled, and whether its next layout scrolls back there.
     pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
-}
-
-/// A place a narrow window showed: its screen, the pane that filled it, and the session, none
-/// for New chat.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stop {
-    pub screen: Screen,
-    pub pane: Option<PaneId>,
-    pub thread: Option<ThreadId>,
-}
-
-/// Invariant: the trail keeps this many places, the oldest let go first.
-const TRAIL: usize = 64;
-
-/// Where `window` is now; none for a window that draws a grid.
-pub fn here(hub: &Hub, window: WindowId) -> Option<Stop> {
-    let one = of(hub, window)?;
-    let fresh = crate::shown::fresh(hub, window);
-    let thread = crate::shown::thread(hub, window).filter(|_| !fresh);
-    Some(Stop {
-        screen: one.screen,
-        pane: hub.model.grid.fills(window),
-        thread: thread.map(|thread| thread.id.clone()),
-    })
-}
-
-/// Keeps where the window is before it moves, for back.
-pub fn visit(win: &mut Win) {
-    let Ok(mut hub) = win.hub.try_borrow_mut() else {
-        return;
-    };
-    let Some(stop) = here(&hub, win.window) else {
-        return;
-    };
-    edit(&mut hub, win.window, |one| {
-        if one.trail.last() != Some(&stop) {
-            one.trail.push(stop);
-        }
-        if one.trail.len() > TRAIL {
-            one.trail.remove(0);
-        }
-    });
-}
-
-/// The last place kept that is not where the window is, taken off the trail; none when it is
-/// spent.
-pub fn back_to(win: &mut Win) -> Option<Stop> {
-    let mut hub = win.hub.try_borrow_mut().ok()?;
-    let now = here(&hub, win.window)?;
-    let mut to = None;
-    edit(&mut hub, win.window, |one| {
-        while let Some(stop) = one.trail.pop() {
-            if stop != now {
-                to = Some(stop);
-                break;
-            }
-        }
-    });
-    to
 }
 
 /// Every narrow window. A window with no entry draws a grid.

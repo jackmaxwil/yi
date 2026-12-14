@@ -56,9 +56,8 @@ pub fn init() -> Win {
     Win::new(hub, MAIN)
 }
 
-/// To the thread list from New chat, a move back can return from.
+/// Back to the thread list from New chat, its parent.
 fn home(win: &mut Win) {
-    narrow::visit(win);
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         narrow::edit(&mut hub, win.window, |one| {
             one.list_at.1.set(true);
@@ -68,10 +67,10 @@ fn home(win: &mut Win) {
     shown::start(win);
 }
 
-/// A swipe in from the left edge of New chat is back, as the narrow view's is.
-fn swiped(win: &mut Win, drag: &mut Drag, tx: &mut Tx) {
+/// A swipe in from the left edge of New chat does what its back does.
+fn swiped(win: &mut Win, drag: &mut Drag, _tx: &mut Tx) {
     if drag.phase == Phase::Up && !drag.cancelled() && drag.dx >= SWIPE {
-        compact::back(win, tx);
+        home(win);
     }
 }
 
@@ -79,7 +78,6 @@ fn swiped(win: &mut Win, drag: &mut Drag, tx: &mut Tx) {
 /// names one, and the chat's own buttons.
 fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == NEW {
-        narrow::visit(win);
         match target {
             Target::Thing(place) if place.kind() == Kind::Place => {
                 shown::choose(win, place.id().to_owned());

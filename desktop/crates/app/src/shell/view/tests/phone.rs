@@ -285,33 +285,34 @@ fn swipe(runtime: &mut Runtime<Win>, from: f32, to: f32) {
     rest(runtime);
 }
 
-/// Dies with All still drawn after a swipe in from the left edge when no edge hears a finger.
+/// Dies with a swipe in from the left moving a top level, or with no edge hearing a finger: from
+/// the left a swipe does what the back arrow does, nothing on All or a bar tab and the list from a
+/// chat; from the right it is the bar's next tab.
 #[test]
-fn a_swipe_in_from_an_edge_goes_to_the_bars_next_panel_and_past_chat_to_the_list() -> Check {
+fn a_swipe_in_from_the_left_is_back_and_from_the_right_the_next_tab() -> Check {
     let mut runtime = unframed_at("shell/narrow-all-fed", SIZE)?;
     rest(&mut runtime);
     assert!(live(&runtime, "narrow.all"), "it starts on All");
     swipe(&mut runtime, 2.0, 160.0);
-    assert!(!live(&runtime, "narrow.all"));
-    assert_eq!(filled(&runtime)?, Some(Files), "the panel before All");
+    assert!(live(&runtime, "narrow.all"), "All has no back");
+    tap(&mut runtime, "narrow.bar.chat")?;
     // A finger is in the view's points, as an element's rectangle is.
     let wide = SIZE.0 / runtime.zoom();
     swipe(&mut runtime, wide - 2.0, wide - 160.0);
-    assert!(live(&runtime, "narrow.all"), "and on again to All");
+    assert_eq!(filled(&runtime)?, Some(Changes), "the tab after Chat");
+    swipe(&mut runtime, 2.0, 160.0);
+    assert_eq!(filled(&runtime)?, Some(Changes), "a tab has no back");
+    tap(&mut runtime, "narrow.bar.chat")?;
     swipe(&mut runtime, 100.0, 260.0);
-    assert!(
-        live(&runtime, "narrow.all"),
+    assert_eq!(
+        filled(&runtime)?,
+        Some(Chat),
         "a swipe from the middle is no edge's"
     );
-    for _ in 0..4 {
-        swipe(&mut runtime, 2.0, 160.0);
-    }
-    assert_eq!(filled(&runtime)?, Some(Chat));
-    assert!(live(&runtime, "narrow.bar"));
     swipe(&mut runtime, 2.0, 160.0);
     assert!(
         live(&runtime, "narrow.threads"),
-        "past Chat is the thread list"
+        "a chat's back is the list"
     );
     Ok(())
 }
@@ -755,7 +756,7 @@ fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
 }
 
 /// Dies with no switch in the top row, then with the first session's cells after a switch:
-/// the panel follows the session picked, and back retraces the switch, then the panel.
+/// the panel follows the session picked, and its back is still All, where it was opened.
 #[test]
 fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     let (mut runtime, first, second) = two_sessions()?;
@@ -773,22 +774,11 @@ fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     assert_eq!(title(&runtime)?, FIRST_SAID.1);
     assert!(notebook(&runtime)?.ends_with("2 cells"));
     tap(&mut runtime, "narrow.back")?;
-    assert_eq!(
-        filled(&runtime)?,
-        Some(IPython),
-        "back is the panel before the switch"
-    );
-    assert!(
-        notebook(&runtime)?.ends_with("6 cells"),
-        "the first session's"
-    );
-    tap(&mut runtime, "narrow.back")?;
     assert!(
         live(&runtime, "narrow.all"),
-        "then All, where the panel was opened"
+        "back is All, where the panel was opened"
     );
-    tap(&mut runtime, "narrow.back")?;
-    assert_eq!(filled(&runtime)?, Some(Chat), "then the chat");
+    assert_eq!(title(&runtime)?, FIRST_SAID.1, "in the session switched to");
     Ok(())
 }
 
@@ -924,19 +914,19 @@ fn at(runtime: &Runtime<Win>) -> Result<Place, Box<dyn Error>> {
     Ok((screen, kind, thread.map(|thread| thread.id.clone())))
 }
 
-/// Dies at the first step back that lands somewhere the reader never came from. The routes that
-/// broke it: back from a panel opened from All went to the chat, not All; back from a Settings
-/// group went to the chat, past the list of groups; back to the list put it at its top, not
-/// where it was scrolled to. Each move forward is undone in turn.
+/// Dies at the first screen whose back is not its fixed parent, as an iPhone's is: a chat's is
+/// the session list, whatever was shown before; a panel opened from All goes back to All; a
+/// Settings group to its list; the list, All and the bar's own tabs have no back, and a swipe in
+/// from the left does what the arrow does. The list keeps its scroll when a chat goes back to it.
 #[test]
-fn back_retraces_each_move_and_the_list_keeps_its_place() -> Check {
+fn back_is_each_screens_parent_and_the_list_keeps_its_place() -> Check {
     use narrow::Screen::{All, Pane, Threads};
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
     runtime.update(|win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
             for n in 0..60u64 {
-                let mut thread =
-                    yd_core::reduce::threads::Thread::new(ThreadId::new(format!("many-{n:04}")));
+                let id = ThreadId::new(format!("many-{n:04}"));
+                let mut thread = yd_core::reduce::threads::Thread::new(id);
                 thread.cwd = "/srv/many".to_owned();
                 thread.title = Some(format!("Thread {n}"));
                 thread.last_activity = yd_core::ids::Millis(1_000_000_u64.saturating_sub(n * 1000));
@@ -946,7 +936,8 @@ fn back_retraces_each_move_and_the_list_keeps_its_place() -> Check {
     });
     rest(&mut runtime);
     tap(&mut runtime, "narrow.back")?;
-    assert_eq!(at(&runtime)?.0, Threads, "the list");
+    assert_eq!(at(&runtime)?.0, Threads, "a chat's back is the list");
+    assert!(!live(&runtime, "narrow.back"), "the list has no back");
     let (x, y) = centre(&runtime, "shell.sidebar.scroll")?;
     runtime.wheel_xy(x, y, 0.0, -900.0);
     rest(&mut runtime);
@@ -959,12 +950,24 @@ fn back_retraces_each_move_and_the_list_keeps_its_place() -> Check {
     tap(&mut runtime, row)?;
     let session = (Pane, Some(Chat), Some(ThreadId::new("many-0030")));
     assert_eq!(at(&runtime)?, session);
+
+    // Tabs are not moves: the chat's back is still the list after them.
     tap(&mut runtime, "narrow.bar.all")?;
-    let all = at(&runtime)?;
-    assert_eq!(all.0, All);
+    assert_eq!(at(&runtime)?.0, All);
+    assert!(!live(&runtime, "narrow.back"), "All has no back");
     tap(&mut runtime, "narrow.all.trace")?;
-    let changes = at(&runtime)?;
-    assert_eq!(changes.1, Some(Trace));
+    assert_eq!(at(&runtime)?.1, Some(Trace));
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(
+        at(&runtime)?.0,
+        All,
+        "a panel opened from All goes back to All"
+    );
+    tap(&mut runtime, "narrow.bar.changes")?;
+    assert_eq!(at(&runtime)?.1, Some(Changes));
+    assert!(!live(&runtime, "narrow.back"), "a bar tab has no back");
+    swipe(&mut runtime, 2.0, 160.0);
+    assert_eq!(at(&runtime)?.1, Some(Changes), "nor does a swipe move it");
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.settings")?;
     let shown = runtime.elements();
@@ -974,30 +977,25 @@ fn back_retraces_each_move_and_the_list_keeps_its_place() -> Check {
     let pane = groups.and_then(|e| e.key.clone()).ok_or("no groups")?;
     let pane = pane.trim_end_matches(".groups").to_owned();
     tap(&mut runtime, &format!("{pane}.group.Chat"))?;
-    assert!(
-        live(&runtime, &format!("{pane}.title")),
-        "the group is open"
-    );
-
     tap(&mut runtime, "narrow.back")?;
     assert!(
         live(&runtime, &format!("{pane}.groups")),
-        "back is the list of groups"
+        "a group's back is its list"
     );
     tap(&mut runtime, "narrow.back")?;
     assert_eq!(
         at(&runtime)?.0,
         All,
-        "back is All, where Settings was opened"
+        "Settings opened from All goes back to All"
     );
-    tap(&mut runtime, "narrow.back")?;
-    assert_eq!(at(&runtime)?, changes, "back is Trace");
-    tap(&mut runtime, "narrow.back")?;
-    assert_eq!(at(&runtime)?.0, All, "back is All, where Trace was opened");
-    tap(&mut runtime, "narrow.back")?;
-    assert_eq!(at(&runtime)?, session, "back is the session's chat");
-    tap(&mut runtime, "narrow.back")?;
-    assert_eq!(at(&runtime)?.0, Threads, "back is the list");
+    tap(&mut runtime, "narrow.bar.chat")?;
+    assert_eq!(at(&runtime)?, session);
+    swipe(&mut runtime, 2.0, 160.0);
+    assert_eq!(
+        at(&runtime)?.0,
+        Threads,
+        "a swipe does what the chat's back does"
+    );
     let again = top(&runtime).ok_or("the list is not where it was")?;
     assert!(
         (again - scrolled).abs() < 1.0,

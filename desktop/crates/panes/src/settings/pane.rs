@@ -21,7 +21,7 @@ use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{self, PANE_ALWAYS, PANE_NEVER, SETTING_COPY, SETTING_RESET};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{CommandId, PaneId, SettingKey};
+use yd_core::ids::{CommandId, PaneId, SettingKey, WindowId};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::{Msg, step};
@@ -364,17 +364,22 @@ fn narrow(pane: &PaneCx<'_>) -> bool {
     window.is_some_and(|window| yd_ui::grid_view::view::narrow::of(pane.hub, window).is_some())
 }
 
-/// Closes the group or search a narrow window's Settings has open, back to its list of groups;
-/// false when it shows the list, or does not fill the window.
+/// The Settings pane that fills a narrow window with a group or a search open, whose back is its
+/// list of groups.
+pub fn open_group(hub: &Hub, window: WindowId) -> Option<PaneId> {
+    let pane = hub.model.grid.fills(window)?;
+    let kind = hub.model.grid.kind(pane)?;
+    let one = yd_ui::grid_view::view::narrow::of(hub, window)?;
+    let shown = one.screen == yd_ui::grid_view::view::narrow::Screen::Pane;
+    let state = hub.panes.get::<State>(Some(pane))?;
+    let open = state.group.is_some() || !state.search.trim().is_empty();
+    (kind == PaneKind::Settings && shown && open).then_some(pane)
+}
+
+/// Closes the group or search [`open_group`] finds, back to the list of groups; false for none.
 pub fn close_group(win: &mut Win) -> bool {
-    let pane = win.hub.try_borrow().ok().and_then(|hub| {
-        let pane = hub.model.grid.fills(win.window)?;
-        let kind = hub.model.grid.kind(pane)?;
-        let narrow = yd_ui::grid_view::view::narrow::of(&hub, win.window).is_some();
-        let state = hub.panes.get::<State>(Some(pane))?;
-        let open = state.group.is_some() || !state.search.trim().is_empty();
-        (kind == PaneKind::Settings && narrow && open).then_some(pane)
-    });
+    let pane = win.hub.try_borrow().ok();
+    let pane = pane.and_then(|hub| open_group(&hub, win.window));
     let Some(pane) = pane else {
         return false;
     };

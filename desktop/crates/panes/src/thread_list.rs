@@ -223,7 +223,6 @@ fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
         .hover(colour(HOVER_QUIET.of(tokens)))
         .on_hover_change(move |win: &mut Win, inside, _: &mut Tx| hover(win, &over, inside))
         .on_press(move |win: &mut Win| {
-            narrow::visit(win);
             show(win, id.clone());
             narrow::opened(win);
         });
