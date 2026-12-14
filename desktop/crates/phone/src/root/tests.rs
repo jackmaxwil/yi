@@ -86,6 +86,15 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
             .find(|(_, (received, frame))| !received && frame["method"].as_str() == method);
         // A call the recorded client never made, such as the list poll, gets no answer.
         let Some((found, (_, recorded))) = next else {
+            if method == Some("_yi/push_register") {
+                heard.send(asked.clone()).ok();
+                let refused = asked["params"]["token"] == "dead";
+                let said = serde_json::json!({"code": -32602, "message": "no longer paired"});
+                let mut frame = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"]});
+                frame[if refused { "error" } else { "result" }] =
+                    if refused { said } else { serde_json::json!({}) };
+                writeln!(to, "{frame}").ok()?;
+            }
             continue;
         };
         heard.send(asked.clone()).ok();
@@ -107,32 +116,48 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
 
 pub(crate) struct Phone {
     pub(crate) runtime: Runtime<Win>,
-    heard: Receiver<Value>,
+    pub(crate) heard: Receiver<Value>,
 }
 
 impl Phone {
-    fn start(recording: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start(recording: &str) -> Result<Self, Box<dyn Error>> {
         Self::start_on(recording, None)
     }
 
     /// The recording played by a host named `far`, another machine, or this one.
-    fn start_on(recording: &str, far: Option<&'static str>) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn start_on(
+        recording: &str,
+        far: Option<&'static str>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+        runtime.set_safe_area(INSETS);
+        let heard = channel().1;
+        let mut phone = Self { runtime, heard };
+        phone.join_on(recording, far)?;
+        phone.answer(Ok(()))?;
+        Ok(phone)
+    }
+
+    /// Joins the recorded host over a new connection, as picking a host does.
+    pub(crate) fn join(&mut self, recording: &str) -> Result<(), Box<dyn Error>> {
+        self.join_on(recording, None)
+    }
+
+    fn join_on(
+        &mut self,
+        recording: &str,
+        far: Option<&'static str>,
+    ) -> Result<(), Box<dyn Error>> {
         let rows = recording.lines().map(|line| {
             let row: Value = serde_json::from_str(line)?;
             Ok((row["dir"] == "recv", row["frame"].clone()))
         });
         let rows = rows.collect::<Result<Vec<_>, serde_json::Error>>()?;
         let (heard, said) = channel();
-        let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
-        runtime.set_safe_area(INSETS);
+        self.heard = said;
         let link = Box::new(Recorded { rows, heard, far });
-        start::connect(&mut runtime.state, link, Arc::new(|| {}));
-        let mut phone = Self {
-            runtime,
-            heard: said,
-        };
-        phone.answer(Ok(()))?;
-        Ok(phone)
+        start::connect(&mut self.runtime.state, link, Arc::new(|| {}));
+        Ok(())
     }
 
     /// The app at phone size, joined to nothing, past the face check.
@@ -147,7 +172,7 @@ impl Phone {
     }
 
     /// Answers the face check the app has up, as the system would.
-    fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
+    pub(crate) fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
         self.frame();
         self.runtime.resolve_user_presence(said)?;
         self.frame();
@@ -155,7 +180,7 @@ impl Phone {
     }
 
     /// The app goes to the background and comes back.
-    fn away(&mut self) {
+    pub(crate) fn away(&mut self) {
         self.runtime.set_live_visible(false);
         self.frame();
         lock::age(&mut self.runtime.state, lock::GRACE);

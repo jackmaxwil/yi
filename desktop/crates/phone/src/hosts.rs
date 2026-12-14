@@ -19,7 +19,7 @@ use yd_ui::win::{Field, Hub, Win};
 use yi_types::pairing::{NoiseKey, PairHello, PairLink, PairingCode};
 
 use crate::link::{self, KeySource, Keys, NoiseLink, Refusal};
-use crate::{cache, root, start};
+use crate::{cache, push, root, start};
 
 #[cfg(test)]
 mod tests;
@@ -44,6 +44,9 @@ const HELP: &str = "On the host, run `yi daemon pair` and point the Camera at th
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     pub name: String,
+    /// The name the host gave itself when it paired. `name` is the row's: a second host that
+    /// called itself the same is renamed beside it, and a push names the host by this one.
+    pub hello: String,
     pub key: NoiseKey,
     pub relay: String,
 }
@@ -58,11 +61,10 @@ pub fn load(dir: &Path) -> Vec<Host> {
         .unwrap_or_default();
     let rows = doc["hosts"].as_array().into_iter().flatten();
     let host = |row: &Value| {
+        let name = row["name"].as_str().filter(|name| !name.is_empty())?;
         Some(Host {
-            name: row["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())?
-                .to_owned(),
+            name: name.to_owned(),
+            hello: row["hello"].as_str().unwrap_or(name).to_owned(),
             key: NoiseKey::parse(row["key"].as_str()?).ok()?,
             relay: row["relay"].as_str()?.to_owned(),
         })
@@ -73,7 +75,7 @@ pub fn load(dir: &Path) -> Vec<Host> {
 /// Writes the list whole: a crash leaves the old file or the new one, never half of one.
 pub fn save(dir: &Path, hosts: &[Host]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let row = |host: &Host| json!({"name": host.name, "key": host.key.hex(), "relay": host.relay});
+    let row = |host: &Host| json!({"name": host.name, "hello": host.hello, "key": host.key.hex(), "relay": host.relay});
     let rows: Vec<Value> = hosts.iter().map(row).collect();
     let staging = dir.join(".hosts.json.tmp");
     let mut file = File::create(&staging)?;
@@ -230,7 +232,30 @@ fn join(win: &mut Win, host: &Host) {
     });
 }
 
-fn pick(win: &mut Win, name: &str) {
+/// The hosts this device is paired with.
+pub(crate) fn paired(win: &Win) -> Vec<Host> {
+    held(win)
+        .map(|state| state.hosts.clone())
+        .unwrap_or_default()
+}
+
+/// The name of the host the window is joined to.
+pub(crate) fn joined(win: &Win) -> Option<String> {
+    held(win).and_then(|state| state.joined.clone())
+}
+
+/// Puts `why` where a person reads a refusal: over the threads, on the Hosts screen.
+pub(crate) fn refuse(win: &mut Win, why: String) {
+    show(win, Screen::List);
+    say(win, why);
+}
+
+/// Keeps `why` for the Hosts screen to show, without opening it.
+pub(crate) fn say(win: &mut Win, why: String) {
+    edit(win, |state| state.said = Some(why));
+}
+
+pub(crate) fn pick(win: &mut Win, name: &str) {
     let found = held(win).and_then(|state| state.hosts.iter().find(|host| host.name == name));
     if let Some(host) = found.cloned() {
         join(win, &host);
@@ -239,7 +264,11 @@ fn pick(win: &mut Win, name: &str) {
 
 /// Drops `name` from the list and its saved view; the host itself still holds this device's
 /// key until `yi daemon unpair` there.
-fn forget(win: &mut Win, name: &str) {
+pub(crate) fn forget(win: &mut Win, name: &str) {
+    let key = held(win).and_then(|state| state.hosts.iter().find(|host| host.name == name));
+    if let Some(key) = key.map(|host| host.key) {
+        push::forgot(win, &key);
+    }
     let left = edit(win, |state| {
         state.hosts.retain(|host| host.name != name);
         let was_joined = state.joined.as_deref() == Some(name);
@@ -266,7 +295,7 @@ fn forget(win: &mut Win, name: &str) {
     }
 }
 
-fn show(win: &mut Win, screen: Screen) {
+pub(crate) fn show(win: &mut Win, screen: Screen) {
     edit(win, |state| {
         state.screen = screen;
         state.said = None;
@@ -317,8 +346,13 @@ fn pair_under(win: &mut Win, relay: String, code: PairingCode, link: Option<Pair
         let work = move || {
             let paired = keys().and_then(|keys| {
                 let (them, key) = link::pair(&relay, &code, &keys, &hello(&keys))?;
-                let name = them.name;
-                Ok(Host { name, key, relay })
+                let (name, hello) = (them.name.clone(), them.name);
+                Ok(Host {
+                    name,
+                    hello,
+                    key,
+                    relay,
+                })
             });
             done.send(paired).ok();
             wake();
@@ -386,6 +420,8 @@ fn keep(win: &mut Win, host: Host) {
     });
     if let Some(host) = host {
         win.edits.remove(&CODE);
+        // A host paired again is a new row: the token the old one was given is forgotten.
+        push::forgot(win, &host.key);
         join(win, &host);
     }
 }

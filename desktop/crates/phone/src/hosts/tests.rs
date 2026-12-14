@@ -23,6 +23,7 @@ fn forge(relay: &str) -> Result<(Host, Keys), String> {
     let theirs = Keys::make()?;
     let host = Host {
         name: "forge".to_owned(),
+        hello: "forge".to_owned(),
         key: theirs.public,
         relay: relay.to_owned(),
     };
@@ -235,6 +236,7 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
     };
     let other = Host {
         name: "studio".to_owned(),
+        hello: "studio".to_owned(),
         key: Keys::make()?.public,
         relay,
     };
@@ -278,6 +280,31 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
 
 fn wire_id(host: &Host) -> String {
     yi_types::pairing_wire::host_rendezvous(&host.key)
+}
+
+#[test]
+fn pairing_a_listed_host_again_forgets_the_token_it_was_given() -> Check {
+    let (host, _) = forge("relay.example:7421")?;
+    let mut phone = Phone::bare()?;
+    let (done, pairing) = std::sync::mpsc::channel();
+    done.send(Ok(host.clone()))?;
+    phone.runtime.update(|win, _| {
+        edit(win, |state| {
+            state.hosts = vec![host.clone()];
+            state.pairing = Some((pairing, None));
+        });
+        crate::push::given(win, &host.key, Some("ab"));
+        assert!(
+            crate::push::given(win, &host.key, None),
+            "the setup gave nothing"
+        );
+        assert!(poll(win), "the pairing did not land");
+        assert!(
+            !crate::push::given(win, &host.key, None),
+            "the old row's token stayed"
+        );
+    });
+    Ok(())
 }
 
 /// Dies when a square code's link pairs without a tap, is hidden by the host the start joins,

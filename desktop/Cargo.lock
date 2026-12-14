@@ -5346,6 +5346,7 @@ dependencies = [
  "rand_core",
  "rune",
  "rune-kit",
+ "rune-notify",
  "serde_json",
  "sha2",
  "snow",
