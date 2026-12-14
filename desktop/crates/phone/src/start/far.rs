@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, FeedStatus, SourceCmd, WEB};
+use yd_core::feed::{
+    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, WEB,
+};
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::pane::PaneKind;
@@ -26,7 +28,7 @@ use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
-use yd_core::wire::request::{BRANCH_DIFF, BranchDiff, READ};
+use yd_core::wire::request::{BRANCH_DIFF, BranchDiff, FoldersResult, READ};
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 use yd_ui::screen::surface::Screen;
 
@@ -50,6 +52,7 @@ pub fn source(feed: FeedId) -> Option<Source> {
         CONTAINERS => Some(host::containers),
         DAEMONS => Some(host::daemons),
         LOGS => Some(host::logs),
+        FOLDERS => Some(folders),
         feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
@@ -261,6 +264,66 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The folders in one folder of the host, its home for an empty path: New chat's browser, asked
+/// before any session exists, so no session names the call. Only the newest of queued asks is read.
+pub fn folders(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
+    while let Ok(first) = cmds.recv() {
+        let asks = std::iter::once(first).chain(cmds.try_iter());
+        let Some(at) = asks
+            .filter_map(|ask| match ask {
+                SourceCmd::Root(at) => Some(at),
+                _ => None,
+            })
+            .last()
+        else {
+            continue;
+        };
+        let asked = match at.to_str() {
+            Some("") | None => json!({}),
+            Some(path) => json!({"path": path}),
+        };
+        let answer = host.asker.send(yd_core::wire::request::FOLDERS, asked);
+        let listed = match answer.and_then(|pending| pending.wait(until())) {
+            Ok(answer) => answer,
+            Err(why) => {
+                // Incident: a daemon older than the call hands a call with no session to a
+                // session, and answers "unknown sessionId" where "unknown method" was meant.
+                let why = match why {
+                    Refusal::Server { message, .. } if message == "unknown sessionId" => {
+                        Refusal::Server {
+                            code: UNKNOWN_METHOD,
+                            message,
+                        }
+                    }
+                    why => why,
+                };
+                // The folder asked stays named, so a folder that cannot be read still has a way up.
+                let named = at.to_str().filter(|path| !path.is_empty());
+                let kept = named.map(|path| Row::new("at").text("path", path));
+                out.send(FeedEvent::Reset(kept.into_iter().collect()))?;
+                refused(host, &out, &why)?;
+                continue;
+            }
+        };
+        match serde_json::from_value::<FoldersResult>(listed) {
+            Ok(listed) => out.send(FeedEvent::Reset(listing(&listed)))?,
+            Err(why) => failed(&out, &format!("the host's folders did not read: {why}"))?,
+        }
+    }
+    Ok(())
+}
+
+/// The `at` row, the folder listed and how many the host left out, then `folder:<name>` rows.
+fn listing(listed: &FoldersResult) -> Vec<Row> {
+    let mut at = Row::new("at").text("path", &listed.path);
+    if let Some(more) = listed.more {
+        at = at.text("more", more.to_string());
+    }
+    let names = listed.folders.iter();
+    let rows = names.map(|name| Row::new(["folder:", name].concat()).text("name", name));
+    std::iter::once(at).chain(rows).collect()
 }
 
 /// `path` as an address the host's resolver reads, relative to the session's folder.

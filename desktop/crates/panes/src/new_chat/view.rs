@@ -228,10 +228,15 @@ fn card(tokens: &Tokens, waiting: &Waiting) -> El {
         )
 }
 
+/// The machine New chat's folders are on when it is not this one: a far host, or a phone's Mac.
+fn elsewhere(model: &Model) -> Option<&str> {
+    model.wire.host.as_deref().or(model.wire.far.as_deref())
+}
+
 /// The folders a new thread may start in, newest first, at most [`MAX_RECENT`]: known, then
 /// listed. A missing folder is dropped on this machine only; a far host's are never here.
 pub fn recent(hub: &Hub) -> Vec<String> {
-    let far = hub.model.wire.far.is_some();
+    let far = elsewhere(&hub.model).is_some();
     let known = hub.model.settings.projects().into_iter();
     let listed = hub.model.wire.listed();
     let mut listed: Vec<&Thread> = listed.into_iter().collect();
@@ -264,13 +269,13 @@ pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
     // The folder the app was launched in is this machine's, and a far host has no such folder.
     let started = || {
         let launched = hub.panes.get::<StartedIn>(None).and_then(|s| s.0.clone());
-        launched.filter(|_| hub.model.wire.far.is_none())
+        launched.filter(|_| elsewhere(&hub.model).is_none())
     };
     let recent = || recent(hub).into_iter().next();
     let home = || {
         std::env::var("HOME")
             .ok()
-            .filter(|_| hub.model.wire.far.is_none())
+            .filter(|_| elsewhere(&hub.model).is_none())
     };
     chosen
         .or_else(shown)
@@ -309,7 +314,7 @@ pub fn forget_gone(win: &Win, now: f64) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
-    if hub.model.wire.far.is_some() {
+    if elsewhere(&hub.model).is_some() {
         return;
     }
     let projects = hub.model.settings.projects();
@@ -381,7 +386,7 @@ fn projects(win: &mut Win, tx: &mut Tx) {
     };
     let current = folder(&hub, win.window);
     let recent = recent(&hub);
-    let far = hub.model.wire.far.clone();
+    let far = elsewhere(&hub.model).map(str::to_owned);
     drop(hub);
     let items = recent.iter().map(|folder| {
         let item = PopupItem::new(folder.clone(), name(folder));
@@ -421,7 +426,7 @@ struct Typing(bool);
 fn far_host(win: &Win) -> bool {
     win.hub
         .try_borrow()
-        .is_ok_and(|hub| hub.model.wire.far.is_some())
+        .is_ok_and(|hub| elsewhere(&hub.model).is_some())
 }
 
 fn set_typing(win: &Win, on: bool) {
@@ -432,9 +437,10 @@ fn set_typing(win: &Win, on: bool) {
     }
 }
 
-fn typing(win: &mut Win, tx: &mut Tx) {
+/// "Another folder" on a far host: its folders, from its home, and the field a path is typed in.
+fn typing(win: &mut Win, _: &mut Tx) {
     set_typing(win, true);
-    tx.focus_when_shown(HOST_FOLDER, false);
+    super::browse::open(win, "");
 }
 
 /// The typed folder on the host: New chat starts there, as a pick from the menu does.
@@ -480,7 +486,7 @@ pub fn need_folder(win: &mut Win) {
         .hub
         .try_borrow()
         .ok()
-        .and_then(|hub| hub.model.wire.far.clone())
+        .and_then(|hub| elsewhere(&hub.model).map(str::to_owned))
     {
         Some(host) => format!("Pick a folder on {host} first"),
         None => "Pick a folder first".to_owned(),
@@ -493,7 +499,9 @@ fn branch(model: &Model) -> Option<String> {
     let table = model.tables.get(CHANGES)?;
     let repo: &Row = table.find(&RowId::new("repo"))?;
     let name = repo.words("base").or_else(|| repo.words("branch"))?;
-    Some(line(name, 60))
+    // Incident: a phone's host names its base by commit, and the chip read "on branch 629762f0".
+    let commit = name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit());
+    (!commit).then(|| line(name, 60))
 }
 
 /// The repository's checkouts a new thread can work in, `(branch, path)`, as git lists them.
@@ -602,7 +610,7 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let findings = model.tables.get(FINDINGS).map_or(0, |t| t.len());
     // A far host's folders are typed: the field stands where the chip cannot, and beside it once
     // "Another folder" asked for it.
-    let far = model.wire.far.as_deref();
+    let far = elsewhere(model);
     let asked = hub.panes.get::<Typing>(None).is_some_and(|typing| typing.0);
     let ask = folder.is_empty() || asked;
     let context = row()
@@ -621,10 +629,20 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
             far.filter(|_| ask)
                 .map(|host| host_folder(win, tokens, host)),
         )
+        .children(far.filter(|_| ask && !asked).map(|host| {
+            chip(tokens, &format!("Browse {host}"), false)
+                .key(super::browse::OPEN)
+                .cursor(Cursor::Pointer)
+                .on_press_tx(typing)
+        }))
         .children(branch(model).map(|base| {
             let on = picked(model, &folder).map_or(base, |(branch, _)| line(&branch, 60));
             let menu = !checkouts(model).is_empty();
-            let chip = chip(tokens, &format!("on branch {on}"), menu).key(BRANCH);
+            let label = match on.as_str() {
+                "(detached)" => "detached head".to_owned(),
+                on => format!("on branch {on}"),
+            };
+            let chip = chip(tokens, &label, menu).key(BRANCH);
             if menu {
                 chip.on_press_tx(branches)
             } else {
@@ -667,6 +685,10 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
                 .wrap()
         }))
         .child(context)
+        .children(
+            far.filter(|_| asked)
+                .map(|host| super::browse::view(model, tokens, host, pick)),
+        )
         .children((!cards.is_empty()).then(|| section(tokens, "Pick up where you left off")))
         .children((!cards.is_empty()).then(|| {
             el().w_full()

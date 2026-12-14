@@ -38,6 +38,9 @@ pub struct Wire {
     /// The host the link reaches when it is another machine, as [`crate::wire::client::Link::far`]
     /// names it; none for this machine's own daemon.
     pub far: Option<String>,
+    /// The machine the sessions run on when it is not the one this app runs on: a far host, or
+    /// the Mac a phone joined. Its folders are named and typed here, never looked for.
+    pub host: Option<String>,
     /// The panels a host fills for an app that reads nothing itself, a phone's far sources; none
     /// for an app that reads its own.
     pub served: Option<Vec<crate::pane::PaneKind>>,

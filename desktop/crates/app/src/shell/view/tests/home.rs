@@ -227,6 +227,34 @@ fn last(lines: &RefCell<Vec<String>>, method: &str) -> Option<String> {
     lines.iter().rev().find(|l| l.contains(method)).cloned()
 }
 
+/// Showed "on branch 629762f0": a base named only by its commit, as a phone's host sends it,
+/// names no branch, and a detached head says so.
+#[test]
+fn new_chats_branch_chip_never_shows_a_bare_commit() -> Check {
+    let mut runtime = runtime("shell/new-chat")?;
+    let repo = |cells: &[(&str, &str)]| {
+        let row = cells
+            .iter()
+            .fold(yd_core::row::Row::new("repo"), |row, (k, v)| {
+                row.text(k, *v)
+            });
+        let up = yd_core::feed::FeedEvent::Upsert(row);
+        move |win: &mut Win, _: &mut rune::Tx| {
+            yd_ui::win::dispatch(
+                win,
+                yd_core::msg::Msg::Feed(yd_core::feed::CHANGES, up.clone()),
+            );
+        }
+    };
+    runtime.update(repo(&[("base", "629762f0")]));
+    rest(&mut runtime);
+    assert!(!live(&runtime, BRANCH), "a commit is not a branch");
+    runtime.update(repo(&[("branch", "(detached)")]));
+    rest(&mut runtime);
+    assert_eq!(row_text(&runtime.elements(), BRANCH)?, "detached head");
+    Ok(())
+}
+
 /// Dies with the branch chip a plain label, or a pick that leaves the thread in a checkout of
 /// its own: the thread works in the picked checkout, on its branch, and claims no other.
 #[test]

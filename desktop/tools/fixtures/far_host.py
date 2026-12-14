@@ -84,21 +84,7 @@ def record(work, name, path):
     server = daily.serve(work / name, home, home / "yi.sock", ["--confirm"])
     log = []
     try:
-        wire = daily.Wire.__new__(daily.Wire)
-        frame, send = daily.Wire.frame, daily.Wire.send
-
-        def logged_frame(deadline):
-            got = frame(wire, deadline)
-            log.append({"dir": "recv", "frame": got})
-            return got
-
-        def logged_send(method, params):
-            n = send(wire, method, params)
-            log.append({"dir": "send", "frame": {"jsonrpc": "2.0", "id": n, "method": method, "params": params}})
-            return n
-
-        wire.frame, wire.send = logged_frame, logged_send
-        wire.__init__(home / "yi.sock")
+        wire = daily.LoggedWire(home / "yi.sock", log)
         session = wire.request("session/new", {"cwd": str(folder), "mcpServers": []})["sessionId"]
         size = len(LOG.encode())
         read(wire, session, "log://worker")

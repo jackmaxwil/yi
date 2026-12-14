@@ -111,6 +111,8 @@ pub const PTY: &str = yi_types::acp_pty::PTY_METHOD;
 /// What the refusal of an open says when the host no longer runs that shell.
 pub const PTY_ENDED: &str = yi_types::acp_pty::PTY_ENDED;
 pub use yi_types::lane::BranchDiff;
+pub const FOLDERS: &str = yi_types::workspace::FOLDERS_METHOD;
+pub use yi_types::workspace::FoldersResult;
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})
