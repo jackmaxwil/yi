@@ -6,11 +6,13 @@ use rune::{
 };
 use std::io::Write;
 
+use yd_core::command::table::Run;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{PaneId, SettingKey, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::step::commands::NEW;
 use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::settings::store::SettingsMsg;
@@ -23,6 +25,7 @@ use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::label::section;
 use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
+use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
 use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
@@ -154,6 +157,10 @@ impl Look<'_> {
 /// Shows the panel of `kind`, which fills the window and takes its place in the bar. With no
 /// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    // New chat is drawn over the narrow view: a panel pressed there leaves it to be seen.
+    if kind != PaneKind::Chat {
+        shown::leave(win);
+    }
     record(win, kind);
     let about = win.hub.try_borrow().ok().and_then(|hub| {
         let grid = &hub.model.grid;
@@ -173,10 +180,89 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
         }
     }
     screen(win, Screen::Pane);
+    if kind == PaneKind::Terminal {
+        let listed = win
+            .hub
+            .try_borrow()
+            .map(|hub| hub.model.grid.listed(win.window));
+        let terminals = listed
+            .into_iter()
+            .flatten()
+            .filter(|e| e.kind == PaneKind::Terminal);
+        for pane in terminals.map(|entry| entry.pane).collect::<Vec<_>>() {
+            crate::terminal::pane::revive(win, pane);
+        }
+    }
 }
 
 fn screen(win: &mut Win, to: Screen) {
-    narrow::change(win, |one| (one.screen, one.switching) = (to, false));
+    narrow::change(win, |one| {
+        // The list is drawn again from nothing: its first layout puts it where it was.
+        if to == Screen::Threads && one.screen != Screen::Threads {
+            one.list_at.1.set(true);
+        }
+        (one.screen, one.switching) = (to, false);
+    });
+}
+
+/// A panel picked from All, which is then its back.
+fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    go(win, tx, kind);
+    narrow::change(win, |one| one.from_all = true);
+}
+
+/// A bar tab: a top level, with no back.
+fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    go(win, tx, kind);
+    narrow::change(win, |one| one.from_all = false);
+}
+
+/// Where a screen's back goes: its fixed parent, as an iPhone's does, never where the reader
+/// was before. Tabs are not moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Up {
+    /// A chat's: the session list.
+    List,
+    /// A panel opened from All.
+    All,
+    /// A child agent's conversation: its parent's chat.
+    Chat,
+    /// An open Settings group: its list.
+    Group,
+}
+
+/// The parent of what `window` shows; none for a top level: the list, All and the bar's tabs.
+fn parent(hub: &Hub, window: WindowId) -> Option<Up> {
+    if crate::settings::pane::open_group(hub, window).is_some() {
+        return Some(Up::Group);
+    }
+    let one = narrow::of(hub, window)?;
+    let grid = &hub.model.grid;
+    let pane = grid.fills(window).filter(|_| one.screen == Screen::Pane)?;
+    match grid.kind(pane)? {
+        PaneKind::Chat if of_child(hub, pane) => Some(Up::Chat),
+        PaneKind::Chat => Some(Up::List),
+        _ if one.from_all => Some(Up::All),
+        _ => None,
+    }
+}
+
+/// Goes to the parent of what the window shows, if it has one.
+fn back(win: &mut Win, tx: &mut Tx) {
+    let up = win
+        .hub
+        .try_borrow()
+        .ok()
+        .and_then(|hub| parent(&hub, win.window));
+    match up {
+        Some(Up::Group) => {
+            crate::settings::pane::close_group(win);
+        }
+        Some(Up::List) => screen(win, Screen::Threads),
+        Some(Up::All) => screen(win, Screen::All),
+        Some(Up::Chat) => go(win, tx, PaneKind::Chat),
+        None => {}
+    }
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.
@@ -229,7 +315,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         lit == Some(PaneKind::Chat),
         waits.then_some(tokens.need),
     )
-    .on_press_tx(|win: &mut Win, tx: &mut Tx| go(win, tx, PaneKind::Chat));
+    .on_press_tx(|win: &mut Win, tx: &mut Tx| tab(win, tx, PaneKind::Chat));
     let slots = look.slots();
     let middle = slots.iter().map(|kind| {
         let kind = *kind;
@@ -241,7 +327,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
             lit == Some(kind),
             dot,
         )
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| tab(win, tx, kind))
     });
     // All carries a dot for news the bar has no button for.
     let outside = |kind: &&PaneKind| !slots.contains(*kind) && **kind != PaneKind::Chat;
@@ -251,8 +337,10 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         .any(|kind| look.news(*kind));
     let on_all = look.kept.screen == Screen::All;
     let dot = (news && !on_all).then_some(tokens.accent);
-    let all = bar_button(look, ("all", "All"), &ALL, on_all, dot)
-        .on_press(|win: &mut Win| screen(win, Screen::All));
+    let all = bar_button(look, ("all", "All"), &ALL, on_all, dot).on_press(|win: &mut Win| {
+        shown::leave(win);
+        screen(win, Screen::All);
+    });
     col()
         .key(format!("{KEY}.bar"))
         .role("tablist")
@@ -277,7 +365,7 @@ fn title(look: &Look<'_>) -> String {
     if let Some(kind) = look.drawn().filter(|kind| kind.wide()) {
         return kind.title().to_owned();
     }
-    let own = look.thread.map(named);
+    let own = look.thread.map(|thread| look.hub.model.wire.name(thread));
     let child = look
         .pane
         .filter(|_| look.child() && look.kept.screen == Screen::Pane);
@@ -292,7 +380,7 @@ fn title(look: &Look<'_>) -> String {
             .active()
             .map(|tab| tab.title.clone())
     });
-    named.unwrap_or_else(|| own.unwrap_or("Yi").to_owned())
+    named.or(own).unwrap_or_else(|| "Yi".to_owned())
 }
 
 /// The session's state in a word, for the right of the top row. Idle says nothing.
@@ -307,36 +395,29 @@ fn state(dot: Dot) -> &'static str {
     }
 }
 
-/// A session's name: its title, else its id.
-fn named(thread: &Thread) -> &str {
-    thread.title.as_deref().unwrap_or(thread.id.as_str())
-}
-
-/// The top row: back, what is shown, and the session's state. Back from a panel or a child
-/// agent's conversation is the session's chat; from the chat or All it is the thread list.
+/// The top row: back to the screen's parent where it has one ([`parent`]), what is shown, and
+/// the session's state.
 fn top(look: &Look<'_>) -> El {
     let tokens = look.tokens;
-    let up = look
-        .drawn()
-        .is_some_and(|kind| kind != PaneKind::Chat || look.child());
-    let does = if up {
-        "Back to the chat"
-    } else {
-        "All sessions"
+    let up = parent(look.hub, look.window);
+    let does = match up {
+        Some(Up::List) => "All sessions",
+        Some(Up::All) => "Back to All",
+        Some(Up::Chat) => "Back to the chat",
+        Some(Up::Group) | None => "All settings",
     };
-    let back = row()
-        .key(format!("{KEY}.back"))
-        .role("button")
-        .label(does)
-        .size(tokens.row, tokens.row)
-        .center()
-        .cursor(Cursor::Pointer)
-        .press(colour(PRESS.of(tokens)))
-        .child(glyph(&BACK, 14.0, tokens.dim))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| match up {
-            true => go(win, tx, PaneKind::Chat),
-            false => screen(win, Screen::Threads),
-        });
+    let back = up.map(|_| {
+        row()
+            .key(format!("{KEY}.back"))
+            .role("button")
+            .label(does)
+            .size(tokens.row, tokens.row)
+            .center()
+            .cursor(Cursor::Pointer)
+            .press(colour(PRESS.of(tokens)))
+            .child(glyph(&BACK, 14.0, tokens.dim))
+            .on_press_tx(self::back)
+    });
     let dot = look.dot();
     let said = state(dot);
     let ink = if matches!(dot, Dot::Need | Dot::Ask) {
@@ -350,15 +431,22 @@ fn top(look: &Look<'_>) -> El {
         .center_y()
         .child(thread_dot(tokens, dot, 6.0, false))
         .children((!said.is_empty()).then(|| text(said).font(META).color(colour(ink))));
+    // A top level has no back: its name starts where the list's heading does.
+    let lead = if back.is_none() {
+        tokens.gutter + 4.0
+    } else {
+        0.0
+    };
     row()
         .key(format!("{KEY}.top"))
         .w_full()
         .h(tokens.row)
+        .pl(lead)
         .pr(tokens.gutter + 4.0)
         .gap(2.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
-        .child(back)
+        .children(back)
         .child(named_row(look))
         .child(standing)
 }
@@ -406,7 +494,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
         row()
             .key(format!("{KEY}.sessions.{}", id.as_str()))
             .role("button")
-            .label(named(thread).to_owned())
+            .label(wire.name(thread))
             .w_full()
             .h(tokens.row)
             .px(tokens.gutter + 4.0)
@@ -421,7 +509,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                 false,
             ))
             .child(
-                text(named(thread).to_owned())
+                text(wire.name(thread))
                     .font(BODY)
                     .color(colour(ink))
                     .truncate(),
@@ -508,7 +596,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
 /// A panel with nothing to show: its name, dimmer. One a far client lacks is not pressed: it
@@ -540,7 +628,7 @@ fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El {
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
         .press(colour(PRESS.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -569,11 +657,18 @@ fn all(look: &Look<'_>) -> El {
         .iter()
         .partition(|kind| has::shows(look.hub, look.window, **kind));
     let tiles = pairs(live.iter().map(|kind| tile(look, *kind)).collect(), 8.0);
+    let fresh = new_chat(tokens, format!("{KEY}.all.new"), Some("New chat"));
+    let fresh = fresh
+        .w_full()
+        .justify_start()
+        .px(9.0)
+        .fill(colour(SOFT.of(tokens)));
     let mut list = col()
         .w_full()
         .px(tokens.gutter + 4.0)
         .py(10.0)
         .gap(8.0)
+        .child(fresh)
         .children(tiles);
     let empty: Vec<El> = rest
         .iter()
@@ -613,17 +708,47 @@ fn all(look: &Look<'_>) -> El {
         .child(list)
 }
 
-/// The thread list, the narrow window's home: a heading, then every session.
+/// Opens New chat, as the list's New row does: the window's app says where.
+fn compose(win: &mut Win, tx: &mut Tx) {
+    command_box::run(win, tx, Run::new(NEW));
+}
+
+/// New chat as a button a row tall, keyed `key`: a plus, and `words` when there are any.
+fn new_chat(tokens: &Tokens, key: String, words: Option<&str>) -> El {
+    let ink = if words.is_some() {
+        tokens.fg
+    } else {
+        tokens.dim
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label("New chat")
+        .min_w(tokens.row)
+        .h(tokens.row)
+        .gap(7.0)
+        .center()
+        .radius(RADIUS_CARD.of(tokens))
+        .cursor(Cursor::Pointer)
+        .press(colour(PRESS.of(tokens)))
+        .child(glyph(&thread_list::PLUS, 14.0, ink))
+        .children(words.map(|words| text(words).font(BODY).color(colour(ink))))
+        .on_press_tx(compose)
+}
+
+/// The thread list, the narrow window's home: a heading with New chat, then every session.
 fn threads(win: &Win, look: &Look<'_>) -> El {
     let tokens = look.tokens;
     let heading = row()
         .key(format!("{KEY}.threads"))
         .w_full()
         .h(tokens.row)
-        .px(tokens.gutter + 4.0)
+        .pl(tokens.gutter + 4.0)
         .center_y()
+        .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
-        .child(text("Sessions").font(TITLE).color(colour(tokens.fg)));
+        .child(text("Sessions").font(TITLE).color(colour(tokens.fg)))
+        .child(new_chat(tokens, format!("{KEY}.threads.new"), None));
     col().w_full().grow(1.0).min_h(0.0).child(heading).child(
         col()
             .w_full()
@@ -659,15 +784,15 @@ fn swipe(
     if drag.phase != Phase::Up || drag.cancelled() || !far {
         return;
     }
-    let next = match (at, back) {
-        (None, true) => return go(win, tx, PaneKind::Chat),
-        (Some(0), true) => return screen(win, Screen::Threads),
-        (Some(at), true) => at.checked_sub(1),
-        (Some(at), false) => at.checked_add(1),
-        (None, false) => None,
-    };
-    match next.and_then(|next| order.get(next)) {
-        Some(Some(kind)) => go(win, tx, *kind),
+    // A swipe in from the left does what the back arrow does, and nothing where there is none.
+    if back {
+        return self::back(win, tx);
+    }
+    match at
+        .and_then(|at| at.checked_add(1))
+        .and_then(|next| order.get(next))
+    {
+        Some(Some(kind)) => tab(win, tx, *kind),
         Some(None) => screen(win, Screen::All),
         None => {}
     }
@@ -707,7 +832,11 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
         pane,
         page: page.is_some(),
     };
-    let root = col().key(KEY).w_full().h_full().pt(over);
+    // The window less its system bars and keyboard: what a pop-up menu is kept inside.
+    let safe =
+        el().key(yd_ui::menu::popup::SAFE)
+            .pin(Some(0.0), Some(over), Some(0.0), Some(under));
+    let root = col().key(KEY).w_full().h_full().pt(over).child(safe);
     if let Some(page) = page {
         let page = col().w_full().grow(1.0).min_h(0.0).child(page);
         return root.child(page).child(bar(&look, under));

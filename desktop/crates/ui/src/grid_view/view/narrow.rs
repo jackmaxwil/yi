@@ -1,6 +1,8 @@
 //! A window too narrow for a grid: one pane drawn at a time, the fill following the keys.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{PaneId, WindowId};
@@ -30,6 +32,10 @@ pub struct One {
     /// The safe area and keyboard a scene poses for a picture: top, right, bottom, left, then
     /// the keyboard, in window points. With none the host's own are read.
     pub insets: Option<([f32; 4], f32)>,
+    /// The panel that fills was opened from All, which is then its back; from the bar it has none.
+    pub from_all: bool,
+    /// How far the thread list was scrolled, and whether its next layout scrolls back there.
+    pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
 }
 
 /// Every narrow window. A window with no entry draws a grid.

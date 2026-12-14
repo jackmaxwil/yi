@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Cursor};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::thread::JoinHandle;
 
 use serde_json::Value;
@@ -17,6 +18,8 @@ type Check = Result<(), Box<dyn Error>>;
 /// One pairing and one connect with every random input fixed; its note says who computed it.
 const FIXTURE: &str =
     include_str!("../../../../../crates/types/tests/fixtures/pairing-channel-v4.json");
+const SQUARE: &str =
+    include_str!("../../../../../crates/types/tests/fixtures/pairing-channel-v5.json");
 const HOST_HELLO: &str = r#"{"name":"forge","os":"linux","arch":"x86_64"}"#;
 
 /// A test's SPAKE2 input in place of the system's random bytes.
@@ -167,12 +170,41 @@ fn the_recorded_pairing_opens_and_is_written_again_byte_for_byte() -> Check {
     Ok(())
 }
 
+/// Dies when a square code's link meets the host anywhere but under the hash of its whole
+/// secret, or keys the exchange with less than all of it: the v5 recording replays here.
+#[test]
+fn a_square_codes_link_replays_its_recorded_pairing_byte_for_byte() -> Check {
+    let doc: Value = serde_json::from_str(SQUARE)?;
+    let link = yi_types::pairing::PairLink::parse(text(&doc, "/link")?)?;
+    assert_eq!(relay_id(&link.code)?, text(&doc, "/pairing/rendezvous")?);
+    let me: PairHello = serde_json::from_value(doc["client"]["hello"].clone())?;
+    let (ephemeral, random) = (key(&doc, "/pairing/clientEphemeral")?, spake_random(&doc)?);
+    let mut host = played(&doc, "pairing")?;
+    let fixed = (Some(&ephemeral), Some(&random));
+    let (them, pinned, _) = pair_over(&mut host, &client(&doc)?, &link.code, &me, fixed)?;
+    assert_eq!(NoiseKey(pinned.0).hex(), text(&doc, "/host/public")?);
+    assert_eq!(serde_json::to_value(&them)?, doc["host"]["hello"]);
+    assert_eq!(host.wrote, framed(&doc, "pairing", "client")?);
+    Ok(())
+}
+
 /// A pairing host written with the SPAKE2 and Noise libraries and none of this crate's code:
 /// the whole exchange for `code`, then `last` sealed as its last word, or none and it hangs up.
 fn pairing_host(
-    mut stream: impl Read + Write + Send + 'static,
+    stream: impl Read + Write + Send + 'static,
     private: [u8; 32],
     code: &'static str,
+    last: Option<&'static str>,
+) -> Hosted {
+    named_host(stream, private, code.to_owned(), HOST_HELLO, last)
+}
+
+/// [`pairing_host`] whose hello is `hello`.
+fn named_host(
+    mut stream: impl Read + Write + Send + 'static,
+    private: [u8; 32],
+    code: String,
+    hello: &'static str,
     last: Option<&'static str>,
 ) -> Hosted {
     std::thread::spawn(move || {
@@ -183,7 +215,7 @@ fn pairing_host(
             Identity::new(wire::SPAKE2_ID_JOINER),
             Identity::new(wire::SPAKE2_ID_HOST),
         );
-        let (state, mine) = Spake2::<Ed25519Group>::start_b(&Password::new(code), &ids.0, &ids.1);
+        let (state, mine) = Spake2::<Ed25519Group>::start_b(&Password::new(&code), &ids.0, &ids.1);
         frame_out(&mut stream, &mine)?;
         let agreed = state.finish(&theirs).map_err(|error| error.to_string())?;
         let mut psk = [0u8; 32];
@@ -211,7 +243,7 @@ fn pairing_host(
         frame_out(&mut stream, buf.get(..len).unwrap_or_default())?;
         noise.read_message(&frame_in(&mut stream)?, &mut buf)?;
         let mut sealed = noise.into_transport_mode()?;
-        let len = sealed.write_message(HOST_HELLO.as_bytes(), &mut buf)?;
+        let len = sealed.write_message(hello.as_bytes(), &mut buf)?;
         frame_out(&mut stream, buf.get(..len).unwrap_or_default())?;
         let mut hello = vec![0u8; wire::FRAME_MAX];
         sealed.read_message(&frame_in(&mut stream)?, &mut hello)?;
@@ -555,6 +587,44 @@ fn relay(id: String, meets: Meets) -> Result<(String, Arc<AtomicUsize>), Box<dyn
         Ok::<_, io::Error>(())
     });
     Ok((at, joins))
+}
+
+/// A relay whose host pairs for `code`, says `hello`, and pins whoever joins.
+pub(crate) fn welcoming(code: String, hello: &'static str) -> Result<String, Box<dyn Error>> {
+    let private = *Keys::make()?.private;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let at = listener.local_addr()?.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut joined = Joined(BufReader::new(stream.try_clone()?), stream);
+            joined.0.read_line(&mut String::new())?;
+            joined.write_all(b"ok\n")?;
+            let _ended = named_host(joined, private, code.clone(), hello, Some("")).join();
+        }
+        Ok::<_, io::Error>(())
+    });
+    Ok(at)
+}
+
+/// A held relay's address, the sender that lets its host go, and where it says it is done.
+pub(crate) type Holding = (String, Sender<()>, Receiver<()>);
+
+/// [`welcoming`] for one join, held until `go` is sent; `ended` is sent once the host is done.
+pub(crate) fn holding(code: String, hello: &'static str) -> Result<Holding, Box<dyn Error>> {
+    let private = *Keys::make()?.private;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let at = listener.local_addr()?.to_string();
+    let ((go, gate), (done, ended)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept()?;
+        let mut joined = Joined(BufReader::new(stream.try_clone()?), stream);
+        joined.0.read_line(&mut String::new())?;
+        gate.recv().map_err(io::Error::other)?;
+        joined.write_all(b"ok\n")?;
+        let _ended = named_host(joined, private, code, hello, Some("")).join();
+        done.send(()).map_err(io::Error::other)
+    });
+    Ok((at, go, ended))
 }
 
 /// A relay with one host waiting under `id`, which refuses whoever joins with `why`.

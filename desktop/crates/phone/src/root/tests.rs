@@ -183,6 +183,7 @@ impl Phone {
     pub(crate) fn away(&mut self) {
         self.runtime.set_live_visible(false);
         self.frame();
+        lock::age(&mut self.runtime.state, lock::GRACE);
         self.runtime.set_live_visible(true);
     }
 
@@ -404,6 +405,85 @@ fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check 
     Ok(())
 }
 
+/// Dies with a Mac's key chords on the glass: the improve row's ⌘I and the ask's ↵ and ⌘↵ name
+/// keys a phone has no way to press. The row's lengths are still there to tap.
+#[test]
+fn a_phone_draws_no_key_chords() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    if let Ok(mut hub) = phone.runtime.state.hub.try_borrow_mut()
+        && let Some(thread) = hub.model.wire.threads.get_mut(&ThreadId::new(THREAD))
+    {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+    phone.frame();
+    phone.rect(".composer.rewrite")?;
+    let shown = phone.runtime.elements();
+    let chords: Vec<String> = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.clone())
+        .filter(|words| words.contains('⌘') || words.contains('↵'))
+        .collect();
+    assert_eq!(chords, [""; 0], "chords on a phone");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.settings")?;
+    let shown = phone.runtime.elements();
+    let keycaps = shown
+        .iter()
+        .filter(|e| !e.exiting && e.role == "keycap")
+        .count();
+    assert_eq!(keycaps, 0, "keycaps in Settings on a phone");
+    Ok(())
+}
+
+/// Dies with the bar dead under New chat: a press on All or a panel changed the narrow view
+/// behind New chat, which kept the screen.
+#[test]
+fn the_bar_under_new_chat_opens_what_it_names() -> Check {
+    let mut phone = Phone::bare()?;
+    phone.rect("new-chat.composer.input")?;
+    phone.press("narrow.bar.all")?;
+    phone.rect("narrow.all.new")?;
+    assert!(
+        phone.rect("new-chat.composer.input").is_err(),
+        "All, not New chat"
+    );
+    phone.press("narrow.all.new")?;
+    phone.rect("new-chat.composer.input")?;
+    Ok(())
+}
+
+/// Dies with no way back to New chat once a conversation is open: the list's New row sat past
+/// its last session, and the bar's Chat went back to the conversation.
+#[test]
+fn new_chat_is_one_press_from_the_lists_header_and_from_all() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.back")?;
+    phone.press("narrow.threads.new")?;
+    phone.rect("new-chat.composer.input")?;
+    phone.press("phone.back")?;
+    phone.press(&format!("shell.thread.{THREAD}.sidebar-row"))?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.new")?;
+    phone.rect("new-chat.composer.input")?;
+    Ok(())
+}
+
+/// Dies with Terminal gone from the bar in a session that has run no command yet: the phone
+/// starts a shell on the host from any session, so its button does not come and go.
+#[test]
+fn the_bar_offers_terminal_before_any_command_ran() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.rect("new-chat.composer.input")?;
+    phone
+        .rect("narrow.bar.terminal")
+        .map_err(|_| "no Terminal under New chat")?;
+    Ok(())
+}
+
 /// Dies with a send from the phone's New chat leaving New chat up: the session is made, the
 /// words go to it as its first prompt, and its conversation fills the window.
 #[test]
@@ -442,13 +522,46 @@ fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
     Ok(())
 }
 
-/// Dies with the theme kept from the first fit: Ink is picked in the gallery behind New chat's
-/// Theme, and the window draws Ink at a phone's sizes and keeps it in the settings.
+/// Dies with the plus menu's first row under the status bar, where the Dynamic Island hides it:
+/// a menu taller than the room above the box stays below the window's top inset.
+#[test]
+fn the_plus_menu_stays_clear_of_the_status_bar() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    if let Ok(mut hub) = phone.runtime.state.hub.try_borrow_mut()
+        && let Some(thread) = hub.model.wire.threads.get_mut(&ThreadId::new(THREAD))
+    {
+        thread.rewriter = Some(yd_core::reduce::threads::RewriteLength::Medium);
+    }
+    phone.frame();
+    phone.press(".composer.plus")?;
+    for _ in 0..4 {
+        phone.frame();
+    }
+    let shown = phone.runtime.elements();
+    let zoom = phone.runtime.zoom();
+    let menu = shown
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("window.popup-menu"));
+    let top = menu.ok_or("the plus opened no menu")?.visible[1] * zoom;
+    assert!(
+        top >= INSETS[0],
+        "the menu's top at {top} is under the {} inset",
+        INSETS[0]
+    );
+    Ok(())
+}
+
+/// Dies with a Theme button on New chat, or a theme kept from the first fit: Ink picked in the
+/// gallery Settings opens is drawn at a phone's sizes and kept in the settings.
 #[test]
 fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
     let mut phone = Phone::bare()?;
     phone.frame();
-    phone.press("phone.themes")?;
+    assert!(phone.rect("phone.themes").is_err(), "no Theme on New chat");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.settings")?;
+    phone.press(".group.Appearance")?;
+    phone.press(".control.appearance.theme.edit")?;
     phone.press(".row.ink")?;
     for _ in 0..4 {
         phone.frame();
@@ -1042,11 +1155,50 @@ fn leave(runtime: &mut Runtime<Win>) {
 }
 
 #[test]
-fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+fn going_away_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    assert!(shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with Face ID asked again or the lock drawn under a system prompt: paste permission or a
+/// banner makes the app inactive for a moment, which is not leaving it.
+#[test]
+fn a_system_prompt_over_the_app_leaves_it_open() -> Check {
     let mut runtime = unlocked()?;
     runtime.window_focus(false);
     runtime.frame(TICK);
-    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
+    assert!(!shows(&runtime, "phone.lock"), "covered under the prompt");
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_none(), "asked again");
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with the lock armed by a glance at another app, or left open after a long one: only a
+/// background longer than the grace asks again.
+#[test]
+fn only_a_background_past_the_grace_asks_again() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "a short background asked"
+    );
+    leave(&mut runtime);
+    lock::age(&mut runtime.state, lock::GRACE);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_some(),
+        "a long background did not ask"
+    );
     Ok(())
 }
 
@@ -1054,6 +1206,7 @@ fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check 
 fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
     let mut runtime = unlocked()?;
     leave(&mut runtime);
+    lock::age(&mut runtime.state, lock::GRACE);
     runtime.set_live_visible(true);
     runtime.frame(TICK);
     assert!(
@@ -1115,6 +1268,9 @@ fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
     Ok(())
 }
 
+/// 0.8 s of frames at 60 a second: a hold Rune takes for a long press.
+const HELD_FRAMES: usize = 48;
+
 /// Dies with a held finger on a row doing nothing: the phone has no pointer to rest on a row,
 /// so a long press is its way to the row's menu, whose pin is the Mac's own.
 #[test]
@@ -1146,13 +1302,37 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     let [x, y, w, h] = at;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     phone.runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
-    let held = Instant::now();
-    while held.elapsed() < Duration::from_millis(800) {
+    // Incident: a wall-clock hold drew too few frames on a loaded machine, and Rune times a hold
+    // by its frame clock, so the press lifted as a tap and opened the session (#3011).
+    for _ in 0..HELD_FRAMES {
         phone.frame();
-        std::thread::sleep(Duration::from_millis(10));
     }
     phone.runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
     phone.frame();
     phone.rect("window.context-menu.row.thread.pin")?;
+    Ok(())
+}
+
+/// Dies with the lock's words fading out over New chat, drawn at the new page's zoom so they
+/// sit a third further down and right than they were: the lock goes the frame the check passes.
+#[test]
+fn the_lock_is_gone_the_frame_the_check_passes() -> Check {
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
+    phone.answer(Ok(()))?;
+    let shown = phone.runtime.elements();
+    let left: Vec<_> = shown
+        .iter()
+        .filter(|e| {
+            e.key.as_deref() == Some("phone.lock") || e.text.as_deref() == Some("Yi is locked")
+        })
+        .map(|e| (e.key.clone(), e.text.clone(), e.rect))
+        .collect();
+    assert_eq!(left, [], "the lock is still drawn");
     Ok(())
 }

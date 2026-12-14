@@ -219,14 +219,14 @@ pub fn tab(thread: &Thread, child: &Child) -> (String, String) {
 /// Stop while it runs.
 pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agent>) -> El {
     let tokens = pane.tokens();
-    let parent = thread.title.as_deref().unwrap_or(thread.id.as_str());
-    let back = format!("← {}", line(parent, 60));
+    let parent = pane.hub.model.wire.name(thread);
+    let back = format!("← {}", line(&parent, 60));
     let back = text(back)
         .key(format!("{key}.parent"))
         .font(META)
         .color(colour(tokens.accent))
         .cursor(Cursor::Pointer)
-        .label(format!("Back to the parent thread, {}", line(parent, 60)))
+        .label(format!("Back to the parent thread, {}", line(&parent, 60)))
         .truncate()
         .on_press_tx(|win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, PaneKind::Chat);

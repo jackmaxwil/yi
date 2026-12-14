@@ -289,8 +289,9 @@ fn a_tapped_push_shows_its_session_and_a_wrong_one_says_why() -> Check {
 fn a_tap_does_nothing_while_the_app_is_locked_and_lands_once_it_is_unlocked() -> Check {
     let (mut phone, _) = joined("held")?;
     list_the_session(&mut phone)?;
-    give(&mut phone, &[0x07]);
+    // Locked first: an open app only shuts when it comes back after the grace.
     phone.away();
+    give(&mut phone, &[0x07]);
     tap_for(&mut phone, "forge", SESSION);
     assert!(
         registered(&mut phone, 40).is_empty(),

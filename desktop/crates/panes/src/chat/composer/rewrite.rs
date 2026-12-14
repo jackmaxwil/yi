@@ -10,6 +10,7 @@ use yd_core::reduce::step::rewrite::rewrite_text;
 use yd_core::reduce::threads::{RewriteLength, Thread};
 use yd_core::tokens::Tokens;
 use yd_ui::theme::look::{META, colour};
+use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Win, dispatch};
 
 use super::slash::{Typed, read};
@@ -331,14 +332,15 @@ pub(super) fn marker(
                 })
                 .collect();
             let lead = dim("improve:".to_owned());
-            let hint = dim("⌘I".to_owned());
+            // A finger's theme has no ⌘ to press: its lengths are tapped.
+            let hint = (HIT.of(tokens) == 0.0).then(|| dim("⌘I".to_owned()));
             return Some(
                 row()
                     .key(key)
                     .gap(6.0)
                     .children([lead])
                     .children(slots)
-                    .child(hint),
+                    .children(hint),
             );
         }
     };

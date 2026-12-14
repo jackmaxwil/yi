@@ -49,6 +49,7 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
     let (screen, label) = draw(s, &palette);
     let (rows, cols) = screen;
     let (id, feed) = (pane.pane, shell.feed);
+    let touch = s.typing && crate::theme::scale::HIT.of(pane.tokens()) > 0.0;
     let body = grid(
         cols,
         cw,
@@ -60,6 +61,9 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
     .w(f32::from(cols) * cw)
     .h(f32::from(rows) * ch)
     .focusable(true)
+    .on_focus_change(move |win: &mut Win, on, _: &mut Tx| {
+        with(win, id, feed, |s| s.typing = on);
+    })
     .on_key(move |win: &mut Win, ev: &KeyEvent, tx: &mut Tx| key(win, id, feed, ev, tx))
     .on_drag(move |win: &mut Win, d: &mut Drag, tx: &mut Tx| drag(win, id, feed, d, tx))
     .on_wheel(move |win: &mut Win, e: WheelEvent, _: &mut Tx| wheel(win, id, feed, e));
@@ -80,8 +84,87 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
                 .min_h(0.0)
                 .clip_rounded(0.0)
                 .on_layout_tx(move |win: &mut Win, r: [f32; 4], _: &mut Tx| fit(win, id, feed, r))
-                .child(body),
+                .child(body)
+                .children(touch.then(|| caret(s, cw, ch))),
         )
+        .children(touch.then(|| bar(pane, id, feed, s.ctrl)))
+}
+
+/// Invariant: iOS raises its keyboard only for an input-method caret, so a touch screen with the
+/// keyboard draws one, unseen, over the shell's own cursor.
+fn caret(s: &Surface, cw: f32, ch: f32) -> El {
+    let (row, col) = lock(&s.parser).screen().cursor_position();
+    let (x, y) = (f32::from(col) * cw, f32::from(row) * ch);
+    rune::el().absolute(x, y).size(cw, ch).ime_cursor()
+}
+
+/// What an iPhone's keyboard has no key for, by name and as shown; Ctrl is held instead.
+const KEYS: [(&str, &str); 9] = [
+    ("esc", "esc"),
+    ("tab", "tab"),
+    ("left", "←"),
+    ("down", "↓"),
+    ("up", "↑"),
+    ("right", "→"),
+    ("pipe", "|"),
+    ("tilde", "~"),
+    ("slash", "/"),
+];
+
+fn named(name: &str, shown: &str) -> rune::Key {
+    match name {
+        "esc" => rune::Key::Escape,
+        "tab" => rune::Key::Tab,
+        "left" => rune::Key::Left,
+        "down" => rune::Key::Down,
+        "up" => rune::Key::Up,
+        "right" => rune::Key::Right,
+        _ => rune::Key::Text(shown.to_owned()),
+    }
+}
+
+/// The row of keys over a phone's keyboard while the screen has it.
+fn bar(pane: &PaneCx<'_>, id: PaneId, feed: FeedId, ctrl: bool) -> El {
+    let tokens = pane.tokens();
+    let at = screen_key(id, feed);
+    let chip = |name: &str, shown: &str, lit: bool| {
+        rune::row()
+            .key(format!("{at}.keys.{name}"))
+            .role("button")
+            .label(shown.to_owned())
+            .h(crate::theme::scale::HIT.of(tokens).max(36.0))
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .fill(crate::theme::look::colour(if lit {
+                tokens.accent
+            } else {
+                tokens.raised
+            }))
+            .child(
+                rune::text(shown.to_owned())
+                    .font(CODE_LINE)
+                    .color(crate::theme::look::colour(tokens.fg)),
+            )
+    };
+    let held = chip("ctrl", "ctrl", ctrl).on_press(move |win: &mut Win| {
+        with(win, id, feed, |s| s.ctrl = !s.ctrl);
+    });
+    let keys = KEYS.iter().map(move |(name, shown)| {
+        let pressed = KeyEvent::from(named(name, shown));
+        chip(name, shown, false)
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
+    });
+    rune::row()
+        .key(format!("{at}.keys"))
+        .w_full()
+        .gap(6.0)
+        .px(8.0)
+        .py(6.0)
+        .preserve_focus_on_press(true)
+        .scroll_x()
+        .child(held)
+        .children(keys)
 }
 
 /// Gives the keyboard to the shell `pane` shows, once its screen is drawn: a new or chosen
@@ -162,7 +245,11 @@ fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) ->
     let base = tx.key_base();
     let bytes = with(win, pane, feed, |s| {
         let app_cursor = lock(&s.parser).screen().application_cursor();
-        let bytes = keys::encode(ev, base, app_cursor)?;
+        let mut ev = ev.clone();
+        // A held Ctrl waits for a typed key: Esc, Tab and the arrows go by without spending it.
+        let typed = matches!(ev.key, rune::Key::Text(_));
+        ev.mods.ctrl |= typed && std::mem::take(&mut s.ctrl);
+        let bytes = keys::encode(&ev, base, app_cursor)?;
         s.back = 0;
         s.selection = None;
         Some(bytes)
@@ -221,7 +308,8 @@ fn drag(win: &mut Win, pane: PaneId, feed: FeedId, d: &mut Drag, tx: &mut Tx) {
                 s.selection = None;
             }
             Phase::Move | Phase::Up => {
-                s.selection = s.anchor.map(|anchor| Selection { anchor, head: at })
+                let moved = s.anchor.filter(|anchor| *anchor != at);
+                s.selection = moved.map(|anchor| Selection { anchor, head: at })
             }
         }
     });

@@ -592,7 +592,7 @@ fn view(win: &Win, hub: &Hub, layer: &mut Vec<El>) {
     };
     let rows = listed.into_iter().map(|(found, group)| {
         let hint = match &found {
-            Found::Command(_, _, Some(key)) => Some(key_hint(tokens, &keycap(key))),
+            Found::Command(_, _, Some(key)) => key_hint(tokens, &keycap(key)),
             Found::Command(..) | Found::File(_) => None,
             Found::Thread(..) => Some(text("thread").font(META).color(colour(tokens.faint))),
         };

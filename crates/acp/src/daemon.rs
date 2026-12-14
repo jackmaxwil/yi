@@ -525,7 +525,7 @@ impl Supervisor {
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
-            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &method),
+            "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &frame),
             "_yi/unpair" => self.unpair(client, id, &frame),
             "_yi/push_register" | "_yi/push_forget" => {
                 self.push_request(client, id, &method, &frame);

@@ -1362,7 +1362,7 @@ def classes_selfcheck(m):
     """The 2026-12-10..13 failure classes, each from its recorded comment. A runner-broken build (#2907's guardrails lane, a
     build script running a deleted scratch tree's path) and a commit hook past its time (#2888) wait unpaid as `deferred`; a
     first turn the lanes squeezed under ten minutes (#2867's 379 s) is `slow` at $0; a file_size refusal (#2822's daemon.rs,
-    1003 against 1000) is named before turn one and handed off after one turn, never climbed; a cut past SPLIT is handed off free."""
+    1003 against 1000) is named before turn one and handed off after one turn, never climbed; a head's cut past SPLIT is handed off free."""
     errs, tmp = [], m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-classes-"))
     infra = (m.STOPS / "lane-infra.txt").read_text()
     try:
@@ -1436,23 +1436,22 @@ def classes_selfcheck(m):
             return git("rev-parse", "HEAD")
         git("init", "-q", "-b", "main")
         fork = commit(989)
-        main = commit(996)
-        git("checkout", "-q", "-b", "pr", fork)
-        commit(996)
-        got = m.ceilings(tmp, main, fork)
+        commit(1003)
+        got = m.ceilings(tmp, fork, fork)
         answer.ceilings = got
         m.turned(answer, "p", m.TIERS[0])
         if got != [("crates/acp/src/daemon.rs", 1003, 1000)] or "net lines in it are at most -3" not in calls[-1]:
-            errs.append(f"#2822's merge, its own seven lines on main's 996, read {got} and told the turn {calls[-1][-300:]!r}")
+            errs.append(f"a head grown to 1003 lines read {got} and told the turn {calls[-1][-300:]!r}")
+        commit(996)
         if m.ceilings(tmp, fork, fork) != [("crates/acp/src/daemon.rs", 996, 1000)]:
             errs.append(f"a head at 996 lines, four under its limit, read {m.ceilings(tmp, fork, fork)}")
-        commit(996 + 56)
+        commit(996 + 63)
         try:
-            m.ceilings(tmp, main, fork)
-            errs.append("a merge 59 lines past file_size, a cut past SPLIT, bought a turn")
+            m.ceilings(tmp, fork, fork)
+            errs.append("a head 59 lines past file_size, a cut past SPLIT, bought a turn")
         except m.Handoff as err:
             if "1059 production lines, 59 past its 1000" not in str(err):
-                errs.append(f"a merge past SPLIT was handed off saying {err}")
+                errs.append(f"a head past SPLIT was handed off saying {err}")
     finally:
         m.shutil.rmtree(tmp, ignore_errors=True)
     return errs
@@ -1885,4 +1884,163 @@ def box_runs_cases(m, repo, git):
     if code != 1 or "`scripts/lane_needs.sh desktop` failed" not in said or "9.9.9" not in said:
         errs.append(f"a toolchain only the desktop lane pins, which the worker lacks, passed the box command: {code} {said[-300:]!r}")
     git("rm", "-q", "desktop/rust-toolchain.toml"); git("commit", "-qm", "desktop unpinned")
+    return errs
+
+
+# #2823's hook refusal on 2026-12-11 09:27Z, its own lines: main's own red is main_red_selfcheck's.
+UNUSED_2823 = "error: function `run_daemon` is never used\n  --> crates/cli/src/shells/hosts.rs:62:8\n"
+SIZE_2823 = ("FAIL file_size\n  crates/acp/src/daemon.rs: 1003 production lines, 996 at the fork; a file past 1000 may not grow, split it at a seam first\n"
+             + UNUSED_2823)
+
+
+def floor_selfcheck(m):
+    """#2823: a merge whose file git leaves past file_size, each conflict at its longer side alone, is handed off before turn one naming
+    the split; a stacked head whose parent main landed counts the parent's lines once and is told its room. A refusal the turns ran
+    out on says how many the attempt spent, and one that still holds file_size is handed off, never retried a tier up."""
+    errs, tmp = [], m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-floor-"))
+    path = "crates/acp/src/daemon.rs"
+    git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a).stdout.strip()
+    fns = lambda tag, n: [f"fn {tag}{i}() {{}}" for i in range(n)]
+
+    def commit(lines, *checkout):
+        if checkout:
+            git("checkout", "-q", *checkout)
+        (tmp / path).write_text("".join(f"{line}\n" for line in lines))
+        git("add", "-A"); git("commit", "-qm", "c")
+        return git("rev-parse", "HEAD")
+    try:
+        (tmp / path).parent.mkdir(parents=True)
+        git("init", "-q", "-b", "main")
+        # #2823's shape: main's two lines on top and its own arm where the PR put its arm, the PR's six lines at the end.
+        base = fns("f", 993)
+        fork = commit(base)
+        main = commit(fns("m", 2) + base[:500] + fns("main_arm", 2) + base[501:])
+        commit(base[:500] + fns("pr_arm", 2) + base[501:] + fns("p", 6), "-b", "pr", fork)
+        try:
+            got = m.ceilings(tmp, main, fork)
+        except m.Handoff as err:
+            got = str(err)
+        if f"{path}: about 1002 production lines, 2 past its 1000" not in str(got) or "Split the file at a seam" not in str(got):
+            errs.append(f"#2823's merge, 1002 lines with its conflict at the longer side alone, read {got!r}, not a hand-off before turn one")
+        # A stacked head: main landed its parent's eight lines, which the head holds too, so git's merge counts them once.
+        fork = commit(fns("g", 990), "-b", "stack-main", "main")
+        main = commit(fns("g", 990) + fns("parent", 8))
+        commit(fns("g", 990) + fns("parent", 8) + fns("own", 2), "-b", "stack", fork)
+        try:
+            got = m.ceilings(tmp, main, fork)
+        except m.Handoff as err:
+            got = str(err)
+        if got != [(path, 1000, 1000)]:
+            errs.append(f"a stacked head whose merge holds 1000 lines read {got!r}, not told its room")
+        # A conflict whose side with more lines is a test item: the hook counts the other side's three production lines.
+        fork = commit(fns("h", 995), "-b", "test-main", "main")
+        main = commit(fns("h", 995)[:500] + fns("main_arm", 3) + fns("h", 995)[501:])
+        test = ["#[cfg(test)]", "fn t() {", "    a();", "    b();", "}"]
+        commit(fns("h", 995)[:500] + test + fns("h", 995)[501:], "-b", "test-pr", fork)
+        if (got := m.ceilings(tmp, main, fork)) != [(path, 997, 1000)]:
+            errs.append(f"a conflict whose longer side is a test item read {got!r}, not main's three production lines counted")
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+    calls = []
+    answer = lambda prompt, model, *rest: calls.append(prompt) or {"summary": "s"}
+    answer.main = lambda: {}
+    for refused, want in ((SIZE_2823, m.Handoff), (UNUSED_2823, m.Missed)):
+        answer.used = m.Counter({m.TIERS[-1]: m.TIER_TURNS})
+        try:
+            m.climbed(answer, m.TIERS[-1], refused, lambda refused: "fix it", lambda said: refused, m.time.time() + 3600, who="the commit hook")
+            got = "returned"
+        except (m.Handoff, m.Missed) as err:
+            got = err
+        if calls or type(got) is not want or f"after {m.TIER_TURNS} turn(s), 0 of them at this refusal" not in str(got):
+            errs.append(f"a refusal the merge's {m.TIER_TURNS} turns left unmet read {got!r} after {len(calls)} turn(s), not a {want.__name__} counting them")
+    return errs
+
+
+def handoff_hold_selfcheck(m, labelled):
+    """#2823: a conflict fix that ends on a file_size refusal is handed off once, and the same head is not paid again when the
+    queue's own `autofix` label comes back; only a person's ask tries it."""
+    errs, posted, notes, calls, pr_review, forge_pr = [], [], [], [], m.pr_review, m.forge_pr
+    pr = {"number": 1, "title": forge_pr.DRAFT + "t", "labels": [{"name": "autofix"}], "head": {"sha": "abc", "repo": {"full_name": "o/r"}},
+          "base": {"ref": "main"}}
+    api = lambda method, path, body=None, **k: method == "POST" and posted.append((body or {}).get("body", "")) or ({"id": 1} if method == "POST" else [] if "/files?" in path else {})
+    adder = {"login": pr_review.BOT}
+
+    def fixing(pr, **kw):
+        calls.append(kw["kind"])
+        answer = lambda prompt, model, *rest: {"summary": "s"}
+        answer.main, answer.used = (lambda: {}), m.Counter({m.TIERS[-1]: m.TIER_TURNS})
+        m.climbed(answer, m.TIERS[-1], SIZE_2823, lambda refused: "fix it", lambda said: SIZE_2823, m.time.time() + 3600, who="the commit hook")
+    timeline = lambda number, secs: [{"type": "label", "label": {"name": "autofix"}, "body": "1", "user": adder}]
+    with m.mock.patch.object(forge_pr, "fgj_api", api), m.mock.patch.object(pr_review, "comments", lambda repo, n: notes), \
+            m.mock.patch.object(m, "fix", fixing), m.mock.patch.object(m, "main_fails", lambda root: {}), \
+            m.mock.patch.object(m, "conflicts", lambda pr, push=False: ["crates/acp/src/daemon.rs"]), \
+            m.mock.patch.object(forge_pr, "ancestor", lambda *a: False), m.mock.patch.object(m, "stale_lane", lambda *a: False), \
+            m.mock.patch.object(m, "queue_builds", lambda *a: False), m.mock.patch.object(m.pr_queue, "timeline", timeline):
+        labelled[:] = []
+        said = m.attempt("o/r", pr, {})
+        if said != "handoff" or calls != ["conflict"] or "verdict=handoff" not in "".join(posted[-1:]) or ("autofix", False) not in labelled:
+            errs.append(f"#2823's spent file_size refusal read {said} after {calls} with labels {labelled}: {posted[-1][:300] if posted else 'no row'!r}")
+        notes.append({"user": {"login": pr_review.BOT}, "body": posted[-1] if posted else "", "created_at": m.ISO(m.time.time() - 60)})
+        if m.attempt("o/r", pr, {}) != "waiting" or len(calls) != 1:
+            errs.append(f"a head handed off for file_size was fixed again on the queue's `autofix` label: {len(calls)} call(s)")
+        adder["login"] = "jack"
+        m.attempt("o/r", pr, {})
+        if len(calls) != 2:
+            errs.append("a person's `autofix` label on a handed-off head did not try it again")
+    return errs
+
+
+def deletion_cases(m):
+    """A modify/delete conflict is decided by who deleted: the PR's deletion of a file main changed stands with no model call
+    (#2596's shape), and a file main deleted that the PR edits is the model's question, its answer committed either way."""
+    errs = []
+    for name, pr_deletes, resolve, want in (
+            ("the PR deleted what main changed", True, None, False),
+            ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
+            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True),
+            ("main deleted what the PR changed, and the model ran git rm", False, lambda repo: m.sh(repo, "git", "rm", "-q", "fixture.json"), False)):
+        with m.tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
+            repo, asked = m.pathlib.Path(tmp), []
+            git = lambda *a: m.sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
+            git("init", "-q", "-b", "main")
+            (repo / "fixture.json").write_text('{"rows": 1}\n')
+            git("add", "-A"), git("commit", "-qm", "base"), git("checkout", "-q", "-b", "topic")
+            for deletes in (pr_deletes, not pr_deletes):
+                if deletes:
+                    git("rm", "-q", "fixture.json")
+                else:
+                    (repo / "fixture.json").write_text('{"rows": 2}\n')
+                git("commit", "-qam", "one side"), git("checkout", "-q", "main" if git("branch", "--show-current").stdout.strip() == "topic" else "topic")
+            git("update-ref", "refs/remotes/origin/main", "main")
+
+            def answer(prompt, model, *_):
+                asked.append(prompt)
+                if resolve:
+                    resolve(repo)
+                return {"summary": "decided"}
+            try:
+                summary, _, touched = m.resolve_in(repo, {"number": 9, "title": "t"}, "main", answer)
+                committed = git("commit", "-qm", "the fix")
+            except (RuntimeError, m.Missed) as err:
+                errs.append(f"{name}: {err}"[:300])
+                continue
+            kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
+            said = "`fixture.json`: deleted by this pull request; main's change to it since the fork was not carried"
+            fitting = not asked and said in summary if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
+            if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
+                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
+                            f"touched {touched}: {(asked or [summary])[0][:200]!r}")
+    # The model sees main's change to a kept deletion up to m.CUT_LINES, and the cut says so where it is made.
+    with m.tempfile.TemporaryDirectory(prefix="yi-autofix-cut-") as tmp:
+        repo = m.pathlib.Path(tmp)
+        git = lambda *a: m.sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        git("init", "-q", "-b", "main"), (repo / "fixture.json").write_text("{}\n"), git("add", "-A"), git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        # A diff of one file is five header lines and the removed `{}` around the added lines: at the limit, then one past.
+        for lines in (m.CUT_LINES - 6, m.CUT_LINES - 5):
+            git("checkout", "-q", "-B", "main", base), (repo / "fixture.json").write_text("".join(f"{n}\n" for n in range(lines)))
+            git("commit", "-qam", "grow"), git("update-ref", "refs/remotes/origin/main", "main"), git("checkout", "-q", "--detach", base)
+            shown = m.main_changes(repo, "main", ["fixture.json"])
+            if (f"[… kept {m.CUT_LINES} of {m.CUT_LINES + 1} lines, cut at pr_autofix.CUT_LINES" in shown) != (lines + 6 > m.CUT_LINES) or shown.count("\n+") > m.CUT_LINES:
+                errs.append(f"main's {lines}-line change read {shown.count(chr(10))} line(s), the cut {'named' if '[… kept' in shown else 'unnamed'}")
     return errs

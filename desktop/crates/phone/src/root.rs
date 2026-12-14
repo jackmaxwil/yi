@@ -3,7 +3,9 @@
 
 use std::cell::Cell;
 
-use rune::{App, AppSpec, Cursor, Cx, Drag, El, KeyEvent, Phase, SwipeEdge, Tx, col, row, text};
+use rune::{
+    Anim, App, AppSpec, Cursor, Cx, Drag, El, KeyEvent, Phase, SwipeEdge, Tx, col, row, text,
+};
 use yd_core::command::table::Target;
 use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
@@ -11,13 +13,11 @@ use yd_core::grid::step::GridMsg;
 use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
-use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
 use yd_core::tokens::Tokens;
 use yd_panes::compact::{EDGE, SWIPE};
 use yd_panes::{compact, new_chat, thread_list};
 use yd_ui::grid_view::view::narrow::{self, Screen};
-use yd_ui::grid_view::view::show_pane;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
 use yd_ui::shown;
@@ -57,38 +57,18 @@ pub fn init() -> Win {
     Win::new(hub, MAIN)
 }
 
-/// Whether a fresh narrow window draws the narrow view (the list, or Themes), not New chat.
-/// Invariant: the poll clears it whenever a conversation shows, so `/new` or New is New chat.
-#[derive(Default)]
-struct Listing(bool);
-
-fn list_is(hub: &mut Hub, on: bool) {
-    if let Some(listing) = hub.panes.get_mut::<Listing>(None) {
-        listing.0 = on;
-    }
-}
-
-/// Back to the thread list from New chat or a conversation.
+/// Back to the thread list from New chat, its parent.
 fn home(win: &mut Win) {
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        list_is(&mut hub, true);
-        narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Threads);
+        narrow::edit(&mut hub, win.window, |one| {
+            one.list_at.1.set(true);
+            one.screen = Screen::Threads;
+        });
     }
     shown::start(win);
 }
 
-/// From New chat to Desktop's theme gallery, the picker its Settings row points at, under the
-/// narrow view's way back.
-fn themes(win: &mut Win, tx: &mut Tx) {
-    show_pane(win, tx, PaneKind::Themes);
-    if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        list_is(&mut hub, true);
-        narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Pane);
-    }
-}
-
-/// A swipe in from the left edge of New chat goes back to the thread list, as the narrow view's
-/// does from Chat.
+/// A swipe in from the left edge of New chat does what its back does.
 fn swiped(win: &mut Win, drag: &mut Drag, _tx: &mut Tx) {
     if drag.phase == Phase::Up && !drag.cancelled() && drag.dx >= SWIPE {
         home(win);
@@ -106,7 +86,6 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
             _ => shown::start(win),
         }
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            list_is(&mut hub, false);
             // Leaving New chat (Esc) lands on the conversation, under the narrow view's way back.
             narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Pane);
         }
@@ -202,16 +181,16 @@ fn word(tokens: &Tokens, key: &str, said: &str) -> El {
         .child(text(said.to_owned()).font(BODY).color(colour(tokens.dim)))
 }
 
-/// The row over a narrow New chat: back to the thread list, and the themes.
+/// The row over a narrow New chat: back to the thread list. Themes are Settings'.
 fn back(hub: &Hub) -> El {
     let tokens = &hub.model.tokens;
     let list = word(tokens, "phone.back", "‹ Sessions").label("All sessions");
-    let set = word(tokens, "phone.themes", "Theme").on_press_tx(themes);
-    row()
-        .w_full()
-        .justify_between()
-        .child(list.on_press(home))
-        .child(set)
+    row().w_full().child(list.on_press(home))
+}
+
+/// Whether a narrow window is on its pane, not the list or All: where a fresh one is New chat.
+fn on_pane(hub: &Hub, window: yd_core::ids::WindowId) -> bool {
+    narrow::of(hub, window).is_none_or(|one| one.screen == Screen::Pane)
 }
 
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
@@ -229,7 +208,6 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let ([top, right, bottom, left], keyboard) =
         posed.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
     let under = bottom.max(keyboard);
-    let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
     let open = lock::open(win);
     let (body, pad, zoom) = if !open {
         // No box or command layer over the lock: nothing under it can be reached.
@@ -238,7 +216,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     } else if hosts::showing(win) {
         cx.zoom(1.0);
         (hosts::view(win, &hub), [top, right, under, left], 1.0)
-    } else if narrow && shown::fresh(&hub, win.window) && !listing {
+    } else if narrow && shown::fresh(&hub, win.window) && on_pane(&hub, win.window) {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);
@@ -276,7 +254,10 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         body
     };
     let [pt, pr, pb, pl] = pad;
+    // Incident: the lock faded out under the opened page's zoom, its words drifting down and
+    // right across New chat; a body that leaves goes at once.
     let inside = col().w_full().h_full().pt(pt).pr(pr).pb(pb).pl(pl);
+    let inside = inside.child_exit_motion(Anim::INSTANT);
     col()
         .key("root")
         .w_full()
@@ -284,6 +265,13 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .fill(colour(hub.model.tokens.window))
         .on_secondary_press_local(yd_ui::menu::context::press)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
+        .children(lock::covered(win).then(|| {
+            // Over the app, not in its place: the app under it keeps its focus.
+            let cover = col().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+            cover
+                .fill(colour(hub.model.tokens.window))
+                .child(lock::view(win, &hub))
+        }))
 }
 
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
@@ -297,11 +285,6 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let asked = lock::poll(win, tx);
     let paired = hosts::poll(win);
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && !shown::fresh(&hub, win.window)
-    {
-        list_is(&mut hub, false);
-    }
     let settled = start::settle(win);
     let drained = drain(win);
     let shown = shown::sync(win);
@@ -330,7 +313,8 @@ fn spec(native: bool) -> AppSpec<Win> {
 pub fn app(native: bool) -> App<Win> {
     let app = App::new(spec(native))
         .on_visibility(lock::away)
-        .on_focus(lock::active);
+        .on_focus(lock::active)
+        .on_open_url(|win, url, _| hosts::open_link(win, url));
     let handle = app.handle();
     // A tapped alert's user info is the gateway's payload: its link, when it set one.
     rune_notify::on_click(move |click| {

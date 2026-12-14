@@ -21,7 +21,7 @@ use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{self, PANE_ALWAYS, PANE_NEVER, SETTING_COPY, SETTING_RESET};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{CommandId, PaneId, SettingKey};
+use yd_core::ids::{CommandId, PaneId, SettingKey, WindowId};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::{Msg, step};
@@ -268,19 +268,59 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         None => None,
     };
     let searching = Some(state.search.as_str()).filter(|words| !words.trim().is_empty());
+    let window = pane.hub.model.grid.window_of(pane.pane);
+    let thread = window.and_then(|window| yd_ui::shown::thread(pane.hub, window));
+    let choices = thread.and_then(|thread| thread.option("model"));
+    let models: std::rc::Rc<[(String, String)]> = choices.map_or_else(Default::default, |option| {
+        let each = option.options.iter();
+        each.map(|c| (c.value.clone(), c.name.clone())).collect()
+    });
     let look = rows::Look {
         pane: pane.pane,
         key: key.clone(),
         tokens: tokens.clone(),
         editing: state.editing.clone(),
         engines: model.wire.local.clone(),
+        phone: narrow(pane),
+        models: models.clone(),
     };
     let tint = tokens.pane_tint.alpha(if pane.focused {
         tokens.glass_pane_focus
     } else {
         tokens.glass_pane
     });
-    row()
+    let phone = narrow(pane);
+    let drawn = groups::Drawn {
+        pane: pane.pane,
+        key: &key,
+        tokens,
+        rows: &rows,
+        state,
+        search: &search,
+        hint: command_box::keymap(pane.hub)
+            .hint(picker::SHOW_SETTINGS)
+            .unwrap_or_default(),
+        listing: phone,
+        models: &models,
+    };
+    let groups = groups::view(&drawn);
+    let shown = match (link, on_manage) {
+        (Some(link), true) => col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(bar(pane, &key, &link, &SERVER))
+            .child(body),
+        (None, true) => body,
+        (Some(link), false) => col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(bar(pane, &key, &link, &SERVER))
+            .child(rows::view(look, shown, searching, said)),
+        (None, false) => rows::view(look, shown, searching, said),
+    };
+    let frame = row()
         .key(key.clone())
         .w_full()
         .h_full()
@@ -288,34 +328,36 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .fill(colour(tint))
         .children(read_yi(model, &key))
         .children(read_manage(model, &key, on_manage))
-        .children(read_local(model, &key))
-        .child(groups::view(&groups::Drawn {
-            pane: pane.pane,
-            key: &key,
-            tokens,
-            rows: &rows,
-            state,
-            search: &search,
-            hint: command_box::keymap(pane.hub)
-                .hint(picker::SHOW_SETTINGS)
-                .unwrap_or_default(),
-        }))
-        .child(match (link, on_manage) {
-            (Some(link), true) => col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(bar(pane, &key, &link, &SERVER))
-                .child(body),
-            (None, true) => body,
-            (Some(link), false) => col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(bar(pane, &key, &link, &SERVER))
-                .child(rows::view(look, shown, searching, said)),
-            (None, false) => rows::view(look, shown, searching, said),
-        })
+        .children(read_local(model, &key));
+    // A phone is narrower than the three columns: its groups are a list, each opening alone.
+    if phone {
+        let listing = state.group.is_none() && state.tab == Which::Group;
+        let alone = col().w_full().h_full();
+        return frame.child(match (listing, searching) {
+            (true, None) => groups.w_full(),
+            (true, Some(_)) => alone.child(groups::search_box(&drawn)).child(shown),
+            // The top row's back closes the group: see [`close_group`].
+            (false, _) => alone
+                .children(
+                    state
+                        .group
+                        .as_deref()
+                        .filter(|_| searching.is_none())
+                        .map(|name| {
+                            rune::text(name.to_owned())
+                                .key(format!("{key}.title"))
+                                .font(yd_ui::theme::look::READ_TITLE)
+                                .color(colour(tokens.fg))
+                                .px(tokens.gutter)
+                                .pb(4.0)
+                        }),
+                )
+                .child(shown),
+        });
+    }
+    frame
+        .child(groups)
+        .child(shown)
         .child(text::view(&text::Drawn {
             pane: pane.pane,
             key: &key,
@@ -323,4 +365,38 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             rows: &rows,
             field: &as_text,
         }))
+}
+
+/// Whether the pane fills a window too narrow for a grid: a phone's.
+fn narrow(pane: &PaneCx<'_>) -> bool {
+    let window = pane.hub.model.grid.window_of(pane.pane);
+    window.is_some_and(|window| yd_ui::grid_view::view::narrow::of(pane.hub, window).is_some())
+}
+
+/// The Settings pane that fills a narrow window with anything but its list of groups open (a
+/// group, the changed settings, a search), whose back is that list.
+pub fn open_group(hub: &Hub, window: WindowId) -> Option<PaneId> {
+    let pane = hub.model.grid.fills(window)?;
+    let kind = hub.model.grid.kind(pane)?;
+    let one = yd_ui::grid_view::view::narrow::of(hub, window)?;
+    let shown = one.screen == yd_ui::grid_view::view::narrow::Screen::Pane;
+    let state = hub.panes.get::<State>(Some(pane))?;
+    let open =
+        state.group.is_some() || state.tab != Which::Group || !state.search.trim().is_empty();
+    (kind == PaneKind::Settings && shown && open).then_some(pane)
+}
+
+/// Closes the group or search [`open_group`] finds, back to the list of groups; false for none.
+pub fn close_group(win: &mut Win) -> bool {
+    let pane = win.hub.try_borrow().ok();
+    let pane = pane.and_then(|hub| open_group(&hub, win.window));
+    let Some(pane) = pane else {
+        return false;
+    };
+    act::with_state(win, pane, |state| {
+        state.group = None;
+        state.tab = Which::Group;
+        state.search.clear();
+    });
+    true
 }
