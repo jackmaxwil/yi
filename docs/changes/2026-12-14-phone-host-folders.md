@@ -5,6 +5,7 @@ cut: none desktop/crates/phone/src/start.rs
 cut: none desktop/tools/fixtures/far_host.py
 cut: none desktop/tools/fixtures/far_sources.py
 cut: none desktop/tools/fixtures/stop.py
+cut: none desktop/crates/phone/src/start/far/tests.rs
 ledger+: desktop app | a phone's New chat offers the host's folders, not the phone's: the Mac it joined is a host whose projects are listed and typed, a Browse chip walks the host's folders over `_yi/folders` from its home and keeps the way up when a folder cannot be read, and a base named by a bare commit shows no branch (`root::tests::far::a_fresh_phone_browses_the_hosts_folders_and_picks_one`, `root::tests::far::a_folder_that_cannot_be_read_keeps_the_way_up`, `root::tests::far::a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own`, T0)
 ---
 A phone's New chat starts a session in a folder of its host, found by browsing (the owner's
