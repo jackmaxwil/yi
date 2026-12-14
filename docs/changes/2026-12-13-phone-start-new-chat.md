@@ -1,4 +1,5 @@
 ---
+version: 0.1501.0
 issue: Closes #2965
 cut: desktop/crates/panes/src/chat/composer.rs | let attach_chip = self.reading_chip(labels::ATTACH.to_owned(), Some(&PLUS)); | the owner, 2026-12-13: Attach and the permission mode are the plus menu's, on New chat's row as in a pane's, so every client draws one row
 cut: none desktop/crates/app/src/shell/view.rs
