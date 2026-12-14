@@ -306,6 +306,7 @@ pub fn app(native: bool) -> App<Win> {
     yd_ui::menu::popup::install(
         App::new(spec(native))
             .on_visibility(lock::away)
-            .on_focus(lock::active),
+            .on_focus(lock::active)
+            .on_open_url(|win, url, _| hosts::open_link(win, url)),
     )
 }

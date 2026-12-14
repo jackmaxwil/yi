@@ -49,6 +49,10 @@ pub struct Wire {
     /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
     pub local: Vec<LocalEngine>,
     pub local_said: Option<String>,
+    /// The square code the daemon last minted for a phone, or its refusal in its own words.
+    pub square: Option<Result<crate::wire::PairSquareResult, String>>,
+    /// The request that drew `square`: the daemon's end notice for another code leaves it.
+    pub square_asked: Option<RequestId>,
     /// The last requests that got no result, oldest first.
     pub failures: Vec<Failure>,
     /// Lines from the server that were not frames.
@@ -150,6 +154,8 @@ pub enum Asked {
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
+    /// A square code for a phone: `_yi/pair_code` with `square`.
+    Square,
     /// A slice of a background job's output, for its watch.
     Job(Watched),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
@@ -204,6 +210,7 @@ impl Asked {
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
             (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
+            (request::PAIR_CODE, _) => Self::Square,
             (yi_types::acp::HANDOFF_DONE_METHOD, _) => Self::Handoff,
             (yi_types::acp::JOB_OUTPUT_METHOD, Some(thread)) => {
                 let job = params.get("job").and_then(Value::as_u64);
@@ -278,6 +285,8 @@ impl Wire {
                     thread.ledger = Some(Ledger::Asked);
                 }
             }
+            // A square asked for again hides the last one, which may be spent.
+            Asked::Square => (self.square, self.square_asked) = (None, None),
             Asked::Threads(_)
             | Asked::Settings
             | Asked::Manage

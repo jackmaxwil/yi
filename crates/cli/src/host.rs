@@ -98,7 +98,7 @@ pub(crate) fn early() {
     std::process::exit(code);
 }
 
-/// `daemon pair`, `daemon unpair <name>` and `daemon status` with no machine named are this
+/// `daemon pair [code]`, `daemon unpair <name>` and `daemon status` with no machine named are this
 /// host's own daemon, asked over its socket once the flags are read; the rest are ssh's.
 fn pairing(words: &[String]) -> bool {
     let (mut bare, mut words) = (Vec::new(), words.iter());
@@ -108,7 +108,10 @@ fn pairing(words: &[String]) -> bool {
             word => bare.push(word),
         }
     }
-    matches!(bare.as_slice(), ["pair"] | ["unpair", _] | ["status"])
+    matches!(
+        bare.as_slice(),
+        ["pair"] | ["pair", "code"] | ["unpair", _] | ["status"]
+    )
 }
 
 fn run(words: &[String]) -> Result<i32, String> {

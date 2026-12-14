@@ -1,23 +1,41 @@
 ---
 name: pairing
 description: >
-  Pair a laptop with a host by a typed code, then reach its daemon through the relay:
-  `yi daemon pair` on the host, `yi host pair` on the laptop. No SSH and no Tailscale needed.
+  Pair a phone or laptop with a host by a square code or a typed code, then reach its daemon
+  through the relay: `yi daemon pair` on the host, the phone's Camera or `yi host pair` on the
+  laptop. No SSH and no Tailscale needed.
 ---
 
-Usage on the host: `yi serve --relay` (yi-host starts it so), `yi daemon pair` prints
-`Pairing code:  7K4M-2P9Q     (expires in 10 minutes)`, `yi daemon unpair <name>` (drops the
-key and cuts that device's open connections; prints how many),
-`yi daemon status` prints one row: `relay: waiting at <address> for paired laptops`, or the last
-error and when it tries again (1 s doubling to 60 s), or `relay: off`.
-On the laptop: `yi host pair [code]` (asks for the code when it is not given), `yi host forget
-<name>`, `yi host connect <name>` (stdin and stdout to the host's daemon, as `ssh <host> yi attach`).
+Usage on the host: `yi serve --relay` (yi-host starts it so); `yi daemon pair` prints the link
+`yi://pair/<26 characters>?relay=<host:port>&host=<name>` and, in a terminal, the square code that
+holds it; `yi daemon pair code` prints `Pairing code:  7K4M-2P9Q     (expires in 10 minutes)`;
+`yi daemon unpair <name>` (drops the key and cuts that device's open
+connections; prints how many); `yi daemon status` prints one row: `relay: waiting at <address> for
+paired laptops`, or the last error and when it tries again (1 s doubling to 60 s), or `relay: off`.
+On the laptop: `yi host pair [code]` (asks `Pairing code or link:` when no code is given; a
+pasted link brings its own relay, and a link in argv is refused, since every process here reads
+argv), `yi host forget <name>`, `yi host connect <name>` (stdin and stdout to the host's
+daemon, as `ssh <host> yi attach`).
 The relay: `yi relay [address:port]` (default `0.0.0.0:7421`) joins a host and a laptop that
 name the same rendezvous id, holds no keys and stores nothing; ops runs it, not the model.
 Config: `relay.url` (`host:port`, both sides), `hosts.<name>.noiseKey` (written by `yi host pair`).
 Keys: `~/.yi/keys/daemon.json` and `~/.yi/keys/client.json`, mode 0600; the host's list of
 paired laptops is `~/.yi/paired.json`.
 
+- The square is for a phone: the Camera reads it and opens Yi on "Pair with <host>?"; a tap
+  pairs, then "This host calls itself <name>" and a second tap saves and joins it. It holds its own 128-bit secret, not the typed code, so nothing in it is public: the
+  relay id is a hash of the whole secret, and a watcher of the relay has nothing to guess at. A
+  host waits under one code at a time, square or typed; minting either ends the other's wait.
+  Both get the same refusals and limits: ten minutes, three wrong tries, one pairing. The link
+  is the square as text: paste it at `yi host pair`'s prompt on a laptop. A host whose own link
+  a phone would refuse (its relay is no `host:port`), or one past the 271 bytes a square holds,
+  refuses to mint a square and says why.
+- "This terminal is N columns; the square needs M": M is the square plus its margin, 37 columns
+  for a link up to 78 bytes, 41 up to 106 (the built-in relay's), 45 up to 134. A narrower
+  terminal would wrap every row; widen it, or read a typed code out with `yi daemon pair code`. The square is printed last,
+  so the lines above it are the ones that scroll away. Yi Desktop's Hosts pane has Pair a phone,
+  which asks the daemon it is joined to, on this machine or another, for a square, and drops it
+  once spent, expired or replaced.
 - The code is eight characters and lives ten minutes. Its first three (`7K4` above) are public:
   they name where the two ends meet at the relay. The other five are the secret. It pairs once,
   and three wrong attempts spend it. Case, dashes and spaces do not matter; O reads as 0, I or L as 1.
@@ -38,9 +56,12 @@ paired laptops is `~/.yi/paired.json`.
 - Trust: the typed code proves both ends the first time, through SPAKE2 whose key keys Noise
   XXpsk0 from its first message, so not even the host's key shows without the code; then pinned
   keys do (Noise KK). A watcher of the relay line has nothing to test guesses against offline:
-  each guess is one live attempt, three a code. A stranger at the relay can still deny a pairing
-  (take its wait, which the host retakes within 1 s, or spend the code with three guesses), never
-  take it over. Whoever reads the host's screen in time can pair.
+  each guess is one live attempt, three a code; a square's 128 bits make even that nothing. A
+  stranger at the relay can still deny a pairing (take its wait, which the host retakes within
+  1 s, or spend the code with three guesses), never take it over. Whoever reads or photographs
+  the host's screen in time can pair. Another app on a phone may claim `yi://` and receive a
+  scanned link; the one-use ten-minute secret and the question before pairing bound that, and a
+  link tied to a domain would close it.
 - Order a second client copies: send the opener, the SPAKE2 message and handshake message 1 each
   within 5 s. Read the reply to message 1 as message 2 first and as a refusal (`01` then its
   reason) only if that fails: message 2 opens with a random byte, so one in 256 begins `01`.
@@ -56,7 +77,7 @@ paired laptops is `~/.yi/paired.json`.
 - "a device named <name> is already paired; unpair it first or pair under another name": pairing
   never replaces a device. `yi daemon unpair <name>` first, or pair under another name.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
-  command.
+  command. The Camera offers to open Yi only once the app is installed on the phone.
 
 ## Pushes to a paired phone
 

@@ -188,16 +188,17 @@ fn expand(secret: &[u8], info: &'static [u8]) -> Result<[u8; 32], String> {
     Ok(out)
 }
 
-/// The relay id a pairing waits under: the code's public tag alone, so the relay learns no secret.
+/// The relay id a pairing waits under: a typed code's public tag alone, so the relay learns no
+/// secret, or a hash of a square code's whole secret, 128 bits no one guesses back from it.
 pub fn pairing_rendezvous(code: &PairingCode) -> Result<String, String> {
     expand(code.tag().as_bytes(), HKDF_INFO_RENDEZVOUS).map(|id| hex(&id))
 }
 
-pub fn mint() -> Result<PairingCode, String> {
-    let mut bytes = [0u8; 5];
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0u8; N];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| "the system random source failed".to_owned())?;
-    Ok(PairingCode::from_random(bytes))
+    Ok(bytes)
 }
 
 /// A code takes this many guesses, each a SPAKE2 message that reached the host: anyone can reach
@@ -221,7 +222,15 @@ pub struct Pairing(Mutex<Option<Open>>);
 
 impl Pairing {
     pub fn mint(&self) -> Result<PairingCode, String> {
-        let code = mint()?;
+        let code = PairingCode::from_random(random()?);
+        self.open(code.clone(), Instant::now());
+        Ok(code)
+    }
+
+    /// A square code's secret, in place of any code still open: the host never waits under a
+    /// typed code's public tag beside it, so a watcher of the square has nothing weaker to try.
+    pub fn mint_square(&self) -> Result<PairingCode, String> {
+        let code = PairingCode::square(random()?);
         self.open(code.clone(), Instant::now());
         Ok(code)
     }
@@ -828,6 +837,8 @@ pub async fn hello() -> PairHello {
     }
 }
 
+pub mod square;
+
 #[cfg(test)]
 mod replay;
 
@@ -1037,37 +1048,47 @@ mod tests {
         Ok(())
     }
 
+    /// A typed code, then a square code's secret: each refusal below holds for both.
+    type Mint = fn(&Pairing) -> Result<PairingCode, String>;
+    const MINTS: [Mint; 2] = [Pairing::mint, Pairing::mint_square];
+
     #[tokio::test]
     async fn an_expired_code_is_refused_with_its_reason() -> TestResult {
         let (host_home, laptop_home) = (home("expired-host")?, home("expired-laptop")?);
-        let pairing = Pairing::default();
-        let code = pairing.mint()?;
-        let stale = Instant::now()
-            .checked_sub(CODE_LIFE + Duration::from_secs(1))
-            .ok_or("clock too young")?;
-        pairing.open(code.clone(), stale);
-        let (served, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
-        assert!(matches!(served, Err(ref why) if why.contains("expired")));
-        assert!(
-            matches!(paired_with, Err(ref why) if why.contains("the pairing code expired")),
-            "{paired_with:?}"
-        );
+        for mint in MINTS {
+            let pairing = Pairing::default();
+            let code = mint(&pairing)?;
+            let stale = Instant::now()
+                .checked_sub(CODE_LIFE + Duration::from_secs(1))
+                .ok_or("clock too young")?;
+            pairing.open(code.clone(), stale);
+            let (served, paired_with) =
+                run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+            assert!(matches!(served, Err(ref why) if why.contains("expired")));
+            assert!(
+                matches!(paired_with, Err(ref why) if why.contains("the pairing code expired")),
+                "{paired_with:?}"
+            );
+        }
         Ok(())
     }
 
     #[tokio::test]
     async fn a_code_pairs_once_and_its_second_use_is_refused() -> TestResult {
         let (host_home, laptop_home) = (home("twice-host")?, home("twice-laptop")?);
-        let pairing = Pairing::default();
-        let code = pairing.mint()?;
-        let (first, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
-        assert!(first.is_ok(), "{:?}", first.err());
-        let (second, paired_with) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
-        assert!(second.is_err(), "the same code paired twice");
-        assert!(
-            matches!(paired_with, Err(ref why) if why.contains("was used")),
-            "{paired_with:?}"
-        );
+        for mint in MINTS {
+            let pairing = Pairing::default();
+            let code = mint(&pairing)?;
+            let (first, _) = run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+            assert!(first.is_ok(), "{:?}", first.err());
+            let (second, paired_with) =
+                run_pairing(&host_home, &laptop_home, &pairing, &code).await;
+            assert!(second.is_err(), "the same code paired twice");
+            assert!(
+                matches!(paired_with, Err(ref why) if why.contains("was used")),
+                "{paired_with:?}"
+            );
+        }
         Ok(())
     }
 
