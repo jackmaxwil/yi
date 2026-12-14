@@ -183,13 +183,17 @@ pub(super) struct Host {
     heard: Arc<Mutex<Vec<Value>>>,
     /// While set, every `_yi/read` is refused: the host failing a read, then answering again.
     pub(super) refusing: Arc<AtomicBool>,
-    /// Set once, the next `_yi/read` closes the connection unanswered: a link that falls.
-    pub(super) dropping: Arc<AtomicBool>,
+    /// The next call of the method named goes as the fault says, once: a link that falls, or no answer.
+    pub(super) fault: Arc<Mutex<Option<(&'static str, Fault)>>>,
     /// While set, the host knows no `_yi/read`, `_yi/branch_diff` or `_yi/folders`: a Yi older
     /// than the phone.
     pub(super) old: Arc<AtomicBool>,
-    /// Set once, the next `_yi/branch_diff` goes unanswered: a worker still starting.
-    pub(super) slow: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Fault {
+    Drop,
+    Silent,
 }
 
 impl Host {
@@ -223,9 +227,8 @@ impl Host {
             far: far.map(str::to_owned),
             heard: Arc::default(),
             refusing: Arc::default(),
-            dropping: Arc::default(),
+            fault: Arc::default(),
             old: Arc::default(),
-            slow: Arc::default(),
         })
     }
 
@@ -248,6 +251,23 @@ impl Host {
         self
     }
 
+    /// The next call of `method` goes as `fault` says, once.
+    pub(super) fn fail_next(&self, method: &'static str, fault: Fault) {
+        if let Ok(mut next) = self.fault.lock() {
+            *next = Some((method, fault));
+        }
+    }
+
+    fn take_fault(&self, method: &str) -> Option<Fault> {
+        let mut next = self.fault.lock().ok()?;
+        let (named, fault) = (*next)?;
+        if named != method {
+            return None;
+        }
+        *next = None;
+        Some(fault)
+    }
+
     pub(super) fn heard(&self) -> Vec<Value> {
         self.heard
             .lock()
@@ -262,11 +282,10 @@ impl Host {
             if let Ok(mut heard) = self.heard.lock() {
                 heard.push(asked.clone());
             }
-            if asked["method"] == "_yi/read" && self.dropping.swap(false, Ordering::SeqCst) {
-                return None;
-            }
-            if asked["method"] == "_yi/branch_diff" && self.slow.swap(false, Ordering::SeqCst) {
-                continue;
+            match self.take_fault(asked["method"].as_str().unwrap_or_default()) {
+                Some(Fault::Drop) => return None,
+                Some(Fault::Silent) => continue,
+                None => {}
             }
             let method = asked["method"].as_str().unwrap_or_default();
             let recorded = self
@@ -747,7 +766,7 @@ fn a_local_link_reads_files_and_changes_from_its_daemon() -> Check {
 fn a_diff_the_host_answered_late_is_asked_again() -> Check {
     let at = files_project("late")?;
     let host = Host::recorded(FILES_RECORDED, &at, None)?;
-    host.slow.store(true, Ordering::SeqCst);
+    host.fail_next("_yi/branch_diff", Fault::Silent);
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
     until(
