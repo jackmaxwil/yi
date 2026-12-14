@@ -983,3 +983,4 @@ desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_ke
 desktop app | `shell::view::tests::touch::an_orb_the_keyboard_hides_asks_for_no_frames` (T0, `just check` inside `desktop/`)
 desktop app | `shell::view::tests::phone::all_lists_as_missing_only_what_the_host_does_not_serve` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::a_long_press_on_a_project_header_opens_its_menu_and_does_not_fold_it` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::far::a_fresh_phone_browses_the_hosts_folders_and_picks_one` (T0, `just check` inside `desktop/`)
