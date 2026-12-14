@@ -3,6 +3,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use yi_types::url::{Scheme, Url};
@@ -187,21 +188,46 @@ impl Resolver {
         );
         // Invariant: the daemon serving this read runs whether or not launchd started it, so it
         // leads the list in `launchctl list`'s own columns, the one row no plist names.
-        let own = format!("{}\t0\tyi.serve", daemon_pid());
-        Ok((format!("{own}\n{text}"), "host-services".to_owned()))
+        Ok((
+            lead_with_daemon(daemon_pid(), &text),
+            "host-services".to_owned(),
+        ))
     }
 }
 
+static DAEMON: OnceLock<u32> = OnceLock::new();
+
 /// The `yi serve` this process works under, else this process: a session's worker is a child
-/// of the daemon, and a read served outside one is served by Yi itself.
+/// of the daemon, and a read served outside one is served by Yi itself. Asked once per process.
 fn daemon_pid() -> u32 {
-    let parent = std::os::unix::process::parent_id();
-    let asked = run("ps", &["-o", "command=", "-p", &parent.to_string()]);
-    let command = asked.map(|ran| ran.stdout).unwrap_or_default();
-    match command.split_whitespace().nth(1) == Some("serve") {
+    *DAEMON.get_or_init(|| {
+        let named = std::env::var(yi_types::SERVED_WORKER_VAR).ok();
+        daemon_of(
+            named.as_deref(),
+            std::os::unix::process::parent_id(),
+            std::process::id(),
+        )
+    })
+}
+
+/// `parent` when the daemon the served-worker variable names is it, else `this`.
+fn daemon_of(named: Option<&str>, parent: u32, this: u32) -> u32 {
+    match named.and_then(|pid| pid.parse::<u32>().ok()) == Some(parent) {
         true => parent,
-        false => std::process::id(),
+        false => this,
     }
+}
+
+/// `text` led by the daemon's row, unless launchd already lists that pid.
+fn lead_with_daemon(daemon: u32, text: &str) -> String {
+    let pid = daemon.to_string();
+    if text
+        .lines()
+        .any(|line| line.split('\t').next() == Some(pid.as_str()))
+    {
+        return text.to_owned();
+    }
+    format!("{pid}\t0\tyi.serve\n{text}")
 }
 
 /// The worker's log as `total` bytes long: a tail or a page of `file`. `total` is what the header
@@ -904,5 +930,23 @@ mod tests {
         );
         assert!(!text.contains("part"), "a half line is not a row");
         Ok(())
+    }
+
+    #[test]
+    fn the_daemon_row_is_not_listed_twice_when_launchd_lists_its_pid() {
+        let listed = "42\t0\tyi.serve\n41\t0\tcom.yi.other";
+        assert_eq!(lead_with_daemon(42, listed), listed);
+        assert_eq!(
+            lead_with_daemon(7, listed),
+            "7\t0\tyi.serve\n42\t0\tyi.serve\n41\t0\tcom.yi.other"
+        );
+    }
+
+    #[test]
+    fn a_served_worker_names_its_daemon_and_any_other_parent_is_not() {
+        assert_eq!(daemon_of(Some("42"), 42, 7), 42);
+        assert_eq!(daemon_of(Some("41"), 42, 7), 7);
+        assert_eq!(daemon_of(Some("junk"), 42, 7), 7);
+        assert_eq!(daemon_of(None, 42, 7), 7);
     }
 }

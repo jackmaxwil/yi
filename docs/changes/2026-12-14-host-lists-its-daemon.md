@@ -1,8 +1,8 @@
 ---
 issue: Closes #3048
-raise: crate runtime +15
-raise: tests +7
-raise: comments +4
+raise: crate runtime +59
+raise: tests +25
+raise: comments +6
 ledger+: desktop app | a phone's Daemons panel leads with the Yi daemon serving it, whether or not launchd started it (`client_read::every_role_reads_through_its_own_wall_or_refuses_by_name`, T0)
 ---
 A host's `service://yi` list, which a phone's Daemons panel reads, now leads with the Yi daemon
