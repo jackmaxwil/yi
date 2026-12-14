@@ -1,5 +1,7 @@
 ---
 issue: Closes #3017
+shares: #2943 it adds the pairing crates (snow, spake2, hkdf, sha2) to desktop's Cargo.toml, Cargo.lock and deps.md; this branch moves only the Rune pin's rev in those files, and its other shared files come from #3012 and #3015 below it
+shares: #2939 it adds the same pairing crates to desktop's Cargo.toml, Cargo.lock and deps.md; this branch moves only the Rune pin's rev there, and its other shared files come from #3012 and #3015 below it
 cut: none desktop/crates/panes/src/chat/composer.rs
 cut: none desktop/crates/app/tests/popup.rs
 cut: none desktop/Cargo.toml
