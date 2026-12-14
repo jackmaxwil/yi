@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use yd_core::feed::{FeedStatus, SourceCmd, TERMINAL};
 use yd_core::ids::{RowId, ThreadId};
 use yd_core::inbox::{Inbox, inbox};

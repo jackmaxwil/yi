@@ -859,4 +859,3 @@ fn opening_terminal_replaces_a_dead_shell_and_keeps_a_live_one() -> Check {
     assert!(shells.shell(first).is_none(), "the dead one is hung up");
     Ok(())
 }
-
