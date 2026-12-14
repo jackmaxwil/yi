@@ -17,6 +17,12 @@ rename, a pure rename, a rename under `d{1}/`, a copy of an edited file, a new `
 file named `a => b`, an edited `docs/naïve.txt` and an edited binary `pic.bin`; then, left
 uncommitted, an edit to the renamed file and one untracked file. Calls: `_yi/branch_diff` with `worktree`, then without it, as a host older
 than the parameter answers. Paths are replaced as fixtures/wire/README.md says.
+
+far-commits.jsonl: the changes project again. Calls: `_yi/branch_diff` with `worktree`, as the
+phone reads it first, `_yi/commits` for the first page, then with
+`commit` naming the newest commit listed, for its patch.
+
+A name after WORK records only that fixture: `far_sources.py WORK far-commits`.
 """
 import json, os, shutil, subprocess, sys
 from pathlib import Path
@@ -137,6 +143,12 @@ def changes_calls(wire, session):
     wire.request("_yi/branch_diff", {"sessionId": session})
 
 
+def commits_calls(wire, session):
+    wire.request("_yi/branch_diff", {"sessionId": session, "worktree": True})
+    listed = wire.request("_yi/commits", {"sessionId": session, "skip": 0})
+    wire.request("_yi/commits", {"sessionId": session, "commit": listed["commits"][0]["sha"]})
+
+
 def record(work, home, sock, name, make, calls):
     folder = work / name
     make(folder)
@@ -160,9 +172,16 @@ def main():
     (home / ".yi/config.json").write_text(json.dumps({"lanes": {"enabled": False}}))
     sock = home / "yi.sock"
     server = daily.serve(work, home, sock, ["--confirm"])
+    fixtures = [
+        ("far-sources", files_project, files_calls),
+        ("far-changes", changes_project, changes_calls),
+        ("far-commits", changes_project, commits_calls),
+    ]
+    only = sys.argv[2:]
     try:
-        record(work, home, sock, "far-sources", files_project, files_calls)
-        record(work, home, sock, "far-changes", changes_project, changes_calls)
+        for name, make, calls in fixtures:
+            if not only or name in only:
+                record(work, home, sock, name, make, calls)
     finally:
         daily.harness.stop_server(server)
 

@@ -102,6 +102,9 @@ pub const PAGE_CLOSE: &str = yi_types::acp_page::PAGE_CLOSE_METHOD;
 /// The notification a host page's frames, addresses and end come in.
 pub const PAGE: &str = yi_types::acp_page::PAGE_METHOD;
 pub use yi_types::acp_page::MAX_HTML;
+/// A session folder's commits a page at a time, or one's patch.
+pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
+pub use yi_types::lane::CommitsResult;
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
 pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
 pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;

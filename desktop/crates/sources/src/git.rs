@@ -1,5 +1,6 @@
 //! The working folder's branch and its uncommitted changes, read with the `git` command.
 
+pub mod commits;
 mod host;
 mod merge;
 
@@ -12,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
-use yd_core::command::tools::changes::MERGE;
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE};
 use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::FeedId;
 use yd_core::inbox::{Closed, FeedTx};
@@ -113,14 +114,27 @@ pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let mut root: Option<PathBuf> = None;
     let mut mirror = Mirror::default();
     let mut said = merge::Said::default();
+    let mut commits = commits::Commits::default();
     loop {
         if let Some(root) = &root {
-            publish(&out, &mut mirror, root, &said)?;
+            publish(&out, &mut mirror, root, (&said, &commits))?;
         }
         match cmds.recv_timeout(POLL) {
             Ok(SourceCmd::Root(folder)) => {
                 if moved(&mut root, folder) {
                     mirror.clear(&out)?;
+                    commits = commits::Commits::default();
+                }
+            }
+            Ok(SourceCmd::Run(run)) if run.command == COMMITS_MORE => {
+                commits.pages = commits.pages.saturating_add(1);
+            }
+            Ok(SourceCmd::Run(run)) if run.command == COMMIT_OPEN => {
+                let (Some(root), Some(sha)) = (&root, run.text) else {
+                    continue;
+                };
+                if let Some(patch) = commits::patch(root, &sha) {
+                    commits.patches.insert(sha, patch);
                 }
             }
             Ok(SourceCmd::Revert { file, hunk }) => {
@@ -147,11 +161,14 @@ fn publish(
     out: &FeedTx,
     mirror: &mut Mirror,
     root: &Path,
-    said: &merge::Said,
+    (said, commits): (&merge::Said, &commits::Commits),
 ) -> Result<(), Closed> {
     match snapshot(root) {
         Ok(mut rows) => {
             rows.extend(merge::row(root, rows.first(), said));
+            if let Some((listed, more)) = commits::log(root, commits.pages) {
+                rows.extend(commits.rows(&listed, more));
+            }
             mirror.publish(out, rows)
         }
         Err(why) => out.send(FeedEvent::Status(FeedStatus::Error(why.to_string()))),
