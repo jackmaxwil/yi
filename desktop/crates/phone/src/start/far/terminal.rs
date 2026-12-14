@@ -22,6 +22,8 @@ use super::{Host, failed};
 /// How often a shell's source attaches again: a link that dropped and came back sends a
 /// shell's output only to a connection that asked for it.
 pub const ATTACH_EVERY: Duration = Duration::from_secs(5);
+/// How long a refused start waits before its one more try.
+const RETRY: Duration = Duration::from_millis(500);
 /// The row drawn when the host no longer runs this tab's shell, and nothing has replaced it.
 pub const ENDED_ROW: &str = "\r\n[the shell ended on the host; press a key for a new one]\r\n";
 /// The row drawn over a shell started in an ended one's place, on the person's key.
@@ -128,7 +130,14 @@ pub fn terminal(
             true => json!({"terminalId": id, "after": after}),
             false => json!({"terminalId": id, "cols": size.0, "rows": size.1}),
         };
-        let answer = host.call(&session, PTY_OPEN, asked);
+        let mut answer = host.call(&session, PTY_OPEN, asked.clone());
+        // A start the host refused is tried once more before the person is told, unless the
+        // host's Yi has no shells at all.
+        let older = |why: &Refusal| matches!(why, Refusal::Server { code, .. } if *code == super::UNKNOWN_METHOD);
+        if !reads_on && answer.as_ref().is_err_and(|why| !older(why)) {
+            std::thread::sleep(RETRY);
+            answer = host.call(&session, PTY_OPEN, asked);
+        }
         let seq = |opened: &Value| opened.get("seq").and_then(Value::as_u64).unwrap_or(0);
         // A shell that starts before the bytes drawn is another one under the same name.
         let other = reads_on && answer.as_ref().is_ok_and(|opened| seq(opened) < after);

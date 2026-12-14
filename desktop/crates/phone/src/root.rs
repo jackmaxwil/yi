@@ -27,11 +27,11 @@ use yd_ui::theme::scale;
 use yd_ui::theme::wash::backdrop;
 use yd_ui::win::{Hub, Win, drain};
 
-use crate::{cache, scenes, start};
+use crate::{cache, hosts, scenes, start};
 
 pub(crate) mod lock;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const MAIN: WindowId = WindowId(0);
 /// The faces the window names: plain text and code, as Desktop's.
@@ -213,13 +213,20 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         // No box or command layer over the lock: nothing under it can be reached.
         cx.zoom(1.0);
         (lock::view(win, &hub), [top, right, under, left], 1.0)
+    } else if hosts::showing(win) {
+        cx.zoom(1.0);
+        (hosts::view(win, &hub), [top, right, under, left], 1.0)
     } else if narrow && shown::fresh(&hub, win.window) && on_pane(&hub, win.window) {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);
         let page = col().w_full().grow(1.0).min_h(0.0);
         let page = page.child(new_chat::view::body(win, &hub, cx));
-        let head = col().w_full().child(back(&hub)).children(saved(&hub));
+        let head = col()
+            .w_full()
+            .child(back(&hub))
+            .child(hosts::bar(win, &hub));
+        let head = head.children(saved(&hub));
         let page = col().w_full().h_full().child(head).child(page);
         // The bar's shell keeps the page clear of the insets, as the narrow view's panes are.
         let page = page.on_edge_drag(SwipeEdge::Left, EDGE, swiped);
@@ -232,7 +239,8 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     } else {
         cx.zoom(1.0);
         let beside = thread_list::beside(win, &hub, cx, "phone.list");
-        let body = col().w_full().h_full().children(saved(&hub)).child(beside);
+        let body = col().w_full().h_full().child(hosts::bar(win, &hub));
+        let body = body.children(saved(&hub)).child(beside);
         (body, [top, right, under, left], 1.0)
     };
     if let Some(fit) = hub.panes.get::<Fit>(None) {
@@ -269,6 +277,7 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let asked = lock::poll(win, tx);
+    let paired = hosts::poll(win);
     let settled = start::settle(win);
     let drained = drain(win);
     let shown = shown::sync(win);
@@ -276,7 +285,7 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let orbed = yd_panes::chat::orb::tick(win, tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
-    asked || settled || drained || shown || rested || orbed || bound
+    asked || paired || settled || drained || shown || rested || orbed || bound
 }
 
 fn spec(native: bool) -> AppSpec<Win> {

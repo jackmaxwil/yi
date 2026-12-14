@@ -39,6 +39,9 @@ const NO_BASE: &str = "no comparison: the host found no base commit, or git did 
 /// The Logs feed, which `yd-sources` names and `yd-core` does not.
 const LOGS: FeedId = yd_sources::logs::FEED;
 
+/// JSON-RPC's "method not found".
+const UNKNOWN_METHOD: i64 = -32601;
+
 /// A far source: the shape of a [`yd_core::feed::SourceFn`], with the host it calls.
 pub type Source = fn(&Host, FeedTx, Receiver<SourceCmd>) -> Result<(), Closed>;
 

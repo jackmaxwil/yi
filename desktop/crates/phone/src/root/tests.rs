@@ -30,14 +30,14 @@ mod saved;
 type Check = Result<(), Box<dyn Error>>;
 
 /// A bash call asks and is answered `allow_once`, recorded from `yi serve` on `faux/faux-1`.
-const ALLOWED: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
+pub(crate) const ALLOWED: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
 const THREAD: &str = "01a1de97-c166-7d2e-9ca8-5dee496589e1";
 /// The same ask, then the turn stopped while it waits: `tools/fixtures/stop.py` wrote it.
 const STOPPED: &str = include_str!("../../../../fixtures/wire/stop.jsonl");
 const STOPPED_THREAD: &str = "01a25c8d-ca02-7465-a860-1df04253cef1";
 /// An iPhone's points, and its notch and home bar.
-const SIZE: (f32, f32) = (390.0, 844.0);
-const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
+pub(crate) const SIZE: (f32, f32) = (390.0, 844.0);
+pub(crate) const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The recorded server over a socket pair: each line the client sends that the recorded
@@ -105,8 +105,8 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
     Some(())
 }
 
-struct Phone {
-    runtime: Runtime<Win>,
+pub(crate) struct Phone {
+    pub(crate) runtime: Runtime<Win>,
     heard: Receiver<Value>,
 }
 
@@ -135,6 +135,17 @@ impl Phone {
         Ok(phone)
     }
 
+    /// The app at phone size, joined to nothing, past the face check.
+    pub(crate) fn bare() -> Result<Self, Box<dyn Error>> {
+        let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+        runtime.poll = Some(poll);
+        runtime.set_safe_area(INSETS);
+        let heard = channel().1;
+        let mut phone = Self { runtime, heard };
+        phone.answer(Ok(()))?;
+        Ok(phone)
+    }
+
     /// Answers the face check the app has up, as the system would.
     fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
         self.frame();
@@ -150,13 +161,13 @@ impl Phone {
         self.runtime.set_live_visible(true);
     }
 
-    fn frame(&mut self) {
+    pub(crate) fn frame(&mut self) {
         self.runtime.update(|_, _| {});
         self.runtime.frame(1.0 / 60.0);
     }
 
     /// Draws frames until `done` holds of the model, as the client's threads fill it.
-    fn until(&mut self, what: &str, done: impl Fn(&Model) -> bool) -> Check {
+    pub(crate) fn until(&mut self, what: &str, done: impl Fn(&Model) -> bool) -> Check {
         let began = Instant::now();
         loop {
             self.frame();
@@ -172,7 +183,7 @@ impl Phone {
     }
 
     /// The rectangle of the one element on screen whose key ends with `end`.
-    fn rect(&self, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    pub(crate) fn rect(&self, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
         let shown = self.runtime.elements();
         let mut found = shown.iter().filter(|e| !e.exiting);
         let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
@@ -193,7 +204,7 @@ impl Phone {
         Err("the composer never came back above the bar".into())
     }
 
-    fn press(&mut self, end: &str) -> Check {
+    pub(crate) fn press(&mut self, end: &str) -> Check {
         let [x, y, w, h] = self.rect(end)?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         self.runtime.pointer_down(x, y);
@@ -333,24 +344,11 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
     Ok(())
 }
 
-/// A phone at rest with no host, unlocked.
-fn idle() -> Result<Phone, Box<dyn Error>> {
-    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
-    runtime.poll = Some(poll);
-    runtime.set_safe_area(INSETS);
-    let mut phone = Phone {
-        runtime,
-        heard: channel().1,
-    };
-    phone.answer(Ok(()))?;
-    Ok(phone)
-}
-
 /// Dies with the app opening on the list, as it did: New chat shows first, the list is one press
 /// or one swipe from the left edge away, and the list's New row comes back to New chat.
 #[test]
 fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check {
-    let mut phone = idle()?;
+    let mut phone = Phone::bare()?;
     phone.frame();
     phone.rect("new-chat.composer.input")?;
     assert!(
@@ -415,7 +413,7 @@ fn a_phone_draws_no_key_chords() -> Check {
 /// behind New chat, which kept the screen.
 #[test]
 fn the_bar_under_new_chat_opens_what_it_names() -> Check {
-    let mut phone = idle()?;
+    let mut phone = Phone::bare()?;
     phone.rect("new-chat.composer.input")?;
     phone.press("narrow.bar.all")?;
     phone.rect("narrow.all.new")?;
@@ -441,6 +439,21 @@ fn new_chat_is_one_press_from_the_lists_header_and_from_all() -> Check {
     phone.press("narrow.bar.all")?;
     phone.press("narrow.all.new")?;
     phone.rect("new-chat.composer.input")?;
+    Ok(())
+}
+
+/// Dies with Terminal gone from the bar in a session that has run no command yet: the phone
+/// starts a shell on the host from any session, so its button does not come and go.
+#[test]
+fn the_bar_offers_terminal_before_any_command_ran() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.rect("new-chat.composer.input")?;
+    phone
+        .rect("narrow.bar.terminal")
+        .map_err(|_| "no Terminal under New chat")?;
     Ok(())
 }
 
@@ -515,7 +528,7 @@ fn the_plus_menu_stays_clear_of_the_status_bar() -> Check {
 /// gallery Settings opens is drawn at a phone's sizes and kept in the settings.
 #[test]
 fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
-    let mut phone = idle()?;
+    let mut phone = Phone::bare()?;
     phone.frame();
     assert!(phone.rect("phone.themes").is_err(), "no Theme on New chat");
     phone.press("narrow.bar.all")?;

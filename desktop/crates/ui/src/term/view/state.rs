@@ -32,6 +32,10 @@ pub struct Surface {
     /// The size last sent to the source; none until the first layout.
     pub(super) told: Option<(u16, u16)>,
     pub(super) rows: RefCell<Rows>,
+    /// The screen has the keyboard: a touch screen shows the soft keyboard and its key bar.
+    pub(super) typing: bool,
+    /// The key bar's Ctrl, held for the next key typed.
+    pub(super) ctrl: bool,
 }
 
 impl Surface {
@@ -45,6 +49,8 @@ impl Surface {
             selection: None,
             told: None,
             rows: RefCell::new(Rows::default()),
+            typing: false,
+            ctrl: false,
         }
     }
 }
