@@ -17,7 +17,7 @@ use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::view::Look;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{BODY, CODE_LINE, META, colour};
-use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HOVER, RADIUS_CHIP};
 use yd_ui::win::Win;
 
 use super::Notebook;
@@ -155,7 +155,7 @@ impl Drawn<'_> {
             let words = format!(
                 "[…] {MAX_INPUT_LINES} of {total} lines shown (the input cap, {MAX_INPUT_LINES}); press here to copy all {total}"
             );
-            cut_notice(format!("{key}.input.cut"), words, code, tokens.faint)
+            cut_notice(format!("{key}.input.cut"), words, code, tokens)
         });
         let source = col()
             .grow(1.0)
@@ -290,7 +290,7 @@ impl Drawn<'_> {
             let words = format!(
                 "[…] {MAX_OUTPUT} of {total} characters shown (the output cap, {MAX_OUTPUT}); press here to copy all {total}"
             );
-            cut_notice(format!("{key}.cut"), words, said, tokens.faint)
+            cut_notice(format!("{key}.cut"), words, said, tokens)
         });
         col()
             .key(key.to_owned())
@@ -409,15 +409,17 @@ pub(crate) fn load(key: &str, picture: &Picture<'_>) -> Option<(Image, (u32, u32
     })
 }
 
-/// A cap's notice, `words` in faint ink; a press copies `whole`, the text before the cap cut it.
-fn cut_notice(key: String, words: String, whole: &str, faint: Rgba) -> El {
+/// A cap's notice, `words` in faint ink over a hover ground; a press copies `whole`, the text
+/// before the cap cut it.
+fn cut_notice(key: String, words: String, whole: &str, tokens: &Tokens) -> El {
     let whole = whole.to_owned();
     text(words.clone())
         .key(key)
         .font(META)
-        .color(colour(faint))
+        .color(colour(tokens.faint))
         .wrap()
         .cursor(Cursor::Pointer)
+        .hover(colour(HOVER.of(tokens)))
         .label(words)
         .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
 }

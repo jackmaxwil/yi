@@ -1925,6 +1925,26 @@ fn the_shipped_completions_offer_every_verb_and_flag_help_names() -> TestResult 
     Ok(())
 }
 
+/// A shell takes the first case arm that matches, so a verb's second arm offers nothing.
+#[test]
+fn each_verb_has_one_subcommand_arm_in_bash_and_zsh() -> TestResult {
+    for shell in ["bash", "zsh"] {
+        let text = shipped_completion(shell)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim().split_once(')').map(|(arm, _)| arm))
+            .filter(|arm| !arm.is_empty() && arm.chars().all(|c| c.is_ascii_lowercase()))
+            .filter(|arm| !seen.insert(*arm))
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{shell} repeats the case arm of {twice:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Every `yi <verb>` a fenced README block tells a reader to copy is a verb `yi --help` prints:
 /// the README's commands are the first thing anyone runs.
 #[test]
@@ -3435,6 +3455,28 @@ fn yi_memory_list_changes_no_file() -> TestResult {
         .collect();
     assert!(changed.is_empty(), "yi memory list wrote {changed:?}");
     assert_eq!(before.len(), after.len());
+    Ok(())
+}
+
+/// Incident: a daemon worker inherited macOS's 256 open files and every bash call failed with
+/// `Too many open files` once a few dozen kernels were loaded (#2927).
+#[test]
+fn a_yi_started_at_256_open_files_raises_its_own_limit() -> TestResult {
+    let workspace = Workspace::new("nofile")?;
+    let script = bash_script(&workspace, "ulimit -S -n > limit.txt", Some("noted"))?;
+    let home = workspace.0.join("home");
+    let out = crate::yi_bin::yi_command_at(std::path::Path::new("/bin/sh"), &home)
+        .args(["-c", "ulimit -S -n 256 && exec \"$0\" \"$@\""])
+        .arg(crate::yi_bin::bin())
+        .args(["ask", "--model", "faux/faux-1", "--yolo", "--faux", &script])
+        .arg("--session-dir")
+        .arg(home.join("sessions"))
+        .arg("go")
+        .current_dir(workspace.project())
+        .output()?;
+    let limit = std::fs::read_to_string(workspace.project().join("limit.txt"))
+        .map_err(|error| format!("{error}: {out:?}"))?;
+    assert!(limit.trim().parse::<u64>()? > 256, "{limit}");
     Ok(())
 }
 

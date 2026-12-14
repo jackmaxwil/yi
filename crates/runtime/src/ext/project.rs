@@ -276,10 +276,7 @@ impl ProjectResources {
 
     fn catalogs(&self, out: &mut Vec<Effect>) {
         let (mut global, project) = crate::skills::discover_split(&self.cwd, &self.home);
-        let sourced = |skill: &crate::skills::Skill| {
-            self.source.is_some() || skill.frontmatter.get("needs").is_none_or(|n| n != "source")
-        };
-        global.retain(|skill| listed(skill, &self.home, &self.global_skills) && sourced(skill));
+        global.retain(|skill| listed(skill, &self.home, &self.global_skills));
         if let Some(catalog) = crate::skills::catalog_text(&global, self.catalog) {
             out.push(Effect::AttachFragment {
                 slot: Slot::new(Rank::Catalog, "skills"),

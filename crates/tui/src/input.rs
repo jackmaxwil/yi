@@ -65,10 +65,17 @@ pub fn handle_terminal_event(
                 _ => None,
             };
             if app.bottom_open() {
+                let _ = app.hover_at(None);
                 if let Some(event) = event {
                     app.handle_bottom_mouse(event);
                 }
-            } else if let Some(BottomMouse::Down(x, y)) = event {
+                return;
+            }
+            let moved = (mouse.kind == MouseEventKind::Moved).then_some((mouse.column, mouse.row));
+            if app.hover_at(moved) {
+                app.scheduler.request();
+            }
+            if let Some(BottomMouse::Down(x, y)) = event {
                 if let Some(action) = app.offer_action_at(x, y) {
                     submit_line(
                         app,
@@ -79,6 +86,11 @@ pub fn handle_terminal_event(
                 } else if let Some(action) = app.session_action_at(x, y) {
                     app.pending_open_session = Some(action);
                     app.scheduler.request();
+                } else if app.tree.is_none()
+                    && app.plan_tree.is_none()
+                    && let Some(cell) = app.pane_row(y).flatten().map(|row| row.0)
+                {
+                    app.toggle_open(cell);
                 }
             }
         }
@@ -141,11 +153,16 @@ pub fn handle_terminal_event(
             match app.keymap.resolve(&KeyInput::Single(key), &ctx) {
                 Some(action) => handle_action(app, cmd_tx, action),
                 None => {
+                    if bare(&key) && refuses_marker(&key) {
+                        app.composer.refuse_marker();
+                    }
                     if key.code == KeyCodeValue::PageDown
                         && app.follow() != yi_types::config::FollowMode::Slide
                     {
                         app.advance_follow(20);
-                    } else if app.assist_key(&key) {
+                    } else if app.assist_key(&key)
+                        || (accepts_marker(&key) && app.composer.take_marker())
+                    {
                     } else if key.code == KeyCodeValue::Backspace
                         && !key.ctrl
                         && !key.alt
@@ -435,13 +452,19 @@ pub(crate) fn handle_action(
                 let _ = app.composer.accept_search();
                 return;
             }
-            if app.composer.enter_assist() != Some(false) {
-                enter(app, cmd_tx);
+            match app.composer.enter_assist() {
+                Some(true) => enter(app, cmd_tx),
+                Some(false) => {}
+                None if app.composer.take_marker() => {}
+                None => enter(app, cmd_tx),
             }
         }
         Action::InsertNewline => app.composer.insert_newline(),
         Action::Abort => {
             if app.composer.dismiss_assist() {
+                return;
+            }
+            if app.composer.refuse_marker() {
                 return;
             }
             let held = app.composer.text();
@@ -646,6 +669,20 @@ pub(crate) fn handle_escape(app: &mut App, cmd_tx: &tokio::sync::mpsc::Unbounded
     }
 }
 
+fn accepts_marker(key: &SingleKey) -> bool {
+    bare(key) && matches!(key.code, KeyCodeValue::Tab | KeyCodeValue::Right)
+}
+
+fn refuses_marker(key: &SingleKey) -> bool {
+    matches!(
+        key.code,
+        KeyCodeValue::Left | KeyCodeValue::Backspace | KeyCodeValue::Delete
+    )
+}
+
+fn bare(key: &SingleKey) -> bool {
+    !key.ctrl && !key.alt && !key.shift
+}
 impl App {
     /// An open approval never takes it (closing it rejects the tool call); a closed box takes it
     /// when it holds any text, the one predicate [`Action::Quit`] clears on.

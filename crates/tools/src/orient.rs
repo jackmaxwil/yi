@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use yi_types::tool_value::{ContextLayer, ContextSlice, ContextValue};
 
 use crate::hashline::blocks::{INDENT_LEVEL, indent_width};
@@ -185,6 +185,12 @@ struct PacketData {
 
 pub struct GetContextTool;
 
+const SCHEMA: &str = r#"{"type":"object","properties":{"task":{"type":"string","description":"Optional task in plain words for the task-map layer and skeleton ranking"},"symbol":{"type":"string","description":"Optional function or type name for the symbol-neighborhood layer"},"symbols":{"type":"array","items":{"type":"string"},"description":"Optional list of function or type names for callers, callees, and uses"},"paths":{"type":"array","items":{"type":"string"},"description":"Optional directories or files to scope the packet to"},"include":{"type":"array","items":{"type":"string"},"description":"Optional extra layers: bodies, tests, docs, heat, issues"},"budget":{"type":"integer","description":"Optional packet byte budget (default 12000, range 2000..64000)"}}}"#;
+
+pub fn schema() -> Value {
+    serde_json::from_str(SCHEMA).unwrap_or_default()
+}
+
 impl Tool for GetContextTool {
     fn name(&self) -> &str {
         "get_context"
@@ -195,17 +201,11 @@ impl Tool for GetContextTool {
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "task": {"type": "string", "description": "Optional task in plain words for the task-map layer and skeleton ranking"},
-                "symbol": {"type": "string", "description": "Optional function or type name for the symbol-neighborhood layer"},
-                "symbols": {"type": "array", "items": {"type": "string"}, "description": "Optional list of function or type names for callers, callees, and uses"},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional directories or files to scope the packet to"},
-                "include": {"type": "array", "items": {"type": "string"}, "description": "Optional extra layers: bodies, tests, docs, heat, issues"},
-                "budget": {"type": "integer", "description": "Optional packet byte budget (default 12000, range 2000..64000)"}
-            }
-        })
+        schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        crate::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {

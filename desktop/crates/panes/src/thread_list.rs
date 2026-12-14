@@ -410,7 +410,10 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
                 memo(entry.key(), (look, entry), || entry.draw(&drawn))
             },
         )
-        .virtual_rows_version(&order);
+        .virtual_rows_version(&order)
+        // Incident: a list drawn from one thread, then the host's, kept that thread at its top
+        // and hid every newer thread and the project's heading above it, at launch on a phone.
+        .no_scroll_anchor();
     let list = a11y::list(col(), "Threads")
         .w_full()
         .px(2.0)

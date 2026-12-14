@@ -51,6 +51,10 @@ impl AgentPick {
         &self.filter
     }
 
+    pub fn picked(&self) -> Option<String> {
+        self.picked.clone()
+    }
+
     fn armed(&self) -> bool {
         let live = self.armed.as_ref().filter(|(_, at)| at.elapsed() < CONFIRM);
         self.picked.is_some() && live.map(|(id, _)| id) == self.picked.as_ref()

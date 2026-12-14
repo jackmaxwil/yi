@@ -229,6 +229,7 @@ mod tests {
             started: None,
             ended: None,
             gate: None,
+            order: 0,
         };
         assert_eq!(
             call.outputs(),

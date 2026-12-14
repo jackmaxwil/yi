@@ -37,6 +37,10 @@ pub(crate) fn focus_move(app: &mut App, direction: FocusMove) {
     set_focus(app, target);
 }
 
+pub(crate) fn child_rule(name: &str, of: usize, total: usize) -> String {
+    format!("subagent {name} ({of} of {total})")
+}
+
 pub(crate) fn set_focus(app: &mut App, target: Option<String>) {
     if app.focused == target {
         return;
@@ -48,19 +52,9 @@ pub(crate) fn set_focus(app: &mut App, target: Option<String>) {
         });
     }
     if let Some(child_id) = target {
-        let name = app
-            .tasks
-            .get(&child_id)
-            .map(|s| s.cell.description.clone())
-            .unwrap_or_default();
-        let position = app
-            .task_order
-            .iter()
-            .position(|id| id == &child_id)
-            .map(|i| i + 1)
-            .unwrap_or(1);
+        let (name, of, total) = app.child_spot(&child_id);
         app.commit_cell(&Cell::Rule {
-            text: format!("subagent {name} ({position} of {})", app.task_order.len()),
+            text: child_rule(&name, of, total),
             accent_name: child_id.clone(),
         });
         match app
