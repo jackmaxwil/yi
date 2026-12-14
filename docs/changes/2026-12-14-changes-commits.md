@@ -1,5 +1,5 @@
 ---
-issue: Closes #3034
+issue: Closes #3040
 cut: none desktop/crates/panes/src/changes/pane.rs
 cut: none desktop/crates/panes/src/changes/pane/lines.rs
 cut: none desktop/crates/phone/src/start/far/tests.rs
