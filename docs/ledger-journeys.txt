@@ -943,6 +943,7 @@ daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
 daemon (ACP-router supervisor + worker/root) | `daemon::page::tests::a_page_verb_is_stamped_with_its_own_sender_whatever_it_claims` (T0)
 ACP v2 server | `page_host::tests::a_tap_on_a_flat_page_is_answered_over_a_held_link` (T2)
+ACP v2 server | `page_host::tests::a_tap_on_a_photo_page_is_answered_over_a_held_link` (T2)
 ACP v2 server | `page_host::tests::a_walled_address_inside_an_allowed_page_is_never_asked_for` (T2)
 ACP v2 server | `acp_protocol::a_host_page_is_served_on_stdio_to_the_client_on_the_pipe` (T2)
 daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::turns_inside_the_delay_are_one_post_carrying_the_sessions_name`
@@ -964,6 +965,7 @@ TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
 TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
 TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
 TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)
+ACP v2 server | `page_host::tests::a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view` (T0)
 desktop app | `desktop/crates/core/src/reduce/orb/tests.rs` (T0: the orb's state at points of real wire recordings, run by `just check` inside `desktop/`)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_output` (T2)
@@ -975,4 +977,5 @@ daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_
 console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
 TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
 desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
-desktop app | `desktop/crates/app/src/shell/view/tests/touch.rs` (T0: with the keyboard up, a phone transcript keeps room above an approval card)
+desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::touch::an_orb_the_keyboard_hides_asks_for_no_frames` (T0, `just check` inside `desktop/`)

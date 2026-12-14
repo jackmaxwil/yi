@@ -318,6 +318,11 @@ impl Thread {
         if let AgentEvent::ChildUpdate { update } = event {
             return agents::report(&mut self.agents, update, child, at);
         }
+        if let AgentEvent::MessageEnd { message } = &event
+            && let Some(told) = agents::told(message)
+        {
+            agents::ended(&mut self.agents, told);
+        }
         // Invariant: a child's ask comes on the thread's own stream, with no child named.
         let (call, allowed) = match (&event, &child) {
             (AgentEvent::PermissionRequested { tool_call_id, .. }, None) => (tool_call_id, None),
@@ -423,6 +428,7 @@ impl Thread {
             match fact {
                 Fact::Permission(tool) => answered.push(tool),
                 Fact::Child(trail, at) => agents::trail(&mut self.agents, *trail, at),
+                Fact::Told(told) => agents::ended(&mut self.agents, *told),
             }
         }
         answered

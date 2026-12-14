@@ -545,13 +545,12 @@ pub fn encoded(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The width and height a PNG's header gives, when it has one.
-fn sides(png: &[u8]) -> Option<(u32, u32)> {
-    let side = |at: usize| {
-        let four: [u8; 4] = png.get(at..at.checked_add(4)?)?.try_into().ok()?;
-        Some(u32::from_be_bytes(four)).filter(|side| *side > 0)
-    };
-    Some((side(16)?, side(20)?))
+/// The width and height a frame's header gives, when it has one: a PNG's, or a JPEG's from
+/// its first frame segment.
+fn sides(frame: &[u8]) -> Option<(u32, u32)> {
+    let jpeg = frame.starts_with(&[0xFF, 0xD8]);
+    let kind = if jpeg { "image/jpeg" } else { "image/png" };
+    yi_types::image::image_side(kind, frame).filter(|(wide, high)| *wide > 0 && *high > 0)
 }
 
 /// Where the pointer is on the page and whether its button is down, and the two sizes a

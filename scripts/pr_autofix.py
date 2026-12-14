@@ -123,6 +123,8 @@ GATE_SIGNED = "The fixer's answer to the gate on"
 LANE_SECS = 1800
 # A lane's own limit where it needs more than LANE_SECS; none does while the gate job gives every lane thirty minutes.
 LANE_LIMITS = {}
+# The slow rows in a row on one head that name its lane in the runner alarm; till then each retries the next pass.
+SLOW_ALARM = 3
 # What each lane takes: measured 2026-12-06, the p90 of the gate job's successful runs 2026-12-04..06 in the forge's
 # actions/tasks table (61 desktop, 131 test, 154 lint, 94 guardrails runs): what a loop's turn leaves room for after
 # it, and what a gate attempt must fit twice before it starts.
@@ -143,9 +145,20 @@ def too_late(lanes, left):
 
 
 def slow_waits(notes, sha, now):
-    """Whether this head waits after `slow` rows in a row: the first retries the next pass, then an hour, doubling to RETRY_AFTER."""
-    run = slow_run(notes, sha)
-    return run > 1 and max(pr_review.when(r.get("at")) for r in head_rows(notes, sha, "slow")) + min(3600 * 2 ** (run - 2), RETRY_AFTER) > now
+    """Whether this head waits after `slow` rows in a row: each retries the next pass until the third raises the runner alarm,
+    then an hour, doubling to RETRY_AFTER. Incident: #2966's second slow row put its next try an hour out, on a runner's load."""
+    return backing_off(head_rows(notes, sha, "slow"), slow_run(notes, sha), SLOW_ALARM, now)
+
+
+def backing_off(rows, count, free, now):
+    """Whether `count` stops past `free` in a row still wait: an hour after the newest of `rows`, doubling each, to RETRY_AFTER."""
+    return count >= free and max(pr_review.when(r.get("at")) for r in rows) + min(3600 * 2 ** (count - free), RETRY_AFTER) > now
+
+
+def borrowed(ends, wall, need):
+    """The attempt's turn end `ends`, moved later when the lanes left no first turn: far enough for it, a minute's slack and `need`,
+    never past `wall`, the pass's end, less the commit hook's FIX_SECS. Incident: #2966's desktop lane at 17 of 90 minutes left 637 s."""
+    return max(ends, min((wall or 0) - FIX_SECS, time.time() + need + REPAIR_SECS + 180))
 
 
 def slow_run(notes, sha):
@@ -2392,7 +2405,7 @@ def gate_prompt(pr, lanes, refused):
     )
 
 
-def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False, seen=None, ends=None, flaked=None, flakes=None):
+def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False, seen=None, ends=None, flaked=None, flakes=None, wall=None):
     """Make the red lanes pass in the clone, the deterministic repairs first; a model only for what
     they leave. Returns (summary, model, touched, merged), `merged` when the base's own merge is what
     clears them: that merge is made here, on the clone this gate already built. Under FIXER_STOPS `seen` takes the
@@ -2476,7 +2489,8 @@ def gate_in(clone, pr, lanes, answer, tried=0, stops="off", paid=(), asked=False
         return held["refused"]
 
     try:
-        model, log, said = climbed(answer, model, refused, turn, check, ends or time.time() + PASS_SECS, need=lanes_need(lanes), first=True)
+        ends = borrowed(ends or time.time() + PASS_SECS, wall, lanes_need(lanes))
+        model, log, said = climbed(answer, model, refused, turn, check, ends, need=lanes_need(lanes), first=True)
     except Missed as err:
         raise unpriced(held.get("refused", refused), books) or err
     summary = ((said.get("summary") or "").strip() or "the model gave no summary") + "".join(notes)
@@ -3020,7 +3034,7 @@ def fix(pr, ask=None, root=ROOT, kind="conflict", rnd=None, tried=0, meter=None,
     meter = meter or bot_meter.Meter()
     job = {"kind": kind, "rnd": rnd, "tried": tried, "stopped": stopped, "lanes": list(lanes), "split": split, "rooms": rooms,
            "stops": stops, "paid": list(paid), "asked": asked, "ends": ends or time.time() + PASS_SECS, "decs": decs or {},
-           "known": [list(t) for t in known], "reran": list(reran)}
+           "known": [list(t) for t in known], "reran": list(reran), "wall": wall}
     # Invariant: only this side may install what a lane needs, so it readies the box before the worker, which cannot.
     if kind == "gate" and not ask:
         ready(lanes)
@@ -3187,7 +3201,7 @@ def attempt_fix(work, pr, ask, meter, **job):
 
 
 def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, rooms=None, stops="off", paid=(), asked=False, seen=None,
-          ends=None, decs=None, known=(), reran=()):
+          ends=None, decs=None, known=(), reran=(), wall=None):
     """A conflict with the base, or the findings of a round that blocked the head, answered in `work`'s
     clone; a commit leaves as `work`/fix.bundle. `ends` is the Unix time the attempt's model turns stop by. Raises
     RuntimeError with the reason a person reads."""
@@ -3209,7 +3223,7 @@ def fixed(work, pr, ask, meter, kind, rnd, tried, stopped, lanes, split=False, r
         if prior_fixes(clone, sha, stopped, GATE_SIGNED) >= GATE_STREAK:
             raise Handoff(f"{GATE_STREAK} fixes in a row did not clear the gate")
         summary, model, touched, merged = gate_in(clone, pr, lanes, answer, tried, stops, paid, asked, seen, ends, flaked,
-                                                  {"known": {tuple(t) for t in known}, "reran": set(reran)})
+                                                  {"known": {tuple(t) for t in known}, "reran": set(reran)}, wall)
         if merged:
             kind, rnd = "conflict", None
             subject, signed = f"Merge {base_ref} into this branch and resolve its conflicts", ""
@@ -3354,7 +3368,8 @@ def render(n, fields, verdict, reason="", status="", meter=None):
                   "", "```", reason.strip(), "```"]
     elif verdict == "slow":
         lines += [f"**Autofix could not judge this head in time**, not failed: {reason.strip()}", "", "The runner's time is no fault of "
-                  "this PR, so no label is set and no miss counted; the next pass tries again, then hours apart, doubling up to twelve; "
+                  "this PR, so no label is set and no miss counted; the next pass tries again, and from the third in a row, which names the "
+                  "lane in an alarm, hours apart, doubling up to twelve; "
                   "`just pr autofix N` tries now."]
     elif verdict == "shared":
         lines += ["**Autofix is waiting on an outage**, not on this PR: the same lane went red elsewhere at the same time, so no "
@@ -3724,7 +3739,7 @@ def resting(notes, sha, now):
     if any(pr_review.when(row.get("at")) + RETRY_AFTER > now for row in head_rows(notes, sha, "broke")):
         return True
     put = [r for r in head_rows(notes, sha, "deferred") if r.get("stop") != "late"]
-    return len(put) >= DEFERS and max(pr_review.when(row.get("at")) for row in put) + min(3600 * 2 ** (len(put) - DEFERS), RETRY_AFTER) > now
+    return backing_off(put, len(put), DEFERS, now)
 
 
 def merged_lately(notes):
@@ -3915,8 +3930,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     # Invariant: only a person's ask passes a failed head's hold; the label is a person's when the forge says who added it.
     if failed_on(notes, sha, time.time()) and not person():
         return "waiting"
-    # A stop that is not the head's fault retries on its own schedule, never stopping the head: a slow lane the next pass, then
-    # doubling from an hour; a broken attempt after the window its comment named; deferrals past DEFERS, doubling.
+    # A stop that is not the head's fault retries on its own schedule, never stopping the head: a slow lane the next pass till its
+    # alarm, then doubling from an hour; a broken attempt after the window its comment named; deferrals past DEFERS, doubling.
     if not now_asked and (slow_waits(notes, sha, time.time()) or resting(notes, sha, time.time())):
         return "waiting"
     # Invariant: only a person's ask passes a hand-off, as it passes a failed head: the queue labels `autofix` on what it cannot merge.
@@ -4001,7 +4016,7 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     except Slow as err:
         fields, verdict, reason = slow_fields(kind, sha, err), "slow", str(err)
         lane = fields["lanes"]
-        if lane != "worker" and slow_run(notes, sha) + 1 >= 3:
+        if lane != "worker" and slow_run(notes, sha) + 1 >= SLOW_ALARM:
             reason += f"\n\nThis is the third time in a row; the alarm {BOX_TITLE!r} names the lane for a person."
             alarm_row(repo, ids, BOX_TITLE, f"- `{lane}` outran its limit three passes in a row on #{number}", "Gate lanes the fixer's runner cannot finish in time.\n")
     except MainRed as err:

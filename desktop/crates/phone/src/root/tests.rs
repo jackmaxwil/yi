@@ -30,14 +30,14 @@ mod saved;
 type Check = Result<(), Box<dyn Error>>;
 
 /// A bash call asks and is answered `allow_once`, recorded from `yi serve` on `faux/faux-1`.
-const ALLOWED: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
+pub(crate) const ALLOWED: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
 const THREAD: &str = "01a1de97-c166-7d2e-9ca8-5dee496589e1";
 /// The same ask, then the turn stopped while it waits: `tools/fixtures/stop.py` wrote it.
 const STOPPED: &str = include_str!("../../../../fixtures/wire/stop.jsonl");
 const STOPPED_THREAD: &str = "01a25c8d-ca02-7465-a860-1df04253cef1";
 /// An iPhone's points, and its notch and home bar.
-const SIZE: (f32, f32) = (390.0, 844.0);
-const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
+pub(crate) const SIZE: (f32, f32) = (390.0, 844.0);
+pub(crate) const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The recorded server over a socket pair: each line the client sends that the recorded
@@ -105,8 +105,8 @@ fn serve(stream: &UnixStream, rows: &[(bool, Value)], heard: &Sender<Value>) -> 
     Some(())
 }
 
-struct Phone {
-    runtime: Runtime<Win>,
+pub(crate) struct Phone {
+    pub(crate) runtime: Runtime<Win>,
     heard: Receiver<Value>,
 }
 
@@ -135,6 +135,17 @@ impl Phone {
         Ok(phone)
     }
 
+    /// The app at phone size, joined to nothing, past the face check.
+    pub(crate) fn bare() -> Result<Self, Box<dyn Error>> {
+        let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+        runtime.poll = Some(poll);
+        runtime.set_safe_area(INSETS);
+        let heard = channel().1;
+        let mut phone = Self { runtime, heard };
+        phone.answer(Ok(()))?;
+        Ok(phone)
+    }
+
     /// Answers the face check the app has up, as the system would.
     fn answer(&mut self, said: rune::UserPresenceResult) -> Check {
         self.frame();
@@ -150,13 +161,13 @@ impl Phone {
         self.runtime.set_live_visible(true);
     }
 
-    fn frame(&mut self) {
+    pub(crate) fn frame(&mut self) {
         self.runtime.update(|_, _| {});
         self.runtime.frame(1.0 / 60.0);
     }
 
     /// Draws frames until `done` holds of the model, as the client's threads fill it.
-    fn until(&mut self, what: &str, done: impl Fn(&Model) -> bool) -> Check {
+    pub(crate) fn until(&mut self, what: &str, done: impl Fn(&Model) -> bool) -> Check {
         let began = Instant::now();
         loop {
             self.frame();
@@ -172,7 +183,7 @@ impl Phone {
     }
 
     /// The rectangle of the one element on screen whose key ends with `end`.
-    fn rect(&self, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    pub(crate) fn rect(&self, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
         let shown = self.runtime.elements();
         let mut found = shown.iter().filter(|e| !e.exiting);
         let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
@@ -193,7 +204,7 @@ impl Phone {
         Err("the composer never came back above the bar".into())
     }
 
-    fn press(&mut self, end: &str) -> Check {
+    pub(crate) fn press(&mut self, end: &str) -> Check {
         let [x, y, w, h] = self.rect(end)?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         self.runtime.pointer_down(x, y);
@@ -333,24 +344,11 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
     Ok(())
 }
 
-/// A phone at rest with no host, unlocked.
-fn idle() -> Result<Phone, Box<dyn Error>> {
-    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
-    runtime.poll = Some(poll);
-    runtime.set_safe_area(INSETS);
-    let mut phone = Phone {
-        runtime,
-        heard: channel().1,
-    };
-    phone.answer(Ok(()))?;
-    Ok(phone)
-}
-
 /// Dies with the app opening on the list, as it did: New chat shows first, the list is one press
 /// or one swipe from the left edge away, and the list's New row comes back to New chat.
 #[test]
 fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check {
-    let mut phone = idle()?;
+    let mut phone = Phone::bare()?;
     phone.frame();
     phone.rect("new-chat.composer.input")?;
     assert!(
@@ -423,7 +421,7 @@ fn a_send_from_new_chat_starts_the_session_and_opens_its_chat() -> Check {
 /// Theme, and the window draws Ink at a phone's sizes and keeps it in the settings.
 #[test]
 fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
-    let mut phone = idle()?;
+    let mut phone = Phone::bare()?;
     phone.frame();
     phone.press("phone.themes")?;
     phone.press(".row.ink")?;
@@ -448,6 +446,30 @@ fn a_theme_picked_on_the_phone_draws_at_phone_size_and_is_kept() -> Check {
         kept,
         Some(&yd_core::settings::schema::SettingValue::Text("ink".into()))
     );
+    Ok(())
+}
+
+/// Dies with no bar under the list the app opens on, then under New chat: the bar is the phone
+/// shell's, under every screen.
+#[test]
+fn the_bar_is_under_the_list_and_new_chat() -> Check {
+    let mut runtime = Runtime::new(init(), view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    let mut phone = Phone {
+        runtime,
+        heard: channel().1,
+    };
+    phone.answer(Ok(()))?;
+    phone.rect("new-chat.composer.input")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under New chat")?;
+    phone.press("phone.back")?;
+    phone.rect("narrow.threads")?;
+    phone
+        .rect("narrow.bar.chat")
+        .map_err(|_| "no bar under the list")?;
     Ok(())
 }
 
@@ -604,14 +626,33 @@ fn fresh(phone: &Phone) -> Result<bool, Box<dyn Error>> {
 
 /// A session of 207 recorded lines, many tool calls: the conversation is longer than a phone.
 const LONG: &str = include_str!("../../../../fixtures/wire/tools-turn.jsonl");
+/// The steps after the fourth opened in place, so the conversation is longer than the grid's
+/// pane at its floor below the row the reader keeps.
+const OPENED: [&str; 3] = ["t6", "t7", "t8"];
 
 /// The long conversation opened in a phone's window, settled on its newest line.
 fn long() -> Result<Runtime<Win>, Box<dyn Error>> {
+    long_with(&[])
+}
+
+/// [`long`] with the steps `opened` opened in place.
+fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut win = init();
     yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LONG)?;
     let at = LONG.find("\"sessionId\":\"").ok_or("no session")? + 13;
     let id = LONG.get(at..at + 36).ok_or("short id")?;
     shown::show(&mut win, ThreadId::new(id));
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        let chats: Vec<PaneId> = hub.model.grid.panes.iter().map(|pane| pane.id).collect();
+        for pane in chats {
+            if let Some(chat) = hub.panes.get_mut::<yd_panes::chat::pane::Chat>(Some(pane)) {
+                let open = opened
+                    .iter()
+                    .map(|id| yd_core::reduce::turns::CallId::new(*id));
+                chat.steps = open.collect();
+            }
+        }
+    }
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);
@@ -662,7 +703,7 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
         "a conversation opens on its newest line"
     );
     let end = offset(&runtime)?;
-    runtime.wheel(x + w / 2.0, y + h / 2.0, 150.0);
+    runtime.wheel(x + w / 2.0, y + h / 2.0, end / 2.0);
     frames(&mut runtime, SIZE);
     let read = offset(&runtime)?;
     assert!(
@@ -706,7 +747,7 @@ fn steps(runtime: &Runtime<Win>) -> Result<Vec<(String, f32)>, Box<dyn Error>> {
 /// the same offset puts the row read wholly off the top of the grid's pane.
 #[test]
 fn a_resize_across_the_floor_keeps_the_row_read_at_the_top() -> Check {
-    let mut runtime = long()?;
+    let mut runtime = long_with(&OPENED)?;
     // Read with the keyboard up, as the reply is being written: the conversation is a strip.
     runtime.set_keyboard_inset(336.0);
     frames(&mut runtime, SIZE);
@@ -912,6 +953,15 @@ fn after_away_a_failed_check_leaves_the_typed_words_unsent() -> Check {
     );
     phone.runtime.key(KeyEvent::from(Key::Enter));
     phone.answer(Err(UserPresenceError::Cancelled))?;
+    phone.runtime.key(KeyEvent {
+        key: Key::Command('n'),
+        mods: rune::Mods {
+            cmd: true,
+            ..rune::Mods::default()
+        },
+    });
+    phone.frame();
+    assert!(!fresh(&phone)?, "a locked shortcut cannot open New chat");
     phone.rect("phone.unlock")?;
     phone.press("phone.unlock")?;
     phone.answer(Err(UserPresenceError::Failed("Face not recognized".into())))?;

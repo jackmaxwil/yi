@@ -27,11 +27,11 @@ use yd_ui::theme::scale;
 use yd_ui::theme::wash::backdrop;
 use yd_ui::win::{Hub, Win, drain};
 
-use crate::{cache, scenes, start};
+use crate::{cache, hosts, scenes, start};
 
 pub(crate) mod lock;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const MAIN: WindowId = WindowId(0);
 /// The faces the window names: plain text and code, as Desktop's.
@@ -40,11 +40,13 @@ const FAMILIES: (&str, &str) = ("System Font", "ui-monospace");
 pub fn init() -> Win {
     let hub = Hub::new(yd_panes::registry::PANES, Vec::new());
     if let Ok(mut hub) = hub.try_borrow_mut() {
+        hub.model.local_time = true;
         let declared = yd_panes::registry::settings().cloned();
         hub.model.settings.rows.extend(declared);
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
         // sessions still listed no folder to start the next in.
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
+        yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;
@@ -230,22 +232,27 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
     let open = lock::open(win);
     let (body, pad, zoom) = if !open {
-        cx.zoom(1.0);
         // No box or command layer over the lock: nothing under it can be reached.
+        cx.zoom(1.0);
         (lock::view(win, &hub), [top, right, under, left], 1.0)
+    } else if hosts::showing(win) {
+        cx.zoom(1.0);
+        (hosts::view(win, &hub), [top, right, under, left], 1.0)
     } else if narrow && shown::fresh(&hub, win.window) && !listing {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);
         let page = col().w_full().grow(1.0).min_h(0.0);
         let page = page.child(new_chat::view::body(win, &hub, cx));
-        let head = col().w_full().child(back(&hub)).children(saved(&hub));
-        let body = col().w_full().h_full().child(head).child(page);
-        // The page keeps clear of the insets itself, as the narrow view does, so nothing over
-        // it moves when the back row's list takes its place.
-        let [pt, pr, pb, pl] = [top, right, under, left].map(|inset| inset / k);
-        let body = body.pt(pt).pr(pr).pb(pb).pl(pl);
-        let body = body.on_edge_drag(SwipeEdge::Left, EDGE, swiped);
+        let head = col()
+            .w_full()
+            .child(back(&hub))
+            .child(hosts::bar(win, &hub));
+        let head = head.children(saved(&hub));
+        let page = col().w_full().h_full().child(head).child(page);
+        // The bar's shell keeps the page clear of the insets, as the narrow view's panes are.
+        let page = page.on_edge_drag(SwipeEdge::Left, EDGE, swiped);
+        let body = compact::shell(win, &hub, cx, None, Some(page));
         (body, [0.0; 4], k)
     } else if narrow {
         // The narrow view zooms its own text and keeps clear of the insets itself.
@@ -254,19 +261,19 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     } else {
         cx.zoom(1.0);
         let beside = thread_list::beside(win, &hub, cx, "phone.list");
-        let body = col().w_full().h_full().children(saved(&hub)).child(beside);
+        let body = col().w_full().h_full().child(hosts::bar(win, &hub));
+        let body = body.children(saved(&hub)).child(beside);
         (body, [top, right, under, left], 1.0)
     };
     if let Some(fit) = hub.panes.get::<Fit>(None) {
         fit.zoom.set(zoom);
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = match open {
-        true => rune_kit::root(
-            boxes::over(body, &hub, cx),
-            command_box::layer(win, &hub, cx),
-        ),
-        false => body,
+    let body = if open {
+        let body = boxes::over(body, &hub, cx);
+        rune_kit::root(body, command_box::layer(win, &hub, cx))
+    } else {
+        body
     };
     let [pt, pr, pb, pl] = pad;
     let inside = col().w_full().h_full().pt(pt).pr(pr).pb(pb).pl(pl);
@@ -282,13 +289,14 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
 /// run what they do on the Mac.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    command_box::keys(win, event, tx)
+    lock::open(win) && command_box::keys(win, event, tx)
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let asked = lock::poll(win, tx);
+    let paired = hosts::poll(win);
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && !shown::fresh(&hub, win.window)
     {
@@ -301,7 +309,7 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let orbed = yd_panes::chat::orb::tick(win, tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
-    asked || settled || drained || shown || rested || orbed || bound
+    asked || paired || settled || drained || shown || rested || orbed || bound
 }
 
 fn spec(native: bool) -> AppSpec<Win> {

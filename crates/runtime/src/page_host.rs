@@ -28,6 +28,9 @@ const MAX_TEXT: usize = 2_048;
 const INPUTS: usize = 64;
 /// A page whose device has said nothing for this long is closed; a device keeps one alive.
 const IDLE: Duration = Duration::from_secs(600);
+/// A packed PNG frame past this many base64 bytes turns the page to JPEG until its next view.
+/// Incident: turning back by a JPEG's size sent a page at rest the same frame every 330 ms.
+const BIG: usize = 96_000;
 /// How long a page view goes without a refused request before the count is said.
 const SETTLED: Duration = Duration::from_secs(1);
 const ATTACH: Duration = Duration::from_secs(30);
@@ -116,6 +119,8 @@ trait Drive {
     fn repaint(&mut self);
     /// Requests of the page's that the wall refused since the last look.
     fn blocked(&mut self) -> u64;
+    /// Asks for frames as JPEG until the next page view, which starts as PNG again.
+    fn lossy(&mut self);
 }
 
 fn mouse(kind: MouseKind, (x, y): (u32, u32), left: bool, delta: (i32, i32)) -> MouseInput {
@@ -156,6 +161,10 @@ impl Drive for Browser {
 
     fn blocked(&mut self) -> u64 {
         Browser::blocked(self)
+    }
+
+    fn lossy(&mut self) {
+        self.router.lossy();
     }
 
     fn apply(&mut self, input: &PageInput) -> Result<(), String> {
@@ -238,6 +247,7 @@ fn serve(
     judge: &Judge,
     tell: &Tell,
     blank: &AcpPageNote,
+    jpeg: bool,
 ) {
     let (mut flow, mut after, mut heard) = (Flow::default(), 0u64, Instant::now());
     // Inputs the engine had been sent before the frames now read from it were painted.
@@ -246,13 +256,26 @@ fn serve(
     // Requests the wall refused in this page view, when the last one was, and whether it was said.
     let (mut blocked, mut blocked_at, mut blocked_said) = (0u64, Instant::now(), false);
     let frame = |sent: Sent| {
+        // Only a PNG packs; a JPEG goes as the engine wrote it.
+        let png = !yi_types::image::base64_has_magic("image/jpeg", &sent.data);
+        let data = if png {
+            pack::packed(sent.data)
+        } else {
+            sent.data
+        };
+        // Incident: a photograph's first PNG was 800 KB, 6.4 s of a 1 Mbit link: for a client
+        // that reads JPEG, a PNG is not sent past the limit, and the JPEG after it is.
+        if jpeg && png && data.len() > BIG {
+            return Err(());
+        }
         tell(AcpPageNote {
             seq: Some(sent.seq),
-            data: Some(pack::packed(sent.data)),
+            data: Some(data),
             dropped: sent.dropped,
             after: sent.after,
             ..blank.clone()
         });
+        Ok(())
     };
     let say = |note: String| {
         tell(AcpPageNote {
@@ -272,14 +295,14 @@ fn serve(
                 Cmd::Close => break 'open None,
                 Cmd::Leave(until) => {
                     away = Some(until);
-                    frame_of(flow.hold(true, now), &frame);
+                    frame_of(flow.hold(true, now), &frame, &mut flow, &mut page, now);
                     next = cmds.try_recv().ok();
                     continue;
                 }
-                Cmd::Seen(seq) => frame_of(flow.seen(seq, now), &frame),
-                Cmd::Alive => frame_of(flow.alive(now), &frame),
+                Cmd::Seen(seq) => frame_of(flow.seen(seq, now), &frame, &mut flow, &mut page, now),
+                Cmd::Alive => frame_of(flow.alive(now), &frame, &mut flow, &mut page, now),
                 Cmd::Reopen(url) => {
-                    frame_of(flow.hold(false, now), &frame);
+                    frame_of(flow.hold(false, now), &frame, &mut flow, &mut page, now);
                     if let Err(why) = page.apply(&PageInput::Go { url }) {
                         say(why);
                     }
@@ -299,7 +322,7 @@ fn serve(
             heard = now;
             // The device spoke on a new connection: what was on its way is lost, so paint again.
             if away.take().is_some() {
-                frame_of(flow.hold(false, now), &frame);
+                frame_of(flow.hold(false, now), &frame, &mut flow, &mut page, now);
                 page.repaint();
             }
             next = cmds.try_recv().ok();
@@ -308,7 +331,13 @@ fn serve(
         // so a frame it reads was painted before them and counts only the inputs before.
         for update in page.poll() {
             match update {
-                Update::Frame(data) => frame_of(flow.offer(data, written, now), &frame),
+                Update::Frame(data) => frame_of(
+                    flow.offer(data, written, now),
+                    &frame,
+                    &mut flow,
+                    &mut page,
+                    now,
+                ),
                 Update::Url(url) => {
                     if let Some(refusal) = judge(&url) {
                         break 'open Some(format!("Permission denied: {refusal}"));
@@ -360,9 +389,21 @@ fn serve(
     }
 }
 
-fn frame_of(sent: Option<Sent>, frame: &impl Fn(Sent)) {
-    if let Some(sent) = sent {
-        frame(sent);
+/// Sends `sent` when there is one. A PNG too large to send is dropped, its place freed and
+/// the page turned to JPEG, which it stays until its next page view.
+fn frame_of(
+    mut sent: Option<Sent>,
+    frame: &impl Fn(Sent) -> Result<(), ()>,
+    flow: &mut Flow,
+    page: &mut impl Drive,
+    now: Instant,
+) {
+    while let Some(next) = sent.take() {
+        let seq = next.seq;
+        if frame(next).is_err() {
+            page.lossy();
+            sent = flow.seen(seq, now);
+        }
     }
 }
 
@@ -536,8 +577,9 @@ impl Pages {
             peer: ask.peer.clone(),
             ..AcpPageNote::default()
         };
+        let jpeg = ask.jpeg;
         let thread = std::thread::Builder::new().name(format!("yi-page-{}", ask.page));
-        let spawned = thread.spawn(move || serve(page, &seat.cmds, &judge, &tell, &blank));
+        let spawned = thread.spawn(move || serve(page, &seat.cmds, &judge, &tell, &blank, jpeg));
         spawned
             .map(drop)
             .map_err(|error| format!("the page's thread did not start: {error}"))

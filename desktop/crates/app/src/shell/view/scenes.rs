@@ -31,6 +31,12 @@ const EMPTY: &str = include_str!("../../../../../fixtures/wire/empty-list.jsonl"
 const ASKS: &str = include_str!("../../../../../fixtures/wire/child-ask.jsonl");
 /// A real server's turn whose replies read from cache, ending on a question, then its answer.
 const CACHED: &str = include_str!("../../../../../fixtures/wire/ask-goal.jsonl");
+/// A real server's turn of eight tool calls, a long `git … && printf …` command first.
+const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl");
+/// A real server's kernel cells: output, a picture, an error.
+const KERNEL: &str = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
+/// A real server's turn whose child, `sleeper`, was stopped from the app.
+const STOPPED: &str = include_str!("../../../../../fixtures/wire/child-turn.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -150,6 +156,36 @@ pub const SCENES: &[Scene] = &[
         setup: phone_all_fed,
     },
     Scene {
+        name: "shell/narrow-tools",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_tools,
+    },
+    Scene {
+        name: "shell/narrow-told",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_told,
+    },
+    Scene {
+        name: "shell/narrow-bar",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_bar,
+    },
+    Scene {
+        name: "shell/narrow-kernel",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_kernel,
+    },
+    Scene {
+        name: "shell/narrow-switch",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_switch,
+    },
+    Scene {
+        name: "shell/narrow-list",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone_threads,
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,
@@ -208,7 +244,7 @@ pub fn mockup(hub: &mut Hub) {
 /// An iPhone's safe area: the status bar and island over, the home bar under.
 const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
 /// An iPhone's keyboard, in points from the bottom of the window.
-const KEYBOARD: f32 = 336.0;
+pub(crate) const KEYBOARD: f32 = 336.0;
 
 /// A phone's window on the chat scene `chat` builds and the mockup's threads: no feed of this
 /// Mac's, the chat alone in a narrow window, tokens sized for a finger, a phone's insets.
@@ -218,14 +254,59 @@ fn on_phone(hub: &mut Hub, chat: &'static str) {
     narrowed(hub, thread);
 }
 
-/// The window as a phone's: its thread picked, phone tokens, narrow, an iPhone's insets.
+/// The window as a phone's: its thread picked, phone tokens, the phone's bar, narrow, an
+/// iPhone's insets.
 fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
+    yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
     if let Some(thread) = thread {
         yd_ui::shown::pick(hub, MAIN, thread);
     }
     hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, 0.0)));
+}
+
+/// A real recording in a phone's window, the session it made shown.
+fn recorded_on_phone(hub: &mut Hub, recording: &str) {
+    crate::root::blank(hub, MAIN);
+    let _ = play(&mut hub.model, recording);
+    let thread = hub.model.wire.threads.keys().next().cloned();
+    narrowed(hub, thread);
+}
+
+fn phone_tools(hub: &mut Hub) {
+    recorded_on_phone(hub, TOOLS);
+}
+
+fn phone_told(hub: &mut Hub) {
+    recorded_on_phone(hub, &told_only());
+}
+
+/// The child's ended trail, stored as an ancestor of a later entry, from its start to its end.
+const TRAIL: (&str, &str) = (
+    r#"{"type":"custom","id":"01a1e61c-8362-773e-9940-806a3b6c5643""#,
+    r#""timestamp":1794861990754},"#,
+);
+/// How the stopped child's updates and trail say it ended.
+pub(crate) const EXIT: &str = r#""exit":{"kind":"interrupted"},"#;
+
+/// The stopped child's recording as the owner's session of 2026-12-12 stored `bash50-4`: its
+/// updates say it runs and its trail never ends, so only the host's notice says it stopped.
+pub(crate) fn told_only() -> String {
+    let running = |line: &str| {
+        let line = line
+            .replace(EXIT, "")
+            .replace(r#""error":"interrupted","#, "");
+        line.replace(r#""status":"error""#, r#""status":"running""#)
+    };
+    let lines = STOPPED.lines().map(|line| match line.split_once(TRAIL.0) {
+        Some((head, rest)) => {
+            let tail = rest.split_once(TRAIL.1).map_or(rest, |(_, tail)| tail);
+            format!("{head}{tail}")
+        }
+        None => running(line),
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// The mockup's session in a phone's window: its chat, with the command it waits on.
@@ -283,6 +364,58 @@ fn phone_all(hub: &mut Hub) {
     used(hub, &[PaneKind::Agents, PaneKind::Trace]);
 }
 
+/// A host that sends every kind, its chat in front: the bar full, Chat, the three defaults, All.
+fn phone_bar(hub: &mut Hub) {
+    let thread = built(hub, &BUILT);
+    git(hub);
+    narrowed(hub, thread);
+}
+
+/// The kernel's first cell as a model writes two more lines: the path the owner saw cut at a
+/// phone's edge, and `sha256sum` of nothing. Assignments, so its recorded outputs still hold.
+pub(crate) fn kernel_read() -> String {
+    let path = "\\npath = 'desktop/crates/ui/src/grid_view/view.rs'\\ndigest = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'";
+    let first = "print('a warning', file=sys.stderr)";
+    let cells = KERNEL.replace(first, &format!("{first}{path}"));
+    let one = cells
+        .lines()
+        .take_while(|line| !line.contains("from IPython.display"));
+    one.map(|line| format!("{line}\n")).collect()
+}
+
+/// The IPython panel on a phone, over [`kernel_read`]'s cells.
+fn phone_kernel(hub: &mut Hub) {
+    recorded_on_phone(hub, &kernel_read());
+    on_book(hub);
+}
+
+/// [`phone_kernel`] with a second session beside it, the top row's switcher open.
+fn phone_switch(hub: &mut Hub) {
+    recorded_on_phone(hub, KERNEL);
+    let _ = play(&mut hub.model, TOOLS);
+    on_book(hub);
+    narrow::edit(hub, MAIN, |one| one.switching = true);
+}
+
+/// The IPython panel fills the phone's window.
+fn on_book(hub: &mut Hub) {
+    used(hub, &[PaneKind::IPython]);
+    let book = hub
+        .model
+        .grid
+        .panes
+        .iter()
+        .find(|pane| pane.kind == PaneKind::IPython);
+    let book = book.map(|pane| pane.id);
+    if let Some(grips) = hub.panes.get_mut::<yd_ui::grid_view::view::Grips>(None) {
+        let mut grip = grips.of(MAIN);
+        grip.focus = book;
+        grips.set(MAIN, grip);
+    }
+    narrow::set(hub, MAIN, true);
+    narrow::edit(hub, MAIN, |one| one.screen = Screen::Pane);
+}
+
 /// All with every pane of Everything fed, as a host that sends each kind would leave it.
 fn phone_all_fed(hub: &mut Hub) {
     let thread = built(hub, &BUILT);
@@ -293,15 +426,25 @@ fn phone_all_fed(hub: &mut Hub) {
 
 /// Opens each of `kinds` as a press on its tile would have, then shows All.
 fn used(hub: &mut Hub, kinds: &[PaneKind]) {
-    let thread = yd_ui::shown::thread(hub, MAIN).map(|thread| thread.id.clone());
     for kind in kinds {
         let (window, kind) = (MAIN, *kind);
         step(&mut hub.model, Msg::Grid(GridMsg::Open { window, kind }));
-        let thread = thread.clone();
-        narrow::edit(hub, MAIN, |one| one.used(thread, kind));
     }
+    hold(&mut hub.model, kinds);
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.screen = Screen::All);
+}
+
+/// Writes the phone bar's setting as a press on each of `kinds` would have left it.
+pub(crate) fn hold(model: &mut yd_core::model::Model, kinds: &[PaneKind]) {
+    use yd_core::settings::store::{SettingsMsg, bar};
+    let mut held = bar::Bar::read(&model.settings);
+    kinds.iter().for_each(|kind| held.used(*kind));
+    let key = yd_core::ids::SettingKey::new(bar::BAR);
+    step(
+        model,
+        Msg::Settings(SettingsMsg::Set(key, Some(held.value()))),
+    );
 }
 
 /// The repositories' rows, beside whatever changes the feed already holds.

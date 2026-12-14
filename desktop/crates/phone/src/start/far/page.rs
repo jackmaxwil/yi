@@ -85,7 +85,7 @@ impl FarPage {
     // ponytail: scale 1, since a frame at 2 is four times the bytes over a relay.
     fn send(&mut self, url: &str) -> Result<(), Missing> {
         let mut params = asked(url)?;
-        params["page"] = json!(self.page);
+        (params["page"], params["jpeg"]) = (json!(self.page), json!(true));
         (params["width"], params["height"]) = (json!(self.size.0), json!(self.size.1));
         let sent = self.host.ask(&self.session, PAGE_OPEN, params);
         let answer = sent.and_then(|pending| pending.wait(until()));
@@ -208,7 +208,7 @@ pub fn page(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
         FarPage::open(host, host.session().ok_or_else(none)?, number, url, size)
     };
     let show = move |png: Vec<u8>| match &screen {
-        Some(screen) => screen.push_png(&png).map_err(|why| why.to_string()),
+        Some(screen) => screen.push_picture(&png).map_err(|why| why.to_string()),
         None => Ok(()),
     };
     serve(launch, show, out, cmds)
@@ -227,6 +227,7 @@ mod tests {
     use yd_core::feed::{FeedStatus, Pointer, ScreenInput, WEB};
     use yd_core::inbox::inbox;
     use yd_core::model::Model;
+    use yd_core::row::Rows;
     use yd_core::wire::client::{Client, Config, Link, Stream};
     use yd_core::wire::event::Down;
     use yd_ui::screen::surface::Screen;
@@ -238,6 +239,8 @@ mod tests {
     /// One frame of a 390 by 700 page as the host sent it: written by `yi-runtime`'s journey
     /// `a_tap_on_a_real_page_is_answered_over_a_held_link` on the pinned page engine.
     const FRAME: &str = include_str!("../../../../../fixtures/wire/host-page-frame.b64");
+    /// The same page as a photograph, one JPEG frame from the photo journey.
+    const PHOTO: &str = include_str!("../../../../../fixtures/wire/host-page-frame-jpeg.b64");
     const REFUSAL: &str = "Permission denied: Denied by the reviewer wall: _yi/page_open targets \
         https://walled.example, which this agent's deny_url covers.";
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -276,6 +279,11 @@ mod tests {
                             note("url", params["url"].clone()),
                             frame,
                         ]
+                    }
+                    // The frame after the first is a JPEG: a page that turned to a photograph.
+                    Some(PAGE_INPUT) if params["seen"] == 1 => {
+                        let photo = json!({"sessionId": params["sessionId"], "page": params["page"], "seq": 2, "data": PHOTO.trim()});
+                        vec![json!({"jsonrpc": "2.0", "method": PAGE, "params": photo})]
                     }
                     _ => Vec::new(),
                 };
@@ -373,7 +381,7 @@ mod tests {
         })?;
         let asked = asked.unwrap_or_default();
         let number = asked["params"]["page"].clone();
-        let sized = json!({"sessionId": "s1", "url": "http://127.0.0.1:3000/", "page": number, "width": 390, "height": 700});
+        let sized = json!({"sessionId": "s1", "url": "http://127.0.0.1:3000/", "page": number, "jpeg": true, "width": 390, "height": 700});
         assert_eq!(asked["params"], sized);
         until("the frame is drawn", || screen.size() == Some((390, 700)))?;
         let seen = json!({"sessionId": "s1", "page": number, "seen": 1});
@@ -382,9 +390,18 @@ mod tests {
                 .is_some_and(|call| call.get("id").is_none())
         })?;
         assert_eq!(number, json!(1), "the web feed's own number, at every open");
-        until("a page at rest says again that it is watched", || {
-            hears(PAGE_INPUT, &|params| *params == seen).is_some()
+        let drawn = json!({"sessionId": "s1", "page": number, "seen": 2});
+        until("the JPEG frame is drawn and seen", || {
+            hears(PAGE_INPUT, &|params| *params == drawn).is_some()
         })?;
+        until("a page at rest says again that it is watched", || {
+            hears(PAGE_INPUT, &|params| *params == drawn).is_some()
+        })?;
+        // The keep-alive comes a fifth of a second on: the frame is long drawn or refused by then.
+        inbox.drain(&mut model);
+        let row = model.tables.get(WEB).and_then(|table| table.get(0));
+        let note = row.and_then(|row| row.words("note").map(str::to_owned));
+        assert_eq!(note.as_deref(), Some(""), "a frame was skipped");
         for phase in [Pointer::Press, Pointer::Release] {
             let (x, y) = (195, 46);
             tx.send(SourceCmd::Screen(ScreenInput::Pointer { phase, x, y }))?;
