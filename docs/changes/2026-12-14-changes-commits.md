@@ -1,4 +1,5 @@
 ---
+version: 0.1527.0
 issue: Closes #3040
 cut: none desktop/crates/panes/src/changes/pane.rs
 cut: none desktop/crates/panes/src/changes/pane/lines.rs
