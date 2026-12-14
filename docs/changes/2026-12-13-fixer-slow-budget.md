@@ -1,0 +1,18 @@
+---
+version: 0.1504.0
+decisions: D891
+issue: Refs #2754
+cut: none scripts/pr_autofix.py
+decision: a gate fix's first turn that the lanes left under 720 s of its attempt moves the attempt's end later, far enough for that turn and the lanes' p90 re-run, and never past the pass's end less the commit hook's 1,200 s; only when that end cannot hold them is it `slow` and not bought; a `slow` row retries at the next pass until the third in a row on one head names its lane in the runner alarm, and only from then waits an hour, doubling to twelve (revises D796's hour after the second) | on 2026-12-13 #2966 ended `slow` twice at $0: its desktop lane finished 1,023 s into an attempt sized max(45 minutes, two p90 runs and two 180 s turns), 2,958 s, which left 637 s, under the 720 s a first turn needs, 17 minutes into a 90-minute job with about an hour left; each `slow` then put the next try an hour or more out, though a slow runner says nothing about the PR | drop `borrowed` and its call in `gate_in`, and set `SLOW_ALARM` back to 2 in `slow_waits`
+---
+The autofixer no longer gives up on a gate fix just because its lanes took most of the fix's time slice. If the job has time left, the fix uses it.
+
+Each fix gets a fixed slice of the 90-minute job, so the other PRs in the pass still get a turn. A gate fix's slice is 45 minutes, or two runs of its red lanes plus two short turns if that is longer. For the desktop lane that is 2,958 s. On #2966, the desktop lane and the clone took 1,023 s. The re-run after the fix needs about 1,299 s, so 637 s were left. A first turn needs 720 s. So the fix stopped as `slow` and bought nothing. The job was only 17 minutes in and had about an hour left.
+
+Now, when the lanes leave a first turn too little of the slice, the fix's end moves later. It moves just far enough for the first turn and the lanes' re-run. It never moves past the pass's own end minus 1,200 s, the time the commit hook may take after the last turn. Only when even that is too short does the fix stop as `slow`, still without paying for a turn. The pass checks before each new PR that a whole slice still fits, so a fix that ran long means a later PR waits for the next pass. That PR is never cut off mid-fix.
+
+A `slow` stop is the runner's fault, not the PR's. Before, the next pass tried once more, and every later try waited an hour, then two, up to twelve. Now every `slow` retries at the next pass. Waiting starts only at the third `slow` in a row on one head, which is also when the lane is named in the runner alarm for a person. From there it is an hour, doubling to twelve, so a lane the runner can never finish does not take every pass.
+
+Before #2989, #2966's first `slow` was a test lane cut at the old 1,200 s lane limit. That limit is now 1,800 s. Nothing in the fixer or its workflows still stops a lane at 1,200 s. The 1,200 s that remain are `FIX_SECS`: the first model turn's limit and the commit hook's timeout. Neither is a lane limit.
+
+`pr_autofix.py --selfcheck` proves both changes. In #2966's numbers, a desktop lane done 1,023 s into its 2,958 s attempt, 17 minutes into the job, still gets a first turn. A pass whose end, less the hook's time, is 20 s short of a turn and a re-run stays `slow` with no turn bought. A gate fix through `fix` with 300 s of its attempt and 4,000 s of its pass left gets its turns, which checks that `gate_in` really uses the new end. Two `slow` rows in a row no longer wait, and three do. With `borrowed` made to return the attempt's own end, the first and third cases fail. With `SLOW_ALARM` back at 2, the slow-retry case fails.

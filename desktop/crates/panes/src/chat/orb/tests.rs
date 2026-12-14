@@ -74,7 +74,7 @@ fn a_theme_change_repaints_a_still_orb() {
 #[test]
 fn a_theme_change_repaints_the_mark_new_chat_draws() {
     let painted = |tokens: &Tokens| {
-        super::mark(tokens, super::REST);
+        super::mark(tokens, super::REST, super::BOLD);
         super::MARKS.with(|marks| marks.borrow().first().map(|(_, _, shape)| shape.get()))
     };
     let dark = painted(&Tokens::default());

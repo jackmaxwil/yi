@@ -1,7 +1,7 @@
 //! A phone's window, 390 by 844: one pane at a time, a bar that keeps the two panels used
 //! last, and All, which says of each recorded session the panels its own lines call for.
 
-use yd_core::ids::AgentId;
+use yd_core::ids::{AgentId, ThreadId};
 use yd_core::pane::PaneKind::{self, Agents, Changes, Chat, Code, Files, IPython, Terminal, Trace};
 use yd_panes::chat::pane::child::open_spawned;
 use yd_ui::grid_view::view::{narrow, show_pane};
@@ -58,6 +58,16 @@ pub(super) fn phone_in(
     to: usize,
     size: (f32, f32),
 ) -> Result<Runtime<Win>, Box<dyn Error>> {
+    phone_kept(recording, to, size, None)
+}
+
+/// [`phone_in`] whose settings file is in `kept`, as the phone app keeps its own.
+fn phone_kept(
+    recording: &str,
+    to: usize,
+    size: (f32, f32),
+    kept: Option<&std::path::Path>,
+) -> Result<Runtime<Win>, Box<dyn Error>> {
     let win = root::init();
     {
         let mut hub = win.hub.try_borrow_mut()?;
@@ -67,6 +77,11 @@ pub(super) fn phone_in(
         }
         root::blank(&mut hub, root::MAIN);
         hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+        yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
+        if let Some(folder) = kept {
+            use yd_panes::settings::pane::file::{Disk, restore};
+            restore(&mut hub, Disk::in_folder(folder));
+        }
         hub.stage = Stage::View(yd_panes::compact::view);
         narrow::set(&mut hub, root::MAIN, true);
     }
@@ -128,14 +143,20 @@ fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Ch
         let picture = recording.contains("\"type\":\"image\"");
         let mut runtime = phone(recording)?;
         assert_eq!(filled(&runtime)?, Some(Chat), "{name}: the chat fills it");
-        assert_eq!(bar(&runtime), ["chat", "all"], "{name}: a new bar");
+        // A first launch: the defaults this host offers. A host sends no changes or logs yet.
+        let ran = recording.contains("\"toolName\":\"bash\"");
+        let fresh: &[&str] = if ran {
+            &["chat", "terminal", "all"]
+        } else {
+            &["chat", "all"]
+        };
+        assert_eq!(bar(&runtime), fresh, "{name}: a new bar");
         tap(&mut runtime, "narrow.bar.all")?;
         let tiles = tiles(&runtime);
         assert!(tiles.contains(&Chat), "{name}: {tiles:?}");
         assert_eq!(tiles.contains(&Agents), child, "{name}: a child agent");
         assert_eq!(tiles.contains(&IPython), picture, "{name}: a picture");
         // A command the agent ran is on the wire with what it printed: the terminal shows that.
-        let ran = recording.contains("\"toolName\":\"bash\"");
         assert_eq!(tiles.contains(&Terminal), ran, "{name}: a command run");
         let fed = |kind: &&PaneKind| yd_panes::has::lacks(**kind).is_some() && **kind != Terminal;
         assert_eq!(tiles.iter().find(fed), None, "{name}: a tile no host feeds");
@@ -143,21 +164,23 @@ fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Ch
     Ok(())
 }
 
-/// Dies with no pane filling once Code's tile is pressed when nothing fills the window again
-/// after a pane opens, and on every other frame when `Fill` is said of the pane that fills.
+/// Dies with nothing filling after Code's tile, or on any frame once `Fill` is said of the
+/// pane that fills, and with the bar shifted along, not Code in Terminal's slot.
 #[test]
 fn a_tile_fills_the_window_and_takes_the_bar_slot_used_longest_ago() -> Check {
     let mut runtime = unframed_at("shell/narrow-all-fed", SIZE)?;
     rest(&mut runtime);
-    assert_eq!(bar(&runtime), ["chat", "changes", "files", "all"]);
+    let opened = ["chat", "changes", "terminal", "files", "all"];
+    assert_eq!(bar(&runtime), opened, "Files took Logs' slot");
     tap(&mut runtime, "narrow.all.code")?;
     assert_eq!(filled(&runtime)?, Some(Code));
-    assert_eq!(bar(&runtime), ["chat", "code", "files", "all"], "in place");
+    let code = ["chat", "changes", "code", "files", "all"];
+    assert_eq!(bar(&runtime), code, "in place");
     tap(&mut runtime, "narrow.bar.files")?;
     assert_eq!(filled(&runtime)?, Some(Files));
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.changes")?;
-    assert_eq!(bar(&runtime), ["chat", "changes", "files", "all"]);
+    assert_eq!(bar(&runtime), code, "a panel in the bar keeps its slot");
     tap(&mut runtime, "narrow.bar.chat")?;
     // `Fill` said of the pane that fills gives the grid back: no frame may say it again.
     for frame in 0..3 {
@@ -212,34 +235,20 @@ fn a_childs_conversation_opens_over_the_chat_and_back_is_its_parents() -> Check 
     Ok(())
 }
 
-/// Dies with the first session's Agents in the second's bar when one bar serves every session.
+/// Dies with Agents and Trace gone from the second session's bar: the bar is the person's
+/// habit, one for every session, and a thread picked opens on its chat.
 #[test]
-fn the_bar_is_kept_a_session_and_a_thread_picked_opens_on_its_chat() -> Check {
+fn the_bar_is_the_same_in_every_session_and_a_thread_picked_opens_on_its_chat() -> Check {
     let mut runtime = unframed_at("shell/narrow-all", SIZE)?;
     rest(&mut runtime);
-    assert_eq!(bar(&runtime), ["chat", "agents", "trace", "all"]);
-    let own = title(&runtime)?;
+    let held = bar(&runtime);
+    assert!(held.contains(&"agents".to_owned()) && held.contains(&"trace".to_owned()));
     tap(&mut runtime, "narrow.back")?;
-    assert!(!live(&runtime, "narrow.bar"), "the list has no bar");
     let other = "shell.thread.tidy-ci-cache-keys.sidebar-row";
     tap(&mut runtime, other)?;
     assert_eq!(title(&runtime)?, "Tidy CI cache keys");
     assert_eq!(filled(&runtime)?, Some(Chat));
-    assert_eq!(bar(&runtime), ["chat", "all"], "another session's bar");
-    tap(&mut runtime, "narrow.back")?;
-    let rows = runtime.elements();
-    let back = rows
-        .iter()
-        .find(|e| e.text.as_deref() == Some(own.as_str()));
-    let [x, y, w, h] = back.ok_or("the first session's row")?.rect;
-    drop(rows);
-    let at = (x + w / 2.0, y + h / 2.0);
-    runtime.pointer_move(at.0, at.1);
-    runtime.pointer_down(at.0, at.1);
-    runtime.pointer_up(at.0, at.1);
-    rest(&mut runtime);
-    assert_eq!(title(&runtime)?, own);
-    assert_eq!(bar(&runtime), ["chat", "agents", "trace", "all"], "kept");
+    assert_eq!(bar(&runtime), held, "another session's bar");
     Ok(())
 }
 
@@ -275,14 +284,14 @@ fn a_swipe_in_from_an_edge_goes_to_the_bars_next_panel_and_past_chat_to_the_list
         live(&runtime, "narrow.all"),
         "a swipe from the middle is no edge's"
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         swipe(&mut runtime, 2.0, 160.0);
     }
     assert_eq!(filled(&runtime)?, Some(Chat));
     assert!(live(&runtime, "narrow.bar"));
     swipe(&mut runtime, 2.0, 160.0);
     assert!(
-        !live(&runtime, "narrow.bar"),
+        live(&runtime, "narrow.threads"),
         "past Chat is the thread list"
     );
     Ok(())
@@ -317,7 +326,11 @@ fn a_panel_that_arrives_behind_the_fill_carries_a_dot_until_it_is_in_front() -> 
     assert_eq!(dots(&runtime), [""; 0], "nothing has arrived");
     feed(&mut runtime, recording, BEFORE_CHILD, usize::MAX);
     assert_eq!(filled(&runtime)?, Some(Trace), "what arrives takes nothing");
-    assert_eq!(bar(&runtime), ["chat", "trace", "all"]);
+    assert_eq!(
+        bar(&runtime),
+        ["chat", "all"],
+        "Trace came by no bar or All"
+    );
     assert_eq!(
         dots(&runtime),
         ["narrow.bar.all.dot"],
@@ -332,15 +345,15 @@ fn a_panel_that_arrives_behind_the_fill_carries_a_dot_until_it_is_in_front() -> 
     tap(&mut runtime, "narrow.all.agents")?;
     assert_eq!(filled(&runtime)?, Some(Agents));
     assert_eq!(dots(&runtime), [""; 0], "in front, it is seen");
-    tap(&mut runtime, "narrow.bar.trace")?;
+    tap(&mut runtime, "narrow.bar.chat")?;
     assert_eq!(dots(&runtime), [""; 0], "and stays seen behind");
     Ok(())
 }
 
-/// Dies with "Back to the chat" on a file's code pane when any pane about a thing is taken for
-/// a child's conversation, and with another pane filling when the bar opens an empty viewer.
+/// Dies with no session switch on a file's code pane when any pane about a thing is taken for
+/// a child's conversation, whose top row names the child.
 #[test]
-fn a_code_pane_about_a_file_is_a_panel_and_its_bar_button_goes_back_to_it() -> Check {
+fn a_code_pane_about_a_file_is_a_panel() -> Check {
     use yd_core::address::uri::Address;
     use yd_core::kind::Kind;
     let mut runtime = unframed_at("shell/narrow-approval", SIZE)?;
@@ -349,19 +362,10 @@ fn a_code_pane_about_a_file_is_a_panel_and_its_bar_button_goes_back_to_it() -> C
     runtime.update(move |win, tx| yd_ui::grid_view::beside::show(win, tx, &file, None, false));
     rest(&mut runtime);
     assert_eq!(filled(&runtime)?, Some(Code));
-    let about = filling(&runtime)?;
     let shown = runtime.elements();
-    let back = by_key(&shown, "narrow.back").ok_or("no back")?;
-    assert_eq!(back.label.as_deref(), Some("All sessions"));
-    drop(shown);
-    assert_eq!(bar(&runtime), ["chat", "code", "all"]);
-    tap(&mut runtime, "narrow.bar.chat")?;
-    assert_eq!(filled(&runtime)?, Some(Chat));
-    tap(&mut runtime, "narrow.bar.code")?;
-    assert_eq!(
-        filling(&runtime)?,
-        about,
-        "the pane about the file, not a new one"
+    assert!(
+        by_key(&shown, "narrow.session").is_some(),
+        "the session's own panel"
     );
     Ok(())
 }
@@ -376,5 +380,424 @@ fn fill_said_of_the_pane_that_fills_a_narrow_window_does_nothing() -> Check {
     let chat = filling(&runtime)?.ok_or("nothing fills")?;
     runtime.update(move |win, tx| act(win, tx, Act::Fill(chat)));
     assert_eq!(filling(&runtime)?, Some(chat));
+    Ok(())
+}
+
+/// The iPhone 17 Pro the owner read real sessions on, 402 points wide.
+const PRO: (f32, f32) = (402.0, 874.0);
+
+fn recording(name: &str) -> Result<&'static str, Box<dyn Error>> {
+    let found = RECORDED.iter().find(|(named, _)| *named == name);
+    Ok(found.ok_or_else(|| format!("no recording {name}"))?.1)
+}
+
+/// The live element whose key ends with `ends`.
+fn ending<'a>(shown: &'a [ElementInfo], ends: &str) -> Option<&'a ElementInfo> {
+    let live = shown.iter().filter(|e| !e.exiting);
+    live.into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(ends)))
+}
+
+/// Dies with the real `git … && printf …` command drawn 97 points wide beside a 95-point
+/// result, the verb and the result columns sized for a Mac: the command takes the row first.
+#[test]
+fn a_phones_tool_row_gives_the_command_its_room_before_the_result() -> Check {
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let row = ending(&shown, ".step.t1").ok_or("no row for the git command")?;
+    let command = ending(&shown, ".step.t1.target").ok_or("no command")?;
+    let room = row.rect[0] + row.rect[2] - command.rect[0];
+    assert!(
+        command.rect[2] >= room - 14.0,
+        "the command has {:?} of the {room} after the icon",
+        command.rect
+    );
+    // The short command fits, so its result keeps its room beside it.
+    let short = ending(&shown, ".step.t8.target").ok_or("no git diff row")?;
+    let result = row_text(&shown, &row_key(&shown, ".step.t8")?)?;
+    assert_eq!(short.text.as_deref(), Some("git diff"));
+    assert!(
+        result.contains("git diff") && result.len() > "git diff".len(),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+fn row_key(shown: &[ElementInfo], ends: &str) -> Result<String, Box<dyn Error>> {
+    let row = ending(shown, ends).ok_or_else(|| format!("no {ends}"))?;
+    Ok(row.key.clone().unwrap_or_default())
+}
+
+/// Dies with `Ran`, `Read` and `Edited` drawn beside their icons: the icon says the verb, the
+/// row's label still says it to a screen reader, and a tool with no icon keeps its name.
+#[test]
+fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() -> Check {
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    for (step, said) in [
+        ("t1", "Open Ran"),
+        ("t2", "Open Read"),
+        ("t7", "Open Edited"),
+    ] {
+        let row = ending(&shown, &format!(".step.{step}")).ok_or("no row")?;
+        assert_eq!(row.label.as_deref(), Some(said));
+        let verb = ending(&shown, &format!(".step.{step}.verb"));
+        assert!(verb.is_none(), "{step} draws {:?}", verb.map(|v| &v.text));
+    }
+    let named = ending(&shown, ".step.t4.verb").ok_or("ipython lost its name")?;
+    assert_eq!(named.text.as_deref(), Some("ipython"));
+    Ok(())
+}
+
+/// Dies with the child named "Sleeper", its host name in sentence case: a phone's row has no
+/// Now column, so the name is what the child was given to run.
+#[test]
+fn a_phones_child_row_says_what_the_child_ran() -> Check {
+    let runtime = phone_in(recording("child-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let name = ending(&shown, ".spawned.sub-cbcfaa6f.name").ok_or("no child row")?;
+    let ran = name.text.as_deref().unwrap_or_default();
+    assert!(ran.starts_with("Run the bash command `sleep 25"), "{ran:?}");
+    let row = ending(&shown, ".spawned.sub-cbcfaa6f").ok_or("no child row")?;
+    assert_eq!(row.label.as_deref(), Some("Open Sleeper's chat"));
+    Ok(())
+}
+
+/// Dies with the row reading `Starting`, a Stop and a clock a day on, under a `Note` row that
+/// says `[subagent sleeper (sub-cbcfaa6f) interrupted]` verbatim, the end its notice alone told.
+#[test]
+fn a_child_whose_end_came_only_as_its_notice_reads_stopped_with_its_clock_still() -> Check {
+    let whole = recording("child-turn")?;
+    let cut = crate::shell::view::scenes::told_only();
+    assert_eq!(cut.lines().count(), whole.lines().count());
+    let exit = crate::shell::view::scenes::EXIT;
+    assert_eq!(
+        whole.matches(exit).count(),
+        3,
+        "two updates and the trail say it"
+    );
+    assert!(!cut.contains(exit), "none says it now");
+    let mut runtime = phone_in(&cut, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let state = ending(&shown, ".spawned.sub-cbcfaa6f.state").ok_or("no child row")?;
+    assert_eq!(state.text.as_deref(), Some("Stopped"));
+    assert!(
+        ending(&shown, ".spawned.sub-cbcfaa6f.stop").is_none(),
+        "a Stop on a stopped child"
+    );
+    let said = shown
+        .iter()
+        .filter_map(|e| e.label.as_deref().or(e.text.as_deref()));
+    let leaked: Vec<&str> = said.filter(|words| words.contains("[subagent ")).collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+    let time = |runtime: &Runtime<Win>| {
+        let shown = runtime.elements();
+        ending(&shown, ".spawned.sub-cbcfaa6f.time").and_then(|e| e.text.clone())
+    };
+    let before = time(&runtime);
+    drop(shown);
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let later = yd_core::ids::Millis(hub.model.now.0.saturating_add(86_400_000));
+            yd_core::msg::step(&mut hub.model, yd_core::msg::Msg::Tick(later));
+        }
+    });
+    rest(&mut runtime);
+    assert_eq!(time(&runtime), before, "a day on, the clock moved");
+    Ok(())
+}
+
+/// Dies with `No such child · Starting`, a Stop and a running clock: the recording asks for a
+/// child the server does not hold, and its refusal is the server's last word on it.
+#[test]
+fn a_child_the_server_does_not_hold_reads_ended_with_no_stop() -> Check {
+    let runtime = phone_in(recording("child-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let state = ending(&shown, ".spawned.no-such-child.state").ok_or("no row")?;
+    assert_eq!(state.text.as_deref(), Some("Ended"));
+    assert!(ending(&shown, ".spawned.no-such-child.stop").is_none());
+    Ok(())
+}
+
+/// An element's place: left, top, width, height.
+type Rect = [f32; 4];
+
+/// The bar's buttons, left to right, and the bar.
+fn tabs(runtime: &Runtime<Win>) -> Result<(Vec<Rect>, Rect), Box<dyn Error>> {
+    let shown = runtime.elements();
+    let bar = ending(&shown, "narrow.bar").ok_or("no bar")?.rect;
+    let mut tabs: Vec<Rect> = shown
+        .iter()
+        .filter(|e| !e.exiting && e.role == "tab")
+        .map(|e| e.rect)
+        .collect();
+    tabs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    Ok((tabs, bar))
+}
+
+/// Dies with Chat and All pinned to the ends, then with each button a third: the buttons are a
+/// fifth of the bar each, centred, as an iOS tab bar's are.
+#[test]
+fn the_bars_buttons_are_a_fifth_of_it_each_and_centred() -> Check {
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    let (tabs, bar) = tabs(&runtime)?;
+    assert_eq!(tabs.len(), 3, "Chat, Terminal and All");
+    for tab in &tabs {
+        assert!((tab[2] - bar[2] / 5.0).abs() < 1.0, "{tab:?} of {bar:?}");
+    }
+    let first = tabs.first().ok_or("no tab")?;
+    let last = tabs.last().ok_or("no tab")?;
+    let (left, right) = (first[0] - bar[0], bar[0] + bar[2] - last[0] - last[2]);
+    assert!((left - right).abs() < 1.0, "off centre: {left} and {right}");
+    Ok(())
+}
+
+/// Dies with `Allowed · waited 0:00` under each of the recorded turn's five allowed calls,
+/// answered the moment they were asked; a person's twelve-second wait keeps its receipt.
+#[test]
+fn only_an_allowed_call_that_waited_on_its_answer_keeps_a_receipt() -> Check {
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let receipts: Vec<&str> = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.as_deref().filter(|key| key.ends_with(".receipt")))
+        .collect();
+    assert!(receipts.is_empty(), "{receipts:?}");
+    drop(shown);
+    // The recording answers its ask at once; a person took twelve seconds over it.
+    let mut runtime = phone_in(recording("approval-allow")?, usize::MAX, PRO)?;
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let threads = hub.model.wire.threads.values_mut();
+            let gates = threads.flat_map(|thread| thread.transcript.tools.values_mut());
+            for gate in gates.filter_map(|call| call.gate.as_mut()) {
+                let later = gate.asked.0.saturating_add(12_000);
+                gate.answered = Some(yd_core::ids::Millis(later));
+            }
+        }
+    });
+    rest(&mut runtime);
+    let shown = runtime.elements();
+    let kept = ending(&shown, ".receipt").ok_or("the waited call lost its receipt")?;
+    let said = row_text(&shown, kept.key.as_deref().unwrap_or_default())?;
+    assert_eq!(said, "Allowed · waited 0:12");
+    Ok(())
+}
+
+/// Dies with `["chat", "all"]`, the bar of two empty slots: a first launch holds the defaults,
+/// Changes, Terminal and Logs, each this host offers; it sends no changes or logs, so Terminal.
+#[test]
+fn a_first_launch_bar_holds_the_defaults_this_host_offers() -> Check {
+    let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    assert_eq!(bar(&runtime), ["chat", "terminal", "all"]);
+    Ok(())
+}
+
+/// Sets the bar's setting to `panels`, each used later than the one before.
+fn hold(runtime: &mut Runtime<Win>, panels: &'static [PaneKind]) {
+    runtime.update(move |win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            crate::shell::view::scenes::hold(&mut hub.model, panels);
+        }
+    });
+    rest(runtime);
+}
+
+/// Dies with the bar unmoved by its setting, and then with Files drawn: a panel this host does
+/// not offer (it sends no files) keeps its slot but draws no button.
+#[test]
+fn a_panel_the_host_does_not_offer_takes_no_button() -> Check {
+    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    hold(&mut runtime, &[Files, Trace, Agents]);
+    assert_eq!(bar(&runtime), ["chat", "agents", "trace", "all"]);
+    Ok(())
+}
+
+/// Dies with Agents and Trace in no slot after their tiles: a panel opened from All enters the
+/// bar in the slot used longest ago, and the others keep theirs.
+#[test]
+fn a_panel_opened_from_all_enters_the_bar_and_the_others_keep_their_slots() -> Check {
+    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    let open = |runtime: &mut Runtime<Win>, tile: &str| -> Check {
+        tap(runtime, "narrow.bar.all")?;
+        tap(runtime, &format!("narrow.all.{tile}"))
+    };
+    open(&mut runtime, "agents")?;
+    assert_eq!(
+        bar(&runtime),
+        ["chat", "terminal", "agents", "all"],
+        "Logs' slot"
+    );
+    open(&mut runtime, "trace")?;
+    let both = ["chat", "trace", "terminal", "agents", "all"];
+    assert_eq!(bar(&runtime), both, "Changes' slot");
+    open(&mut runtime, "agents")?;
+    tap(&mut runtime, "narrow.bar.terminal")?;
+    assert_eq!(bar(&runtime), both, "used again, nothing moves");
+    Ok(())
+}
+
+/// Dies with the defaults back after a restart: the bar is kept in the phone's settings file.
+#[test]
+fn the_bar_survives_a_restart() -> Check {
+    let folder = std::env::temp_dir().join(format!("yd-bar-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    let mut runtime = phone_kept(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.agents")?;
+    let held = bar(&runtime);
+    assert_eq!(held, ["chat", "terminal", "agents", "all"]);
+    drop(runtime);
+    let file = folder.join("settings.json");
+    for _ in 0..100 {
+        let written = std::fs::read_to_string(&file).unwrap_or_default();
+        if written.contains("phone.bar") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let again = phone_kept(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
+    let after = bar(&again);
+    std::fs::remove_dir_all(&folder)?;
+    assert_eq!(after, held, "restarted");
+    Ok(())
+}
+
+/// Dies with no bar under the session list: the bar is under every screen of the phone, and
+/// on the list Chat is lit.
+#[test]
+fn the_bar_is_drawn_under_the_session_list_with_chat_lit() -> Check {
+    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
+    runtime.update(|win, _| narrow::change(win, |one| one.screen = narrow::Screen::Threads));
+    rest(&mut runtime);
+    assert!(live(&runtime, "narrow.threads"), "the list is up");
+    let shown = runtime.elements();
+    let chat = by_key(&shown, "narrow.bar.chat").ok_or("no bar under the list")?;
+    assert_eq!(chat.label.as_deref(), Some("Chat, shown"));
+    Ok(())
+}
+
+/// A phone over the kernel's six cells, then a second session of two cells fed beside it: the
+/// first session, the second.
+fn two_sessions() -> Result<(Runtime<Win>, ThreadId, ThreadId), Box<dyn Error>> {
+    let (first, second) = (recording("kernel-cells")?, recording("tools-turn")?);
+    let mut runtime = phone_in(first, usize::MAX, PRO)?;
+    feed(&mut runtime, second, 0, usize::MAX);
+    rest(&mut runtime);
+    Ok((runtime, made(first)?, made(second)?))
+}
+
+/// The IPython pane's header: the session's title and its cells.
+fn notebook(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
+    let shown = runtime.elements();
+    let header = ending(&shown, ".pane-header").ok_or("no IPython header")?;
+    let key = header.key.as_deref().ok_or("no key")?;
+    row_text(&shown, key)
+}
+
+/// Dies with the first session's six cells under the second session's name: a session's panel
+/// opened from the bar is the session's the person is in, both ways.
+#[test]
+fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
+    let (mut runtime, first, second) = two_sessions()?;
+    let ways = [
+        (first.clone(), "6 cells"),
+        (second, "2 cells"),
+        (first, "6 cells"),
+    ];
+    for (thread, cells) in ways {
+        let named = thread.as_str().to_owned();
+        runtime.update(move |win, _| {
+            yd_ui::shown::show(win, thread.clone());
+            narrow::opened(win);
+        });
+        rest(&mut runtime);
+        if !bar(&runtime).contains(&"ipython".to_owned()) {
+            tap(&mut runtime, "narrow.bar.all")?;
+            tap(&mut runtime, "narrow.all.ipython")?;
+        } else {
+            tap(&mut runtime, "narrow.bar.ipython")?;
+        }
+        assert_eq!(filled(&runtime)?, Some(IPython));
+        assert_eq!(title(&runtime)?, named);
+        assert!(
+            notebook(&runtime)?.ends_with(cells),
+            "{named}: {}",
+            notebook(&runtime)?
+        );
+    }
+    Ok(())
+}
+
+/// Dies with no switch in the top row, then with the first session's cells after a switch:
+/// the panel follows the session picked, and back is that session's chat.
+#[test]
+fn the_top_row_switches_session_and_the_panel_follows() -> Check {
+    let (mut runtime, first, second) = two_sessions()?;
+    runtime.update(move |win, _| yd_ui::shown::show(win, first.clone()));
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.ipython")?;
+    assert!(notebook(&runtime)?.ends_with("6 cells"));
+    tap(&mut runtime, "narrow.session")?;
+    tap(
+        &mut runtime,
+        &format!("narrow.sessions.{}", second.as_str()),
+    )?;
+    assert!(!live(&runtime, "narrow.sessions"), "the list closes");
+    assert_eq!(filled(&runtime)?, Some(IPython), "the panel stays");
+    assert_eq!(title(&runtime)?, second.as_str());
+    assert!(notebook(&runtime)?.ends_with("2 cells"));
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(filled(&runtime)?, Some(Chat), "back is the chat");
+    assert_eq!(title(&runtime)?, second.as_str(), "the session switched to");
+    Ok(())
+}
+
+/// Dies with Settings under the session's name with a switch: a panel about the app shows
+/// the same in every session, so its top row names it and offers no session.
+#[test]
+fn a_panel_about_the_app_names_itself_and_ignores_the_session() -> Check {
+    let (mut runtime, first, second) = two_sessions()?;
+    runtime.update(move |win, _| yd_ui::shown::show(win, first.clone()));
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    assert_eq!(filled(&runtime)?, Some(PaneKind::Settings));
+    assert_eq!(title(&runtime)?, "Settings");
+    assert!(!live(&runtime, "narrow.session"), "no switch");
+    runtime.update(move |win, _| yd_ui::shown::show(win, second.clone()));
+    rest(&mut runtime);
+    assert_eq!(filled(&runtime)?, Some(PaneKind::Settings));
+    assert_eq!(title(&runtime)?, "Settings");
+    Ok(())
+}
+
+/// Dies with the code 66 points in, past a 38-point `In` column, then with the digest on two
+/// lines, past the edge: a cell's prompt sits over its code, and a long word breaks inside.
+#[test]
+fn a_cells_long_words_wrap_inside_a_phones_width() -> Check {
+    let cells = super::super::scenes::kernel_read();
+    let mut runtime = phone_in(&cells, usize::MAX, PRO)?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.ipython")?;
+    let shown = runtime.elements();
+    let drawn = |word: &str| {
+        let line = shown.iter().filter(|e| !e.exiting);
+        let mut line = line.into_iter();
+        let found = line.find(|e| e.text.as_deref().is_some_and(|t| t.starts_with(word)));
+        found.map(|e| e.rect).ok_or(format!("no {word} drawn"))
+    };
+    let one = drawn("import sys")?[3];
+    let [x, _, w, h] = drawn("digest = ")?;
+    let edge = ending(&shown, "narrow.bar").ok_or("no bar")?.rect[2];
+    assert!(
+        x < 40.0 && x + w <= edge,
+        "{x}, {w}: the code is indented past its prompt"
+    );
+    // The 64 hex digits are wider than the line: under `digest =` they take two lines.
+    assert!(
+        h >= 3.0 * one - 0.5,
+        "{h} for lines of {one}: the digest runs off the edge"
+    );
     Ok(())
 }

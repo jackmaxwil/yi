@@ -172,10 +172,10 @@ def loop_selfcheck(m):
         need = 2 * m.LANE_P90["desktop"] + m.MIN_TURN
         if not m.too_late(["desktop"], need - 1) or m.too_late(["desktop"], need):
             errs.append(f"a desktop gate start at {need - 1} s and {need} s read late={m.too_late(['desktop'], need - 1)}, {m.too_late(['desktop'], need)}")
-        # A slow lane retries the next pass, then an hour after, doubling.
+        # A slow lane retries the next pass until its third in a row names it in the alarm, then an hour after, doubling.
         rows = lambda ago, k: [{"user": {"login": m.pr_review.BOT}, "created_at": m.ISO(m.time.time() - ago - i), "body": m.render(
             7, {"kind": "gate", "from": "a" * 12, "stop": "slow"}, "slow", "s")} for i in range(k)]
-        for ago, k, waits in ((0, 1, False), (1800, 2, True), (3700, 2, False), (3 * 3600, 4, True), (4 * 3600 + 60, 4, False)):
+        for ago, k, waits in ((0, 1, False), (0, 2, False), (1800, 3, True), (3700, 3, False), (3 * 3600, 5, True), (4 * 3600 + 60, 5, False)):
             if m.slow_waits(rows(ago, k), "a" * 12, m.time.time()) != waits:
                 errs.append(f"{k} slow row(s), the newest {ago} s old, read waits={not waits}")
         # End to end: the push first, then the description re-read and edited where its section is as the worker read it.
@@ -301,6 +301,11 @@ def gate_selfcheck(m):
             errs.append(f"a fix that left the lane red read {stuck!r} after {len(asked)} turn(s)")
         elif "the runner" in asked[0] or "left out: they fail at origin/main here too: t::env" not in asked[0]:
             errs.append(f"a test that fails at the base too reached the model: {asked[0][:400]}")
+        # #2966: the lanes left the attempt 300 s, under a first turn, while its pass had 4,000 s: the turn borrows from the pass.
+        asked.clear()
+        late = run("topic", "bug again\n", ends=m.time.time() + m.LANE_P90["test"] + 300, wall=m.time.time() + 4000)
+        if not isinstance(late, m.Missed) or not asked:
+            errs.append(f"a gate fix with 300 s of its attempt and 4,000 s of its pass left read {late!r} after {len(asked)} turn(s)")
         # The box job says what a fix leaves out: a test that fails in the worker at the base too is the worker's fault.
         with m.workspace(tmp, m.sh(tmp, "git", "rev-parse", "origin/main").stdout.strip()) as work:
             alike = m.boxed(work, ["test"])["red"]
@@ -1390,6 +1395,20 @@ def classes_selfcheck(m):
                 got = "Slow"
             if got != want or len(calls) != (want == "returned"):
                 errs.append(f"a first turn with {room} s left read {got} after {len(calls)} turn(s), not {want}")
+        # #2966: a desktop lane done 1,023 s into an attempt of max(ATTEMPT_SECS, two p90 runs and two turns), 17 minutes into the
+        # 90-minute job, left 637 s; the pass's end, less the commit hook's time, holds a first turn and its re-run, and nothing past it.
+        began, need = m.time.time() - 1023, m.LANE_P90["desktop"]
+        ends = began + max(m.ATTEMPT_SECS, 2 * need + 2 * m.MIN_TURN)
+        for wall, want in ((m.time.time() - 17 * 60 + m.PASS_SECS - 120, "returned"), (m.time.time() + need + 700 + m.FIX_SECS, "Slow")):
+            calls[:] = []
+            answer.__dict__.pop("used", None)
+            try:
+                m.climbed(answer, m.TIERS[0], desk, lambda refused: "fix it", lambda said: None, m.borrowed(ends, wall, need), need=need, first=True)
+                got = "returned"
+            except m.Slow:
+                got = "Slow"
+            if got != want or len(calls) != (want == "returned"):
+                errs.append(f"#2966's desktop lane with the pass ending in {int(wall - m.time.time())} s read {got} after {len(calls)} turn(s), not {want}")
         size = ("FAIL file_size\n  crates/acp/src/daemon.rs: 1003 production lines, 996 at the fork; a file past 1000 may not grow, split it "
                 "at a seam first\n")
         firsts = {}

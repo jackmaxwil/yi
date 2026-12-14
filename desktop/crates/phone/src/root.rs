@@ -45,6 +45,7 @@ pub fn init() -> Win {
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
         // sessions still listed no folder to start the next in.
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
+        yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;
@@ -230,8 +231,8 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
     let open = lock::open(win);
     let (body, pad, zoom) = if !open {
-        cx.zoom(1.0);
         // No box or command layer over the lock: nothing under it can be reached.
+        cx.zoom(1.0);
         (lock::view(win, &hub), [top, right, under, left], 1.0)
     } else if hosts::showing(win) {
         cx.zoom(1.0);
@@ -247,20 +248,14 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
             .child(back(&hub))
             .child(hosts::bar(win, &hub));
         let head = head.children(saved(&hub));
-        let body = col().w_full().h_full().child(head).child(page);
-        // The page keeps clear of the insets itself, as the narrow view does, so nothing over
-        // it moves when the back row's list takes its place.
-        let [pt, pr, pb, pl] = [top, right, under, left].map(|inset| inset / k);
-        let body = body.pt(pt).pr(pr).pb(pb).pl(pl);
-        let body = body.on_edge_drag(SwipeEdge::Left, EDGE, swiped);
+        let page = col().w_full().h_full().child(head).child(page);
+        // The bar's shell keeps the page clear of the insets, as the narrow view's panes are.
+        let page = page.on_edge_drag(SwipeEdge::Left, EDGE, swiped);
+        let body = compact::shell(win, &hub, cx, None, Some(page));
         (body, [0.0; 4], k)
     } else if narrow {
         // The narrow view zooms its own text and keeps clear of the insets itself.
-        let note = col()
-            .w_full()
-            .child(hosts::bar(win, &hub))
-            .children(saved(&hub));
-        let body = compact::noted(win, &hub, cx, Some(note));
+        let body = compact::noted(win, &hub, cx, saved(&hub));
         (body, [0.0; 4], scale::zoom(&hub.model.tokens))
     } else {
         cx.zoom(1.0);
@@ -273,12 +268,11 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         fit.zoom.set(zoom);
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = match open {
-        true => rune_kit::root(
-            boxes::over(body, &hub, cx),
-            command_box::layer(win, &hub, cx),
-        ),
-        false => body,
+    let body = if open {
+        let body = boxes::over(body, &hub, cx);
+        rune_kit::root(body, command_box::layer(win, &hub, cx))
+    } else {
+        body
     };
     let [pt, pr, pb, pl] = pad;
     let inside = col().w_full().h_full().pt(pt).pr(pr).pb(pb).pl(pl);
@@ -294,7 +288,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
 /// run what they do on the Mac.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    command_box::keys(win, event, tx)
+    lock::open(win) && command_box::keys(win, event, tx)
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells

@@ -41,8 +41,6 @@ pub struct Cache {
     bounds: (u64, u64),
     clock: Clock,
     held: BTreeMap<String, Held>,
-    /// Sessions dropped whole to stay under a bound, and the last bound that did it.
-    dropped: (u32, u64),
 }
 
 /// The window's cache, shared with the link's reader thread.
@@ -58,7 +56,6 @@ impl Cache {
             bounds,
             clock,
             held: BTreeMap::new(),
-            dropped: (0, 0),
         };
         fs::create_dir_all(&cache.dir).ok();
         let names = fs::read_dir(&cache.dir).into_iter().flatten().flatten();
@@ -164,9 +161,15 @@ impl Cache {
         }
     }
 
+    /// Incident: a line over the session list told the person of a drop they could do nothing
+    /// about. The app's log says it; the session is read from the host when next opened.
     fn let_go(&mut self, session: &str, bound: u64) {
         self.forget(session);
-        self.dropped = (self.dropped.0.saturating_add(1), bound);
+        let mib = bound / MIB;
+        let _ = writeln!(
+            io::stderr(),
+            "yi-phone: cache: {session} dropped whole, past {mib} MiB"
+        );
     }
 
     fn forget(&mut self, session: &str) {
@@ -222,7 +225,7 @@ fn play(model: &mut Model, cache: &mut Cache, recordings: Vec<(String, String)>)
 }
 
 /// The line under the header: the far host not yet answering, or not answering, and how old
-/// the view is; and any session the cache dropped whole.
+/// the view is.
 pub fn line(hub: &Hub) -> Option<String> {
     let wire = &hub.model.wire;
     let cache = hub
@@ -248,12 +251,6 @@ pub fn line(hub: &Hub) -> Option<String> {
                 format!("{host} is unreachable · read only, {saved}")
             }
         });
-    }
-    if let Some((count, bound)) = cache.map(|cache| cache.dropped).filter(|(n, _)| *n > 0) {
-        let (mib, sessions) = (bound / MIB, if count == 1 { "session" } else { "sessions" });
-        said.push(format!(
-            "{count} saved {sessions} dropped whole, past the {mib} MiB bound"
-        ));
     }
     (!said.is_empty()).then(|| said.join(" · "))
 }
