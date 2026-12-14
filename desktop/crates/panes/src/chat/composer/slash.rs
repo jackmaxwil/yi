@@ -15,7 +15,7 @@ use crate::chat::messages::line;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
 /// `_yi/slash` but the seven [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 26] = [
+pub(crate) const COMMANDS: [(&str, &str); 27] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("tree", "open the entry tree"),
@@ -31,6 +31,7 @@ pub(crate) const COMMANDS: [(&str, &str); 26] = [
     ("permissions", "show the permission mode"),
     ("compact", "compact the session"),
     ("sessions", "list sessions"),
+    ("pin", "pin or unpin this session atop every list"),
     ("lanes", "show the lanes"),
     ("land", "land the lane"),
     ("discard", "discard the lane"),

@@ -2910,7 +2910,42 @@ fn pin_from_the_menu_moves_a_session_under_pinned() -> TestResult {
         1,
         "a pinned session is not repeated in its group:\n{frame}"
     );
+    let row = frame.lines().find(|line| line.contains("s-beta"));
+    assert!(
+        row.is_some_and(|row| row.contains('▴')),
+        "a pinned row wears the pin mark:\n{frame}"
+    );
     Ok(())
+}
+
+/// The palette's pin key pins the session it has picked, not the focused one, and the palette
+/// then marks it; the reply only pins `s-beta`, so a pin sent for another leaves no mark.
+#[test]
+fn the_palettes_pin_key_pins_the_picked_session_and_marks_it() -> TestResult {
+    let only_beta = |frame: &Value| {
+        let params = &frame["params"];
+        let beta = params["sessionId"] == "s-beta" && params["pinned"] == true;
+        vec![ok(
+            frame,
+            json!({"pinnedMs": if beta { json!(5) } else { Value::Null }}),
+        )]
+    };
+    run(
+        "palette-pin",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("_yi/pin", only_beta),
+        ],
+        "wait-frame 5000 s-beta\n\
+         key alt-/\n\
+         type beta\n\
+         wait-frame 3000 Command Palette\n\
+         key alt-p\n\
+         wait-frame 3000 ▴ s-beta\n\
+         quit\n",
+    )
 }
 
 /// A child reported over `_yi/subagent_update` shows under its parent in the sidebar.
@@ -4194,6 +4229,32 @@ fn the_slash_popup_runs_a_verb_on_the_worker() -> TestResult {
          key enter\n\
          wait-frame 5000 ran /goal on the worker\n\
          wait-frame 3000 !plantree\n\
+         quit\n",
+    )
+}
+
+/// `/pin` in a chat goes to the daemon as a slash line, and its answer re-lists at once, so
+/// the row moves under PINNED without waiting out the five-second list poll.
+#[test]
+fn slash_pin_lifts_the_session_under_pinned_at_once() -> TestResult {
+    let pinned_alpha = |frame: &Value| {
+        let row = json!({"sessionId": "s-alpha", "cwd": "/tmp/demo-root", "title": "s-alpha",
+            "_meta": {"yi": {"attached": true, "pinnedMs": 5}}});
+        vec![ok(frame, json!({"sessions": [row]}))]
+    };
+    let mut fixture = session_fixture();
+    fixture.push(Step::Expect("_yi/slash", slash_reply));
+    fixture.push(Step::Expect("session/list", pinned_alpha));
+    run(
+        "slash-pin",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         type /pin\n\
+         key enter\n\
+         wait-frame 5000 ran /pin on the worker\n\
+         wait-frame 1000 PINNED 1\n\
          quit\n",
     )
 }

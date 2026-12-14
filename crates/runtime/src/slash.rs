@@ -53,20 +53,102 @@ pub fn undo(session: &AgentSession, cwd: &std::path::Path) -> String {
     }
 }
 
+/// The daemon's ledger beside its socket, which holds every session's pin.
+pub fn daemon_ledger_path(socket: &std::path::Path) -> std::path::PathBuf {
+    socket.with_extension("ledger.json")
+}
+
+/// Invariant: the ledger is written whole through a rename (D118), so a reader sees one
+/// version or none; the read is bounded because the file is a peer's to grow.
+const LEDGER_MAX_BYTES: u64 = 1 << 20;
+
+pub fn read_daemon_ledger(socket: &std::path::Path) -> Option<yi_types::acp::DaemonLedger> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(daemon_ledger_path(socket))
+        .and_then(|file| file.take(LEDGER_MAX_BYTES).read_to_string(&mut text))
+        .ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The default daemon's socket; a daemon started with `--socket` elsewhere is not this one.
+pub fn daemon_socket() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    home.unwrap_or_default().join(".yi/daemon.sock")
+}
+
+/// A solo session's pin goes through the daemon, which owns the one ledger every list reads;
+/// the folder lets it pin a session it never served.
+fn pin(session: &AgentSession) -> String {
+    use std::io::{BufRead, Write};
+    let Some(store) = session.store() else {
+        return "/pin: this session has no store to pin".to_owned();
+    };
+    let id = crate::session_store::lock_session(&store)
+        .metadata()
+        .id
+        .clone();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let params = serde_json::json!({"sessionId": id, "cwd": cwd, "line": "pin"});
+    let request =
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/slash", "params": params});
+    let socket = daemon_socket();
+    let answered = (|| -> std::io::Result<Option<String>> {
+        let mut stream = std::os::unix::net::UnixStream::connect(&socket)?;
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        writeln!(stream, "{request}")?;
+        for line in std::io::BufReader::new(stream).lines() {
+            let frame: serde_json::Value = serde_json::from_str(&line?).unwrap_or_default();
+            if frame.get("id").and_then(serde_json::Value::as_u64) == Some(1) {
+                let text = frame
+                    .pointer("/result/text")
+                    .and_then(serde_json::Value::as_str);
+                return Ok(text.map(str::to_owned));
+            }
+        }
+        Ok(None)
+    })();
+    match answered {
+        Ok(Some(text)) => format!("/pin: {text}"),
+        Ok(None) => "/pin: the daemon closed without an answer".to_owned(),
+        Err(error) => format!(
+            "/pin: pins live in the daemon's ledger, and {} did not answer ({error}); `yi` starts the daemon",
+            socket.display()
+        ),
+    }
+}
+
 pub fn sessions_listing(listed: &[yi_types::wire::SessionMetadata]) -> String {
+    listing(listed, read_daemon_ledger(&daemon_socket()).as_ref())
+}
+
+/// Pinned sessions first, in pin order and marked at the row's end, then the rest as listed.
+fn listing(
+    listed: &[yi_types::wire::SessionMetadata],
+    ledger: Option<&yi_types::acp::DaemonLedger>,
+) -> String {
     if listed.is_empty() {
         return "no sessions for this directory".to_owned();
     }
+    let pinned = |id: &str| {
+        let entry = ledger.and_then(|ledger| ledger.sessions.get(id));
+        entry.and_then(|entry| entry.pinned_ms)
+    };
+    let mut rows: Vec<_> = listed.iter().map(|row| (pinned(&row.id), row)).collect();
+    rows.sort_by_key(|(at, _)| (at.is_none(), *at));
     let now = yi_session::now_ms();
-    listed
-        .iter()
-        .map(|metadata| {
-            format!(
+    rows.iter()
+        .map(|(at, metadata)| {
+            let row = format!(
                 "{}  {:>8}  {}",
                 metadata.id,
                 yi_session::age_label(now.saturating_sub(metadata.created_at)),
                 metadata.name.as_deref().unwrap_or("")
-            )
+            );
+            match at {
+                Some(_) => format!("{row}  {}", yi_types::status_mark::PIN_MARK),
+                None => row,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -78,6 +160,7 @@ pub fn run(session: &AgentSession, command: &str, args: &str) -> Option<String> 
         "advisor" => advisor(session, args),
         "plan" => plan(session),
         "goal" => goal(session),
+        "pin" => pin(session),
         "permissions" => permissions(session, args),
         "lanes" => lane_verb(session, "lanes", args),
         "land" => lane_verb(session, "land", args),
@@ -669,6 +752,39 @@ mod tests {
         );
         assert!(session.compactor().ok_or("missing compactor")?.scheduled());
         session.wait_idle().await;
+        Ok(())
+    }
+
+    /// Dies with `/sessions` burying a pinned session among the rest unmarked, which is where
+    /// the solo terminal reads pins the console and Desktop made.
+    #[test]
+    fn a_pinned_session_heads_the_listing_with_its_mark() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let ledger = include_str!("../../types/tests/fixtures/daemon-ledger-pinned.json");
+        let ledger: yi_types::acp::DaemonLedger = serde_json::from_str(ledger)?;
+        let row = |id: &str, created_at| yi_types::wire::SessionMetadata {
+            id: id.to_owned(),
+            created_at,
+            parent_session_id: None,
+            name: Some(format!("named {created_at}")),
+        };
+        let pinned = "01a13405-60ad-71cd-a962-e10eb94c97f5";
+        let listed = [
+            row("01a13405-60b7-7c2b-892a-739c0b9f383e", 2),
+            row(pinned, 1),
+        ];
+        let text = super::listing(&listed, Some(&ledger));
+        let first = text.lines().next().ok_or("no rows")?;
+        assert!(
+            first.starts_with(pinned) && first.ends_with("named 1  ▴"),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .nth(1)
+                .is_some_and(|line| line.ends_with("named 2")),
+            "{text}"
+        );
         Ok(())
     }
 }
