@@ -1,4 +1,6 @@
 ---
+version: 0.1494.0
+decisions: D886
 issue: Closes #2845
 growth: +937 the turn rule and its timer, the unseen check, registration with its bounds, the post off the daemon's loop with one in flight per device, the status rows, the four `yi-types` shapes, and their tests in `daemon/push.rs` and `runtime/push.rs` (about 400 of the lines), plus the attached-client hold and the unreadable-list row; weighed for deletion: a push setting for the delay (refused, a named constant), a second store of the paired list (refused, the post reads `paired.json`), a per-device retry queue (refused, one retry and a status row), and a `question` kind read from tool-call frames (refused, those take the daemon's unparsed fast path, and a run that ends on a question posts `done`)
 raise: crate acp +792, crate runtime +90, crate types +57, tests +632, comments +29
