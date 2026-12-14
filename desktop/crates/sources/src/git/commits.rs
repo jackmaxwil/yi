@@ -4,21 +4,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use yd_core::feed::Commit;
 use yd_core::row::{Row, Value};
 
 use super::{cut, git};
 
 /// Commits a page lists: the host's `_yi/commits` pages by the same count.
 pub const PAGE: usize = 50;
-
-/// One commit as listed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commit {
-    pub sha: String,
-    pub subject: String,
-    pub at: u64,
-    pub files: usize,
-}
 
 /// What a Changes source keeps of its commits between reads: how many pages it was asked for
 /// and the patches of the commits opened.
@@ -64,6 +56,7 @@ pub fn of_host(row: &yi_types::lane::CommitRow) -> Commit {
         subject: row.subject.clone(),
         at: row.at,
         files: row.files.len(),
+        patch: None,
     }
 }
 
@@ -95,6 +88,7 @@ fn parse(record: &str) -> Option<Commit> {
         subject: subject.to_owned(),
         at: at.trim().parse().ok()?,
         files: files.lines().filter(|line| !line.is_empty()).count(),
+        patch: None,
     })
 }
 

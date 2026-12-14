@@ -15,6 +15,17 @@ use crate::row::{Row, Rows, Value};
 pub const FILES: FeedId = FeedId::new("files");
 /// The working folder's branch and uncommitted changes; the `git` source fills it.
 pub const CHANGES: FeedId = FeedId::new("changes");
+/// A commit a Changes source lists: its subject, unix seconds, file count and, once opened, its
+/// patch.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub at: u64,
+    pub files: usize,
+    pub patch: Option<String>,
+}
+
 /// A shell on a PTY; each terminal tab is one instance.
 pub const TERMINAL: FeedId = FeedId::new("terminal");
 /// The code viewer's open files, one row each; `code.open` fills it, no source does.

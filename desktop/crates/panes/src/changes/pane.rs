@@ -115,15 +115,7 @@ pub struct State {
     pub commit: Option<String>,
 }
 
-/// A commit the source listed: its subject, unix seconds, file count and, once read, its patch.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Commit {
-    pub sha: String,
-    pub subject: String,
-    pub at: u64,
-    pub files: usize,
-    pub patch: Option<String>,
-}
+use yd_core::feed::Commit;
 
 /// The commits made since `since` (unix seconds), newest first, and whether older ones made
 /// since may remain: the source lists from the newest, so one listed before `since` ends them.
