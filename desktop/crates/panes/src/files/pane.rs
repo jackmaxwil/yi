@@ -37,7 +37,7 @@ use yd_ui::line_icon;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{BODY, CODE, LABEL, META, NONE, colour};
-use yd_ui::theme::scale::{HIT, LINE_DIVIDER, LINE_PICKED, ON_ACCENT};
+use yd_ui::theme::scale::{LINE_DIVIDER, LINE_PICKED, ON_ACCENT, touch};
 use yd_ui::win::{Hub, Win};
 
 use body::{Data, Item, data};
@@ -474,7 +474,7 @@ impl Rows {
         let kept = path.clone();
         let (at, carried) = (self.at, Address::new(Kind::File, path.as_str()).ok());
         // A finger's hold is the row's menu, as a right-click is: on a phone no drag takes it.
-        let carried = carried.filter(|_| !dir && HIT.of(tokens) <= 0.0);
+        let carried = carried.filter(|_| !dir && !touch(tokens));
         let built = a11y::item(row(), tokens, on)
             .key(key)
             .h(tokens.row)
