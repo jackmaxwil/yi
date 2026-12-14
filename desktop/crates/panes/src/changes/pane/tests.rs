@@ -146,6 +146,12 @@ fn a_diff_line_is_found_as_that_line_and_a_header_as_its_file() -> Result<(), Bo
         Some("yi://file/src/middleware/rate_limit.rs")
     );
     assert_eq!(find("changes-3.comment.1"), None, "a comment is no row");
+    // Incident: a held line of the chat's own edits opened the menu of a file named `edit:…`.
+    let edit = find("changes-3.row.edit:src/middleware/rate_limit.rs:1:2.L20");
+    assert_eq!(
+        edit.as_deref(),
+        Some("yi://lines/src/middleware/rate_limit.rs#L20")
+    );
     Ok(())
 }
 
