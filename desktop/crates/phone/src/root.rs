@@ -47,6 +47,7 @@ pub fn init() -> Win {
         // sessions still listed no folder to start the next in.
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
+        hub.model.settings.rows.push(lock::SETTING);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
         let window = MAIN;

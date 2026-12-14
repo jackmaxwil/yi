@@ -1150,29 +1150,24 @@ fn the_app_opens_locked_and_only_a_passed_check_opens_it() -> Check {
     runtime.frame(1.0 / 60.0);
     assert!(runtime.user_presence().is_some(), "opening asks");
     assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
-    // The toolkit pinned today answers this on iOS: the app stays shut and says why.
-    for refused in [
-        UserPresenceError::Unavailable,
-        UserPresenceError::NotEnrolled,
-    ] {
-        runtime.resolve_user_presence(Err(refused))?;
-        runtime.frame(1.0 / 60.0);
-        assert!(
-            runtime.user_presence().is_none(),
-            "a refusal does not ask again by itself"
-        );
-        assert!(shows(&runtime, "phone.unlock") && !shows(&runtime, OPEN));
-        let [x, y, w, h] = runtime
-            .elements()
-            .iter()
-            .find(|e| e.key.as_deref() == Some("phone.unlock"))
-            .ok_or("no Unlock")?
-            .rect;
-        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
-        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
-        runtime.frame(1.0 / 60.0);
-        assert!(runtime.user_presence().is_some(), "Unlock asks again");
-    }
+    // A build that cannot ask for Face ID stays shut and says why.
+    runtime.resolve_user_presence(Err(UserPresenceError::Unavailable))?;
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        runtime.user_presence().is_none(),
+        "a refusal does not ask again by itself"
+    );
+    assert!(shows(&runtime, "phone.unlock") && !shows(&runtime, OPEN));
+    let [x, y, w, h] = runtime
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("phone.unlock"))
+        .ok_or("no Unlock")?
+        .rect;
+    runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+    runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    runtime.frame(1.0 / 60.0);
+    assert!(runtime.user_presence().is_some(), "Unlock asks again");
     runtime.resolve_user_presence(Ok(()))?;
     runtime.frame(1.0 / 60.0);
     assert!(shows(&runtime, OPEN) && !shows(&runtime, "phone.lock"));
@@ -1536,5 +1531,81 @@ fn a_paste_on_a_phone_is_typed_into_the_shell_shown() -> Check {
         String::from_utf8_lossy(&typed).contains("echo pasted"),
         "typed: {typed:?}"
     );
+    Ok(())
+}
+
+/// Dies with a phone that has no passcode and no face locked out of Yi for good: a phone with no
+/// security of its own has nothing for the lock to stand on, so Yi opens.
+#[test]
+fn a_phone_with_no_passcode_opens_yi() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Err(UserPresenceError::NotEnrolled))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with a face check that has no passcode to fall back on, so a face the camera cannot read
+/// leaves the person at a dead end.
+#[test]
+fn the_check_lets_the_passcode_stand_in_for_a_face() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    let asked = runtime.user_presence().ok_or("no check asked")?;
+    assert!(asked.allow_device_credential, "biometrics only");
+    Ok(())
+}
+
+/// Dies with the lock asked for when Settings turned it off: a simulator, which can present no
+/// face, starts with it off, and a phone whose owner turned it off opens straight in.
+#[test]
+fn a_lock_turned_off_in_settings_opens_straight_in() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        let key = yd_core::ids::SettingKey::new(lock::KEY);
+        let off = yd_core::settings::store::SettingsMsg::Set(
+            key,
+            Some(yd_core::settings::schema::SettingValue::Flag(false)),
+        );
+        yd_core::msg::step(&mut hub.model, Msg::Settings(off));
+    }
+    runtime.frame(TICK);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_none(), "asked anyway");
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with a timed-out face left at a dead end: coming back to Yi asks once more by itself,
+/// and only once, so a phone left on the table does not ask over and over.
+#[test]
+fn a_failed_check_is_asked_again_once_on_coming_back() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    let timed_out = || UserPresenceError::Failed("Authentication timed out.".to_owned());
+    runtime.resolve_user_presence(Err(timed_out()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "phone.unlock"), "no Unlock");
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_some(),
+        "coming back did not ask again"
+    );
+    runtime.resolve_user_presence(Err(timed_out()))?;
+    runtime.frame(TICK);
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "asked again a second time"
+    );
+    assert!(shows(&runtime, "phone.unlock"), "no Unlock");
     Ok(())
 }
