@@ -298,7 +298,11 @@ pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = notify::install(app(), hub);
     // The owner, 2026-12-07: closing the last window leaves the app, its agents and its status
     // item running; the item, the Dock or ⌘Q brings it back or ends it.
-    let app = if native { app.keep_running() } else { app };
+    let app = match native {
+        true => app.keep_running(),
+        // A headless run has no system menu to draw: its picture shows a pop-up in the window.
+        false => yd_ui::menu::popup::install(app),
+    };
     let handle = app.handle();
     app.on_ready(move |window| {
         let (window, app) = (window.clone(), handle.clone());

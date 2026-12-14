@@ -277,7 +277,9 @@ fn spec(native: bool) -> AppSpec<Win> {
 /// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
 /// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
 pub fn app(native: bool) -> App<Win> {
-    App::new(spec(native))
-        .on_visibility(lock::away)
-        .on_focus(lock::active)
+    yd_ui::menu::popup::install(
+        App::new(spec(native))
+            .on_visibility(lock::away)
+            .on_focus(lock::active),
+    )
 }

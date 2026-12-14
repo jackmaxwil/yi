@@ -202,6 +202,7 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: theme.file.name.clone(),
         address: Address::new(Kind::Theme, id).ok()?,
         excerpt: Some(theme.file.note.clone()),
+        image: None,
     })
 }
 

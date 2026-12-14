@@ -287,6 +287,7 @@ fn thing_of(found: &Reference) -> Option<Thing> {
         label: format!("{name}:{}", found.line.get()),
         address: Address::new(Kind::Lines, &found.path).ok()?.part(part),
         excerpt: Some(found.text.trim().to_owned()).filter(|text| !text.is_empty()),
+        image: None,
     })
 }
 

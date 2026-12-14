@@ -145,6 +145,7 @@ impl Hover<'_> {
             label: line(&words, 40),
             address,
             excerpt: Some(line(&words, EXCERPT)),
+            image: None,
         });
         let copied = words.clone();
         let fork = said.entry.is_some().then(|| thing.clone()).flatten();

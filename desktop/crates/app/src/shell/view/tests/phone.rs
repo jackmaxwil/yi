@@ -49,6 +49,15 @@ fn phone(recording: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
 
 /// [`phone`] over the first `to` lines of the recording.
 fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
+    phone_in(recording, to, SIZE)
+}
+
+/// [`phone_to`] in a window of `size`.
+pub(super) fn phone_in(
+    recording: &str,
+    to: usize,
+    size: (f32, f32),
+) -> Result<Runtime<Win>, Box<dyn Error>> {
     let win = root::init();
     {
         let mut hub = win.hub.try_borrow_mut()?;
@@ -61,7 +70,7 @@ fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> 
         hub.stage = Stage::View(yd_panes::compact::view);
         narrow::set(&mut hub, root::MAIN, true);
     }
-    let mut runtime = Runtime::new(win, root::view, SIZE, Env::new(true, 1.0));
+    let mut runtime = Runtime::new(win, root::view, size, Env::new(true, 1.0));
     runtime.poll = Some(root::poll);
     runtime.on_key = Some(root::on_key);
     rest(&mut runtime);

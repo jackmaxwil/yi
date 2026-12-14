@@ -23,6 +23,8 @@ WHOLE = {"shell/everything": "1"}
 PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 # An iPad's window a point under the grid's floor, and at its full width.
+# The owner's iPhone 17 Pro, where the composer's row ran out of room.
+SIZES |= {"shell/narrow-composer": "402x874"}
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 
 

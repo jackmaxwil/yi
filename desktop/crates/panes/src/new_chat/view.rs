@@ -577,6 +577,7 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         stopping: false,
         rewrite: None,
         search: None,
+        unattached: None,
         form: Form::Reading { gap: 22.0 },
         send: Send::New(folder.clone()),
     };

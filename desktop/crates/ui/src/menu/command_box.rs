@@ -256,12 +256,13 @@ pub(crate) fn bound(key: &str, event: &KeyEvent, tx: &Tx) -> bool {
     chord.is_some_and(|chord| chord.matches_tx_on(event, tx, KeyPlatform::Mac))
 }
 
-/// The window's menus over `base`: the command box and the right-click menu, when open.
+/// The window's menus over `base`: the command box, the right-click menu and a pop-up, when open.
 pub fn layer(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     let mut layer = context::view(win, hub, cx);
     grid_view::picker::layer(win, hub, cx, &mut layer);
     view(win, hub, &mut layer);
     peek::layer(win, hub, cx, &mut layer);
+    super::popup::layer(win, hub, &mut layer);
     layer
 }
 
