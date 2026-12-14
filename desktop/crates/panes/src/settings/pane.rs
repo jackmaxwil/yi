@@ -35,7 +35,7 @@ use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
-use yd_ui::theme::look::{BODY, colour};
+use yd_ui::theme::look::colour;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use self::state::{Part, State, Tab as Which};
@@ -327,8 +327,8 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         return frame.child(match (listing, searching) {
             (true, None) => groups.w_full(),
             (true, Some(_)) => alone.child(groups::search_box(&drawn)).child(shown),
+            // The top row's back closes the group: see [`close_group`].
             (false, _) => alone
-                .child(back(pane, &key))
                 .children(
                     state
                         .group
@@ -384,30 +384,4 @@ pub fn close_group(win: &mut Win) -> bool {
         state.search.clear();
     });
     true
-}
-
-/// Back from one group, or a search, to the list of groups.
-fn back(pane: &PaneCx<'_>, key: &str) -> El {
-    let (tokens, id) = (pane.tokens(), pane.pane);
-    row()
-        .key(format!("{key}.back"))
-        .role("button")
-        .label("All settings")
-        .w_full()
-        .h(tokens.row)
-        .px(tokens.gutter)
-        .center_y()
-        .cursor(rune::Cursor::Pointer)
-        .child(
-            rune::text("‹ All settings")
-                .font(BODY)
-                .color(colour(tokens.accent)),
-        )
-        .on_press(move |win: &mut Win| {
-            act::with_state(win, id, |state| {
-                state.group = None;
-                state.tab = Which::Group;
-                state.search.clear();
-            });
-        })
 }

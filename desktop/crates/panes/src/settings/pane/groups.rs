@@ -121,11 +121,19 @@ fn icon_of(group: &str) -> &'static rune::Icon {
     }
 }
 
-/// A line of what `group` holds: the values of its first settings that are set.
+/// A line of what `group` holds: the values of its first settings a person picks, not the
+/// lists and paths only a file holds.
 fn says(rows: &[Setting], group: &str) -> String {
+    use yd_core::settings::schema::{Control, SettingValue};
+    let picked = |row: &&Setting| {
+        let listed = matches!(row.control, Control::Other(_) | Control::Text);
+        let kept = matches!(row.effective(), None | Some(SettingValue::Json(_)));
+        !listed && !kept
+    };
     let set = rows
         .iter()
-        .filter(|row| row.group == group && row.effective().is_some())
+        .filter(|row| row.group == group)
+        .filter(picked)
         .map(yd_core::settings::store::value::shown);
     set.take(2).collect::<Vec<_>>().join(" · ")
 }
@@ -147,7 +155,7 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .center_y()
+        .justify_center()
         .border_sides(
             [if first { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
             colour(LINE_DIVIDER.of(tokens)),
@@ -225,7 +233,7 @@ fn listed(d: &Drawn<'_>) -> Vec<El> {
                         col()
                             .w_full()
                             .radius(10.0)
-                            .fill(colour(tokens.raised.alpha(0.5)))
+                            .fill(colour(tokens.raised))
                             .children(rows),
                     )
             })
