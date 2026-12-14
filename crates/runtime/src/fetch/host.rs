@@ -185,7 +185,22 @@ impl Resolver {
             next,
             keep,
         );
-        Ok((text, "host-services".to_owned()))
+        // Invariant: the daemon serving this read runs whether or not launchd started it, so it
+        // leads the list in `launchctl list`'s own columns, the one row no plist names.
+        let own = format!("{}\t0\tyi.serve", daemon_pid());
+        Ok((format!("{own}\n{text}"), "host-services".to_owned()))
+    }
+}
+
+/// The `yi serve` this process works under, else this process: a session's worker is a child
+/// of the daemon, and a read served outside one is served by Yi itself.
+fn daemon_pid() -> u32 {
+    let parent = std::os::unix::process::parent_id();
+    let asked = run("ps", &["-o", "command=", "-p", &parent.to_string()]);
+    let command = asked.map(|ran| ran.stdout).unwrap_or_default();
+    match command.split_whitespace().nth(1) == Some("serve") {
+        true => parent,
+        false => std::process::id(),
     }
 }
 
