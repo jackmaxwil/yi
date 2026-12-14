@@ -270,10 +270,9 @@ fn commits_since_a_time_come_a_page_at_a_time_with_their_patch() -> TestResult {
         patch.contains(&format!("-{page}\n+{}", page + 1)),
         "{patch}"
     );
-    assert_eq!(
-        yi_runtime::environment::commit_patch(&root, "HEAD; rm -rf"),
-        None,
-        "a hash only"
-    );
+    for name in ["HEAD; rm -rf", "HEAD", "--output=leak.txt"] {
+        let shown = yi_runtime::environment::commit_patch(&root, name);
+        assert_eq!(shown, None, "{name} is not a hash");
+    }
     Ok(())
 }

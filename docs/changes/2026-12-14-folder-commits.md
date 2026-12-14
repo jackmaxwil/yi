@@ -5,6 +5,6 @@ raise: comments +7
 raise: crate acp +19
 raise: crate runtime +62
 raise: crate types +38
-raise: tests +77
+raise: tests +76
 ---
 A chat's Changes can now list what was committed while the chat ran. The daemon answers `_yi/commits`: the commits on the session folder's HEAD since a time, newest first, fifty to a page with `more` saying older ones remain, or with `commit` named, that commit's patch, cut at 4 MiB with a row naming the rest. The call only reads, and a name that is not a hash is refused before git runs.
