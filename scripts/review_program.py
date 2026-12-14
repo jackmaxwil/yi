@@ -237,6 +237,12 @@ def act(at, payload, brief=False):
     return shadow.clip(f"{at[0]} {at[1].split('/', 3)[-1]} {body.get('body') or (json.dumps(body) if body else '')}")
 
 
+def noted(snap, who):
+    """The comment ids the snapshot read on PR `who`."""
+    held, listed = snap.answers.get(("notes", int(who[1:])), ("raised", None))
+    return {c.get("id") for c in listed} if held == "ok" else set()
+
+
 def compare(path, call):
     """One call on the tape against the program over the same answers: (verdict, rows), each row (PR, head, live act,
     program act, verdict). A fact the tape lacks makes its PR `unread`; nothing is fetched and nothing is launched."""
@@ -264,6 +270,9 @@ def compare(path, call):
                 verdict = "explained: void"
             elif ours.startswith("new") and theirs.startswith("edit") and not r.same_findings(posted.get(who, []), {"findings": plans[who]["was"]}):
                 verdict = "explained: answers"
+            # A round another writer posted after this call read the comments is one the live upsert found and edited.
+            elif ours.startswith("edit") and theirs.startswith("new") and int(ours.split()[3]) not in noted(snap, who):
+                verdict = "explained: raced"
         shown, verdict = shadow.cells(at, ours, theirs, verdict, rows, act, (told or [""])[-1])
         if verdict == "unread" and theirs is None:
             shown[1] = shadow.clip(f"unread: {lacking.get(who) or lacking.get('#0')}")
@@ -441,6 +450,13 @@ def bench_compared(tapes):
     # The live retry edited round 1 in place; posted as a new round with the same findings, it reads differed, not matched.
     edit = tapes["review", 3].read_text().splitlines()
     as_new = [re.sub(r'"PATCH", "([^"]*)/issues/comments/\d+"', r'"POST", "\1/issues/3/comments"', line) for line in edit]
+    # Round 1 posted as an edit of a comment the call never read: the owner's own round, posted while it ran.
+    raced = [re.sub(r'"POST", "([^"]*)/issues/1/comments"', r'"PATCH", "\1/issues/comments/99999"', line) for line in lines]
+    path = tmp_copy(raced, lambda row: True)
+    verdict, rows = shadow_of(path, ("review", 1))
+    if raced == lines or verdict != "explained" or not any(row[4] == "explained: raced" for row in rows):
+        bad.append(f"a round that edited a comment posted mid-call read {verdict}: {rows}"[:600])
+    path.unlink()
     # A skipped call's exit read as 1, the check red where the program has it green.
     red = [line.replace('"code": 0', '"code": 1') if '"seam": "exit"' in line else line for line in tapes["review", 2].read_text().splitlines()]
     for name, planted, call, want in (("a new round where the program edits", as_new, ("review", 3), "round #3 new round"),
