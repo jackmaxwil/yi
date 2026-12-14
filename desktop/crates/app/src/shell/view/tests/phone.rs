@@ -755,7 +755,7 @@ fn a_sessions_panel_from_the_bar_is_the_session_shown() -> Check {
 }
 
 /// Dies with no switch in the top row, then with the first session's cells after a switch:
-/// the panel follows the session picked, and back is that session's chat.
+/// the panel follows the session picked, and back retraces the switch, then the panel.
 #[test]
 fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     let (mut runtime, first, second) = two_sessions()?;
@@ -773,8 +773,22 @@ fn the_top_row_switches_session_and_the_panel_follows() -> Check {
     assert_eq!(title(&runtime)?, FIRST_SAID.1);
     assert!(notebook(&runtime)?.ends_with("2 cells"));
     tap(&mut runtime, "narrow.back")?;
-    assert_eq!(filled(&runtime)?, Some(Chat), "back is the chat");
-    assert_eq!(title(&runtime)?, FIRST_SAID.1, "the session switched to");
+    assert_eq!(
+        filled(&runtime)?,
+        Some(IPython),
+        "back is the panel before the switch"
+    );
+    assert!(
+        notebook(&runtime)?.ends_with("6 cells"),
+        "the first session's"
+    );
+    tap(&mut runtime, "narrow.back")?;
+    assert!(
+        live(&runtime, "narrow.all"),
+        "then All, where the panel was opened"
+    );
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(filled(&runtime)?, Some(Chat), "then the chat");
     Ok(())
 }
 
@@ -893,6 +907,101 @@ fn a_cells_long_words_wrap_inside_a_phones_width() -> Check {
     assert!(
         h >= 3.0 * one - 0.5,
         "{h} for lines of {one}: the digest runs off the edge"
+    );
+    Ok(())
+}
+
+/// Where the window is: its screen, the kind that fills it, and the session it shows.
+type Place = (narrow::Screen, Option<PaneKind>, Option<ThreadId>);
+
+fn at(runtime: &Runtime<Win>) -> Result<Place, Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let screen = narrow::of(&hub, root::MAIN).ok_or("not narrow")?.screen;
+    let fresh = yd_ui::shown::fresh(&hub, root::MAIN);
+    let thread = yd_ui::shown::thread(&hub, root::MAIN).filter(|_| !fresh);
+    let grid = &hub.model.grid;
+    let kind = grid.fills(root::MAIN).and_then(|pane| grid.kind(pane));
+    Ok((screen, kind, thread.map(|thread| thread.id.clone())))
+}
+
+/// Dies at the first step back that lands somewhere the reader never came from. The routes that
+/// broke it: back from a panel opened from All went to the chat, not All; back from a Settings
+/// group went to the chat, past the list of groups; back to the list put it at its top, not
+/// where it was scrolled to. Each move forward is undone in turn.
+#[test]
+fn back_retraces_each_move_and_the_list_keeps_its_place() -> Check {
+    use narrow::Screen::{All, Pane, Threads};
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            for n in 0..60u64 {
+                let mut thread =
+                    yd_core::reduce::threads::Thread::new(ThreadId::new(format!("many-{n:04}")));
+                thread.cwd = "/srv/many".to_owned();
+                thread.title = Some(format!("Thread {n}"));
+                thread.last_activity = yd_core::ids::Millis(1_000_000_u64.saturating_sub(n * 1000));
+                hub.model.wire.threads.insert(thread.id.clone(), thread);
+            }
+        }
+    });
+    rest(&mut runtime);
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(at(&runtime)?.0, Threads, "the list");
+    let (x, y) = centre(&runtime, "shell.sidebar.scroll")?;
+    runtime.wheel_xy(x, y, 0.0, -900.0);
+    rest(&mut runtime);
+    let row = "shell.thread.many-0030.sidebar-row";
+    let top = |runtime: &Runtime<Win>| {
+        let shown = runtime.elements();
+        by_key(&shown, row).map(|e| e.rect[1])
+    };
+    let scrolled = top(&runtime).ok_or("the row is not near the view")?;
+    tap(&mut runtime, row)?;
+    let session = (Pane, Some(Chat), Some(ThreadId::new("many-0030")));
+    assert_eq!(at(&runtime)?, session);
+    tap(&mut runtime, "narrow.bar.all")?;
+    let all = at(&runtime)?;
+    assert_eq!(all.0, All);
+    tap(&mut runtime, "narrow.all.trace")?;
+    let changes = at(&runtime)?;
+    assert_eq!(changes.1, Some(Trace));
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    let shown = runtime.elements();
+    let groups = shown
+        .iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.ends_with(".groups")));
+    let pane = groups.and_then(|e| e.key.clone()).ok_or("no groups")?;
+    let pane = pane.trim_end_matches(".groups").to_owned();
+    tap(&mut runtime, &format!("{pane}.group.Chat"))?;
+    assert!(
+        live(&runtime, &format!("{pane}.title")),
+        "the group is open"
+    );
+
+    tap(&mut runtime, "narrow.back")?;
+    assert!(
+        live(&runtime, &format!("{pane}.groups")),
+        "back is the list of groups"
+    );
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(
+        at(&runtime)?.0,
+        All,
+        "back is All, where Settings was opened"
+    );
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(at(&runtime)?, changes, "back is Trace");
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(at(&runtime)?.0, All, "back is All, where Trace was opened");
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(at(&runtime)?, session, "back is the session's chat");
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(at(&runtime)?.0, Threads, "back is the list");
+    let again = top(&runtime).ok_or("the list is not where it was")?;
+    assert!(
+        (again - scrolled).abs() < 1.0,
+        "row at {again}, was at {scrolled}"
     );
     Ok(())
 }

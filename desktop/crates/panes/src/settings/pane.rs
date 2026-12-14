@@ -364,6 +364,28 @@ fn narrow(pane: &PaneCx<'_>) -> bool {
     window.is_some_and(|window| yd_ui::grid_view::view::narrow::of(pane.hub, window).is_some())
 }
 
+/// Closes the group or search a narrow window's Settings has open, back to its list of groups;
+/// false when it shows the list, or does not fill the window.
+pub fn close_group(win: &mut Win) -> bool {
+    let pane = win.hub.try_borrow().ok().and_then(|hub| {
+        let pane = hub.model.grid.fills(win.window)?;
+        let kind = hub.model.grid.kind(pane)?;
+        let narrow = yd_ui::grid_view::view::narrow::of(&hub, win.window).is_some();
+        let state = hub.panes.get::<State>(Some(pane))?;
+        let open = state.group.is_some() || !state.search.trim().is_empty();
+        (kind == PaneKind::Settings && narrow && open).then_some(pane)
+    });
+    let Some(pane) = pane else {
+        return false;
+    };
+    act::with_state(win, pane, |state| {
+        state.group = None;
+        state.tab = Which::Group;
+        state.search.clear();
+    });
+    true
+}
+
 /// Back from one group, or a search, to the list of groups.
 fn back(pane: &PaneCx<'_>, key: &str) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);

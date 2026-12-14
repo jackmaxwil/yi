@@ -56,31 +56,22 @@ pub fn init() -> Win {
     Win::new(hub, MAIN)
 }
 
-/// Whether a fresh narrow window draws the narrow view (the list, or Themes), not New chat.
-/// Invariant: the poll clears it whenever a conversation shows, so `/new` or New is New chat.
-#[derive(Default)]
-struct Listing(bool);
-
-fn list_is(hub: &mut Hub, on: bool) {
-    if let Some(listing) = hub.panes.get_mut::<Listing>(None) {
-        listing.0 = on;
-    }
-}
-
-/// Back to the thread list from New chat or a conversation.
+/// To the thread list from New chat, a move back can return from.
 fn home(win: &mut Win) {
+    narrow::visit(win);
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
-        list_is(&mut hub, true);
-        narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Threads);
+        narrow::edit(&mut hub, win.window, |one| {
+            one.list_at.1.set(true);
+            one.screen = Screen::Threads;
+        });
     }
     shown::start(win);
 }
 
-/// A swipe in from the left edge of New chat goes back to the thread list, as the narrow view's
-/// does from Chat.
-fn swiped(win: &mut Win, drag: &mut Drag, _tx: &mut Tx) {
+/// A swipe in from the left edge of New chat is back, as the narrow view's is.
+fn swiped(win: &mut Win, drag: &mut Drag, tx: &mut Tx) {
     if drag.phase == Phase::Up && !drag.cancelled() && drag.dx >= SWIPE {
-        home(win);
+        compact::back(win, tx);
     }
 }
 
@@ -88,6 +79,7 @@ fn swiped(win: &mut Win, drag: &mut Drag, _tx: &mut Tx) {
 /// names one, and the chat's own buttons.
 fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == NEW {
+        narrow::visit(win);
         match target {
             Target::Thing(place) if place.kind() == Kind::Place => {
                 shown::choose(win, place.id().to_owned());
@@ -95,7 +87,6 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
             _ => shown::start(win),
         }
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            list_is(&mut hub, false);
             // Leaving New chat (Esc) lands on the conversation, under the narrow view's way back.
             narrow::edit(&mut hub, win.window, |one| one.screen = Screen::Pane);
         }
@@ -198,6 +189,11 @@ fn back(hub: &Hub) -> El {
     row().w_full().child(list.on_press(home))
 }
 
+/// Whether a narrow window is on its pane, not the list or All: where a fresh one is New chat.
+fn on_pane(hub: &Hub, window: yd_core::ids::WindowId) -> bool {
+    narrow::of(hub, window).is_none_or(|one| one.screen == Screen::Pane)
+}
+
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     // Incident: the size is in the last run's zoomed points; read as it is, a narrow window had
     // to grow past the floor times the narrow view's zoom (about 1,000 points) to get the grid.
@@ -213,7 +209,6 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let ([top, right, bottom, left], keyboard) =
         posed.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
     let under = bottom.max(keyboard);
-    let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
     let open = lock::open(win);
     let (body, pad, zoom) = if !open {
         // No box or command layer over the lock: nothing under it can be reached.
@@ -275,11 +270,6 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let asked = lock::poll(win, tx);
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && !shown::fresh(&hub, win.window)
-    {
-        list_is(&mut hub, false);
-    }
     let settled = start::settle(win);
     let drained = drain(win);
     let shown = shown::sync(win);

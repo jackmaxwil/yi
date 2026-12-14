@@ -183,7 +183,69 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
 }
 
 fn screen(win: &mut Win, to: Screen) {
-    narrow::change(win, |one| (one.screen, one.switching) = (to, false));
+    narrow::change(win, |one| {
+        // The list is drawn again from nothing: its first layout puts it where it was.
+        if to == Screen::Threads && one.screen != Screen::Threads {
+            one.list_at.1.set(true);
+        }
+        (one.screen, one.switching) = (to, false);
+    });
+}
+
+/// [`go`] as a move back can return from.
+fn goto(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    narrow::visit(win);
+    go(win, tx, kind);
+}
+
+/// [`screen`] as a move back can return from.
+fn move_to(win: &mut Win, to: Screen) {
+    narrow::visit(win);
+    screen(win, to);
+}
+
+/// Back from New chat: where the window was before it, else the thread list.
+pub fn back(win: &mut Win, tx: &mut Tx) {
+    if !retrace(win, tx) {
+        screen(win, Screen::Threads);
+    }
+}
+
+/// Back to where the window was before its last move: an open Settings group's list first, then
+/// the trail. False when nothing was kept to go back to.
+fn retrace(win: &mut Win, tx: &mut Tx) -> bool {
+    if crate::settings::pane::close_group(win) {
+        return true;
+    }
+    let Some(stop) = narrow::back_to(win) else {
+        return false;
+    };
+    let now = win
+        .hub
+        .try_borrow()
+        .ok()
+        .and_then(|hub| narrow::here(&hub, win.window));
+    match &stop.thread {
+        None => shown::start(win),
+        Some(id) if now.as_ref().and_then(|now| now.thread.as_ref()) != Some(id) => {
+            shown::show(win, id.clone());
+            has::tell(win, tx);
+        }
+        Some(_) => {}
+    }
+    let known = |pane: PaneId| {
+        let hub = win.hub.try_borrow().ok();
+        hub.is_some_and(|hub| hub.model.grid.kind(pane).is_some())
+    };
+    if let Some(pane) = stop.pane.filter(|pane| known(*pane)) {
+        if stop.thread.is_some() {
+            shown::leave(win);
+        }
+        dispatch(win, Msg::Grid(GridMsg::Front(pane)));
+        act(win, tx, Act::Focus(pane));
+    }
+    screen(win, stop.screen);
+    true
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.
@@ -236,7 +298,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         lit == Some(PaneKind::Chat),
         waits.then_some(tokens.need),
     )
-    .on_press_tx(|win: &mut Win, tx: &mut Tx| go(win, tx, PaneKind::Chat));
+    .on_press_tx(|win: &mut Win, tx: &mut Tx| goto(win, tx, PaneKind::Chat));
     let slots = look.slots();
     let middle = slots.iter().map(|kind| {
         let kind = *kind;
@@ -248,7 +310,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
             lit == Some(kind),
             dot,
         )
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| goto(win, tx, kind))
     });
     // All carries a dot for news the bar has no button for.
     let outside = |kind: &&PaneKind| !slots.contains(*kind) && **kind != PaneKind::Chat;
@@ -259,6 +321,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
     let on_all = look.kept.screen == Screen::All;
     let dot = (news && !on_all).then_some(tokens.accent);
     let all = bar_button(look, ("all", "All"), &ALL, on_all, dot).on_press(|win: &mut Win| {
+        narrow::visit(win);
         shown::leave(win);
         screen(win, Screen::All);
     });
@@ -337,9 +400,14 @@ fn top(look: &Look<'_>) -> El {
         .cursor(Cursor::Pointer)
         .press(colour(PRESS.of(tokens)))
         .child(glyph(&BACK, 14.0, tokens.dim))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| match up {
-            true => go(win, tx, PaneKind::Chat),
-            false => screen(win, Screen::Threads),
+        // With nothing kept to go back to, back is a level up: a panel's chat, else the list.
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            if !retrace(win, tx) {
+                match up {
+                    true => go(win, tx, PaneKind::Chat),
+                    false => screen(win, Screen::Threads),
+                }
+            }
         });
     let dot = look.dot();
     let said = state(dot);
@@ -431,6 +499,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                     .truncate(),
             )
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                narrow::visit(win);
                 shown::show(win, id.clone());
                 // The grid hears of the session now, not at the next poll, so the panel
                 // opened next is the new session's and not the old one's, still docked.
@@ -456,7 +525,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                 .font(META)
                 .color(colour(tokens.dim)),
         )
-        .on_press(|win: &mut Win| screen(win, Screen::Threads));
+        .on_press(|win: &mut Win| move_to(win, Screen::Threads));
     let list = col()
         .key(format!("{KEY}.sessions"))
         .w_full()
@@ -512,7 +581,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| goto(win, tx, kind))
 }
 
 /// A panel with nothing to show: its name, dimmer. One a far client lacks is not pressed: it
@@ -544,7 +613,7 @@ fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El {
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
         .press(colour(PRESS.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| go(win, tx, kind))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| goto(win, tx, kind))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -700,6 +769,11 @@ fn swipe(
     if drag.phase != Phase::Up || drag.cancelled() || !far {
         return;
     }
+    // A swipe in from the left is back, as an iPhone's is; with nothing kept, the bar's panel
+    // before this one.
+    if back && retrace(win, tx) {
+        return;
+    }
     let next = match (at, back) {
         (None, true) => return go(win, tx, PaneKind::Chat),
         (Some(0), true) => return screen(win, Screen::Threads),
@@ -708,8 +782,10 @@ fn swipe(
         (None, false) => None,
     };
     match next.and_then(|next| order.get(next)) {
-        Some(Some(kind)) => go(win, tx, *kind),
-        Some(None) => screen(win, Screen::All),
+        Some(Some(kind)) if back => go(win, tx, *kind),
+        Some(Some(kind)) => goto(win, tx, *kind),
+        Some(None) if back => screen(win, Screen::All),
+        Some(None) => move_to(win, Screen::All),
         None => {}
     }
 }

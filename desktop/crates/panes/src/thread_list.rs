@@ -223,6 +223,7 @@ fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
         .hover(colour(HOVER_QUIET.of(tokens)))
         .on_hover_change(move |win: &mut Win, inside, _: &mut Tx| hover(win, &over, inside))
         .on_press(move |win: &mut Win| {
+            narrow::visit(win);
             show(win, id.clone());
             narrow::opened(win);
         });
@@ -528,7 +529,7 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         .children(pinned(win, hub, tokens))
         .child(rows)
         .child(new_row(tokens, place));
-    col()
+    let scroll = col()
         .key("shell.sidebar.scroll")
         .w_full()
         .grow(1.0)
@@ -536,7 +537,27 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(list)
+        .child(list);
+    // A narrow window draws the list again from nothing each time it comes back to it: the
+    // list is put back where the reader left it, not at its top.
+    let Some((at, back)) = narrow::of(hub, win.window).map(|one| one.list_at.clone()) else {
+        return scroll;
+    };
+    let kept = Rc::clone(&at);
+    scroll
+        .on_scroll_offset(move |pos: rune::ScrollPos| {
+            if matches!(
+                pos.source,
+                rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+            ) {
+                kept.set(pos.offset[1]);
+            }
+        })
+        .on_layout_tx(move |_: &mut Win, _, tx: &mut Tx| {
+            if back.replace(false) {
+                tx.scroll_to_y("shell.sidebar.scroll", at.get());
+            }
+        })
 }
 
 /// The thread list's width beside the grid, in a wide window.

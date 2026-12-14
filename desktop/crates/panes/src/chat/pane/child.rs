@@ -137,6 +137,7 @@ pub(super) fn open(win: &mut Win, tx: &mut Tx, child: Child) {
 
 /// Opens the chat of the child that `call` started, from a handler that knows the thread.
 pub fn open_spawned(win: &mut Win, tx: &mut Tx, thread: &ThreadId, agent: &AgentId) {
+    yd_ui::grid_view::view::narrow::visit(win);
     if let Ok(target) = child_address(thread, agent) {
         command_box::run(win, tx, Run::new(OPEN).on(Target::Thing(target)));
     }
