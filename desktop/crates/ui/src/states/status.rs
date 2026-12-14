@@ -1,6 +1,6 @@
 //! One state block for one feed status: an icon, what is so, what to do, at most one button.
 
-use rune::{Beat, El, Icon, Sequence, Tx, col, row, text};
+use rune::{Align, Beat, El, Icon, Sequence, Tx, col, row, text};
 use yd_core::command::table::{Run, Target};
 use yd_core::feed::{FeedStatus, Table};
 use yd_core::ids::CommandId;
@@ -145,7 +145,11 @@ pub fn view(pane: &PaneCx<'_>, key: &str, status: &Status, words: &Words) -> El 
         Status::Error(_) => tokens.bad,
         Status::Loading | Status::Empty | Status::Offline(_) => tokens.faint,
     };
-    let line = |words: &str, font, ink| text(words).font(font).color(colour(ink)).wrap();
+    // A sentence that wraps stays centred under the title, as a short one does.
+    let line = |words: &str, font, ink| {
+        let line = text(words).font(font).color(colour(ink)).wrap();
+        line.align(Align::Center)
+    };
     let press = said
         .button
         .and_then(|id| Some(press(pane, key, id)?.mt(6.0)));
