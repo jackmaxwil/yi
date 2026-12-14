@@ -1,6 +1,7 @@
 //! Chat pane: the conversation, the approval card and the composer.
 
 pub mod agents;
+mod anchor;
 pub mod child;
 pub mod environment;
 mod finder;
@@ -10,9 +11,10 @@ pub(crate) mod scenes;
 mod tests;
 pub(crate) mod tree;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Tx, col, el, row, spacer};
 use yd_core::ids::{PaneId, ThreadId};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::{Run as State, Thread};
@@ -35,6 +37,7 @@ use yd_ui::states::status::{Status, bar, view as state};
 use crate::copy::empty::{SERVER, THREADLESS, down, threadless};
 use crate::copy::labels;
 
+pub use anchor::Anchor;
 pub use environment::carry;
 
 /// What one chat pane remembers: the ask it has up and where it is read. The thread it
@@ -45,6 +48,14 @@ pub struct Chat {
     pub pick: usize,
     /// The reader scrolled up, so the conversation does not follow its tail.
     pub away: bool,
+    /// Where the reader last scrolled to, in points, set by their own input: what a pane that was
+    /// drawn again from nothing (a window crossing the grid's floor) is scrolled back to.
+    pub read: Rc<Cell<f32>>,
+    /// The conversation is about to be drawn again from nothing: its first layout scrolls it back
+    /// to `read` instead of opening on its newest line.
+    pub rewind: Rc<Cell<bool>>,
+    /// The row the reader has at the top, which a redraw from nothing brings back to the top.
+    pub anchor: Anchor,
     /// Earlier turns the reader folded to their one line, by number.
     pub folded: Vec<u32>,
     /// Steps opened in place to show their whole command and what it printed.
@@ -319,6 +330,18 @@ pub fn meta(thread: &Thread) -> String {
     format!("turn {turns} · {used} · ${:.2}", thread.cost())
 }
 
+/// Asks every scrolled-up conversation to open where its reader left it when next drawn anew:
+/// at the row they had at the top, or at the offset in points when that row is not drawn.
+pub fn rewind(hub: &Hub) {
+    for pane in &hub.model.grid.panes {
+        let kept = hub.panes.get::<Chat>(Some(pane.id));
+        if let Some(chat) = kept.filter(|chat| chat.away && pane.kind == PaneKind::Chat) {
+            chat.rewind.set(true);
+            chat.anchor.rewind();
+        }
+    }
+}
+
 pub(crate) fn chat_mut(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Chat)) {
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(chat) = hub.panes.get_mut::<Chat>(Some(pane))
@@ -427,6 +450,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             live,
             asked: agents::Asked::of(pane),
             plan_calls: std::cell::OnceCell::new(),
+            anchor: chat.map(|chat| &chat.anchor),
             changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
                 && model
                     .grid
@@ -442,6 +466,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     };
     let place = format!("{key}.conversation");
     let follow = place.clone();
+    let read = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.read));
+    let rewind = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.rewind));
+    let back = (place.clone(), Rc::clone(&read));
+    let anchor = chat.map(|chat| chat.anchor.clone()).unwrap_or_default();
+    let (reader, timeline) = (anchor.clone(), anchor.clone());
+    let zoom = yd_ui::theme::scale::zoom(tokens);
     let conversation = col()
         .key(place.clone())
         .w_full()
@@ -452,9 +482,23 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
+        .on_layout_tx(move |_: &mut Win, [_, y, _, _], tx: &mut Tx| {
+            anchor.place(y, zoom);
+            if rewind.replace(false) {
+                tx.scroll_to_y(back.0.clone(), back.1.get());
+                anchor.restore(tx);
+            }
+        })
+        .on_scroll_offset(move |at: ScrollPos| {
+            if matches!(at.source, ScrollSource::Direct | ScrollSource::Momentum) {
+                read.set(at.offset[1]);
+                reader.read();
+            }
+        })
         // The framework's timeline: a row that grows glides, and the pinned tail follows it.
         .child(
-            reading(col())
+            timeline
+                .timeline(reading(col()))
                 .key(format!("{key}.timeline"))
                 .py(6.0)
                 .gap(crate::chat::messages::GAP)

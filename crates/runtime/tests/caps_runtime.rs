@@ -343,12 +343,15 @@ async fn refused_echo(root: &Scratch, draft: &str) -> Result<String, Box<dyn Err
     session.wait_idle().await;
     (session.messages().iter())
         .filter_map(|message| match message {
+            // A held answer is an outcome, not a tool error: its details say `held`.
             AgentMessage::ToolResult {
                 tool_name,
-                is_error: true,
                 content,
+                details: Some(details),
                 ..
-            } if tool_name == "answer" => Some(yi_types::message::join_text(content, "")),
+            } if tool_name == "answer" && details["outcome"] == "held" => {
+                Some(yi_types::message::join_text(content, ""))
+            }
             _ => None,
         })
         .next()

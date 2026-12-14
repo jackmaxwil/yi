@@ -155,6 +155,8 @@ pub struct Frame<'a> {
     pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
     /// A finger's window with changes to show: the count of files a turn changed opens them.
     pub changes: bool,
+    /// Where the pane's reader is, which each turn and its rows report to.
+    pub anchor: Option<&'a crate::chat::pane::Anchor>,
 }
 
 impl Frame<'_> {
@@ -365,11 +367,23 @@ impl Frame<'_> {
     /// One turn as one keyed row of the timeline, so the timeline lays out only the turns near
     /// the window; the timeline's gap is kept between the turn's own rows.
     fn turn(&self, part: &str, rows: Vec<El>) -> El {
+        let rows = rows.into_iter().map(|row| {
+            let key = row.key_ref().map(str::to_owned);
+            self.mark(row, key)
+        });
         col()
             .key(format!("{}.turns.{part}", self.key))
             .w_full()
             .gap(GAP)
             .children(rows)
+    }
+
+    /// `row`, reporting where it sits to the pane's anchor, which scrolls back to it by `key`.
+    pub(crate) fn mark(&self, row: El, key: Option<String>) -> El {
+        match self.anchor {
+            Some(anchor) => anchor.row(row, key),
+            None => row,
+        }
     }
 
     /// Incident: each answer read its whole turn again to count changed files, 3,600 reads

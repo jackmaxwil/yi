@@ -57,7 +57,7 @@ fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> 
             yd_ui::shown::pick(&mut hub, root::MAIN, thread);
         }
         root::blank(&mut hub, root::MAIN);
-        hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone());
+        hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
         hub.stage = Stage::View(yd_panes::compact::view);
         narrow::set(&mut hub, root::MAIN, true);
     }

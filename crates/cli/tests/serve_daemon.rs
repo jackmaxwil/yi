@@ -980,6 +980,44 @@ fn a_pin_survives_a_daemon_restart() -> TestResult {
     outcome
 }
 
+/// `/pin` as a slash line flips the pin the daemon lists, and with a `cwd` pins a session the
+/// daemon never served, which is how the solo terminal pins.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served() -> TestResult {
+    let dir = Scratch::new("yi-serve-slash-pin")?;
+    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let outcome = (|| -> TestResult {
+        let mut client = DaemonClient::connect(&socket)?;
+        client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+        let solo = "01a25c8d-ca02-7465-a860-1df04253cef9";
+        let cwd = dir.display().to_string();
+        let mut seen = Vec::new();
+        for id in ["p1", "p2"] {
+            let params = json!({"sessionId": solo, "cwd": cwd, "line": "pin"});
+            let said = client.request(id, "_yi/slash", params)?;
+            let text = said["result"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let row = listed_row(&mut client, solo)?.ok_or("the pinned session is listed")?;
+            seen.push((text, row["_meta"]["yi"]["pinnedMs"].is_u64()));
+        }
+        let texts: Vec<(&str, bool)> = seen.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+        assert_eq!(
+            texts,
+            [
+                ("pinned: this session heads every session list", true),
+                ("unpinned", false)
+            ]
+        );
+        Ok(())
+    })();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    outcome
+}
+
 /// A worker that dies takes its unpinned rows with it and leaves the pinned one listed, so a
 /// later `_yi/seen` persists the ledger with the pin still in it.
 #[test]
@@ -1062,20 +1100,13 @@ fn shutdown_stops_the_daemon_and_its_worker() -> TestResult {
     outcome
 }
 
-/// A request waiting in the mailbox of a session no process holds starts it: the daemon resumes
-/// it through the worker for its repository, with no client and no model turn asked for, and
-/// the session reads the letter.
-#[test]
-#[ignore = "tier-2 journey: `just journeys`"]
-fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult {
+/// A stopped session under `sessions` with a request waiting in its mailbox, sent ten minutes ago,
+/// which a daemon serving `sessions` starts with no client attached.
+pub(crate) fn mailed_session(sessions: &Path, repo: &Path) -> Result<String, Box<dyn Error>> {
     use yi_runtime::session_store::{JsonlRepo, SessionRepo, lock_session};
     use yi_types::mail::{Envelope, Hops, Kind, MailId};
-    let dir = Scratch::new("yi-serve-mail-start")?;
-    let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo)?;
-    let sessions = dir.join("sessions");
     let id = {
-        let mut store = JsonlRepo::new(sessions.clone(), repo.display().to_string());
+        let mut store = JsonlRepo::new(sessions.to_path_buf(), repo.display().to_string());
         let store = store.create(Default::default())?;
         lock_session(&store).set_name(Some("sleeper".to_owned()))?;
         lock_session(&store).metadata().id.clone()
@@ -1106,6 +1137,21 @@ fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult
     let channel = yi_runtime::schedule::channel::Channel::named(&channels, &address)?;
     channel.open(&address, None)?;
     channel.append(&request.id.0, long_ago, serde_json::to_value(&request)?)?;
+    Ok(id)
+}
+
+/// A request waiting in the mailbox of a session no process holds starts it: the daemon resumes
+/// it through the worker for its repository, with no client and no model turn asked for, and
+/// the session reads the letter.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult {
+    let dir = Scratch::new("yi-serve-mail-start")?;
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let sessions = dir.join("sessions");
+    let id = mailed_session(&sessions, &repo)?;
+    let channels = sessions.join("channels");
     let (mut daemon, socket) = spawn_daemon(&dir)?;
     let outcome = (|| -> TestResult {
         let meta = channels.join(format!("mail-{id}.json"));

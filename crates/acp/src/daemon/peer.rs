@@ -135,7 +135,8 @@ impl super::Supervisor {
         }
     }
 
-    /// `_yi/relay_status`: the one-line state of this daemon's road through the relay.
+    /// `_yi/relay_status`: the state of this daemon's road through the relay, and a row per
+    /// device a push was tried for; a paired device reads only its own.
     fn relay_status(&mut self, client: super::ClientId, id: Option<serde_json::Value>) {
         let Some(id) = id else { return };
         let row = self.peers.as_ref().map_or_else(
@@ -151,6 +152,11 @@ impl super::Supervisor {
                     .clone()
             },
         );
+        let pushes = self.pushes.rows(&self.origin(client));
+        let row = std::iter::once(row)
+            .chain(pushes)
+            .collect::<Vec<_>>()
+            .join("\n");
         self.send_client(
             client,
             super::result_frame(id, serde_json::Value::String(row)),
@@ -180,6 +186,7 @@ impl super::Supervisor {
         for gone in &doomed {
             let _ = self.input.send(Input::ClientClosed(*gone));
         }
+        self.forget_push(&asked.name);
         let closed = u64::try_from(doomed.len()).unwrap_or(u64::MAX);
         self.send_client(
             client,

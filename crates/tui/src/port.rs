@@ -610,25 +610,30 @@ impl App {
                     attribution,
                     ..
                 } => {
-                    let typed = attribution.reads_as_typed(*timestamp);
                     if typed {
                         self.open_user_turn();
+                    } else if matches!(attribution, Attribution::Host(HostSource::Job)) {
+                        self.answer.reconcile();
+                        continue;
+                    } else {
+                        self.answer.seal();
                     }
-                    self.answer = crate::app::AnswerTrack::default();
                     let cell = user_cell(&self.history, user_text(content), typed, attribution);
                     self.commit_cell(&cell);
                 }
                 AgentMessage::Custom {
                     custom_type,
                     content,
-                    display: true,
+                    display,
                     details,
                     ..
-                } => self.commit_cell(&crate::app::custom_cell(
+                } => crate::app::projection::custom_message(
+                    self,
                     custom_type,
                     content,
+                    *display,
                     details.as_ref(),
-                )),
+                ),
                 AgentMessage::Assistant {
                     content,
                     usage,

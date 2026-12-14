@@ -103,11 +103,11 @@ fn slash_new_in_a_thread_opens_new_chat_not_the_list() -> Check {
     }
     assert!(has(&phone, "new-chat.composer.input"), "New chat shows");
     assert!(
-        !has(&phone, "phone.list"),
+        !has(&phone, "narrow.threads"),
         "the list does not take its place"
     );
     phone.press("phone.back")?;
-    assert!(has(&phone, "phone.list"), "back is the list");
+    assert!(has(&phone, "narrow.threads"), "back is the list");
     Ok(())
 }
 
@@ -124,9 +124,9 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
     phone.frame();
     phone.frame();
     assert!(!has(&phone, "new-chat.composer.input"), "Esc left New chat");
-    phone.rect("phone.back")?;
-    phone.press("phone.back")?;
-    assert!(has(&phone, "phone.list"), "back is the list");
+    phone.rect("narrow.back")?;
+    phone.press("narrow.back")?;
+    assert!(has(&phone, "narrow.threads"), "back is the list");
     phone.press("shell.new")?;
     assert!(has(&phone, "new-chat.composer.input"), "New opens it again");
     Ok(())
