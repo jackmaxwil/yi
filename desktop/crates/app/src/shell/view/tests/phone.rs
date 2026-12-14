@@ -198,7 +198,11 @@ fn a_tile_fills_the_window_and_takes_the_bars_last_slot() -> Check {
     tap(&mut runtime, "narrow.all.code")?;
     assert_eq!(filled(&runtime)?, Some(Code));
     let code = ["chat", "changes", "terminal", "code", "all"];
-    assert_eq!(bar(&runtime), code, "Code took the last slot, the pins stayed");
+    assert_eq!(
+        bar(&runtime),
+        code,
+        "Code took the last slot, the pins stayed"
+    );
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.changes")?;
     assert_eq!(bar(&runtime), code, "a pinned panel moves nothing");
@@ -632,7 +636,10 @@ fn hold(runtime: &mut Runtime<Win>, panels: &'static [PaneKind]) {
 fn a_panel_the_host_does_not_offer_takes_no_button() -> Check {
     let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     hold(&mut runtime, &[Trace]);
-    assert_eq!(bar(&runtime), ["chat", "changes", "terminal", "trace", "all"]);
+    assert_eq!(
+        bar(&runtime),
+        ["chat", "changes", "terminal", "trace", "all"]
+    );
     hold(&mut runtime, &[Files]);
     assert_eq!(bar(&runtime), ["chat", "changes", "terminal", "all"]);
     Ok(())
