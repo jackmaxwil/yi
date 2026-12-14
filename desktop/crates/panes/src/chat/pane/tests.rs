@@ -942,22 +942,32 @@ fn a_phones_plus_menu_holds_the_model_and_improve() -> Result<(), Box<dyn Error>
     rt.pointer_down(x + w / 2.0, y + h / 2.0);
     rt.pointer_up(x + w / 2.0, y + h / 2.0);
     rt.frame(0.016);
-    let menu = rt.popup_menu().ok_or("the plus opened no menu")?;
-    let items: Vec<(String, String, bool)> = menu
-        .entries()
-        .iter()
-        .filter_map(|entry| match entry {
+    type Rows = Vec<(String, String, bool)>;
+    let entries = |rt: &rune::Runtime<Win>| -> Result<Rows, Box<dyn Error>> {
+        let menu = rt.popup_menu().ok_or("no menu open")?;
+        let items = menu.entries().iter().filter_map(|entry| match entry {
             rune::PopupEntry::Item(item) => Some((
                 item.id().to_owned(),
                 item.title().to_owned(),
                 item.is_checked(),
             )),
             _ => None,
-        })
-        .collect();
+        });
+        Ok(items.collect())
+    };
+    let items = entries(&rt)?;
     let model = items.iter().find(|(id, ..)| id == "picker.model");
     let (_, title, _) = model.ok_or(format!("no model item: {items:?}"))?;
     assert!(title.starts_with("Model"), "{title}");
+    let row = items.iter().find(|(id, ..)| id == "go.improve");
+    let (_, said, _) = row.ok_or(format!("no Improve row: {items:?}"))?;
+    assert_eq!(
+        said, "Improve · Medium ›",
+        "the length in force, on one row"
+    );
+    rt.resolve_popup(Some("go.improve"))?;
+    rt.frame(0.016);
+    let items = entries(&rt)?;
     let improve: Vec<_> = items
         .iter()
         .filter(|(id, ..)| id.starts_with("improve="))
@@ -969,6 +979,8 @@ fn a_phones_plus_menu_holds_the_model_and_improve() -> Result<(), Box<dyn Error>
         .collect();
     assert_eq!(improve.len(), 4, "{items:?}");
     assert_eq!(picked, ["Medium"], "the current length is marked");
+    rt.resolve_popup(Some("back"))?;
+    rt.frame(0.016);
     rt.resolve_popup(Some("picker.model"))?;
     rt.frame(0.016);
     assert!(rt.popup_menu().is_some(), "Model opens the model picker");

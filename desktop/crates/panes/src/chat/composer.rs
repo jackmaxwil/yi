@@ -670,60 +670,88 @@ const ATTACH_IMAGE: &str = "attach.image";
 const MODEL_PICKER: &str = "picker.model";
 const ATTACH_FILE: &str = "attach.file";
 
-/// The plus button's menu: attach an image or a file, the permission mode, and how much of
-/// a turn the pane draws open. A heading is a row nothing picks.
-fn actions(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool) -> PopupMenu {
-    let heading = |id: &str, words: &str| PopupItem::new(id, words).enabled(false);
-    let mut menu = PopupMenu::new()
-        .item(PopupItem::new(ATTACH_IMAGE, "Attach Image").symbol("photo"))
-        .item(PopupItem::new(ATTACH_FILE, "Attach File").symbol("paperclip"));
+/// The settings the plus menu holds, by id and as named: each one row on a phone, its choices a
+/// list of their own.
+const SETTINGS: [(&str, &str); 3] = [
+    ("mode", "Permissions"),
+    ("improve", "Improve"),
+    ("view", "View"),
+];
+
+/// The choices of the plus menu's setting `which`, the one in force checked.
+fn choices(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool, which: &str) -> Vec<PopupItem> {
     let thread = match fresh {
         true => yd_ui::shown::thread(hub, window),
         false => shown(hub, pane),
     };
     let starting = fresh.then(|| hub.model.wire.fresh());
-    let modes = thread.map(|thread| groups(hub, thread, &["mode"], starting.as_deref()));
-    let modes = modes.unwrap_or_default().into_iter().flatten();
-    let modes: Vec<PopupItem> = modes
-        .map(|(id, name, picked)| PopupItem::new(id, name).checked(picked))
-        .collect();
-    if !modes.is_empty() {
-        menu = menu
-            .separator()
-            .item(heading("heading.mode", "Permission Mode"))
-            .items(modes);
-    }
-    // A phone's composer row is the plus, the box and Send: the model and Improve are here.
-    if HIT.of(&hub.model.tokens) > 0.0 {
-        let model = thread.and_then(|t| picked(t, "model", starting.as_deref()));
-        let effort = thread.and_then(|t| picked(t, "thought_level", starting.as_deref()));
-        let named = match (model, effort) {
-            (Some(model), Some(effort)) => format!("Model · {} · {effort}", short(&model)),
-            (Some(model), None) => format!("Model · {}", short(&model)),
-            (None, _) => "Model".to_owned(),
-        };
-        menu = menu
-            .separator()
-            .item(PopupItem::new(MODEL_PICKER, named).symbol("cpu"));
-        let kept = hub.panes.get::<rewrite::Control>(Some(pane));
-        let improve = rewrite::items(kept, thread);
-        if !improve.is_empty() {
-            menu = menu
-                .separator()
-                .item(heading("heading.improve", "Improve"))
-                .items(improve);
+    match which {
+        "mode" => {
+            let modes = thread.map(|thread| groups(hub, thread, &["mode"], starting.as_deref()));
+            let modes = modes.unwrap_or_default().into_iter().flatten();
+            modes
+                .map(|(id, name, on)| PopupItem::new(id, name).checked(on))
+                .collect()
         }
+        "improve" if HIT.of(&hub.model.tokens) > 0.0 => {
+            rewrite::items(hub.panes.get::<rewrite::Control>(Some(pane)), thread)
+        }
+        "view" => match (fresh, hub.panes.get::<crate::chat::pane::Chat>(Some(pane))) {
+            (false, Some(chat)) => View::ALL
+                .iter()
+                .map(|view| {
+                    let id = format!("view={}", view.slug());
+                    PopupItem::new(id, view.name()).checked(*view == chat.view)
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
-    let chat = hub.panes.get::<crate::chat::pane::Chat>(Some(pane));
-    if let (false, Some(chat)) = (fresh, chat) {
-        let views = View::ALL.iter().map(|view| {
-            let id = format!("view={}", view.slug());
-            PopupItem::new(id, view.name()).checked(*view == chat.view)
-        });
-        menu = menu
-            .separator()
-            .item(heading("heading.view", "View"))
-            .items(views);
+}
+
+/// The plus button's menu: attachments and the [`SETTINGS`], under a heading each (a row nothing
+/// picks); on a phone or a narrow window each is one row, its choices opened in the menu's place.
+fn actions(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool) -> PopupMenu {
+    let heading = |id: &str, words: &str| PopupItem::new(id, words).enabled(false);
+    let touch = HIT.of(&hub.model.tokens) > 0.0;
+    let rows = touch || yd_ui::grid_view::view::narrow::of(hub, window).is_some();
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new(ATTACH_IMAGE, "Attach Image").symbol("photo"))
+        .item(PopupItem::new(ATTACH_FILE, "Attach File").symbol("paperclip"))
+        .separator();
+    for (which, name) in SETTINGS {
+        let items = choices(hub, window, pane, fresh, which);
+        if items.is_empty() {
+            continue;
+        }
+        if rows {
+            let now = items
+                .iter()
+                .find(|item| item.is_checked())
+                .map(PopupItem::title);
+            let said = now.map_or_else(|| format!("{name} ›"), |now| format!("{name} · {now} ›"));
+            menu = menu.item(PopupItem::new(format!("go.{which}"), said));
+        } else {
+            let id = format!("heading.{which}");
+            menu = menu.separator().item(heading(&id, name)).items(items);
+        }
+        // A phone's composer row is the plus, the box and Send: the model is here.
+        if which == "mode" && touch {
+            let thread = match fresh {
+                true => yd_ui::shown::thread(hub, window),
+                false => shown(hub, pane),
+            };
+            let starting = fresh.then(|| hub.model.wire.fresh());
+            let model = thread.and_then(|t| picked(t, "model", starting.as_deref()));
+            let effort = thread.and_then(|t| picked(t, "thought_level", starting.as_deref()));
+            let named = match (model, effort) {
+                (Some(model), Some(effort)) => format!("Model · {} · {effort} ›", short(&model)),
+                (Some(model), None) => format!("Model · {} ›", short(&model)),
+                (None, _) => "Model ›".to_owned(),
+            };
+            menu = menu.item(PopupItem::new(MODEL_PICKER, named).symbol("cpu"));
+        }
     }
     menu
 }
@@ -740,20 +768,53 @@ fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
         if picked == Some(MODEL_PICKER) {
             return picker(win, tx, pane, MODEL, open.clone(), fresh);
         }
-        if picked.is_some_and(|id| rewrite::picked(win, pane, id)) {
-            return;
+        if let Some(which) = picked.and_then(|picked| picked.strip_prefix("go.")) {
+            return setting(win, tx, pane, &open, fresh, which);
         }
-        let view = picked
-            .and_then(|picked| picked.strip_prefix("view="))
-            .and_then(View::from_slug);
-        match (picked, view) {
-            (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
-            (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
-            (Some(ATTACH_FILE), None) => attach(win, tx),
-            (Some(picked), None) => set_option(win, pane, fresh, picked),
-            (None, None) => {}
-        }
+        apply(win, tx, pane, fresh, picked);
     });
+}
+
+/// The choices of the plus menu's setting `which` in the menu's place, under a row back to it.
+fn setting(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool, which: &str) {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return;
+    };
+    let name = SETTINGS
+        .iter()
+        .find(|(id, _)| *id == which)
+        .map_or(which, |(_, name)| name);
+    let items = choices(&hub, win.window, pane, fresh, which);
+    drop(hub);
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("back", format!("‹ {name}")))
+        .separator();
+    let open = anchor.to_owned();
+    tx.popup_menu(
+        menu.items(items),
+        anchor,
+        move |win: &mut Win, picked, tx: &mut Tx| match picked {
+            Some("back") => act(win, tx, pane, &open, fresh),
+            picked => apply(win, tx, pane, fresh, picked),
+        },
+    );
+}
+
+/// Carries out the plus menu's pick `picked`: an attachment, a view, a rewrite or an option.
+fn apply(win: &mut Win, tx: &mut Tx, pane: PaneId, fresh: bool, picked: Option<&str>) {
+    if picked.is_some_and(|id| rewrite::picked(win, pane, id)) {
+        return;
+    }
+    let view = picked
+        .and_then(|picked| picked.strip_prefix("view="))
+        .and_then(View::from_slug);
+    match (picked, view) {
+        (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
+        (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
+        (Some(ATTACH_FILE), None) => attach(win, tx),
+        (Some(picked), None) => set_option(win, pane, fresh, picked),
+        (None, None) => {}
+    }
 }
 
 /// An effort as the model chip marks it: the two long names cut to three letters.
