@@ -524,6 +524,8 @@ async fn settle(parts: RunParts, ended_clean: bool) {
     if let Some(hook) = end_hook {
         let _hook_failure_never_fails_a_turn = tokio::task::spawn_blocking(move || hook()).await;
     }
+    (shared.settling).store(false, std::sync::atomic::Ordering::SeqCst);
+    shared.idle.notify_waiters();
     if let Some(prompt) = next {
         let _prompt_requeued_if_detached = launch(parts, prompt, None);
     }
@@ -785,11 +787,12 @@ fn emit_event(
         if let Some(telemetry) = shared.telemetry.lock().ok().and_then(|slot| slot.clone()) {
             telemetry.on_event(&event);
         }
-        if let AgentEvent::AgentEnd { .. } = &event
-            && let Some(store) = store_of(&shared)
-        {
+        if let AgentEvent::AgentEnd { .. } = &event {
+            (shared.settling).store(true, std::sync::atomic::Ordering::SeqCst);
             // Invariant: marked before the end is broadcast, so its reader finds where it ended.
-            yi_session::lock_session(&store).end_run();
+            if let Some(store) = store_of(&shared) {
+                yi_session::lock_session(&store).end_run();
+            }
         }
         crate::environment::GitSummary::note_event(&shared.tree_generation, &event);
         if let Some(spec) = shared.spec.lock().ok().and_then(|slot| slot.clone()) {

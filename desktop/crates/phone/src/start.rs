@@ -12,7 +12,11 @@ use std::time::Duration;
 
 use rune::Waker;
 use rune::credentials::Credentials;
-use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
+use yd_core::command::table::Run as Ask;
+use yd_core::command::tools::remote;
+use yd_core::feed::{
+    CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, HOSTS, REMOTE, SourceCmd, TERMINAL, WEB,
+};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
@@ -56,8 +60,6 @@ pub struct Running {
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
     inbox: Sender,
     hub: Weak<RefCell<Hub>>,
-    /// The folder last sent to the far sources: a session shown in it sends no new one.
-    root: Option<PathBuf>,
     /// The last writing tool end the far feeds were read for, as [`yd_core::reduce::turns::ToolCall::order`] counts:
     /// one that ends later reads them again, whatever clock stamped it.
     read_at: u64,
@@ -66,6 +68,8 @@ pub struct Running {
     up: (Option<Millis>, bool),
     /// The watched feeds a window showed a pane of at the last settle, as their sources were told.
     shown: BTreeSet<FeedId>,
+    /// The machines adapter the machines feeds were last told.
+    adapter: String,
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -145,8 +149,9 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     hub.model.wire.far.clone_from(&far);
     // A phone runs no daemon of its own: even its Mac's folders are another machine's.
     hub.model.wire.host = Some(far.clone().unwrap_or_else(|| "this Mac".to_owned()));
+    // Hosts lists the computers this phone is paired with, which the phone itself knows.
     let served = far::SERVED.iter().map(|(kind, _)| *kind);
-    hub.model.wire.served = Some(served.collect());
+    hub.model.wire.served = Some(served.chain([PaneKind::Hosts]).collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,
@@ -158,10 +163,10 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         sources: HashMap::new(),
         inbox: sender.clone(),
         hub: Rc::downgrade(&win.hub),
-        root: None,
         read_at: 0,
         up: (None, false),
         shown: BTreeSet::new(),
+        adapter: String::new(),
     };
     let config = Config {
         link,
@@ -249,6 +254,8 @@ impl Running {
                     self.pending.push(Msg::Wire(WireEvent::Unsent { at, id }));
                 }
             }
+            // The phone fills Hosts from its own list of paired hosts: no source is asked.
+            Effect::Source(HOSTS, _) => {}
             Effect::Source(feed, ask) => {
                 if let (Some(host), true) = (self.host.clone(), feed.source == TERMINAL.source) {
                     return self.shell(host, feed, ask);
@@ -272,14 +279,14 @@ impl Running {
             if host.aim(session) {
                 self.read_at = wrote;
             }
-            self.root = Some(folder.clone());
+            host.root(folder.clone());
         }
         if ask == SourceCmd::Close {
             self.sources.remove(&feed);
             return;
         }
         if !self.sources.contains_key(&feed) {
-            if feed.source == WEB.source {
+            if feed.source == WEB.source || feed == REMOTE {
                 match self.page(feed) {
                     Some(screen) => host.show(feed, screen),
                     None => return self.fail(feed, "no pane shows this page".to_owned()),
@@ -377,13 +384,41 @@ impl Running {
         let Some(host) = self.host.clone() else {
             return;
         };
+        let named = self.hub.upgrade().and_then(|hub| {
+            let mut hub = hub.try_borrow_mut().ok()?;
+            // Invariant: the source finds its screen in a Remote pane's state, made before the ask.
+            let remote = hub
+                .model
+                .grid
+                .panes
+                .iter()
+                .filter(|pane| pane.kind == PaneKind::Remote);
+            let remote: Vec<_> = remote.map(|pane| pane.id).collect();
+            for pane in remote {
+                hub.panes
+                    .get_mut::<yd_panes::remote::pane::State>(Some(pane));
+            }
+            Some(yd_panes::remote::pane::adapter(&hub.model))
+        });
+        let named = named.unwrap_or_else(|| self.adapter.clone());
         for (feed, _) in far::WATCHED {
             let (was, now) = (self.shown.contains(&feed), open.contains(&feed));
-            if let (true, Some(run)) = (was != now, far::source(feed)) {
+            let Some(run) = far::source(feed) else {
+                continue;
+            };
+            // Invariant: the machines adapter is named before a list is first read, as on a Mac.
+            if far::MACHINES.contains(&feed) && now && (!was || self.adapter != named) {
+                let ask = Ask {
+                    text: Some(named.clone()),
+                    ..Ask::new(remote::ADAPTER)
+                };
+                self.ask(host.clone(), feed, run, SourceCmd::Run(ask));
+            }
+            if was != now {
                 self.ask(host.clone(), feed, run, SourceCmd::Seen(now));
             }
         }
-        self.shown = open;
+        (self.shown, self.adapter) = (open, named);
     }
 
     /// Reads the far feeds again after a writing turn, a link back up, or a session shown in the
@@ -397,7 +432,8 @@ impl Running {
                 return;
             };
             let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
-            let root = self.root.as_deref();
+            let root = host.folder();
+            let root = root.as_deref();
             let here = thread.is_some_and(|t| {
                 let folders = [shown::works_in(&hub, t), t.cwd.as_str()];
                 folders.iter().any(|folder| Some(Path::new(folder)) == root)

@@ -20,13 +20,14 @@ stopped = None
 HIDDEN = "[scrubbed]"
 NAMED = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|KEY|(?:^|_)PAT(?:_|$)", re.I)
 # Incident: an unbounded `[^/\s@]+@` took 18 s on one 150,000-character word; every repeat here is bounded, so a scrub is linear.
+# Incident: a PR body's `keys: \"Tab` lost its backslash to the hidden value, and the open listing no longer parsed; no value takes one.
 PATTERNS = (
-    (re.compile(r"([A-Za-z][\w+.-]{0,30}://)[^/\s@]{1,512}@"), rf"\1{HIDDEN}@"),
-    (re.compile(r"(authorization[\"']?\s{0,8}[:=]\s{0,8}[\"']?)(?:(?:basic|bearer|token)\s{1,8})?[^\s\"',]{1,4096}", re.I), rf"\1{HIDDEN}"),
-    (re.compile(r"((?<![\w-])[\w-]{0,40}(?:token|secret|auth|key)[\w-]{0,40}:\s{1,8})(?:(?:basic|bearer|token)\s{1,8})?[^\s\"',]{1,4096}", re.I),
+    (re.compile(r"([A-Za-z][\w+.-]{0,30}://)[^/\s@\\\"]{1,512}@"), rf"\1{HIDDEN}@"),
+    (re.compile(r"(authorization[\"']?\s{0,8}[:=]\s{0,8}[\"']?)(?:(?:basic|bearer|token)\s{1,8})?[^\s\"',\\]{1,4096}", re.I), rf"\1{HIDDEN}"),
+    (re.compile(r"((?<![\w-])[\w-]{0,40}(?:token|secret|auth|key)[\w-]{0,40}:\s{1,8})(?:(?:basic|bearer|token)\s{1,8})?[^\s\"',\\]{1,4096}", re.I),
      rf"\1{HIDDEN}"),
-    (re.compile(r"([?&](?:access_token|private_token|token|api_key|key)=)[^&\s\"'#]{1,4096}", re.I), rf"\1{HIDDEN}"),
-    (re.compile(r"(\[sha:\s{0,4})[^\]\s]{1,512}"), rf"\1{HIDDEN}"),
+    (re.compile(r"([?&](?:access_token|private_token|token|api_key|key)=)[^&\s\"'#\\]{1,4096}", re.I), rf"\1{HIDDEN}"),
+    (re.compile(r"(\[sha:\s{0,4})[^\]\s\\\"]{1,512}"), rf"\1{HIDDEN}"),
 )
 # Invariant: past this an answer is not scrubbed or kept but cut with a row field saying so, so no caller waits on a scrub.
 FIELD_CAP = 16 << 20

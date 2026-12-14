@@ -209,12 +209,8 @@ impl Phone {
         }
     }
 
-    /// The rectangle of the one element on screen whose key ends with `end`.
     pub(crate) fn rect(&self, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
-        let shown = self.runtime.elements();
-        let mut found = shown.iter().filter(|e| !e.exiting);
-        let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
-        Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
+        place(&self.runtime, end)
     }
 
     /// Draws until the composer is back above the bar: the card takes its room from the
@@ -234,21 +230,29 @@ impl Phone {
     /// Presses the element keyed `…end`, scrolled into view first as a finger scrolls to it: a
     /// tile pushed below the bar was pressed through the bar and opened nothing.
     pub(crate) fn press(&mut self, end: &str) -> Check {
-        let shown = self.runtime.elements();
-        let mut found = shown.iter().filter(|e| !e.exiting);
-        let key = found.find_map(|e| e.key.clone().filter(|key| key.ends_with(end)));
-        if let Some(key) = key {
-            let reveal = rune::accesskit::Action::ScrollIntoView;
-            self.runtime.accessibility_action(&key, reveal, None);
-            self.frame();
-        }
-        let [x, y, w, h] = self.rect(end)?;
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
-        self.runtime.pointer_down(x, y);
-        self.runtime.pointer_up(x, y);
-        self.frame();
-        Ok(())
+        press(&mut self.runtime, end)
     }
+}
+
+/// Presses the middle of the element keyed `…end`, scrolled into view first as a finger scrolls
+/// to it: a tile pushed below the bar was pressed through the bar and opened nothing.
+pub(crate) fn press(runtime: &mut Runtime<Win>, end: &str) -> Check {
+    let shown = runtime.elements();
+    let mut found = shown.iter().filter(|e| !e.exiting);
+    let key = found.find_map(|e| e.key.clone().filter(|key| key.ends_with(end)));
+    if let Some(key) = key {
+        let reveal = rune::accesskit::Action::ScrollIntoView;
+        runtime.accessibility_action(&key, reveal, None);
+        runtime.update(|_, _| {});
+        runtime.frame(1.0 / 60.0);
+    }
+    let [x, y, w, h] = place(runtime, end)?;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.update(|_, _| {});
+    runtime.frame(1.0 / 60.0);
+    Ok(())
 }
 
 fn state<'a>(model: &'a Model, thread: &str) -> Option<&'a Run> {
@@ -870,6 +874,7 @@ fn frames(runtime: &mut Runtime<Win>, size: (f32, f32)) {
     }
 }
 
+/// The rectangle of the one element on screen whose key ends with `end`.
 fn place(runtime: &Runtime<Win>, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
     let shown = runtime.elements();
     let mut found = shown.iter().filter(|e| !e.exiting);
