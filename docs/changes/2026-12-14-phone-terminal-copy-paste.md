@@ -1,4 +1,5 @@
 ---
+version: 0.1522.0
 issue: Closes #3032
 cut: none desktop/crates/ui/src/term/view.rs
 ledger+: desktop app | a shell's menu leads with Copy (while text is selected) and Paste; on a phone a held finger keeps a selection for that menu, and Paste types the clipboard into the shell (`term::view::tests::a_shells_menu_leads_with_copy_and_paste`, `term::view::tests::a_held_finger_keeps_the_selection_for_copy`, `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown`, T0)
