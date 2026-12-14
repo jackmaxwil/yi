@@ -22,6 +22,8 @@ use super::{Draft, FEED, File, State, change, faint};
 /// One drawn row. Lines are found by file, hunk and index in the hunk.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Item {
+    /// A section's heading: 0 the chat's own edits, 1 what is uncommitted in the folder.
+    Section(u8),
     Header(usize),
     Line {
         file: usize,
@@ -38,10 +40,14 @@ pub enum Item {
     Draft,
 }
 
-/// The rows in order: each file's header, its lines, and after a line its comments.
-pub fn items(files: &[File], state: &State) -> Vec<Item> {
+/// The rows in order: each file's header, its lines, and after a line its comments. The first
+/// `ours` files are the chat's own edits, under a heading of their own when there are any.
+pub fn items(files: &[File], state: &State, ours: usize) -> Vec<Item> {
     let mut items = Vec::new();
     for (f, file) in files.iter().enumerate() {
+        if ours > 0 && (f == 0 || f == ours) {
+            items.push(Item::Section(u8::from(f == ours)));
+        }
         items.push(Item::Header(f));
         let Some(diff) = &file.diff else { continue };
         for (h, hunk) in diff.hunks.iter().enumerate() {
@@ -51,6 +57,9 @@ pub fn items(files: &[File], state: &State) -> Vec<Item> {
                     hunk: h,
                     line: l,
                 });
+                if f < ours {
+                    continue;
+                }
                 if l == 0 && state.confirm.as_ref() == Some(&(file.path.clone(), h)) {
                     items.push(Item::Asked { file: f, hunk: h });
                 }
@@ -89,19 +98,24 @@ pub struct Draw {
     pub items: Vec<Item>,
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
+    /// How many of [`Draw::files`] are the chat's own edits, which come first.
+    pub ours: usize,
 }
 
 impl Draw {
     pub fn key_at(&self, at: usize) -> String {
         let key = &self.key;
+        let tag = |f: usize| if f < self.ours { "edit:" } else { "" };
         match self.items.get(at) {
-            Some(Item::Header(f)) => format!("{key}.row.{}", self.path(*f)),
+            Some(Item::Section(n)) => format!("{key}.section.{n}"),
+            Some(Item::Header(f)) => format!("{key}.row.{}{}", tag(*f), self.path(*f)),
             Some(Item::Line { file, hunk, line }) => {
                 let n = self
                     .line(*file, *hunk, *line)
                     .and_then(|l| number(l.kind, l.old, l.new));
                 format!(
-                    "{key}.row.{}:{hunk}:{line}.L{}",
+                    "{key}.row.{}{}:{hunk}:{line}.L{}",
+                    tag(*file),
                     self.path(*file),
                     n.unwrap_or(0)
                 )
@@ -130,12 +144,27 @@ impl Draw {
     pub fn row_at(&self, at: usize) -> El {
         let key = self.key_at(at);
         match self.items.get(at) {
+            Some(Item::Section(n)) => self.section(key, *n),
             Some(Item::Header(f)) => self.header(key, *f),
             Some(Item::Line { file, hunk, line }) => self.code(key, *file, *hunk, *line),
             Some(Item::Asked { file, hunk }) => self.asked(key, *file, *hunk),
             Some(Item::Comment(c)) => self.comment(key, *c),
             Some(Item::Draft) | None => self.drafting(key),
         }
+    }
+
+    fn section(&self, key: String, n: u8) -> El {
+        let words = match n {
+            0 => "This chat's edits",
+            _ => "Uncommitted in the working folder",
+        };
+        row()
+            .key(key)
+            .w_full()
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .child(faint(&self.tokens, words))
     }
 
     fn header(&self, key: String, f: usize) -> El {
@@ -192,7 +221,7 @@ impl Draw {
         };
         let n = number(line.kind, line.old, line.new);
         let (pane, path) = (self.pane, self.path(file).to_owned());
-        let commentable = n.filter(|_| line.kind != LineKind::Removed);
+        let commentable = n.filter(|_| line.kind != LineKind::Removed && file >= self.ours);
         // The number is a pointer's way to a comment; a keyboard stop on every line would bury
         // the pane's own.
         let gutter = row()
@@ -234,7 +263,7 @@ impl Draw {
                     .grow(1.0)
                     .min_w(60.0_f32.min(rune::text::advance(&line.text, CODE_LINE))),
             )
-            .children((at == 0).then(|| self.controls(file, hunk)))
+            .children((at == 0 && file >= self.ours).then(|| self.controls(file, hunk)))
     }
 
     /// Invariant: a new file is never offered a revert: putting it back deletes it, and git

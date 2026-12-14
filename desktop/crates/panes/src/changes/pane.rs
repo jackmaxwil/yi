@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod edits;
 mod lines;
 mod merge;
 mod scenes;
@@ -199,7 +200,9 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
     let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
-    let files = files(table);
+    let ours = pane.thread().map(edits::edits).unwrap_or_default();
+    let count = ours.len();
+    let files: Vec<File> = ours.into_iter().chain(files(table)).collect();
     if files.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
@@ -256,7 +259,7 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
         .children(said)
-        .child(body(tokens, &key, pane.pane, files, state))
+        .child(body(tokens, &key, pane.pane, (files, count), state))
 }
 
 fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) -> El {
@@ -291,9 +294,11 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         })
 }
 
-/// Every file's header, lines and comments on one list of virtual rows.
-fn body(tokens: &Tokens, key: &str, pane: PaneId, files: Vec<File>, state: &State) -> El {
-    let items = lines::items(&files, state);
+/// Every file's header, lines and comments on one list of virtual rows; the first `ours` files
+/// are the chat's own edits.
+fn body(tokens: &Tokens, key: &str, pane: PaneId, files: (Vec<File>, usize), state: &State) -> El {
+    let (files, ours) = files;
+    let items = lines::items(&files, state, ours);
     let mut version = DefaultHasher::new();
     (&items, &state.draft, &state.confirm).hash(&mut version);
     for comment in &state.comments {
@@ -307,6 +312,7 @@ fn body(tokens: &Tokens, key: &str, pane: PaneId, files: Vec<File>, state: &Stat
         items,
         comments: state.comments.clone(),
         draft: state.draft.clone(),
+        ours,
     });
     let (keyed, built) = (draw.clone(), draw.clone());
     let stack = col()
