@@ -158,6 +158,7 @@ impl Phone {
     fn away(&mut self) {
         self.runtime.set_live_visible(false);
         self.frame();
+        lock::age(&mut self.runtime.state, lock::GRACE);
         self.runtime.set_live_visible(true);
     }
 
@@ -1129,11 +1130,50 @@ fn leave(runtime: &mut Runtime<Win>) {
 }
 
 #[test]
-fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+fn going_away_draws_the_lock_before_the_switcher_takes_its_picture() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    assert!(shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with Face ID asked again or the lock drawn under a system prompt: paste permission or a
+/// banner makes the app inactive for a moment, which is not leaving it.
+#[test]
+fn a_system_prompt_over_the_app_leaves_it_open() -> Check {
     let mut runtime = unlocked()?;
     runtime.window_focus(false);
     runtime.frame(TICK);
-    assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
+    assert!(!shows(&runtime, "phone.lock"), "covered under the prompt");
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_none(), "asked again");
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with the lock armed by a glance at another app, or left open after a long one: only a
+/// background longer than the grace asks again.
+#[test]
+fn only_a_background_past_the_grace_asks_again() -> Check {
+    let mut runtime = unlocked()?;
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "a short background asked"
+    );
+    leave(&mut runtime);
+    lock::age(&mut runtime.state, lock::GRACE);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_some(),
+        "a long background did not ask"
+    );
     Ok(())
 }
 
@@ -1141,6 +1181,7 @@ fn losing_focus_draws_the_lock_before_the_switcher_takes_its_picture() -> Check 
 fn coming_back_asks_only_once_the_app_is_active_again() -> Check {
     let mut runtime = unlocked()?;
     leave(&mut runtime);
+    lock::age(&mut runtime.state, lock::GRACE);
     runtime.set_live_visible(true);
     runtime.frame(TICK);
     assert!(
