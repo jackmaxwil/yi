@@ -533,5 +533,15 @@
   "pane": "chat",
   "string": "Opus 5.5 · High",
   "reason": "the owner, 2026-12-13 (#2961): the composer's model chip marks its effort apart from the name, as `Opus 5.5` and a fainter `High`"
+ },
+ {
+  "pane": "new-chat",
+  "string": "Opus 5.5 · High",
+  "reason": "the owner, 2026-12-13 (#2965): New chat's row is the pane's, so the model chip marks its effort apart from the name, as `Opus 5.5` and a fainter `High`"
+ },
+ {
+  "pane": "new-chat",
+  "string": "Supervised",
+  "reason": "the owner, 2026-12-13 (#2965): New chat's permission mode is in the plus menu, as a pane's is, not a chip"
  }
 ]

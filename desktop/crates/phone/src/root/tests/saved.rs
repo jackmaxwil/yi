@@ -207,6 +207,7 @@ fn relaunched_with_no_route_the_last_state_shows_read_only_and_nothing_is_sent()
         texts(&phone)
     );
 
+    phone.press("phone.back")?;
     phone.press(&format!("shell.thread.{SESSION}.sidebar-row"))?;
     phone.rect("narrow.back")?;
     assert!(

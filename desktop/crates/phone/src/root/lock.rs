@@ -38,6 +38,14 @@ pub fn open(win: &Win) -> bool {
         .is_some_and(|gate| gate.lock == Lock::Open)
 }
 
+/// Opens the lock with no check, for a scene's picture. Invariant: a scene runs headless, where
+/// the app joins no host (`setup` is the native app's alone), so only the scene's rows show.
+pub fn scene(win: &mut Win) {
+    if let Some(gate) = win.local.get_mut::<Gate>(None) {
+        gate.lock = Lock::Open;
+    }
+}
+
 /// Asks once the app is shown and active while the lock is due; true when it asked.
 pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
     let due = win
