@@ -396,7 +396,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
     // a key outside `.step.`, which pick mode reads as a step's own row.
     let kept = format!("{}.called.{}", frame.key, call.id.as_str());
     let reader = (
-        frame.opens(&call.id, false),
+        frame.open(&call.id, false),
         frame.folder,
         frame.pane,
         frame.stamp,
@@ -428,7 +428,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     };
     let ink = job.as_ref().map(|job| waits::tone(tokens, job.standing));
     let named = job.as_ref().map(|job| line(&job.command, MAX_LINE));
-    let shown = frame.opens(&call.id, false);
+    let shown = frame.open(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });
     let mut step = row()

@@ -277,9 +277,9 @@ fn spec(native: bool) -> AppSpec<Win> {
 /// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
 /// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
 pub fn app(native: bool) -> App<Win> {
-    let app = App::new(spec(native))
-        .on_visibility(lock::away)
-        .on_focus(lock::active);
-    // iOS has no native pop-up menu, and a Mac running the phone build draws the phone's.
-    yd_ui::menu::popup::install(app)
+    yd_ui::menu::popup::install(
+        App::new(spec(native))
+            .on_visibility(lock::away)
+            .on_focus(lock::active),
+    )
 }

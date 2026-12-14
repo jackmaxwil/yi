@@ -16,7 +16,7 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `thiserror` | 2.0.21 (`std`) | yd-core, yd-sources, yd-mac | Typed errors at crate boundaries. Same version Rune's lock uses. |
 | `vt100` | 0.15 | yd-sources, yd-ui | Terminal escape-code parsing (the source) and the parsed screen the terminal surface draws (the UI). The crate Yi's console uses. |
 | `rustix` | 0.38 (`fs`, `process`, `std`, `stdio`; yd-sources adds `pty`, `termios`) | yd-sources | The PTY and its window size. The crate Yi's console uses. |
-| `base64` | 0.22 (`std`) | yd-sources, yd-panes | Decodes the browser's frames, and carries a far terminal's bytes each way; in yd-panes, encodes a photo or pasted image a prompt carries whole, so a far host reads it. Already in the lock through Rune. |
+| `base64` | 0.22 (`std`) | yd-sources, yd-panes | Decodes browser frames and carries a far terminal's bytes in yd-sources; encodes photos and pasted images in yd-panes for a far host. Already in the lock through Rune. |
 | `png` | 0.18 (no default features) | yd-ui | Decodes a browser frame to RGBA on the source's thread, into the one `Pixels` a screen draws. The version Rune itself depends on, so no crate enters the lock; Rune's own `ImageCache::load` decodes on a worker into a new image and cannot fill a screen's fixed `Pixels`. |
 | `objc2` | 0.5.2 | yd-mac | The Objective-C runtime binding Rune itself links for AppKit. |
 | `block2` | 0.5 | none | Declared for AppKit callbacks; the status items did not need it. |

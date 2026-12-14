@@ -162,7 +162,7 @@ pub struct Frame<'a> {
 
 impl Frame<'_> {
     /// Whether the thought or step `id` is drawn open: as the view opens it, unless pressed.
-    pub fn opens(&self, id: &CallId, thought: bool) -> bool {
+    pub fn open(&self, id: &CallId, thought: bool) -> bool {
         self.view.opens(thought) != self.steps.contains(id)
     }
 
@@ -183,12 +183,12 @@ impl Frame<'_> {
         let last = turns.len().saturating_sub(1);
         for (at, turn) in turns.iter().enumerate().skip(kept) {
             match at == last {
-                true => out.push(self.open(Some(*turn))),
+                true => out.push(self.open_turn(Some(*turn))),
                 false => out.push(self.earlier(turn)),
             }
         }
         if turns.is_empty() {
-            out.push(self.open(None));
+            out.push(self.open_turn(None));
         }
         out
     }
@@ -222,7 +222,7 @@ impl Frame<'_> {
 
     /// The turn being written, drawn as one growth stack so a streamed answer glides. Kept until
     /// the freshness or the reader's own state moves, so a keystroke draws no message again.
-    fn open(&self, turn: Option<Turn>) -> El {
+    fn open_turn(&self, turn: Option<Turn>) -> El {
         let all = &self.transcript.messages;
         let first = turn.map_or(0, |turn| turn.first);
         let shown = all.get(first..).unwrap_or_default();
@@ -260,7 +260,7 @@ impl Frame<'_> {
         }
         let mut hasher = DefaultHasher::new();
         self.transcript.fresh.hash(&mut hasher);
-        (self.moving, self.held, self.folder, self.stamp).hash(&mut hasher);
+        (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
         let live = self
@@ -482,7 +482,7 @@ impl Frame<'_> {
     }
 
     fn thought(&self, key: &str, id: CallId, words: &str) -> Vec<El> {
-        let open = self.opens(&id, true);
+        let open = self.open(&id, true);
         thought(self.tokens, self.pane, (key, id), words, open, BODY)
     }
 
