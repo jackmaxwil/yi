@@ -594,9 +594,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
         (None, false) => Some(composer(pane, &key, thread)),
     };
-    let still = cx.is_reduced_motion();
     let own = thread.filter(|_| bound.is_none());
-    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, still));
+    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, cx));
     let tint = if pane.focused {
         tokens.glass_pane_focus
     } else {
