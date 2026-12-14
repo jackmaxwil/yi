@@ -5,10 +5,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::{Color, El, LiveShape, Shape, Tx, canvas, canvas_live, row, text};
+use rune::{Color, Cx, El, LiveShape, Shape, Tx, canvas, canvas_live, row, text};
 use yd_core::ids::{PaneId, WindowId};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::Tokens;
+use yd_ui::grid_view::view::narrow;
 use yd_ui::theme::look::{BODY, colour};
 use yd_ui::win::{Hub, Win};
 use yi_orb::{Orb, OrbFrame, OrbState};
@@ -130,8 +131,15 @@ fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32) -> Shape {
 
 /// The orb on the composer's top edge, above any card there, with its state's word, so it is
 /// always what sits over where you type; at rest the small `Yi` mark.
-pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, still: bool) -> Option<El> {
+pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>) -> Option<El> {
     let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
+    // Incident: on a phone the keyboard, an approval card, the orb and the composer took
+    // every point of the transcript; while the keyboard is up the orb gives its row back.
+    let posed = narrow::of(hub, window).and_then(|one| one.insets);
+    if posed.map_or_else(|| cx.keyboard_inset(), |(_, keyboard)| keyboard) > 0.0 {
+        return None;
+    }
+    let still = cx.is_reduced_motion();
     let tokens = &hub.model.tokens;
     let want = thread.orb(&hub.model.wire);
     let (shape, resting) = LIT.with(|windows| {
