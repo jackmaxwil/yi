@@ -120,7 +120,7 @@ pub fn listing(yi: &Path) -> Result<Vec<WorkspaceRow>, String> {
         .collect())
 }
 
-/// Folders one `_yi/folders` answer names; the rest are counted in `more`.
+/// Folders one `_yi/folders` answer names; the rest and any name not UTF-8 count in `more`.
 pub const FOLDERS_CAP: usize = 1000;
 
 /// The folders in `at`, by name in case-blind order, hidden ones left out: what a client picking
@@ -133,14 +133,18 @@ pub fn folders(at: &Path) -> Result<FoldersResult, String> {
         ));
     }
     let listed = std::fs::read_dir(at).map_err(|error| format!("{}: {error}", at.display()))?;
-    let mut folders: Vec<String> = listed
+    let (named, unnamed): (Vec<_>, Vec<_>) = listed
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
-        .collect();
+        .map(|entry| entry.file_name().into_string())
+        .partition(Result::is_ok);
+    let mut folders: Vec<String> = named.into_iter().flatten().collect();
+    folders.retain(|name| !name.starts_with('.'));
     folders.sort_by_key(|name| name.to_lowercase());
-    let more = folders.len().saturating_sub(FOLDERS_CAP);
+    let more = folders
+        .len()
+        .saturating_sub(FOLDERS_CAP)
+        .saturating_add(unnamed.len());
     folders.truncate(FOLDERS_CAP);
     Ok(FoldersResult {
         path: at.display().to_string(),
