@@ -742,7 +742,7 @@ fn a_host_too_old_to_read_says_to_update_its_yi() -> Check {
         let why = said(&hub.model, feed).unwrap_or_default();
         assert_eq!(
             why,
-            "Yi on this Mac is older than this app: update it there to see this"
+            "Yi on this Mac is older than this app: update it there to use this"
         );
     }
     Ok(())

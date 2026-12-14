@@ -619,7 +619,7 @@ fn a_feed_in_error_is_made_live_by_the_first_good_read_and_only_that_one() -> Ch
         model.tables.get(LOGS).is_none(),
         "a good read after a good read says nothing"
     );
-    back.failed(&out, &yd_core::wire::frame::Refusal::TimedOut)?;
+    back.failed(&out, yd_core::wire::frame::Refusal::TimedOut.to_string())?;
     inbox.drain(&mut model);
     assert!(matches!(
         model.tables.get(LOGS).map(Table::status),

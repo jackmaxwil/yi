@@ -171,7 +171,7 @@ pub fn terminal(
                 out.send(FeedEvent::Status(FeedStatus::Offline))?;
                 shell = Shell::Ended(session);
             }
-            Err(why) => failed(&out, &why.to_string())?,
+            Err(why) => failed(&out, &super::plain(host, &why))?,
         }
     };
     done.store(true, Ordering::Relaxed);

@@ -142,19 +142,21 @@ fn failed(out: &FeedTx, why: &str) -> Result<(), Closed> {
 /// JSON-RPC's "method not found".
 const UNKNOWN_METHOD: i64 = -32601;
 
-/// [`failed`] with what `why` means to a person: a host whose Yi predates the call says to update
-/// it, which the server's own words do not.
-fn refused(host: &Host, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+/// What a refused call means to a person: a host whose Yi predates the call says to update it,
+/// which the server's own "unknown method" does not.
+pub(super) fn plain(host: &Host, why: &Refusal) -> String {
     match why {
         Refusal::Server { code, .. } if *code == UNKNOWN_METHOD => {
             let name = host.name();
-            failed(
-                out,
-                &format!("Yi on {name} is older than this app: update it there to see this"),
-            )
+            format!("Yi on {name} is older than this app: update it there to use this")
         }
-        why => failed(out, &why.to_string()),
+        why => why.to_string(),
     }
+}
+
+/// [`failed`] in [`plain`] words.
+fn refused(host: &Host, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+    failed(out, &plain(host, why))
 }
 
 /// The tree under the session's folder and the files asked for, as `fs` sends them. Asks that
