@@ -161,3 +161,63 @@ fn a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own() -> Check {
     assert!(has(&phone, HOST_FOLDER), "a field for a folder on the Mac");
     Ok(())
 }
+
+const FOLDERS: &str = include_str!("../../../../../fixtures/wire/far-folders.jsonl");
+
+/// The text a key's element shows, when it is drawn.
+fn said(phone: &Phone, end: &str) -> Option<String> {
+    let shown = phone.runtime.elements();
+    let found = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
+    found.and_then(|e| e.text.clone())
+}
+
+/// Dies with a phone that can reach a folder on its host only by typing the path: before any
+/// session exists it lists the host's home, opens a folder, goes back up and picks it.
+#[test]
+fn a_fresh_phone_browses_the_hosts_folders_and_picks_one() -> Check {
+    let mut phone = Phone::start_on(FOLDERS, Some(HOST))?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press(yd_panes::new_chat::browse::OPEN)?;
+    let listed = |name: &'static str| {
+        move |model: &Model| {
+            let table = model.tables.get(yd_core::feed::FOLDERS);
+            let at = table.and_then(|t| t.find(&yd_core::ids::RowId::new("at")));
+            at.and_then(|row| row.words("path")) == Some(name)
+        }
+    };
+    phone.until("the home is listed", listed("$HOME"))?;
+    assert_eq!(
+        said(&phone, "browse.folder.0.name").as_deref(),
+        Some("Documents")
+    );
+    assert_eq!(said(&phone, "browse.folder.1.name").as_deref(), Some("src"));
+    phone.press("browse.folder.1")?;
+    phone.until("src is listed", listed("$HOME/src"))?;
+    assert_eq!(
+        said(&phone, "browse.folder.0.name").as_deref(),
+        Some("atlas-api")
+    );
+    assert_eq!(
+        said(&phone, "browse.folder.1.name").as_deref(),
+        Some("Écoles")
+    );
+    phone.press("browse.up")?;
+    phone.until("the home again", listed("$HOME"))?;
+    phone.press("browse.use")?;
+    assert!(!has(&phone, "new-chat.browse"), "a pick closes the browser");
+    let kept = phone
+        .runtime
+        .state
+        .hub
+        .try_borrow()?
+        .model
+        .settings
+        .projects();
+    assert_eq!(kept, ["$HOME"], "the folder picked is New chat's");
+    Ok(())
+}

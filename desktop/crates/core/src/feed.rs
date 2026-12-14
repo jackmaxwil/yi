@@ -28,6 +28,8 @@ pub const DEBUGGER: FeedId = FeedId::new("debugger");
 pub const CONTAINERS: FeedId = FeedId::new("containers");
 /// Machines boxes run on, and the boxes on each; the `hosts` source fills it.
 pub const HOSTS: FeedId = FeedId::new("hosts");
+/// The folders in one folder of a far host, New chat's browser; a phone's far source fills it.
+pub const FOLDERS: FeedId = FeedId::new("folders");
 /// Services on this Mac; the `launchd` source fills it.
 pub const DAEMONS: FeedId = FeedId::new("daemons");
 /// Pages of the built-in browser; the `browser` source fills it.

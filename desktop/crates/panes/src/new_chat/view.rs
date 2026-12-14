@@ -437,9 +437,10 @@ fn set_typing(win: &Win, on: bool) {
     }
 }
 
-fn typing(win: &mut Win, tx: &mut Tx) {
+/// "Another folder" on a far host: its folders, from its home, and the field a path is typed in.
+fn typing(win: &mut Win, _: &mut Tx) {
     set_typing(win, true);
-    tx.focus_when_shown(HOST_FOLDER, false);
+    super::browse::open(win, "");
 }
 
 /// The typed folder on the host: New chat starts there, as a pick from the menu does.
@@ -628,6 +629,12 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
             far.filter(|_| ask)
                 .map(|host| host_folder(win, tokens, host)),
         )
+        .children(far.filter(|_| ask && !asked).map(|host| {
+            chip(tokens, &format!("Browse {host}"), false)
+                .key(super::browse::OPEN)
+                .cursor(Cursor::Pointer)
+                .on_press_tx(typing)
+        }))
         .children(branch(model).map(|base| {
             let on = picked(model, &folder).map_or(base, |(branch, _)| line(&branch, 60));
             let menu = !checkouts(model).is_empty();
@@ -678,6 +685,10 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
                 .wrap()
         }))
         .child(context)
+        .children(
+            far.filter(|_| asked)
+                .map(|host| super::browse::view(model, tokens, host, pick)),
+        )
         .children((!cards.is_empty()).then(|| section(tokens, "Pick up where you left off")))
         .children((!cards.is_empty()).then(|| {
             el().w_full()

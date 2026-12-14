@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rune::Waker;
 use rune::credentials::Credentials;
-use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
+use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
@@ -261,10 +261,10 @@ impl Running {
         }
     }
 
-    /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder is the
-    /// shown thread's, so its session is the one whose files the host is asked for from then on.
+    /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder, but a
+    /// browsed one, is the shown thread's, whose session the host is asked for files from then on.
     fn ask(&mut self, host: far::Host, feed: FeedId, run: far::Source, ask: SourceCmd) {
-        if let SourceCmd::Root(folder) = &ask {
+        if let (SourceCmd::Root(folder), false) = (&ask, feed == FOLDERS) {
             let (session, wrote) = self.shown();
             if host.aim(session) {
                 self.read_at = wrote;

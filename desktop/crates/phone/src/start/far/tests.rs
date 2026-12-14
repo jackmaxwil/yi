@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, FILES, FeedStatus, LSP, SourceCmd, Table};
+use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, LSP, SourceCmd, Table};
 use yd_core::ids::{FeedId, Millis, RowId, ThreadId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
@@ -185,7 +185,8 @@ pub(super) struct Host {
     pub(super) refusing: Arc<AtomicBool>,
     /// Set once, the next `_yi/read` closes the connection unanswered: a link that falls.
     pub(super) dropping: Arc<AtomicBool>,
-    /// While set, the host knows no `_yi/read` or `_yi/branch_diff`: a Yi older than the phone.
+    /// While set, the host knows no `_yi/read`, `_yi/branch_diff` or `_yi/folders`: a Yi older
+    /// than the phone.
     pub(super) old: Arc<AtomicBool>,
 }
 
@@ -262,8 +263,14 @@ impl Host {
                 return None;
             }
             let method = asked["method"].as_str().unwrap_or_default();
-            if self.old.load(Ordering::SeqCst) && matches!(method, "_yi/read" | "_yi/branch_diff") {
-                let error = json!({"code": -32601, "message": format!("unknown method {method}")});
+            if self.old.load(Ordering::SeqCst)
+                && matches!(method, "_yi/read" | "_yi/branch_diff" | "_yi/folders")
+            {
+                // An old daemon routes a call with no session to a session, as 0.1341.0 did.
+                let error = match method {
+                    "_yi/folders" => json!({"code": -32602, "message": "unknown sessionId"}),
+                    _ => json!({"code": -32601, "message": format!("unknown method {method}")}),
+                };
                 let said = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
                 writeln!(to, "{said}").ok()?;
                 continue;
@@ -737,8 +744,12 @@ fn a_host_too_old_to_read_says_to_update_its_yi() -> Check {
     until(&mut app, "both feeds fail", |model| {
         said(model, FILES).is_some() && said(model, CHANGES).is_some()
     })?;
+    app.update(|win, _| dispatch(win, Msg::Source(FOLDERS, SourceCmd::Root("".into()))));
+    until(&mut app, "the folders fail", |model| {
+        said(model, FOLDERS).is_some()
+    })?;
     let hub = app.state.hub.try_borrow()?;
-    for feed in [FILES, CHANGES] {
+    for feed in [FILES, CHANGES, FOLDERS] {
         let why = said(&hub.model, feed).unwrap_or_default();
         assert_eq!(
             why,
