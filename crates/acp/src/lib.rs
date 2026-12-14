@@ -946,6 +946,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
+                        yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),

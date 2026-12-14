@@ -146,6 +146,18 @@ fn a_diff_line_is_found_as_that_line_and_a_header_as_its_file() -> Result<(), Bo
         Some("yi://file/src/middleware/rate_limit.rs")
     );
     assert_eq!(find("changes-3.comment.1"), None, "a comment is no row");
+    // Incident: a held line of the chat's own edits opened the menu of a file named `edit:…`.
+    let edit = find("changes-3.row.edit:src/middleware/rate_limit.rs:1:2.L20");
+    assert_eq!(
+        edit.as_deref(),
+        Some("yi://lines/src/middleware/rate_limit.rs#L20")
+    );
+    // Incident: a held word inside a line was taken for a file named after the line, `#2` and all.
+    let inside = find("changes-3.row.src/middleware/rate_limit.rs:0:5.L18/#2");
+    assert_eq!(
+        inside, None,
+        "a part of a line is found as its line, one key up"
+    );
     Ok(())
 }
 
@@ -534,5 +546,72 @@ fn uncommitted_work_offers_to_ask_the_agent_to_commit() -> Result<(), Box<dyn Er
     });
     assert!(asked, "no prompt to commit: {sent:?}");
     assert_eq!(line_of(&rt), "", "the line goes once asked");
+    Ok(())
+}
+
+/// `yi serve` on faux/faux-1 running a turn that writes notes.txt twice and is refused a write
+/// outside its folder: `tools/fixtures/chat_edits.py` recorded it.
+const EDITS: &str = include_str!("../../../../../fixtures/wire/chat-edits.jsonl");
+
+/// Dies with the chat's own edits gone from Changes once the folder shows nothing uncommitted:
+/// they lead the panel, one file with both writes' diffs in order, and a refused write adds none.
+#[test]
+fn changes_lead_with_what_the_chat_itself_edited() -> Result<(), Box<dyn Error>> {
+    let shared = Hub::new(&[], Vec::new());
+    {
+        let mut hub = shared.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, EDITS)?;
+        let id = hub
+            .model
+            .wire
+            .threads
+            .keys()
+            .next()
+            .cloned()
+            .ok_or("no thread")?;
+        yd_ui::shown::pick(&mut hub, WindowId(0), id);
+        let none = yd_core::msg::Msg::Feed(FEED, yd_core::feed::FeedEvent::Reset(Vec::new()));
+        yd_core::msg::step(&mut hub.model, none);
+    }
+    let mut rt = Runtime::new(
+        Win::new(shared, WindowId(1)),
+        alone,
+        (660.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let shown: Vec<String> = keys(&rt).into_iter().map(|(key, _)| key).collect();
+    let rows: Vec<&str> = shown
+        .iter()
+        .filter_map(|key| key.strip_prefix("changes-0."))
+        .filter(|key| key.starts_with("section.") || key.starts_with("row."))
+        .filter(|key| !key.ends_with(".path"))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "section.0",
+            "row.edit:notes.txt",
+            "row.edit:notes.txt:0:0.L1",
+            "row.edit:notes.txt:0:1.L2",
+            "row.edit:notes.txt:1:0.L1",
+            "row.edit:notes.txt:1:1.L2",
+            "row.edit:notes.txt:1:2.L2",
+        ],
+        "{shown:?}"
+    );
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t == "+3 −1"),
+        "both writes counted: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("lane.txt")),
+        "a refused write changed nothing"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Revert"),
+        "the chat's edits have no revert"
+    );
     Ok(())
 }

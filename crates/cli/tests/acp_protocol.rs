@@ -115,6 +115,21 @@ impl AcpClient {
         Ok(())
     }
 
+    /// One `_yi/*` call on `session` with `more` params beside its id: the last frame answered.
+    pub(crate) fn ask_session(
+        &mut self,
+        id: &str,
+        method: &str,
+        session: &str,
+        more: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        let mut params = json!({"sessionId": session});
+        let more = more.as_object().cloned().unwrap_or_default();
+        params.as_object_mut().ok_or("params")?.extend(more);
+        let frames = self.request(id, method, params)?;
+        Ok(frames.last().ok_or("no reply")?.clone())
+    }
+
     #[track_caller]
     pub(crate) fn request(
         &mut self,
@@ -2846,6 +2861,46 @@ fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
     client.finish()
 }
 
+/// Dies with a client's Changes empty of what the chat committed: `_yi/commits` reaches the
+/// session's folder through the worker, a list, then one commit's patch by its hash.
+#[test]
+fn a_client_lists_the_sessions_commits_and_opens_one() -> TestResult {
+    let dir = temp_dir("commits")?;
+    git_in(&dir, &["init", "-q", "-b", "main"])?;
+    std::fs::write(dir.join("notes.txt"), "notes\n")?;
+    git_in(&dir, &["add", "notes.txt"])?;
+    let who = ["-c", "user.email=t@t", "-c", "user.name=t"];
+    git_in(
+        &dir,
+        &[&who[..], &["commit", "-q", "-m", "Write the notes"]].concat(),
+    )?;
+    std::fs::write(dir.join("notes.txt"), "notes\nmore\n")?;
+    let later = [&who[..], &["commit", "-qam", "Add a line"]].concat();
+    git_in(&dir, &later)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut ask = |id: &str, more: Value| -> Result<Value, Box<dyn Error>> {
+        let answer = client.ask_session(id, "_yi/commits", &session_id, more)?;
+        Ok(answer["result"].clone())
+    };
+    let listed = ask("3", json!({}))?;
+    let count = |listed: &Value| listed["commits"].as_array().map(Vec::len);
+    assert_eq!(count(&listed), Some(2), "{listed}");
+    // Both commits were made just now: a `since` in 2096 keeps neither.
+    let since = ask("6", json!({"since": 4_000_000_000_000_u64}))?;
+    assert_eq!(count(&since), Some(0), "{since}");
+    let skipped = ask("7", json!({"skip": 1}))?;
+    let first = &skipped["commits"][0];
+    assert_eq!(first["subject"], "Write the notes", "{skipped}");
+    assert_eq!(first["files"], json!(["notes.txt"]), "{skipped}");
+    let sha = first["sha"].as_str().ok_or("no sha")?.to_owned();
+    let opened = ask("4", json!({"commit": sha}))?;
+    let patch = opened["patch"].as_str().unwrap_or_default();
+    assert!(patch.contains("+notes"), "{opened}");
+    assert_eq!(ask("5", json!({"commit": "HEAD"}))?, Value::Null);
+    client.finish()
+}
+
 /// A far client's Logs pane reads the host's worker log as an address: whole under a header that
 /// names the file's size, or paged by byte, and any other name under `log://` is refused by name.
 #[test]
@@ -2856,13 +2911,10 @@ fn a_far_client_reads_the_hosts_worker_log_by_address() -> TestResult {
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
     let mut read = |id: &str, address: &str, page: Value| -> Result<Value, Box<dyn Error>> {
-        let mut asked = json!({"sessionId": session_id, "address": address});
-        asked
-            .as_object_mut()
-            .ok_or("params")?
-            .extend(page.as_object().cloned().unwrap_or_default());
-        let frames = client.request(id, "_yi/read", asked)?;
-        Ok(frames.last().ok_or("no reply")?.clone())
+        let mut more = json!({"address": address});
+        let page = page.as_object().cloned().unwrap_or_default();
+        more.as_object_mut().ok_or("params")?.extend(page);
+        client.ask_session(id, "_yi/read", &session_id, more)
     };
     let whole = read("3", "log://worker", json!({}))?;
     assert_eq!(
