@@ -2,9 +2,9 @@ use serde_json::{Value, json};
 use yi_types::config::{
     BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
     ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
-    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
-    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
-    WebSearchConfig, YiConfig,
+    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RelayConfig, RewriteConfig,
+    RlmConfig, SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig,
+    UserConfig, WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -59,6 +59,7 @@ fn leaves() -> Vec<String> {
         compaction,
         node,
         hosts,
+        relay,
         skills,
         classifier,
         permissions,
@@ -212,6 +213,7 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("mail", fields!(MailConfig { hop_limit })),
+        ("relay", fields!(RelayConfig { url })),
         ("memory", fields!(MemoryConfig { import_claude })),
         (
             "rewrite",

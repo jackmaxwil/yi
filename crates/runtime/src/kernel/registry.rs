@@ -25,6 +25,14 @@ pub struct HostRegistry {
 }
 
 impl HostRegistry {
+    /// A job a cell of this kernel started is still running; stopping the kernel would kill it.
+    pub(crate) fn busy(&self) -> bool {
+        let registry = yi_tools::jobs::registry();
+        lock(&self.handles).iter().any(|id| {
+            (registry.report(*id)).is_some_and(|job| job.state == yi_tools::jobs::JobState::Running)
+        })
+    }
+
     /// Every request type this registry answers, which the wall table is held complete against.
     pub fn verbs(&self) -> Vec<String> {
         self.handlers.keys().cloned().collect()

@@ -158,25 +158,35 @@ impl SearchSessions {
     }
 }
 
+pub(crate) const SESSION_SEARCH_GUIDE: &str = "Find another full Yi session by text and open it: results are sessions, not subagents and not this session's own transcript. `query` matches session text and an empty query lists the most recent; `limit` caps how many come back and `all` widens the search past this project's sessions. Each result names a session the `read` tool can open.";
+
+pub(crate) fn search_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Text to find; empty lists recent."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX, "description": "Max sessions."},
+            "all": {"type": "boolean", "description": "Every session directory."}
+        },
+        "required": ["query"]
+    })
+}
+
 impl Tool for SearchSessions {
     fn name(&self) -> &str {
         "session_search"
     }
 
     fn description(&self) -> &str {
-        "Find other full Yi sessions by text; each result opens."
+        "Find other full Yi sessions by text; each result opens. Guide: read(\"yi://tools/session_search\")."
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Text to find; empty lists recent."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX, "description": "Max sessions."},
-                "all": {"type": "boolean", "description": "Every session directory."}
-            },
-            "required": ["query"]
-        })
+        search_schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {
@@ -220,24 +230,34 @@ struct NewSession {
     cwd: PathBuf,
 }
 
+pub(crate) const SESSION_NEW_GUIDE: &str = "Start a new full parent session rather than a subagent: its card opens and submits `prompt` as the first message. Reach for it when the work is the user's to run in parallel, not a step of this turn. `title` labels the card.";
+
+pub(crate) fn new_session_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "Task to start."},
+            "title": {"type": "string", "description": "Short title."}
+        },
+        "required": ["prompt"]
+    })
+}
+
 impl Tool for NewSession {
     fn name(&self) -> &str {
         "session_new"
     }
 
     fn description(&self) -> &str {
-        "Create a full Yi session, not a subagent; its card opens and submits the prompt."
+        "Create a full Yi session, not a subagent; its card opens and submits the prompt. Guide: read(\"yi://tools/session_new\")."
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string", "description": "Task to start."},
-                "title": {"type": "string", "description": "Short title."}
-            },
-            "required": ["prompt"]
-        })
+        new_session_schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {
@@ -347,37 +367,47 @@ fn offered_tasks(input: &Map<String, Value>) -> Result<Vec<Value>, String> {
         .collect()
 }
 
+pub(crate) const OFFER_GUIDE: &str = "Offer one to three tasks to the user and end the turn: each row carries a Do here and a Start in a new parent row. `tasks` is the list, best first, each with `title`, the self-contained `prompt` a new parent would start from, and a one-line `why`. Use it when the next work is the user's choice.";
+
+pub(crate) fn offer_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": OFFER_LIMIT,
+                "description": "One to three tasks, best first",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "Short task title"},
+                        "prompt": {"type": "string", "description": "The self-contained task"},
+                        "why": {"type": "string", "description": "One line: why this task"}
+                    },
+                    "required": ["title", "prompt"]
+                }
+            }
+        },
+        "required": ["tasks"]
+    })
+}
+
 impl Tool for Offer {
     fn name(&self) -> &str {
         "offer"
     }
 
     fn description(&self) -> &str {
-        "Offer one to three tasks to the user; each row chooses do here or start a new parent session."
+        "Offer one to three tasks to the user; each row chooses do here or start a new parent session. Guide: read(\"yi://tools/offer\")."
     }
 
     fn schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "tasks": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": OFFER_LIMIT,
-                    "description": "One to three tasks, best first",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "title": {"type": "string", "description": "Short task title"},
-                            "prompt": {"type": "string", "description": "The self-contained task"},
-                            "why": {"type": "string", "description": "One line: why this task"}
-                        },
-                        "required": ["title", "prompt"]
-                    }
-                }
-            },
-            "required": ["tasks"]
-        })
+        offer_schema()
+    }
+
+    fn table_schema(&self) -> Value {
+        yi_tools::shape_only(&self.schema())
     }
 
     fn kind(&self) -> ToolKind {

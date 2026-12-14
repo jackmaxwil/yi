@@ -26,7 +26,8 @@ env:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # One runner answers `release`, with the memory the Mac's fat-LTO link needs (the infra repository).
+    runs-on: release
     permissions:
       contents: write
     timeout-minutes: 180
@@ -48,6 +49,7 @@ jobs:
           git fetch -q --tags origin
           commit=$(git rev-parse -q --verify "refs/tags/v$version^{commit}" || git rev-parse HEAD)
           echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "RELEASE_MISSING=$RUNNER_TEMP/missing" >> "$GITHUB_ENV"
           (umask 077 && printf 'Authorization: token %s\n' "$FORGEJO_TOKEN" > "$RUNNER_TEMP/forge-auth" \
             && printf 'Authorization: Bearer %s\n' "$MIRROR_TOKEN" > "$RUNNER_TEMP/github-auth")
           released() {
@@ -145,3 +147,36 @@ jobs:
           tagged = [r for r in json.load(sys.stdin) if r["tag_name"].startswith("v")]
           print(" ".join(str(r["id"]) for r in tagged[7:]))')
           for id in $old; do curl -fsS -X DELETE -H @"$RUNNER_TEMP/forge-auth" "$FORGE_RELEASES/$id"; echo "deleted release $id"; done
+      - name: every target shipped
+        run: |
+          if [ -s "$RELEASE_MISSING" ]; then
+            echo "published without: $(sort -u "$RELEASE_MISSING" | tr '\n' ' ')"
+            exit 1
+          fi
+  # Its own job, so a release job that timed out or lost its container is reported too.
+  alert:
+    needs: release
+    if: always() && needs.release.result != 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: https://git.example.invalid/the image registry/actions-checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: an issue, or a comment on the open one
+        env:
+          FORGEJO_API_URL: ${{ github.api_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+          RESULT: ${{ needs.release.result }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from catalog_drift import upsert_issue
+          upsert_issue(f"The nightly release ended in {os.environ['RESULT']}: {os.environ['RUN_URL']}",
+                       title="Nightly release failed", assignees=["jack"])
+          PY

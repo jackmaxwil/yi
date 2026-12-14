@@ -12,9 +12,11 @@
 # run reads this head's copy, but intake denies `.forgejo/`, so an imported head is main's copy.
 name: pr
 
-# The merge queue's candidate runs this gate from candidate.yml, on a runner of its own.
+# The merge queue's candidate runs this gate from candidate.yml, on a runner of its own. `edited` is what reruns every lane
+# when `just pr ready` takes `WIP: ` off; the forge's edit event carries no `changes`, so a body edit reruns the gate too.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 # A newer push to the same PR supersedes the old run; the old one would only
 # hold runners the queue needs (59 of 451 runs kept going after a newer push).
@@ -33,6 +35,10 @@ env:
   # Incident: upload-artifact runs on Node, which ignores the system store, and failed every
   # chunk with "unable to get local issuer certificate" against the forge's internal CA.
   NODE_EXTRA_CA_CERTS: /etc/ssl/certs/buildhost-root-ca.pem
+  # A pull request's base branch, which scripts/lane_scope.py judges its lanes against; a push has none, so every lane runs.
+  PR_BASE: ${{ github.base_ref }}
+  # A draft (a `WIP: ` title) runs lint and guardrails only; scripts/lane_scope.py holds test and desktop until it is ready.
+  PR_DRAFT: ${{ github.event.pull_request.draft }}
 
 permissions:
   contents: read
@@ -45,7 +51,8 @@ jobs:
     # — that the gate regenerated nothing — into each lane, so splitting the
     # run does not drop it. The rules stay in the justfile (D84); this file
     # only says which lane on which runner. `desktop` is the fourth: the app's own
-    # workspace, which `just check` leaves out and which skips itself on a branch that never touched it.
+    # workspace, which `just check` leaves out. A lane this PR gives nothing to judge (scripts/lane_scope.py)
+    # passes in seconds, still a status the protection rule reads; candidate.yml runs lint and test on every merged result.
     # The label hold: an external PR's code runs only after the owner's `run-ci`, on the
     # disposable `external` runner. Without that runner the job queues and never executes.
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'external') || contains(github.event.pull_request.labels.*.name, 'run-ci') }}
@@ -64,16 +71,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Incident: every PR ran all four lanes, though 32 of 119 changed nothing the root workspace builds or tests and 70 nothing
+      # the app builds from. Read before the toolchain and the cache restore a skipped lane never needs; any word but skip runs.
+      - id: scope
+        run: echo "lane=$("$(scripts/py.sh)" scripts/lane_scope.py ${{ matrix.lane }})" >> "$GITHUB_OUTPUT"
       # The image ships just, codespell, uv, cargo-deny, cargo-machete and
       # cargo-nextest, so taiki-e/install-action and the pipx/uv bootstrap the
       # GitHub file carries are both gone. `rustup show` stays: it prints — and
       # installs — whatever rust-toolchain.toml pins, which is the one thing
       # the image can go stale on.
-      - run: rustup show
+      - if: steps.scope.outputs.lane != 'skip'
+        run: rustup show
       # The runner's cache server is on, so rust-cache works here as it does on
       # GitHub: one key per lane, and postmerge's `warm` job saves every lane's
       # key on main, which is what a branch's first push inherits.
-      - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - if: steps.scope.outputs.lane != 'skip'
+        uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         # Incident: built cold, the desktop lane took 12 to 22 minutes a run, the longest lane on the gate and the candidate.
         with:
           shared-key: ${{ matrix.lane }}
@@ -90,7 +103,8 @@ jobs:
         run: |
           uv tool install "git-filter-repo==$(cat scripts/mirror/filter-repo.version)"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: just lane ${{ matrix.lane }}
+      - if: steps.scope.outputs.lane != 'skip'
+        run: just lane ${{ matrix.lane }}
       # A failing test keeps a copy of its scratch dir under target/tmp/failed, and every console
       # drive run its frames under target/tmp/drive.
       - uses: https://git.example.invalid/the image registry/actions-upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5
@@ -102,6 +116,32 @@ jobs:
             target/tmp/drive/
           if-no-files-found: ignore
           retention-days: 7
+
+  # A held lane skips its steps and so reports success, which on a draft would claim tests that never ran. After the gate,
+  # this sets the held lanes' contexts back to pending, so a draft never reads green on them; leaving draft reruns them.
+  hold:
+    needs: gate
+    if: ${{ always() && github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'external') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          FORGEJO_API_URL: ${{ github.api_url }}
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = f"{os.environ['FORGEJO_API_URL']}/repos/{os.environ['FORGEJO_REPOSITORY']}/statuses/{os.environ['HEAD_SHA']}"
+          for lane in ("test", "desktop"):
+              body = {"context": f"pr / gate ({lane}) (pull_request)", "state": "pending",
+                      "description": "a draft: runs when the title loses WIP:"}
+              req = urllib.request.Request(url, json.dumps(body).encode(), method="POST", headers={
+                  "Authorization": f"token {os.environ['FORGEJO_TOKEN']}", "Content-Type": "application/json"})
+              urllib.request.urlopen(req, timeout=30).read()
+              print(f"{body['context']}: pending until the pull request leaves draft")
+          EOF
 
   # Title and body, and only CI can see either: neither exists in the tree the
   # local hook scans, and the body's rule asks the forge whether the issue it
@@ -168,7 +208,8 @@ jobs:
     # Advisory and paid, and 19% of yi's PR runner time: it runs when the PR
     # carries the `live` label at push time (label, then push or re-run).
     # Never on an external PR: the design's table lists live as a job contributor code gets.
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'live') && !contains(github.event.pull_request.labels.*.name, 'external')
+    # Never on an edit: a title or body edit pays for no new live run.
+    if: github.event_name == 'pull_request' && github.event.action != 'edited' && contains(github.event.pull_request.labels.*.name, 'live') && !contains(github.event.pull_request.labels.*.name, 'external')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -379,4 +379,22 @@ impl<B: Backend + std::io::Write> Terminal<B> {
         self.set_viewport_area(area);
         Ok(())
     }
+
+    /// The transcript above the viewport belongs to a branch that no longer exists and sits in
+    /// scrollback no repaint reaches, so the scrollback goes and the viewport re-anchors.
+    pub(crate) fn clear_screen(&mut self) {
+        // The screen is cleared through the backend so the headless screen clears too; only the
+        // scrollback erase (`ESC[3J`) has no backend call.
+        let _ = self.backend.clear();
+        let _ = self.backend.write_all(b"\x1b[3J");
+        let _ = self.backend.set_cursor_position(Position::ORIGIN);
+        let _ = std::io::Write::flush(&mut self.backend);
+        let area = Rect {
+            x: 0,
+            y: 0,
+            ..self.viewport_area
+        };
+        self.set_viewport_area(area);
+        self.invalidate_viewport();
+    }
 }

@@ -4,7 +4,8 @@
 # Incident: on `ubuntu-latest` the candidate's 12-minute gate waited 60 minutes behind 37 PR runs, and Forgejo
 # evaluates `runs-on` with no `github` context, so pr.yml could not pick this lane by branch.
 
-# `name: pr` keeps the statuses the queue reads: `pr / gate (<lane>) (push)`.
+# `name: pr` keeps the statuses the queue reads: `pr / gate (<lane>) (push)`. A push carries no PR_BASE, so lint, guardrails
+# and test run on every merged result whatever a PR's own run skipped; desktop is judged against main, as `just desktop` is.
 name: pr
 
 on:
@@ -26,6 +27,10 @@ env:
   # Incident: upload-artifact runs on Node, which ignores the system store, and failed every
   # chunk with "unable to get local issuer certificate" against the forge's internal CA.
   NODE_EXTRA_CA_CERTS: /etc/ssl/certs/buildhost-root-ca.pem
+  # A pull request's base branch, which scripts/lane_scope.py judges its lanes against; a push has none, so every lane runs.
+  PR_BASE: ${{ github.base_ref }}
+  # A draft (a `WIP: ` title) runs lint and guardrails only; scripts/lane_scope.py holds test and desktop until it is ready.
+  PR_DRAFT: ${{ github.event.pull_request.draft }}
 
 permissions:
   contents: read
@@ -47,16 +52,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Incident: every PR ran all four lanes, though 32 of 119 changed nothing the root workspace builds or tests and 70 nothing
+      # the app builds from. Read before the toolchain and the cache restore a skipped lane never needs; any word but skip runs.
+      - id: scope
+        run: echo "lane=$("$(scripts/py.sh)" scripts/lane_scope.py ${{ matrix.lane }})" >> "$GITHUB_OUTPUT"
       # The image ships just, codespell, uv, cargo-deny, cargo-machete and
       # cargo-nextest, so taiki-e/install-action and the pipx/uv bootstrap the
       # GitHub file carries are both gone. `rustup show` stays: it prints — and
       # installs — whatever rust-toolchain.toml pins, which is the one thing
       # the image can go stale on.
-      - run: rustup show
+      - if: steps.scope.outputs.lane != 'skip'
+        run: rustup show
       # The runner's cache server is on, so rust-cache works here as it does on
       # GitHub: one key per lane, and postmerge's `warm` job saves every lane's
       # key on main, which is what a branch's first push inherits.
-      - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - if: steps.scope.outputs.lane != 'skip'
+        uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         # Incident: built cold, the desktop lane took 12 to 22 minutes a run, the longest lane on the gate and the candidate.
         with:
           shared-key: ${{ matrix.lane }}
@@ -73,7 +84,8 @@ jobs:
         run: |
           uv tool install "git-filter-repo==$(cat scripts/mirror/filter-repo.version)"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: just lane ${{ matrix.lane }}
+      - if: steps.scope.outputs.lane != 'skip'
+        run: just lane ${{ matrix.lane }}
       # A failing test keeps a copy of its scratch dir under target/tmp/failed, and every console
       # drive run its frames under target/tmp/drive.
       - uses: https://git.example.invalid/the image registry/actions-upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5

@@ -95,6 +95,42 @@ fn asked_for(lines: &Rc<RefCell<Vec<String>>>, method: &str, child: &str) -> usi
     mine.count()
 }
 
+/// Whether the reducer holds the whole of a child's branch.
+fn whole(runtime: &Runtime<Win>, recording: &str, child: &str) -> Result<bool, Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let thread = hub
+        .model
+        .wire
+        .threads
+        .get(&made(recording)?)
+        .ok_or("no thread")?;
+    let agent = thread
+        .agents
+        .iter()
+        .find(|agent| agent.id.as_str() == child);
+    Ok(agent.is_some_and(|agent| agent.transcript.fresh.whole))
+}
+
+/// Closes the child's pane and opens it again from its agent's address: a new pane, same child.
+fn reopen(runtime: &mut Runtime<Win>, recording: &str, agent: &str) -> Check {
+    let address = yd_core::reduce::step::commands::child_address;
+    let about = address(&made(recording)?, &yd_core::ids::AgentId::new(agent))?;
+    let pane = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let mut bound = hub.model.grid.panes.iter();
+        let bound = bound.find(|pane| pane.thing.as_ref() == Some(&about));
+        bound.map(|pane| pane.id).ok_or("no pane about the child")?
+    };
+    runtime.update(move |win, tx| act(win, tx, Act::Close(pane)));
+    rest(runtime);
+    let target = Target::Thing(about);
+    runtime.update(move |win, tx| {
+        yd_ui::menu::command_box::run(win, tx, Run::new(OPEN).on(target.clone()));
+    });
+    rest(runtime);
+    Ok(())
+}
+
 #[test]
 fn a_child_row_in_the_agents_pane_opens_its_own_chat_beside_the_parents() -> Check {
     let mut runtime = window(STOPPED, 129)?;
@@ -113,7 +149,7 @@ fn a_child_row_in_the_agents_pane_opens_its_own_chat_beside_the_parents() -> Che
     assert_eq!(
         asked_for(&sent, "_yi/child_replay", SLEEPER),
         1,
-        "its turns asked for"
+        "its turns asked for: the reducer held only what streamed live"
     );
     let (px, _) = centre(&runtime, &format!("{parent}.conversation"))?;
     let (cx, _) = centre(&runtime, &format!("{child}.conversation"))?;
@@ -130,6 +166,16 @@ fn a_child_row_in_the_agents_pane_opens_its_own_chat_beside_the_parents() -> Che
         bound(&runtime)?,
         1,
         "asked again, the open pane comes forward"
+    );
+    assert!(
+        whole(&runtime, STOPPED, SLEEPER)?,
+        "its branch is whole now"
+    );
+    reopen(&mut runtime, STOPPED, SLEEPER)?;
+    assert_eq!(
+        asked_for(&sent, "_yi/child_replay", SLEEPER),
+        1,
+        "opened again, a branch the reducer holds is no second transfer"
     );
     Ok(())
 }
@@ -344,10 +390,20 @@ fn a_restart_reopens_a_childs_pane_and_asks_for_its_turns_again() -> Check {
         child,
         "the same pane, bound to the same child"
     );
-    let header = row_text(&again.elements(), &format!("{child}.child"))?;
-    assert!(header.contains("sleeper"), "{header:?}");
-    let replays = asked_for(&sent, "_yi/child_replay", SLEEPER);
-    assert_eq!(replays, 1, "its turns asked for again");
+    assert_eq!(
+        asked_for(&sent, "_yi/child_replay", SLEEPER),
+        1,
+        "a window that holds no branch asks for it once"
+    );
+    assert!(!whole(&again, STOPPED, SLEEPER)?, "it held nothing of it");
+    feed(&mut again, STOPPED, 129, 141);
+    assert!(whole(&again, STOPPED, SLEEPER)?, "its replay made it whole");
+    reopen(&mut again, STOPPED, SLEEPER)?;
+    assert_eq!(
+        asked_for(&sent, "_yi/child_replay", SLEEPER),
+        1,
+        "opened again, the branch it holds is no second transfer"
+    );
     let _ = std::fs::remove_file(&file);
     Ok(())
 }
