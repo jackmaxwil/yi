@@ -100,7 +100,7 @@ fn engine_of(payload: &Map<String, Value>) -> Result<BrowserEngine, String> {
 
 /// The engine's program: the pinned one, installed on first use. Invariant: a cell never names
 /// the program, since the host starts it outside the cell's sandbox.
-fn program(engine: BrowserEngine, home: &std::path::Path) -> Result<PathBuf, String> {
+pub(crate) fn program(engine: BrowserEngine, home: &std::path::Path) -> Result<PathBuf, String> {
     let pinned = match engine {
         BrowserEngine::Moli => crate::plugin::ENGINE.program(home),
         BrowserEngine::Chrome => {
@@ -114,21 +114,24 @@ fn program(engine: BrowserEngine, home: &std::path::Path) -> Result<PathBuf, Str
     yi_browser::add_pinned(&yi, engine)
 }
 
+/// Whether `text` is, or holds, the address of a local file.
+pub(crate) fn names_file(text: &str) -> bool {
+    let text = text.trim_start().to_ascii_lowercase();
+    text.starts_with("file:") || text.contains("file://")
+}
+
 /// Invariant: the engine runs outside the cell's sandbox, so no address a cell sends may name a
 /// local file; the host would read it past the sandbox's read denials.
 fn refuse_files(value: &Value) -> Result<(), String> {
     match value {
-        Value::String(text) => {
-            let text = text.trim_start().to_ascii_lowercase();
-            match text.starts_with("file:") || text.contains("file://") {
-                true => Err(
-                    "browser: a `file:` address is refused, as the engine reads it outside \
+        Value::String(text) => match names_file(text) {
+            true => Err(
+                "browser: a `file:` address is refused, as the engine reads it outside \
                      this cell's sandbox; serve the folder from a cell on 127.0.0.1 and open that"
-                        .to_owned(),
-                ),
-                false => Ok(()),
-            }
-        }
+                    .to_owned(),
+            ),
+            false => Ok(()),
+        },
         Value::Array(items) => items.iter().try_for_each(refuse_files),
         Value::Object(fields) => fields.values().try_for_each(refuse_files),
         _ => Ok(()),

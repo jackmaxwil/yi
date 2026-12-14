@@ -114,6 +114,17 @@ impl Asker {
 }
 
 impl Asker {
+    /// Queues one notification: no answer comes, so none is waited for.
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), Refusal> {
+        let line = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        let request = Request {
+            id: None,
+            line: line.to_string(),
+        };
+        let sent = self.out.try_send(Out::Send(request));
+        sent.map_err(|_| Refusal::Unsent)
+    }
+
     /// Every later notification of `method`, its params; dropping the receiver stops it.
     pub fn hear(&self, method: &str) -> Receiver<Value> {
         let (slot, heard) = sync_channel(HEARD);

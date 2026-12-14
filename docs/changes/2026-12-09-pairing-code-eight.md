@@ -1,4 +1,6 @@
 ---
+version: 0.1497.0
+decisions: D888
 issue: Closes #2851
 growth: +878 SPAKE2 before the pairing handshake, the guess cap counted at SPAKE2 messages, the host's refusals, the daemon waiting again under the code's remaining life, the 5 s limit before message 1, and their tests in pair.rs and daemon/peer.rs (about 600 of the lines), of which the stalling-host stream is about 70; weighed for deletion: that stream (kept, without it no test isolates the joiner's own time limit) and the PBKDF2 step with its constants and dev-profile override (deleted)
 raise: crate acp +925, crate types +14, crate runtime +5, tests +661, comments +32

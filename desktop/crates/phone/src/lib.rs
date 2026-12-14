@@ -7,4 +7,5 @@ pub mod cache;
 pub mod hosts;
 pub mod link;
 pub mod root;
+pub mod scenes;
 pub mod start;
