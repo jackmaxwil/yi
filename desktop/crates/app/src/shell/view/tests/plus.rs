@@ -35,9 +35,14 @@ fn rect(runtime: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
     Ok(found.rect)
 }
 
-/// Opens the plus menu in `pane`'s composer and picks `id` from it.
+/// Opens the plus menu in `pane`'s composer and picks `id` from it, through its setting's own
+/// list when it has one (`view=reasoning` under `go.view`).
 fn pick(runtime: &mut Runtime<Win>, pane: &str, id: &str) -> Check {
     tap(runtime, &format!("{pane}.composer.plus"))?;
+    if let Some((which, _)) = id.split_once('=') {
+        runtime.resolve_popup(Some(&format!("go.{which}")))?;
+        rest(runtime);
+    }
     let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
     menu.find(id)
         .ok_or_else(|| format!("the menu has no {id}"))?;
@@ -69,32 +74,56 @@ fn the_row_holds_the_plus_the_box_and_send_and_the_menu_names_the_model() -> Che
         .map(|item| item.title().to_owned());
     assert_eq!(
         model.as_deref(),
-        Some("Model · DeepSeek V4.1 Flash · minimal")
+        Some("Model · DeepSeek V4.1 Flash · minimal ›")
     );
     Ok(())
 }
 
+/// Dies with a phone's plus menu listing every mode and view: each setting is one row saying
+/// what is in force, its choices a list of their own.
 #[test]
 fn the_plus_menu_offers_attach_the_modes_and_the_views_and_a_pick_sets_the_mode() -> Check {
     let mut runtime = composer()?;
     let lines = sent(&runtime)?;
     tap(&mut runtime, PLUS)?;
     let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
-    for id in [
-        "attach.image",
-        "attach.file",
-        "mode=ask",
-        "mode=auto",
-        "view=reasoning",
-    ] {
-        assert!(menu.find(id).is_some_and(|item| !item.is_checked()), "{id}");
-    }
-    for id in ["mode=yolo", "view=compact"] {
+    let said = |id: &str| menu.find(id).map(|item| item.title().to_owned());
+    assert!(said("attach.image").is_some() && said("attach.file").is_some());
+    assert_eq!(said("go.view").as_deref(), Some("View · Compact ›"));
+    assert_eq!(said("go.mode").as_deref(), Some("Permissions · yolo ›"));
+    assert!(
+        menu.find("mode=ask").is_none(),
+        "the modes are a list of their own"
+    );
+    runtime.resolve_popup(Some("go.view"))?;
+    rest(&mut runtime);
+    let views = runtime.popup_menu().ok_or("View opened no list")?;
+    assert!(
+        views
+            .find("view=reasoning")
+            .is_some_and(|item| !item.is_checked())
+    );
+    assert!(
+        views
+            .find("view=compact")
+            .is_some_and(|item| item.is_checked())
+    );
+    runtime.resolve_popup(Some("back"))?;
+    rest(&mut runtime);
+    runtime.resolve_popup(Some("go.mode"))?;
+    rest(&mut runtime);
+    let modes = runtime.popup_menu().ok_or("Permissions opened no list")?;
+    for id in ["mode=ask", "mode=auto"] {
         assert!(
-            menu.find(id).is_some_and(|item| item.is_checked()),
-            "{id} is the one picked"
+            modes.find(id).is_some_and(|item| !item.is_checked()),
+            "{id}"
         );
     }
+    assert!(
+        modes
+            .find("mode=yolo")
+            .is_some_and(|item| item.is_checked())
+    );
     runtime.resolve_popup(Some("mode=ask"))?;
     rest(&mut runtime);
     let sets: Vec<String> = (lines.borrow().iter())
