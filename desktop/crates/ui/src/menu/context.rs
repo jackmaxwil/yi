@@ -38,7 +38,7 @@ use crate::pane::{Scene, Stage};
 use crate::shown;
 use crate::theme::look::{BODY, CODE, LABEL, META, colour};
 use crate::theme::scale::{
-    HIT, HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU,
+    HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU,
 };
 use crate::win::{Hub, Win, dispatch};
 
@@ -193,7 +193,7 @@ fn pinned(hub: &Hub, thing: &Thing) -> bool {
 /// The words at an item's right: its key, its own words, or the turn that wrote the thing.
 fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
     // A finger's theme has no keys to press: a phone shows no chord, only a submenu's `›`.
-    let touch = HIT.of(&hub.model.tokens) > 0.0;
+    let touch = crate::theme::scale::touch(&hub.model.tokens);
     match item.hint {
         Hint::None => None,
         Hint::Said(words) if touch && words != "›" => None,
@@ -448,7 +448,7 @@ impl Drawn<'_> {
                 .child(line.wrap())
         });
         // The footer names ⌥ and a system menu, which a phone has neither of.
-        let keys = HIT.of(tokens) <= 0.0;
+        let keys = !crate::theme::scale::touch(tokens);
         let footer = text(FOOTER).font(META).color(colour(tokens.faint)).wrap();
         let footer = keys.then(|| col().w_full().px(8.0).pt(4.0).pb(3.0).child(footer));
         card.children(said).children(footer)
