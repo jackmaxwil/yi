@@ -1,4 +1,6 @@
 ---
+version: 0.1492.0
+decisions: D885
 issue: Closes #2995
 growth: +233 the daemon's `/pin` verb and the one `set_pin` both pin calls share, the solo `/pin` client and the pin-ordered `/sessions` listing in yi-runtime (the ledger reader moved there from yi-acp, not copied), the palette's pin key and the sidebar and palette marks in the console, and their in-file tests; weighed for deletion: a second pin store in the session file (a new noun beside the ledger, cut), a solo fallback that writes the ledger itself with no daemon (cut, the daemon owns the file), and a rail mark (cut, the rail lists pins first already)
 raise: tests +219, comments +8, crate acp +43, crate console +23, crate runtime +166, crate tui +1, crate types +3
