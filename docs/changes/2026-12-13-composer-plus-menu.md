@@ -1,4 +1,5 @@
 ---
+version: 0.1495.0
 issue: Closes #2961
 cut: desktop/crates/panes/src/chat/composer.rs | .children(mode.map(|chip| chip.shrink().min_w(HIT.of(self.tokens)))) | the owner, 2026-12-13: the permission mode is a section of the plus menu, not a chip in the pane-size row
 cut: none desktop/crates/app/src/shell/view/scenes.rs

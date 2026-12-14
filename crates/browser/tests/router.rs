@@ -258,3 +258,64 @@ fn a_frozen_page_stops_its_screencast_until_thawed() -> Result<(), Box<dyn std::
     );
     Ok(())
 }
+
+fn answer(id: &Value, result: Value) -> Result<CdpMessage, serde_json::Error> {
+    serde_json::from_value(serde_json::json!({"id": id, "result": result}))
+}
+
+/// Dies with a gated page sent somewhere before the engine has said it pauses requests, or
+/// loading at all on an engine that refuses to: the first requests would leave unjudged.
+#[test]
+fn a_gated_page_is_ready_only_once_the_engine_pauses_requests()
+-> Result<(), Box<dyn std::error::Error>> {
+    let attached = |gated: bool| -> Result<(Router, Vec<Value>), Box<dyn std::error::Error>> {
+        let mut router = Router::new(FIRST, (64, 48), 1);
+        if gated {
+            router.gate();
+        }
+        let target = sent(&mut router)?;
+        let id = target
+            .first()
+            .map(|call| call["id"].clone())
+            .unwrap_or_default();
+        router.feed(answer(&id, serde_json::json!({"targetId": "T"}))?);
+        let attach = sent(&mut router)?;
+        let id = attach
+            .first()
+            .map(|call| call["id"].clone())
+            .unwrap_or_default();
+        router.feed(answer(&id, serde_json::json!({"sessionId": "S"}))?);
+        let calls = sent(&mut router)?;
+        Ok((router, calls))
+    };
+    let (plain, calls) = attached(false)?;
+    assert!(plain.ready(), "an ungated page waits for nothing");
+    assert!(!calls.iter().any(|call| call["method"] == "Fetch.enable"));
+    let (mut router, calls) = attached(true)?;
+    let pause = calls.iter().find(|call| call["method"] == "Fetch.enable");
+    let pause = pause.ok_or("a gated page asked for no pause")?;
+    let every = serde_json::json!([{"urlPattern": "*", "requestStage": "Request"}]);
+    assert_eq!(pause["params"]["patterns"], every);
+    assert!(
+        router.attached() && !router.ready(),
+        "ready before the engine answered"
+    );
+    router.feed(answer(&pause["id"], serde_json::json!({}))?);
+    assert!(router.ready());
+    let (mut refused, calls) = attached(true)?;
+    let pause = calls.iter().find(|call| call["method"] == "Fetch.enable");
+    let id = pause.map(|call| call["id"].clone()).unwrap_or_default();
+    let no: CdpMessage = serde_json::from_value(
+        serde_json::json!({"id": id, "error": {"code": -32601, "message": "no such method"}}),
+    )?;
+    let failed = refused.feed(no);
+    assert_eq!(
+        failed,
+        Some(Update::Failed("Fetch.enable: no such method".to_owned()))
+    );
+    assert!(
+        !refused.ready(),
+        "an engine that will not pause is never ready"
+    );
+    Ok(())
+}

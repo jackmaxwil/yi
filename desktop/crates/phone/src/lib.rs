@@ -5,4 +5,5 @@
 
 pub mod cache;
 pub mod root;
+pub mod scenes;
 pub mod start;

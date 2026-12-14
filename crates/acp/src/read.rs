@@ -4,6 +4,8 @@ use serde_json::Value;
 
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
 
+pub(crate) mod page;
+
 impl AcpState {
     /// `_yi/read`: one address through the session's own resolver and permission broker, judged
     /// as the model's `read` is; answered from a blocking task, since an ask waits for its answer.

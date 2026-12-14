@@ -35,7 +35,6 @@ fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Chec
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
-    phone.press("shell.new")?;
     assert!(has(&phone, HOST_FOLDER), "a field for a folder on the host");
     assert!(!has(&phone, PROJECT), "no folder is known, so no chip");
 
@@ -119,7 +118,6 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
-    phone.press("shell.new")?;
     phone.press(".composer.input")?;
     phone.runtime.key(KeyEvent::from(Key::Escape));
     phone.frame();

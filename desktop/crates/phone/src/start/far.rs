@@ -3,6 +3,7 @@
 
 mod diff;
 mod host;
+mod page;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -10,14 +11,14 @@ mod walk;
 
 pub use terminal::{ATTACH_EVERY, ENDED_ROW, NEW_ROW, terminal};
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Component, Path};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, FeedStatus, SourceCmd};
+use yd_core::feed::{CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, FeedStatus, SourceCmd, WEB};
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::pane::PaneKind;
@@ -27,6 +28,7 @@ use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{BRANCH_DIFF, BranchDiff, READ};
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
+use yd_ui::screen::surface::Screen;
 
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
 /// pieces the model would see it in.
@@ -48,6 +50,7 @@ pub fn source(feed: FeedId) -> Option<Source> {
         CONTAINERS => Some(host::containers),
         DAEMONS => Some(host::daemons),
         LOGS => Some(host::logs),
+        feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
 }
@@ -65,6 +68,8 @@ pub struct Host {
     asker: Asker,
     name: String,
     session: Arc<Mutex<Option<ThreadId>>>,
+    /// The screen each page feed's frames are drawn to, named before its source starts.
+    screens: Arc<Mutex<HashMap<FeedId, Screen>>>,
 }
 
 impl Host {
@@ -74,7 +79,19 @@ impl Host {
             asker,
             name,
             session: Arc::default(),
+            screens: Arc::default(),
         }
+    }
+
+    /// Names the screen the page of `feed` is drawn to.
+    pub fn show(&self, feed: FeedId, screen: Screen) {
+        let mut screens = self.screens.lock().unwrap_or_else(PoisonError::into_inner);
+        screens.insert(feed, screen);
+    }
+
+    fn screen(&self, feed: FeedId) -> Option<Screen> {
+        let screens = self.screens.lock().unwrap_or_else(PoisonError::into_inner);
+        screens.get(&feed).cloned()
     }
 
     pub fn name(&self) -> &str {
