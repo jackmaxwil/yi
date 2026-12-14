@@ -963,6 +963,7 @@ daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
+todo tool + loop coupling | `plan_panel::a_dropped_step_is_never_drawn` (T0)
 daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served` (T2)
 console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
 TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
