@@ -231,8 +231,18 @@ impl Phone {
     }
 }
 
-/// Presses the middle of the one element on screen whose key ends with `end`, then draws.
+/// Presses the middle of the element keyed `…end`, scrolled into view first as a finger scrolls
+/// to it: a tile pushed below the bar was pressed through the bar and opened nothing.
 pub(crate) fn press(runtime: &mut Runtime<Win>, end: &str) -> Check {
+    let shown = runtime.elements();
+    let mut found = shown.iter().filter(|e| !e.exiting);
+    let key = found.find_map(|e| e.key.clone().filter(|key| key.ends_with(end)));
+    if let Some(key) = key {
+        let reveal = rune::accesskit::Action::ScrollIntoView;
+        runtime.accessibility_action(&key, reveal, None);
+        runtime.update(|_, _| {});
+        runtime.frame(1.0 / 60.0);
+    }
     let [x, y, w, h] = place(runtime, end)?;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     runtime.pointer_down(x, y);
