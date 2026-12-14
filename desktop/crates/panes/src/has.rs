@@ -79,23 +79,28 @@ fn one(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
 
 /// The reasons [`lacks`] gives, in the order a list of every panel says them.
 pub const LACKS: [&str; 3] = [
-    "The host does not send these yet",
+    "Needs the Mac app",
     "These run beside the editor on a Mac",
     "These are scripting on a Mac",
 ];
 
 /// Why a client with no source of its own has nothing of `kind`, for the kinds whose data a
-/// host must send or that only run on a Mac. None for a kind the wire already feeds.
-pub fn lacks(kind: PaneKind) -> Option<&'static str> {
+/// host must send and does not ([`yd_core::reduce::state::Wire::served`]) or that only run on a
+/// Mac. None for a kind the wire or the host already feeds.
+pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
     use PaneKind::*;
     let [host, editor, scripting] = LACKS;
+    let served = hub.model.wire.served.as_ref();
     match kind {
         Files | Code | Changes | Logs | Containers | Daemons | Web | Design | Report | Remote
-        | Vms | Assets => Some(host),
+        | Vms | Assets | Hosts => match served {
+            Some(served) if served.contains(&kind) => None,
+            _ => Some(host),
+        },
         LanguageServers | Debugger => Some(editor),
         Plugins | PluginKit | Script => Some(scripting),
         // A shell starts on the host from any session, so Terminal is never wanting.
-        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Hosts | Terminal => None,
+        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Terminal => None,
     }
 }
 

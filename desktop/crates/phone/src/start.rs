@@ -139,6 +139,8 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     hub.set_inbox(inbox);
     let far = link.far();
     hub.model.wire.far.clone_from(&far);
+    let served = far::SERVED.iter().map(|(kind, _)| *kind);
+    hub.model.wire.served = Some(served.collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,

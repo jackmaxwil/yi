@@ -747,3 +747,15 @@ fn a_host_too_old_to_read_says_to_update_its_yi() -> Check {
     }
     Ok(())
 }
+
+/// Dies with a panel listed as served that no far source fills: All would offer a tile that only
+/// ever fails.
+#[test]
+fn every_panel_a_phone_says_its_host_serves_has_a_source() {
+    for (kind, feed) in super::SERVED {
+        assert!(
+            super::source(feed).is_some(),
+            "{kind:?} reads {feed:?}, which nothing fills"
+        );
+    }
+}

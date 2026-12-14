@@ -71,7 +71,7 @@ struct Look<'a> {
 /// Whether All lets a panel be opened here: it has something to show, or it needs nothing a
 /// host must send. A panel the host does not offer never takes a slot of the bar.
 fn offered(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
-    has::shows(hub, window, kind) || has::lacks(kind).is_none()
+    has::shows(hub, window, kind) || has::lacks(hub, kind).is_none()
 }
 
 /// Keeps `kind` among the bar's panels, in the app's settings file. A window whose app declares
@@ -684,7 +684,7 @@ fn all(look: &Look<'_>) -> El {
         .children(tiles);
     let empty: Vec<El> = rest
         .iter()
-        .filter(|kind| has::lacks(**kind).is_none())
+        .filter(|kind| has::lacks(look.hub, **kind).is_none())
         .map(|kind| quiet(look, *kind, true))
         .collect();
     if !rest.is_empty() {
@@ -695,7 +695,7 @@ fn all(look: &Look<'_>) -> El {
     for reason in has::LACKS {
         let lacking = rest
             .iter()
-            .filter(|kind| has::lacks(**kind) == Some(reason));
+            .filter(|kind| has::lacks(look.hub, **kind) == Some(reason));
         let items: Vec<El> = lacking.map(|kind| quiet(look, *kind, false)).collect();
         if items.is_empty() {
             continue;

@@ -58,6 +58,17 @@ pub fn source(feed: FeedId) -> Option<Source> {
     }
 }
 
+/// The panels the far sources fill, each with the feed it reads: Code reads through Files. A
+/// phone's All lists every other panel a host must send as one it lacks.
+pub const SERVED: [(PaneKind, FeedId); 6] = [
+    (PaneKind::Files, FILES),
+    (PaneKind::Code, FILES),
+    (PaneKind::Changes, CHANGES),
+    (PaneKind::Logs, LOGS),
+    (PaneKind::Containers, CONTAINERS),
+    (PaneKind::Daemons, DAEMONS),
+];
+
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
 pub const WATCHED: [(FeedId, PaneKind); 3] = [
     (LOGS, PaneKind::Logs),

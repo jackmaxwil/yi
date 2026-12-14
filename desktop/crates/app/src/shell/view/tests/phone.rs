@@ -179,7 +179,9 @@ fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Ch
         assert_eq!(tiles.contains(&IPython), cells, "{name}: a kernel cell");
         // A command the agent ran is on the wire with what it printed: the terminal shows that.
         assert_eq!(tiles.contains(&Terminal), ran, "{name}: a command run");
-        let fed = |kind: &&PaneKind| yd_panes::has::lacks(**kind).is_some() && **kind != Terminal;
+        let hub = runtime.state.hub.try_borrow()?;
+        let lacked = |kind: &&PaneKind| yd_panes::has::lacks(&hub, **kind).is_some();
+        let fed = |kind: &&PaneKind| lacked(kind) && **kind != Terminal;
         assert_eq!(tiles.iter().find(fed), None, "{name}: a tile no host feeds");
     }
     Ok(())
@@ -840,6 +842,45 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     assert!(
         ending(&runtime.elements(), ".groups").is_some(),
         "back is the list"
+    );
+    Ok(())
+}
+
+/// Dies with Changes and Code under "The host does not send these yet" on a phone whose host
+/// sends them, and with Hosts pressable though no host sends it: All groups a panel by what the
+/// host serves this app, and what it does not is under a plain heading.
+#[test]
+fn all_lists_as_missing_only_what_the_host_does_not_serve() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.wire.served = Some(vec![Files, Code, Changes]);
+        }
+    });
+    tap(&mut runtime, "narrow.bar.all")?;
+    let shown = runtime.elements();
+    let said = |slug: &str| {
+        let key = format!("narrow.all.{slug}");
+        by_key(&shown, &key)
+            .and_then(|e| e.label.clone())
+            .unwrap_or_default()
+    };
+    for slug in ["changes", "code"] {
+        assert!(
+            !said(slug).contains("not on this device"),
+            "{slug}: {}",
+            said(slug)
+        );
+    }
+    assert!(
+        said("hosts").contains("not on this device"),
+        "hosts: {}",
+        said("hosts")
+    );
+    let texts: Vec<&str> = shown.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert!(
+        texts.contains(&"Needs the Mac app"),
+        "the plain heading: {texts:?}"
     );
     Ok(())
 }
