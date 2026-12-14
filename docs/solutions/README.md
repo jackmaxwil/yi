@@ -859,5 +859,6 @@ edited by hand.
 - [D886](adr/d886.md) - the daemon is the one place that decides a person should be told a session waits
 - [D887](adr/d887.md) - Desktop depends on `crates/orb` by path, a third Yi crate beside...
 - [D888](adr/d888.md) - The pairing code is eight Crockford base32 characters (40 bits), shown...
+- [D889](adr/d889.md) - a paired device may watch and drive a browser page on the host
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.

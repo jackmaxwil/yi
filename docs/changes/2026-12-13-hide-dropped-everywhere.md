@@ -1,4 +1,5 @@
 ---
+version: 0.1498.0
 issue: Closes #2994
 ledger~: todo tool + loop coupling | ; the panel spends at most two rows on dropped steps, for five seconds after the list moved, then one count row naming `/plantree`; | ; the panel, `/plantree` and Desktop's side column draw no dropped step, and the panel's count leaves them out;
 cut: crates/tui/src/planpanel.rs | format!("[…] {shown} of {total} dropped · {cap} · /plantree"), | the owner does not want to see dropped todos, so there is no dropped row left to cap or count
