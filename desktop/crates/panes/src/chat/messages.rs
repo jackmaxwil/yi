@@ -1,9 +1,12 @@
 //! Streaming answers and the user's messages.
 
 use std::cell::RefCell;
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use crate::chat::pane::child::spawned;
+use crate::chat::pane::{chat_mut, toggle};
+use crate::chat::{notices, plan, tools, waits};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::Address;
@@ -18,16 +21,25 @@ use yd_ui::a11y;
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::theme::scale::{HIT, RADIUS_CARET};
-
-use crate::chat::pane::child::spawned;
-use crate::chat::pane::{chat_mut, toggle};
-use crate::chat::{notices, plan, tools, waits};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
 pub const MAX_CHARS: usize = 20_000;
 /// Messages of the open turn drawn; older ones are named in a notice.
 pub const MAX_SHOWN: usize = 200;
+/// The byte budget a pane starts with: past it the pane draws the tail of the thread and says so.
+pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// The bytes of drawn words one pane keeps. A newtype so a scene or a test can hold a pane to a
+/// budget of its own, and so the number is read from where it was decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget(pub usize);
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self(MAX_BYTES)
+    }
+}
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
@@ -126,6 +138,10 @@ pub struct Frame<'a> {
     /// An ask holds this thread up.
     pub held: bool,
     pub moving: bool,
+    /// The reader lifted this pane's byte budget: every turn of the thread is drawn here.
+    pub every: bool,
+    /// The bytes of drawn words this pane keeps before it draws the tail and says so.
+    pub budget: Budget,
     /// The theme's stamp, which a kept answer is drawn again under.
     pub stamp: u64,
     /// The names of the models met in this frame, each looked up once.
@@ -150,31 +166,137 @@ impl Frame<'_> {
         self.view.opens(thought) != self.steps.contains(id)
     }
 
+    /// The turns this pane draws, newest kept: the byte budget cuts whole turns off the front
+    /// and a row at the cut names what it let go.
     pub fn conversation(&self) -> Vec<El> {
-        let all = &self.transcript.messages;
         let turns = self.transcript.turns();
-        let (earlier, open) = match turns.split_last() {
-            Some((last, earlier)) => (earlier, Some(*last)),
-            None => (&[][..], None),
-        };
+        let cut = self.transcript.kept(&turns, self.budget.0);
         let mut out = Vec::new();
-        out.extend(earlier.iter().map(|turn| self.earlier(turn)));
-        let first = open.map_or(0, |turn| turn.first);
+        if cut > 0 {
+            let from = turns.get(cut).map_or(0, |turn| turn.first);
+            out.push(self.boundary(from, self.transcript.messages.len()));
+        }
+        let kept = match self.every {
+            true => 0,
+            false => cut,
+        };
+        let last = turns.len().saturating_sub(1);
+        for (at, turn) in turns.iter().enumerate().skip(kept) {
+            match at == last {
+                true => out.push(self.open_turn(Some(*turn))),
+                false => out.push(self.earlier(turn)),
+            }
+        }
+        if turns.is_empty() {
+            out.push(self.open_turn(None));
+        }
+        out
+    }
+
+    /// The byte budget's row: what this pane drew of the thread, and the one press that draws the
+    /// rest, or puts the budget back once the reader has it all.
+    fn boundary(&self, from: usize, total: usize) -> El {
+        let mib = MAX_BYTES / (1024 * 1024);
+        let words = match self.every {
+            true => format!(
+                "[…] every message drawn (MAX_BYTES, {mib} MiB lifted here); press to draw the newest only"
+            ),
+            false => format!(
+                "[…] {} of {total} messages drawn (MAX_BYTES, {mib} MiB); press to draw them all",
+                total.saturating_sub(from)
+            ),
+        };
+        let pane = self.pane;
+        let said = words.clone();
+        text(words)
+            .key(format!("{}.budget", self.key))
+            .font(META)
+            .color(colour(self.tokens.faint))
+            .wrap()
+            .cursor(Cursor::Pointer)
+            .label(said)
+            .on_press(move |win: &mut Win| {
+                chat_mut(win, pane, |chat| chat.every = !chat.every);
+            })
+    }
+
+    /// The turn being written, drawn as one growth stack so a streamed answer glides. Kept until
+    /// the freshness or the reader's own state moves, so a keystroke draws no message again.
+    fn open_turn(&self, turn: Option<Turn>) -> El {
+        let all = &self.transcript.messages;
+        let first = turn.map_or(0, |turn| turn.first);
         let shown = all.get(first..).unwrap_or_default();
         let skip = shown.len().saturating_sub(MAX_SHOWN);
-        let mut rows = Vec::new();
-        if skip > 0 {
-            rows.push(self.notice(&format!(
-                "[…] {MAX_SHOWN} of {} messages of this turn shown (newest); scroll the thread's history for the rest",
-                shown.len()
-            )));
+        let build = || {
+            let mut rows = Vec::new();
+            if skip > 0 {
+                rows.push(self.notice(&format!(
+                    "[…] {MAX_SHOWN} of {} messages of this turn shown (newest); scroll the thread's history for the rest",
+                    shown.len()
+                )));
+            }
+            self.range(turn, first..all.len(), skip, &mut rows);
+            rows.extend(spawned(self, None));
+            self.noted(turn.map_or(Millis(0), |turn| turn.started), &mut rows);
+            // Incident: wrapped in a column of their own, the rows were no growth rows, and a
+            // streamed answer drew its whole height on its first frame.
+            self.turn("open", rows).growth(GrowthSpec::default())
+        };
+        match self.edition() {
+            Some(version) => memo(format!("{}.messages", self.key), version, build),
+            None => build(),
         }
-        self.range(open, first..all.len(), skip, &mut rows);
-        rows.extend(spawned(self, None));
-        self.noted(open.map_or(Millis(0), |turn| turn.started), &mut rows);
-        // The open turn is a growth stack of its own, so an answer that streams in glides.
-        out.push(self.turn("open", rows).growth(GrowthSpec::default()));
-        out
+    }
+
+    /// What the kept rows were built from, hashed; none while a row holds a field or a clock.
+    /// Incident: the open turn's messages were read again on every keystroke.
+    fn edition(&self) -> Option<u64> {
+        let agents = &self.thread.agents;
+        let asking = agents
+            .iter()
+            .any(|agent| agent.ended().is_none() && agent.question().is_some());
+        if asking || self.asked.edit.is_some() || self.page.is_some() {
+            return None;
+        }
+        let mut hasher = DefaultHasher::new();
+        self.transcript.fresh.hash(&mut hasher);
+        (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
+        self.steps.hash(&mut hasher);
+        self.plans.hash(&mut hasher);
+        let live = self
+            .live
+            .as_ref()
+            .map(|(at, mime, body)| (*at, *mime, body));
+        live.hash(&mut hasher);
+        for note in &self.thread.notes {
+            (note.at.0, &note.text, note.asked).hash(&mut hasher);
+        }
+        let choices = self
+            .thread
+            .option("model")
+            .map(|option| option.options.as_slice());
+        for choice in choices.unwrap_or_default() {
+            (&choice.value, &choice.name).hash(&mut hasher);
+        }
+        let writing = self
+            .transcript
+            .messages
+            .last()
+            .is_some_and(|m| m.done.is_none());
+        let running = agents.iter().any(|agent| agent.ended().is_none());
+        (writing || running).then_some(self.now.0).hash(&mut hasher);
+        for agent in agents {
+            let facts = (
+                agent.id.as_str(),
+                agent.ended(),
+                agent.last_seen.0,
+                agent.gone,
+                agent.flagged.map(|at| at.0),
+                &agent.update.name,
+            );
+            facts.hash(&mut hasher);
+        }
+        Some(hasher.finish())
     }
 
     /// Incident: drawn open, two thousand earlier turns were built again on every keystroke,
@@ -815,11 +937,7 @@ pub(crate) fn thought(
     font: rune::TextStyle,
 ) -> Vec<El> {
     let (faint, held) = (colour(tokens.faint), key.to_owned());
-    let head = match open {
-        true => "Thought".to_owned(),
-        false => format!("Thought · {}", line(words, 160)),
-    };
-    let said = text(head).font(font).color(faint).truncate();
+    let said = (!open).then(|| text(line(words, 160)).font(font).color(faint).truncate());
     let face = row()
         .key(key)
         .w_full()
@@ -836,7 +954,7 @@ pub(crate) fn thought(
             toggle(win, pane, &id);
         })
         .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
-        .child(said.grow(1.0).min_w(0.0));
+        .children(said.map(|said| said.grow(1.0).min_w(0.0)));
     let whole = open.then(|| {
         let whole = text(words).key(format!("{key}.whole")).font(font);
         whole.color(faint).wrap()

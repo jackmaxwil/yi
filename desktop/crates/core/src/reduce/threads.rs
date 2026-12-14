@@ -366,21 +366,27 @@ impl Thread {
     /// Takes in one replay frame; gives the tool calls whose asks its entries answer.
     pub(crate) fn replay(&mut self, replay: Replay) -> Vec<CallId> {
         let whole = replay.from == 0;
+        let ends = replay.leaf.is_some();
         let facts = match &replay.child {
             Some(child) => {
                 let at = self.last_activity;
                 let Some(agent) = agents::agent(&mut self.agents, child, at) else {
                     return Vec::new();
                 };
-                fold(&mut agent.transcript, replay.entries, whole)
+                let facts = fold(&mut agent.transcript, replay.entries, whole);
+                ended(&mut agent.transcript, ends);
+                facts
             }
             None => {
+                // Invariant: a replay of the thread's own stream follows a link that fell, so no
+                // child's branch is known whole until its own replay names its end.
+                for agent in &mut self.agents {
+                    agent.transcript.lapsed();
+                }
                 // A resume past zero brings the stored form of what streamed before the link
                 // fell: the unstored copy goes, as a whole replay's rebuild lets it go.
                 if !whole && !self.sync.live() {
-                    self.transcript
-                        .messages
-                        .retain(|message| message.entry.is_some());
+                    self.transcript.keep_stored();
                 }
                 self.sync = Sync::Live(None);
                 self.title = replay.name.or(self.title.take());
@@ -400,7 +406,9 @@ impl Thread {
                     .iter()
                     .for_each(|entry| self.entries.take(entry));
                 self.entries.leaf = replay.leaf.or(self.entries.leaf.take());
-                fold(&mut self.transcript, replay.entries, whole)
+                let facts = fold(&mut self.transcript, replay.entries, whole);
+                ended(&mut self.transcript, ends);
+                facts
             }
         };
         for (part, raw) in replay.unread {
@@ -430,6 +438,14 @@ fn fold(transcript: &mut Transcript, entries: Vec<Kept<Entry>>, whole: bool) -> 
         .into_iter()
         .filter_map(|entry| transcript.absorb(entry, false))
         .collect()
+}
+
+/// Invariant: a from-zero frame of a replay the server split over frames is not the branch's
+/// end; only the frame naming its leaf says the whole of it is in.
+fn ended(transcript: &mut Transcript, ends: bool) {
+    if ends {
+        transcript.complete();
+    }
 }
 
 fn text(row: &Value, key: &str) -> Option<String> {
@@ -560,7 +576,10 @@ impl Wire {
             };
             let number = |key| meta.get(key).and_then(Value::as_u64);
             thread.unseen_listed = number("unseen").unwrap_or(0);
-            thread.pinned = number("pinnedMs").map(Millis);
+            // Incident: a folder's list names no pin, and read as one it unpinned every row.
+            if folder.is_none() {
+                thread.pinned = number("pinnedMs").map(Millis);
+            }
             let last = number("lastEventMs").map_or(thread.last_activity, Millis);
             thread.last_activity = thread.last_activity.max(last);
             // Incident: a project's list names no state, and its silence read as idle.
@@ -608,5 +627,109 @@ pub fn listed_order(a: &Thread, b: &Thread) -> Ordering {
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => b.last_activity.cmp(&a.last_activity),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::model::Model;
+    use crate::wire::replay::play;
+
+    /// A real thread and the child it started: the parent's whole replay, then the child's.
+    const CHILD: &str = include_str!("../../../../fixtures/wire/child-turn.jsonl");
+    const CHILD_ID: &str = "sub-cbcfaa6f";
+    /// The lines that settle what each set point of a transcript's freshness is worth.
+    const PARENT_REPLAY: usize = 79;
+    const CHILD_LIVE: usize = 130;
+    const CHILD_REPLAY: usize = 140;
+    const CHILD_MORE: usize = 148;
+
+    fn played(to: usize) -> Result<Model, Box<dyn Error>> {
+        let lines: Vec<&str> = CHILD.lines().take(to).collect();
+        let mut model = Model::default();
+        play(&mut model, &lines.join("\n")).map_err(|error| format!("line {}", error.line))?;
+        Ok(model)
+    }
+
+    fn id(model: &Model) -> Result<ThreadId, Box<dyn Error>> {
+        let thread = model.wire.threads.values().next().ok_or("no thread")?;
+        Ok(thread.id.clone())
+    }
+
+    fn thread(model: &Model) -> Result<&Thread, Box<dyn Error>> {
+        let id = id(model)?;
+        model
+            .wire
+            .threads
+            .get(&id)
+            .ok_or_else(|| "no thread".into())
+    }
+
+    fn child(model: &Model) -> Result<&Transcript, Box<dyn Error>> {
+        let agent = thread(model)?
+            .agents
+            .iter()
+            .find(|a| a.id.as_str() == CHILD_ID);
+        Ok(&agent.ok_or("no child")?.transcript)
+    }
+
+    /// A resume of the thread's own stream, as the reducer takes one.
+    fn resume(model: &mut Model, replay: Replay) -> Result<(), Box<dyn Error>> {
+        let id = id(model)?;
+        let thread = model.wire.threads.get_mut(&id).ok_or("no thread")?;
+        thread.replay(replay);
+        Ok(())
+    }
+
+    #[test]
+    fn a_transcript_is_whole_only_once_a_replay_named_the_branchs_end() -> Result<(), Box<dyn Error>>
+    {
+        assert!(
+            thread(&played(PARENT_REPLAY)?)?.transcript.fresh.whole,
+            "a whole replay"
+        );
+        let live = child(&played(CHILD_LIVE)?)?.fresh;
+        assert!(!live.whole, "streamed events are not a whole branch");
+        assert!(live.revision > 0, "each event moved it: {live:?}");
+        let replayed = child(&played(CHILD_REPLAY)?)?.fresh;
+        assert!(replayed.whole, "its own replay named its leaf");
+        assert!(replayed.revision > live.revision, "the replay moved it too");
+        let after = child(&played(CHILD_MORE)?)?.fresh;
+        assert!(after.whole, "a live event keeps it whole");
+        assert!(
+            after.revision > replayed.revision,
+            "and moves it: {replayed:?} then {after:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_resume_lapses_a_childs_branch_until_a_frame_names_the_end() -> Result<(), Box<dyn Error>> {
+        let mut model = played(CHILD_MORE)?;
+        resume(&mut model, Replay::default())?;
+        assert!(
+            !child(&model)?.fresh.whole,
+            "the link fell, so the child's branch was not read"
+        );
+        let mut from = Replay {
+            child: Some(AgentId::new(CHILD_ID)),
+            from: 3,
+            ..Replay::default()
+        };
+        resume(&mut model, from.clone())?;
+        assert!(
+            !child(&model)?.fresh.whole,
+            "a frame from past zero names no end"
+        );
+        from.leaf = Some(EntryId::new("c-leaf"));
+        resume(&mut model, from)?;
+        assert!(
+            child(&model)?.fresh.whole,
+            "the frame naming its leaf says the whole of it is in"
+        );
+        Ok(())
     }
 }

@@ -217,14 +217,17 @@ impl SubagentHost {
             .transpose()
             .map_err(|error| error.to_string())?;
         let (parent_model, parent_effort) = (self.options.defaults)();
+        // A child on another host resolves its model, and calls it, with that host's own catalog
+        // and credentials; its local mirror carries the parent's.
+        let remote = matches!(super::remote::host_of(kwargs), Ok(Some(_)));
         let mut model = match super::optional_string(kwargs, "model")? {
-            None => parent_model,
-            Some(selector) => {
+            Some(selector) if !remote => {
                 let (provider, id) = selector.split_once('/').ok_or_else(|| {
                     format!("model selector must be provider/model, got {selector}")
                 })?;
                 select_model(provider, id)?
             }
+            _ => parent_model,
         };
         if let Some(refused) = super::models::loopback_refused(&model.base_url) {
             return Err(format!(
@@ -233,7 +236,7 @@ impl SubagentHost {
             ));
         }
         // Before a lane, a container or a lease is taken: the child would stream with no key.
-        if !self.options.provider.has_credential(&model.provider) {
+        if !remote && !self.options.provider.has_credential(&model.provider) {
             return Err(yi_ai::auth::missing_message(&model.provider));
         }
         model
@@ -464,6 +467,10 @@ pub(super) fn under_image(isolation: Isolation, image: Option<crate::node::Image
 }
 
 pub(super) fn parse_isolation(kwargs: &Map<String, Value>) -> Result<Isolation, String> {
+    // A child on another host takes its isolation word there; nothing is claimed here.
+    if matches!(super::remote::host_of(kwargs), Ok(Some(_))) {
+        return Ok(Isolation::None);
+    }
     if kwargs.contains_key("tree") {
         return Ok(Isolation::Worktree);
     }

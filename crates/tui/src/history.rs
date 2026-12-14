@@ -287,10 +287,53 @@ impl History {
         blanked
     }
 
+    pub fn prose_text(&self, indices: &[usize]) -> String {
+        let mut text = String::new();
+        for &index in indices {
+            if let Some(Cell::Assistant { markdown }) = self.cells.get(index) {
+                text.push_str(markdown);
+            }
+        }
+        text
+    }
+
+    pub fn replace_prose(&mut self, indices: &[usize], text: &str) -> bool {
+        let mut replaced = false;
+        for &index in indices {
+            if let Some(Cell::Assistant { markdown }) = self.cells.get_mut(index) {
+                if replaced {
+                    markdown.clear();
+                } else {
+                    *markdown = text.to_owned();
+                    replaced = true;
+                }
+            }
+        }
+        if replaced {
+            self.revision = self.revision.saturating_add(1);
+            *self
+                .rendered
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner) = Rendered::default();
+        }
+        replaced
+    }
+
+    pub fn cell(&self, index: usize) -> Option<&Cell> {
+        self.cells.get(index)
+    }
+
+    /// Whether a press on the cell at `index` opens it: a call and a thought hold more than they show.
+    pub fn can_open(&self, index: usize) -> bool {
+        matches!(
+            self.cells.get(index),
+            Some(Cell::Tool(_) | Cell::Thought { .. })
+        )
+    }
+
     /// Opens the cell at `index` whole where it stands, or folds it back; every row is redrawn.
     pub fn toggle(&mut self, index: usize) {
-        let cell = self.cells.get(index);
-        if !matches!(cell, Some(Cell::Tool(_) | Cell::Thought { .. })) {
+        if !self.can_open(index) {
             return;
         }
         if !self.opened.remove(&index) {

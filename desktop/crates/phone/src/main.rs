@@ -3,5 +3,5 @@
 #![deny(clippy::string_slice)]
 
 fn main() {
-    yi_phone::root::app().run();
+    yi_phone::root::app(true).run();
 }

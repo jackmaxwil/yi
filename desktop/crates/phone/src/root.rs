@@ -29,6 +29,7 @@ use yd_ui::win::{Hub, Win, drain};
 
 use crate::{cache, scenes, start};
 
+mod lock;
 #[cfg(test)]
 mod tests;
 
@@ -227,7 +228,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         posed.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
     let under = bottom.max(keyboard);
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
-    let (body, pad, zoom) = if narrow && shown::fresh(&hub, win.window) && !listing {
+    let open = lock::open(win);
+    let (body, pad, zoom) = if !open {
+        cx.zoom(1.0);
+        // No box or command layer over the lock: nothing under it can be reached.
+        (lock::view(win, &hub), [top, right, under, left], 1.0)
+    } else if narrow && shown::fresh(&hub, win.window) && !listing {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);
@@ -255,8 +261,13 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         fit.zoom.set(zoom);
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = boxes::over(body, &hub, cx);
-    let body = rune_kit::root(body, command_box::layer(win, &hub, cx));
+    let body = match open {
+        true => rune_kit::root(
+            boxes::over(body, &hub, cx),
+            command_box::layer(win, &hub, cx),
+        ),
+        false => body,
+    };
     let [pt, pr, pb, pl] = pad;
     let inside = col().w_full().h_full().pt(pt).pr(pr).pb(pb).pl(pl);
     col()
@@ -264,6 +275,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .fill(colour(hub.model.tokens.window))
+        .on_secondary_press_local(yd_ui::menu::context::press)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
 }
 
@@ -276,6 +288,7 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
 pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+    let asked = lock::poll(win, tx);
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && !shown::fresh(&hub, win.window)
     {
@@ -287,14 +300,14 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let rested = yd_panes::has::tell(win, tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
-    settled || drained || shown || rested || bound
+    asked || settled || drained || shown || rested || bound
 }
 
-fn spec() -> AppSpec<Win> {
+fn spec(native: bool) -> AppSpec<Win> {
     AppSpec {
         min_size: Some((320.0, 480.0)),
         families: FAMILIES,
-        setup: Some(start::setup),
+        setup: native.then_some(start::setup),
         scenes: scenes::SCENES,
         poll: Some(poll),
         on_key: Some(on_key),
@@ -302,7 +315,12 @@ fn spec() -> AppSpec<Win> {
     }
 }
 
-pub fn app() -> App<Win> {
-    // iOS has no native pop-up menu, and a Mac running the phone build draws the phone's.
-    yd_ui::menu::popup::install(App::new(spec()))
+/// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
+/// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
+pub fn app(native: bool) -> App<Win> {
+    yd_ui::menu::popup::install(
+        App::new(spec(native))
+            .on_visibility(lock::away)
+            .on_focus(lock::active),
+    )
 }

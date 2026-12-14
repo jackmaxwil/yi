@@ -38,6 +38,7 @@ use crate::chat::pane::{View, chat_mut, shown};
 pub mod editor;
 pub(crate) mod history;
 mod image;
+mod list;
 mod lists;
 mod options;
 mod paste;
@@ -63,10 +64,20 @@ pub struct Draft(pub TextEdit);
 #[derive(Clone, Copy, Default)]
 pub struct Stopping(pub Option<usize>);
 
+/// The draft text the pane last refused a list marker over: Esc, Backspace, Delete and the left
+/// arrow mean no until the words change.
+#[derive(Clone, Default)]
+pub struct Marker(pub Option<String>);
+
 /// Whether the pane's last Esc was pressed in `thread`'s running turn.
 pub fn stopping(pane: &PaneCx<'_>, thread: &Thread) -> bool {
     let turn = thread.transcript.turns().len();
     pane.state::<Stopping>().and_then(|s| s.0) == Some(turn)
+}
+
+/// The draft the pane's composer last refused a marker over, for [`Composer::view`].
+pub fn refused<'a>(pane: &PaneCx<'a>) -> Option<&'a str> {
+    pane.state::<Marker>().and_then(|kept| kept.0.as_deref())
 }
 
 /// Where a sent draft goes.
@@ -170,7 +181,8 @@ fn clear(win: &mut Win, pane: PaneId) {
 /// Sends the draft: a prompt, which the server queues while a turn runs, or a new thread.
 /// With nothing written it sends the prompts a Stop held; a slash line is a command.
 fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
-    let words = edit(win, pane).text.trim().to_owned();
+    let draft = edit(win, pane).text.clone();
+    let words = list::strip_end(&draft).trim().to_owned();
     if words.is_empty() {
         if *to == Send::Prompt {
             send_queued(win, pane);
@@ -321,6 +333,12 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if options::key(win, tx, pane, key, event, to) {
         return true;
     }
+    if list::takes(event) && list::take(win, pane) {
+        return true;
+    }
+    if list::refuses(event) {
+        list::refuse(win, pane);
+    }
     if !page && editor::key(win, tx, pane, key, event) {
         return true;
     }
@@ -343,8 +361,14 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             pick(win, pane, &path);
             return true;
         }
+        if !event.mods.shift && list::take(win, pane) {
+            return true;
+        }
     }
     if *to == Send::Prompt && rewrite::key(win, pane, event) {
+        return true;
+    }
+    if event.key == rune::Key::Escape && list::refuse(win, pane) {
         return true;
     }
     let empty = edit(win, pane).text.is_empty();
@@ -679,6 +703,8 @@ pub struct Composer<'a> {
     pub queued: Vec<&'a str>,
     /// The queue waits for a Send, since the turn it waited on was stopped.
     pub held: bool,
+    /// The draft text a marker was refused over: [`refused`].
+    pub refused: Option<&'a str>,
     /// The shown thread's project files, which an `@` word finds.
     pub files: Option<&'a Table>,
     /// What the empty box says.
@@ -790,9 +816,16 @@ impl Composer<'_> {
             .children(suggest::held(self.key, self.thread, &draft.text))
             .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
             .child(boxed)
+            .children(self.list_marker(draft))
             .children(self.rewrite_marker(&draft.text))
     }
 
+    /// The next item's marker, dim under the box: taken by Tab, Enter or the right arrow, refused
+    /// by Esc, Backspace, Delete or the left arrow.
+    fn list_marker(&self, draft: &TextEdit) -> Option<El> {
+        let refused = self.refused == Some(draft.text.as_str());
+        list::marker(self.tokens, self.key, &draft.text, draft.focus).filter(|_| !refused)
+    }
     /// The files an `@` word finds, each a press that attaches it; Return takes the first.
     fn finder(&self, draft: &str) -> Option<El> {
         let tokens = self.tokens;

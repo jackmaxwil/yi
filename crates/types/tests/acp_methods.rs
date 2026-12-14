@@ -348,3 +348,34 @@ fn newer(value: &Value) -> Value {
     }
     value
 }
+
+/// Dies with a `_yi/pty_*` key renamed on either side of a far terminal: each recorded request
+/// is what [`AcpPtyParams`] writes, each open's result and each output frame keeps its body.
+#[test]
+fn the_recorded_terminal_verbs_are_what_their_types_write() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_pty::{AcpPtyOutput, AcpPtyParams, AcpPtyResult, PTY_METHOD};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/pty");
+    let (mut asked, mut opened, mut output) = (0, 0, 0);
+    for line in std::fs::read_to_string(dir.join("pty-v2.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let params = frame["params"].clone();
+        if frame["method"] == PTY_METHOD {
+            let typed: AcpPtyOutput = serde_json::from_value(params.clone())?;
+            assert!(typed.extra.is_empty(), "a key no field names: {params}");
+            assert_eq!(serde_json::to_value(typed)?, params);
+            output += 1;
+        } else if frame.get("method").is_some() {
+            let typed: AcpPtyParams = serde_json::from_value(params.clone())?;
+            assert!(typed.extra.is_empty(), "a key no field names: {params}");
+            assert_eq!(serde_json::to_value(typed)?, params);
+            asked += 1;
+        } else if frame["result"].get("terminalId").is_some() {
+            let mut expected = frame["result"].clone();
+            expected["zzNewer"] = serde_json::json!([1.5, null]);
+            assert_eq!(through::<AcpPtyResult>(&frame["result"])?, expected);
+            opened += 1;
+        }
+    }
+    assert_eq!((asked, opened, output), (9, 3, 6));
+    Ok(())
+}

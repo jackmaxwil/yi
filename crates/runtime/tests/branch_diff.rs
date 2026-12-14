@@ -55,6 +55,104 @@ fn the_branch_diff_is_against_the_merge_base_with_main() -> TestResult {
     Ok(())
 }
 
+/// Dies when a far client asking for the working tree is shown only the commits: the agent's
+/// uncommitted edit is the change it came to see, and the answer says which diff it is.
+#[test]
+fn a_worktree_diff_carries_the_uncommitted_edit_and_says_so() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-worktree")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("kept.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    git(&["checkout", "-q", "-b", "lane"])?;
+    std::fs::write(root.join("kept.rs"), "one\ntwo\n")?;
+    git(&["commit", "-q", "-am", "work"])?;
+    std::fs::write(root.join("kept.rs"), "one\ntwo\nthree\n")?;
+    std::fs::write(root.join("loose.rs"), "new\n")?;
+    let tree = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    assert_eq!(tree.files, vec![("kept.rs".to_owned(), 2, 0)]);
+    assert!(tree.patch.contains("+three"), "{}", tree.patch);
+    assert!(tree.worktree && tree.untracked == 1);
+    let committed = serde_json::to_value(yi_runtime::environment::branch_diff(&root))?;
+    assert_eq!(
+        committed.get("worktree"),
+        None,
+        "a committed diff is written as before"
+    );
+    Ok(())
+}
+
+/// Dies when a far client gets only git's display spelling: a file named `a => b`, a rename
+/// under `d{1}/`, a copy and a binary file are each sent as `-z` wrote them, and only on ask.
+#[test]
+fn a_worktree_diff_sends_the_names_and_counts_as_git_wrote_them() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-z")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    let lines: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::create_dir(root.join("d{1}"))?;
+    std::fs::write(root.join("d{1}/x.txt"), lines.replace("line", "row"))?;
+    std::fs::write(root.join("seed.rs"), &lines)?;
+    std::fs::write(root.join("pic.bin"), [0u8, 1, 2, 0])?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    git(&["checkout", "-q", "-b", "lane"])?;
+    git(&["config", "diff.renames", "copies"])?;
+    git(&["mv", "d{1}/x.txt", "d{1}/y.txt"])?;
+    std::fs::write(root.join("a => b"), "odd\n")?;
+    std::fs::write(root.join("copy.rs"), &lines)?;
+    std::fs::write(root.join("seed.rs"), format!("{lines}more\n"))?;
+    std::fs::write(root.join("pic.bin"), [0u8, 3, 4, 0])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-q", "-m", "work"])?;
+    let tree = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let numstat = tree.numstat_z.ok_or("no numstat")?;
+    for record in [
+        "1\t0\ta => b\0",
+        "-\t-\tpic.bin\0",
+        "0\t0\t\0d{1}/x.txt\0d{1}/y.txt\0",
+    ] {
+        assert!(numstat.contains(record), "{record:?} in {numstat:?}");
+    }
+    let status = tree.name_status_z.ok_or("no name status")?;
+    assert!(status.contains("\0seed.rs\0copy.rs\0"), "{status:?}");
+    assert!(
+        status.starts_with('C') || status.contains("\0C"),
+        "{status:?}"
+    );
+    let committed = yi_runtime::environment::branch_diff(&root).ok_or("no base")?;
+    assert_eq!((committed.numstat_z, committed.name_status_z), (None, None));
+    Ok(())
+}
+
+/// Dies with an untracked count cut at the 30,000-byte listing cap and sent as if whole.
+#[test]
+fn an_untracked_count_cut_at_its_cap_says_it_is_a_floor() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-untracked")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("seed.rs"), "seed\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    let whole = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    assert!(!whole.untracked_cut);
+    let name = "n".repeat(96);
+    for n in 0..400 {
+        std::fs::write(root.join(format!("{name}{n:03}")), "")?;
+    }
+    let cut = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    assert!(
+        cut.untracked_cut && cut.untracked < 400,
+        "{} untracked",
+        cut.untracked
+    );
+    Ok(())
+}
+
 /// Dies with a big branch cut mid-hunk by a 30 KB capture, its middle silently gone; a patch
 /// over the cap ends on a whole file and says so, at the cap and one byte under it.
 #[test]

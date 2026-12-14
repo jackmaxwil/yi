@@ -565,7 +565,20 @@ impl App {
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();
-        for entry in entries {
+        let last_user = entries.iter().rposition(|entry| {
+            matches!(
+                entry,
+                Entry::Message {
+                    message: AgentMessage::User { .. },
+                    ..
+                }
+            )
+        });
+        self.resume_quiet = self.resume_tail && last_user.is_some();
+        for (index, entry) in entries.iter().enumerate() {
+            if Some(index) == last_user {
+                self.resume_quiet = false;
+            }
             if let Entry::Custom {
                 custom_type,
                 data: Some(data),
@@ -597,25 +610,30 @@ impl App {
                     attribution,
                     ..
                 } => {
-                    let typed = attribution.reads_as_typed(*timestamp);
                     if typed {
                         self.open_user_turn();
+                    } else if matches!(attribution, Attribution::Host(HostSource::Job)) {
+                        self.answer.reconcile();
+                        continue;
+                    } else {
+                        self.answer.seal();
                     }
-                    self.answer = crate::app::AnswerTrack::default();
                     let cell = user_cell(&self.history, user_text(content), typed, attribution);
                     self.commit_cell(&cell);
                 }
                 AgentMessage::Custom {
                     custom_type,
                     content,
-                    display: true,
+                    display,
                     details,
                     ..
-                } => self.commit_cell(&crate::app::custom_cell(
+                } => crate::app::projection::custom_message(
+                    self,
                     custom_type,
                     content,
+                    *display,
                     details.as_ref(),
-                )),
+                ),
                 AgentMessage::Assistant {
                     content,
                     usage,
@@ -682,6 +700,7 @@ impl App {
                 _ => {}
             }
         }
+        self.resume_quiet = false;
         self.saved_at(None, false);
         self.release_child_rows();
     }

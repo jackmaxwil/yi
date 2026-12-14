@@ -143,7 +143,7 @@ impl App {
     }
 
     /// Invariant: a row shows a pin only once the daemon answers it, so a refused pin never does.
-    fn toggle_pin(&mut self, outbound: &Outbound, id: &SessionId) {
+    pub(super) fn toggle_pin(&mut self, outbound: &Outbound, id: &SessionId) {
         let Some(row) = self.state.sessions.get(id) else {
             return self.note("no session to pin");
         };

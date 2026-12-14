@@ -1069,8 +1069,8 @@ fn shown(rows: &[String]) -> usize {
     agent_rows(rows).len().saturating_add(dots)
 }
 
-/// Dies with a straggler keeping every finished sibling out of scrollback: one child that ran
-/// on held the ended ones in the live table without bound. Thirty-two wait; the next lands them.
+/// Dies with a straggler keeping every finished sibling out of scrollback: ended siblings keep
+/// their rows so a mouse can still open them, and past thirty-two their cards land as well.
 #[test]
 fn a_running_child_holds_thirty_two_ended_siblings_and_no_more() -> TestResult {
     for (ended, landed) in [(32, 0), (33, 33)] {
@@ -1082,15 +1082,8 @@ fn a_running_child_holds_thirty_two_ended_siblings_and_no_more() -> TestResult {
         let live = common::rows_sized(&mut app, 100, 40)?;
         assert_eq!(
             shown(&live),
-            ended + 1 - landed,
-            "{ended} ended: what has not landed is still live: {live:#?}"
-        );
-        let runner = format!("Scout {ended}");
-        let named = live.iter().any(|row| row.contains(&runner));
-        assert_eq!(
-            named,
-            landed > 0,
-            "the one left is the one that runs: {live:#?}"
+            (ended + 1).min(33),
+            "{ended} ended: ended rows stay up to the bound of thirty-two: {live:#?}"
         );
     }
     Ok(())

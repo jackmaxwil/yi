@@ -69,8 +69,9 @@ pub struct UserConfig {
     pub check: Option<CheckConfig>,
     pub compaction: Option<CompactionConfig>,
     pub node: Option<NodeConfig>,
-    /// `hosts`: machines a box may be placed on, by name, each reached over ssh.
+    /// `hosts`: other machines' daemons by name, each reached over ssh or paired through the relay.
     pub hosts: Option<std::collections::BTreeMap<String, HostConfig>>,
+    pub relay: Option<RelayConfig>,
     pub skills: Option<SkillsConfig>,
     pub classifier: Option<ClassifierConfig>,
     pub permissions: Option<PermissionsConfig>,
@@ -192,6 +193,12 @@ pub fn is_builtin_provider(id: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "std::collections::BTreeMap<String, CustomProvider>")]
 pub struct Providers(std::collections::BTreeMap<String, CustomProvider>);
+
+impl Providers {
+    pub fn get(&self, id: &str) -> Option<&CustomProvider> {
+        self.0.get(id)
+    }
+}
 
 impl TryFrom<std::collections::BTreeMap<String, CustomProvider>> for Providers {
     type Error = String;
@@ -641,13 +648,21 @@ pub struct NodeConfig {
 }
 
 /// One entry of `hosts`: `ssh` is the destination `ssh` takes (`user@machine` or a name from
-/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH; `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on.
+/// `~/.ssh/config`); a host needs the `boxlite` program on its PATH; `hostKey` and `remoteUser` are the machine `yi daemon send` placed a daemon on; `noiseKey` is the public key a `yi host pair` pinned.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostConfig {
     pub ssh: Option<String>,
     pub host_key: Option<String>,
     pub remote_user: Option<String>,
+    pub noise_key: Option<crate::pairing::NoiseKey>,
+}
+
+/// `relay.url`: the `host:port` of the `yi relay` both a paired host and its laptop dial.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelayConfig {
+    pub url: Option<String>,
 }
 
 /// `spend.alertTokens`, `spend.alertUsd` (a session and its children) and `spend.dayAlertUsd`

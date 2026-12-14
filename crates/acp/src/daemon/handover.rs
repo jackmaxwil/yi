@@ -122,7 +122,7 @@ fn arm(sup: &mut Supervisor) {
 pub(crate) struct Served {
     pub(crate) listener: OwnedFd,
     accept: Option<tokio::task::JoinHandle<()>>,
-    next_client: Arc<AtomicU64>,
+    pub(crate) next_client: Arc<AtomicU64>,
     pub(crate) writer: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -145,7 +145,8 @@ impl Served {
         self.accept = Some(tokio::spawn(async move {
             while let Ok((stream, _addr)) = listener.accept().await {
                 let client = next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                super::spawn_client(stream, client, input.clone());
+                let (read, write) = stream.into_split();
+                super::spawn_client(read, write, client, super::Origin::Local, input.clone());
             }
         }));
         Ok(())
@@ -235,8 +236,8 @@ fn said(id: Value, text: String) -> String {
 }
 
 impl Supervisor {
-    /// `/update`, `/update status`, `/reload project` and `/reload all` are this server's own;
-    /// false hands the line to its session's worker, `/reload` of that one session included.
+    /// `/update`, `/update status`, `/reload project`, `/reload all` and `/pin` are this server's
+    /// own; false hands the line to its session's worker, `/reload` of that one session included.
     pub(crate) async fn app_slash(
         &mut self,
         client: ClientId,
@@ -262,6 +263,14 @@ impl Supervisor {
                 let _queued = self
                     .input
                     .send(Input::Upgrade(Trigger::Slash(client, id, accept)));
+            }
+            ["pin"] => {
+                let text = match self.set_pin(frame, None) {
+                    Ok(Some(_)) => "pinned: this session heads every session list",
+                    Ok(None) => "unpinned",
+                    Err(why) => why,
+                };
+                self.send_client(client, said(id, text.to_owned()));
             }
             ["reload"] => return false,
             ["update" | "reload", ..] => {
@@ -615,6 +624,7 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .arg("--socket")
         .arg(socket)
         .arg("--adopt")
+        .args(sup.options.relay.is_some().then_some("--relay"))
         .args(&sup.options.worker_args)
         .stdin(Stdio::from(listener))
         .stdout(Stdio::piped())
@@ -656,7 +666,8 @@ fn hold_ledger(sup: &mut Supervisor, served: &mut Served) {
 }
 
 fn resume_ledger(sup: &mut Supervisor, served: &mut Served) {
-    let (ledger, writer) = super::spawn_ledger_writer(super::ledger_path(&sup.options.socket));
+    let (ledger, writer) =
+        super::spawn_ledger_writer(super::daemon_ledger_path(&sup.options.socket));
     sup.ledger = ledger;
     served.writer = Some(writer);
     sup.persist();
@@ -1007,6 +1018,35 @@ mod tests {
             "{reply}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Dies with `/pin` reaching the worker, which knows no pin, so a composer's `/pin` on Desktop
+    /// or the phone answers "unknown command" and no list ever shows the pin.
+    #[tokio::test]
+    async fn slash_pin_flips_the_pin_the_daemon_lists() -> Result<(), String> {
+        let mut sup = crate::daemon::tests::supervisor_with_rows();
+        let (sink, mut replies) = mpsc::channel(4);
+        sup.clients.insert(7, sink);
+        let mut said = Vec::new();
+        for id in [1, 2] {
+            let params = json!({"sessionId": "loose", "line": "pin"});
+            let frame =
+                json!({"jsonrpc": "2.0", "id": id, "method": "_yi/slash", "params": params});
+            sup.handle_client_line(7, frame).await;
+            let reply = replies.try_recv().map_err(|error| error.to_string())?;
+            let listed = crate::method::daemon_listed(&sup.sessions);
+            let row = listed.sessions.iter().find(|row| row.session_id == "loose");
+            said.push((
+                reply.contains("pinned: this session heads"),
+                row.and_then(|row| row.meta.yi.pinned_ms).is_some(),
+            ));
+        }
+        assert_eq!(
+            said,
+            [(true, true), (false, false)],
+            "pinned, then unpinned"
+        );
         Ok(())
     }
 }

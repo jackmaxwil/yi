@@ -608,6 +608,7 @@ fn read(
                     waiting.answer(&id, result);
                     continue;
                 }
+                Ok(Frame::Other(raw)) if waiting.tell(&raw) => continue,
                 Ok(frame) => WireEvent::Frame {
                     at: clock(),
                     frame: Box::new(frame),
