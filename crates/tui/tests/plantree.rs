@@ -181,6 +181,29 @@ fn panel_renders_every_state_glyph_and_the_dag_edges() -> TestResult {
     Ok(())
 }
 
+/// Dies with a dropped todo on screen, or the tree's last branch hung on one: no dropped todo
+/// or child is drawn, and the last todo still in the plan closes its branch.
+#[test]
+fn a_dropped_todo_is_never_drawn() -> TestResult {
+    let mut plan = plan()?;
+    let mut split = todo("split the work", TodoState::Pending, &[])?;
+    split.children = vec![
+        todo("keep this half", TodoState::Pending, &[])?,
+        todo("drop this half", TodoState::Abandoned, &[])?,
+    ];
+    plan.todos.push(split);
+    plan.todos
+        .push(todo("drop the tail", TodoState::Abandoned, &[])?);
+    let text = flat(&PlanTreeView::new(&plan, &[]).lines(100, &theme(), 60)).join("\n");
+    for gone in ["drop the flag", "drop this half", "drop the tail"] {
+        assert!(!text.contains(gone), "{gone} is drawn:\n{text}");
+    }
+    for last in ["└─ ☐ split the work", "└─ ☐ keep this half"] {
+        assert!(text.contains(last), "{last} is missing:\n{text}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_ready_pending_todo_is_accented_and_a_gated_one_is_not() -> TestResult {
     let theme = theme();

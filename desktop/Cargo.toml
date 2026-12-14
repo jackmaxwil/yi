@@ -35,11 +35,24 @@ yi-orb = { path = "../crates/orb" }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+# The pairing channel's Noise exchanges and key derivation: the crates and features Yi's own
+# side of the channel uses (the root Cargo.toml), so both ends run one implementation.
+snow = { version = "0.9", default-features = false, features = ["default-resolver"] }
+# The pairing code's key agreement, the crate and feature Yi's side uses; hkdf, sha2 and rand_core
+# are already in the lock under it.
+spake2 = { version = "0.4.0", default-features = false, features = ["getrandom"] }
+hkdf = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+rand_core = { version = "0.6", default-features = false }
+# Already in the lock through Rune: wipes the phone's private key when it is dropped.
+zeroize = { version = "1.9", default-features = false }
 vt100 = { version = "0.15", default-features = false }
 # Already in the lock through Rune; decodes the browser's frames.
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 # Already in the lock through Rune at this version; decodes the browser's frames on the source's thread.
 png = { version = "0.18", default-features = false }
+# Already in the lock through Rune at this version; decodes a far host page's JPEG frames.
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["neon", "std", "x86"] }
 rustix = { version = "0.38", default-features = false, features = ["fs", "process", "std", "stdio"] }
 objc2 = "0.5.2"
 block2 = "0.5"

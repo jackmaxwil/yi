@@ -66,6 +66,7 @@ fn humanised(name: &str) -> String {
 fn rows(items: &[Todo]) -> Vec<&Todo> {
     (items.iter())
         .flat_map(|item| std::iter::once(item).chain(item.children.iter()))
+        .filter(|item| !dropped(item))
         .collect()
 }
 
@@ -77,7 +78,7 @@ impl Work {
         (progress.open.saturating_add(progress.blocked) > 0).then_some(list)
     }
 
-    /// The list's phases that hold a row, each with its rows.
+    /// The list's phases that hold a row still in the plan, each with those rows.
     pub fn groups(&self) -> Vec<Group<'_>> {
         let phases = self.todos.iter().flat_map(|list| &list.phases);
         let groups = phases.map(|phase| Group {
@@ -85,17 +86,6 @@ impl Work {
             rows: rows(&phase.items),
         });
         groups.filter(|group| !group.rows.is_empty()).collect()
-    }
-
-    /// [`Work::groups`] without its dropped rows, and without a group they leave empty: the plan
-    /// panel draws the steps still in the plan, and the side column lists every step.
-    pub fn live_groups(&self) -> Vec<Group<'_>> {
-        let mut groups = self.groups();
-        for group in &mut groups {
-            group.rows.retain(|item| !dropped(item));
-        }
-        groups.retain(|group| !group.rows.is_empty());
-        groups
     }
 
     /// Done of total over the rows that count: an open plan's own where the list mirrors one,

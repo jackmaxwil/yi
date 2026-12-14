@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -41,8 +41,6 @@ pub struct Cache {
     bounds: (u64, u64),
     clock: Clock,
     held: BTreeMap<String, Held>,
-    /// Sessions dropped whole to stay under a bound, and the last bound that did it.
-    dropped: (u32, u64),
 }
 
 /// The window's cache, shared with the link's reader thread.
@@ -58,7 +56,6 @@ impl Cache {
             bounds,
             clock,
             held: BTreeMap::new(),
-            dropped: (0, 0),
         };
         fs::create_dir_all(&cache.dir).ok();
         let names = fs::read_dir(&cache.dir).into_iter().flatten().flatten();
@@ -164,9 +161,15 @@ impl Cache {
         }
     }
 
+    /// Incident: a line over the session list told the person of a drop they could do nothing
+    /// about. The app's log says it; the session is read from the host when next opened.
     fn let_go(&mut self, session: &str, bound: u64) {
         self.forget(session);
-        self.dropped = (self.dropped.0.saturating_add(1), bound);
+        let mib = bound / MIB;
+        let _ = writeln!(
+            io::stderr(),
+            "yi-phone: cache: {session} dropped whole, past {mib} MiB"
+        );
     }
 
     fn forget(&mut self, session: &str) {
@@ -175,20 +178,27 @@ impl Cache {
     }
 }
 
+/// The folder of `host` under `dir`: its name with every other character made an underscore.
+fn folder(dir: &Path, host: &str) -> PathBuf {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let name: String = (host.chars())
+        .map(|c| if plain(c) { c } else { '_' })
+        .collect();
+    dir.join(name)
+}
+
+/// Deletes what `dir` saved of `host`. A host with no name has no folder: never `dir` itself.
+pub fn forget(dir: &Path, host: &str) {
+    if !host.is_empty() {
+        fs::remove_dir_all(folder(dir, host)).ok();
+    }
+}
+
 /// Plays what `dir` saved of the link's host into the window's model, and wraps `link` so what
 /// it brings is saved. Each host has its own folder: a second host never shows the first's.
 pub fn keep(win: &mut Win, dir: PathBuf, link: Box<dyn Link>, clock: Clock) -> Box<dyn Link> {
     let host = link.far().unwrap_or_else(|| "local".to_owned());
-    let host: String = (host.chars())
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let dir = dir.join(host);
+    let dir = folder(&dir, &host);
     let (mut cache, recordings) = Cache::open(dir, (SESSION_BOUND, TOTAL_BOUND), clock);
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return link;
@@ -215,7 +225,7 @@ fn play(model: &mut Model, cache: &mut Cache, recordings: Vec<(String, String)>)
 }
 
 /// The line under the header: the far host not yet answering, or not answering, and how old
-/// the view is; and any session the cache dropped whole.
+/// the view is.
 pub fn line(hub: &Hub) -> Option<String> {
     let wire = &hub.model.wire;
     let cache = hub
@@ -241,12 +251,6 @@ pub fn line(hub: &Hub) -> Option<String> {
                 format!("{host} is unreachable · read only, {saved}")
             }
         });
-    }
-    if let Some((count, bound)) = cache.map(|cache| cache.dropped).filter(|(n, _)| *n > 0) {
-        let (mib, sessions) = (bound / MIB, if count == 1 { "session" } else { "sessions" });
-        said.push(format!(
-            "{count} saved {sessions} dropped whole, past the {mib} MiB bound"
-        ));
     }
     (!said.is_empty()).then(|| said.join(" · "))
 }

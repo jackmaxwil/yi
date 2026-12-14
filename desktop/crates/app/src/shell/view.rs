@@ -6,7 +6,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use rune::{Cx, El, Tx, col, el, row};
+use rune::{Cx, El, Tx, col, row};
 use yd_core::address::attach::PICK;
 use yd_core::command::by_kind::VM_SCREEN;
 use yd_core::command::table::{
@@ -19,18 +19,13 @@ use yd_core::model::Model;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::NEW;
 use yd_core::row::{Row, Rows};
-use yd_core::tokens::Tokens;
 use yd_panes::chat_doc::view as chat_doc;
 use yd_panes::new_chat::view as new_chat;
 use yd_panes::notifications::view as notifications;
 use yd_ui::grid_view;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick;
-use yd_ui::theme::look::colour;
-use yd_ui::theme::scale::{
-    Ink, WASH, WASH_BASE, WASH_BLUE, WASH_EDGE, WASH_FROM, WASH_GLOW, WASH_MIDDLE, WASH_TEAL,
-    WASH_TO, WASH_VIOLET, WASH_WINE,
-};
+use yd_ui::theme::wash::backdrop;
 use yd_ui::win::{Hub, Win};
 
 use crate::root;
@@ -235,52 +230,6 @@ fn bars_and_grid(win: &Win, hub: &Hub, cx: &mut Cx<Win>, fresh: bool) -> El {
         .children((!fresh).then(|| status_bar::view(win, hub)))
 }
 
-/// One hue of the wash: an ellipse `radii` of the window across, centred at `at`, that fades
-/// out by `end` of the way to its edge.
-type Hue = (Ink, [f32; 2], [f32; 2], f32);
-
-/// The mockup's own stops, bottom first, written for its 1200 by 750 window.
-const HUES: [Hue; 4] = [
-    (WASH_WINE, [0.18, 0.96], [0.44, 0.58], 0.6),
-    (WASH_VIOLET, [0.72, 0.92], [0.54, 0.72], 0.62),
-    (WASH_TEAL, [0.88, 0.12], [0.46, 0.6], 0.6),
-    (WASH_BLUE, [0.12, 0.18], [0.6, 0.8], 0.62),
-];
-
-/// The muted desktop the mockup shows through its thin glass, painted under the window's
-/// tint as layers of `size`; a theme's `wash` of 0 leaves the real desktop to show instead.
-fn wash(tokens: &Tokens, size: [f32; 2]) -> Vec<El> {
-    let strength = WASH.of(tokens).clamp(0.0, 1.0);
-    if strength <= 0.0 {
-        return Vec::new();
-    }
-    let [w, h] = size;
-    let ink = |ink: Ink, share: f32| {
-        let value = ink.of(tokens);
-        colour(value.alpha(value.a * strength * share))
-    };
-    let layer = || el().absolute(0.0, 0.0).size(w, h);
-    let light = [
-        (0.0, ink(WASH_FROM, 1.0)),
-        (0.5, ink(WASH_MIDDLE, 1.0)),
-        (1.0, ink(WASH_TO, 1.0)),
-    ];
-    let mut layers = vec![
-        layer()
-            .fill(ink(WASH_BASE, 1.0))
-            .linear_gradient(128f32.to_radians(), light),
-    ];
-    for (hue, at, radii, end) in HUES {
-        let stops = [(0.0, ink(hue, 1.0)), (end, ink(hue, 0.0))];
-        layers.push(layer().radial_gradient(at, [radii[0] * w, radii[1] * h], stops));
-    }
-    let edge = [(0.55, ink(WASH_EDGE, 0.0)), (1.0, ink(WASH_EDGE, 1.0))];
-    layers.push(layer().radial_gradient([0.5, 0.42], [1.3 * w, 1.2 * h], edge));
-    let glow = [(0.0, ink(WASH_GLOW, 1.0)), (1.0, ink(WASH_GLOW, 0.0))];
-    layers.push(layer().radial_gradient([0.75, 0.8], 300.0, glow));
-    layers
-}
-
 pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let fresh = yd_ui::shown::fresh(hub, win.window);
     let page = (!fresh).then(|| whole(win, hub, cx)).flatten();
@@ -290,24 +239,4 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     };
     let layers = std::iter::once(frame).chain(notifications::layer(hub));
     backdrop(hub, cx, "shell", layers)
-}
-
-/// What every window draws under `layers`, keyed `key`: the wash, then the glass layer's tint.
-pub fn backdrop(
-    hub: &Hub,
-    cx: &mut Cx<Win>,
-    key: &'static str,
-    layers: impl IntoIterator<Item = El>,
-) -> El {
-    let tokens = &hub.model.tokens;
-    // Invariant: the root carries the window's one material; this tint is the glass layer's.
-    let tint = colour(tokens.window_tint.alpha(tokens.glass_window));
-    let washed = cx.layout_size(key).map(|size| wash(tokens, size));
-    let body = col().w_full().h_full().fill(tint).children(layers);
-    col()
-        .key(key)
-        .w_full()
-        .h_full()
-        .children(washed.into_iter().flatten())
-        .child(body)
 }

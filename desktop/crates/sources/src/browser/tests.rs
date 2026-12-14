@@ -468,3 +468,18 @@ fn real_chrome_shows_a_local_page_on_the_screen() -> Result<(), Box<dyn Error>> 
     seen.map_err(|_| format!("no 200 by 120 frame; last {:?}", shown.lock().ok()))?;
     Ok(())
 }
+
+/// Dies with a tap on a JPEG frame landing at the wrong place on the page: the pointer's ratio
+/// is read from the frame's own size, a JPEG's as a PNG's.
+#[test]
+fn a_jpeg_frames_size_is_read_as_a_pngs_is() {
+    let photo = include_bytes!("../../../ui/src/screen/surface/photo.jpg");
+    assert_eq!(super::sides(photo), Some((390, 700)));
+    let page = include_bytes!("../../../ui/src/screen/surface/page.png");
+    assert_eq!(super::sides(page), Some((400, 240)));
+    assert_eq!(
+        super::sides(&photo[..20]),
+        None,
+        "a JPEG cut before its frame segment"
+    );
+}

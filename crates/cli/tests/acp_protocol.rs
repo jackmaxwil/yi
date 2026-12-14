@@ -2239,6 +2239,37 @@ fn a_resource_link_in_a_prompt_reaches_the_model() -> TestResult {
     client.finish()
 }
 
+/// Dies with "Only for this sessionReply with one word" stored and shown: a prompt's text blocks
+/// are the person's lines, so each starts a line of its own, after a link as after text.
+#[test]
+fn a_prompts_text_blocks_reach_the_model_a_line_apart() -> TestResult {
+    let dir = temp_dir("strict-lines")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = strict_session(&mut client, &dir)?;
+    prompt(
+        &mut client,
+        "p",
+        &session_id,
+        json!([
+            {"type": "text", "text": "Only for this session"},
+            {"type": "text", "text": "Reply with one word: what is 1+1?"},
+            {"type": "resource_link", "uri": "file:///repo/sums.md", "name": "sums.md"},
+            {"type": "text", "text": "Use the sheet."},
+        ]),
+    )?;
+    let frames = read_allowing(&mut client, is_idle)?;
+    let inserted = updates_of(&frames, "user_message");
+    let text = inserted
+        .first()
+        .and_then(|frame| frame["params"]["update"]["content"][0]["text"].as_str())
+        .ok_or("no user_message")?;
+    assert_eq!(
+        text,
+        "Only for this session\nReply with one word: what is 1+1? file:///repo/sums.md\nUse the sheet."
+    );
+    client.finish()
+}
+
 fn tool_end(name: &str, details: Value, is_error: bool) -> yi_types::event::AgentEvent {
     yi_types::event::AgentEvent::ToolExecutionEnd {
         tool_call_id: "t1".to_owned(),
@@ -2743,6 +2774,43 @@ fn why_answers_for_a_committed_edit_and_an_unknown_extension_is_not_found() -> T
         "an extension nothing handles is not found, even with no session named: {refused}"
     );
     client.finish()
+}
+
+/// Dies with `yi acp` on stdio refusing the page verbs, or serving them unjudged: the client
+/// on the pipe owns its pages, so an address is judged and an unopened page is named.
+#[test]
+fn a_host_page_is_served_on_stdio_to_the_client_on_the_pipe() -> TestResult {
+    let dir = temp_dir("page-stdio")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut ask = |id: &str, method: &str, params: Value| -> Result<String, Box<dyn Error>> {
+        let frames = client.request(id, method, params)?;
+        let answer = frames.last().ok_or("no reply")?;
+        Ok(answer["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    };
+    let file = json!({"sessionId": session_id, "page": 1, "url": "file:///etc/passwd"});
+    assert_eq!(
+        ask("3", "_yi/page_open", file)?,
+        "a host page opens an http or https address, not \"file:///etc/passwd\"; send a page's own text as html"
+    );
+    let unopened = json!({"sessionId": session_id, "page": 1, "peer": "peer:phone"});
+    assert_eq!(
+        ask("4", "_yi/page_input", unopened)?,
+        "no open page 1: open it with _yi/page_open first"
+    );
+    // A phone sends its taps with no id: the worker takes them all the same, and says so here.
+    let tap = json!({"sessionId": session_id, "page": 1});
+    client.send(&json!({"jsonrpc": "2.0", "method": "_yi/page_input", "params": tap}))?;
+    let told = client.read_until(|frame| frame["method"] == "_yi/page")?;
+    let told = told.last().ok_or("no note")?;
+    assert_eq!(
+        told["params"]["closed"],
+        "no open page 1: open it with _yi/page_open first"
+    );
+    Ok(())
 }
 
 /// A far client shares no disk with the host: `_yi/read` is its one way to open a file or list a

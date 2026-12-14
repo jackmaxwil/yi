@@ -18,7 +18,7 @@ use yd_ui::theme::scale::{DETAIL, HOVER_QUIET, LINE_MENU, ON_ACCENT, SEMIBOLD, W
 use yd_ui::win::{Win, dispatch, field};
 
 use super::child::open_spawned;
-use crate::chat::messages::{MAX_CHARS, clean};
+use crate::chat::messages::{MAX_CHARS, clean, line};
 use crate::chat::tools;
 
 /// The pane's one answer field; the asking row that holds it draws it.
@@ -133,6 +133,16 @@ fn last_call(agent: &Agent) -> Option<String> {
         Some(target) => format!("{} {target}", call.name),
         None => call.name.clone(),
     })
+}
+
+/// What a child ran, which a finger's row names it by: its latest call's aim in code, else
+/// its task in words.
+fn ran(agent: &Agent) -> Option<(String, TextStyle)> {
+    let calls = agent.transcript.tools.values();
+    let call = calls.max_by_key(|call| call.started);
+    let task = agent.update.task.as_deref();
+    let aim = call.and_then(tools::target).map(|aim| (aim, CALL));
+    aim.or_else(|| task.map(|task| (line(task, 200), BODY)))
 }
 
 fn mark(tokens: &Tokens, standing: Standing) -> El {
@@ -313,9 +323,13 @@ impl Table<'_> {
         let tokens = self.tokens;
         let key = format!("{}.spawned.{}", self.key, agent.id.as_str());
         let name = sentence(&agent.update.name);
-        let named = text(name.clone())
+        // Incident: a phone's row named a child "Bash50 4"; it shows what the child ran.
+        let ran = ran(agent).filter(|_| self.narrow());
+        let loud = if standing.loud() { BOLD } else { BODY };
+        let (words, face) = ran.clone().unwrap_or_else(|| (name.clone(), loud));
+        let named = text(words)
             .key(format!("{key}.name"))
-            .font(if standing.loud() { BOLD } else { BODY })
+            .font(face)
             .color(colour(tokens.fg))
             .truncate()
             .min_w(0.0);
@@ -369,7 +383,7 @@ impl Table<'_> {
             .child(self.cell(framed, 1, named))
             .child(self.cell(framed, 2, state))
             .children(
-                (!(framed && self.narrow()))
+                (!(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks))
                     .then(|| self.cell(framed, 3, self.doing(&key, agent, standing))),
             )
             .child(time)

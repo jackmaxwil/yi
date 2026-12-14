@@ -286,8 +286,18 @@ fn verbose_opens_every_step_and_a_press_still_folds_one() -> Check {
         .ok_or("a step's body")?
         .to_owned();
     let before = steps.len();
-    // The verb, since the row's middle names a file, whose press opens the file instead.
-    tap(&mut runtime, &format!("{row}.verb"))?;
+    // The open turn glides to the height verbose gives it; a press is taken inside it only.
+    for _ in 0..180 {
+        runtime.frame(1.0 / 60.0);
+    }
+    // The row's icon end: its middle names a file, whose press opens the file instead, and a
+    // phone's row draws no verb.
+    let shown = runtime.elements();
+    let [x, y, _, h] = by_key(&shown, &row).ok_or("no step row")?.rect;
+    let (x, y) = (x + 8.0, y + h / 2.0);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    rest(&mut runtime);
     let (_, open) = opened(&runtime)?;
     let after = open.iter().filter(|k| k.ends_with(".body")).count();
     assert_eq!(

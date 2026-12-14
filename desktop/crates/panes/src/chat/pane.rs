@@ -58,6 +58,8 @@ pub struct Chat {
     pub anchor: Anchor,
     /// Earlier turns the reader folded to their one line, by number.
     pub folded: Vec<u32>,
+    /// The message a tap showed the line of, on a phone.
+    pub revealed: Option<usize>,
     /// Steps opened in place to show their whole command and what it printed.
     pub steps: Vec<CallId>,
     /// Finished plan steps opened in place to show the rows under them, by their row's key.
@@ -371,8 +373,11 @@ pub fn meta(thread: &Thread) -> String {
     if thread.unreported() {
         return format!("turn {turns} · no usage reported");
     }
-    let used = count(thread.usage.used.0);
-    format!("turn {turns} · {used} · ${:.2}", thread.cost())
+    let cost = format!("${:.2}", thread.cost());
+    match thread.usage.used.0 {
+        0 => format!("turn {turns} · {cost}"),
+        used => format!("turn {turns} · {} · {cost}", count(used)),
+    }
 }
 
 /// Asks every scrolled-up conversation to open where its reader left it when next drawn anew:
@@ -454,8 +459,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         waiting.retain(|ask| agent.is_some_and(|agent| child::asked(agent, ask)));
     }
     let pick = pick.min(waiting.len().saturating_sub(1));
-    let queued: Vec<&str> = thread
-        .map(|t| model.wire.queued(&t.id).collect())
+    let sending: Vec<&str> = thread
+        .filter(|_| bound.is_none())
+        .map(|t| model.wire.sending(&t.id).collect())
         .unwrap_or_default();
     let folded = chat.map(|chat| chat.folded.as_slice()).unwrap_or_default();
     let transcript = match (bound, thread) {
@@ -481,7 +487,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             steps,
             view: chat.map(|chat| chat.view).unwrap_or_default(),
             plans,
-            queued: &queued,
+            sending: &sending,
             tokens,
             thread,
             transcript,
@@ -490,6 +496,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             moving: running && !cx.is_reduced_motion(),
             every: chat.is_some_and(|chat| chat.every),
             budget: chat.map(|chat| chat.budget).unwrap_or_default(),
+            local: model.local_time,
             stamp: stamp(tokens),
             names: RefCell::default(),
             page,
@@ -497,6 +504,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             asked: agents::Asked::of(pane),
             plan_calls: std::cell::OnceCell::new(),
             anchor: chat.map(|chat| &chat.anchor),
+            touch: yd_ui::theme::scale::HIT.of(tokens) > 0.0,
+            revealed: chat.and_then(|chat| chat.revealed),
             changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
                 && model
                     .grid
@@ -518,7 +527,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let anchor = chat.map(|chat| chat.anchor.clone()).unwrap_or_default();
     let (reader, timeline) = (anchor.clone(), anchor.clone());
     let zoom = yd_ui::theme::scale::zoom(tokens);
-    let conversation = col()
+    let revealed = chat.is_some_and(|chat| chat.revealed.is_some());
+    let mut conversation = col()
         .key(place.clone())
         .w_full()
         .grow(1.0)
@@ -552,6 +562,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .virtualize(TURN_HEIGHT)
                 .children(items),
         );
+    // A tap off the message whose line is shown hides the line, as one on the message does.
+    if revealed {
+        conversation = conversation
+            .on_press(move |win: &mut Win| chat_mut(win, id, |chat| chat.revealed = None));
+    }
     let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
     // A far host that has not answered is shown read only: nothing typed or chosen here
     // could be sent, and none is kept to send later.
@@ -594,9 +609,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
         (None, false) => Some(composer(pane, &key, thread)),
     };
-    let still = cx.is_reduced_motion();
     let own = thread.filter(|_| bound.is_none());
-    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, still));
+    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, cx));
     let tint = if pane.focused {
         tokens.glass_pane_focus
     } else {
@@ -649,7 +663,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         draft: drawn(pane),
         refused: refused(pane),
         queued: thread
-            .map(|t| model.wire.queued(&t.id).collect())
+            .map(|t| model.wire.behind(&t.id).collect())
             .unwrap_or_default(),
         held: thread.is_some_and(|t| model.wire.holds(&t.id)),
         files: model.tables.get(yd_core::feed::FILES),

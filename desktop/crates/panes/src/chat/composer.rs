@@ -32,10 +32,8 @@ use yd_ui::theme::scale::{
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
-use crate::chat::messages::line;
+use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, chat_mut, shown};
-
-use crate::copy::labels;
 
 pub mod editor;
 pub(crate) mod history;
@@ -673,15 +671,6 @@ fn act(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool) {
     });
 }
 
-/// A model's name without a trailing build or date number: "DeepSeek V4.1 Flash 1017" is
-/// "DeepSeek V4.1 Flash".
-fn short(name: &str) -> &str {
-    match name.rsplit_once(' ') {
-        Some((kept, last)) if last.len() >= 4 && last.bytes().all(|b| b.is_ascii_digit()) => kept,
-        _ => name,
-    }
-}
-
 /// An effort as the model chip marks it: the two long names cut to three letters.
 fn mark(effort: &str) -> &str {
     match effort {
@@ -1024,30 +1013,23 @@ impl Composer<'_> {
             .child(self.button(22.0, RADIUS_BUTTON.of(tokens)))
     }
 
+    /// The pane's row at reading size: the plus and its menu, the model's short name, send. The
+    /// mode is in the menu, so a phone and a Mac window draw New chat's row alike.
     fn reading_chips(&self) -> El {
-        let (model, mode) = self.options();
-        let model = model.map(|(name, effort)| match effort {
-            Some(effort) => format!("{name} · {effort}"),
-            None => name,
+        let tokens = self.tokens;
+        let model = self.options().0.map(|(name, effort)| {
+            let mark = effort.map(|effort| text(effort).font(CHIP).color(colour(tokens.faint)));
+            let face = self.reading_chip(name, None).children(mark);
+            self.menu(face, "model", MODEL)
         });
-        let attach_chip = self.reading_chip(labels::ATTACH.to_owned(), Some(&PLUS));
         row()
             .w_full()
             .h(28.0)
             .gap(6.0)
             .center_y()
-            .child(
-                attach_chip
-                    .key(format!("{}.composer.attach", self.key))
-                    .cursor(Cursor::Pointer)
-                    .label("Attach a file")
-                    .on_press_tx(attach),
-            )
+            .child(self.plus())
+            .children(model)
             .child(spacer())
-            .children(
-                mode.map(|words| self.menu(self.reading_chip(words, None), "mode", &["mode"])),
-            )
-            .children(model.map(|words| self.menu(self.reading_chip(words, None), "model", MODEL)))
             .child(self.button(28.0, 8.0).ml(4.0))
     }
 }
