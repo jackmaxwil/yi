@@ -143,6 +143,15 @@ pub fn count(n: u64) -> String {
     }
 }
 
+/// A model's name without a trailing build or date number: "DeepSeek V4.1 Flash 1017" is
+/// "DeepSeek V4.1 Flash".
+pub(crate) fn short(name: &str) -> &str {
+    match name.rsplit_once(' ') {
+        Some((kept, last)) if last.len() >= 4 && last.bytes().all(|b| b.is_ascii_digit()) => kept,
+        _ => name,
+    }
+}
+
 /// The name the server gives a model id among the thread's options, else the id.
 pub fn model_name(thread: &Thread, id: &str) -> String {
     let option = thread.option("model");
@@ -970,7 +979,7 @@ impl Frame<'_> {
                 };
                 let mut words = format!(
                     "{} · {} · {} · {spent}",
-                    self.named(&said.model),
+                    short(&self.named(&said.model)),
                     wall(done, self.local),
                     span(done.0.saturating_sub(started.0)),
                 );

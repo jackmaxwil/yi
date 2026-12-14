@@ -751,6 +751,37 @@ fn phone_dogfood(hub: &mut Hub) {
     hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
 }
 
+/// [`phone_dogfood`] whose server names the reply's model with a build number after it.
+fn phone_dated(hub: &mut Hub) {
+    phone_dogfood(hub);
+    let choices = hub
+        .model
+        .wire
+        .threads
+        .values_mut()
+        .flat_map(|t| t.options.iter_mut());
+    for choice in choices.flat_map(|option| option.options.iter_mut()) {
+        if choice.value == "anthropic/claude-opus-5-5" {
+            choice.name = "Anthropic · Claude Opus 5.5 0815".to_owned();
+        }
+    }
+}
+
+/// Dies with "Claude Opus 5.5 0815" in a reply's line: the line names the model as the composer
+/// does, without the build number.
+#[test]
+fn a_replys_line_names_its_model_without_the_build() -> Result<(), Box<dyn Error>> {
+    let rt = draw(phone_dated, (336.0, 750.0))?;
+    let tree = rt.elements();
+    let said = tree.iter().filter_map(|e| e.description.as_deref());
+    let line = said
+        .into_iter()
+        .find(|d| d.contains("17:40:38"))
+        .ok_or("no reply line")?;
+    assert!(line.starts_with("Anthropic · Claude Opus 5.5 · "), "{line}");
+    Ok(())
+}
+
 /// Dies with "▾ Turn 1 · What does this project do? · 26.0 s" over the first turn on a phone:
 /// a phone reads a conversation whole, with nothing to fold.
 #[test]
