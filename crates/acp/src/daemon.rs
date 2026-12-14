@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
+use yi_runtime::slash::{daemon_ledger_path, read_daemon_ledger};
 use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
@@ -172,9 +173,7 @@ impl SessionEntry {
         }
     }
 }
-fn ledger_path(socket: &std::path::Path) -> PathBuf {
-    socket.with_extension("ledger.json")
-}
+const PIN_USAGE: &str = "_yi/pin takes a sessionId and a bool pinned";
 
 pub fn stopped_marker(socket: &std::path::Path) -> PathBuf {
     socket.with_extension("stopped")
@@ -200,19 +199,6 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     }
 }
 
-/// Invariant: the ledger is written whole through a rename (D118), so a reader sees one
-/// version or none; the read is bounded because the file is a peer's to grow.
-const LEDGER_MAX_BYTES: u64 = 1 << 20;
-
-pub fn read_ledger(socket: &std::path::Path) -> Option<DaemonLedger> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(ledger_path(socket))
-        .and_then(|file| file.take(LEDGER_MAX_BYTES).read_to_string(&mut text))
-        .ok()?;
-    serde_json::from_str::<DaemonLedger>(&text).ok()
-}
-
 fn spawn_ledger_writer(
     path: PathBuf,
 ) -> (
@@ -234,7 +220,7 @@ fn spawn_ledger_writer(
 }
 
 fn load_ledger(socket: &std::path::Path) -> HashMap<String, SessionEntry> {
-    read_ledger(socket)
+    read_daemon_ledger(socket)
         .map(|ledger| {
             ledger
                 .sessions
@@ -326,28 +312,47 @@ impl Supervisor {
         }
     }
 
-    /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one.
     fn pin(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
         let asked: AcpPinParams = crate::method::parse(params_of(frame));
-        let (Some(session_id), Some(pinned)) = (asked.session_id, asked.pinned) else {
-            let refused = error_frame(id, -32602, "_yi/pin takes a sessionId and a bool pinned");
-            return self.send_client(client, refused);
+        let answer = match asked.pinned {
+            Some(pinned) => self.set_pin(frame, Some(pinned)),
+            None => Err(PIN_USAGE),
         };
-        if pinned && let Some(cwd) = asked.cwd {
+        let frame = match answer {
+            Ok(at) => result_frame(id, crate::method::pin(at)),
+            Err(why) => error_frame(id, -32602, why),
+        };
+        self.send_client(client, frame);
+    }
+
+    /// A session only the worker listed has no entry yet, so a pin's `cwd` makes one; `None`
+    /// flips the pin, which is what `/pin` asks. The answer is when it was pinned, if it is.
+    pub(crate) fn set_pin(
+        &mut self,
+        frame: &Value,
+        pinned: Option<bool>,
+    ) -> Result<Option<u64>, &'static str> {
+        let asked: AcpPinParams = crate::method::parse(params_of(frame));
+        let session_id = asked.session_id.ok_or(PIN_USAGE)?;
+        if pinned != Some(false)
+            && let Some(cwd) = asked.cwd
+        {
             self.sessions
                 .entry(session_id.clone())
                 .or_insert_with(|| SessionEntry::new(cwd, None));
         } else {
             let _adopted = self.ensure_session(frame);
         }
-        let Some(entry) = self.sessions.get_mut(&session_id) else {
-            return self.send_client(client, error_frame(id, -32602, "unknown sessionId"));
-        };
+        let entry = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or("unknown sessionId")?;
+        let pinned = pinned.unwrap_or(entry.pinned_ms.is_none());
         entry.pinned_ms = pinned.then(|| entry.pinned_ms.unwrap_or_else(now_ms));
-        let reply = crate::method::pin(entry.pinned_ms);
+        let at = entry.pinned_ms;
         self.persist();
-        self.send_client(client, result_frame(id, reply));
+        Ok(at)
     }
 
     async fn worker_for(&mut self, root: &str) -> Result<(), String> {
@@ -911,7 +916,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
         let _recorded = record_invocation(&options.socket, &options.worker_args);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
-        let (ledger, ledger_writer) = spawn_ledger_writer(ledger_path(&options.socket));
+        let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
         let adopt = options.adopt;
         let mut supervisor = Supervisor {
             sessions: load_ledger(&options.socket),

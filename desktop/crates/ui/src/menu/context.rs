@@ -291,7 +291,7 @@ fn icon(named: Named) -> &'static Icon {
     }
 }
 
-static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
+pub static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
 
 static RELOAD: Icon = line_icon!(
     "reload",

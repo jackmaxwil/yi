@@ -582,7 +582,10 @@ impl Wire {
             };
             let number = |key| meta.get(key).and_then(Value::as_u64);
             thread.unseen_listed = number("unseen").unwrap_or(0);
-            thread.pinned = number("pinnedMs").map(Millis);
+            // Incident: a folder's list names no pin, and read as one it unpinned every row.
+            if folder.is_none() {
+                thread.pinned = number("pinnedMs").map(Millis);
+            }
             let last = number("lastEventMs").map_or(thread.last_activity, Millis);
             thread.last_activity = thread.last_activity.max(last);
             // Incident: a project's list names no state, and its silence read as idle.
