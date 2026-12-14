@@ -1438,3 +1438,47 @@ fn the_lock_is_gone_the_frame_the_check_passes() -> Check {
     assert_eq!(left, [], "the lock is still drawn");
     Ok(())
 }
+
+/// Dies with a paste that reaches nothing on a phone: the root took no paste, or the Allow Paste
+/// prompt's moment of inactivity locked the app and took the shell's focus with it.
+#[test]
+fn a_paste_on_a_phone_is_typed_into_the_shell_shown() -> Check {
+    let mut phone = Phone::start(ALLOWED)?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press("narrow.bar.terminal")?;
+    phone.frame();
+    let shown = phone.runtime.elements();
+    let screen = shown.iter().filter_map(|e| e.key.clone());
+    let mut screen = screen.filter(|key| key.starts_with("terminal-") && key.contains(".screen."));
+    let screen = screen.next().ok_or("no shell on screen")?;
+    let typed: std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>> = std::rc::Rc::default();
+    let log = std::rc::Rc::clone(&typed);
+    phone
+        .runtime
+        .state
+        .hub
+        .try_borrow_mut()?
+        .set_sink(move |effect| {
+            if let yd_core::msg::Effect::Source(_, yd_core::feed::SourceCmd::Input(bytes)) = effect
+            {
+                log.borrow_mut().push(bytes);
+            }
+        });
+    phone.runtime.update(|_, tx| tx.focus(screen, false));
+    phone.frame();
+    // The system's Allow Paste prompt makes the app inactive while it is up.
+    phone.runtime.window_focus(false);
+    phone.frame();
+    phone.runtime.window_focus(true);
+    phone.frame();
+    phone.runtime.paste("echo pasted".to_owned());
+    phone.frame();
+    let typed = typed.borrow().concat();
+    assert!(
+        String::from_utf8_lossy(&typed).contains("echo pasted"),
+        "typed: {typed:?}"
+    );
+    Ok(())
+}
