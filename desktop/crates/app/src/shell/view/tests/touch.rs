@@ -49,3 +49,31 @@ fn on_a_phone_nothing_a_finger_must_hit_is_under_44_points() -> Check {
     }
     Ok(())
 }
+
+/// The least of the transcript a phone keeps above the keyboard and an approval card: the
+/// row the thought-orb gives back while the keyboard is up.
+const ROOM: f32 = yd_panes::chat::orb::SIDE;
+
+/// Dies when the keyboard, an approval card and what rides on the composer take every point
+/// of a phone's transcript, which Rune refuses as a 0 pt scroll viewport.
+#[test]
+fn with_the_keyboard_up_the_transcript_keeps_room() -> Check {
+    let mut runtime = unframed_at("shell/narrow-keyboard", SIZE)?;
+    rest(&mut runtime);
+    let shown = runtime.elements();
+    let conversation = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.ends_with(".conversation"))
+        })
+        .ok_or("no conversation is drawn")?;
+    let tall = conversation.rect[3];
+    assert!(
+        tall >= ROOM,
+        "the transcript is {tall} pt tall above the keyboard"
+    );
+    Ok(())
+}

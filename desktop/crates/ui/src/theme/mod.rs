@@ -3,3 +3,4 @@
 pub mod files;
 pub mod look;
 pub mod scale;
+pub mod wash;

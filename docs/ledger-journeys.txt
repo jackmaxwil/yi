@@ -920,6 +920,9 @@ daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
+ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
+pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
+pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_right_code_pins_each_sides_key_on_the_other`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::a_wrong_code_pins_nothing_on_either_side`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::an_expired_code_is_refused_with_its_reason`
@@ -931,7 +934,17 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_co
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting_host_is_displaced_by_the_daemons_next_wait`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_message_two_that_opens_with_the_refusal_byte_still_pairs`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::openers_that_send_nothing_spend_no_try`
+daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_its_verdict_and_no_handshake_message`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
+daemon (ACP-router supervisor + worker/root) | `daemon::page::tests::a_page_verb_is_stamped_with_its_own_sender_whatever_it_claims` (T0)
+ACP v2 server | `page_host::tests::a_tap_on_a_flat_page_is_answered_over_a_held_link` (T2)
+ACP v2 server | `page_host::tests::a_walled_address_inside_an_allowed_page_is_never_asked_for` (T2)
+ACP v2 server | `acp_protocol::a_host_page_is_served_on_stdio_to_the_client_on_the_pipe` (T2)
 daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::turns_inside_the_delay_are_one_post_carrying_the_sessions_name`
 daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_session_seen_at_second_nineteen_is_not_pushed`
 daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::an_unpaired_device_gets_no_post`
@@ -957,7 +970,9 @@ daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
+todo tool + loop coupling | `plan_panel::a_dropped_step_is_never_drawn` (T0)
 daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served` (T2)
 console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
 TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
 desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
+desktop app | `desktop/crates/app/src/shell/view/tests/touch.rs` (T0: with the keyboard up, a phone transcript keeps room above an approval card)

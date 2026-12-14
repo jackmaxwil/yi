@@ -10,7 +10,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL};
+use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
@@ -19,7 +19,7 @@ use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
 use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
-use yd_panes::settings::pane::file;
+use yd_panes::settings::pane::{bind, file};
 use yd_sources::pty::Screen;
 use yd_ui::shown;
 use yd_ui::term::view::state::Shells;
@@ -93,7 +93,8 @@ pub fn setup(win: &mut Win, wake: Waker) {
     }
 }
 
-/// Keeps the saved projects in a file of the app's own, so a folder used once is offered again.
+/// Keeps the saved projects and the theme in a file of the app's own, so a folder used once is
+/// offered again.
 fn keep_settings(win: &Win) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
@@ -105,6 +106,8 @@ fn keep_settings(win: &Win) {
     if std::fs::create_dir_all(&dir).is_ok() {
         file::restore(&mut hub, file::Disk::in_folder(&dir));
     }
+    // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
+    bind::theme(&mut hub);
 }
 
 /// Where the saved view lives: the app's own caches, which the system may empty.
@@ -240,6 +243,12 @@ impl Running {
             return;
         }
         if !self.sources.contains_key(&feed) {
+            if feed.source == WEB.source {
+                match self.page(feed) {
+                    Some(screen) => host.show(feed, screen),
+                    None => return self.fail(feed, "no pane shows this page".to_owned()),
+                }
+            }
             let (tx, rx) = sync_channel(ASKS);
             let out = self.inbox.feed(feed);
             let name = format!("yi-far-{}", feed.source);
@@ -253,6 +262,13 @@ impl Running {
         if let Some(Err(_)) = sent {
             self.fail(feed, format!("{} is not keeping up", feed.source));
         }
+    }
+
+    /// The screen a page of the `web` family is drawn to, found as Desktop finds it.
+    fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
+        let hub = self.hub.upgrade()?;
+        let hub = hub.try_borrow().ok()?;
+        yd_panes::live_page::screen_of(&hub, feed)
     }
 
     /// Hands `ask` to the far shell of a terminal tab, started on its first ask with the tab's

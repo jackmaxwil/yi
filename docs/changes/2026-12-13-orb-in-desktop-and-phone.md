@@ -1,4 +1,6 @@
 ---
+version: 0.1496.0
+decisions: D887
 issue: Closes #2960
 raise: crate orb +85
 raise: comments +3

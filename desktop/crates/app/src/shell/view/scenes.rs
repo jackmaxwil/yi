@@ -426,18 +426,25 @@ fn phone_all_fed(hub: &mut Hub) {
 
 /// Opens each of `kinds` as a press on its tile would have, then shows All.
 fn used(hub: &mut Hub, kinds: &[PaneKind]) {
-    use yd_core::settings::store::{SettingsMsg, bar};
-    let mut held = bar::Bar::read(&hub.model.settings);
     for kind in kinds {
         let (window, kind) = (MAIN, *kind);
         step(&mut hub.model, Msg::Grid(GridMsg::Open { window, kind }));
-        held.used(kind);
     }
-    let key = yd_core::ids::SettingKey::new(bar::BAR);
-    let set = SettingsMsg::Set(key, Some(held.value()));
-    step(&mut hub.model, Msg::Settings(set));
+    hold(&mut hub.model, kinds);
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.screen = Screen::All);
+}
+
+/// Writes the phone bar's setting as a press on each of `kinds` would have left it.
+pub(crate) fn hold(model: &mut yd_core::model::Model, kinds: &[PaneKind]) {
+    use yd_core::settings::store::{SettingsMsg, bar};
+    let mut held = bar::Bar::read(&model.settings);
+    kinds.iter().for_each(|kind| held.used(*kind));
+    let key = yd_core::ids::SettingKey::new(bar::BAR);
+    step(
+        model,
+        Msg::Settings(SettingsMsg::Set(key, Some(held.value()))),
+    );
 }
 
 /// The repositories' rows, beside whatever changes the feed already holds.
