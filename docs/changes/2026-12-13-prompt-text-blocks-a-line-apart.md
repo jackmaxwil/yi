@@ -1,5 +1,6 @@
 ---
 issue: Closes #3010
+shares: #3000 it adds a resume test to crates/cli/tests/acp_protocol.rs; this branch adds one prompt test beside the resource-link one
 raise: comments +1
 raise: tests +29
 raise: crate acp +6
