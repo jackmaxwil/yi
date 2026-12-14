@@ -8,7 +8,7 @@ pub const WORDS: Words = Words {
     loading: said("Reading the changes", "", None),
     empty: said(
         "This chat hasn't changed any files",
-        "Its edits show here, then what is uncommitted in the working folder.",
+        "Its edits show here, then its commits, then what is uncommitted in the working folder.",
         None,
     ),
     offline: said(

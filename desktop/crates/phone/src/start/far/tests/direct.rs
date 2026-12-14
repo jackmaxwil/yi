@@ -303,3 +303,53 @@ fn refreshes_queued_together_walk_once() -> Check {
     );
     Ok(())
 }
+
+/// Written by `tools/fixtures/far_sources.py WORK far-commits` against `yi serve` on `faux/faux-1`.
+const COMMITS_RECORDED: &str = include_str!("../../../../../../fixtures/wire/far-commits.jsonl");
+
+/// Dies with a far Changes that lists no commits, or an opened commit's patch that is not git's:
+/// the rows are the host's `_yi/commits` page, and the patch once a commit is opened.
+#[test]
+fn a_far_hosts_commits_are_its_git_log_and_an_opened_ones_patch() -> Check {
+    use yd_core::command::table::Run;
+    use yd_core::command::tools::changes::COMMIT_OPEN;
+    let at = changes_project("commits")?;
+    let host = Host::recorded(COMMITS_RECORDED, &at, Some("studio"))?;
+    let mut joined = joined(&host)?;
+    let logged = super::git(&at, &["log", "--format=%h %s"])?;
+    let listed: Vec<(&str, &str)> = logged.lines().filter_map(|l| l.split_once(' ')).collect();
+    let (newest, _) = *listed.first().ok_or("no commit")?;
+    let (tx, rx) = sync_channel(4);
+    tx.send(SourceCmd::Root(at.clone()))?;
+    let mut open = Run::new(COMMIT_OPEN);
+    open.text = Some(newest.to_owned());
+    tx.send(SourceCmd::Run(open))?;
+    drop(tx);
+    changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
+    joined.inbox.drain(&mut joined.model);
+    let table = joined.model.tables.get(CHANGES).ok_or("no changes table")?;
+    let rows: Vec<_> = (0..table.len()).filter_map(|i| table.get(i)).collect();
+    let mut shown: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|row| {
+            let sha = row.id.as_str().strip_prefix("commit:")?;
+            Some((sha.to_owned(), row.words("subject")?.to_owned()))
+        })
+        .collect();
+    let mut want: Vec<(String, String)> = listed
+        .iter()
+        .map(|(sha, subject)| ((*sha).to_owned(), (*subject).to_owned()))
+        .collect();
+    // The recorder's commits share one date, so the order is the pane's to keep, not the feed's.
+    shown.sort();
+    want.sort();
+    assert_eq!(shown, want, "the host's commits");
+    let opened = rows
+        .iter()
+        .find(|row| row.id.as_str() == format!("commit:{newest}"))
+        .and_then(|row| row.words("patch"))
+        .ok_or("the opened commit has no patch")?;
+    let shown_by_git = super::git(&at, &["show", "--no-color", "--format=", newest])?;
+    assert_eq!(opened, shown_by_git);
+    Ok(())
+}

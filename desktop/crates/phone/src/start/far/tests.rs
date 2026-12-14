@@ -263,8 +263,15 @@ impl Host {
                 return None;
             }
             let method = asked["method"].as_str().unwrap_or_default();
-            if self.old.load(Ordering::SeqCst)
-                && matches!(method, "_yi/read" | "_yi/branch_diff" | "_yi/folders")
+            let recorded = self
+                .answers
+                .iter()
+                .any(|(r, _)| r["method"] == asked["method"]);
+            // The recordings predate `_yi/commits`: a host with none answers as such a Yi does.
+            let unknown = method == "_yi/commits" && !recorded;
+            if unknown
+                || self.old.load(Ordering::SeqCst)
+                    && matches!(method, "_yi/read" | "_yi/branch_diff" | "_yi/folders")
             {
                 // An old daemon routes a call with no session to a session, as 0.1341.0 did.
                 let error = match method {

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
     CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, WEB,
 };
@@ -28,8 +29,11 @@ use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
-use yd_core::wire::request::{BRANCH_DIFF, BranchDiff, FoldersResult, READ};
+use yd_core::wire::request::{
+    BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, READ,
+};
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
+use yd_sources::git::commits::{self, Commits, of_host};
 use yd_ui::screen::surface::Screen;
 
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
@@ -228,6 +232,7 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
 /// them; read when the folder moves and on `Refresh`. Nothing is put back from here.
 pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let (mut root, mut mirror) = (None, Mirror::default());
+    let mut commits = Commits::default();
     while let Ok(first) = cmds.recv() {
         let mut read = false;
         for ask in std::iter::once(first).chain(cmds.try_iter()) {
@@ -235,10 +240,32 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 SourceCmd::Root(folder) => {
                     if moved(&mut root, folder) {
                         mirror.clear(&out)?;
+                        commits = Commits::default();
                         read = true;
                     }
                 }
                 SourceCmd::Refresh => read = true,
+                SourceCmd::Run(run) if run.command == COMMITS_MORE => {
+                    commits.pages = commits.pages.saturating_add(1);
+                    read = true;
+                }
+                SourceCmd::Run(run) if run.command == COMMIT_OPEN => {
+                    let (Some(sha), Some(session)) = (run.text, host.session()) else {
+                        continue;
+                    };
+                    let asked = host.call(&session, COMMITS, json!({"commit": sha}));
+                    let read_back = asked
+                        .ok()
+                        .map(serde_json::from_value::<Option<CommitsResult>>);
+                    if let Some(patch) = read_back
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|r| r.patch)
+                    {
+                        commits.patches.insert(sha, patch);
+                    }
+                    read = true;
+                }
                 SourceCmd::Revert { .. } => {
                     failed(
                         &out,
@@ -253,7 +280,11 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         };
         match host.call(&session, BRANCH_DIFF, json!({"worktree": true})) {
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
-                Ok(Some(answer)) => mirror.publish(&out, diff::rows(root, &answer))?,
+                Ok(Some(answer)) => {
+                    let mut rows = diff::rows(root, &answer);
+                    rows.extend(listed(host, &session, &commits));
+                    mirror.publish(&out, rows)?;
+                }
                 Ok(None) => {
                     mirror.clear(&out)?;
                     failed(&out, NO_BASE)?;
@@ -264,6 +295,27 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The folder's commits, the pages asked for, as the host's `_yi/commits` lists them; none from
+/// a host that predates the call.
+fn listed(host: &Host, session: &ThreadId, commits: &Commits) -> Vec<Row> {
+    let (mut all, mut more) = (Vec::new(), false);
+    for page in 0..commits.pages {
+        let skip = page.saturating_mul(commits::PAGE);
+        let Ok(answer) = host.call(session, COMMITS, json!({"skip": skip})) else {
+            return Vec::new();
+        };
+        let Ok(Some(answer)) = serde_json::from_value::<Option<CommitsResult>>(answer) else {
+            return Vec::new();
+        };
+        all.extend(answer.commits.iter().map(of_host));
+        more = answer.more;
+        if !more {
+            break;
+        }
+    }
+    commits.rows(&all, more)
 }
 
 /// The folders in one folder of the host, its home for an empty path: New chat's browser, asked
