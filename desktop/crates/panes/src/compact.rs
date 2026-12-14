@@ -700,11 +700,7 @@ fn all(look: &Look<'_>) -> El {
         if items.is_empty() {
             continue;
         }
-        let why = text(reason)
-            .font(META)
-            .color(colour(tokens.faint))
-            .px(9.0)
-            .mt(8.0);
+        let why = section(tokens, reason, None, None).px(5.0).mt(6.0);
         list = list.child(why).children(pairs(items, 8.0));
     }
     col()
