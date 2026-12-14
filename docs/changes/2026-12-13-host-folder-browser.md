@@ -1,5 +1,6 @@
 ---
 issue: Refs #3020
+shares: #2943 it carries a client's origin through daemon.rs and its sends; this branch adds one `_yi/folders` route to the method match in daemon.rs and one handler in daemon/settings.rs
 raise: comments +5
 raise: tests +61
 raise: crate acp +19
