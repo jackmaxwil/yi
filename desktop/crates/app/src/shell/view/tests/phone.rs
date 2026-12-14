@@ -813,7 +813,11 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     let key = groups.key.clone().unwrap_or_default();
     let pane = key.trim_end_matches(".groups").to_owned();
     let wide = by_key(&shown, &pane).ok_or("no pane")?.rect[2];
-    assert!(groups.rect[2] >= wide - 1.0, "groups {:?} in {wide}", groups.rect);
+    assert!(
+        groups.rect[2] >= wide - 1.0,
+        "groups {:?} in {wide}",
+        groups.rect
+    );
     assert!(ending(&shown, ".text-column").is_none(), "no text column");
     let lit = shown.iter().filter(|e| {
         let row = e
@@ -826,11 +830,21 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     assert!(lit.is_empty(), "no group is picked yet: {lit:?}");
     tap(&mut runtime, &format!("{pane}.group.Chat"))?;
     let shown = runtime.elements();
-    assert!(ending(&shown, ".groups").is_none(), "the list gives way to the group");
+    assert!(
+        ending(&shown, ".groups").is_none(),
+        "the list gives way to the group"
+    );
     let rows = ending(&shown, ".rows").ok_or("no settings")?;
-    assert!(rows.rect[2] >= wide - 1.0, "settings {:?} in {wide}", rows.rect);
-    tap(&mut runtime, &format!("{pane}.back"))?;
-    assert!(ending(&runtime.elements(), ".groups").is_some(), "back is the list");
+    assert!(
+        rows.rect[2] >= wide - 1.0,
+        "settings {:?} in {wide}",
+        rows.rect
+    );
+    tap(&mut runtime, "narrow.back")?;
+    assert!(
+        ending(&runtime.elements(), ".groups").is_some(),
+        "back is the list"
+    );
     Ok(())
 }
 
@@ -1114,4 +1128,3 @@ fn every_view_under_the_settings_list_goes_back_to_it() -> Check {
     }
     Ok(())
 }
-

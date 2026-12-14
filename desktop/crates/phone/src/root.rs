@@ -212,7 +212,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         // No box or command layer over the lock: nothing under it can be reached.
         cx.zoom(1.0);
         (lock::view(win, &hub), [top, right, under, left], 1.0)
-    } else if narrow && shown::fresh(&hub, win.window) && !listing {
+    } else if narrow && shown::fresh(&hub, win.window) && on_pane(&hub, win.window) {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);

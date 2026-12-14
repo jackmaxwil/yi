@@ -25,7 +25,7 @@ use yd_ui::menu::command_box;
 use yd_ui::menu::context::PIN_ICON;
 use yd_ui::shown::{chosen, fresh, roots, show, thread as current};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
-use yd_ui::theme::scale::{DOT_HOLLOW, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
+use yd_ui::theme::scale::{DOT_HOLLOW, HIT, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
 use yd_ui::win::{Hub, Win};
 
 pub static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
@@ -114,7 +114,7 @@ impl Item {
         let hovered = hub.panes.get::<Hovered>(None).and_then(|on| on.0.as_ref());
         Self {
             id: thread.id.as_str().to_owned(),
-            title: wire.name(thread),
+            title: hub.model.wire.name(thread),
             place,
             dot: dot(&hub.model.wire, thread),
             picked,
