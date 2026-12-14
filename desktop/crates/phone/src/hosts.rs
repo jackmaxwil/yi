@@ -8,12 +8,14 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 use rune::credentials::Credentials;
-use rune::{Cursor, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row, text, text_input};
+use rune::{Cursor, El, Key, KeyEvent, TextEdit, Tx, Waker, col, el, row, text, text_input};
 use serde_json::{Value, json};
 use yd_core::reduce::state;
 use yd_core::wire::client::Link;
 use yd_core::wire::event::Down;
+use yd_ui::chrome::tabs::MONITOR;
 use yd_ui::kit::button::{Button, button};
+use yd_ui::kit::icons::glyph;
 use yd_ui::theme::look::{BODY, META, TITLE, colour};
 use yd_ui::win::{Field, Hub, Win};
 use yi_types::pairing::{NoiseKey, PairHello, PairLink, PairingCode};
@@ -460,6 +462,39 @@ pub fn bar(win: &Win, hub: &Hub) -> El {
     let said = format!("{} ›", joined.unwrap_or("Hosts"));
     let words = text(said).font(BODY).color(colour(hub.model.tokens.dim));
     press("phone.hosts.open".to_owned(), "Hosts", words)
+        .on_press(|win: &mut Win| show(win, Screen::List))
+}
+
+/// The joined host, or Hosts before one is, as a top row's trailing item: a screen, the name,
+/// and a dot while the link is up. It opens Hosts.
+pub fn chip(win: &Win, hub: &Hub) -> El {
+    let tokens = &hub.model.tokens;
+    let joined = held(win).and_then(|state| state.joined.as_deref());
+    let up = matches!(hub.model.wire.link, state::Link::Up { .. });
+    let said = joined.unwrap_or("Hosts");
+    let label = match up {
+        true => format!("{said}, connected: open Hosts"),
+        false => format!("{said}: open Hosts"),
+    };
+    let dot = el().size(6.0, 6.0).radius(3.0).fill(colour(tokens.ok));
+    row()
+        .key("phone.hosts.open")
+        .role("button")
+        .label(label)
+        .h(yd_ui::theme::scale::HIT.of(tokens))
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .child(glyph(&MONITOR, 13.0, tokens.dim))
+        .child(
+            text(said.to_owned())
+                .font(META)
+                .color(colour(tokens.dim))
+                .truncate()
+                .max_w(120.0),
+        )
+        .children(up.then_some(dot))
         .on_press(|win: &mut Win| show(win, Screen::List))
 }
 

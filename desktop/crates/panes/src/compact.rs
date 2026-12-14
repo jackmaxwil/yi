@@ -707,7 +707,7 @@ fn new_chat(tokens: &Tokens, key: String, words: Option<&str>) -> El {
 }
 
 /// The thread list, the narrow window's home: a heading with New chat, then every session.
-fn threads(win: &Win, look: &Look<'_>) -> El {
+fn threads(win: &Win, look: &Look<'_>, host: Option<El>) -> El {
     let tokens = look.tokens;
     let heading = row()
         .key(format!("{KEY}.threads"))
@@ -718,7 +718,11 @@ fn threads(win: &Win, look: &Look<'_>) -> El {
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens)))
         .child(text("Sessions").font(TITLE).color(colour(tokens.fg)))
-        .child(new_chat(tokens, format!("{KEY}.threads.new"), None));
+        .child(row().center_y().children(host).child(new_chat(
+            tokens,
+            format!("{KEY}.threads.new"),
+            None,
+        )));
     col().w_full().grow(1.0).min_h(0.0).child(heading).child(
         col()
             .w_full()
@@ -771,17 +775,25 @@ fn swipe(
 /// The narrow window: every point is the view's, zoomed so its body text is the size a
 /// phone's tokens ask for. `win` must be narrow ([`narrow::set`]) for a press to change it.
 pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
-    noted(win, hub, cx, None)
+    noted(win, hub, cx, None, None)
 }
 
-/// [`view`] with `note`, a line of the host app's own, under the top row or over the list.
-pub fn noted(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>) -> El {
-    shell(win, hub, cx, note, None)
+/// [`view`] with `note`, a line of the host app's own, under the top row or over the list, and
+/// `host`, the host app's item at the right end of the top row or the list's heading.
+pub fn noted(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, host: Option<El>) -> El {
+    shell(win, hub, cx, note, host, None)
 }
 
 /// [`noted`] with `page`, a screen of the host app's own with its own top row, drawn over the
 /// bar in place of the pane: the bar is under every screen of a narrow window.
-pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Option<El>) -> El {
+pub fn shell(
+    win: &Win,
+    hub: &Hub,
+    cx: &mut Cx<Win>,
+    note: Option<El>,
+    host: Option<El>,
+    page: Option<El>,
+) -> El {
     let tokens = &hub.model.tokens;
     let k = zoom(tokens);
     cx.zoom(k);
@@ -813,7 +825,7 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
         return root.child(page).child(foot(&look, under, typing));
     }
     if look.kept.screen == Screen::Threads {
-        let list = threads(win, &look);
+        let list = threads(win, &look, host);
         return root
             .children(note)
             .child(list)
@@ -850,7 +862,7 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
             swipe(win, drag, tx, &right, at, false);
         },
     )
-    .child(top(&look))
+    .child(top(&look).children(host))
     .children(switcher(&look))
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(body))
