@@ -297,20 +297,18 @@ fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) ->
     true
 }
 
-/// Pastes into the terminal that has the keyboard; false when none has it. The app's root
-/// `on_paste` calls it, since Rune hands a paste only to the root.
-pub fn paste(win: &mut Win, text: &str, tx: &mut Tx) -> bool {
+/// Pastes into the terminal that has the keyboard, if one has it. It is each root's
+/// `on_paste`, since Rune hands a paste only to the root.
+pub fn paste(win: &mut Win, text: &str, tx: &mut Tx) {
     let Some((pane, feed)) = tx.focused().and_then(parse_key) else {
-        return false;
+        return;
     };
     let bytes = with(win, pane, feed, |s| {
         keys::paste(text, lock(&s.parser).screen().bracketed_paste())
     });
-    let Some(bytes) = bytes else {
-        return false;
-    };
-    send(win, feed, SourceCmd::Input(bytes.into_bytes()));
-    true
+    if let Some(bytes) = bytes {
+        send(win, feed, SourceCmd::Input(bytes.into_bytes()));
+    }
 }
 
 fn parse_key(key: &str) -> Option<(PaneId, FeedId)> {

@@ -129,7 +129,7 @@ pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: 
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .preserve_focus_on_press(true)
-        .on_paste(paste)
+        .on_paste(yd_ui::term::view::paste)
         .on_drop_files(dropped)
         .accepts_files(Path::is_dir)
         .on_secondary_press_local(context::press)
@@ -248,11 +248,6 @@ fn dropped(win: &mut Win, paths: &[PathBuf], tx: &mut Tx) {
     if let Some(folder) = paths.first().and_then(|path| path.to_str()) {
         new_chat::pick(win, tx, folder.to_owned());
     }
-}
-
-/// Rune hands a paste only to the root; the terminal with the keyboard takes it.
-fn paste(win: &mut Win, text: &str, tx: &mut Tx) {
-    yd_ui::term::view::paste(win, text, tx);
 }
 
 /// Keys nothing focused took: Esc closes the bell's panel, else leaves New chat; then the

@@ -239,6 +239,7 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId, words: Option<&str>) {
             .and_then(|hub| term::selected(&hub, pane));
         match copied {
             Some(text) if command == COPY_SELECTION => tx.copy(text),
+            None if command == COPY_SELECTION => {}
             _ => term::paste_into(win, pane, tx),
         }
         return;

@@ -32,11 +32,7 @@ fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         None => col(),
     };
     let root = col().w_full().h_full().child(body);
-    rune_kit::root(root, crate::menu::command_box::layer(win, &hub, cx)).on_paste(
-        |win: &mut Win, text: &str, tx: &mut rune::Tx| {
-            super::paste(win, text, tx);
-        },
-    )
+    rune_kit::root(root, crate::menu::command_box::layer(win, &hub, cx)).on_paste(super::paste)
 }
 
 /// A surface in a window of `size`, its screen fed `bytes`, and every command it sends.
@@ -250,6 +246,41 @@ fn a_shells_menu_leads_with_copy_and_paste() -> Result<(), Box<dyn Error>> {
         .flatten()
         .collect();
     assert!(String::from_utf8_lossy(&typed).contains("ls"), "{typed:?}");
+    Ok(())
+}
+
+/// Dies with Copy pasting the clipboard when the selection went between the menu opening and
+/// the press: with nothing selected, Copy does nothing at all.
+#[test]
+fn copy_with_the_selection_gone_pastes_nothing() -> Result<(), Box<dyn Error>> {
+    let (mut rt, sent) = runtime((600.0, 400.0), b"first line\r\nsecond line\r\n")?;
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    clipboard.set_text("rm -rf scratch\n");
+    let (cw, ch) = cell();
+    let at = |col: f32, row: f32| (PAD.0 + col * cw + cw / 2.0, PAD.1 + row * ch + ch / 2.0);
+    let (x, y) = at(6.0, 0.0);
+    rt.pointer_down(x, y);
+    let (x, y) = at(5.0, 1.0);
+    rt.pointer_move(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let feed = with_shells(&rt, |s| s.tabs.first().map(|shell| shell.feed))?.ok_or("no shell")?;
+    rt.update(move |win, _| {
+        super::with(win, PANE, feed, |s| s.selection = None);
+    });
+    sent.borrow_mut().clear();
+    press_row(&mut rt, "selection.copy")?;
+    let typed = sent
+        .borrow()
+        .iter()
+        .any(|ask| matches!(ask, SourceCmd::Input(_)));
+    assert!(!typed, "Copy typed the clipboard into the shell");
     Ok(())
 }
 
