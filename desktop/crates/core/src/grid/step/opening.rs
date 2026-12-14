@@ -285,7 +285,7 @@ fn arrive(grid: &mut Windows, window: WindowId, kind: PaneKind) -> Result<(), Gr
         Some(pane) => pane,
         None => add(grid, kind)?,
     };
-    let behind = seat(grid, window, pane)?;
+    let behind = seat(grid, window, pane)? || grid.fills(window).is_some();
     if let Some(made) = grid.panes.iter_mut().find(|other| other.id == pane) {
         (made.seated, made.scope, made.unseen) = (true, Scope::Window, behind);
     }

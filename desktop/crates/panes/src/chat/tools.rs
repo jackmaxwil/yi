@@ -19,7 +19,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::{CONSOLE, HOVER, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HIT, HOVER, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line};
@@ -390,7 +390,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         ToolState::Done | ToolState::Failed | ToolState::Lost
     );
     if job.is_some() || !settled {
-        return built(frame, call, key, job);
+        return frame.mark(built(frame, call, key.clone(), job), Some(key));
     }
     // Incident: every tool row of the open turn was built again on each keystroke. Kept under
     // a key outside `.step.`, which pick mode reads as a step's own row.
@@ -402,7 +402,10 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         frame.stamp,
     );
     let version = (call.version(), reader);
-    memo(kept, version, || built(frame, call, key, None))
+    let at = key.clone();
+    memo(kept, version, || {
+        frame.mark(built(frame, call, key, None), Some(at))
+    })
 }
 
 #[cfg(test)]
@@ -432,7 +435,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         .key(key.clone())
         .label(said)
         .w_full()
-        .h(20.0)
+        .h(HIT.of(tokens).max(20.0))
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)

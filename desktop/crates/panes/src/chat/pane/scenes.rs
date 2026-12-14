@@ -30,6 +30,7 @@ pub(crate) const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-
 const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
 /// A real server's two turns over one plan: made, asked, refused three times, finished, dropped.
 pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");
+const SWAMPED: &str = include_str!("../../../../../fixtures/wire/plan-swamped.jsonl");
 /// A real server's turn whose list holds two groups of its own before the plan's.
 const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
 /// A real server's goal, then a turn of three reads that ends on `ask_user`, then the answer.
@@ -170,6 +171,20 @@ impl Script<'_> {
 /// The mockup's conversation (record 3.8) as the server sends it: turn 2's steps and answer,
 /// a child's ask with a second queued behind it, and the next answer streaming.
 pub(crate) fn mockup(hub: &mut Hub) {
+    offering(hub, "");
+}
+
+/// [`mockup`] whose asks offer Never too. Yi's server offers three answers today; this is the
+/// fourth the protocol has, so the card is seen with all four.
+pub(crate) fn four_answers(hub: &mut Hub) {
+    offering(
+        hub,
+        r#",{"optionId":"reject_always","name":"Never","kind":"reject_always"}"#,
+    );
+}
+
+/// The mockup's conversation, each ask offering allow once, always and reject, then `more`.
+fn offering(hub: &mut Hub, more: &str) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -282,7 +297,7 @@ pub(crate) fn mockup(hub: &mut Hub) {
     let test = call("c5", "bash", r#"{"command":"cargo test -p api upload::"}"#);
     let ask = |id: &str| {
         recv(&format!(
-            r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"{THREAD}","title":"bash requires permission","description":"sandbox on · no network · writes nothing · about 20 s","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"allow_always","name":"Always allow","kind":"allow_always"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}]}}}}"#
+            r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"{THREAD}","title":"bash requires permission","description":"sandbox on · no network · writes nothing · about 20 s","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"allow_always","name":"Always allow","kind":"allow_always"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}{more}]}}}}"#
         ))
     };
     s.at(ASKED + 4_000)
@@ -392,6 +407,13 @@ pub(crate) fn plan_finished(hub: &mut Hub) {
 /// The whole recording: the last step dropped with its reason.
 pub(crate) fn plan_dropped(hub: &mut Hub) {
     let _ = play(&mut hub.model, LIFE);
+}
+
+/// [`LIFE`]'s thread, its list replaced by the one a phone showed: six done, five open, nine
+/// dropped.
+pub(crate) fn plan_swamped(hub: &mut Hub) {
+    let _ = play(&mut hub.model, LIFE);
+    let _ = play(&mut hub.model, SWAMPED);
 }
 
 /// Two finished groups of the session's own, then the plan's with its second step in hand.

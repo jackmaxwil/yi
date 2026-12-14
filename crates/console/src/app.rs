@@ -484,6 +484,8 @@ impl App {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+                // A `/pin` the daemon answered moves the row now, not at the next poll.
+                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Secret(session) => {
                 let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);

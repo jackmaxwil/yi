@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use snow::{Builder, HandshakeState, TransportState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use yi_types::pairing::{
-    KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode, hex,
+    KeyFile, NoiseKey, PairHello, PairedClient, PairedClients, PairingCode, PushDevices, hex,
 };
 pub use yi_types::pairing_wire::host_rendezvous;
 use yi_types::pairing_wire::{
@@ -108,6 +108,25 @@ pub fn unpair(home: &Path, name: &str) -> Result<bool, String> {
         save_paired(home, &list)?;
     }
     Ok(gone)
+}
+
+fn push_path(home: &Path) -> PathBuf {
+    home.join(".yi/push.json")
+}
+
+pub fn pushes(home: &Path) -> PushDevices {
+    let text = std::fs::read_to_string(push_path(home)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(PushDevices {
+        version: 1,
+        ..Default::default()
+    })
+}
+
+/// Owner-only, since a token in it lets its holder push to the device.
+pub fn save_pushes(home: &Path, list: &PushDevices) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
+    let path = push_path(home);
+    write_private(&path, &text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn noise<'a>(pattern: &str) -> Result<Builder<'a>, String> {
