@@ -279,10 +279,10 @@ fn nine_dropped_steps_among_eleven_live_ones_leave_the_live_ones_alone() -> Chec
     );
     let side = inside(&tree, "chat-0.environment.plan")?;
     assert_eq!(side, "Plan 6 of 11 done");
-    let listed = shows(&tree, "chat-0.environment.todo.19");
+    let listed = |at: u8| shows(&tree, &format!("chat-0.environment.todo.{at}"));
     assert!(
-        listed,
-        "the side column still lists every step, dropped ones too"
+        listed(10) && !listed(11),
+        "the side column lists the eleven live steps and no dropped one"
     );
     Ok(())
 }

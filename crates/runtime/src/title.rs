@@ -155,10 +155,15 @@ pub(crate) fn first_line<'a>(
 
 /// Invariant: a title never carries a character that reorders or hides text; controls are
 /// the sink's to drop.
-pub(crate) fn invisible(ch: char) -> bool {
+pub fn invisible(ch: char) -> bool {
     matches!(ch, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
         | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
         | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A character a person sees: neither a control nor one [`invisible`] names.
+pub fn shown(ch: char) -> bool {
+    !ch.is_control() && !invisible(ch)
 }
 
 #[cfg(test)]

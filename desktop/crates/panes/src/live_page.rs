@@ -3,13 +3,14 @@
 
 use rune::{El, Tx, col};
 use yd_core::command::{table::Run, tools::web};
-use yd_core::feed::SourceCmd;
+use yd_core::feed::{CHAT_PAGE, NOTEBOOK, REMOTE, REPORT, SourceCmd, WEB};
 use yd_core::ids::{FeedId, PaneId};
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::turns::Transcript;
 use yd_ui::screen::input::Input;
 use yd_ui::screen::surface::{Screen, surface};
-use yd_ui::win::{Win, dispatch};
+use yd_ui::win::{Hub, Win, dispatch};
 
 /// Messages from the end a chat looks back through for the newest visual fence.
 const LOOK_BACK: usize = 20;
@@ -21,6 +22,33 @@ pub struct Page {
     pub screen: Screen,
     opened: Option<String>,
     told: Option<(u16, u16)>,
+}
+
+/// The screen the page of `feed` is drawn to: the first pane of the feed's kind has it, else
+/// the window's one chat page. None for a feed that is no page, or with no such pane open.
+pub fn screen_of(hub: &Hub, feed: FeedId) -> Option<Screen> {
+    use crate::{remote, report, web};
+    let kind = match feed {
+        WEB => PaneKind::Web,
+        REPORT => PaneKind::Report,
+        REMOTE => PaneKind::Remote,
+        NOTEBOOK => PaneKind::IPython,
+        CHAT_PAGE => PaneKind::Chat,
+        _ => return None,
+    };
+    // ponytail: one page a kind; a page a pane when two web panes are wanted at once.
+    let panes = hub.model.grid.panes.iter();
+    let ids = panes.filter(|pane| pane.kind == kind).map(|pane| pane.id);
+    ids.chain([yd_ui::pane::SCENE_PANE]).find_map(|pane| {
+        let pane = Some(pane);
+        match kind {
+            PaneKind::Report => Some(hub.panes.get::<report::pane::State>(pane)?.screen.clone()),
+            PaneKind::Remote => Some(hub.panes.get::<remote::pane::State>(pane)?.screen.clone()),
+            PaneKind::IPython => Some(hub.panes.get::<Page>(pane)?.screen.clone()),
+            PaneKind::Chat => Some(hub.panes.get::<Page>(None)?.screen.clone()),
+            _ => Some(hub.panes.get::<web::pane::State>(pane)?.screen.clone()),
+        }
+    })
 }
 
 fn with(win: &mut Win, at: Option<PaneId>, edit: impl FnOnce(&mut Page)) {

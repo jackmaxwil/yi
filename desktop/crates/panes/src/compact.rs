@@ -47,8 +47,8 @@ const SLOTS_SHOWN: f32 = (SLOTS + 2) as f32;
 const WORD: TextStyle = TextStyle::new(7.5, MEDIUM).lh(10.0);
 /// How far in from an edge of the window a swipe between panels may start, and how far it
 /// must travel to count, in the view's points.
-const EDGE: f32 = 16.0;
-const SWIPE: f32 = 40.0;
+pub const EDGE: f32 = 16.0;
+pub const SWIPE: f32 = 40.0;
 
 /// What one frame of the narrow view reads.
 struct Look<'a> {

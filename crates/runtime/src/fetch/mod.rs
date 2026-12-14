@@ -596,7 +596,7 @@ impl Resolver {
         self
     }
 
-    pub(super) fn home(&self) -> &Path {
+    pub(crate) fn home(&self) -> &Path {
         self.home.as_deref().unwrap_or(&self.workspace)
     }
 
@@ -769,7 +769,7 @@ impl Resolver {
 
     /// The reader's wall and, walled, every session store in its `deny_read`: every scheme that
     /// serves a host file judges by this, so no spelling or link reaches a transcript.
-    pub(super) fn wall(&self) -> Wall {
+    pub(crate) fn wall(&self) -> Wall {
         let stores = self.session_stores.iter().filter(|_| !self.wall.is_empty());
         self.wall
             .clone()

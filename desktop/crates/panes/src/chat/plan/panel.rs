@@ -240,7 +240,7 @@ pub fn goal(tokens: &Tokens, key: &str, thread: &Thread) -> Option<El> {
 /// The panel over `thread`'s list while any of it is open; `pane` sends an option as a reply.
 pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
     thread.work.open()?;
-    let groups = thread.work.live_groups();
+    let groups = thread.work.groups();
     let (done_rows, total) = thread.work.count()?;
     let refusal = refusal(thread);
     let refusal = refusal.as_ref();
