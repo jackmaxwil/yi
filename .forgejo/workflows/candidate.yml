@@ -29,6 +29,8 @@ env:
   NODE_EXTRA_CA_CERTS: /etc/ssl/certs/buildhost-root-ca.pem
   # A pull request's base branch, which scripts/lane_scope.py judges its lanes against; a push has none, so every lane runs.
   PR_BASE: ${{ github.base_ref }}
+  # A draft (a `WIP: ` title) runs lint and guardrails only; scripts/lane_scope.py holds test and desktop until it is ready.
+  PR_DRAFT: ${{ github.event.pull_request.draft }}
 
 permissions:
   contents: read

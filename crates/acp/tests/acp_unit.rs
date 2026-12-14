@@ -385,6 +385,46 @@ fn replay_walks_entries_into_full_message_updates() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_reconciled_answer_projection_replays_as_a_custom_update() -> TestResult {
+    let projection = AgentMessage::Custom {
+        custom_type: "answer_projection".to_owned(),
+        content: UserContent::Text(String::new()),
+        display: false,
+        details: Some(json!({
+            "target": "e1",
+            "base": "e1",
+            "candidate": "e2",
+            "outcome": "revised",
+        })),
+        timestamp: 0,
+    };
+    let entry = Entry::Message {
+        id: "projection-1".to_owned(),
+        message: projection.clone(),
+        terminate: None,
+        parent_id: None,
+        seq: 1,
+        timestamp: 0,
+    };
+    let live = to_updates(
+        &AgentEvent::MessageStart {
+            message: projection,
+        },
+        &mut IdMap::new(1000),
+    );
+    let replayed = replay_updates(&[entry], &mut IdMap::new(1000));
+    assert_eq!(
+        serde_json::to_value(&live)?,
+        serde_json::to_value(&replayed)?
+    );
+    let json = serde_json::to_value(&replayed[0])?;
+    assert_eq!(json["sessionUpdate"], "_yi/answer_projection");
+    assert_eq!(json["details"]["target"], "e1");
+    assert_eq!(json["details"]["candidate"], "e2");
+    Ok(())
+}
+
 /// Dies with host notices sent as `user_message`: a stock client drew "[subagent writer
 /// finished]" as if the user had typed it, live and on replay. Dies too with the notice as a
 /// custom update no stock client decodes, and with a prompt typed before D25 replayed as a notice.

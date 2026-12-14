@@ -61,6 +61,7 @@ pub struct Transcript {
     /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
     pub wrote: u64,
     stored: BTreeSet<EntryId>,
+    projection_sources: BTreeMap<EntryId, EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
 }
@@ -657,6 +658,16 @@ impl Transcript {
     }
 
     fn end(&mut self, message: AgentMessage, at: Millis) {
+        if let AgentMessage::Custom {
+            custom_type,
+            details: Some(data),
+            ..
+        } = &message
+            && custom_type == "answer_projection"
+        {
+            self.projection(data);
+            return;
+        }
         if let AgentMessage::ToolResult {
             tool_call_id,
             tool_name,
@@ -700,6 +711,13 @@ impl Transcript {
         let at = Millis(entry.timestamp());
         match entry {
             Entry::Message { id, message, .. } => match message {
+                AgentMessage::Custom {
+                    custom_type,
+                    details: Some(data),
+                    ..
+                } if custom_type == "answer_projection" => {
+                    self.projection(&data);
+                }
                 AgentMessage::ToolResult {
                     tool_call_id,
                     tool_name,
@@ -752,7 +770,59 @@ impl Transcript {
         None
     }
 
-    /// The custom entries this app reads: a permission's answer and a child agent's trail.
+    fn projection(&mut self, data: &Value) {
+        let Some(target) = data.get("target").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(candidate) = data.get("candidate").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(base) = data.get("base").and_then(Value::as_str) else {
+            return;
+        };
+        let outcome = data.get("outcome").and_then(Value::as_str).unwrap_or("");
+        let target_id = EntryId::new(target);
+        let current = self
+            .projection_sources
+            .get(&target_id)
+            .cloned()
+            .unwrap_or_else(|| target_id.clone());
+        if current != EntryId::new(base) {
+            return;
+        }
+        let candidate_id = EntryId::new(candidate);
+        let candidate_index = self
+            .messages
+            .iter()
+            .position(|message| message.entry.as_ref() == Some(&candidate_id));
+        if outcome == "candidate" {
+            self.projection_sources.insert(target_id, candidate_id);
+            return;
+        }
+        if outcome == "revised" {
+            let Some(index) = candidate_index else {
+                return;
+            };
+            let body = self.messages[index].body.clone();
+            let done = self.messages[index].done;
+            let Some(target) = self
+                .messages
+                .iter_mut()
+                .find(|message| message.entry.as_ref() == Some(&target_id))
+            else {
+                return;
+            };
+            target.body = body;
+            target.done = done;
+            self.projection_sources.insert(target_id, candidate_id);
+        }
+        if matches!(outcome, "revised" | "unchanged")
+            && let Some(index) = candidate_index
+        {
+            self.messages.remove(index);
+        }
+    }
+
     fn custom(&mut self, kind: &str, data: Value, at: Millis) -> Option<Fact> {
         if kind == CHILD_ENTRY {
             return serde_json::from_value(data)
@@ -954,6 +1024,168 @@ mod tests {
             super::Body::Message(Box::new(oldest)),
             "the oldest messages are the ones that went"
         );
+        Ok(())
+    }
+    fn reconciled_assistant(
+        id: &str,
+        text: &str,
+        seq: u64,
+    ) -> Result<yi_types::entry::Entry, Box<dyn Error>> {
+        Ok(yi_types::entry::Entry::Message {
+            id: id.to_owned(),
+            message: serde_json::from_value(serde_json::json!({
+                "role": "assistant", "content": [{"type": "text", "text": text}],
+                "api": "faux", "provider": "faux", "model": "faux-1",
+                "stopReason": "stop", "timestamp": seq,
+                "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                    "totalTokens": 0, "unknown": false,
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}
+            }))?,
+            terminate: None,
+            parent_id: None,
+            seq,
+            timestamp: seq,
+        })
+    }
+
+    fn reconciled_projection(
+        target: &str,
+        candidate: &str,
+        outcome: &str,
+        seq: u64,
+    ) -> yi_types::entry::Entry {
+        yi_types::entry::Entry::Message {
+            id: format!("projection-{seq}"),
+            message: AgentMessage::Custom {
+                custom_type: "answer_projection".to_owned(),
+                content: UserContent::Text(String::new()),
+                display: false,
+                details: Some(
+                    serde_json::json!({"target": target, "base": target, "candidate": candidate, "outcome": outcome}),
+                ),
+                timestamp: seq,
+            },
+            terminate: None,
+            parent_id: None,
+            seq,
+            timestamp: seq,
+        }
+    }
+
+    fn reconciled_body_text(transcript: &Transcript) -> String {
+        match &transcript.messages[0].body {
+            super::Body::Message(message) => message.plain_text(),
+            super::Body::Raw(_) => String::new(),
+        }
+    }
+
+    #[test]
+    fn a_reconciled_answer_replaces_the_target_body() -> Result<(), Box<dyn Error>> {
+        let mut transcript = Transcript::default();
+        for entry in [
+            reconciled_assistant("first", "The count is 336.", 1)?,
+            reconciled_projection("first", "first", "candidate", 2),
+            reconciled_assistant("second", "The count is 356.", 3)?,
+            reconciled_projection("first", "second", "revised", 4),
+        ] {
+            transcript.absorb(super::Kept::Known(entry), false);
+        }
+        assert_eq!(transcript.messages.len(), 1);
+        assert_eq!(reconciled_body_text(&transcript), "The count is 356.");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unchanged_candidate_leaves_no_second_answer() -> Result<(), Box<dyn Error>> {
+        let mut transcript = Transcript::default();
+        for entry in [
+            reconciled_assistant("first", "The count is 336.", 1)?,
+            reconciled_projection("first", "first", "candidate", 2),
+            reconciled_assistant("second", "The count is 336.", 3)?,
+            reconciled_projection("first", "second", "unchanged", 4),
+        ] {
+            transcript.absorb(super::Kept::Known(entry), false);
+        }
+        assert_eq!(transcript.messages.len(), 1);
+        assert_eq!(reconciled_body_text(&transcript), "The count is 336.");
+        Ok(())
+    }
+
+    fn reconciled_projection_from(
+        target: &str,
+        base: &str,
+        candidate: &str,
+        outcome: &str,
+        seq: u64,
+    ) -> yi_types::entry::Entry {
+        yi_types::entry::Entry::Message {
+            id: format!("projection-{seq}"),
+            message: AgentMessage::Custom {
+                custom_type: "answer_projection".to_owned(),
+                content: UserContent::Text(String::new()),
+                display: false,
+                details: Some(serde_json::json!({
+                    "target": target,
+                    "base": base,
+                    "candidate": candidate,
+                    "outcome": outcome,
+                })),
+                timestamp: seq,
+            },
+            terminate: None,
+            parent_id: None,
+            seq,
+            timestamp: seq,
+        }
+    }
+
+    #[test]
+    fn duplicate_projection_records_apply_once() -> Result<(), Box<dyn Error>> {
+        let mut transcript = Transcript::default();
+        for entry in [
+            reconciled_assistant("first", "The count is 336.", 1)?,
+            reconciled_projection("first", "first", "candidate", 2),
+            reconciled_assistant("second", "The count is 356.", 3)?,
+            reconciled_projection("first", "second", "revised", 4),
+            reconciled_projection("first", "second", "revised", 4),
+        ] {
+            transcript.absorb(super::Kept::Known(entry), false);
+        }
+        assert_eq!(transcript.messages.len(), 1);
+        assert_eq!(reconciled_body_text(&transcript), "The count is 356.");
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_target_leaves_the_candidate_visible() -> Result<(), Box<dyn Error>> {
+        let mut transcript = Transcript::default();
+        for entry in [
+            reconciled_assistant("first", "The count is 336.", 1)?,
+            reconciled_projection("first", "first", "candidate", 2),
+            reconciled_assistant("second", "The count is 356.", 3)?,
+            reconciled_projection_from("missing", "first", "second", "revised", 4),
+        ] {
+            transcript.absorb(super::Kept::Known(entry), false);
+        }
+        assert_eq!(transcript.messages.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stale_projection_does_not_replace_the_current_answer() -> Result<(), Box<dyn Error>> {
+        let mut transcript = Transcript::default();
+        for entry in [
+            reconciled_assistant("first", "The count is 336.", 1)?,
+            reconciled_projection("first", "first", "candidate", 2),
+            reconciled_assistant("second", "The count is 356.", 3)?,
+            reconciled_projection("first", "second", "revised", 4),
+            reconciled_assistant("third", "The count is 357.", 5)?,
+            reconciled_projection_from("first", "first", "third", "revised", 6),
+        ] {
+            transcript.absorb(super::Kept::Known(entry), false);
+        }
+        assert_eq!(transcript.messages.len(), 2);
+        assert_eq!(reconciled_body_text(&transcript), "The count is 356.");
         Ok(())
     }
 
