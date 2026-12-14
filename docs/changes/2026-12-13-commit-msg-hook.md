@@ -1,0 +1,5 @@
+---
+version: 0.1488.0
+issue: Closes #2557
+---
+A `git commit` now judges its own subject and trailers before the commit exists. `scripts/hooks/commit-msg` runs `subject_errors` and `trailer_errors` from `check_commit_style.py` on the message git hands it, reading the subject the way the gate's `%s` does and the trailers with git's own parser, and refuses with the gate's `FAIL commit_style` text. The pre-commit hook could not see the message, so a 73- or 79-character subject was committed, pushed, and failed only on the forge; a pushed branch is never rewritten here, so #2550, #2869, #2926 and #2938 were each rebuilt as a new PR. Merge and Revert subjects stay exempt, as in the gate. The autofixer commits with the same hooks path; the last 300 non-merge messages on main, its own among them, all pass. `check_commit_style.py --selfcheck` makes three real commits through the hook: a 72-character subject lands, a 73-character one is refused with "73 chars > 72", and an assistant co-author trailer is refused.

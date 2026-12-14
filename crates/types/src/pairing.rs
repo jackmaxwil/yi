@@ -6,6 +6,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+/// Lowercase hex, two digits a byte: the spelling of every key, digest and rendezvous id.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// A 32-byte Curve25519 key, written as 64 lowercase hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NoiseKey(pub [u8; 32]);
@@ -13,7 +19,7 @@ pub struct NoiseKey(pub [u8; 32]);
 impl NoiseKey {
     #[must_use]
     pub fn hex(&self) -> String {
-        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+        hex(&self.0)
     }
 
     pub fn parse(hex: &str) -> Result<Self, PairingError> {
@@ -78,6 +84,63 @@ pub struct PairedClient {
     pub paired_ms: u64,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// `~/.yi/push.json` on a host, mode 0600: where to post when a session waits, by paired name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushDevices {
+    pub version: u32,
+    #[serde(default)]
+    pub devices: BTreeMap<String, PushHandle>,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// `_yi/push_register` params and one `push.json` entry: the gateway, and the device's token there.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushHandle {
+    pub gateway: String,
+    pub token: String,
+    pub environment: String,
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Invariant: whoever holds the token can push to the phone, so no log line shows it.
+impl std::fmt::Debug for PushHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            gateway,
+            environment,
+            ..
+        } = self;
+        write!(f, "PushHandle({gateway}, {environment}, token …)")
+    }
+}
+
+/// What a session turned to; a kind a newer host sends decodes to `Other`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushKind {
+    Ask,
+    Done,
+    Failed,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// The whole body a host posts to a gateway: the device's own token, the host's name, a session
+/// id, the session's name when it has one, and a kind. A gateway parses these bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushMessage {
+    pub token: String,
+    pub environment: String,
+    pub host: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+    pub kind: PushKind,
 }
 
 /// Crockford base32: no I, L, O or U, so a misread letter is a digit or nothing.

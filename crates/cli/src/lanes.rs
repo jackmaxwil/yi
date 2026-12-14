@@ -237,7 +237,7 @@ pub(crate) fn run_lanes(args: &Args) -> i32 {
             .map_err(|error| format!("reap: {error}"))
             .and_then(|slot| pool.reap(slot).map_err(|error| error.to_string())),
         _ => {
-            let ledger = yi_acp::daemon::read_ledger(&crate::shells::daemon_socket(args));
+            let ledger = yi_runtime::slash::read_daemon_ledger(&crate::shells::daemon_socket(args));
             pool.list()
                 .map(|views| yi_runtime::lane::land::format_lanes(&views, ledger.as_ref()))
                 .map_err(|error| error.to_string())

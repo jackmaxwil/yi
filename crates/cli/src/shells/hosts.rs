@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use yi_acp::pair::{self, Side};
 use yi_acp::relay::{self, Purpose, Role};
+use yi_types::acp_method::{AcpUnpairParams, AcpUnpairResult};
 use yi_types::pairing::{NoiseKey, PairCodeResult, PairingCode};
 
 use crate::Args;
@@ -68,15 +69,37 @@ pub fn run_daemon(args: &Args) -> i32 {
         ),
         ["unpair", name] => report(match pair::unpair(crate::home(), name) {
             Ok(true) => Ok(format!(
-                "unpaired {name}; it can no longer connect to this daemon"
+                "unpaired {name}; it can no longer connect to this daemon{}",
+                close_live(args, name)
             )),
-            Ok(false) => Err(format!("no client named {name} is paired with this daemon")),
+            Ok(false) => Err(format!(
+                "no client named {name} is paired with this daemon{}",
+                close_live(args, name)
+            )),
             Err(error) => Err(error),
         }),
         _ => {
             eprintln!("usage: yi daemon pair | yi daemon status | yi daemon unpair <name>");
             2
         }
+    }
+}
+
+/// Asks a running daemon to cut the device's open connections; no daemon means none are open.
+fn close_live(args: &Args, name: &str) -> String {
+    let params = AcpUnpairParams {
+        name: name.to_owned(),
+        extra: Default::default(),
+    };
+    let line =
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/unpair", "params": params});
+    let socket = super::daemon_socket(args);
+    match crate::worker::ask(&socket, &line.to_string(), Duration::from_secs(5)) {
+        Ok(answer) => format!(
+            "; closed {} open connection(s)",
+            serde_json::from_value::<AcpUnpairResult>(answer).map_or(0, |result| result.closed)
+        ),
+        Err(why) => format!("; no daemon answered ({why}), so no live connection was cut"),
     }
 }
 

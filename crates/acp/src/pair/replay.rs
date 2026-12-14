@@ -10,10 +10,9 @@ use tokio::io::ReadBuf;
 use spake2::{Ed25519Group, Group};
 
 use super::{
-    Arc, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, EPHEMERAL, FRAME,
-    Instant, KeyFile, Mutex, NoiseKey, PairHello, Pairing, PairingCode, Path, PoisonError,
-    SPAKE_RANDOM, Served, Side, Slot, connect, hex, host, key_path, pair, pairing_rendezvous,
-    write_private,
+    Arc, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Draws, DuplexStream, FIXED, FRAME,
+    Instant, KeyFile, Mutex, NoiseKey, PairHello, Pairing, PairingCode, Path, PoisonError, Served,
+    Side, Slot, connect, hex, host, key_path, pair, pairing_rendezvous, write_private,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -122,10 +121,21 @@ fn frames(log: &Log) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
+/// Sets one field of each side's fixed draws: `hosted` is false for the joiner, true for the host.
+fn fix(set: impl Fn(&mut Draws, bool)) {
+    FIXED.with(|pair| {
+        let mut both = pair.get();
+        for (draws, hosted) in both.iter_mut().zip([false, true]) {
+            set(draws, hosted);
+        }
+        pair.set(both);
+    });
+}
+
 fn set_ephemerals(doc: &Value, at: &str) -> Result<(), Box<dyn std::error::Error>> {
     let client = key(doc, &format!("{at}/clientEphemeral"))?.0;
     let host = key(doc, &format!("{at}/hostEphemeral"))?.0;
-    EPHEMERAL.with(|pair| pair.set([Some(client), Some(host)]));
+    fix(|draws, hosted| draws.ephemeral = Some(if hosted { host } else { client }));
     Ok(())
 }
 
@@ -151,7 +161,7 @@ fn random64(doc: &Value, at: &str) -> Result<[u8; 64], Box<dyn std::error::Error
 fn set_spake(doc: &Value) -> Result<(), Box<dyn std::error::Error>> {
     let joiner = random64(doc, "/pairing/clientSpakeRandom")?;
     let host = random64(doc, "/pairing/hostSpakeRandom")?;
-    SPAKE_RANDOM.with(|pair| pair.set([Some(joiner), Some(host)]));
+    fix(|draws, hosted| draws.spake = Some(if hosted { host } else { joiner }));
     Ok(())
 }
 

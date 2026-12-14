@@ -52,6 +52,7 @@ mod kept_rules;
 mod kernel_across_sessions;
 mod kernel_data_surface;
 mod kernel_lane;
+mod kernel_lifecycle;
 mod kernel_sandbox;
 mod kernel_tools;
 mod lanes;

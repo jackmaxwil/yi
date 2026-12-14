@@ -1558,9 +1558,17 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
     ];
     std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
     let keys = dir.join("script.keys");
+    // Only the macOS sandbox refuses the swap and asks to run it outside; elsewhere it just runs.
+    let escalation = if cfg!(target_os = "macos") {
+        "wait-frame 30000 Always allow this exact command, outside the sandbox\nkey enter\n"
+    } else {
+        ""
+    };
     std::fs::write(
         &keys,
-        "wait-frame 30000 Allow once\nkey enter\nwait-frame 30000 Always allow this exact command, outside the sandbox\nkey enter\nwait-frame 30000 reopen it to continue\nquit\n",
+        format!(
+            "wait-frame 30000 Allow once\nkey enter\n{escalation}wait-frame 30000 reopen it to continue\nquit\n"
+        ),
     )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?

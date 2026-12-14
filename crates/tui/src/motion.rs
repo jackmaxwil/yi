@@ -160,6 +160,23 @@ pub fn shimmer(text: &str, elapsed_ms: u128, theme: &Theme) -> Vec<Span<'static>
     out
 }
 
+/// Rows that land at once roll in one a frame, as the owner chose, faster only when far behind:
+/// past this many rows behind the step grows, so 200 rows land in under 70 frames, not 200.
+const ROLL_ROWS: usize = 24;
+/// Rows a follower lets through this frame: half the window for a page, never past the cap.
+pub(crate) fn follow_step(
+    mode: yi_types::config::FollowMode,
+    behind: usize,
+    height: usize,
+    cap: usize,
+) -> usize {
+    match mode {
+        yi_types::config::FollowMode::Slide => behind.div_ceil(ROLL_ROWS),
+        yi_types::config::FollowMode::Page => (height / 2).max(1).min(cap).min(behind),
+        yi_types::config::FollowMode::Still => behind,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TabMark, tab_title, tab_title_pulse};

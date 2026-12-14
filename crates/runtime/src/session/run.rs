@@ -742,6 +742,7 @@ fn emit_event(
     move |event: AgentEvent| {
         shared.time_turn(&event);
         shared.lease_event(&event);
+        let mut projected = None;
         if let AgentEvent::ToolExecutionEnd {
             tool_call_id,
             result,
@@ -778,7 +779,8 @@ fn emit_event(
                 _ => None,
             };
             let _span = yi_types::trace::span("turn.persist");
-            persist_message(&shared, message, terminate);
+            let entry = persist_message(&shared, message, terminate);
+            projected = super::projection::note(&shared, message, entry);
         }
         if let Some(telemetry) = shared.telemetry.lock().ok().and_then(|slot| slot.clone()) {
             telemetry.on_event(&event);
@@ -794,6 +796,9 @@ fn emit_event(
             crate::spec::note_event(&spec, &event);
         }
         let _ = shared.events.send(event);
+        if let Some(message) = projected {
+            super::projection::emit(&shared, message);
+        }
     }
 }
 

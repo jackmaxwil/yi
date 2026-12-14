@@ -44,8 +44,10 @@ mod panes;
 mod paste;
 mod pasted_image;
 mod peek;
+mod phone;
 mod pinned;
 mod places;
+mod plus;
 mod pointed;
 mod project;
 mod replay;
@@ -58,6 +60,7 @@ mod stop;
 mod suggest;
 mod tabs;
 mod tools;
+mod touch;
 mod waiting;
 
 type Check = Result<(), Box<dyn Error>>;

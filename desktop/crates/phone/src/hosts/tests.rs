@@ -113,7 +113,7 @@ fn threads_asking_at_the_first_run_get_one_key_pair_and_the_store_keeps_it() -> 
 #[test]
 fn a_refusal_shows_under_the_code_in_the_words_of_whoever_refused() -> Check {
     let relay = refusing("no host waits here".to_owned(), UNPAIRED)?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     let dir = scratch("add")?;
     phone.runtime.update(|win, _| {
         begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
@@ -175,7 +175,7 @@ fn a_saved_host_is_joined_at_start_and_forgetting_it_opens_add_a_host() -> Check
     };
     let (dir, cache) = (scratch("saved")?, scratch("saved-cache")?);
     save(&dir, std::slice::from_ref(&host))?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     let (kept, views) = (dir.clone(), cache.clone());
     phone.runtime.update(|win, _| {
         begin(
@@ -240,7 +240,7 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
     };
     let dir = scratch("two")?;
     save(&dir, &[forge, other])?;
-    let mut phone = Phone::bare();
+    let mut phone = Phone::bare()?;
     phone.runtime.update(|win, _| {
         begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
     });

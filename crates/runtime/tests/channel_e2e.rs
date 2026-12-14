@@ -657,11 +657,14 @@ async fn an_adapter_past_its_restart_intensity_stops_and_pauses_its_subscription
         4,
         "one start and three restarts within the intensity"
     );
-    let wake = wakes(&session).join("\n");
-    assert!(
-        wake.contains("restart intensity is spent") && wake.contains("paused"),
-        "the adapter died silently: {wake:?}"
-    );
+    // Incident: the wake is queued as a follow-up and its turn starts on another task, so it can
+    // land after the pause the wait above saw: a loaded runner read an empty session here.
+    let woke = wait_until(10_000, || {
+        let wake = wakes(&session).join("\n");
+        wake.contains("restart intensity is spent") && wake.contains("paused")
+    })
+    .await;
+    assert!(woke, "the adapter died silently: {:?}", wakes(&session));
     Ok(())
 }
 

@@ -19,7 +19,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HIT, HOVER, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line};
@@ -390,19 +390,22 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         ToolState::Done | ToolState::Failed | ToolState::Lost
     );
     if job.is_some() || !settled {
-        return built(frame, call, key, job);
+        return frame.mark(built(frame, call, key.clone(), job), Some(key));
     }
     // Incident: every tool row of the open turn was built again on each keystroke. Kept under
     // a key outside `.step.`, which pick mode reads as a step's own row.
     let kept = format!("{}.called.{}", frame.key, call.id.as_str());
     let reader = (
-        frame.steps.contains(&call.id),
+        frame.open(&call.id, false),
         frame.folder,
         frame.pane,
         frame.stamp,
     );
     let version = (call.version(), reader);
-    memo(kept, version, || built(frame, call, key, None))
+    let at = key.clone();
+    memo(kept, version, || {
+        frame.mark(built(frame, call, key, None), Some(at))
+    })
 }
 
 #[cfg(test)]
@@ -425,17 +428,18 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     };
     let ink = job.as_ref().map(|job| waits::tone(tokens, job.standing));
     let named = job.as_ref().map(|job| line(&job.command, MAX_LINE));
-    let shown = frame.steps.contains(&call.id);
+    let shown = frame.open(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });
     let mut step = row()
         .key(key.clone())
         .label(said)
         .w_full()
-        .h(20.0)
+        .h(HIT.of(tokens).max(20.0))
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)
+        .hover(colour(HOVER.of(tokens)))
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());

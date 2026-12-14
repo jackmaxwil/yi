@@ -7,6 +7,7 @@ use yd_core::command::by_kind::{
     TAB_SPLIT_DOWN, TAB_SPLIT_RIGHT, pane_named,
 };
 use yd_core::command::table::Target;
+use yd_core::command::tools;
 use yd_core::grid::layout::Edge;
 use yd_core::grid::step::{GridMsg, takes};
 use yd_core::ids::{CommandId, PaneId, TabId};
@@ -45,6 +46,9 @@ fn own_others(hub: &Hub, pane: PaneId, address: &Address) -> Vec<TabId> {
 /// Whether the menu offers `command` for what `address` names. A row that is not a bar's,
 /// or a thing that is no pane, is always offered.
 pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
+    if hub.model.wire.far.is_some() && tools::acts_on_machine(command) {
+        return false;
+    }
     let grid = &hub.model.grid;
     let Some(pane) = pane_named(address) else {
         return true;

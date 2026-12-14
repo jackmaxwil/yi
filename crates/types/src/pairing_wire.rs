@@ -67,8 +67,5 @@ pub fn host_rendezvous(key: &NoiseKey) -> String {
     let mut hash = Sha256::new();
     hash.update(HOST_RENDEZVOUS_PREFIX);
     hash.update(key.0);
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::pairing::hex(&hash.finalize())
 }

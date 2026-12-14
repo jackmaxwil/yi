@@ -237,6 +237,22 @@ pub fn line_row(source: &str, raw: &str, read: Millis, seq: u64) -> Option<Row> 
     )
 }
 
+/// The finished lines of `held`, and the unfinished one left in it, unless it is past [`HELD`]
+/// bytes, which is taken as it stands.
+pub fn whole_lines(held: &mut Vec<u8>) -> Vec<String> {
+    let end = held.iter().rposition(|b| *b == b'\n');
+    let whole = end.map_or(0, |end| end.saturating_add(1));
+    let mut taken: Vec<u8> = held.drain(..whole).collect();
+    if held.len() > HELD {
+        taken.append(held);
+        taken.push(b'\n');
+    }
+    String::from_utf8_lossy(&taken)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// One file followed from where it was last read.
 struct Tail {
     path: PathBuf,
@@ -301,17 +317,7 @@ impl Tail {
 
     /// The finished lines held, and the unfinished one kept for the next look.
     fn lines(&mut self) -> Vec<String> {
-        let end = self.held.iter().rposition(|b| *b == b'\n');
-        let whole = end.map_or(0, |end| end.saturating_add(1));
-        let mut taken: Vec<u8> = self.held.drain(..whole).collect();
-        if self.held.len() > HELD {
-            taken.append(&mut self.held);
-            taken.push(b'\n');
-        }
-        String::from_utf8_lossy(&taken)
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        whole_lines(&mut self.held)
     }
 
     fn notice(&self, len: u64, at: Millis, seq: &mut u64) -> Row {

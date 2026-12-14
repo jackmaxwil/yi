@@ -14,7 +14,7 @@ use crate::line_icon;
 use crate::menu::command_box;
 use crate::pane::Scene;
 use crate::theme::look::{LABEL, META, NONE, colour};
-use crate::theme::scale::{PRESS, TAB_AWAY, TAB_BAR, TAB_ON};
+use crate::theme::scale::{HIT, PRESS, TAB_AWAY, TAB_BAR, TAB_ON};
 use crate::win::Win;
 
 pub const SCENES: &[Scene] = &[];
@@ -386,7 +386,7 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
                 act(win, tx, Act::Tab(pane, id));
             }
         })
-        .h(TAB)
+        .h(TAB.max(HIT.of(tokens)))
         .self_start()
         .px(TAB_PAD)
         .gap(TAB_GAP)
@@ -412,7 +412,7 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
                 .fill(colour(tokens.accent))
         }))
         .children(closes.then(|| {
-            row()
+            let cross = row()
                 .key(format!("{}.tab-{}.pane-tab-close", bar.key, part(tab.id)))
                 .label("Close tab")
                 .cursor(Cursor::Pointer)
@@ -420,7 +420,8 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
                 .child(glyph(&X, 8.0, tokens.faint))
                 .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
                     act(win, tx, Act::CloseOne(pane, id))
-                })
+                });
+            reach(cross, HIT.of(tokens))
         }))
         .on_drag(move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
             hand(win, Grab::Tab(pane, id), at, drag, tx);
@@ -436,6 +437,20 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
     // Incident: a long title pushed the pane's icons off the bar, and a tab shrunk past its icon
     // and cross drew them over each other. A title gives way down to `TITLE_KEPT`, never below.
     body.shrink().min_w(least)
+}
+
+/// The bar's height: [`BAR`], or a finger's size and the clear line under it.
+pub fn height(tokens: &Tokens) -> f32 {
+    BAR.max(HIT.of(tokens) + 1.0)
+}
+
+/// A part of the bar a finger presses, at least `hit` square; the Mac's theme has none (0).
+fn reach(part: El, hit: f32) -> El {
+    if hit > 0.0 {
+        part.min_w(hit).h(hit).center()
+    } else {
+        part
+    }
 }
 
 fn pane_icon(
@@ -455,13 +470,14 @@ fn pane_icon(
         Act::PopOut(_) => "Pull pane out",
         _ => "Close pane",
     };
-    row()
+    let icon = row()
         .key(format!("{}.{part}", bar.key))
         .label(said)
         .cursor(Cursor::Pointer)
         .press_scale(PRESS_SCALE)
         .child(glyph(drawing, ICON, ink))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, act_on))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, act_on));
+    reach(icon, HIT.of(tokens))
 }
 
 /// A pane's tab bar: its tabs, the active tab's meta, and the split, pull-out and close icons.
@@ -475,7 +491,7 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
     let meta = bar.tabs.active().map_or("", |tab| tab.meta.as_str());
     let more = bar.tabs.adds.then(|| {
         let pane = bar.pane;
-        row()
+        let new = row()
             .key(format!("{}.pane-tab-new", bar.key))
             .label("New tab")
             .h(TAB)
@@ -485,10 +501,12 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
             .child(glyph(&PLUS, ICON, tokens.faint))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::NewTab(pane)))
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::NewTab(pane)));
+        reach(new, HIT.of(tokens))
     });
+    let bar_h = height(tokens);
     let hidden = (bar.more > 0).then(|| {
-        row()
+        let more = row()
             .key(format!("{}.pane-tab-more", bar.key))
             .label(format!("{} more tabs, in Panes", bar.more))
             .h(TAB)
@@ -502,12 +520,13 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
                     .font(LABEL)
                     .color(colour(tokens.faint)),
             )
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Pick))
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Pick));
+        reach(more, HIT.of(tokens))
     });
     let tool = bar.tabs.tool.map(|tool| {
         let ink = if tool.on { tokens.accent } else { tokens.faint };
         let (pane, command) = (bar.pane, tool.command);
-        row()
+        let tool = row()
             .key(format!("{}.pane-{}", bar.key, tool.part))
             .label(tool.label)
             .cursor(Cursor::Pointer)
@@ -516,7 +535,8 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
                 let run = Run::new(command).on(Target::Pane(pane));
                 command_box::run(win, tx, run);
-            })
+            });
+        reach(tool, HIT.of(tokens))
     });
     let icons = row()
         .h_full()
@@ -555,7 +575,11 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
     let strip = row()
         .key(format!("{}.pane-tab-bar", bar.key))
         .w_full()
-        .h(if bar.lights.is_some() { TITLED } else { BAR })
+        .h(if bar.lights.is_some() {
+            TITLED.max(bar_h)
+        } else {
+            bar_h
+        })
         .fill(colour(TAB_BAR.of(tokens)))
         .cursor(Cursor::Grab)
         .clip_rounded(0.0)

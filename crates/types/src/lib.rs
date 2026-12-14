@@ -24,8 +24,12 @@ pub const SERVED_WORKER_VAR: &str = "YI_SERVED_WORKER";
 /// `disk`, `disk_size`), set by whoever starts yi, such as a test rig; model-run code never sees it.
 pub const HOST_SAMPLE_VAR: &str = "YI_HOST_SAMPLE";
 
+/// Milliseconds an idle session or kernel waits before a worker cleans it up, ten minutes when
+/// unset; set by whoever starts yi, such as a test rig that needs an unload now.
+pub const IDLE_UNLOAD_VAR: &str = "YI_IDLE_UNLOAD_MS";
+
 /// Variables meant for the one process Yi set them on: every child Yi builds drops them.
-pub const HOST_ONLY_VARS: [&str; 2] = [SERVED_WORKER_VAR, HOST_SAMPLE_VAR];
+pub const HOST_ONLY_VARS: [&str; 3] = [SERVED_WORKER_VAR, HOST_SAMPLE_VAR, IDLE_UNLOAD_VAR];
 
 /// What a process running code the model wrote never inherits: provider keys and host-only marks.
 pub fn child_dropped_vars() -> impl Iterator<Item = &'static str> {
@@ -68,6 +72,7 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 
 pub mod acp;
 pub mod acp_method;
+pub mod acp_pty;
 pub mod acp_update;
 pub mod advisor;
 pub mod agent_row;

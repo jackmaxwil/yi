@@ -44,8 +44,9 @@ supply:
 static: fmt-check lint har colours
 
 # What a machine with no Mac can judge: every gate but the pictures. The forge runs it on Linux,
-# its tests on the `gate` profile.
-gate: static (test "--profile gate")
+# its tests on the `gate` profile, over the crates a pull request changed and their dependents.
+gate: static
+    cargo test --profile gate $({{py}} ../scripts/lane_scope.py --crates desktop)
 
 check: static test tools scenes ios-check
 
@@ -66,10 +67,19 @@ phone-journey:
 
 # Build the phone app and install and start it on the booted simulator, with the bundler of
 # the Rune revision cargo fetched (`xcrun simctl boot "iPhone 17"` boots one). ARGS reach it.
+# The bundler writes no Face ID line, so it is added and the bundle signed again here.
 ios-sim *ARGS:
     rune="$(cargo metadata --format-version 1 | {{py}} tools/package/rune_root.py)"; \
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" "$rune/scripts/ios-app" -p yi-phone \
-        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target sim --install {{ARGS}}
+    target="${CARGO_TARGET_DIR:-$PWD/target}"; app="$target/ios/yi-phone/sim/Yi.app"; \
+    CARGO_TARGET_DIR="$target" "$rune/scripts/ios-app" -p yi-phone \
+        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target sim \
+        --no-sign --out "$(dirname "$app")" {{ARGS}}; \
+    plutil -insert NSFaceIDUsageDescription -string \
+        "Yi asks for your face before it shows your sessions or sends anything to your hosts." \
+        "$app/Info.plist"; \
+    codesign --force --sign - --timestamp=none "$app"; \
+    xcrun simctl install booted "$app"; \
+    xcrun simctl launch booted dev.yi.phone
 
 # Lay out target/package/Yi Desktop.app (unsigned, the build without tooling) and prove a tooling
 # build kept beside it starts headless from inside the bundle.
