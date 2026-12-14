@@ -108,7 +108,7 @@ where
     // OSC 133 semantic prompt zones: Ghostty and iTerm2 use these to jump
     // between prompts, so a user turn is navigable in the terminal's own UI.
     let mark = std::mem::take(&mut app.pending_prompt_mark);
-    let mut commits: Vec<Line<'static>> = std::mem::take(&mut app.pending_commit);
+    let mut commits: Vec<Line<'static>> = app.drain_commits();
     let mode_changed = app.take_pending_repaint();
     crate::reflow::schedule_reflow(app);
     if mark {
@@ -758,7 +758,7 @@ pub fn paint_pane(
     let _span = yi_types::trace::span("tui.paint_pane");
     // A pane never scrolls anything off: `History` keeps every cell, so the
     // terminal-bound commits and the clear are drained here and dropped.
-    let _ = app.take_commits();
+    let _ = app.drain_commits();
     let _ = app.take_pending_clear();
     let _ = app.take_pending_repaint();
     app.set_width(usize::from(area.width));

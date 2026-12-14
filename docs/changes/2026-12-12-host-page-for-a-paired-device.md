@@ -1,4 +1,6 @@
 ---
+version: 0.1499.0
+decisions: D889
 issue: Refs #2843
 growth: +2408 the page loop and its newest-wins flow, the PNG repack, the wall check, the request gate in the page engine, the three worker verbs, the daemon's origin gate and frame routing, and the wire shapes; weighed for deletion: carrying raw CDP calls (refused: a typed tap, scroll and key is the whole power a paired device gets), a JPEG frame format (refused: the client decodes PNG only, and packing the engine's PNG again cut a frame from 603 KB to 16 KB with no new dependency), and a second frame in flight (refused: it is the queue the rule forbids)
 raise: comments +176, crate acp +404, crate browser +187, crate runtime +1769, crate types +182, tests +463

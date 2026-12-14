@@ -19,7 +19,7 @@ const THIRD_ENDED: usize = 93;
 const CHART: usize = 160;
 
 /// The thread a recording made: what its `session/new` answered.
-fn made(recording: &str) -> Result<ThreadId, Box<dyn Error>> {
+pub(super) fn made(recording: &str) -> Result<ThreadId, Box<dyn Error>> {
     let answer = recording
         .lines()
         .find(|line| line.contains("\"result\":{\"sessionId\""));

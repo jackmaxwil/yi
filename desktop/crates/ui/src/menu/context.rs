@@ -111,6 +111,7 @@ pub fn pane_thing(key: &str) -> Option<Thing> {
         label: kind.title().to_owned(),
         address: Address::new(Kind::Pane, pane.0.to_string()).ok()?,
         excerpt: None,
+        image: None,
     })
 }
 
@@ -291,7 +292,7 @@ fn icon(named: Named) -> &'static Icon {
     }
 }
 
-static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
+pub static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
 
 static RELOAD: Icon = line_icon!(
     "reload",
@@ -517,6 +518,7 @@ fn mockup(hub: &mut Hub) {
         label: format!("rate_limit.rs:{}", LINE.1.trim_start_matches('L')),
         address: address.part(LINE.1),
         excerpt: None,
+        image: None,
     };
     open_in(hub, WindowId(0), [372.0, 318.0], thing);
 }

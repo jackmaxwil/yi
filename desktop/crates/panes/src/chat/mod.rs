@@ -4,6 +4,7 @@ pub mod approval;
 pub mod composer;
 pub mod messages;
 mod notices;
+pub mod orb;
 pub mod pane;
 mod pictures;
 pub(crate) mod plan;

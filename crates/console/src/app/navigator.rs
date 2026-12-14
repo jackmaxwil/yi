@@ -99,6 +99,15 @@ impl App {
                     None => {}
                 }
             }
+            _ if crate::keys::direct(&key) == Some(crate::keys::Action::Pin) => {
+                let (query, index) = (query.clone(), *selected);
+                let entries = self.palette_entries(&query);
+                let picked = entries.get(index.min(entries.len().saturating_sub(1)));
+                if let Some(PaletteEntry::Session(session)) = picked {
+                    let session = session.clone();
+                    self.toggle_pin(outbound, &session);
+                }
+            }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 query.push(c);
                 *selected = 0;

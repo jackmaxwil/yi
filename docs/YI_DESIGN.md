@@ -1521,7 +1521,7 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
 ### 17.5 Desktop
 The Mac app is `desktop/`: its own cargo workspace, never a member of Yi's (its lock holds 461 packages,
 most of them Rune's, against Yi's budget of 23 direct and 174 transitive), a client of `yi serve` over the ACP socket. Of Yi's code it
-reads only `yi-types` and `yi-browser`, by path; it takes Rune as a pinned git revision of the
+reads only `yi-types`, `yi-browser` and `yi-orb` (the thought-orb its chat draws, as the TUI's), by path; it takes Rune as a pinned git revision of the
 owner's fork, and gates itself with `desktop/justfile`. Yi's gates read none of it; the repository-wide
 ones take four exemptions: the mirror's address substitutions, the scan's journey fixtures, two blobs,
 the spelling check's wire recordings.
@@ -1568,8 +1568,9 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `bytes` | — | ai | body buffers `h2` sends and reads | `Vec<u8>` copies at the crate boundary |
 | `zeromq` | `tokio-runtime`, `tcp-transport` | kernel | Jupyter DEALER/SUB channels | `zmq`: libzmq FFI |
 | `hmac` | — | kernel | Jupyter message signing | — |
-| `snow` | `default-resolver` | acp | Noise `XXpsk3` pairing keyed by a typed code, then Noise `KK` between pinned keys, for a host reached through the relay (#2773); pulls RustCrypto's `chacha20poly1305`, `aes-gcm`, `blake2` and `curve25519-dalek` 4, and `rand_core` 0.6 beside zeromq's 0.9 (a `deny.toml` skip) | `rustls` with pinned raw public keys: a TLS stack and its certificate plumbing for a two-party exchange, with no pre-shared-key mode to bind the typed code |
-| `ring` | — | acp | HKDF-SHA256 from the typed code to the pre-shared key and the rendezvous id, SHA-256 of a host key, and the system random source for codes; already linked through `ureq`'s TLS | the `hkdf` crate: a new crate where `ring` already ships |
+| `snow` | `default-resolver` | acp | Noise `XXpsk0` pairing keyed by SPAKE2 over a typed code, then Noise `KK` between pinned keys, for a host reached through the relay (#2773); pulls RustCrypto's `chacha20poly1305`, `aes-gcm`, `blake2` and `curve25519-dalek` 4, and `rand_core` 0.6 beside zeromq's 0.9 (a `deny.toml` skip) | `rustls` with pinned raw public keys: a TLS stack and its certificate plumbing for a two-party exchange, with no pre-shared-key mode to bind the typed code |
+| `ring` | — | acp | HKDF-SHA256 from the SPAKE2 key to the pairing pre-shared key and from the code's public tag to the rendezvous id, SHA-256 of a host key, and the system random source for codes; already linked through `ureq`'s TLS | the `hkdf` crate, which `spake2` now links: `ring` came first and also hashes host keys and draws codes |
+| `spake2` | `getrandom` | acp | SPAKE2 over the eight-character pairing code before Noise `XXpsk0` (#2851): whoever watches the relay's plain join line gets one live guess per attempt, not a value to search offline; 0.4.0, the last release (RustCrypto; 0.5 is a pre-release), no RustSEC advisory, its `curve25519-dalek` 4, `rand_core` 0.6 and `sha2` 0.10 already linked through `snow`, so `spake2` and `hkdf` 0.12 are the two new crates | a slow key step (PBKDF2, shipped then cut: a fixed salt let one table of all 2^40 codes, about 69,000 RTX 4090-hours, serve every later pairing); a salt from a ten-minute time window (tables for future windows can be bought ahead); a longer code (twelve characters to put the table out of reach, against the owner's eight) |
 | `sha2` | — | types, oauth, permission, runtime, kernel | message signing, permission digests, PKCE, plan digests, the release digest | — |
 | `xxhash-rust` | `xxh32` | tools | hashline tags | — |
 | `globset` | — | permission, tools, runtime | permission patterns, file tools | `glob`: no brace sets |
@@ -1586,7 +1587,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `landlock` | — | cli, Linux only | a contained command restricts itself through the kernel's ruleset calls and execs, with no `unsafe` in Yi: `rustix` has no Landlock calls, and doing them by hand needs `syscall` | hand-written syscalls under `#![forbid(unsafe_code)]`: refused; bubblewrap: a setuid or user-namespace helper CI containers lack |
 | `vt100` | — | console (tui: dev) | the terminal pane's screen: a parsed cell grid with attributes, scrollback, DECCKM and bracketed-paste state (#1378) | `alacritty_terminal` (an event loop and a larger tree); a hand-rolled VT parser |
 
-Dev: `vt100`, `proptest` (types, runtime), `rmcp` with `server`, `transport-io`,
+Dev: `vt100`, `proptest` (types, runtime), `rand_core` 0.6 (acp: fixed SPAKE2 scalars for the recorded pairing), `rmcp` with `server`, `transport-io`,
 `macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
 
 ### 18.4 Features

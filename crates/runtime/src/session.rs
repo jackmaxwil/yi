@@ -15,6 +15,7 @@ use crate::provider::ProviderStream;
 mod answer;
 mod deadline;
 mod hooks;
+mod projection;
 mod prompt;
 mod prompting;
 pub mod run;
@@ -96,6 +97,11 @@ struct Shared {
     on_turn_end: Mutex<Option<Arc<TurnHook>>>,
     coupling: Mutex<Option<TurnCoupling>>,
     answer: Mutex<answer::Answering>,
+    answer_write: Mutex<Option<Arc<dyn yi_tools::Tool>>>,
+    spills: Mutex<Option<std::path::PathBuf>>,
+    projection: Mutex<Option<projection::Candidate>>,
+    projection_dirty: Mutex<bool>,
+    projection_calls: Mutex<std::collections::HashMap<String, Option<String>>>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
     /// Fenced MCP prompt text for the current turn's request tail only.
@@ -195,7 +201,6 @@ pub struct AgentSession {
     plan: Mutex<Option<Arc<crate::plan::PlanService>>>,
     memory: Mutex<Option<Arc<crate::memory::Activity>>>,
     wall: Mutex<crate::wall::Wall>,
-    spills: Mutex<Option<std::path::PathBuf>>,
     tool_cwd: Mutex<Option<std::path::PathBuf>>,
     pub(crate) selector: Mutex<Option<Arc<crate::select::Selector>>>,
     pub(crate) front: crate::show::FrontEnd,
@@ -258,9 +263,14 @@ impl AgentSession {
                 tasks: Mutex::new(None),
                 spec: Mutex::new(None),
                 rules: Mutex::new(None),
-                on_turn_end: Mutex::new(None),
                 coupling: Mutex::new(None),
+                on_turn_end: Mutex::new(None),
                 answer: Mutex::default(),
+                answer_write: Mutex::new(None),
+                spills: Mutex::new(None),
+                projection: Mutex::new(None),
+                projection_dirty: Mutex::new(false),
+                projection_calls: Mutex::new(std::collections::HashMap::new()),
                 waits: Mutex::new(None),
                 deadline: OnceLock::new(),
                 turn_cap: Mutex::new(None),
@@ -289,7 +299,6 @@ impl AgentSession {
             plan: Mutex::new(None),
             memory: Mutex::new(None),
             wall: Mutex::new(crate::wall::Wall::default()),
-            spills: Mutex::new(None),
             tool_cwd: Mutex::new(None),
             selector: Mutex::new(None),
             front: crate::show::FrontEnd::default(),
@@ -476,7 +485,7 @@ impl AgentSession {
     }
 
     pub fn set_spills(&self, dir: std::path::PathBuf) {
-        if let Ok(mut slot) = self.spills.lock() {
+        if let Ok(mut slot) = self.shared.spills.lock() {
             *slot = Some(dir);
         }
     }
@@ -649,12 +658,21 @@ impl AgentSession {
                 &yi_session::BranchBounds::default(),
             )?
         };
+        let loaded: Vec<_> = yi_context::project(&entries)
+            .into_iter()
+            .filter(|message| {
+                !matches!(
+                    message,
+                    AgentMessage::Custom { custom_type, .. }
+                        if custom_type == projection::CUSTOM_TYPE
+                )
+            })
+            .collect();
+        let count = loaded.len();
         let launch = {
             let whole = yi_session::lock_session(&store);
             crate::wall::journal(&self.wall(), whole.entries())?
         };
-        let loaded = yi_context::project(&entries);
-        let count = loaded.len();
         *self
             .shared
             .reclaimed
@@ -687,8 +705,9 @@ impl AgentSession {
         }
         let id = yi_session::lock_session(&store).metadata().id.clone();
         if let Ok(mut slot) = self.shared.store.lock() {
-            *slot = Some(store);
+            *slot = Some(std::sync::Arc::clone(&store));
         }
+        projection::restore(&self.shared, &entries);
         self.todos().iter().for_each(|todos| todos.rehydrate());
         self.attach_tasks();
         // Invariant: bound last, so a tick owed since the last process finds the ledger and list.

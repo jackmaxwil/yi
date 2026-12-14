@@ -44,8 +44,9 @@ supply:
 static: fmt-check lint har colours
 
 # What a machine with no Mac can judge: every gate but the pictures. The forge runs it on Linux,
-# its tests on the `gate` profile.
-gate: static (test "--profile gate")
+# its tests on the `gate` profile, over the crates a pull request changed and their dependents.
+gate: static
+    cargo test --profile gate $({{py}} ../scripts/lane_scope.py --crates desktop)
 
 check: static test tools scenes ios-check
 

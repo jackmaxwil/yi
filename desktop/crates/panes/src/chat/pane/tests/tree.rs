@@ -186,13 +186,13 @@ fn sent(rt: &Runtime<Win>) -> Result<Sent, Box<dyn Error>> {
     Ok(sent)
 }
 
-/// The server's answer to the request `asked`, from the recording's own answer to its line 7.
-fn answer(rt: &mut Runtime<Win>, asked: &str, line: usize) -> Result<(), Box<dyn Error>> {
+/// The server's answer to the request `asked`, from `row`, the recording's own answer to its
+/// line 7.
+fn answer(rt: &mut Runtime<Win>, asked: &str, row: &str) -> Result<(), Box<dyn Error>> {
     let id = asked
         .split("\"id\":")
         .nth(1)
         .and_then(|rest| rest.split(',').next());
-    let row = PLANNED.lines().nth(line).ok_or("no such line")?;
     let frame = row.strip_prefix(r#"{"dir":"recv","frame":"#);
     let frame = frame
         .and_then(|frame| frame.strip_suffix('}'))
@@ -213,6 +213,10 @@ fn answer(rt: &mut Runtime<Win>, asked: &str, line: usize) -> Result<(), Box<dyn
         rt.frame(0.016);
     }
     Ok(())
+}
+
+fn recorded(line: usize) -> Result<&'static str, Box<dyn Error>> {
+    Ok(PLANNED.lines().nth(line).ok_or("no such line")?)
 }
 
 fn typed(rt: &mut Runtime<Win>, line: &str) -> Result<(), Box<dyn Error>> {
@@ -252,7 +256,7 @@ fn plantree_reads_the_ledger_and_draws_each_todo_with_its_edges() -> Result<(), 
     };
     assert_eq!(words(&rt, "chat-0.tree.none")?, "Reading the plan…");
     // The answer recorded on line 13 (counted from one) to the same request.
-    answer(&mut rt, &asked, 12)?;
+    answer(&mut rt, &asked, recorded(12)?)?;
     let title = words(&rt, "chat-0.tree.title")?;
     assert_eq!(
         title,
@@ -288,6 +292,31 @@ fn plantree_reads_the_ledger_and_draws_each_todo_with_its_edges() -> Result<(), 
     Ok(())
 }
 
+/// Dies with a dropped todo in the tree, or the branch still closed on it: the recorded plan
+/// with its last todo dropped draws the four before it, the fourth closing the branch.
+#[test]
+fn plantree_draws_no_dropped_todo() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(before_the_read, (720.0, 900.0))?;
+    let lines = sent(&rt)?;
+    typed(&mut rt, "/plantree")?;
+    let asked = lines
+        .borrow()
+        .iter()
+        .find(|l| l.contains("\"_yi/plan\""))
+        .cloned();
+    let land = r#""label":"Land: full desktop gate, every budget, scene pictures, change file""#;
+    let row = recorded(12)?.replace(
+        &format!(r#"{land},"state":"pending""#),
+        &format!(r#"{land},"state":"abandoned""#),
+    );
+    answer(&mut rt, &asked.ok_or("no plan read")?, &row)?;
+    let shown = words(&rt, TREE)?;
+    assert!(!shown.contains("Land: full desktop gate"), "{shown:?}");
+    let last = "└─ ☐ Colour only files under 64 KiB on the UI thread";
+    assert!(shown.contains(last), "{last:?} in {shown:?}");
+    Ok(())
+}
+
 #[test]
 fn plantree_on_a_thread_with_no_plan_says_the_servers_words() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(before_the_read, (336.0, 750.0))?;
@@ -299,7 +328,7 @@ fn plantree_on_a_thread_with_no_plan_says_the_servers_words() -> Result<(), Box<
         .find(|l| l.contains("\"_yi/plan\""))
         .cloned();
     // The refusal recorded on line 20 for the session that has no plan.
-    answer(&mut rt, &asked.ok_or("no plan read")?, 19)?;
+    answer(&mut rt, &asked.ok_or("no plan read")?, recorded(19)?)?;
     assert_eq!(
         words(&rt, "chat-0.tree.none")?,
         "no plan is open under $PROJECT/.yi/plans"

@@ -5,16 +5,23 @@ use sha2::{Digest, Sha256};
 
 use crate::pairing::NoiseKey;
 
-pub const NOISE_PAIR: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
+pub const NOISE_PAIR: &str = "Noise_XXpsk0_25519_ChaChaPoly_SHA256";
 pub const NOISE_CONNECT: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
 
-/// The pairing pattern (XX) takes the code's key at message 3; the connect pattern (KK) takes none.
-pub const PSK_POSITION: u8 = 3;
+/// The pairing pattern takes the pre-shared key before message 1, so a stranger without the code
+/// cannot open message 2 and read the host's key; the connect pattern (KK) takes none.
+pub const PSK_POSITION: u8 = 0;
 
 pub const PAIR_PROLOGUE: &[u8] = b"yi pair v1";
 /// The connect prologue is this, then the client's 32-byte public key.
 pub const CONNECT_PROLOGUE: &[u8] = b"yi kk v1";
 
+/// After the host's go, the joiner then the host send one SPAKE2 frame (Ed25519 group, password the
+/// eight code characters); the agreed key, not the code, is HKDF's input for the pre-shared key.
+pub const SPAKE2_ID_JOINER: &[u8] = b"yi pair joiner";
+pub const SPAKE2_ID_HOST: &[u8] = b"yi pair host";
+
+/// The pairing relay id is HKDF of the code's public tag alone, its first three characters.
 pub const HKDF_SALT: &[u8] = b"yi pairing v1";
 pub const HKDF_INFO_PSK: &[u8] = b"psk";
 pub const HKDF_INFO_RENDEZVOUS: &[u8] = b"rendezvous";

@@ -9,6 +9,30 @@ use yd_ui::menu::command_box;
 
 use super::*;
 
+/// Dies with "left: None" when picking a thread takes the keys from the pane that had them,
+/// as a narrow window's own reset did in every window.
+#[test]
+fn a_thread_picked_in_the_sidebar_leaves_the_keys_with_the_pane_that_had_them() -> Check {
+    use yd_core::pane::PaneKind;
+    use yd_ui::grid_view::view::{Act, Grips, act};
+    let mut runtime = runtime("shell/everything")?;
+    let files = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let mut panes = hub.model.grid.panes.iter();
+        panes
+            .find(|pane| pane.kind == PaneKind::Files)
+            .map(|pane| pane.id)
+    };
+    let files = files.ok_or("no Files pane")?;
+    runtime.update(move |win, tx| act(win, tx, Act::Focus(files)));
+    rest(&mut runtime);
+    tap(&mut runtime, "shell.thread.tidy-ci-cache-keys.sidebar-row")?;
+    let hub = runtime.state.hub.try_borrow()?;
+    let grips = hub.panes.get::<Grips>(None).ok_or("no grips")?;
+    assert_eq!(grips.of(root::MAIN).focus, Some(files));
+    Ok(())
+}
+
 const EDGE: &str = "shell.sidebar.edge";
 
 fn width(runtime: &Runtime<Win>) -> Option<f32> {

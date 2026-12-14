@@ -29,6 +29,7 @@ INFRA_RETRIES = 2
 IDENTITY = ("-c", "user.name=yi-queue", "-c", "user.email=queue@yi")
 CI = ("-c", "user.name=yi-ci", "-c", "user.email=ci@yi")
 LANES = forge_pr.GATE_LANES
+HELD = ("gate (test)", "gate (desktop)")
 RETRY = re.compile(r"^Queue retry (\d+)\.$", re.M)
 FORK = re.compile(r"^Queue base ([0-9a-f]{40})\.$", re.M)
 MEMBER = re.compile(r"\(#(\d+)\) from ")
@@ -138,6 +139,8 @@ def facts(pr, notes, statuses, holds, who, parent=None):
     seen = [a for a in pr_review.attempts_of(notes, who, pr["number"]) if holds(a["sha"], head)]
     jobs = forge_pr.as_jobs(statuses)
     need = forge_pr.with_box((*LANES, "title"), {job for job, _, _ in jobs})
+    # A draft's held lanes wait for it to leave draft (pr.yml's `hold` job), so its gate is the lanes it runs.
+    need = [job for job in need if not (pr["title"].startswith(forge_pr.DRAFT) and job in HELD)]
     times = [pr_review.when(pr["updated_at"]), *(pr_review.when(s.get("updated_at") or pr["updated_at"])
                                                  for s, (job, _, _) in zip(statuses, jobs) if job in need)]
     verdict = forge_pr.decide({"state": "open"}, forge_pr.job_states(jobs), need, False)
@@ -1725,6 +1728,11 @@ def state_cases(off=""):
         ready = eligible_problem(plain, forge_pr.job_states(forge_pr.as_jobs(boxed(box))), []) is None
         if got != gate or ready != (gate == "green"):
             bad.append(f"a head with every lane green and the box job {box or 'not run'} reads gate {got}, eligible {ready}")
+    # A draft runs lint and guardrails only, and pr.yml's hold sets test and desktop pending: green for a draft, pending once ready.
+    drafted = [{"context": f"pr / {job} (pull_request)", "status": "pending" if job in HELD else "success"} for job in (*LANES, "title")]
+    for title, gate in ((forge_pr.DRAFT + "t", "green"), ("t", "pending")):
+        if (got := facts(dict(plain, title=title), [], drafted, pr_review.on_head, {pr_review.BOT, "jack"})["gate"]) != gate:
+            bad.append(f"{title!r} with test and desktop held pending reads gate {got}, not {gate}")
     # #1694's recorded round metas past the review cap, a new head, and the one notice the review job posts there.
     spent = json.loads((pr_review.RECORDED / "spend_1694.json").read_text())["1694"]
     notice = {"id": 10 ** 9, "user": {"login": pr_review.BOT}, "body": pr_review.cap_note("this PR's review rounds spent $9.42")}

@@ -1,25 +1,27 @@
-//! The thread list: threads grouped by project, forks under their parent. The Mac's sidebar
-//! and a narrow window both draw it; the git feed reaches it only through `base`.
+//! The thread list: threads grouped by project, forks under their parent. A Mac's sidebar, a
+//! narrow window's home and a wide window's column draw it; `base` names a project's branch.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use rune::{Cursor, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Run, Target};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::reduce::state::Wire;
-use yd_core::reduce::step::commands::NEW;
+use yd_core::reduce::step::commands::{NEW, PIN};
 use yd_core::reduce::threads::{Status, Thread};
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
+use yd_ui::grid_view::view::{grid, narrow};
 use yd_ui::kit::icons::glyph;
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
+use yd_ui::menu::context::PIN_ICON;
 use yd_ui::shown::{chosen, roots, show, thread as current};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
 use yd_ui::theme::scale::{DOT_HOLLOW, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
@@ -99,21 +101,78 @@ struct Item {
     dot: Dot,
     picked: bool,
     age: Option<String>,
+    pinned: bool,
+    hovered: bool,
+    /// The list the row is in, `thread` or a group's slug, which keys its pin button.
+    form: &'static str,
 }
 
 impl Item {
-    fn of(wire: &Wire, now: Millis, picked: bool, at: (&Thread, Place)) -> Self {
+    fn of(hub: &Hub, picked: bool, at: (&Thread, Place), form: &'static str) -> Self {
         let (thread, place) = at;
         let then = thread.last_activity;
+        let hovered = hub.panes.get::<Hovered>(None).and_then(|on| on.0.as_ref());
         Self {
             id: thread.id.as_str().to_owned(),
             title: title(thread).to_owned(),
             place,
-            dot: dot(wire, thread),
+            dot: dot(&hub.model.wire, thread),
             picked,
-            age: (then != Millis(0)).then(|| now.age(then)),
+            age: (then != Millis(0)).then(|| hub.model.now.age(then)),
+            pinned: thread.pinned.is_some(),
+            hovered: hovered == Some(&thread.id),
+            form,
         }
     }
+}
+
+/// The thread the pointer rests on, whose row shows its pin button; a finger never sets it.
+#[derive(Default)]
+struct Hovered(Option<ThreadId>);
+
+fn hover(win: &mut Win, id: &ThreadId, inside: bool) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if let Some(hovered) = hub.panes.get_mut::<Hovered>(None) {
+        if inside {
+            hovered.0 = Some(id.clone());
+        } else if hovered.0.as_ref() == Some(id) {
+            hovered.0 = None;
+        }
+    }
+}
+
+/// The pin at a row's right: always on a pinned row, on any row under the pointer; a press
+/// pins or unpins as the row's menu does.
+fn pin_button(tokens: &Tokens, item: &Item) -> Option<El> {
+    if !item.pinned && !item.hovered {
+        return None;
+    }
+    let target = thing(Kind::Thread, &item.id);
+    let ink = if item.pinned {
+        tokens.dim
+    } else {
+        tokens.faint
+    };
+    let button = el()
+        .key(["shell.pin.", item.form, ".", &item.id].concat())
+        .label(if item.pinned {
+            "Unpin"
+        } else {
+            "Pin to the top"
+        })
+        .size(16.0, 16.0)
+        .center()
+        .radius(RADIUS_CHIP.of(tokens))
+        .cursor(Cursor::Pointer)
+        .hover(colour(HOVER_QUIET.of(tokens)))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            let on = target.clone().unwrap_or_default();
+            command_box::run(win, tx, Run::new(PIN).on(on));
+        })
+        .child(glyph(&PIN_ICON, 11.0, ink));
+    Some(button.ml(3.0))
 }
 
 impl Entry {
@@ -143,6 +202,7 @@ impl Entry {
 fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
     let key = ["shell.thread.", id, ".sidebar-row"].concat();
     let id = ThreadId::new(id);
+    let over = id.clone();
     let base = a11y::item(row(), tokens, picked)
         .key(key)
         .h(tokens.row)
@@ -151,7 +211,11 @@ fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
-        .on_press(move |win: &mut Win| show(win, id.clone()));
+        .on_hover_change(move |win: &mut Win, inside, _: &mut Tx| hover(win, &over, inside))
+        .on_press(move |win: &mut Win| {
+            show(win, id.clone());
+            narrow::opened(win);
+        });
     if picked {
         base.fill(colour(tokens.selected))
             .border_sides([0.0, 0.0, 0.0, 2.0], colour(LINE_PICKED.of(tokens)))
@@ -189,12 +253,25 @@ fn gutter(tokens: &Tokens, place: Place, state: Dot) -> El {
         Place::Mid => Some(&MID),
         Place::Last => Some(&LAST),
     };
-    let lines =
-        lines.map(|drawing| glyph(drawing, width, LINE_BRANCH.of(tokens)).absolute(0.0, 0.0));
+    // Incident: the drawings are 22 points tall, and at a finger's 44 none met the next row's.
+    // In a taller row they sit about its middle, and plain lines carry them to its edges.
+    let drop = ((tokens.row - 22.0) / 2.0).max(0.0);
+    let branch = LINE_BRANCH.of(tokens);
+    let lines = lines.map(|drawing| glyph(drawing, width, branch).absolute(0.0, drop));
+    let reach = |top: f32| el().absolute(9.4, top).size(1.2, drop).fill(colour(branch));
+    let (over, under) = match place {
+        _ if drop == 0.0 => (false, false),
+        Place::Root => (false, false),
+        Place::Parent => (false, true),
+        Place::Mid => (true, true),
+        Place::Last => (true, false),
+    };
     el().w(width)
         .h(tokens.row)
         .clip_rounded(0.0)
         .children(lines)
+        .children(over.then(|| reach(0.0)))
+        .children(under.then(|| reach(drop + 22.0)))
         .child(mark)
 }
 
@@ -211,6 +288,7 @@ fn tree_row(tokens: &Tokens, item: &Item) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
+        .children(pin_button(tokens, item))
         .children(item.age.as_deref().map(|age| age_text(tokens, age).ml(5.0)))
 }
 
@@ -284,23 +362,18 @@ fn group(
     hub: &Hub,
     tokens: &Tokens,
     title: &str,
-    slug: &str,
+    slug: &'static str,
     threads: Vec<&Thread>,
 ) -> Vec<El> {
     if threads.is_empty() {
         return Vec::new();
     }
-    let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| &thread.id);
     let head =
         label(tokens, title, threads.len(), None).key(["shell.", slug, ".sidebar-label"].concat());
     let rows = threads.into_iter().map(|thread| {
-        let item = Item::of(
-            wire,
-            hub.model.now,
-            picked == Some(&thread.id),
-            (thread, Place::Root),
-        );
+        let chosen = picked == Some(&thread.id);
+        let item = Item::of(hub, chosen, (thread, Place::Root), slug);
         tree_row(tokens, &item)
             .key(["shell.", slug, ".", thread.id.as_str(), ".sidebar-row"].concat())
     });
@@ -310,7 +383,6 @@ fn group(
 fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entry> {
     let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| thread.id.clone());
-    let now = hub.model.now;
     let mut roots = roots(wire);
     // The Pinned group holds the pins, so a project stays newest first, its pins in place.
     roots.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
@@ -345,10 +417,10 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
             };
             let chosen = |thread: &Thread| picked.as_ref() == Some(&thread.id);
             out.push(Entry::Thread(Item::of(
-                wire,
-                now,
+                hub,
                 chosen(root),
                 (root, place),
+                "thread",
             )));
             let last = under.len().saturating_sub(1);
             for (index, child) in under.into_iter().enumerate() {
@@ -357,7 +429,7 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
                 } else {
                     Place::Mid
                 };
-                let item = Item::of(wire, now, chosen(child), (child, place));
+                let item = Item::of(hub, chosen(child), (child, place), "thread");
                 out.push(Entry::Thread(item));
             }
         }
@@ -393,7 +465,10 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
                 memo(entry.key(), (look, entry), || entry.draw(&drawn))
             },
         )
-        .virtual_rows_version(&order);
+        .virtual_rows_version(&order)
+        // Incident: a list drawn from one thread, then the host's, kept that thread at its top
+        // and hid every newer thread and the project's heading above it, at launch on a phone.
+        .no_scroll_anchor();
     let list = a11y::list(col(), "Threads")
         .w_full()
         .px(2.0)
@@ -413,6 +488,26 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         .child(list)
 }
 
+/// The thread list's width beside the grid, in a wide window.
+pub const LIST_W: f32 = 280.0;
+
+/// The wide window's body: the thread list a finger's column wide, the grid in the rest of the
+/// row. The phone's root and the shell's iPad scene draw this one body.
+pub fn beside(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &str) -> El {
+    let list =
+        col()
+            .key(key)
+            .w(LIST_W)
+            .h_full()
+            .child(view(win, hub, hub.model.tokens.row, |_| None));
+    let rest = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(grid(win, hub, cx));
+    row().w_full().h_full().child(list).child(rest)
+}
+
 pub fn thing(kind: Kind, id: &str) -> Option<Target> {
     Address::new(kind, id).ok().map(Target::Thing)
 }
@@ -423,7 +518,7 @@ pub fn project(cwd: &str) -> &str {
 }
 
 /// A thread's dot: a held approval needs you, a question asked without one is a ring.
-fn dot(wire: &Wire, thread: &Thread) -> Dot {
+pub(crate) fn dot(wire: &Wire, thread: &Thread) -> Dot {
     match wire.status(&thread.id) {
         Status::NeedsYou if wire.asks.iter().any(|ask| ask.thread == thread.id) => Dot::Need,
         Status::NeedsYou => Dot::Ask,

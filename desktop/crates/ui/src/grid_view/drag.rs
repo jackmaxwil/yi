@@ -9,7 +9,7 @@ use yd_core::ids::{PaneId, TabId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::tokens::Tokens;
 
-use crate::chrome::tabs::{BAR, Tabs};
+use crate::chrome::tabs::{BAR, Tabs, height};
 use crate::grid_view::view::{Act, act, grip, read};
 use crate::theme::look::{META, colour};
 use crate::theme::scale::TARGET_RING;
@@ -221,7 +221,11 @@ fn moved(win: &mut Win, at: At, drag: &Drag, tx: &mut Tx) {
                 .into_iter()
                 .find(|(other, _)| *other == pane);
             let Some((_, rect)) = home else { return };
-            let torn = point.y < rect.y - TEAR || point.y > rect.y + BAR + TEAR;
+            let bar = win
+                .hub
+                .try_borrow()
+                .map_or(BAR, |hub| height(&hub.model.tokens));
+            let torn = point.y < rect.y - TEAR || point.y > rect.y + bar + TEAR;
             if let Ok(mut hub) = win.hub.try_borrow_mut()
                 && let Some(tabs) = hub.panes.get_mut::<Tabs>(Some(pane))
             {

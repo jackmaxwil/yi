@@ -109,6 +109,7 @@ fn tab(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
             label: hub.model.grid.kind(other)?.title().to_owned(),
             address: Address::new(Kind::Pane, other.0.to_string()).ok()?,
             excerpt: None,
+            image: None,
         });
     }
     let id = TabId(id.parse().ok()?);
@@ -131,6 +132,7 @@ fn tab(hub: &Hub, kind: PaneKind, pane: PaneId, key: &str) -> Option<Thing> {
         label: tab.title.clone(),
         address: Address::new(Kind::Tab, format!("{}/{}", pane.0, id.0)).ok()?,
         excerpt: front.then(|| shown(hub, kind, pane)).flatten(),
+        image: None,
     })
 }
 
@@ -194,6 +196,7 @@ pub fn whole(hub: &Hub, pane: PaneId) -> Option<Thing> {
         label: kind.title().to_owned(),
         address: Address::new(Kind::Pane, pane.0.to_string()).ok()?,
         excerpt: shown(hub, kind, pane),
+        image: None,
     })
 }
 
