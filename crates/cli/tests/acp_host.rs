@@ -58,9 +58,8 @@ fn host(
     verb: &str,
     payload: Value,
 ) -> Result<Value, Box<dyn Error>> {
-    let params = json!({"sessionId": session, "verb": verb, "payload": payload});
-    let frames = client.request(id, "_yi/host", params)?;
-    frames.last().cloned().ok_or_else(|| "no reply".into())
+    let asked = json!({"verb": verb, "payload": payload});
+    client.ask_session(id, "_yi/host", session, asked)
 }
 
 fn result_of(frame: &Value) -> Result<Value, Box<dyn Error>> {
