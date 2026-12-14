@@ -131,10 +131,8 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
     Ok(())
 }
 
-/// Dies with "Choose a folder…" in the project menu of a phone joined to its own Mac, which
-/// opened the iPhone's Files app and sent a phone folder as the session's `cwd`, and with the
-/// host's projects dropped because no such folder is on the phone: the Mac's folders are the
-/// host's, listed and typed as a far host's are.
+/// Dies with "Choose a folder…" on a phone joined to its own Mac, which sent a phone folder as
+/// the session's `cwd`, or the Mac's projects dropped: the Mac's folders are a far host's.
 #[test]
 fn a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own() -> Check {
     let mut phone = opened(ALLOWED, THREAD)?;
