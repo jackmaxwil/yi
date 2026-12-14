@@ -6,6 +6,8 @@ cut: none desktop/crates/panes/src/chat/composer.rs
 cut: none desktop/crates/app/tests/popup.rs
 cut: none desktop/Cargo.toml
 cut: none desktop/crates/app/src/shell/view/tests/plus.rs
+cut: desktop/crates/panes/src/script_pane/pane/draw.rs | fn capital(name: &str) -> String { | the script column capitalises through logs::desc::capitalised, the one helper
+cut: desktop/crates/panes/src/settings/pane/scenes.rs | fn capital(word: &str) -> String { | the mockup setting capitalises through logs::desc::capitalised, the one helper
 ---
 The phone's composer is one line, its draft stays with its session, and a select-all holds (the
 owner's simulator session of 2026-12-13).
