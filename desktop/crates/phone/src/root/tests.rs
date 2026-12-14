@@ -414,7 +414,7 @@ fn a_phone_draws_no_key_chords() -> Check {
 /// behind New chat, which kept the screen.
 #[test]
 fn the_bar_under_new_chat_opens_what_it_names() -> Check {
-    let mut phone = idle()?;
+    let mut phone = Phone::bare()?;
     phone.rect("new-chat.composer.input")?;
     phone.press("narrow.bar.all")?;
     phone.rect("narrow.all.new")?;
