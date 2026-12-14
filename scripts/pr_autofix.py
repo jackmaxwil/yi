@@ -2201,24 +2201,34 @@ def failing_in(cwd, pairs, secs=LANE_SECS):
     return pairs & failed_tests(ran.stdout + ran.stderr), ran.returncode
 
 
-def at_base(clone, base_ref, failed):
+def at_base(clone, base_ref, failed, run=failing_in):
     """Which of `failed` also fail at the base, in the same environment: those are the runner's.
     Incident: a spill test on a full /tmp, then a documents test under a disk TMPDIR, failed only
     in the fixer's runs, and #1111's Opus fix was not pushed for a test CI passes."""
     with scratch_worktree(clone, f"origin/{base_ref}") as base:
-        return failing_in(base, failed)[0]
+        return run(base, failed)[0]
 
 
-@functools.cache
-def stopped_at_base(clone, base_ref, flags, tests):
-    """Whether the base here fails all `tests` of the binary `flags` name. Incident: #2867 paid at a test only the worker failed."""
-    try:
-        with scratch_worktree(clone, f"origin/{base_ref}") as base:
-            ran = subprocess.run(["cargo", "test", "--profile", "gate", *flags.split(), "--", "--exact", *tests], cwd=base / "desktop",
-                                 capture_output=True, text=True, env=scrubbed(), timeout=lane_secs("desktop"))
-    except (RuntimeError, OSError, subprocess.TimeoutExpired):
-        return False
-    return set(tests) <= set(LIBTEST.findall(ran.stdout + ran.stderr))
+def libtest_in(cwd, tests, args):
+    """`failing_in` for the desktop lane's own `cargo test`: which of the (lane, test) `tests` fail its run with `args`, and the run."""
+    ran = subprocess.run(["cargo", "test", "--profile", "gate", *args], cwd=cwd / "desktop", capture_output=True, text=True,
+                         env=scrubbed(), timeout=lane_secs("desktop"))
+    return {t for t in tests if t[1] in LIBTEST.findall(ran.stdout + ran.stderr)}, ran
+
+
+def past_base(clone, base_ref, output):
+    """The desktop lane's failing tests in the binary `cargo test` stopped at that fail at the base here too, and the lane run on
+    past them; a Handoff when nothing else fails. Incident: #2867 paid three fixes at a test only the worker failed, at main too."""
+    stop, mine = re.findall(r"^error: test failed, to rerun pass `(.*)`$", output, re.M), {("desktop", t) for t in LIBTEST.findall(output)}
+    theirs = stop and mine and at_base(clone, base_ref, mine, lambda base, t: libtest_in(base, t, [*stop[-1].split(), "--", "--exact", *(n for _, n in t)]))
+    if not theirs:
+        return set(), output
+    scope = sh(clone / "desktop", sys.executable, "../scripts/lane_scope.py", "--crates", "desktop", env=scrubbed()).stdout.split()
+    ran = libtest_in(clone, set(), [*scope, "--no-fail-fast", "--", "--exact", *(a for _, n in theirs for a in ("--skip", n))])[1]
+    if not ran.returncode:
+        raise Handoff(f"the fixer's worker fails {', '.join(sorted(n for _, n in theirs))} at origin/{base_ref} too, and `just lane desktop` "
+                      "passes here without them, so its red is the worker's and no edit to this head changes it")
+    return theirs, ran.stdout + ran.stderr
 
 
 def failing_rows(lines, names):
@@ -2251,12 +2261,8 @@ def lane_failures(clone, lanes, base_ref="main", alike=None):
         output = ran.stdout + ran.stderr
         if hit := INFRA.search(output):
             raise RuntimeError(f"`just lane {lane}` failed on the runner, not on this code ({hit.group(0)!r}), so no turn is bought; a later pass tries again")
-        stop, tests = re.findall(r"^error: test failed, to rerun pass `(.*)`$", output, re.M), tuple(sorted(set(LIBTEST.findall(output))))
-        if lane.startswith("desktop") and stop and tests and stopped_at_base(clone, base_ref, stop[-1], tests):
-            raise Handoff(f"the fixer's worker fails {', '.join(tests)} at origin/{base_ref} too, where `cargo test` stops, so no edit "
-                          f"to this head turns `just lane {lane}` green there")
         failed = failed_tests(output) if lane == "test" else set()
-        theirs = at_base(clone, base_ref, failed) if failed else set()
+        theirs, output = (at_base(clone, base_ref, failed) if failed else set(), output) if not lane.startswith("desktop") else past_base(clone, base_ref, output)
         shared |= theirs
         own |= failed - theirs
         lines = output.splitlines()
@@ -5663,62 +5669,6 @@ def unbuilt_cases():
     return errs
 
 
-def deletion_cases():
-    """A modify/delete conflict is decided by who deleted: the PR's deletion of a file main changed stands with no model call
-    (#2596's shape), and a file main deleted that the PR edits is the model's question, its answer committed either way."""
-    errs = []
-    for name, pr_deletes, resolve, want in (
-            ("the PR deleted what main changed", True, None, False),
-            ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
-            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True),
-            ("main deleted what the PR changed, and the model ran git rm", False, lambda repo: sh(repo, "git", "rm", "-q", "fixture.json"), False)):
-        with tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
-            repo, asked = pathlib.Path(tmp), []
-            git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
-            git("init", "-q", "-b", "main")
-            (repo / "fixture.json").write_text('{"rows": 1}\n')
-            git("add", "-A"), git("commit", "-qm", "base"), git("checkout", "-q", "-b", "topic")
-            for deletes in (pr_deletes, not pr_deletes):
-                if deletes:
-                    git("rm", "-q", "fixture.json")
-                else:
-                    (repo / "fixture.json").write_text('{"rows": 2}\n')
-                git("commit", "-qam", "one side"), git("checkout", "-q", "main" if git("branch", "--show-current").stdout.strip() == "topic" else "topic")
-            git("update-ref", "refs/remotes/origin/main", "main")
-
-            def answer(prompt, model, *_):
-                asked.append(prompt)
-                if resolve:
-                    resolve(repo)
-                return {"summary": "decided"}
-            try:
-                summary, _, touched = resolve_in(repo, {"number": 9, "title": "t"}, "main", answer)
-                committed = git("commit", "-qm", "the fix")
-            except (RuntimeError, Missed) as err:
-                errs.append(f"{name}: {err}"[:300])
-                continue
-            kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
-            said = "`fixture.json`: deleted by this pull request; main's change to it since the fork was not carried"
-            fitting = not asked and said in summary if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
-            if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
-                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
-                            f"touched {touched}: {(asked or [summary])[0][:200]!r}")
-    # The model sees main's change to a kept deletion up to CUT_LINES, and the cut says so where it is made.
-    with tempfile.TemporaryDirectory(prefix="yi-autofix-cut-") as tmp:
-        repo = pathlib.Path(tmp)
-        git = lambda *a: sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
-        git("init", "-q", "-b", "main"), (repo / "fixture.json").write_text("{}\n"), git("add", "-A"), git("commit", "-qm", "base")
-        base = git("rev-parse", "HEAD").stdout.strip()
-        # A diff of one file is five header lines and the removed `{}` around the added lines: at the limit, then one past.
-        for lines in (CUT_LINES - 6, CUT_LINES - 5):
-            git("checkout", "-q", "-B", "main", base), (repo / "fixture.json").write_text("".join(f"{n}\n" for n in range(lines)))
-            git("commit", "-qam", "grow"), git("update-ref", "refs/remotes/origin/main", "main"), git("checkout", "-q", "--detach", base)
-            shown = main_changes(repo, "main", ["fixture.json"])
-            if (f"[… kept {CUT_LINES} of {CUT_LINES + 1} lines, cut at pr_autofix.CUT_LINES" in shown) != (lines + 6 > CUT_LINES) or shown.count("\n+") > CUT_LINES:
-                errs.append(f"main's {lines}-line change read {shown.count(chr(10))} line(s), the cut {'named' if '[… kept' in shown else 'unnamed'}")
-    return errs
-
-
 def marker_name_cases():
     """Markers left in a conflicted file are refused whatever its name: a space, a non-ASCII letter, a leading dash."""
     odd = ("a b.txt", "\u00f1and\u00fa.txt", "-dash.txt")
@@ -6532,7 +6482,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD, module = box / "passwd", sys.modules[__name__]
-        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + deletion_cases() + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
+        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
         errs += books_selfcheck()

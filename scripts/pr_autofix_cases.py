@@ -1458,44 +1458,109 @@ def classes_selfcheck(m):
     return errs + paid_misses_selfcheck(m)
 
 
+def deletion_cases(m):
+    """A modify/delete conflict is decided by who deleted: the PR's deletion of a file main changed stands with no model call
+    (#2596's shape), and a file main deleted that the PR edits is the model's question, its answer committed either way."""
+    errs = []
+    for name, pr_deletes, resolve, want in (
+            ("the PR deleted what main changed", True, None, False),
+            ("main deleted what the PR changed, and the model dropped the edit", False, lambda repo: (repo / "fixture.json").unlink(), False),
+            ("main deleted what the PR changed, and the model kept the edit", False, lambda repo: None, True),
+            ("main deleted what the PR changed, and the model ran git rm", False, lambda repo: m.sh(repo, "git", "rm", "-q", "fixture.json"), False)):
+        with m.tempfile.TemporaryDirectory(prefix="yi-autofix-delete-") as tmp:
+            repo, asked = m.pathlib.Path(tmp), []
+            git = lambda *a: m.sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a, check=False)
+            git("init", "-q", "-b", "main")
+            (repo / "fixture.json").write_text('{"rows": 1}\n')
+            git("add", "-A"), git("commit", "-qm", "base"), git("checkout", "-q", "-b", "topic")
+            for deletes in (pr_deletes, not pr_deletes):
+                if deletes:
+                    git("rm", "-q", "fixture.json")
+                else:
+                    (repo / "fixture.json").write_text('{"rows": 2}\n')
+                git("commit", "-qam", "one side"), git("checkout", "-q", "main" if git("branch", "--show-current").stdout.strip() == "topic" else "topic")
+            git("update-ref", "refs/remotes/origin/main", "main")
+
+            def answer(prompt, model, *_):
+                asked.append(prompt)
+                if resolve:
+                    resolve(repo)
+                return {"summary": "decided"}
+            try:
+                summary, _, touched = m.resolve_in(repo, {"number": 9, "title": "t"}, "main", answer)
+                committed = git("commit", "-qm", "the fix")
+            except (RuntimeError, m.Missed) as err:
+                errs.append(f"{name}: {err}"[:300])
+                continue
+            kept = git("cat-file", "-e", "HEAD:fixture.json").returncode == 0
+            said = "`fixture.json`: deleted by this pull request; main's change to it since the fork was not carried"
+            fitting = not asked and said in summary if pr_deletes else len(asked) == 1 and "deleted these files, which this pull request edits" in asked[0] and "conflict markers" not in asked[0]
+            if committed.returncode or kept != want or not fitting or "fixture.json" not in touched:
+                errs.append(f"{name}: committed {committed.returncode == 0}, the file {'kept' if kept else 'gone'}, asked {len(asked)} time(s), "
+                            f"touched {touched}: {(asked or [summary])[0][:200]!r}")
+    # The model sees main's change to a kept deletion up to CUT_LINES, and the cut says so where it is made.
+    with m.tempfile.TemporaryDirectory(prefix="yi-autofix-cut-") as tmp:
+        repo = m.pathlib.Path(tmp)
+        git = lambda *a: m.sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        git("init", "-q", "-b", "main"), (repo / "fixture.json").write_text("{}\n"), git("add", "-A"), git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        # A diff of one file is five header lines and the removed `{}` around the added lines: at the limit, then one past.
+        for lines in (m.CUT_LINES - 6, m.CUT_LINES - 5):
+            git("checkout", "-q", "-B", "main", base), (repo / "fixture.json").write_text("".join(f"{n}\n" for n in range(lines)))
+            git("commit", "-qam", "grow"), git("update-ref", "refs/remotes/origin/main", "main"), git("checkout", "-q", "--detach", base)
+            shown = m.main_changes(repo, "main", ["fixture.json"])
+            if (f"[… kept {m.CUT_LINES} of {m.CUT_LINES + 1} lines, cut at pr_autofix.CUT_LINES" in shown) != (lines + 6 > m.CUT_LINES) or shown.count("\n+") > m.CUT_LINES:
+                errs.append(f"main's {lines}-line change read {shown.count(chr(10))} line(s), the cut {'named' if '[… kept' in shown else 'unnamed'}")
+    return errs
+
+
 def paid_misses_selfcheck(m):
-    """#2867's paid misses: a desktop lane red on a test the worker fails at the base too (a socket path the clone made too long)
-    is handed off before any turn, and a red the base passes still goes to the model. #2896's: a guardrail that crashed with no
-    FAIL row of its own still hands the turn its rule. The lane fixture is that test's real failure, run from a path as long."""
+    """#2867's paid misses: a desktop test the worker fails at the base too (a socket path the clone made too long) buys no turn;
+    the lane runs on past it, so a red it hid in a later binary goes to the model and a lane green without it is handed off at $0;
+    a red the base passes goes to the model as found. The fixer's scratch path leaves that socket within Linux's 107 bytes. #2896's:
+    a guardrail that crashed with no FAIL row of its own still hands the turn its rule. The lane fixture is that test's real failure."""
     errs, tmp, bins = [], *(m.pathlib.Path(m.tempfile.mkdtemp(prefix=p)) for p in ("yi-autofix-paid-", "yi-autofix-paid-bin-"))
-    lane = m.STOPS / "lane-desktop-socket.txt"
+    lane, later = m.STOPS / "lane-desktop-socket.txt", m.STOPS / "lane-libtest.txt"
     test = "start::tests::quitting_writes_a_cancelled_answer_for_the_ask_that_waits"
     try:
         git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
         (tmp / "desktop").mkdir()
         (tmp / "desktop/Cargo.toml").write_text("[workspace]\n")
+        (tmp / "scripts").mkdir()
+        (tmp / "scripts/lane_scope.py").write_text("print('--workspace')\n")
         git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")
         git("update-ref", "refs/remotes/origin/main", "HEAD")
         (bins / "just").write_text(f"#!/bin/sh\ncat '{lane}'\nexit 1\n")
-        (bins / "cargo").write_text(f"#!/bin/sh\necho \"$PWD $*\" > '{bins}/args'\n[ -f '{bins}/red' ] || exit 0\ncat '{lane}'\nexit 101\n")
+        (bins / "cargo").write_text(f"#!/bin/sh\necho \"$PWD $*\" >> '{bins}/args'\ncase \"$*\" in *--skip*) f='{bins}/rest';; *) f='{bins}/red';; esac\n"
+                                    "[ -f \"$f\" ] || exit 0\ncat \"$(cat \"$f\")\"\nexit 101\n")
         for stand_in in ("just", "cargo"):
             (bins / stand_in).chmod(0o755)
         with m.mock.patch.dict(m.os.environ, {"PATH": f"{bins}:{m.os.environ['PATH']}"}):
-            for red in (True, False):
-                m.stopped_at_base.cache_clear()
-                (bins / "args").unlink(missing_ok=True)
-                (bins / "red").write_text("") if red else (bins / "red").unlink()
+            for name, red, rest in (("the worker's red alone", lane, None), ("the worker's red before the PR's", lane, later), ("the PR's red", None, None)):
+                for path, fixture in ((bins / "args", None), (bins / "red", red), (bins / "rest", rest)):
+                    path.write_text(str(fixture)) if fixture else path.unlink(missing_ok=True)
                 try:
                     got = m.lane_failures(tmp, ["desktop"])[0]
                 except m.Handoff as err:
-                    got = err
-                args = (bins / "args").read_text() if (bins / "args").exists() else "no run"
-                crossed = isinstance(got, m.Handoff) and m.rebuilt(m.sent(got)["raised"], m.sent(got)["args"])
-                if red and not (isinstance(crossed, m.Handoff) and test in str(crossed)):
-                    errs.append(f"#2867's desktop test, red at the base in the worker too, read {got!r}, not a hand-off naming it")
-                if not red and (not isinstance(got, str) or test not in got):
-                    errs.append(f"a desktop test the base passes read {got!r}, not a refusal for the model")
-                if not args.split()[0].endswith("/desktop") or f"-p yi-desktop --lib -- --exact {test}" not in args:
-                    errs.append(f"the base ran cargo as {args!r}, not the stopped binary's test alone in its desktop workspace")
+                    got = m.rebuilt(m.sent(err)["raised"], m.sent(err)["args"])
+                runs = (bins / "args").read_text().splitlines() if (bins / "args").exists() else []
+                base = [r for r in runs if f"/desktop test --profile gate -p yi-desktop --lib -- --exact {test}" in r and "yi-autofix-tree-" in r]
+                past = [r for r in runs if r == f"{m.os.path.realpath(tmp)}/desktop test --profile gate --workspace --no-fail-fast -- --exact --skip {test}"
+                        or r == f"{tmp}/desktop test --profile gate --workspace --no-fail-fast -- --exact --skip {test}"]
+                want = {"the worker's red alone": isinstance(got, m.Handoff) and test in str(got) and "passes here without them" in str(got),
+                        "the worker's red before the PR's": isinstance(got, str) and "tests::a_narrow_pane_keeps_its_gutter" in got
+                        and f"they fail at origin/main here too: {test}" in got,
+                        "the PR's red": isinstance(got, str) and "path must be shorter than SUN_LEN" in got and not past}[name]
+                if not want or len(base) != 1 or (red and len(past) != 1):
+                    errs.append(f"{name} read {str(got)[:300]!r} after cargo ran {runs}")
     finally:
-        m.stopped_at_base.cache_clear()
         m.shutil.rmtree(tmp, ignore_errors=True)
         m.shutil.rmtree(bins, ignore_errors=True)
+    # The clone sits at TMPDIR/yi-autofix-XXXXXXXX/work/clone (workspace), and the quit test binds under it at a pid of up to 7 digits.
+    found = m.re.search(r'export TMPDIR="\$\(dirname "\$GITHUB_WORKSPACE"\)/([^"]+)"', (m.ROOT / ".forgejo/workflows/autofix.yml").read_text())
+    socket = f"/workspace/apex/{found and found[1]}/yi-autofix-{'x' * 8}/work/clone/desktop/crates/app/../../target/in5/quit-4194304.sock"
+    if not found or len(socket.encode()) > 107:
+        errs.append(f"the fixer's clone puts #2867's test socket at {len(socket.encode())} bytes, past Linux's 107: {socket}")
     crashed = ("FAIL /usr/local/bin/python3.12 scripts/guardrails/check_scan.py --changed (exit 1, printed no FAIL line)\n"
                "  Traceback (most recent call last):\n")
     if "The scan gate's rule, from scripts/guardrails/check_scan.py" not in m.rules_note(crashed):
