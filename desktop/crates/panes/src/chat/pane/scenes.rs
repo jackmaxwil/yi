@@ -602,6 +602,19 @@ pub(crate) fn answered_apart(hub: &mut Hub) {
 /// The recorded answer turn, the call's text `beside` and its summary `summary`.
 #[cfg(test)]
 fn answering(hub: &mut Hub, beside: &str, summary: &str) {
+    let asked = r#""Reply with one short sentence: what is 2+2?""#;
+    asked_in(hub, asked, beside, summary);
+}
+
+/// [`answering`] a prompt stored as two text parts, as a prompt with a rule beside it is.
+#[cfg(test)]
+pub(crate) fn asked_in_parts(hub: &mut Hub) {
+    let parts = r#"[{"type":"text","text":"Only for this session"},{"type":"text","text":"Reply with one word: what is 1+1?"}]"#;
+    asked_in(hub, parts, "Two.", "Two.");
+}
+
+#[cfg(test)]
+fn asked_in(hub: &mut Hub, content: &str, beside: &str, summary: &str) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -615,13 +628,14 @@ fn answering(hub: &mut Hub, beside: &str, summary: &str) {
             r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":{DOGFOOD_OPTIONS}}}}}"#
         )))
         .event(r#"{"type":"agent_start"}"#);
-    let asked = r#"{"role":"user","content":"Reply with one short sentence: what is 2+2?","timestamp":0,"attribution":"user"}"#;
+    let asked =
+        format!(r#"{{"role":"user","content":{content},"timestamp":0,"attribution":"user"}}"#);
     let call = r#"{"role":"assistant","content":[{"type":"text","text":"BESIDE"},{"type":"toolCall","id":"call_0","name":"answer","arguments":{"summary":"SUMMARY"}}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":32910,"output":39,"cacheRead":0,"cacheWrite":0,"reasoning":1,"totalTokens":32949,"cost":{"input":0.0006582,"output":7.8e-06,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0008658}},"stopReason":"toolUse","rawStopReason":"tool_calls","timestamp":1797192790829}"#;
     let call = call.replace("BESIDE", beside).replace("SUMMARY", summary);
     let result = r#"{"role":"toolResult","toolCallId":"call_0","toolName":"answer","content":[{"type":"text","text":"Answer delivered; the turn ends."}],"details":{"durationMs":0,"outBytes":32},"isError":false,"timestamp":0}"#;
     let appended = r#"{"role":"assistant","content":[{"type":"text","text":"SUMMARY"}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"unknown":true},"stopReason":"stop","timestamp":1797192790829}"#;
     let appended = appended.replace("SUMMARY", summary);
-    for message in [asked, call.as_str()] {
+    for message in [asked.as_str(), call.as_str()] {
         s.event(&format!(
             r#"{{"type":"message_start","message":{message}}}"#
         ))

@@ -751,6 +751,19 @@ fn phone_dogfood(hub: &mut Hub) {
     hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
 }
 
+/// Dies with "Only for this sessionReply with one word" in the bubble: a prompt stored as two text
+/// parts reads as two lines.
+#[test]
+fn a_prompt_stored_in_two_parts_reads_as_two_lines() -> Result<(), Box<dyn Error>> {
+    let rt = draw(scenes::asked_in_parts, (700.0, 750.0))?;
+    let words = texts(&rt.elements());
+    assert!(
+        words.contains("Only for this session\nReply with one word: what is 1+1?"),
+        "{words:?}"
+    );
+    Ok(())
+}
+
 /// [`phone_dogfood`] whose server names the reply's model with a build number after it.
 fn phone_dated(hub: &mut Hub) {
     phone_dogfood(hub);

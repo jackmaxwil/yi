@@ -152,6 +152,16 @@ pub(crate) fn short(name: &str) -> &str {
     }
 }
 
+/// The words a person typed in a stored message whose parts are joined a line apart: what comes
+/// before the first attached address, on the same line or the next.
+fn typed(whole: &str) -> &str {
+    let cut = [" yi://", "\nyi://"]
+        .iter()
+        .filter_map(|at| whole.find(at))
+        .min();
+    cut.and_then(|cut| whole.get(..cut)).unwrap_or(whole).trim()
+}
+
 /// The name the server gives a model id among the thread's options, else the id.
 pub fn model_name(thread: &Thread, id: &str) -> String {
     let option = thread.option("model");
@@ -746,14 +756,13 @@ impl Frame<'_> {
                 Block::Thinking(_) | Block::Call(_) => None,
             })
             .collect();
-        let whole = words.join("");
+        let whole = words.join("\n");
         // The server stores what was attached as addresses after the words typed.
         let attached = whole
             .split_whitespace()
             .filter_map(|word| word.parse::<Address>().ok())
             .collect::<Vec<_>>();
-        let typed = whole.split(" yi://").next().unwrap_or_default().trim();
-        let (shown, total) = clean(typed, MAX_CHARS);
+        let (shown, total) = clean(typed(&whole), MAX_CHARS);
         // A phone's bubble is the person's by its side alone.
         let mut meta = match self.touch {
             true => wall(message.at, self.local),
@@ -1119,7 +1128,20 @@ pub(crate) fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
 mod tests {
     use std::error::Error;
 
-    use super::{clean, count, span};
+    use super::{clean, count, span, typed};
+
+    /// Dies with "Only for this sessionReply with one word": a stored message's text parts are
+    /// the person's lines, and its attached addresses are not words they typed.
+    #[test]
+    fn a_messages_text_parts_read_a_line_apart() {
+        let parts = ["Only for this session", "Reply with one word: what is 1+1?"].join("\n");
+        assert_eq!(
+            typed(&parts),
+            "Only for this session\nReply with one word: what is 1+1?"
+        );
+        assert_eq!(typed("fix it\nyi://file/src/a.rs"), "fix it");
+        assert_eq!(typed("fix it yi://file/src/a.rs"), "fix it");
+    }
 
     #[test]
     fn server_text_loses_direction_marks_and_stops_at_the_cap() -> Result<(), Box<dyn Error>> {
