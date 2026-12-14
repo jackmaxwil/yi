@@ -236,7 +236,11 @@ fn a_projects_heading_folds_its_threads_and_the_fold_is_kept() -> Check {
     let folded = rows(&runtime);
     assert!(folded < open, "{project} folded: {folded} rows of {open}");
     let kept = runtime.state.hub.try_borrow()?.model.settings.folded();
-    assert_eq!(kept, std::slice::from_ref(&project), "the fold is in the settings");
+    assert_eq!(
+        kept,
+        std::slice::from_ref(&project),
+        "the fold is in the settings"
+    );
     tap(&mut runtime, &key)?;
     assert_eq!(rows(&runtime), open, "a second press opens it");
     let kept = runtime.state.hub.try_borrow()?.model.settings.folded();
