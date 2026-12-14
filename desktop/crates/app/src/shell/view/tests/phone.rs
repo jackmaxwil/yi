@@ -159,44 +159,53 @@ fn a_session_with_no_name_yet_is_called_by_its_first_words() -> Check {
 fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Check {
     for (name, recording) in RECORDED {
         let child = recording.contains("\"_yi/subagent_update\"");
-        let picture = recording.contains("\"type\":\"image\"");
         let mut runtime = phone(recording)?;
+        let cells = {
+            let hub = runtime.state.hub.try_borrow()?;
+            let thread = yd_ui::shown::thread(&hub, root::MAIN);
+            thread.is_some_and(|thread| thread.transcript.cells().next().is_some())
+        };
         assert_eq!(filled(&runtime)?, Some(Chat), "{name}: the chat fills it");
-        // A first launch: the defaults this host offers. A host sends no changes or logs yet;
-        // a shell starts on it from any session.
+        // A first launch: Changes and Terminal pinned, and Logs, which this host sends none of.
         let ran = recording.contains("\"toolName\":\"bash\"");
-        let fresh = ["chat", "terminal", "all"];
+        let fresh = ["chat", "changes", "terminal", "all"];
         assert_eq!(bar(&runtime), fresh, "{name}: a new bar");
         tap(&mut runtime, "narrow.bar.all")?;
         let tiles = tiles(&runtime);
         assert!(tiles.contains(&Chat), "{name}: {tiles:?}");
         assert_eq!(tiles.contains(&Agents), child, "{name}: a child agent");
-        assert_eq!(tiles.contains(&IPython), picture, "{name}: a picture");
+        // A cell is worth its own pane only with a picture, but All lists every panel with
+        // something in it, and a cell is something.
+        assert_eq!(tiles.contains(&IPython), cells, "{name}: a kernel cell");
         // A command the agent ran is on the wire with what it printed: the terminal shows that.
         assert_eq!(tiles.contains(&Terminal), ran, "{name}: a command run");
-        let fed = |kind: &&PaneKind| yd_panes::has::lacks(**kind).is_some() && **kind != Terminal;
+        let hub = runtime.state.hub.try_borrow()?;
+        let lacked = |kind: &&PaneKind| yd_panes::has::lacks(&hub, **kind).is_some();
+        let fed = |kind: &&PaneKind| lacked(kind) && **kind != Terminal;
         assert_eq!(tiles.iter().find(fed), None, "{name}: a tile no host feeds");
     }
     Ok(())
 }
 
 /// Dies with nothing filling after Code's tile, or on any frame once `Fill` is said of the
-/// pane that fills, and with the bar shifted along, not Code in Terminal's slot.
+/// pane that fills, and with Changes or Terminal pushed out of its place by Code.
 #[test]
-fn a_tile_fills_the_window_and_takes_the_bar_slot_used_longest_ago() -> Check {
+fn a_tile_fills_the_window_and_takes_the_bars_last_slot() -> Check {
     let mut runtime = unframed_at("shell/narrow-all-fed", SIZE)?;
     rest(&mut runtime);
     let opened = ["chat", "changes", "terminal", "files", "all"];
-    assert_eq!(bar(&runtime), opened, "Files took Logs' slot");
+    assert_eq!(bar(&runtime), opened, "Files in the last slot");
     tap(&mut runtime, "narrow.all.code")?;
     assert_eq!(filled(&runtime)?, Some(Code));
-    let code = ["chat", "changes", "code", "files", "all"];
-    assert_eq!(bar(&runtime), code, "in place");
-    tap(&mut runtime, "narrow.bar.files")?;
-    assert_eq!(filled(&runtime)?, Some(Files));
+    let code = ["chat", "changes", "terminal", "code", "all"];
+    assert_eq!(
+        bar(&runtime),
+        code,
+        "Code took the last slot, the pins stayed"
+    );
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.changes")?;
-    assert_eq!(bar(&runtime), code, "a panel in the bar keeps its slot");
+    assert_eq!(bar(&runtime), code, "a pinned panel moves nothing");
     tap(&mut runtime, "narrow.bar.chat")?;
     // `Fill` said of the pane that fills gives the grid back: no frame may say it again.
     for frame in 0..3 {
@@ -242,7 +251,7 @@ fn a_childs_conversation_opens_over_the_chat_and_back_is_its_parents() -> Check 
     assert_ne!(title(&runtime)?, own, "the top row names the child");
     assert_eq!(
         bar(&runtime),
-        ["chat", "terminal", "all"],
+        ["chat", "changes", "terminal", "all"],
         "a conversation takes no slot"
     );
     tap(&mut runtime, "narrow.back")?;
@@ -251,14 +260,14 @@ fn a_childs_conversation_opens_over_the_chat_and_back_is_its_parents() -> Check 
     Ok(())
 }
 
-/// Dies with Agents and Trace gone from the second session's bar: the bar is the person's
+/// Dies with the last slot's panel gone from the second session's bar: the bar is the person's
 /// habit, one for every session, and a thread picked opens on its chat.
 #[test]
 fn the_bar_is_the_same_in_every_session_and_a_thread_picked_opens_on_its_chat() -> Check {
     let mut runtime = unframed_at("shell/narrow-all", SIZE)?;
     rest(&mut runtime);
     let held = bar(&runtime);
-    assert!(held.contains(&"agents".to_owned()) && held.contains(&"trace".to_owned()));
+    assert_eq!(held.len(), 5, "a panel in the last slot: {held:?}");
     tap(&mut runtime, "narrow.bar.chat")?;
     tap(&mut runtime, "narrow.back")?;
     let other = "shell.thread.tidy-ci-cache-keys.sidebar-row";
@@ -345,7 +354,7 @@ fn a_panel_that_arrives_behind_the_fill_carries_a_dot_until_it_is_in_front() -> 
     assert_eq!(filled(&runtime)?, Some(Trace), "what arrives takes nothing");
     assert_eq!(
         bar(&runtime),
-        ["chat", "terminal", "all"],
+        ["chat", "changes", "terminal", "all"],
         "Trace came by no bar or All"
     );
     assert_eq!(
@@ -558,7 +567,7 @@ fn tabs(runtime: &Runtime<Win>) -> Result<(Vec<Rect>, Rect), Box<dyn Error>> {
 fn the_bars_buttons_are_a_fifth_of_it_each_and_centred() -> Check {
     let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let (tabs, bar) = tabs(&runtime)?;
-    assert_eq!(tabs.len(), 3, "Chat, Terminal and All");
+    assert_eq!(tabs.len(), 4, "Chat, Changes, Terminal and All");
     for tab in &tabs {
         assert!((tab[2] - bar[2] / 5.0).abs() < 1.0, "{tab:?} of {bar:?}");
     }
@@ -602,12 +611,12 @@ fn only_an_allowed_call_that_waited_on_its_answer_keeps_a_receipt() -> Check {
     Ok(())
 }
 
-/// Dies with `["chat", "all"]`, the bar of two empty slots: a first launch holds the defaults,
-/// Changes, Terminal and Logs, each this host offers; it sends no changes or logs, so Terminal.
+/// Dies with `["chat", "all"]`, the bar of empty slots: a first launch holds Changes and
+/// Terminal in their places, and Logs, which this host sends none of, draws no button.
 #[test]
 fn a_first_launch_bar_holds_the_defaults_this_host_offers() -> Check {
     let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
-    assert_eq!(bar(&runtime), ["chat", "terminal", "all"]);
+    assert_eq!(bar(&runtime), ["chat", "changes", "terminal", "all"]);
     Ok(())
 }
 
@@ -622,17 +631,22 @@ fn hold(runtime: &mut Runtime<Win>, panels: &'static [PaneKind]) {
 }
 
 /// Dies with the bar unmoved by its setting, and then with Files drawn: a panel this host does
-/// not offer (it sends no files) keeps its slot but draws no button.
+/// not offer (it sends no files) keeps the last slot but draws no button.
 #[test]
 fn a_panel_the_host_does_not_offer_takes_no_button() -> Check {
     let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
-    hold(&mut runtime, &[Files, Trace, Agents]);
-    assert_eq!(bar(&runtime), ["chat", "agents", "trace", "all"]);
+    hold(&mut runtime, &[Trace]);
+    assert_eq!(
+        bar(&runtime),
+        ["chat", "changes", "terminal", "trace", "all"]
+    );
+    hold(&mut runtime, &[Files]);
+    assert_eq!(bar(&runtime), ["chat", "changes", "terminal", "all"]);
     Ok(())
 }
 
-/// Dies with Agents and Trace in no slot after their tiles: a panel opened from All enters the
-/// bar in the slot used longest ago, and the others keep theirs.
+/// Dies with Agents in no slot after its tile, or Changes or Terminal moved by Trace's: a panel
+/// opened from All takes the last slot, and the pinned ones keep theirs.
 #[test]
 fn a_panel_opened_from_all_enters_the_bar_and_the_others_keep_their_slots() -> Check {
     let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
@@ -641,17 +655,13 @@ fn a_panel_opened_from_all_enters_the_bar_and_the_others_keep_their_slots() -> C
         tap(runtime, &format!("narrow.all.{tile}"))
     };
     open(&mut runtime, "agents")?;
-    assert_eq!(
-        bar(&runtime),
-        ["chat", "terminal", "agents", "all"],
-        "Logs' slot"
-    );
+    let agents = ["chat", "changes", "terminal", "agents", "all"];
+    assert_eq!(bar(&runtime), agents, "Logs' slot");
     open(&mut runtime, "trace")?;
-    let both = ["chat", "trace", "terminal", "agents", "all"];
-    assert_eq!(bar(&runtime), both, "Changes' slot");
-    open(&mut runtime, "agents")?;
+    let trace = ["chat", "changes", "terminal", "trace", "all"];
+    assert_eq!(bar(&runtime), trace, "the last slot, only");
     tap(&mut runtime, "narrow.bar.terminal")?;
-    assert_eq!(bar(&runtime), both, "used again, nothing moves");
+    assert_eq!(bar(&runtime), trace, "a pinned panel used moves nothing");
     Ok(())
 }
 
@@ -664,7 +674,7 @@ fn the_bar_survives_a_restart() -> Check {
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.agents")?;
     let held = bar(&runtime);
-    assert_eq!(held, ["chat", "terminal", "agents", "all"]);
+    assert_eq!(held, ["chat", "changes", "terminal", "agents", "all"]);
     drop(runtime);
     let file = folder.join("settings.json");
     for _ in 0..100 {
@@ -839,6 +849,72 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     assert!(
         ending(&runtime.elements(), ".groups").is_some(),
         "back is the list"
+    );
+    Ok(())
+}
+
+/// Dies with Changes and Code listed as not sent on a phone whose host sends them, or Hosts
+/// pressable though no host sends it: All groups a panel by what the host serves this app.
+#[test]
+fn all_lists_as_missing_only_what_the_host_does_not_serve() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.wire.served = Some(vec![Files, Code, Changes]);
+        }
+    });
+    tap(&mut runtime, "narrow.bar.all")?;
+    let shown = runtime.elements();
+    let said = |slug: &str| {
+        let key = format!("narrow.all.{slug}");
+        by_key(&shown, &key)
+            .and_then(|e| e.label.clone())
+            .unwrap_or_default()
+    };
+    for slug in ["changes", "code"] {
+        assert!(
+            !said(slug).contains("not on this device"),
+            "{slug}: {}",
+            said(slug)
+        );
+    }
+    assert!(
+        said("hosts").contains("not on this device"),
+        "hosts: {}",
+        said("hosts")
+    );
+    let texts: Vec<&str> = shown.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert!(
+        texts.contains(&"Needs the Mac app"),
+        "the plain heading: {texts:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a news dot on Changes reading "0 files": a feed that failed brings its pane, but a
+/// failure with nothing in it is no news, and its tile says it is not available.
+#[test]
+fn a_panel_with_nothing_in_it_carries_no_news_dot() -> Check {
+    use yd_core::feed::{CHANGES, FeedEvent, FeedStatus};
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    runtime.update(|win, _| {
+        let failed = FeedStatus::Error(yd_ui::states::status::UNSENT.to_owned());
+        let failed = yd_core::msg::Msg::Feed(CHANGES, FeedEvent::Status(failed));
+        yd_ui::win::dispatch(win, failed);
+    });
+    rest(&mut runtime);
+    tap(&mut runtime, "narrow.bar.all")?;
+    assert!(
+        live(&runtime, "narrow.all.changes"),
+        "Changes says why it is empty"
+    );
+    assert!(!live(&runtime, "narrow.all.changes.dot"), "and is no news");
+    let shown = runtime.elements();
+    let tile = by_key(&shown, "narrow.all.changes").ok_or("no tile")?;
+    assert_eq!(
+        tile.label.as_deref(),
+        Some("Changes, not available"),
+        "not 0 files"
     );
     Ok(())
 }

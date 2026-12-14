@@ -46,6 +46,8 @@ struct Shelled {
     gone: bool,
     /// The byte a plain open is answered from: past 0 for a shell found already running.
     from: u64,
+    /// The host's Yi predates shells: every `_yi/pty_*` call is an unknown method.
+    old: bool,
     /// Plain opens still to refuse, as a host whose shell could not spawn refuses one.
     refusing: Arc<AtomicU64>,
     heard: Sender<Value>,
@@ -71,6 +73,11 @@ impl Shelled {
         let method = asked["method"].as_str().unwrap_or_default();
         self.heard.send(asked.clone()).ok();
         let reads_on = asked["params"].get("after").is_some();
+        if self.old && method.starts_with("_yi/pty") {
+            let error = json!({"code": -32601, "message": format!("unknown method {method}")});
+            let said = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+            return writeln!(to, "{said}").ok();
+        }
         let fresh = method == "_yi/pty_open" && !reads_on;
         if fresh && self.refusing.load(Ordering::SeqCst) > 0 {
             self.refusing.fetch_sub(1, Ordering::SeqCst);
@@ -146,13 +153,14 @@ impl Drop for Tab {
 }
 
 fn tab(after_input: &[usize], gone: bool) -> Result<Tab, Box<dyn std::error::Error>> {
-    tab_from(after_input, gone, 0)
+    tab_from(after_input, gone, 0, false)
 }
 
 fn tab_from(
     after_input: &[usize],
     gone: bool,
     from: u64,
+    old: bool,
 ) -> Result<Tab, Box<dyn std::error::Error>> {
     let (heard, said) = channel();
     let refusing = Arc::new(AtomicU64::new(0));
@@ -163,6 +171,7 @@ fn tab_from(
         after_input: after_input.to_vec(),
         gone,
         from,
+        old,
         refusing: Arc::clone(&refusing),
         heard,
     };
@@ -371,7 +380,7 @@ fn the_hosts_gap_and_this_clients_own_drop_are_each_said_as_what_they_are() -> C
 /// answers the first open from byte 61, its next frame starts there, and nothing was dropped.
 #[test]
 fn a_shell_found_running_is_drawn_from_where_the_host_starts_with_no_drop_row() -> Check {
-    let mut tab = tab_from(&[3], false, 61)?;
+    let mut tab = tab_from(&[3], false, 61, false)?;
     tab.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
     tab.cmds.send(SourceCmd::Input(b"x".to_vec()))?;
     tab.until("the frame at byte 61 is drawn", |screen, _| {
@@ -429,6 +438,25 @@ fn closing_a_tab_closes_its_shell_on_the_host_and_going_away_does_not() -> Check
     Ok(())
 }
 
+/// Dies with "the server refused: unknown method _yi/pty_open (-32601)" over the terminal: a host
+/// whose Yi predates shells says to update it, in words.
+#[test]
+fn a_host_too_old_for_shells_says_to_update_its_yi() -> Check {
+    let mut tab = tab_from(&[], false, 0, true)?;
+    tab.cmds.send(SourceCmd::Input(b"x".to_vec()))?;
+    let said = |model: &Model| match model.tables.get(TERMINAL.instance(TAB)).map(|t| t.status()) {
+        Some(FeedStatus::Error(why)) => Some(why.clone()),
+        _ => None,
+    };
+    tab.until("the terminal fails", |_, model| said(model).is_some())?;
+    let why = said(&tab.model).unwrap_or_default();
+    assert_eq!(
+        why,
+        "Yi on studio is older than this app: update it there to use this"
+    );
+    Ok(())
+}
+
 /// Dies with a shell that could not start once left at its error until the person presses
 /// Start: a start the host refuses is tried once more on its own, and a second refusal is said.
 #[test]
@@ -453,7 +481,7 @@ fn a_refused_start_is_tried_once_more_before_the_error_shows() -> Check {
             .count()
     };
     assert_eq!(opens(&tab), 2, "one refused start and one more try");
-    let mut twice = tab_from(&[], false, 0)?;
+    let mut twice = tab_from(&[], false, 0, false)?;
     twice.refusing.store(2, Ordering::SeqCst);
     twice.cmds.send(SourceCmd::Resize { cols: 80, rows: 24 })?;
     twice.until("the error", |_, model| {

@@ -1,6 +1,6 @@
 //! One state block for one feed status: an icon, what is so, what to do, at most one button.
 
-use rune::{Beat, El, Icon, Sequence, Tx, col, row, text};
+use rune::{Align, Beat, El, Icon, Sequence, Tx, col, row, text};
 use yd_core::command::table::{Run, Target};
 use yd_core::feed::{FeedStatus, Table};
 use yd_core::ids::CommandId;
@@ -104,6 +104,18 @@ impl Status {
     }
 }
 
+/// A source's error when only the computer could fill it and it sends none: the pane's own
+/// advice, about a folder or a server, does not apply.
+pub const UNSENT: &str = "The computer's Yi does not send this to a phone.";
+
+/// How a source's error ends when the computer's Yi predates the call: updating is the advice.
+pub const OLDER: &str = "is older than this app: update it there to use this";
+
+/// A source sentence that already says what to do, so the pane's own advice is not shown.
+fn advises(source: Option<&str>) -> bool {
+    source.is_some_and(|s| s == UNSENT || s.ends_with(OLDER))
+}
+
 static LOADING: Icon = line_icon!("loading", r#"<path d="M12 4a8 8 0 1 1-8 8"/>"#);
 static EMPTY: Icon = line_icon!(
     "empty",
@@ -133,7 +145,11 @@ pub fn view(pane: &PaneCx<'_>, key: &str, status: &Status, words: &Words) -> El 
         Status::Error(_) => tokens.bad,
         Status::Loading | Status::Empty | Status::Offline(_) => tokens.faint,
     };
-    let line = |words: &str, font, ink| text(words).font(font).color(colour(ink)).wrap();
+    // A sentence that wraps stays centred under the title, as a short one does.
+    let line = |words: &str, font, ink| {
+        let line = text(words).font(font).color(colour(ink)).wrap();
+        line.align(Align::Center)
+    };
     let press = said
         .button
         .and_then(|id| Some(press(pane, key, id)?.mt(6.0)));
@@ -147,7 +163,10 @@ pub fn view(pane: &PaneCx<'_>, key: &str, status: &Status, words: &Words) -> El 
         .px(16.0)
         .child(glyph(drawing, 16.0, ink).mb(4.0))
         .child(line(said.what, BODY, tokens.dim))
-        .children((!said.next.is_empty()).then(|| line(said.next, META, tokens.faint)))
+        .children(
+            (!said.next.is_empty() && !advises(source))
+                .then(|| line(said.next, META, tokens.faint)),
+        )
         .children(source.map(|source| line(source, META, tokens.faint)))
         .children(press);
     match status {

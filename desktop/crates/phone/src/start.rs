@@ -35,7 +35,7 @@ pub const SOCKET_FLAG: &str = "--socket";
 /// The name `initialize` gives the server.
 pub const CLIENT: &str = "yi-phone";
 /// What a pane is told when its feed is one only the host can fill.
-pub const FAR: &str = "This needs the host to send it.";
+pub const FAR: &str = yd_ui::states::status::UNSENT;
 const POLL: Duration = Duration::from_secs(5);
 /// Asks a far source holds before one more is refused, as Desktop's sources do.
 const ASKS: usize = 256;
@@ -49,7 +49,7 @@ pub struct Running {
     asker: Option<(Asker, Waker)>,
     /// Feeds already told they have no source here, so each is told once.
     refused: HashSet<FeedId>,
-    /// The host the far sources call: none on a link to this machine's daemon.
+    /// The host the far sources call: the daemon at the other end of the link.
     host: Option<far::Host>,
     /// The far sources, by feed, each started on its first ask.
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
@@ -142,6 +142,8 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     hub.set_inbox(inbox);
     let far = link.far();
     hub.model.wire.far.clone_from(&far);
+    let served = far::SERVED.iter().map(|(kind, _)| *kind);
+    hub.model.wire.served = Some(served.collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,
@@ -166,7 +168,9 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
             run.asker = Some((client.asker(), wake));
-            run.host = far.map(|name| far::Host::new(client.asker(), name));
+            // The Mac's own daemon serves a phone's files as a far host does: the simulator's.
+            let name = far.unwrap_or_else(|| "this Mac".to_owned());
+            run.host = Some(far::Host::new(client.asker(), name));
             run.client = Some(client);
         }
         Err(error) => {

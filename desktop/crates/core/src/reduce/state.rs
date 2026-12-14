@@ -38,6 +38,9 @@ pub struct Wire {
     /// The host the link reaches when it is another machine, as [`crate::wire::client::Link::far`]
     /// names it; none for this machine's own daemon.
     pub far: Option<String>,
+    /// The panels a host fills for an app that reads nothing itself, a phone's far sources; none
+    /// for an app that reads its own.
+    pub served: Option<Vec<crate::pane::PaneKind>>,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
     /// Permission asks waiting on the user, oldest first.
@@ -112,6 +115,16 @@ pub enum Link {
 
 /// The most characters of a first prompt that name its session.
 const NAME_CHARS: usize = 60;
+
+/// `words` cut at `cap` characters, with an ellipsis where it was cut.
+pub fn cut(words: &str, cap: usize) -> String {
+    let mut chars = words.chars();
+    let kept: String = chars.by_ref().take(cap).collect();
+    match chars.next() {
+        Some(_) => format!("{}…", kept.trim_end()),
+        None => kept,
+    }
+}
 
 /// What a request asked for: how its answer is read.
 #[derive(Debug, Clone, PartialEq)]
@@ -433,11 +446,7 @@ impl Wire {
             .and_then(|words| words.lines().find(|l| !l.trim().is_empty()));
         match (&thread.title, words) {
             (Some(title), _) => title.clone(),
-            (None, Some(words)) if words.trim().chars().count() > NAME_CHARS => {
-                let cut: String = words.trim().chars().take(NAME_CHARS).collect();
-                format!("{}…", cut.trim_end())
-            }
-            (None, Some(words)) => words.trim().to_owned(),
+            (None, Some(words)) => cut(words.trim(), NAME_CHARS),
             (None, None) => "New chat".to_owned(),
         }
     }

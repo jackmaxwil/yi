@@ -39,9 +39,6 @@ const NO_BASE: &str = "no comparison: the host found no base commit, or git did 
 /// The Logs feed, which `yd-sources` names and `yd-core` does not.
 const LOGS: FeedId = yd_sources::logs::FEED;
 
-/// JSON-RPC's "method not found".
-const UNKNOWN_METHOD: i64 = -32601;
-
 /// A far source: the shape of a [`yd_core::feed::SourceFn`], with the host it calls.
 pub type Source = fn(&Host, FeedTx, Receiver<SourceCmd>) -> Result<(), Closed>;
 
@@ -57,6 +54,17 @@ pub fn source(feed: FeedId) -> Option<Source> {
         _ => None,
     }
 }
+
+/// The panels the far sources fill, each with the feed it reads: Code reads through Files. A
+/// phone's All lists every other panel a host must send as one it lacks.
+pub const SERVED: [(PaneKind, FeedId); 6] = [
+    (PaneKind::Files, FILES),
+    (PaneKind::Code, FILES),
+    (PaneKind::Changes, CHANGES),
+    (PaneKind::Logs, LOGS),
+    (PaneKind::Containers, CONTAINERS),
+    (PaneKind::Daemons, DAEMONS),
+];
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
 pub const WATCHED: [(FeedId, PaneKind); 3] = [
@@ -139,6 +147,26 @@ fn failed(out: &FeedTx, why: &str) -> Result<(), Closed> {
     out.send(FeedEvent::Status(FeedStatus::Error(why.to_owned())))
 }
 
+/// JSON-RPC's "method not found".
+const UNKNOWN_METHOD: i64 = -32601;
+
+/// What a refused call means to a person: a host whose Yi predates the call says to update it,
+/// which the server's own "unknown method" does not.
+pub(super) fn plain(host: &Host, why: &Refusal) -> String {
+    match why {
+        Refusal::Server { code, .. } if *code == UNKNOWN_METHOD => {
+            let name = host.name();
+            format!("Yi on {name} {}", yd_ui::states::status::OLDER)
+        }
+        why => why.to_string(),
+    }
+}
+
+/// [`failed`] in [`plain`] words.
+fn refused(host: &Host, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+    failed(out, &plain(host, why))
+}
+
 /// The tree under the session's folder and the files asked for, as `fs` sends them. Asks that
 /// queued while the host was busy are taken as one: one walk however many refreshes waited.
 pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
@@ -173,7 +201,7 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
             match walk::walked(host, &session) {
                 Ok(rows) => tree = rows,
                 Err(why) => {
-                    failed(&out, &why.to_string())?;
+                    refused(host, &out, &why)?;
                     continue;
                 }
             }
@@ -229,7 +257,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 }
                 Err(why) => failed(&out, &format!("the host's branch diff did not read: {why}"))?,
             },
-            Err(why) => failed(&out, &why.to_string())?,
+            Err(why) => refused(host, &out, &why)?,
         }
     }
     Ok(())

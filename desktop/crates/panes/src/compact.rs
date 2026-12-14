@@ -16,7 +16,7 @@ use yd_core::reduce::step::commands::NEW;
 use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::settings::store::SettingsMsg;
-use yd_core::settings::store::bar::{BAR, Bar, SLOTS};
+use yd_core::settings::store::bar::{BAR, Bar, PINNED, SLOTS};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::icon_of;
 use yd_ui::grid_view::view::narrow::{self, One, Screen};
@@ -71,7 +71,7 @@ struct Look<'a> {
 /// Whether All lets a panel be opened here: it has something to show, or it needs nothing a
 /// host must send. A panel the host does not offer never takes a slot of the bar.
 fn offered(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
-    has::shows(hub, window, kind) || has::lacks(kind).is_none()
+    has::shows(hub, window, kind) || has::lacks(hub, kind).is_none()
 }
 
 /// Keeps `kind` among the bar's panels, in the app's settings file. A window whose app declares
@@ -85,7 +85,7 @@ fn record(win: &Win, kind: PaneKind) {
         return;
     }
     let mut bar = Bar::read(&hub.model.settings);
-    bar.used_where(kind, |kind| offered(&hub, win.window, kind));
+    bar.used(kind);
     let key = SettingKey::new(BAR);
     let set = SettingsMsg::Set(key.clone(), Some(bar.value()));
     yd_core::msg::step(&mut hub.model, Msg::Settings(set));
@@ -133,8 +133,8 @@ impl Look<'_> {
     /// The panels between Chat and All the bar holds and this host offers, left to right.
     fn slots(&self) -> Vec<PaneKind> {
         let held = Bar::read(&self.hub.model.settings).kinds();
-        let offered = |kind: &PaneKind| offered(self.hub, self.window, *kind);
-        held.into_iter().flatten().filter(offered).collect()
+        let kept = |kind: &PaneKind| PINNED.contains(kind) || offered(self.hub, self.window, *kind);
+        held.into_iter().flatten().filter(kept).collect()
     }
 
     /// Whether a pane of `kind` in this window has not been drawn since it arrived or was
@@ -144,7 +144,7 @@ impl Look<'_> {
         let here = |pane: PaneId| grid.home_of(pane) == Some(self.window);
         let unseen =
             |pane: &yd_core::grid::windows::Pane| pane.kind == kind && pane.unseen && here(pane.id);
-        grid.panes.iter().any(unseen)
+        grid.panes.iter().any(unseen) && has::filled(self.hub, self.window, kind)
     }
 
     fn dot(&self) -> Dot {
@@ -359,6 +359,15 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         )
 }
 
+/// The bar, or while the keyboard is up only the room the keyboard takes: an iOS tab bar goes
+/// under typing rather than ride on the keyboard.
+fn foot(look: &Look<'_>, under: f32, typing: bool) -> El {
+    if typing {
+        return el().w_full().h(under);
+    }
+    bar(look, under)
+}
+
 /// What the top row calls the screen: the session, the child agent whose chat is drawn, or a
 /// panel about the Mac or the app.
 fn title(look: &Look<'_>) -> String {
@@ -552,7 +561,10 @@ fn switcher(look: &Look<'_>) -> Option<El> {
 /// A panel with something to show: its name, one live line, and a dot while it is news.
 fn tile(look: &Look<'_>, kind: PaneKind) -> El {
     let tokens = look.tokens;
-    let line = has::line(look.hub, look.window, kind);
+    let line = match has::failed(look.hub, look.window, kind) {
+        true => Some("not available".to_owned()),
+        false => has::line(look.hub, look.window, kind),
+    };
     let news = look.news(kind);
     let key = format!("{KEY}.all.{}", kind.slug());
     let said = line.as_deref().unwrap_or_default();
@@ -672,7 +684,7 @@ fn all(look: &Look<'_>) -> El {
         .children(tiles);
     let empty: Vec<El> = rest
         .iter()
-        .filter(|kind| has::lacks(**kind).is_none())
+        .filter(|kind| has::lacks(look.hub, **kind).is_none())
         .map(|kind| quiet(look, *kind, true))
         .collect();
     if !rest.is_empty() {
@@ -683,16 +695,12 @@ fn all(look: &Look<'_>) -> El {
     for reason in has::LACKS {
         let lacking = rest
             .iter()
-            .filter(|kind| has::lacks(**kind) == Some(reason));
+            .filter(|kind| has::lacks(look.hub, **kind) == Some(reason));
         let items: Vec<El> = lacking.map(|kind| quiet(look, *kind, false)).collect();
         if items.is_empty() {
             continue;
         }
-        let why = text(reason)
-            .font(META)
-            .color(colour(tokens.faint))
-            .px(9.0)
-            .mt(8.0);
+        let why = section(tokens, reason, None, None).px(5.0).mt(6.0);
         list = list.child(why).children(pairs(items, 8.0));
     }
     col()
@@ -819,6 +827,7 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
     // The host's insets are the window's points; a scene poses its own for a picture.
     let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
     let [over, _, under, _] = safe.map(|inset| inset / k);
+    let typing = keyboard > 0.0;
     let under = under.max(keyboard / k);
     let grid = &hub.model.grid;
     let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
@@ -839,11 +848,14 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
     let root = col().key(KEY).w_full().h_full().pt(over).child(safe);
     if let Some(page) = page {
         let page = col().w_full().grow(1.0).min_h(0.0).child(page);
-        return root.child(page).child(bar(&look, under));
+        return root.child(page).child(foot(&look, under, typing));
     }
     if look.kept.screen == Screen::Threads {
         let list = threads(win, &look);
-        return root.children(note).child(list).child(bar(&look, under));
+        return root
+            .children(note)
+            .child(list)
+            .child(foot(&look, under, typing));
     }
     let body = match (look.kept.screen, pane) {
         (Screen::Pane, Some((pane, kind))) => bare(win, hub, cx, pane, kind),
@@ -879,5 +891,5 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
     .children(switcher(&look))
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(body))
-    .child(bar(&look, under))
+    .child(foot(&look, under, typing))
 }
