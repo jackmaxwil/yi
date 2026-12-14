@@ -3,6 +3,7 @@ issue: Closes #3047
 cut: none desktop/crates/phone/src/start/far.rs
 cut: none desktop/crates/phone/src/start/far/page.rs
 cut: none desktop/justfile
+cut: none desktop/crates/phone/src/root/tests.rs
 ledger+: desktop app | on a paired phone, Browser, Report and Design open from All and show the host's page: a typed address opens on the host and its frames show, Report shows the newest page the agent wrote, read from the host when the phone has no copy, and a host too old for pages says to update Yi there; `just ios-sim` takes a device and refuses when several are booted and none is named, and a simulator build can keep its pairing key (`start::far::tests::a_phone_opens_browser_from_all_and_the_host_opens_the_page`, `start::far::page::tests::a_page_file_is_read_by_its_escaped_address_up_to_the_hosts_cap`, `start::far::page::tests::a_far_page_draws_the_hosts_frame_says_it_saw_it_and_sends_a_tap_back`, T0)
 ---
 A paired phone opens Browser, Report and Design (the owner's dogfood run of 2026-12-14, against
