@@ -980,6 +980,44 @@ fn a_pin_survives_a_daemon_restart() -> TestResult {
     outcome
 }
 
+/// `/pin` as a slash line flips the pin the daemon lists, and with a `cwd` pins a session the
+/// daemon never served, which is how the solo terminal pins.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served() -> TestResult {
+    let dir = Scratch::new("yi-serve-slash-pin")?;
+    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let outcome = (|| -> TestResult {
+        let mut client = DaemonClient::connect(&socket)?;
+        client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+        let solo = "01a25c8d-ca02-7465-a860-1df04253cef9";
+        let cwd = dir.display().to_string();
+        let mut seen = Vec::new();
+        for id in ["p1", "p2"] {
+            let params = json!({"sessionId": solo, "cwd": cwd, "line": "pin"});
+            let said = client.request(id, "_yi/slash", params)?;
+            let text = said["result"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let row = listed_row(&mut client, solo)?.ok_or("the pinned session is listed")?;
+            seen.push((text, row["_meta"]["yi"]["pinnedMs"].is_u64()));
+        }
+        let texts: Vec<(&str, bool)> = seen.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+        assert_eq!(
+            texts,
+            [
+                ("pinned: this session heads every session list", true),
+                ("unpinned", false)
+            ]
+        );
+        Ok(())
+    })();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    outcome
+}
+
 /// A worker that dies takes its unpinned rows with it and leaves the pinned one listed, so a
 /// later `_yi/seen` persists the ledger with the pin still in it.
 #[test]

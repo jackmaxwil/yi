@@ -34,6 +34,14 @@ pub(crate) fn dismiss_mark(popup: Rect) -> Rect {
     )
 }
 
+/// Two cells, so a pinned name lines up with the rest.
+fn pin_mark(app: &App, id: &crate::model::SessionId) -> String {
+    match app.state.sessions.get(id).and_then(|row| row.pinned) {
+        Some(_) => format!("{} ", yi_types::status_mark::PIN_MARK),
+        None => "  ".to_owned(),
+    }
+}
+
 pub(crate) fn render_navigator(
     app: &App,
     frame: &mut Frame<'_>,
@@ -123,8 +131,9 @@ pub(crate) fn render_navigator(
                             format!(" {} ", row_status.glyph()),
                             status_style(theme, row_status),
                         ),
+                        Span::styled(pin_mark(app, id), theme.dim_style()),
                         Span::styled(
-                            label_of(&app.state.sessions, id, inner.saturating_sub(8)),
+                            label_of(&app.state.sessions, id, inner.saturating_sub(10)),
                             row_style,
                         ),
                     ],
