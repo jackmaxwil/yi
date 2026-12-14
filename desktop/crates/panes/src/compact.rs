@@ -29,9 +29,7 @@ use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
 use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
-use yd_ui::theme::scale::{
-    HOVER_QUIET, LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, zoom,
-};
+use yd_ui::theme::scale::{LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, zoom};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{has, thread_list};
@@ -611,13 +609,12 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
-/// A panel with nothing to show: its name, dimmer. One a far client lacks is not pressed: it
-/// would open an empty pane.
-fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El {
+/// A panel a far client lacks: its name, faint, and not pressed, since it would open empty.
+fn quiet(look: &Look<'_>, kind: PaneKind) -> El {
     let tokens = look.tokens;
-    let ink = if opens { tokens.dim } else { tokens.faint };
-    let item = row()
+    row()
         .key(format!("{KEY}.all.{}", kind.slug()))
+        .label(format!("{}, not on this device yet", kind.title()))
         .w_full()
         .h(tokens.row)
         .px(9.0)
@@ -628,19 +625,10 @@ fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El {
         .child(
             text(kind.title())
                 .font(LABEL)
-                .color(colour(ink))
+                .color(colour(tokens.faint))
                 .truncate()
                 .min_w(0.0),
-        );
-    if !opens {
-        return item.label(format!("{}, not on this device yet", kind.title()));
-    }
-    item.role("button")
-        .label(format!("{}, nothing to show yet", kind.title()))
-        .cursor(Cursor::Pointer)
-        .hover(colour(HOVER_QUIET.of(tokens)))
-        .press(colour(PRESS.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
+        )
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -661,13 +649,13 @@ fn pairs(items: Vec<El>, gap: f32) -> Vec<El> {
     lines
 }
 
-/// All: every kind of panel by its own name. Those with something to show are tiles; the rest
-/// sit under "Nothing to show yet", the ones a far client lacks last, each group with its reason.
+/// All: every kind of panel by its own name. Every one this client can open is a tile, an empty
+/// one saying why inside it; the ones a far client lacks come last, each group with its reason.
 fn all(look: &Look<'_>) -> El {
     let tokens = look.tokens;
     let (live, rest): (Vec<PaneKind>, Vec<PaneKind>) = PaneKind::ALL
         .iter()
-        .partition(|kind| has::shows(look.hub, look.window, **kind));
+        .partition(|kind| offered(look.hub, look.window, **kind));
     let tiles = pairs(live.iter().map(|kind| tile(look, *kind)).collect(), 8.0);
     let fresh = new_chat(tokens, format!("{KEY}.all.new"), Some("New chat"));
     let fresh = fresh
@@ -682,21 +670,11 @@ fn all(look: &Look<'_>) -> El {
         .gap(8.0)
         .child(fresh)
         .children(tiles);
-    let empty: Vec<El> = rest
-        .iter()
-        .filter(|kind| has::lacks(look.hub, **kind).is_none())
-        .map(|kind| quiet(look, *kind, true))
-        .collect();
-    if !rest.is_empty() {
-        let heading = section(tokens, "Nothing to show yet", None, None);
-        list = list.child(heading.key(format!("{KEY}.all.nothing")).px(5.0).mt(6.0));
-    }
-    list = list.children(pairs(empty, 8.0));
     for reason in has::LACKS {
         let lacking = rest
             .iter()
             .filter(|kind| has::lacks(look.hub, **kind) == Some(reason));
-        let items: Vec<El> = lacking.map(|kind| quiet(look, *kind, false)).collect();
+        let items: Vec<El> = lacking.map(|kind| quiet(look, *kind)).collect();
         if items.is_empty() {
             continue;
         }

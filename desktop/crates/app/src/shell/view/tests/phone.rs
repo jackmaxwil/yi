@@ -153,32 +153,21 @@ fn a_session_with_no_name_yet_is_called_by_its_first_words() -> Check {
     Ok(())
 }
 
-/// What a recording calls for is read off its own lines: a child's update, a picture, a `bash`
-/// call. Dies with no Terminal tile for `approval-allow` when All lists only the grid's panes.
+/// Dies with a panel this client can open greyed out of All because nothing is in it yet, or a
+/// tile for a panel no host feeds: every panel that opens here is a tile, empty or not.
 #[test]
-fn each_recording_ends_on_a_phone_with_the_panels_its_own_lines_call_for() -> Check {
+fn each_recording_ends_on_a_phone_whose_all_tiles_every_panel_it_can_open() -> Check {
     for (name, recording) in RECORDED {
-        let child = recording.contains("\"_yi/subagent_update\"");
         let mut runtime = phone(recording)?;
-        let cells = {
-            let hub = runtime.state.hub.try_borrow()?;
-            let thread = yd_ui::shown::thread(&hub, root::MAIN);
-            thread.is_some_and(|thread| thread.transcript.cells().next().is_some())
-        };
         assert_eq!(filled(&runtime)?, Some(Chat), "{name}: the chat fills it");
         // A first launch: Changes and Terminal pinned, and Logs, which this host sends none of.
-        let ran = recording.contains("\"toolName\":\"bash\"");
         let fresh = ["chat", "changes", "terminal", "all"];
         assert_eq!(bar(&runtime), fresh, "{name}: a new bar");
         tap(&mut runtime, "narrow.bar.all")?;
         let tiles = tiles(&runtime);
-        assert!(tiles.contains(&Chat), "{name}: {tiles:?}");
-        assert_eq!(tiles.contains(&Agents), child, "{name}: a child agent");
-        // A cell is worth its own pane only with a picture, but All lists every panel with
-        // something in it, and a cell is something.
-        assert_eq!(tiles.contains(&IPython), cells, "{name}: a kernel cell");
-        // A command the agent ran is on the wire with what it printed: the terminal shows that.
-        assert_eq!(tiles.contains(&Terminal), ran, "{name}: a command run");
+        for kind in [Chat, Agents, IPython, Terminal] {
+            assert!(tiles.contains(&kind), "{name}: no {kind:?} tile: {tiles:?}");
+        }
         let hub = runtime.state.hub.try_borrow()?;
         let lacked = |kind: &&PaneKind| yd_panes::has::lacks(&hub, **kind).is_some();
         let fed = |kind: &&PaneKind| lacked(kind) && **kind != Terminal;

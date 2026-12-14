@@ -24,6 +24,7 @@ use yd_ui::win::dispatch;
 
 use super::*;
 
+mod all;
 mod far;
 mod saved;
 
