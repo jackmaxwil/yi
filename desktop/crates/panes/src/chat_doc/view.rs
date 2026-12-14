@@ -487,7 +487,7 @@ impl Page<'_> {
             .split_whitespace()
             .filter_map(|word| word.parse::<yd_core::address::uri::Address>().ok())
             .collect::<Vec<_>>();
-        let typed = said.split(" yi://").next().unwrap_or_default().trim();
+        let typed = crate::chat::messages::typed(said);
         let (shown, _) = clean(typed, MAX_TEXT);
         let mut facts = vec![clock(message.at), "you".to_owned()];
         if !attached.is_empty() {

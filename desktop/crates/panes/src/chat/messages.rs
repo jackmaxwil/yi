@@ -154,7 +154,7 @@ pub(crate) fn short(name: &str) -> &str {
 
 /// The words a person typed in a stored message whose parts are joined a line apart: what comes
 /// before the first attached address, on the same line or the next.
-fn typed(whole: &str) -> &str {
+pub(crate) fn typed(whole: &str) -> &str {
     let cut = [" yi://", "\nyi://"]
         .iter()
         .filter_map(|at| whole.find(at))
