@@ -976,3 +976,4 @@ console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks
 TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
 desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
 desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::touch::an_orb_the_keyboard_hides_asks_for_no_frames` (T0, `just check` inside `desktop/`)
