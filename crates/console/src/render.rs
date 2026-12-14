@@ -9,14 +9,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use yi_tui::SessionPort;
-use yi_tui::colors::{Theme, leaf_name, name_tile, tile_style_at};
+use yi_tui::colors::{Theme, name_tile, tile_style_at};
 use yi_tui::diffview::{self, DiffBudget};
 
 use crate::app::App;
 use crate::header::{header_buttons, render_header, tab_hits};
 use crate::keys;
 use crate::layout::{PaneId, SplitBorder, pane_margin, split_off_bottom, split_off_top};
-use crate::model::{Mode, Pane, PaneContent, SessionStatus, Zone};
+use crate::model::{Mode, Pane, PaneContent, Zone};
 
 pub(crate) const NAME_WIDTH: usize = 20;
 
@@ -273,10 +273,12 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
             }
             None => ("empty".to_owned(), Vec::new(), None),
         };
-        let chat =
-            app.state.panes.get(&pane_rect.id).is_some_and(|pane| {
-                matches!(pane.content, PaneContent::Session { chat: Some(_), .. })
-            });
+        let chat = app.state.panes.get(&pane_rect.id).is_some_and(|pane| {
+            matches!(
+                pane.content,
+                PaneContent::Session { chat: Some(_), .. } | PaneContent::Child { .. }
+            )
+        });
         if pane_rect.focused && panes_zone {
             editor_cursor = match app.state.panes.get(&pane_rect.id).map(|pane| &pane.content) {
                 Some(PaneContent::Editor(editor)) => crate::editor_view::cursor_cell(editor, inner),
@@ -450,7 +452,6 @@ struct PaneData<'a> {
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
-    use yi_tui::port::SessionPort;
     let Some(chat) = state.chat(session) else {
         return String::new();
     };
@@ -491,6 +492,7 @@ fn pane_view_content(
             );
             (title, Vec::new(), None)
         }
+        PaneContent::Child { name, .. } => (format!("❯ {name}"), Vec::new(), None),
         PaneContent::Markdown {
             path,
             source,
@@ -578,21 +580,9 @@ fn pane_view_content(
     }
 }
 
-pub(crate) fn short_path(path: &str) -> String {
-    leaf_name(path).to_owned()
-}
+pub(crate) use yi_tui::colors::leaf_name as short_path;
 
-pub(crate) fn status_style(theme: &Theme, status: SessionStatus) -> Style {
-    match status {
-        SessionStatus::Blocked => Style::default().fg(theme.error),
-        SessionStatus::Working => Style::default().fg(theme.warning),
-        SessionStatus::DoneUnseen => Style::default()
-            .fg(theme.success)
-            .add_modifier(Modifier::BOLD),
-        SessionStatus::Idle => theme.muted_style(),
-        SessionStatus::Unknown => theme.dim_style(),
-    }
-}
+pub(crate) use crate::chrome::status_style;
 
 pub fn render(app: &mut App, frame: &mut Frame<'_>, view: &mut ViewState, theme: &Theme) {
     if view.sidebar.width > 0 {
@@ -717,11 +707,12 @@ fn paint_chat_pane(
     let Some(pane) = app.state.panes.get_mut(&view.id) else {
         return;
     };
-    let PaneContent::Session {
-        chat: Some(chat), ..
-    } = &mut pane.content
-    else {
-        return;
+    let chat = match &mut pane.content {
+        PaneContent::Session {
+            chat: Some(chat), ..
+        }
+        | PaneContent::Child { chat, .. } => chat.as_mut(),
+        _ => return,
     };
     chat.app.set_kitty(kitty && chat.slot.is_some());
     chat.app.set_title_cover(covered);

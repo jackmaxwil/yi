@@ -7,7 +7,7 @@ use ratatui::widgets::{Paragraph, Widget};
 use crate::app::{App, Bottom, ORB_COLS, ORB_ROWS};
 use crate::cell::{TaskStatus, TranscriptMode};
 use crate::hud::GoalView;
-use crate::motion::elapsed_ms;
+use crate::motion::{elapsed_ms, follow_step};
 use crate::popup::BottomView;
 use crate::port::SessionPort;
 use crate::status::{StatusInput, working_line};
@@ -103,12 +103,12 @@ where
         let _ = terminal.backend_mut().write_all(osc.as_bytes());
     }
     if app.take_pending_clear() {
-        clear_screen(terminal);
+        terminal.clear_screen();
     }
     // OSC 133 semantic prompt zones: Ghostty and iTerm2 use these to jump
     // between prompts, so a user turn is navigable in the terminal's own UI.
     let mark = std::mem::take(&mut app.pending_prompt_mark);
-    let mut commits: Vec<Line<'static>> = std::mem::take(&mut app.pending_commit);
+    let mut commits: Vec<Line<'static>> = app.drain_commits();
     let mode_changed = app.take_pending_repaint();
     crate::reflow::schedule_reflow(app);
     if mark {
@@ -155,7 +155,11 @@ where
     Ok(drawn)
 }
 
-fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Vec<Line<'static>> {
+fn live_lines(
+    app: &mut App,
+    spinner: usize,
+    theme: &crate::colors::Theme,
+) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let content_width = app.content_width();
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
@@ -237,6 +241,7 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
         pick: None,
         chain: chain.filter(|_| children.len() > 1),
         step: app.shared_step(),
+        hover: app.hover_child.clone(),
     };
     if let Some(Bottom::Pick(pick)) = &app.bottom {
         over.pick = Some(crate::roster::Pick {
@@ -244,20 +249,28 @@ fn live_lines(app: &mut App, spinner: usize, theme: &crate::colors::Theme) -> Ve
             filter: pick.filter(),
         });
     }
-    let rows = crate::roster::lines_with(&children, content_width, theme, &over);
-    join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
-    live_lines
+    let (rows, found) = crate::roster::lines_with(&children, content_width, theme, &over);
+    let start = live_lines.len();
+    let skip = join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
+    let found = found.into_iter().filter_map(|(at, id)| {
+        let at = at.checked_sub(skip)?;
+        Some((start.saturating_add(at), id))
+    });
+    (live_lines, found.collect())
 }
 
 /// Invariant: blank rows meeting at a join collapse to one, as a commit and a rebuild do.
-fn join_live(out: &mut Vec<Line<'static>>, blank_above: bool, rows: Vec<Line<'static>>) {
+fn join_live(out: &mut Vec<Line<'static>>, blank_above: bool, rows: Vec<Line<'static>>) -> usize {
     let blank_above = out.last().map_or(blank_above, crate::history::is_blank);
     let skip = usize::from(blank_above && rows.first().is_some_and(crate::history::is_blank));
     out.extend(rows.into_iter().skip(skip));
+    skip
 }
 
 pub struct ChatLayout {
     live: Vec<Line<'static>>,
+    /// Each child row of the roster: where it sits in `live`, and the subagent it opens.
+    roster: Vec<(usize, String)>,
     working: Vec<Line<'static>>,
     hud: Vec<Line<'static>>,
     bottom: Option<Vec<Line<'static>>>,
@@ -355,7 +368,7 @@ pub fn layout_chat(
             .collect()
     };
 
-    let mut live_lines = live_lines(app, spinner, &theme);
+    let (mut live_lines, mut roster) = live_lines(app, spinner, &theme);
     let status_input = status_input(app);
     let (bottom_lines, mut assist_labels): (Option<Vec<Line<'static>>>, Vec<(usize, usize)>) =
         if let Some(tree) = &app.tree {
@@ -511,10 +524,17 @@ pub fn layout_chat(
     let floor = fixed.saturating_add(bottom_height);
     let budget = total.saturating_sub(floor);
     if rows(&live_lines) > budget {
-        live_lines = keep_last(live_lines, usize::from(budget));
+        let kept = usize::from(budget);
+        let dropped = live_lines.len().saturating_sub(kept);
+        live_lines = keep_last(live_lines, kept);
+        roster = roster
+            .into_iter()
+            .filter_map(|(at, id)| Some((at.checked_sub(dropped)?, id)))
+            .collect();
     }
     ChatLayout {
         live: live_lines,
+        roster,
         working,
         hud: hud_lines,
         bottom: bottom_lines,
@@ -528,7 +548,7 @@ pub fn layout_chat(
     }
 }
 
-/// Where the last paint put the orb and the bottom block, in cells.
+/// Where the last paint put the orb, the bottom block and each child row, in cells.
 #[derive(Default)]
 pub struct Placed {
     pub orb: Option<(u16, u16)>,
@@ -601,9 +621,6 @@ fn follow_marker(app: &App, more: usize) -> Line<'static> {
     Line::styled(format!("↓ {more} more rows · PgDn"), app.theme.dim_style())
 }
 
-/// Rows that land at once roll in one a frame, as the owner chose, faster only when far behind:
-/// past this many rows behind the step grows, so 200 rows land in under 70 frames, not 200.
-const ROLL_ROWS: usize = 24;
 struct Followed {
     rows: Vec<Line<'static>>,
     cells: Vec<(usize, Chip)>,
@@ -637,20 +654,6 @@ fn chip_marks(rows: &[Line<'static>], owners: &[usize]) -> Vec<Chip> {
             Some((seen.saturating_sub(1), from, to.saturating_sub(from)))
         })
         .collect()
-}
-
-/// Rows a follower lets through this frame: half the window for a page, never past the cap.
-fn follow_step(
-    mode: yi_types::config::FollowMode,
-    behind: usize,
-    height: usize,
-    cap: usize,
-) -> usize {
-    match mode {
-        yi_types::config::FollowMode::Slide => behind.div_ceil(ROLL_ROWS),
-        yi_types::config::FollowMode::Page => (height / 2).max(1).min(cap).min(behind),
-        yi_types::config::FollowMode::Still => behind,
-    }
 }
 
 fn follow_column(app: &mut App, live: Vec<Line<'static>>, above: usize, height: usize) -> Followed {
@@ -755,7 +758,7 @@ pub fn paint_pane(
     let _span = yi_types::trace::span("tui.paint_pane");
     // A pane never scrolls anything off: `History` keeps every cell, so the
     // terminal-bound commits and the clear are drained here and dropped.
-    let _ = app.take_commits();
+    let _ = app.drain_commits();
     let _ = app.take_pending_clear();
     let _ = app.take_pending_repaint();
     app.set_width(usize::from(area.width));
@@ -768,6 +771,7 @@ pub fn paint_pane(
         layout.kitty = false;
         layout.floor = layout.floor.saturating_sub(ORB_ROWS);
     }
+    let live_len = layout.live.len();
     let live = std::mem::take(&mut layout.live);
     let floor = layout.floor.min(area.height);
     let above = usize::from(area.height.saturating_sub(floor));
@@ -805,7 +809,7 @@ pub fn paint_pane(
             .copied()
             .zip(chip_marks(&column, &owners))
             .collect();
-        join_live(&mut column, false, live);
+        let _ = join_live(&mut column, false, live);
         *scroll = (*scroll).min(column.len().saturating_sub(above));
         app.pane_hold = Some((sized, mode, from, column.len().saturating_sub(above)));
         let end = column.len().saturating_sub(*scroll);
@@ -825,6 +829,7 @@ pub fn paint_pane(
         (shown, cells, thumb)
     };
     let (mut shown, mut cells, thumb) = result;
+    let shown_len = shown.len();
     for (_, chip) in cells.iter_mut() {
         *chip = shown_chip(*chip, usize::from(area.width));
     }
@@ -890,6 +895,7 @@ pub fn paint_pane(
         rows,
         sessions: session_rows,
         offers: offer_rows,
+        children: Vec::new(),
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {
@@ -903,6 +909,8 @@ pub fn paint_pane(
         floor,
     );
     let placed = paint_chat(app, &layout, buffer, chat_area);
+    app.pane_rows.children =
+        crate::hits::roster_rects(&layout.roster, (live_len, shown_len, *scroll), area);
     if follow_more > 0
         && let Some(y) = chat_area.top().checked_sub(1)
     {
@@ -941,29 +949,4 @@ pub fn paint_pane(
         }
     }
     thumb
-}
-
-/// The transcript above the viewport belongs to a branch that no longer exists and sits in
-/// scrollback no repaint reaches, so the scrollback goes and the viewport re-anchors.
-fn clear_screen<B>(terminal: &mut crate::terminal::Terminal<B>)
-where
-    B: ratatui::backend::Backend + std::io::Write,
-{
-    // The screen itself is cleared through the backend so the headless screen
-    // clears too; only the scrollback erase (`ESC[3J`) has no backend call.
-    let _ = ratatui::backend::Backend::clear(terminal.backend_mut());
-    let _ = terminal.backend_mut().write_all(b"\x1b[3J");
-    let _ = ratatui::backend::Backend::set_cursor_position(
-        terminal.backend_mut(),
-        ratatui::layout::Position::ORIGIN,
-    );
-    let _ = std::io::Write::flush(terminal.backend_mut());
-    let area = terminal.viewport_area();
-    terminal.set_viewport_area(Rect {
-        x: 0,
-        y: 0,
-        width: area.width,
-        height: area.height,
-    });
-    terminal.invalidate_viewport();
 }

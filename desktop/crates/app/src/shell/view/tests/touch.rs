@@ -3,7 +3,14 @@
 use super::*;
 
 /// Every scene drawn the way a phone draws it.
-const PHONE: [&str; 1] = ["shell/thread-list"];
+const PHONE: [&str; 6] = [
+    "shell/thread-list",
+    "shell/narrow",
+    "shell/narrow-approval",
+    "shell/narrow-keyboard",
+    "shell/narrow-all",
+    "shell/narrow-all-fed",
+];
 /// An iPhone's window, in points.
 const SIZE: (f32, f32) = (390.0, 844.0);
 /// The smallest target a finger hits reliably (Apple's Human Interface Guidelines).
@@ -17,15 +24,16 @@ const PRESSED: [&str; 9] = [
 fn small_hits(name: &str) -> Result<(usize, Vec<String>), Box<dyn Error>> {
     let mut runtime = unframed_at(name, SIZE)?;
     rest(&mut runtime);
-    let shown = runtime.elements();
+    let (shown, zoom) = (runtime.elements(), runtime.zoom());
     let hits: Vec<&ElementInfo> = shown
         .iter()
         .filter(|e| !e.exiting && !e.inert)
         .filter(|e| e.focusable || PRESSED.contains(&e.role))
         .collect();
+    // A phone's view is zoomed: an element's points times the zoom are the glass's.
     let small = hits
         .iter()
-        .filter(|e| e.rect[2].min(e.rect[3]) < FINGER)
+        .filter(|e| e.rect[2].min(e.rect[3]) * zoom < FINGER - 0.01)
         .map(|e| format!("{} {:?}", e.key.as_deref().unwrap_or(&e.path), e.rect))
         .collect();
     Ok((hits.len(), small))

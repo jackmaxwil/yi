@@ -20,6 +20,7 @@ mod mail;
 mod manage;
 mod peer;
 mod pending;
+mod pty;
 mod push;
 mod replay;
 use client::{Origin, spawn_client};
@@ -293,11 +294,11 @@ pub(crate) struct Supervisor {
     cwd_from_disk: HashMap<String, Option<String>>,
     peers: Option<peer::Peers>,
     pushes: push::Pushes,
+    terminals: pty::Terminals,
 }
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
-
 pub(crate) fn result_frame(id: Value, result: Value) -> String {
     crate::update::result_envelope(id, result).to_string()
 }
@@ -523,6 +524,7 @@ impl Supervisor {
             "_yi/push_register" | "_yi/push_forget" => {
                 self.push_request(client, id, &method, &frame);
             }
+            method if self.pty(client, id.as_ref(), method, &frame) => {}
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
@@ -861,8 +863,7 @@ impl Supervisor {
             entry.attached.remove(&client);
             turns::forget(entry, client);
         }
-        self.sessions
-            .retain(|_, entry| !entry.provisional || !entry.attached.is_empty());
+        self.drop_unconfirmed();
         let mut gone: Vec<(u64, ClientRequest)> = (self.requests)
             .extract_if(|_, request| request.client == client)
             .collect();
@@ -926,6 +927,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             swap: crate::swap::Swaps::default(),
             peers: None,
             pushes: push::Pushes::default(),
+            terminals: pty::Terminals::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -1063,6 +1065,7 @@ mod tests {
             swap: crate::swap::Swaps::default(),
             peers: None,
             pushes: push::Pushes::default(),
+            terminals: pty::Terminals::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {

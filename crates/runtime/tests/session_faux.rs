@@ -160,7 +160,20 @@ async fn persists_a_turn_to_the_store_and_resumes_from_it() -> Result<(), Box<dy
         order: yi_session::EntryOrder::OldestFirst,
         ..yi_session::EntryQuery::default()
     })?;
-    assert_eq!(entries.len(), 4);
+    let shape: Vec<String> = entries
+        .iter()
+        .map(serde_json::to_value)
+        .map(|entry| {
+            entry.map(|entry| {
+                let message = &entry["message"];
+                let kind = message["customType"].as_str().or(message["role"].as_str());
+                kind.unwrap_or("?").to_owned()
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    // Each turn's reply is its candidate answer, so a hidden projection follows it.
+    let turn = ["user", "assistant", "answer_projection"];
+    assert_eq!(shape, [turn, turn].concat());
     Ok(())
 }
 

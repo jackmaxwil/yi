@@ -21,7 +21,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pack(&path, &out, stem)?;
         }
     }
-    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/yi");
+    let skills = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR unset")?,
+    )
+    .join("../../skills/yi");
     println!("cargo::rerun-if-changed={}", skills.display());
     let mut entries = std::fs::read_dir(&skills)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(std::fs::DirEntry::file_name);

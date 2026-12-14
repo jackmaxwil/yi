@@ -28,7 +28,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
-use crate::chat::messages::{Frame, count};
+use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
 
@@ -60,6 +60,10 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
+    /// The bytes of drawn words this pane keeps before it draws the tail and says so.
+    pub budget: Budget,
+    /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
+    pub every: bool,
 }
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
@@ -73,6 +77,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/mockup",
             stage: Stage::View(framed),
             setup: scenes::mockup,
+        },
+        Scene {
+            name: "chat/four-answers",
+            stage: Stage::View(framed),
+            setup: scenes::four_answers,
         },
         Scene {
             name: "chat/streaming",
@@ -123,6 +132,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/plan-dropped",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::plan_dropped,
+        },
+        Scene {
+            name: "chat/plan-swamped",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::plan_swamped,
         },
         Scene {
             name: "chat/plan-groups",
@@ -405,12 +419,19 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             now: model.now,
             held: !waiting.is_empty(),
             moving: running && !cx.is_reduced_motion(),
+            every: chat.is_some_and(|chat| chat.every),
+            budget: chat.map(|chat| chat.budget).unwrap_or_default(),
             stamp: stamp(tokens),
             names: RefCell::default(),
             page,
             live,
             asked: agents::Asked::of(pane),
             plan_calls: std::cell::OnceCell::new(),
+            changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
+                && model
+                    .grid
+                    .home_of(id)
+                    .is_some_and(|window| crate::has::shows(pane.hub, window, PaneKind::Changes)),
         }
         .conversation(),
         (Some(_), None) => vec![child::missing(&key, tokens, agent)],

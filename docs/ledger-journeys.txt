@@ -590,7 +590,7 @@ daemon (ACP-router supervisor + worker/root) | `serve_daemon::a_pin_survives_its
 daemon (ACP-router supervisor + worker/root) | `wire_roundtrip::daemon_ledger_with_a_pin_round_trips` (T0)
 TUI | `states::a_change_waits_for_the_next_exit_then_lands_on_the_entry_pose` (T0)
 TUI | `tui_e2e::the_working_orb_is_ten_by_five_with_the_label_on_its_middle_row` (T0)
-TUI | `tui_e2e::a_reader_that_finishes_first_stays_in_the_live_table_until_its_sibling_ends` (T0)
+TUI | `tui_e2e::a_reader_that_finishes_first_keeps_its_row_after_its_sibling_ends` (T0)
 TUI | `tui_e2e::each_kind_of_work_puts_its_own_state_on_the_orb` (T0)
 TUI | `waits::each_wait_names_its_cause_and_puts_its_own_state_on_the_orb` (T0)
 TUI | `tui_drive::plan_and_undo_answer_for_the_session_the_turn_ran_in` (T2)
@@ -941,6 +941,7 @@ daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_phone_is_pus
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
+final answer (`answer`) | `journeys::a_plain_text_correction_records_one_candidate_and_one_revision` (T2)
 ACP v2 server | `acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
 MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
@@ -950,3 +951,8 @@ TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
 TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
 TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
 TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_output` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing` (T2)
+daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
