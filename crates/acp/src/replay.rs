@@ -90,7 +90,13 @@ pub(crate) fn prompt_parts(params: &Value) -> (String, Vec<(String, String)>) {
             continue;
         }
         match (field("type"), field("text"), field("uri")) {
-            (Some("text"), Some(part), _) => text.push_str(part),
+            (Some("text"), Some(part), _) => {
+                // Incident: two text blocks were stored as "Only for this sessionReply with…".
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push('\n');
+                }
+                text.push_str(part);
+            }
             (Some("resource_link"), _, Some(uri)) => {
                 if !text.is_empty() && !text.ends_with(char::is_whitespace) {
                     text.push(' ');
