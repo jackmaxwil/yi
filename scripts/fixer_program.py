@@ -199,6 +199,7 @@ def over(desk):
              (a, "in_worker"): ran, (tape, "launch"): launch,
              # Invariant: the shadow holds no token, so a lost row's seal is the one the live pass taped for it.
              (a, "signed"): lambda n, body: desk.fact("seal", n, a.digest([body]))["seal"],
+             (a, "main_fails"): lambda clone: desk.fact("main-fails", clone)["fails"],
              (tape, "mark"): lambda *args, **fields: None, (time, "time"): lambda: desk.clock, (time, "monotonic"): lambda: desk.clock,
              (time, "sleep"): lambda secs: setattr(desk, "clock", desk.clock + secs),
              (a, "datetime"): clocked(lambda: desk.clock), (bot_meter, "datetime"): clocked(lambda: desk.clock)}
@@ -313,6 +314,10 @@ def bench(specs=None, records=(), alarms=()):
         subprocess.run(("git", "init", "-q", "--bare", "-b", "main", str(origin)), check=True)
         subprocess.run(("git", "clone", "-q", str(origin), str(root)), capture_output=True, check=True)
         (root / "a.txt").write_text("seed\n")
+        # Main fails one guardrail of its own, which a head held by main's red waits on.
+        (root / "scripts/guardrails").mkdir(parents=True)
+        (root / "scripts/guardrails/check_guardrails.sh").write_text('run "$PY" scripts/guardrails/check_fn_size.py\n')
+        (root / "scripts/guardrails/check_fn_size.py").write_text('print("FAIL fn_size\\n  a.rs:1 fn x: 2 lines > 1")\nraise SystemExit(1)\n')
         sh("add", "."), sh("commit", "-qm", "seed")
         fork = sh("rev-parse", "HEAD")
         (root / "a.txt").write_text("main\n")
@@ -455,6 +460,8 @@ def live_pass(tmp, name, stops="off", builds=True):
 
 def shadow_of(path, stops="off"):
     """`compare` as the shadow step runs it: no forge, no process, no model."""
+    # Invariant: the shadow step is a process of its own, so nothing the live half cached answers it here.
+    a.main_fails.cache_clear()
     with mock.patch.dict(os.environ, {"FIXER_STOPS": stops}), qs.forge_at(qs.refused):
         return compare(path)
 
@@ -490,6 +497,14 @@ def bench_cases():
         verdict, rows = shadow_of(path)
         if verdict != "matched" or any(is_fix(json.loads(line).get("launch", {})) for line in path.read_text().splitlines()):
             bad.append(f"a pass whose yi did not build read {verdict} under the program, or launched a fix: {rows}"[:900])
+    # A head main's own red held waits while main still fails that gate; the program reads main's failures off the tape.
+    red_row = lambda sha: [{"id": 7016, "user": {"login": r.BOT}, "created_at": ISO(FIXED_NOW - 3 * HOUR),
+                            "body": a.render(16, {"kind": "gate", "from": sha[:12], "gates": "fn_size"}, "base-red", "main fails fn_size")}]
+    with bench({16: ((), False, 3, {"red": ["guardrails"], "notes": red_row})}) as (tmp, sent):
+        path, said = live_pass(tmp, "main-red.jsonl")
+        verdict, rows = shadow_of(path)
+        if decided(said) != [(16, "waiting", "defer")] or verdict != "matched":
+            bad.append(f"a head waiting on main's own red was decided {decided(said)}, and the program read {verdict}: {rows}"[:900])
     # A lost row the live pass sealed is posted and a forged one kept; the program, holding no token, reads both alike.
     token = {"FGJ_TOKEN": "the bench's push token"}
     with mock.patch.dict(os.environ, token):
