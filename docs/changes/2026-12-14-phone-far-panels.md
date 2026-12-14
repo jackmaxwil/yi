@@ -8,6 +8,8 @@ cut: desktop/crates/core/src/settings/store/bar.rs | pub fn used_where(&mut self
 cut: desktop/crates/panes/src/has.rs | pub fn lacks(kind: PaneKind) -> Option<&'static str> { | what a host lacks is read from the panels the wire says it serves, not a fixed table
 cut: desktop/crates/phone/src/start/far/tests.rs | fn a_local_link_starts_no_far_source() -> Check { | a phone joined to its own Mac reads Files and Changes from that daemon, as a far host's are read
 cut: none desktop/crates/phone/src/root/tests.rs
+cut: none desktop/crates/panes/src/compact.rs
+cut: none desktop/crates/app/src/shell/view/tests/phone.rs
 cut: none desktop/crates/phone/src/start/far/host.rs
 ledger+: desktop app | on a phone, All lists as missing only a panel its host does not serve, under "Needs the Mac app"; a phone joined to its own Mac reads Files and Changes from that daemon; a host whose Yi is too old for a call says to update it there; the bar pins Changes and Terminal and only its last slot moves (`shell::view::tests::phone::all_lists_as_missing_only_what_the_host_does_not_serve`, `start::far::tests::a_local_link_reads_files_and_changes_from_its_daemon`, `shell::view::tests::phone::a_tile_fills_the_window_and_takes_the_bars_last_slot`, T0)
 ---
