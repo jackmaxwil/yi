@@ -274,10 +274,9 @@ fn a_held_finger_keeps_the_selection_for_copy() -> Result<(), Box<dyn Error>> {
     };
     assert!(with_shells(&rt, selected)?, "the finger's drag selects");
     rt.touch(2, rune::TouchPhase::Started, x1, y1, 1.0);
-    let held = std::time::Instant::now();
-    while held.elapsed() < std::time::Duration::from_millis(800) {
+    // Rune times a hold by its frame clock: 48 frames are 0.8 s however long each takes.
+    for _ in 0..48 {
         rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     rt.touch(2, rune::TouchPhase::Ended, x1, y1, 1.8);
     for _ in 0..30 {
