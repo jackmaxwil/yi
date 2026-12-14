@@ -256,6 +256,7 @@ fn a_tapped_shell_on_a_phone_takes_typed_keys_and_its_key_bar() -> Result<(), Bo
         press(&mut rt, which)?;
     }
     press(&mut rt, "ctrl")?;
+    press(&mut rt, "esc")?;
     rt.key(KeyEvent::from(Key::Text("c".into())));
     rt.frame(1.0 / 60.0);
     let focused = rt
@@ -269,6 +270,6 @@ fn a_tapped_shell_on_a_phone_takes_typed_keys_and_its_key_bar() -> Result<(), Bo
         "the keys leave the keyboard up"
     );
     let bytes = typed(&sent);
-    assert_eq!(bytes, b"echo hi\r\x1b\t\x1b[A\x1b[B\x1b[C\x1b[D|~/\x03");
+    assert_eq!(bytes, b"echo hi\r\x1b\t\x1b[A\x1b[B\x1b[C\x1b[D|~/\x1b\x03");
     Ok(())
 }

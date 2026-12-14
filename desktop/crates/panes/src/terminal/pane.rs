@@ -191,10 +191,7 @@ fn again(pane: &PaneCx<'_>, key: &str, shell: &Shell) -> El {
     let (id, feed) = (pane.pane, shell.feed);
     button(pane.tokens(), Button::Plain, "Start a new shell", None)
         .key(format!("{key}.again"))
-        .on_press(move |win: &mut Win| {
-            open(win, id);
-            close(win, id, feed);
-        })
+        .on_press(move |win: &mut Win| replace(win, id, feed))
 }
 
 /// Whether the shell has printed nothing: no line scrolled off and a blank screen. A screen
@@ -502,9 +499,14 @@ pub(crate) fn revive(win: &mut Win, pane: PaneId) {
         matches!(status, Some(FeedStatus::Offline | FeedStatus::Error(_))).then_some(feed)
     });
     if let Some(feed) = dead {
-        open(win, pane);
-        close(win, pane, feed);
+        replace(win, pane, feed);
     }
+}
+
+/// Starts a shell in `pane` and hangs up `feed`, the one it stands in for.
+fn replace(win: &mut Win, pane: PaneId, feed: FeedId) {
+    open(win, pane);
+    close(win, pane, feed);
 }
 
 /// Closes a shell tab and tells its source to hang the shell up.

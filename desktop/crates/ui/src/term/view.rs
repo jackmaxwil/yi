@@ -246,7 +246,9 @@ fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) ->
     let bytes = with(win, pane, feed, |s| {
         let app_cursor = lock(&s.parser).screen().application_cursor();
         let mut ev = ev.clone();
-        ev.mods.ctrl |= std::mem::take(&mut s.ctrl) && matches!(ev.key, rune::Key::Text(_));
+        // A held Ctrl waits for a typed key: Esc, Tab and the arrows go by without spending it.
+        let typed = matches!(ev.key, rune::Key::Text(_));
+        ev.mods.ctrl |= typed && std::mem::take(&mut s.ctrl);
         let bytes = keys::encode(&ev, base, app_cursor)?;
         s.back = 0;
         s.selection = None;
