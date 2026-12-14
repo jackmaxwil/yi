@@ -141,8 +141,6 @@ impl Host {
     /// A call the host did not answer in time is asked once more before the panel says so; a
     /// terminal open is left to its own retry.
     fn call(&self, session: &ThreadId, method: &str, params: Value) -> Answer {
-        // Incident: the first read after the daemon restarted waited on its worker starting,
-        // timed out, and left Changes failed until the chat was opened again.
         match self.ask(session, method, params.clone())?.wait(until()) {
             Err(Refusal::TimedOut) if method != PTY_OPEN => {
                 self.ask(session, method, params)?.wait(until())
