@@ -2745,6 +2745,43 @@ fn why_answers_for_a_committed_edit_and_an_unknown_extension_is_not_found() -> T
     client.finish()
 }
 
+/// Dies with `yi acp` on stdio refusing the page verbs, or serving them unjudged: the client
+/// on the pipe owns its pages, so an address is judged and an unopened page is named.
+#[test]
+fn a_host_page_is_served_on_stdio_to_the_client_on_the_pipe() -> TestResult {
+    let dir = temp_dir("page-stdio")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut ask = |id: &str, method: &str, params: Value| -> Result<String, Box<dyn Error>> {
+        let frames = client.request(id, method, params)?;
+        let answer = frames.last().ok_or("no reply")?;
+        Ok(answer["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    };
+    let file = json!({"sessionId": session_id, "page": 1, "url": "file:///etc/passwd"});
+    assert_eq!(
+        ask("3", "_yi/page_open", file)?,
+        "a host page opens an http or https address, not \"file:///etc/passwd\"; send a page's own text as html"
+    );
+    let unopened = json!({"sessionId": session_id, "page": 1, "peer": "peer:phone"});
+    assert_eq!(
+        ask("4", "_yi/page_input", unopened)?,
+        "no open page 1: open it with _yi/page_open first"
+    );
+    // A phone sends its taps with no id: the worker takes them all the same, and says so here.
+    let tap = json!({"sessionId": session_id, "page": 1});
+    client.send(&json!({"jsonrpc": "2.0", "method": "_yi/page_input", "params": tap}))?;
+    let told = client.read_until(|frame| frame["method"] == "_yi/page")?;
+    let told = told.last().ok_or("no note")?;
+    assert_eq!(
+        told["params"]["closed"],
+        "no open page 1: open it with _yi/page_open first"
+    );
+    Ok(())
+}
+
 /// A far client shares no disk with the host: `_yi/read` is its one way to open a file or list a
 /// folder, through the session's resolver, and an address out of the workspace is refused by name.
 #[test]

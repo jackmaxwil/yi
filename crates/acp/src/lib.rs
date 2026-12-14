@@ -509,7 +509,7 @@ impl AcpState {
                     self.release_parked(&id);
                     crate::resident::forget(&id);
                 }
-                self.user_cells.close(&id);
+                self.closed(&id);
                 self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 self.opened.forget(&id);
@@ -950,7 +950,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         "session/resume" => Some(state.resume_for(&id, &params)),
-                        _ => Some(state.handle(&method, &params)),
+                        _ => state.handled(id.clone(), &method, &params),
                     };
                     if let Some(outcome) = outcome {
                         respond(&sink, id, outcome);
@@ -965,7 +965,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
                     state.host_requests.release(&params, &sink);
                 }
-                None => {}
+                None => state.page_told(&method, &params),
             }
         }
         tokio::select! {

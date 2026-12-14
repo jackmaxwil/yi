@@ -12,7 +12,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use yi_browser::{Browser, BrowserEngine, Update};
 use yi_tui::colors::Theme;
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind as CdpMouse};
+use yi_types::cdp::{KeyInput, MouseButton, MouseInput, MouseKind as CdpMouse};
 
 use crate::app::{App, MouseKind};
 use crate::layout::PaneId;
@@ -700,42 +700,29 @@ impl Clicks {
 pub fn key_inputs(key: &KeyEvent) -> Vec<KeyInput> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let modifiers = u8::from(ctrl) * 2 + u8::from(key.modifiers.contains(KeyModifiers::SHIFT)) * 8;
-    let named = |name: &str, vk: u32| (name.to_owned(), None, vk);
-    let (name, text, vk) = match key.code {
+    let name = match key.code {
         KeyCode::Char(c) => {
-            let upper = c.to_ascii_uppercase();
             let typed = c.is_ascii_alphanumeric() || c == ' ';
-            let vk = if typed { u32::from(upper) } else { 0 };
-            (c.to_string(), (!ctrl).then(|| c.to_string()), vk)
+            let vk = u32::from(c.to_ascii_uppercase());
+            let (text, vk) = ((!ctrl).then(|| c.to_string()), if typed { vk } else { 0 });
+            return KeyInput::pair(&c.to_string(), text, vk, modifiers).into();
         }
-        KeyCode::Enter => ("Enter".to_owned(), Some("\r".to_owned()), 13),
-        KeyCode::Backspace => named("Backspace", 8),
-        KeyCode::Tab => named("Tab", 9),
-        KeyCode::Esc => named("Escape", 27),
-        KeyCode::PageUp => named("PageUp", 33),
-        KeyCode::PageDown => named("PageDown", 34),
-        KeyCode::End => named("End", 35),
-        KeyCode::Home => named("Home", 36),
-        KeyCode::Left => named("ArrowLeft", 37),
-        KeyCode::Up => named("ArrowUp", 38),
-        KeyCode::Right => named("ArrowRight", 39),
-        KeyCode::Down => named("ArrowDown", 40),
-        KeyCode::Delete => named("Delete", 46),
+        KeyCode::Enter => "Enter",
+        KeyCode::Backspace => "Backspace",
+        KeyCode::Tab => "Tab",
+        KeyCode::Esc => "Escape",
+        KeyCode::PageUp => "PageUp",
+        KeyCode::PageDown => "PageDown",
+        KeyCode::End => "End",
+        KeyCode::Home => "Home",
+        KeyCode::Left => "ArrowLeft",
+        KeyCode::Up => "ArrowUp",
+        KeyCode::Right => "ArrowRight",
+        KeyCode::Down => "ArrowDown",
+        KeyCode::Delete => "Delete",
         _ => return Vec::new(),
     };
-    let down = KeyInput {
-        kind: KeyKind::KeyDown,
-        key: name,
-        text,
-        windows_virtual_key_code: vk,
-        modifiers,
-    };
-    let up = KeyInput {
-        kind: KeyKind::KeyUp,
-        text: None,
-        ..down.clone()
-    };
-    vec![down, up]
+    KeyInput::named(name, modifiers).map_or_else(Vec::new, Vec::from)
 }
 
 fn frame_ids(pane: PaneId) -> [u32; 2] {

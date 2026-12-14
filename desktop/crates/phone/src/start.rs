@@ -10,7 +10,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL};
+use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
@@ -240,6 +240,12 @@ impl Running {
             return;
         }
         if !self.sources.contains_key(&feed) {
+            if feed.source == WEB.source {
+                match self.page(feed) {
+                    Some(screen) => host.show(feed, screen),
+                    None => return self.fail(feed, "no pane shows this page".to_owned()),
+                }
+            }
             let (tx, rx) = sync_channel(ASKS);
             let out = self.inbox.feed(feed);
             let name = format!("yi-far-{}", feed.source);
@@ -253,6 +259,13 @@ impl Running {
         if let Some(Err(_)) = sent {
             self.fail(feed, format!("{} is not keeping up", feed.source));
         }
+    }
+
+    /// The screen a page of the `web` family is drawn to, found as Desktop finds it.
+    fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
+        let hub = self.hub.upgrade()?;
+        let hub = hub.try_borrow().ok()?;
+        yd_panes::live_page::screen_of(&hub, feed)
     }
 
     /// Hands `ask` to the far shell of a terminal tab, started on its first ask with the tab's

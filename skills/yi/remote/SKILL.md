@@ -34,6 +34,25 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   model's `read` takes (`local://src/lib.rs`; `local://.` lists the workspace, folders first with a
   `/`) under that session's wall and the same permission decision as the model's `read`, which never asks a far client: a read that would ask is refused, naming why. Past 51,200 bytes the text ends in the
   model's `[…]` cut row, and `next` is the `offset` that reads on.
+- A client with no browser of its own on the host (a paired phone, or a Mac joined over ssh)
+  watches and drives a browser page that lives on the host: `_yi/page_open {sessionId, page, url | html, width?, height?, scale?}` starts it under
+  the device's own number `page`; `_yi/page` notifications then carry `{seq, data}` (one PNG frame,
+  base64), `{url}`, `{note}` or `{closed}`. Answer each frame with
+  `_yi/page_input {sessionId, page, seen: seq}`: the host sends the next frame only once the frame
+  it sent is seen, and keeps only the newest meanwhile (`dropped` counts the ones replaced), so
+  nothing queues on a slow link. Input rides the same verb as `input`: `{kind: "tap", x, y}`,
+  `scroll {x, y, dx, dy}`, `key {key}`, `text {text}`, `go {url}`, `back`, `forward`, `reload`,
+  `size {width, height, scale}`. A page is its device's by paired name: after a reconnect the same
+  `page` number is the same page, and opening it again reuses it. While a page is on screen send
+  `_yi/page_input` at least every few minutes (the phone sends one every 20 s, naming the last
+  frame drawn): a page not heard from in ten minutes closes, one whose device disconnected closes
+  after a minute, and an unpaired device's or a closed session's closes at once.
+  Refusals to act on: "Permission denied: Denied by the reviewer wall … deny_url" (the
+  session's wall covers the address; a page that wanders behind it closes with the same words),
+  a `{note}` "blocked N requests to addresses this session may not reach" (the wall also judges
+  every frame, picture, fetch and redirect a page makes; a websocket is not checked),
+  "no open page N" (it closed: open it again), "this client has 2 host pages open (DEVICE_PAGES 2)" and
+  "4 host pages are open in this worker process (MAX_PAGES 4)" (close one with `_yi/page_close`).
 - A client attached to a session, a paired device or one on the host's own socket, may run the
   person's own shell on the host, in that session's folder: `_yi/pty_open {sessionId,
   terminalId?, cols, rows, after?}` answers `{terminalId, seq, started?}`, then `_yi/pty_input

@@ -37,6 +37,8 @@ enum Waiting {
     Navigate,
     History(i64),
     Raw,
+    /// The request pause a gated page asked for.
+    Gate,
     Other,
 }
 
@@ -49,6 +51,9 @@ pub struct Router {
     scale: u32,
     watching: bool,
     frozen: bool,
+    gated: bool,
+    /// The engine answered that it pauses requests.
+    pausing: bool,
 }
 
 impl Router {
@@ -64,6 +69,8 @@ impl Router {
             scale: scale.max(1),
             watching: false,
             frozen: false,
+            gated: false,
+            pausing: false,
         };
         router.call(
             Waiting::Target,
@@ -76,6 +83,12 @@ impl Router {
     /// Reports the page's script errors as [`Update::PageError`]; set before the page attaches.
     pub fn watch(&mut self) {
         self.watching = true;
+    }
+
+    /// Pauses every request the page makes, for the launcher's gate to answer; set before the
+    /// page attaches. An engine that refuses fails the page: nothing loads ungated.
+    pub fn gate(&mut self) {
+        self.gated = true;
     }
 
     /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
@@ -94,6 +107,13 @@ impl Router {
     }
     pub fn take(&mut self) -> Vec<CdpCommand> {
         std::mem::take(&mut self.queued)
+    }
+
+    /// True once the page is attached and, when gated, the engine has answered that it pauses
+    /// every request: a page sent anywhere before then could load one unjudged.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.session.is_some() && (!self.gated || self.pausing)
     }
 
     /// True once the page target is attached and page commands can be sent.
@@ -196,6 +216,10 @@ impl Router {
             }
             Waiting::Attach => {
                 self.session = Some(result.get("sessionId")?.as_str()?.to_owned());
+                if self.gated {
+                    let all = json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]});
+                    self.call(Waiting::Gate, "Fetch.enable", all);
+                }
                 self.call(Waiting::Other, "Page.enable", json!({}));
                 if self.watching {
                     self.call(Waiting::Other, "Runtime.enable", json!({}));
@@ -221,6 +245,7 @@ impl Router {
                 let params = json!({ "entryId": entry });
                 self.call(Waiting::Other, "Page.navigateToHistoryEntry", params);
             }
+            Waiting::Gate => self.pausing = true,
             Waiting::Raw | Waiting::Other => {}
         }
         None
