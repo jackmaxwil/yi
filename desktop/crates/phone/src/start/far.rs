@@ -287,19 +287,22 @@ pub fn folders(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         let answer = host.asker.send(yd_core::wire::request::FOLDERS, asked);
         let listed = match answer.and_then(|pending| pending.wait(until())) {
             Ok(answer) => answer,
-            // Incident: a daemon older than the call hands a call with no session to a session,
-            // and answers "unknown sessionId" where "unknown method" was meant.
-            Err(Refusal::Server { message, .. }) if message == "unknown sessionId" => {
-                out.send(FeedEvent::Reset(Vec::new()))?;
-                let why = Refusal::Server {
-                    code: UNKNOWN_METHOD,
-                    message,
-                };
-                refused(host, &out, &why)?;
-                continue;
-            }
             Err(why) => {
-                out.send(FeedEvent::Reset(Vec::new()))?;
+                // Incident: a daemon older than the call hands a call with no session to a
+                // session, and answers "unknown sessionId" where "unknown method" was meant.
+                let why = match why {
+                    Refusal::Server { message, .. } if message == "unknown sessionId" => {
+                        Refusal::Server {
+                            code: UNKNOWN_METHOD,
+                            message,
+                        }
+                    }
+                    why => why,
+                };
+                // The folder asked stays named, so a folder that cannot be read still has a way up.
+                let named = at.to_str().filter(|path| !path.is_empty());
+                let kept = named.map(|path| Row::new("at").text("path", path));
+                out.send(FeedEvent::Reset(kept.into_iter().collect()))?;
                 refused(host, &out, &why)?;
                 continue;
             }

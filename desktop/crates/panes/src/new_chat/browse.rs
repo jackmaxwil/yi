@@ -68,7 +68,7 @@ fn line(tokens: &Tokens, key: String, icon: &'static rune::Icon, words: &str) ->
 /// The browser over `host`'s folders: where it is, the way up, each folder in it, and the
 /// button that picks it. A host that cannot list says why in its own words.
 pub fn view(model: &Model, tokens: &Tokens, host: &str, pick: fn(&mut Win, &mut Tx, String)) -> El {
-    let status = Status::of_table(model.tables.get(FOLDERS));
+    let status = (model.tables.get(FOLDERS)).map(|table| Status::of_feed(table.status()));
     let listing = listed(model);
     let said = match (&status, &listing) {
         (Some(Status::Error(why)), _) => Some((why.clone(), tokens.bad)),
@@ -124,7 +124,8 @@ pub fn view(model: &Model, tokens: &Tokens, host: &str, pick: fn(&mut Win, &mut 
     let chosen = head.as_ref().map(|(_, path)| path.clone());
     let pressed =
         button(tokens, Button::Primary, "Use this folder", None).key(format!("{KEY}.use"));
-    let use_it = chosen.map(|path| {
+    let failed = matches!(status, Some(Status::Error(_)));
+    let use_it = chosen.filter(|_| !failed).map(|path| {
         pressed.on_press_tx(move |win: &mut Win, tx: &mut Tx| pick(win, tx, path.clone()))
     });
     col()

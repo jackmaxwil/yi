@@ -221,3 +221,45 @@ fn a_fresh_phone_browses_the_hosts_folders_and_picks_one() -> Check {
     assert_eq!(kept, ["$HOME"], "the folder picked is New chat's");
     Ok(())
 }
+
+/// Dies with a folder that cannot be read leaving the browser with no way up: its error shows
+/// under its name with the back row, and nothing to use. The recording's fourth answer is a refusal.
+#[test]
+fn a_folder_that_cannot_be_read_keeps_the_way_up() -> Check {
+    let mut phone = Phone::start_on(FOLDERS, Some(HOST))?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press(yd_panes::new_chat::browse::OPEN)?;
+    let at = |model: &Model| {
+        let table = model.tables.get(yd_core::feed::FOLDERS);
+        let row = table.and_then(|t| t.find(&yd_core::ids::RowId::new("at")));
+        row.and_then(|row| row.words("path")).map(str::to_owned)
+    };
+    phone.until("the home", |model| at(model).as_deref() == Some("$HOME"))?;
+    phone.press("browse.folder.1")?;
+    phone.until("src", |model| at(model).as_deref() == Some("$HOME/src"))?;
+    phone.press("browse.up")?;
+    phone.until("the home again", |model| {
+        at(model).as_deref() == Some("$HOME")
+    })?;
+    phone.press("browse.folder.1")?;
+    phone.until("the refusal", |model| {
+        let table = model.tables.get(yd_core::feed::FOLDERS);
+        matches!(
+            table.map(|t| t.status()),
+            Some(yd_core::feed::FeedStatus::Error(_))
+        )
+    })?;
+    let why = said(&phone, "browse.said").unwrap_or_default();
+    assert!(
+        why.contains("$HOME/gone: No such file or directory"),
+        "{why}"
+    );
+    assert_eq!(said(&phone, "browse.up.name").as_deref(), Some("$HOME"));
+    assert!(
+        !has(&phone, "browse.use"),
+        "an unread folder is not offered"
+    );
+    Ok(())
+}
