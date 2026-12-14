@@ -1454,6 +1454,76 @@ def classes_selfcheck(m):
                 errs.append(f"a head past SPLIT was handed off saying {err}")
     finally:
         m.shutil.rmtree(tmp, ignore_errors=True)
+    return errs + paid_misses_selfcheck(m)
+
+
+def base_lane_selfcheck(m):
+    errs, rows, saved = [], {}, (m.forge_pr.git, m.forge_pr.fgj_api)
+    try:
+        m.forge_pr.git = lambda *a, **k: "c0\nc1" if a[0] == "rev-list" else ""
+        m.forge_pr.fgj_api = lambda method, path, payload=None, timeout=None: {"statuses": rows[path.split("/")[-2]]}
+        for newest, want in ((("failure", "Has been cancelled"), m.forge_pr.UNREAD), (("success", "Has been skipped"), m.forge_pr.UNREAD)):
+            rows.update(c0=[{"context": "pr / gate (test) (push)", "status": newest[0], "description": newest[1]}],
+                        c1=[{"context": "pr / gate (test) (push)", "status": "success", "description": "Successful in 9m"}])
+            got = m.base_lane("o/r", "main")
+            if got != want:
+                errs.append(f"a base whose newest test lane was {newest[1]!r} read {got!r}, not {want!r}, by walking to an older green run")
+    finally:
+        m.forge_pr.git, m.forge_pr.fgj_api = saved
+    return errs
+
+
+def paid_misses_selfcheck(m):
+    """#2867's paid misses: a desktop test the worker fails at the base too (a socket path the clone made too long) buys no turn;
+    the lane runs on past it, so a red it hid in a later binary goes to the model and a lane green without it is handed off at $0;
+    a red the base passes goes to the model as found. The fixer's scratch path leaves that socket within Linux's 107 bytes. #2896's:
+    a guardrail that crashed with no FAIL row of its own still hands the turn its rule. The lane fixture is that test's real failure."""
+    errs, tmp, bins = [], *(m.pathlib.Path(m.tempfile.mkdtemp(prefix=p)) for p in ("yi-autofix-paid-", "yi-autofix-paid-bin-"))
+    lane, later = m.STOPS / "lane-desktop-socket.txt", m.STOPS / "lane-libtest.txt"
+    test = "start::tests::quitting_writes_a_cancelled_answer_for_the_ask_that_waits"
+    try:
+        git = lambda *a: m.sh(tmp, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        (tmp / "desktop").mkdir()
+        (tmp / "desktop/Cargo.toml").write_text("[workspace]\n")
+        (tmp / "scripts").mkdir()
+        (tmp / "scripts/lane_scope.py").write_text("print('--workspace')\n")
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        (bins / "just").write_text(f"#!/bin/sh\ncat '{lane}'\nexit 1\n")
+        (bins / "cargo").write_text(f"#!/bin/sh\necho \"$PWD $*\" >> '{bins}/args'\ncase \"$*\" in *--skip*) f='{bins}/rest';; *) f='{bins}/red';; esac\n"
+                                    "[ -f \"$f\" ] || exit 0\ncat \"$(cat \"$f\")\"\nexit 101\n")
+        for stand_in in ("just", "cargo"):
+            (bins / stand_in).chmod(0o755)
+        with m.mock.patch.dict(m.os.environ, {"PATH": f"{bins}:{m.os.environ['PATH']}"}):
+            for name, red, rest in (("the worker's red alone", lane, None), ("the worker's red before the PR's", lane, later), ("the PR's red", None, None)):
+                for path, fixture in ((bins / "args", None), (bins / "red", red), (bins / "rest", rest)):
+                    path.write_text(str(fixture)) if fixture else path.unlink(missing_ok=True)
+                try:
+                    got = m.lane_failures(tmp, ["desktop"])[0]
+                except m.Handoff as err:
+                    got = m.rebuilt(m.sent(err)["raised"], m.sent(err)["args"])
+                runs = (bins / "args").read_text().splitlines() if (bins / "args").exists() else []
+                base = [r for r in runs if f"/desktop test --profile gate -p yi-desktop --lib -- --exact {test}" in r and "yi-autofix-tree-" in r]
+                past = [r for r in runs if r == f"{m.os.path.realpath(tmp)}/desktop test --profile gate --workspace --no-fail-fast -- --exact --skip {test}"
+                        or r == f"{tmp}/desktop test --profile gate --workspace --no-fail-fast -- --exact --skip {test}"]
+                want = {"the worker's red alone": isinstance(got, m.Handoff) and test in str(got) and "passes here without them" in str(got),
+                        "the worker's red before the PR's": isinstance(got, str) and "tests::a_narrow_pane_keeps_its_gutter" in got
+                        and f"they fail at origin/main here too: {test}" in got,
+                        "the PR's red": isinstance(got, str) and "path must be shorter than SUN_LEN" in got and not past}[name]
+                if not want or len(base) != 1 or (red and len(past) != 1):
+                    errs.append(f"{name} read {str(got)[:300]!r} after cargo ran {runs}")
+    finally:
+        m.shutil.rmtree(tmp, ignore_errors=True)
+        m.shutil.rmtree(bins, ignore_errors=True)
+    # The clone sits at TMPDIR/yi-autofix-XXXXXXXX/work/clone (workspace), and the quit test binds under it at a pid of up to 7 digits.
+    found = m.re.search(r'export TMPDIR="\$\(dirname "\$GITHUB_WORKSPACE"\)/([^"]+)"', (m.ROOT / ".forgejo/workflows/autofix.yml").read_text())
+    socket = f"/workspace/apex/{found and found[1]}/yi-autofix-{'x' * 8}/work/clone/desktop/crates/app/../../target/in5/quit-4194304.sock"
+    if not found or len(socket.encode()) > 107:
+        errs.append(f"the fixer's clone puts #2867's test socket at {len(socket.encode())} bytes, past Linux's 107: {socket}")
+    crashed = ("FAIL /usr/local/bin/python3.12 scripts/guardrails/check_scan.py --changed (exit 1, printed no FAIL line)\n"
+               "  Traceback (most recent call last):\n")
+    if "The scan gate's rule, from scripts/guardrails/check_scan.py" not in m.rules_note(crashed):
+        errs.append("#2896's crashed check_scan.py row handed its turn no rule")
     return errs
 
 

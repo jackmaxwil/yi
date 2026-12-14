@@ -1665,8 +1665,9 @@ def refusal_blocks(refused):
 
 def rules_note(refused):
     """Each refusing guardrail's own rule, its source's docstring, so a turn knows the law and not only the verdict."""
-    docs = {gate: ast.get_docstring(ast.parse(path.read_text())) for gate in refusal_blocks(refused)[0]
-            if re.fullmatch(r"\w+", gate) and (path := ROOT / f"scripts/guardrails/check_{gate}.py").is_file()}
+    # Incident: #2896's crashed check_scan.py row named its interpreter, so the turn got no rule.
+    docs = {gate: ast.get_docstring(ast.parse(path.read_text())) for gate in re.findall(r"^FAIL (?:\S* ?scripts/guardrails/check_)?(\w+)", refused, re.M)
+            if (path := ROOT / f"scripts/guardrails/check_{gate}.py").is_file()}
     return "".join(f"\n\nThe {gate} gate's rule, from scripts/guardrails/check_{gate}.py:\n{doc}" for gate, doc in docs.items() if doc)
 
 
@@ -2233,12 +2234,34 @@ def failing_in(cwd, pairs, secs=LANE_SECS):
     return pairs & failed_tests(ran.stdout + ran.stderr), ran.returncode
 
 
-def at_base(clone, base_ref, failed):
+def at_base(clone, base_ref, failed, run=failing_in):
     """Which of `failed` also fail at the base, in the same environment: those are the runner's.
     Incident: a spill test on a full /tmp, then a documents test under a disk TMPDIR, failed only
     in the fixer's runs, and #1111's Opus fix was not pushed for a test CI passes."""
     with scratch_worktree(clone, f"origin/{base_ref}") as base:
-        return failing_in(base, failed)[0]
+        return run(base, failed)[0]
+
+
+def libtest_in(cwd, tests, args):
+    """`failing_in` for the desktop lane's own `cargo test`: which of the (lane, test) `tests` fail its run with `args`, and the run."""
+    ran = subprocess.run(["cargo", "test", "--profile", "gate", *args], cwd=cwd / "desktop", capture_output=True, text=True,
+                         env=scrubbed(), timeout=lane_secs("desktop"))
+    return {t for t in tests if t[1] in LIBTEST.findall(ran.stdout + ran.stderr)}, ran
+
+
+def past_base(clone, base_ref, output):
+    """The desktop lane's failing tests in the binary `cargo test` stopped at that fail at the base here too, and the lane run on
+    past them; a Handoff when nothing else fails. Incident: #2867 paid three fixes at a test only the worker failed, at main too."""
+    stop, mine = re.findall(r"^error: test failed, to rerun pass `(.*)`$", output, re.M), {("desktop", t) for t in LIBTEST.findall(output)}
+    theirs = stop and mine and at_base(clone, base_ref, mine, lambda base, t: libtest_in(base, t, [*stop[-1].split(), "--", "--exact", *(n for _, n in t)]))
+    if not theirs:
+        return set(), output
+    scope = sh(clone / "desktop", sys.executable, "../scripts/lane_scope.py", "--crates", "desktop", env=scrubbed()).stdout.split()
+    ran = libtest_in(clone, set(), [*scope, "--no-fail-fast", "--", "--exact", *(a for _, n in theirs for a in ("--skip", n))])[1]
+    if not ran.returncode:
+        raise Handoff(f"the fixer's worker fails {', '.join(sorted(n for _, n in theirs))} at origin/{base_ref} too, and `just lane desktop` "
+                      "passes here without them, so its red is the worker's and no edit to this head changes it")
+    return theirs, ran.stdout + ran.stderr
 
 
 def failing_rows(lines, names):
@@ -2272,7 +2295,7 @@ def lane_failures(clone, lanes, base_ref="main", alike=None):
         if hit := INFRA.search(output):
             raise RuntimeError(f"`just lane {lane}` failed on the runner, not on this code ({hit.group(0)!r}), so no turn is bought; a later pass tries again")
         failed = failed_tests(output) if lane == "test" else set()
-        theirs = at_base(clone, base_ref, failed) if failed else set()
+        theirs, output = (at_base(clone, base_ref, failed) if failed else set(), output) if not lane.startswith("desktop") else past_base(clone, base_ref, output)
         shared |= theirs
         own |= failed - theirs
         lines = output.splitlines()
@@ -5849,22 +5872,6 @@ def unanswered_cases():
     return errs
 
 
-def base_lane_selfcheck():
-    errs, rows, saved = [], {}, (forge_pr.git, forge_pr.fgj_api)
-    try:
-        forge_pr.git = lambda *a, **k: "c0\nc1" if a[0] == "rev-list" else ""
-        forge_pr.fgj_api = lambda method, path, payload=None, timeout=None: {"statuses": rows[path.split("/")[-2]]}
-        for newest, want in ((("failure", "Has been cancelled"), forge_pr.UNREAD), (("success", "Has been skipped"), forge_pr.UNREAD)):
-            rows.update(c0=[{"context": "pr / gate (test) (push)", "status": newest[0], "description": newest[1]}],
-                        c1=[{"context": "pr / gate (test) (push)", "status": "success", "description": "Successful in 9m"}])
-            got = base_lane("o/r", "main")
-            if got != want:
-                errs.append(f"a base whose newest test lane was {newest[1]!r} read {got!r}, not {want!r}, by walking to an older green run")
-    finally:
-        forge_pr.git, forge_pr.fgj_api = saved
-    return errs
-
-
 OUTAGE = ROOT / "scripts/fixtures/fixer_outage"
 ISO = lambda at: datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -6495,13 +6502,12 @@ def checks():
     import pr_autofix_cases
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
-        PASSWD = box / "passwd"
-        errs = pr_autofix_cases.loop_selfcheck(sys.modules[__name__]) + pr_autofix_cases.silent_selfcheck(sys.modules[__name__]) + pr_autofix_cases.report_selfcheck(sys.modules[__name__]) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(sys.modules[__name__]) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + pr_autofix_cases.deletion_cases(sys.modules[__name__]) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(sys.modules[__name__])
+        PASSWD, module = box / "passwd", sys.modules[__name__]
+        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + pr_autofix_cases.base_lane_selfcheck(module) + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + pr_autofix_cases.streak_cases(sys.modules[__name__]) + pr_autofix_cases.outage_flow_selfcheck(sys.modules[__name__]) + pr_autofix_cases.tier_selfcheck(sys.modules[__name__]) + pr_autofix_cases.free_handoff_selfcheck(sys.modules[__name__]) + pr_autofix_cases.main_red_selfcheck(sys.modules[__name__]) + pr_autofix_cases.floor_selfcheck(sys.modules[__name__]) + pr_autofix_cases.classes_selfcheck(sys.modules[__name__]) + pr_autofix_cases.chatter_selfcheck(sys.modules[__name__]) + pr_autofix_cases.day_sign_selfcheck(sys.modules[__name__]) + pr_autofix_cases.foreign_status_cases(sys.modules[__name__])
+        errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.floor_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
         errs += books_selfcheck()
         errs += refusals_selfcheck()
-        module = sys.modules[__name__]
         for name, off in (("the bots rule", mock.patch.object(forge_pr, "bots", lambda number: False)),
                           ("the model call's price", mock.patch.object(module, "charge", lambda *a: None)),
                           ("the shared-red wait", mock.patch.object(module, "shared_wait", lambda *a: None))):
