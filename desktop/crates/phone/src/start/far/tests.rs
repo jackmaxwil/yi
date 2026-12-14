@@ -29,6 +29,7 @@ use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::shown;
 use yd_ui::win::{Win, dispatch};
 
+use crate::root::tests::press;
 use crate::root::{MAIN, init, poll, view};
 use crate::start::{self, FAR};
 
@@ -776,4 +777,28 @@ fn every_panel_a_phone_says_its_host_serves_has_a_source() {
             "{kind:?} reads {feed:?}, which nothing fills"
         );
     }
+}
+
+/// Dies with Browser greyed on a phone's All, or a typed address that never reaches the host:
+/// the page lives on the host, which draws it for the phone.
+#[test]
+fn a_phone_opens_browser_from_all_and_the_host_opens_the_page() -> Check {
+    let at = files_project("browser")?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.web")?;
+    press(&mut app, ".address.input")?;
+    app.key(rune::KeyEvent::from(rune::Key::Text(
+        "https://example.com/".into(),
+    )));
+    app.key(rune::KeyEvent::from(rune::Key::Enter));
+    until(&mut app, "the host is asked to open the page", |_| {
+        let heard = host.heard();
+        heard.iter().any(|call| {
+            call["method"] == "_yi/page_open" && call["params"]["url"] == "https://example.com/"
+        })
+    })?;
+    Ok(())
 }
