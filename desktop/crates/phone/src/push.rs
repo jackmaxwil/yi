@@ -2,7 +2,6 @@
 //! tapped alert carries to the session it names.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -118,6 +117,8 @@ struct Wanted {
 pub struct State {
     asked: bool,
     token: Option<String>,
+    /// A test's gateway in place of [`GATEWAY`], which names none until #2846.
+    #[cfg(test)]
     gateway: Option<String>,
     /// A tapped alert's link, until the app is open to it.
     tapped: Option<String>,
@@ -136,8 +137,12 @@ fn edit<T>(win: &mut Win, change: impl FnOnce(&mut State) -> T) -> Option<T> {
 }
 
 fn gateway(win: &mut Win) -> Option<String> {
-    let set = edit(win, |state| state.gateway.clone()).flatten();
-    set.or_else(|| GATEWAY.map(str::to_owned))
+    #[cfg(test)]
+    if let Some(set) = edit(win, |state| state.gateway.clone()).flatten() {
+        return Some(set);
+    }
+    let _ = win;
+    GATEWAY.map(str::to_owned)
 }
 
 /// Whether the app is open to what a push asks of it: a tapped alert and a registration wait
@@ -152,11 +157,9 @@ pub fn token(win: &mut Win, result: Result<Vec<u8>, String>) {
     let Ok(raw) = result else {
         return;
     };
-    let hex = raw.iter().fold(String::new(), |mut hex, byte| {
-        write!(hex, "{byte:02x}").ok();
-        hex
+    edit(win, |state| {
+        state.token = Some(yi_types::pairing::hex(&raw))
     });
-    edit(win, |state| state.token = Some(hex));
 }
 
 /// What a test reads and writes of the record `forgot` clears: a token given to `key`.
