@@ -1,5 +1,6 @@
 //! The settings the app holds, and a change to one.
 
+pub mod bar;
 pub mod browse;
 pub mod text;
 pub mod value;
