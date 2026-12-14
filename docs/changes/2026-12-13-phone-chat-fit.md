@@ -1,4 +1,6 @@
 ---
+version: 0.1503.0
+decisions: D890
 issue: Closes #2963
 shares: #2962 it rewrites `thought` in messages.rs; this branch adds four lines to the notice loop in `range`, another function
 shares: #2943 its step.rs hunks are the pairing replies; this branch changes only `gone`, which a refused child replay calls
