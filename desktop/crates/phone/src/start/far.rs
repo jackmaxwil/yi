@@ -139,6 +139,24 @@ fn failed(out: &FeedTx, why: &str) -> Result<(), Closed> {
     out.send(FeedEvent::Status(FeedStatus::Error(why.to_owned())))
 }
 
+/// JSON-RPC's "method not found".
+const UNKNOWN_METHOD: i64 = -32601;
+
+/// [`failed`] with what `why` means to a person: a host whose Yi predates the call says to update
+/// it, which the server's own words do not.
+fn refused(host: &Host, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+    match why {
+        Refusal::Server { code, .. } if *code == UNKNOWN_METHOD => {
+            let name = host.name();
+            failed(
+                out,
+                &format!("Yi on {name} is older than this app: update it there to see this"),
+            )
+        }
+        why => failed(out, &why.to_string()),
+    }
+}
+
 /// The tree under the session's folder and the files asked for, as `fs` sends them. Asks that
 /// queued while the host was busy are taken as one: one walk however many refreshes waited.
 pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
@@ -173,7 +191,7 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
             match walk::walked(host, &session) {
                 Ok(rows) => tree = rows,
                 Err(why) => {
-                    failed(&out, &why.to_string())?;
+                    refused(host, &out, &why)?;
                     continue;
                 }
             }
@@ -229,7 +247,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 }
                 Err(why) => failed(&out, &format!("the host's branch diff did not read: {why}"))?,
             },
-            Err(why) => failed(&out, &why.to_string())?,
+            Err(why) => refused(host, &out, &why)?,
         }
     }
     Ok(())

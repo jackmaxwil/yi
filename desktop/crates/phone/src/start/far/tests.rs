@@ -185,6 +185,8 @@ pub(super) struct Host {
     pub(super) refusing: Arc<AtomicBool>,
     /// Set once, the next `_yi/read` closes the connection unanswered: a link that falls.
     pub(super) dropping: Arc<AtomicBool>,
+    /// While set, the host knows no `_yi/read` or `_yi/branch_diff`: a Yi older than the phone.
+    pub(super) old: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -219,6 +221,7 @@ impl Host {
             heard: Arc::default(),
             refusing: Arc::default(),
             dropping: Arc::default(),
+            old: Arc::default(),
         })
     }
 
@@ -257,6 +260,13 @@ impl Host {
             }
             if asked["method"] == "_yi/read" && self.dropping.swap(false, Ordering::SeqCst) {
                 return None;
+            }
+            let method = asked["method"].as_str().unwrap_or_default();
+            if self.old.load(Ordering::SeqCst) && matches!(method, "_yi/read" | "_yi/branch_diff") {
+                let error = json!({"code": -32601, "message": format!("unknown method {method}")});
+                let said = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+                writeln!(to, "{said}").ok()?;
+                continue;
             }
             if asked["method"] == "_yi/read" && self.refusing.load(Ordering::SeqCst) {
                 let error = json!({"code": -32602, "message": "the host is busy"});
@@ -708,5 +718,32 @@ fn a_local_link_reads_files_and_changes_from_its_daemon() -> Check {
     assert!(host.heard().iter().any(|call| call["method"] == "_yi/read"));
     let hub = app.state.hub.try_borrow()?;
     assert_eq!(hub.model.wire.far, None, "still this Mac's own daemon");
+    Ok(())
+}
+
+/// Dies with "the server refused: unknown method _yi/read (-32601)" over Files and Changes: a
+/// host whose Yi predates the phone's reads says so, and what to do, in words.
+#[test]
+fn a_host_too_old_to_read_says_to_update_its_yi() -> Check {
+    let at = files_project("old")?;
+    let host = Host::recorded(FILES_RECORDED, &at, None)?;
+    host.old.store(true, Ordering::SeqCst);
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    let said = |model: &Model, feed| match model.tables.get(feed).map(|t| t.status().clone()) {
+        Some(FeedStatus::Error(why)) => Some(why),
+        _ => None,
+    };
+    until(&mut app, "both feeds fail", |model| {
+        said(model, FILES).is_some() && said(model, CHANGES).is_some()
+    })?;
+    let hub = app.state.hub.try_borrow()?;
+    for feed in [FILES, CHANGES] {
+        let why = said(&hub.model, feed).unwrap_or_default();
+        assert_eq!(
+            why,
+            "Yi on this Mac is older than this app: update it there to see this"
+        );
+    }
     Ok(())
 }
