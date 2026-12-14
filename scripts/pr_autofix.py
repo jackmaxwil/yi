@@ -1120,16 +1120,36 @@ NEAR, SPLIT = 50, 50
 
 def ceilings(clone, at, fork):
     """[(path, production lines the hook will count, its limit)] for each src file the PR changed within NEAR lines of the
-    file_size limit: the hook judges from `at` (the base's tip for a merge), with the PR's own growth since `fork` on top.
-    Raises Handoff when one is past it by more than SPLIT, a cut no fix makes."""
+    file_size limit: the hook judges from `at` (the base's tip for a merge) what the head holds, or what git's merge holds.
+    Raises Handoff when a merge is past it at all, or a head by more than SPLIT: a cut no fix makes."""
     out = []
     for path in filter(_common.SRC.match, listed(clone, "diff", "--name-only", fork, "HEAD", "--", "crates")):
         head, was, base = (check_file_size.production(sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout) for rev in ("HEAD", fork, at))
-        lines, limit = base + head - was, check_file_size.ceiling(base)
+        lines, limit = merge_floor(clone, path, fork, at) if at != fork else head, check_file_size.ceiling(base)
         out += [(path, lines, limit)] if lines + NEAR > limit else []
-    if over := [f"{path}: about {n} production lines, {n - cap} past its {cap}" for path, n, cap in out if n - cap > SPLIT]:
+    over = [f"{path}: about {n} production lines, {n - cap} past its {cap}" for path, n, cap in out if n - cap > (0 if at != fork else SPLIT)]
+    if over and at != fork:
+        raise Handoff(f"file_size refuses this merge before any fix: git's merge of {at} leaves {'; '.join(over)}, taking only the longer "
+                      "side of each conflict, and a conflict fix drops neither side. Split the file at a seam on this branch, moving at "
+                      "least that many lines out, then merge the base; the split is the PR author's")
+    if over:
         raise Handoff("file_size refuses any commit here until a file is split at a seam, which is the PR author's: " + "; ".join(over))
     return out
+
+
+def merge_floor(clone, path, fork, at):
+    """The production lines git's merge of `at` into HEAD leaves in `path`, each conflict at its side with more production lines: what a fix
+    that drops neither side's lines commits at least. Incident: #2823's daemon.rs merged to 1002 against 1000 and five Opus attempts met it."""
+    with tempfile.TemporaryDirectory(prefix="yi-autofix-floor-") as tmp:
+        sides = [pathlib.Path(tmp) / name for name in ("head", "fork", "base")]
+        for side, rev in zip(sides, ("HEAD", fork, at)):
+            side.write_text(sh(clone, "git", "show", f"{rev}:{path}", check=False).stdout)
+        merged = sh(clone, "git", "merge-file", "-p", *map(str, sides), check=False).stdout
+    longer = lambda m: max(m.group(1), m.group(2), key=check_file_size.production)
+    return check_file_size.production(HUNK.sub(longer, merged))
+
+
+HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.M | re.S)
 
 
 def blanked(gate, line):
@@ -1849,8 +1869,21 @@ def climbed(answer, model, refused, prompt, check, ends, need=0, schema=None, wh
         refused = judged(check, said)
     if refused:
         why = "the time left" if ends - time.time() - need < MIN_TURN else "the attempt's turns"
-        raise Missed(f"{who} still refuses after {len(log)} turn(s), {why} spent:\n{refused}\n\nWhat the turns tried:\n" + "\n".join(log))
+        spent_out(answer, log, refused, who)
+        raise Missed(f"{who} still refuses after {turns_said(answer, log)}, {why} spent:\n{refused}\n\nWhat the turns tried:\n" + "\n".join(log))
     return model, log, said
+
+
+def turns_said(answer, log):
+    """The attempt's turns and how many of them met this refusal. Incident: #2823 read "after 0 turn(s)" when the merge had spent three."""
+    return f"{sum(answer.__dict__.get('used', Counter()).values())} turn(s), {len(log)} of them at this refusal"
+
+
+def spent_out(answer, log, refused, who):
+    """Hand off a file_size refusal the turns ran out on: every turn was told the limit, and no tier splits a file. Incident: #2823's
+    merge spent all three turns, the hook's file_size refusal met none, and each miss was retried a tier up, five times, $5.80."""
+    if "file_size" in refusal_blocks(refused)[0]:
+        raise Handoff(f"{who} still refuses file_size after {turns_said(answer, log)}; splitting the file at a seam is the PR author's:\n{refused}")
 
 
 SLOW = "`just lane {}` did not finish in the {} seconds a fix gives it, so no fix of that lane can be judged"
@@ -3924,7 +3957,8 @@ def attempt(repo, pr, ids, asked=False, seen=None, day=0.0, ends=None):
     # alarm, then doubling from an hour; a broken attempt after the window its comment named; deferrals past DEFERS, doubling.
     if not now_asked and (slow_waits(notes, sha, time.time()) or resting(notes, sha, time.time())):
         return "waiting"
-    if not now_asked and handed_off(notes, sha, kind, rnd["n"] if rnd and kind == "findings" else ""):
+    # Invariant: only a person's ask passes a hand-off, as it passes a failed head: the queue labels `autofix` on what it cannot merge.
+    if handed_off(notes, sha, kind, rnd["n"] if rnd and kind == "findings" else "") and not person():
         return "waiting"
     # Invariant: a PR that edits the bots deploys them the moment it lands, so no bot answers it (the owner, 2026-11-24).
     try:
@@ -4724,8 +4758,11 @@ def waits_selfcheck():
             if attempt("o/r", pr, AREA) != want:
                 errs.append(f"a hand-off {why} did not read {want}")
         notes[:] = [meta(now - 60, "handoff", extra=gate)]
-        if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != "handoff":
-            errs.append("the `autofix` label did not ask a held hand-off to try now")
+        for adder, want in (("jack", "handoff"), (pr_review.BOT, "waiting")):
+            added = [{"type": "label", "label": {"name": "autofix"}, "body": "1", "user": {"login": adder}}]
+            with mock.patch.object(pr_queue, "timeline", lambda number, secs, added=added: added):
+                if attempt("o/r", dict(pr, labels=[{"name": "autofix"}]), AREA) != want:
+                    errs.append(f"the `autofix` label {adder} added to a held hand-off did not read {want}")
         if not handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", 3):
             errs.append("a hand-off of round 3 did not hold round 3")
         if handed_off([meta(now - 60, "handoff", extra=" stop=findings round=3")], "a" * 40, "findings", 4):
@@ -5835,22 +5872,6 @@ def unanswered_cases():
     return errs
 
 
-def base_lane_selfcheck():
-    errs, rows, saved = [], {}, (forge_pr.git, forge_pr.fgj_api)
-    try:
-        forge_pr.git = lambda *a, **k: "c0\nc1" if a[0] == "rev-list" else ""
-        forge_pr.fgj_api = lambda method, path, payload=None, timeout=None: {"statuses": rows[path.split("/")[-2]]}
-        for newest, want in ((("failure", "Has been cancelled"), forge_pr.UNREAD), (("success", "Has been skipped"), forge_pr.UNREAD)):
-            rows.update(c0=[{"context": "pr / gate (test) (push)", "status": newest[0], "description": newest[1]}],
-                        c1=[{"context": "pr / gate (test) (push)", "status": "success", "description": "Successful in 9m"}])
-            got = base_lane("o/r", "main")
-            if got != want:
-                errs.append(f"a base whose newest test lane was {newest[1]!r} read {got!r}, not {want!r}, by walking to an older green run")
-    finally:
-        forge_pr.git, forge_pr.fgj_api = saved
-    return errs
-
-
 OUTAGE = ROOT / "scripts/fixtures/fixer_outage"
 ISO = lambda at: datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -6482,9 +6503,9 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD, module = box / "passwd", sys.modules[__name__]
-        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + base_lane_selfcheck() + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
+        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + pr_autofix_cases.base_lane_selfcheck(module) + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
-        errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
+        errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.floor_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
         errs += books_selfcheck()
         errs += refusals_selfcheck()
         for name, off in (("the bots rule", mock.patch.object(forge_pr, "bots", lambda number: False)),
@@ -7113,6 +7134,7 @@ def checks():
             errs.append(f"a provider 429 read {said} with labels {labelled}, not deferred and unlabelled")
         errs += __import__("pr_autofix_cases").spent_selfcheck(module, labelled)
         errs += __import__("pr_autofix_cases").main_red_flow_selfcheck(module, labelled)
+        errs += __import__("pr_autofix_cases").handoff_hold_selfcheck(module, labelled)
         # The label clears itself inside attempt(), where it runs: an aged failure row releases the PR
         # and an 11-hour one does not. Delete that branch and the first case reads stopped.
         module.conflicts = lambda pr, push=False: []

@@ -7,14 +7,6 @@ use yd_ui::states::status::Words;
 pub const WORDS: Words = Words {
     loading: said("Starting the shell", "", None),
     empty: said("The shell has printed nothing yet", "", None),
-    offline: said(
-        "The shell has ended",
-        "Open a new tab with + to start another.",
-        None,
-    ),
-    error: said(
-        "The shell could not start",
-        "Open a new tab with + to try again.",
-        None,
-    ),
+    offline: said("The shell has ended", "", None),
+    error: said("The shell could not start", "", None),
 };
