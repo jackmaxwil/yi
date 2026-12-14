@@ -1,5 +1,7 @@
 ---
 issue: Closes #3016
+shares: #2943 it adds pairing tests to phone/src/root/tests.rs; this branch adds one test there, that the bar offers Terminal before any command ran
+shares: #2939 it adds pairing tests to phone/src/root/tests.rs; this branch adds one test there, that the bar offers Terminal before any command ran
 cut: desktop/crates/panes/src/terminal/states.rs | "Open a new tab with + to try again.", | a failed or ended shell carries a Start a new shell button instead of sending the reader to find a +
 ---
 The phone's Terminal starts, restarts and types like a phone app (the owner's simulator session
