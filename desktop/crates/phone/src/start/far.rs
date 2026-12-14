@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
-    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, WEB,
+    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, REPORT, SourceCmd, WEB,
 };
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
@@ -62,15 +62,18 @@ pub fn source(feed: FeedId) -> Option<Source> {
     }
 }
 
-/// The panels the far sources fill, each with the feed it reads: Code reads through Files. A
-/// phone's All lists every other panel a host must send as one it lacks.
-pub const SERVED: [(PaneKind, FeedId); 6] = [
+/// The panels the far sources fill, each with the feed it reads: Code reads through Files, and
+/// Design through the page Browser shows. A phone's All lists every other panel as one it lacks.
+pub const SERVED: [(PaneKind, FeedId); 9] = [
     (PaneKind::Files, FILES),
     (PaneKind::Code, FILES),
     (PaneKind::Changes, CHANGES),
     (PaneKind::Logs, LOGS),
     (PaneKind::Containers, CONTAINERS),
     (PaneKind::Daemons, DAEMONS),
+    (PaneKind::Web, WEB),
+    (PaneKind::Report, REPORT),
+    (PaneKind::Design, WEB),
 ];
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
@@ -403,6 +406,30 @@ fn paged(answer: &Value) -> (&str, Option<u64>) {
     }
 }
 
+/// The text at `address` on the host, a page at a time until it passes `cap` bytes or ends.
+// ponytail: one page in flight at a time; ask the pages of a long file at once if it reads slowly.
+pub(super) fn whole(
+    host: &Host,
+    session: &ThreadId,
+    address: &str,
+    cap: usize,
+) -> Result<String, String> {
+    let (mut text, mut offset) = (String::new(), Some(1));
+    while let Some(from) = offset.filter(|_| text.len() <= cap) {
+        let asked = json!({"address": address, "offset": from, "limit": PAGE});
+        let answer = host
+            .call(session, READ, asked)
+            .map_err(|why| plain(host, &why))?;
+        let (page, next) = paged(&answer);
+        if next.is_some_and(|next| next <= from) {
+            return Err(format!("the host's read did not move past offset {from}"));
+        }
+        text.push_str(page);
+        offset = next;
+    }
+    Ok(text)
+}
+
 /// `path` relative to the session's folder `root`, or none when it names a place outside it.
 fn relative(root: &Path, path: &str) -> Option<String> {
     let path = Path::new(path);
@@ -439,29 +466,15 @@ fn same(host: &Host, session: &ThreadId, root: &Path, row: &Row) -> bool {
 }
 
 /// The row `file:<path>` as `fs` makes it: the text a page at a time, cut at [`MAX_TEXT`].
-// ponytail: one page in flight at a time; ask the pages of a long file at once if it reads slowly.
 fn read(host: &Host, session: &ThreadId, root: &Path, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
     let Some(rel) = relative(root, path) else {
         return row.text("error", "the path is outside the working folder");
     };
-    let (mut text, mut offset) = (String::new(), Some(1));
-    while let Some(from) = offset.filter(|_| text.len() <= MAX_TEXT) {
-        let asked = json!({"address": address(&rel, false), "offset": from, "limit": PAGE});
-        let answer = match host.call(session, READ, asked) {
-            Ok(answer) => answer,
-            Err(why) => return row.text("error", why.to_string()),
-        };
-        let (page, next) = paged(&answer);
-        if next.is_some_and(|next| next <= from) {
-            return row.text(
-                "error",
-                format!("the host's read did not move past offset {from}"),
-            );
-        }
-        text.push_str(page);
-        offset = next;
-    }
+    let text = match whole(host, session, &address(&rel, false), MAX_TEXT) {
+        Ok(text) => text,
+        Err(why) => return row.text("error", why),
+    };
     let (text, lines, truncated) = shown(text.as_bytes());
     let row = row.text("text", text).text("lines", lines.to_string());
     if truncated {

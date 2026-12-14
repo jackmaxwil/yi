@@ -777,3 +777,40 @@ fn every_panel_a_phone_says_its_host_serves_has_a_source() {
         );
     }
 }
+
+/// Presses the element whose key ends with `end`, as a finger does.
+fn press(app: &mut Runtime<Win>, end: &str) -> Check {
+    let shown = app.elements();
+    let mut found = shown.iter().filter(|e| !e.exiting);
+    let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
+    let [x, y, w, h] = found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    app.pointer_down(x, y);
+    app.pointer_up(x, y);
+    app.frame(1.0 / 60.0);
+    Ok(())
+}
+
+/// Dies with Browser greyed on a phone's All, or a typed address that never reaches the host:
+/// the page lives on the host, which draws it for the phone.
+#[test]
+fn a_phone_opens_browser_from_all_and_the_host_opens_the_page() -> Check {
+    let at = files_project("browser")?;
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.web")?;
+    press(&mut app, ".address.input")?;
+    app.key(rune::KeyEvent::from(rune::Key::Text(
+        "https://example.com/".into(),
+    )));
+    app.key(rune::KeyEvent::from(rune::Key::Enter));
+    until(&mut app, "the host is asked to open the page", |_| {
+        let heard = host.heard();
+        heard.iter().any(|call| {
+            call["method"] == "_yi/page_open" && call["params"]["url"] == "https://example.com/"
+        })
+    })?;
+    Ok(())
+}
