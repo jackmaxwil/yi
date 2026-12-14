@@ -987,3 +987,4 @@ desktop app | `root::tests::far::a_fresh_phone_browses_the_hosts_folders_and_pic
 desktop app | `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown` (T0, `just check` inside `desktop/`)
 desktop app | `changes::pane::tests::changes_lead_with_what_the_chat_itself_edited` (T0, `just check` inside `desktop/`)
 desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
