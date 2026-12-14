@@ -1,4 +1,6 @@
 ---
+version: 0.1512.0
+decisions: D893
 issue: Refs #2754
 cut: none scripts/pr_autofix.py
 cut: scripts/pr_autofix_cases.py | errs.append(f"#2822's merge, its own seven lines on main's 996, read {got} and told the turn {calls[-1][-300:]!r}") | a merge past file_size is now handed off before any turn, so the told-limit cases measure a head and floor_selfcheck owns the merge
