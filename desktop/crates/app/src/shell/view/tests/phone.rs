@@ -1252,3 +1252,18 @@ fn a_long_press_on_a_files_row_opens_its_menu_and_not_the_folder() -> Check {
     assert!(!opened, "the hold is not a tap as well");
     Ok(())
 }
+
+/// Dies with a held finger on a shell opening nothing: the screen's drag for selecting text took
+/// the hold that a phone's right-click is, so the Mac's shell menu never came.
+#[test]
+fn a_long_press_on_a_shell_opens_its_menu() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.terminal")?;
+    let (pane, feed) = shown_shell(&runtime)?;
+    long_press(&mut runtime, &yd_ui::term::view::screen_key(pane, feed))?;
+    assert!(
+        live(&runtime, yd_ui::menu::context::KEY),
+        "the hold opens the shell's menu"
+    );
+    Ok(())
+}
