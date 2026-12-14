@@ -152,6 +152,12 @@ fn a_diff_line_is_found_as_that_line_and_a_header_as_its_file() -> Result<(), Bo
         edit.as_deref(),
         Some("yi://lines/src/middleware/rate_limit.rs#L20")
     );
+    // Incident: a held word inside a line was taken for a file named after the line, `#2` and all.
+    let inside = find("changes-3.row.src/middleware/rate_limit.rs:0:5.L18/#2");
+    assert_eq!(
+        inside, None,
+        "a part of a line is found as its line, one key up"
+    );
     Ok(())
 }
 

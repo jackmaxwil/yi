@@ -40,6 +40,10 @@ pub const FEED: FeedId = yd_core::feed::CHANGES;
 /// line of its file, a file's header (`.row.<path>`) the file.
 fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
     let (_, row) = key.split_once(".row.")?;
+    // An unkeyed part inside a row, `<row>/#n`, is no thing: the row one key up is.
+    if row.contains("/#") {
+        return None;
+    }
     let row = row.strip_prefix("edit:").unwrap_or(row);
     let line = row.rsplit_once(".L").and_then(|(at, n)| {
         let number = n.parse::<u32>().ok().filter(|n| *n > 0)?;
