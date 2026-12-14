@@ -282,6 +282,13 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         tokens.glass_pane
     });
     let phone = narrow(pane);
+    let window = pane.hub.model.grid.window_of(pane.pane);
+    let thread = window.and_then(|window| yd_ui::shown::thread(pane.hub, window));
+    let choices = thread.and_then(|thread| thread.option("model"));
+    let models: Vec<(String, String)> = choices.map_or_else(Vec::new, |option| {
+        let each = option.options.iter();
+        each.map(|c| (c.value.clone(), c.name.clone())).collect()
+    });
     let drawn = groups::Drawn {
         pane: pane.pane,
         key: &key,
@@ -293,6 +300,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             .hint(picker::SHOW_SETTINGS)
             .unwrap_or_default(),
         listing: phone,
+        models: &models,
     };
     let groups = groups::view(&drawn);
     let shown = match (link, on_manage) {

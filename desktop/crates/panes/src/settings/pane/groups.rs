@@ -12,7 +12,7 @@ use yd_ui::kit::bars::footer;
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::kit::key_hint::key_hint;
 use yd_ui::theme::look::{BODY, LABEL, META, NONE, colour};
-use yd_ui::theme::scale::{HIT, LINE_DIVIDER, LINE_PICKED};
+use yd_ui::theme::scale::{HIT, LINE_PICKED};
 use yd_ui::win::Win;
 
 use super::act;
@@ -32,6 +32,8 @@ pub struct Drawn<'a> {
     pub hint: String,
     /// The groups are a list to pick from, a phone's: none is in front until one is picked.
     pub listing: bool,
+    /// The shown session's models, by id and the name the server gives each.
+    pub models: &'a [(String, String)],
 }
 
 pub(super) fn search_box(d: &Drawn<'_>) -> El {
@@ -121,36 +123,54 @@ fn icon_of(group: &str) -> &'static rune::Icon {
     }
 }
 
-/// A line of what `group` holds: the values of its first settings a person picks, not the
-/// lists and paths only a file holds.
-fn says(rows: &[Setting], group: &str) -> String {
+/// A line of what `group` holds that a person reads: the choices it has picked, a model by its
+/// name, else how many of its switches are on. Paths, ids and lists only a file holds are left out.
+pub(super) fn says(rows: &[Setting], group: &str, models: &[(String, String)]) -> String {
     use yd_core::settings::schema::{Control, SettingValue};
-    let picked = |row: &&Setting| {
-        let listed = matches!(row.control, Control::Other(_) | Control::Text);
-        let kept = matches!(row.effective(), None | Some(SettingValue::Json(_)));
-        !listed && !kept
+    let rows: Vec<&Setting> = rows.iter().filter(|row| row.group == group).collect();
+    let named = |row: &&Setting| match row.effective() {
+        Some(SettingValue::Text(id)) => models.iter().find(|(value, _)| value == id),
+        _ => None,
     };
-    let set = rows
+    let words = rows
         .iter()
-        .filter(|row| row.group == group)
-        .filter(picked)
-        .map(yd_core::settings::store::value::shown);
-    set.take(2).collect::<Vec<_>>().join(" · ")
+        .filter_map(|row| match (&row.control, named(row)) {
+            (_, Some((_, name))) => Some(crate::chat::messages::short(name).to_owned()),
+            (Control::Select(_) | Control::Segmented(_) | Control::Theme(_), None) => {
+                let said = yd_core::settings::store::value::shown(row);
+                (!said.contains('/')).then_some(said)
+            }
+            _ => None,
+        });
+    let words: Vec<String> = words.take(2).collect();
+    if !words.is_empty() {
+        return words.join(" · ");
+    }
+    let switches: Vec<bool> = rows
+        .iter()
+        .filter(|row| row.control == Control::Toggle)
+        .map(|row| matches!(row.effective(), Some(SettingValue::Flag(true))))
+        .collect();
+    let on = switches.iter().filter(|on| **on).count();
+    match switches.len() {
+        0 => String::new(),
+        1 if on == 1 => "On".to_owned(),
+        1 => "Off".to_owned(),
+        all => format!("{on} of {all} on"),
+    }
 }
 
 /// One group as a phone lists it: its icon, its name, what it holds, and the way in.
 fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
     let (tokens, pane) = (d.tokens, d.pane);
     let key = format!("{}.group.{name}", d.key);
-    let said = says(d.rows, name);
+    let said = says(d.rows, name, d.models);
     let named = name.to_owned();
     let tile = row()
         .key(format!("{key}.icon"))
         .size(26.0, 26.0)
         .center()
-        .radius(6.0)
-        .fill(colour(tokens.raised))
-        .child(glyph(icon_of(name), 15.0, tokens.fg));
+        .child(glyph(icon_of(name), 16.0, tokens.dim));
     let words = col()
         .grow(1.0)
         .min_w(0.0)
@@ -158,7 +178,7 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
         .justify_center()
         .border_sides(
             [if first { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
-            colour(LINE_DIVIDER.of(tokens)),
+            colour(tokens.fg.alpha(0.06)),
         )
         .child(
             row()
@@ -206,9 +226,9 @@ fn listed(d: &Drawn<'_>) -> Vec<El> {
         let first = d.rows.iter().find(|row| row.group == name);
         first.map(|row| row.store)
     };
-    [(Store::App, "This app"), (Store::Yi, "Yi")]
+    [(Store::App, "This app", "app"), (Store::Yi, "Yi", "yi")]
         .into_iter()
-        .filter_map(|(kept, heading)| {
+        .filter_map(|(kept, heading, slug)| {
             let names: Vec<&str> = groups
                 .iter()
                 .map(|group| group.name.as_str())
@@ -229,11 +249,13 @@ fn listed(d: &Drawn<'_>) -> Vec<El> {
                             .color(colour(tokens.faint))
                             .pl(12.0),
                     )
+                    // A quiet step above the window, as an iPhone's grouped list is.
                     .child(
                         col()
+                            .key(format!("{}.cards.{slug}", d.key))
                             .w_full()
                             .radius(10.0)
-                            .fill(colour(tokens.raised))
+                            .fill(colour(tokens.fg.alpha(0.05)))
                             .children(rows),
                     )
             })
@@ -268,6 +290,32 @@ pub fn view(d: &Drawn<'_>) -> El {
         });
     let pane = d.pane;
     let changed = browse::changed(d.rows);
+    // A phone's list ends on the way to what changed, where the footer would cover a row.
+    if d.listing {
+        let only = (changed > 0).then(|| {
+            row()
+                .key(format!("{}.only-changed", d.key))
+                .role("button")
+                .w_full()
+                .h(HIT.of(tokens))
+                .px(12.0)
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(format!("Show the {changed} changed"))
+                        .font(LABEL)
+                        .color(colour(tokens.accent)),
+                )
+                .on_press(move |win: &mut Win| act::tab(win, pane, Tab::Changed.id()))
+        });
+        return col()
+            .key(format!("{}.groups-column", d.key))
+            .w(WIDTH)
+            .h_full()
+            .min_h(0.0)
+            .child(search_box(d))
+            .child(list.children(only).pb(12.0));
+    }
     let only = text("Show only changed")
         .font(LABEL)
         .color(colour(tokens.dim));

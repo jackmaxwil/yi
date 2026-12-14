@@ -871,6 +871,52 @@ fn a_phones_settings_list_says_what_each_group_holds() -> Check {
     Ok(())
 }
 
+/// Dies with a phone's Settings cards a bright tile under every row, its groups saying "on · on",
+/// a model's raw id, and the footer drawn over the last group: the cards are a quiet step above the
+/// window, a group says what a person reads, and the list scrolls clear of everything under it.
+#[test]
+fn a_phones_settings_cards_are_quiet_and_say_what_a_person_reads() -> Check {
+    let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.settings")?;
+    let shown = runtime.elements();
+    let cards = shown
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.contains(".cards.")));
+    let loud: Vec<_> = cards
+        .filter(|e| e.fill.a > 0.08)
+        .filter_map(|e| e.key.clone())
+        .collect();
+    assert_eq!(loud, Vec::<String>::new(), "a card brighter than a step");
+    let tiles = shown
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(".icon")));
+    let lit: Vec<_> = tiles
+        .filter(|e| e.fill.a > 0.0)
+        .filter_map(|e| e.key.clone())
+        .collect();
+    assert_eq!(lit, Vec::<String>::new(), "an icon on a tile");
+    let says: Vec<String> = shown
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(".says")))
+        .filter_map(|e| e.text.clone())
+        .collect();
+    let cryptic: Vec<&String> = says
+        .iter()
+        .filter(|s| s.contains("on ·") || s.contains("off ·") || s.contains('/'))
+        .collect();
+    assert_eq!(
+        cryptic,
+        Vec::<&String>::new(),
+        "lines a person cannot read: {says:?}"
+    );
+    assert!(
+        !live(&runtime, "settings-9.footer"),
+        "no footer over the list"
+    );
+    Ok(())
+}
+
 /// Dies with the code 66 points in, past a 38-point `In` column, then with the digest on two
 /// lines, past the edge: a cell's prompt sits over its code, and a long word breaks inside.
 #[test]

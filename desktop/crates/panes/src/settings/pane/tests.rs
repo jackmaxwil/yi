@@ -547,3 +547,37 @@ fn a_plugin_row_installs_in_one_press_and_a_removal_asks_before_it_sends() -> Ch
     );
     Ok(())
 }
+
+/// Dies with a group's line reading "openrouter/deepseek/deepseek-v4.1-flash" and "on · on": a
+/// model is named as the server names it, short, and switches are counted.
+#[test]
+fn a_groups_line_names_its_model_and_counts_its_switches() {
+    use std::borrow::Cow;
+    use yd_core::ids::SettingKey;
+    use yd_core::settings::schema::{Control, Setting, Store};
+    let row = |key: &'static str, control: Control, value: SettingValue| Setting {
+        key: SettingKey::fixed(key),
+        group: Cow::Borrowed("Models"),
+        name: Cow::Borrowed(key),
+        description: Cow::Borrowed(""),
+        control,
+        store: Store::Yi,
+        default: None,
+        value: Some(value),
+    };
+    let id = "openrouter/deepseek/deepseek-v4.1-flash";
+    let models = [(id.to_owned(), "DeepSeek V4.1 Flash 1017".to_owned())];
+    let picked = [row(
+        "model",
+        Control::Text,
+        SettingValue::Text(Cow::Borrowed(id)),
+    )];
+    let said = super::groups::says(&picked, "Models", &models);
+    assert_eq!(said, "DeepSeek V4.1 Flash");
+    let switches = [
+        row("a", Control::Toggle, SettingValue::Flag(true)),
+        row("b", Control::Toggle, SettingValue::Flag(false)),
+        row("c", Control::Toggle, SettingValue::Flag(true)),
+    ];
+    assert_eq!(super::groups::says(&switches, "Models", &[]), "2 of 3 on");
+}
