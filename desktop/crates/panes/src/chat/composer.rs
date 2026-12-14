@@ -349,6 +349,17 @@ fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
     });
 }
 
+/// Puts `words` in the pane's composer with the caret after them, and the keyboard there.
+pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, words: &str) {
+    put(win, pane, words.to_owned());
+    let key = format!(
+        "{}-{}.composer.input",
+        yd_core::pane::PaneKind::Chat.slug(),
+        pane.0
+    );
+    tx.focus_when_shown(key, false);
+}
+
 /// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.
 pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
     if let Some(run) = thread_run(win, pane, PROMPT, Some(words.to_owned())) {

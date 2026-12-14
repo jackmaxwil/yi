@@ -50,7 +50,7 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::long_cell,
         },
     ],
-    commands: &[],
+    commands: &[crate::starts::RUN_CODE_COMMAND],
     settings: &[],
     tabs: None,
     on_tab: None,

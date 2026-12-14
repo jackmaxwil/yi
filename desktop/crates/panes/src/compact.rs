@@ -22,7 +22,6 @@ use yd_ui::chrome::tabs::icon_of;
 use yd_ui::grid_view::view::narrow::{self, One, Screen};
 use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
 use yd_ui::kit::icons::{DOWN, glyph};
-use yd_ui::kit::label::section;
 use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
@@ -207,6 +206,11 @@ fn screen(win: &mut Win, to: Screen) {
 fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     go(win, tx, kind);
     narrow::change(win, |one| one.from_all = true);
+}
+
+/// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
+pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    tab(win, tx, kind);
 }
 
 /// A bar tab: a top level, with no back.
@@ -556,12 +560,19 @@ fn switcher(look: &Look<'_>) -> Option<El> {
     Some(list.border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens))))
 }
 
-/// A panel with something to show: its name, one live line, and a dot while it is news.
+/// The line of a tile whose panel only the Mac app fills, while it does not.
+pub const MAC_APP: &str = "Open Yi on your Mac";
+
+/// A panel: its name, one live line, and a dot while it is news.
 fn tile(look: &Look<'_>, kind: PaneKind) -> El {
     let tokens = look.tokens;
-    let line = match has::failed(look.hub, look.window, kind) {
-        true => Some("not available".to_owned()),
-        false => has::line(look.hub, look.window, kind),
+    // Only a far client, which names what its host serves, has a Mac app to open.
+    let far = look.hub.model.wire.served.is_some();
+    let lacked = has::lacks(look.hub, kind).filter(|_| far);
+    let line = match (lacked, has::failed(look.hub, look.window, kind)) {
+        (Some(_), _) => Some(MAC_APP.to_owned()),
+        (None, true) => Some("not available".to_owned()),
+        (None, false) => has::line(look.hub, look.window, kind),
     };
     let news = look.news(kind);
     let key = format!("{KEY}.all.{}", kind.slug());
@@ -609,28 +620,6 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
-/// A panel a far client lacks: its name, faint, and not pressed, since it would open empty.
-fn quiet(look: &Look<'_>, kind: PaneKind) -> El {
-    let tokens = look.tokens;
-    row()
-        .key(format!("{KEY}.all.{}", kind.slug()))
-        .label(format!("{}, not on this device yet", kind.title()))
-        .w_full()
-        .h(tokens.row)
-        .px(9.0)
-        .gap(7.0)
-        .center_y()
-        .radius(RADIUS_CARD.of(tokens))
-        .child(glyph(icon_of(kind), 12.0, tokens.faint))
-        .child(
-            text(kind.title())
-                .font(LABEL)
-                .color(colour(tokens.faint))
-                .truncate()
-                .min_w(0.0),
-        )
-}
-
 /// Items two to a line, the last line padded so every item is half the width.
 fn pairs(items: Vec<El>, gap: f32) -> Vec<El> {
     let mut lines = Vec::new();
@@ -649,38 +638,32 @@ fn pairs(items: Vec<El>, gap: f32) -> Vec<El> {
     lines
 }
 
-/// All: every kind of panel by its own name. Every one this client can open is a tile, an empty
-/// one saying why inside it; the ones a far client lacks come last, each group with its reason.
-fn all(look: &Look<'_>) -> El {
+/// All: every kind of panel by its own name, one grid of tiles under `note`, which scrolls with
+/// them. A panel only the Mac app fills says so in its own line.
+fn all(look: &Look<'_>, note: Option<El>) -> El {
     let tokens = look.tokens;
-    let (live, rest): (Vec<PaneKind>, Vec<PaneKind>) = PaneKind::ALL
-        .iter()
-        .partition(|kind| offered(look.hub, look.window, **kind));
-    let tiles = pairs(live.iter().map(|kind| tile(look, *kind)).collect(), 8.0);
+    // Panels with something in them first, then the empty ones, then the Mac app's.
+    let far = look.hub.model.wire.served.is_some();
+    let mut kinds = PaneKind::ALL.to_vec();
+    kinds.sort_by_key(|kind| match has::shows(look.hub, look.window, *kind) {
+        true => 0,
+        false if has::lacks(look.hub, *kind).is_none() || !far => 1,
+        false => 2,
+    });
+    let tiles = kinds.into_iter().map(|kind| tile(look, kind)).collect();
     let fresh = new_chat(tokens, format!("{KEY}.all.new"), Some("New chat"));
     let fresh = fresh
         .w_full()
         .justify_start()
         .px(9.0)
         .fill(colour(SOFT.of(tokens)));
-    let mut list = col()
+    let list = col()
         .w_full()
         .px(tokens.gutter + 4.0)
         .py(10.0)
         .gap(8.0)
         .child(fresh)
-        .children(tiles);
-    for reason in has::LACKS {
-        let lacking = rest
-            .iter()
-            .filter(|kind| has::lacks(look.hub, **kind) == Some(reason));
-        let items: Vec<El> = lacking.map(|kind| quiet(look, *kind)).collect();
-        if items.is_empty() {
-            continue;
-        }
-        let why = section(tokens, reason, None, None).px(5.0).mt(6.0);
-        list = list.child(why).children(pairs(items, 8.0));
-    }
+        .children(pairs(tiles, 8.0));
     col()
         .key(format!("{KEY}.all"))
         .role("list")
@@ -691,6 +674,7 @@ fn all(look: &Look<'_>) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .children(note)
         .child(list)
 }
 
@@ -835,9 +819,10 @@ pub fn shell(win: &Win, hub: &Hub, cx: &mut Cx<Win>, note: Option<El>, page: Opt
             .child(list)
             .child(foot(&look, under, typing));
     }
-    let body = match (look.kept.screen, pane) {
-        (Screen::Pane, Some((pane, kind))) => bare(win, hub, cx, pane, kind),
-        _ => all(&look),
+    // Incident: the note pinned over All clipped the first tiles as the list scrolled under it.
+    let (body, note) = match (look.kept.screen, pane) {
+        (Screen::Pane, Some((pane, kind))) => (bare(win, hub, cx, pane, kind), note),
+        _ => (all(&look, note), None),
     };
     let order = order(&look);
     let at = match look.kept.screen {

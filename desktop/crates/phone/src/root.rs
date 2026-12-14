@@ -93,7 +93,9 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         tx.focus_when_shown("new-chat.composer.input", false);
         return true;
     }
-    yd_panes::chat::pane::child::carry(win, tx, command, target)
+    yd_panes::starts::carry(win, tx, command, compact::show)
+        || yd_panes::agents::pane::carry(win, tx, command, target)
+        || yd_panes::chat::pane::child::carry(win, tx, command, target)
         || yd_panes::chat::pane::moves::carry(win, tx, command, target)
         || yd_panes::chat::pane::carry(win, tx, command, target)
 }

@@ -23,13 +23,15 @@ const fn button(id: CommandId, title: &'static str) -> Command {
     }
 }
 
-/// The five buttons of an opened agent, with the words the row's `actions` cell names them by.
+/// The five buttons of an opened agent, with the words the row's `actions` cell names them by,
+/// and the empty panel's own.
 pub const COMMANDS: &[Command] = &[
     button(RUN_COMMAND, "Run its command"),
     button(OPEN_THREAD, "Open thread"),
     button(PAUSE, "Pause"),
     button(MORE_BUDGET, "More budget"),
     button(STOP, "Stop"),
+    crate::starts::START_AGENT_COMMAND,
 ];
 
 const fn col(field: &'static str, title: &'static str, width: Width, text: Text) -> Col {

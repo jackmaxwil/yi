@@ -36,6 +36,15 @@ fn every_panel_the_host_serves_is_a_tile_on_all() -> Check {
     phone.press("narrow.bar.all")?;
     let (slugs, nothing) = tiles(&phone);
     assert!(!nothing, "a Nothing to show yet heading: {slugs:?}");
+    let shown = phone.runtime.elements();
+    let texts: Vec<&str> = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text.as_deref())
+        .collect();
+    for heading in yd_panes::has::LACKS {
+        assert!(!texts.contains(&heading), "a section heading: {heading}");
+    }
     for kind in [
         PaneKind::Changes,
         PaneKind::Code,
@@ -73,5 +82,82 @@ fn all_reads_the_host_feeds_its_tiles_speak_for() -> Check {
         asked.iter().any(|a| a == "log://worker"),
         "the log was not read: {asked:?}"
     );
+    Ok(())
+}
+
+/// The key of the one button an empty panel's state offers, by the end of its key.
+fn state_button(phone: &Phone, end: &str) -> Result<String, Box<dyn Error>> {
+    let shown = phone.runtime.elements();
+    let found = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.clone());
+    let mut found = found.filter(|key| key.contains(".state.") && key.ends_with(end));
+    Ok(found.next().ok_or_else(|| format!("no …{end} button"))?)
+}
+
+/// Dies with an empty IPython panel that only says so: its Run code sends the chat a turn that
+/// starts the kernel, from the phone.
+#[test]
+fn an_empty_ipython_runs_code_to_start_its_kernel() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.ipython")?;
+    let run = state_button(&phone, "ipython.start")?;
+    phone.heard.try_iter().for_each(drop);
+    phone.press(&run)?;
+    phone.frame();
+    let prompts: Vec<Value> = phone
+        .heard
+        .try_iter()
+        .filter(|f| f["method"] == "session/prompt")
+        .collect();
+    let [prompt] = prompts.as_slice() else {
+        return Err(format!("{} prompts sent", prompts.len()).into());
+    };
+    let words = prompt["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(words.contains("Python"), "{words}");
+    Ok(())
+}
+
+/// Dies with an empty Agents panel that only says so: Start an agent opens the chat with the ask
+/// begun in its composer, for the person to finish.
+#[test]
+fn an_empty_agents_panel_begins_the_ask_in_the_chat() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.agents")?;
+    let start = state_button(&phone, "agents.start")?;
+    phone.press(&start)?;
+    phone.frame();
+    let shown = phone.runtime.elements();
+    let field = shown.iter().filter(|e| !e.exiting).find(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|key| key.ends_with(".composer.input"))
+    });
+    let words = field.and_then(|e| e.text.clone()).unwrap_or_default();
+    assert!(words.starts_with("Start an agent"), "composer: {words:?}");
+    Ok(())
+}
+
+/// Dies with an empty Code panel that only says so: Pick a file opens Files, the host's tree,
+/// where a press opens one in Code.
+#[test]
+fn an_empty_code_panel_picks_a_file_from_files() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.code")?;
+    let pick = state_button(&phone, "code.pick-file")?;
+    phone.press(&pick)?;
+    phone.frame();
+    let filled = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        let grid = &hub.model.grid;
+        grid.fills(MAIN).and_then(|pane| grid.kind(pane))
+    };
+    assert_eq!(filled, Some(PaneKind::Files));
     Ok(())
 }

@@ -153,8 +153,8 @@ fn a_session_with_no_name_yet_is_called_by_its_first_words() -> Check {
     Ok(())
 }
 
-/// Dies with a panel this client can open greyed out of All because nothing is in it yet, or a
-/// tile for a panel no host feeds: every panel that opens here is a tile, empty or not.
+/// Dies with a panel greyed out of All because nothing is in it yet, or the Mac app's window
+/// sending a tile to the Mac app: every panel is a tile, empty or not.
 #[test]
 fn each_recording_ends_on_a_phone_whose_all_tiles_every_panel_it_can_open() -> Check {
     for (name, recording) in RECORDED {
@@ -168,10 +168,13 @@ fn each_recording_ends_on_a_phone_whose_all_tiles_every_panel_it_can_open() -> C
         for kind in [Chat, Agents, IPython, Terminal] {
             assert!(tiles.contains(&kind), "{name}: no {kind:?} tile: {tiles:?}");
         }
-        let hub = runtime.state.hub.try_borrow()?;
-        let lacked = |kind: &&PaneKind| yd_panes::has::lacks(&hub, **kind).is_some();
-        let fed = |kind: &&PaneKind| lacked(kind) && **kind != Terminal;
-        assert_eq!(tiles.iter().find(fed), None, "{name}: a tile no host feeds");
+        // The Mac app's own window lacks nothing, so no tile sends it to the Mac app.
+        let shown = runtime.elements();
+        let labels = shown.iter().filter_map(|e| e.label.as_deref());
+        let mac = labels
+            .filter(|l| l.contains(yd_panes::compact::MAC_APP))
+            .count();
+        assert_eq!(mac, 0, "{name}: a tile that needs the Mac app, on the Mac");
     }
     Ok(())
 }
@@ -842,10 +845,10 @@ fn settings_on_a_phone_is_a_list_of_groups_that_each_open() -> Check {
     Ok(())
 }
 
-/// Dies with Changes and Code listed as not sent on a phone whose host sends them, or Hosts
-/// pressable though no host sends it: All groups a panel by what the host serves this app.
+/// Dies with Changes or Code saying the Mac app is needed on a phone whose host sends them, a
+/// panel only the Mac app fills not saying so, or a section heading back over the grid.
 #[test]
-fn all_lists_as_missing_only_what_the_host_does_not_serve() -> Check {
+fn all_says_only_of_what_the_host_does_not_serve_that_it_needs_the_mac_app() -> Check {
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
     runtime.update(|win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
@@ -860,23 +863,15 @@ fn all_lists_as_missing_only_what_the_host_does_not_serve() -> Check {
             .and_then(|e| e.label.clone())
             .unwrap_or_default()
     };
+    let mac = yd_panes::compact::MAC_APP;
     for slug in ["changes", "code"] {
-        assert!(
-            !said(slug).contains("not on this device"),
-            "{slug}: {}",
-            said(slug)
-        );
+        assert!(!said(slug).contains(mac), "{slug}: {}", said(slug));
     }
-    assert!(
-        said("hosts").contains("not on this device"),
-        "hosts: {}",
-        said("hosts")
-    );
+    assert!(said("hosts").contains(mac), "hosts: {}", said("hosts"));
     let texts: Vec<&str> = shown.iter().filter_map(|e| e.text.as_deref()).collect();
-    assert!(
-        texts.contains(&"Needs the Mac app"),
-        "the plain heading: {texts:?}"
-    );
+    for heading in yd_panes::has::LACKS {
+        assert!(!texts.contains(&heading), "a heading: {heading}");
+    }
     Ok(())
 }
 
