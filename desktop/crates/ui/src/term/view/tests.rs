@@ -198,3 +198,77 @@ fn the_wheel_reaches_kept_lines_and_a_key_comes_back() -> Result<(), Box<dyn Err
     assert_eq!(shown(&rt)?.lines().next(), Some("live"));
     Ok(())
 }
+
+/// The bytes every `Input` sent so far carried, in order, as one run.
+fn typed(sent: &Sent) -> Vec<u8> {
+    let sent = sent.borrow();
+    let inputs = sent.iter().filter_map(|ask| match ask {
+        SourceCmd::Input(bytes) => Some(bytes.as_slice()),
+        _ => None,
+    });
+    inputs.flatten().copied().collect()
+}
+
+/// Dies with a phone's shell that a finger cannot type into: a tap left a cell selected in grey,
+/// and an iPhone keyboard has no Esc, Tab, Ctrl or arrows, so Ctrl-C could never reach a shell.
+#[test]
+fn a_tapped_shell_on_a_phone_takes_typed_keys_and_its_key_bar() -> Result<(), Box<dyn Error>> {
+    let (mut rt, sent) = runtime((390.0, 600.0), b"")?;
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        hub.model.tokens = crate::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+    }
+    rt.frame(1.0 / 60.0);
+    let key = feed_key(&rt)?;
+    let (cw, ch) = cell();
+    let (x, y) = (PAD.0 + 10.0 * cw, PAD.1 + 5.0 * ch);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.05);
+    rt.frame(1.0 / 60.0);
+    let selected = with_shells(&rt, |s| s.tabs.first().map(|t| t.surface.selection))?;
+    assert_eq!(selected, Some(None), "a tap selects nothing");
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused)
+        .and_then(|e| e.key);
+    assert_eq!(
+        focused.as_deref(),
+        Some(key.as_str()),
+        "a tap takes the keyboard"
+    );
+    rt.key(KeyEvent::from(Key::Text("echo hi".into())));
+    rt.key(KeyEvent::from(Key::Enter));
+    let press = |rt: &mut Runtime<Win>, which: &str| -> Result<(), Box<dyn Error>> {
+        let bar = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("{key}.keys.{which}")));
+        let [x, y, w, h] = bar.ok_or_else(|| format!("no {which} key"))?.rect;
+        rt.touch(2, rune::TouchPhase::Started, x + w / 2.0, y + h / 2.0, 0.1);
+        rt.touch(2, rune::TouchPhase::Ended, x + w / 2.0, y + h / 2.0, 0.15);
+        rt.frame(1.0 / 60.0);
+        Ok(())
+    };
+    for which in [
+        "esc", "tab", "up", "down", "right", "left", "pipe", "tilde", "slash",
+    ] {
+        press(&mut rt, which)?;
+    }
+    press(&mut rt, "ctrl")?;
+    rt.key(KeyEvent::from(Key::Text("c".into())));
+    rt.frame(1.0 / 60.0);
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused)
+        .and_then(|e| e.key);
+    assert_eq!(
+        focused.as_deref(),
+        Some(key.as_str()),
+        "the keys leave the keyboard up"
+    );
+    let bytes = typed(&sent);
+    assert_eq!(bytes, b"echo hi\r\x1b\t\x1b[A\x1b[B\x1b[C\x1b[D|~/\x03");
+    Ok(())
+}
