@@ -19,8 +19,11 @@ mod tests;
 
 /// Points on a side of the orb while a turn runs: three body lines, beside one line of words.
 pub const SIDE: f32 = 48.0;
-/// The resting mark's side: a signature on the composer's edge, not a picture.
-const REST: f32 = 22.0;
+/// Incident: at 22 points in the dots' depth shading the resting mark read as a stray grey
+/// label, smaller than the reply text; it is the orb's name, so it is drawn larger and heavier.
+const REST: f32 = 36.0;
+/// How much wider the mark's dots are drawn than the moving orb's; its pose is in full ink.
+const BOLD: f32 = 1.6;
 /// The engine's canvas, in its own units.
 const CANVAS: f32 = 64.0;
 /// Incident: a surface that stops repainting hands its next frame an unbounded gap, and one
@@ -47,15 +50,15 @@ fn tone(tokens: &Tokens) -> Tone {
 thread_local! {
     // ponytail: a closed window's entry stays; its poll no longer runs, so it never wakes.
     static LIT: RefCell<HashMap<WindowId, Lit>> = RefCell::default();
-    // The resting mark by side in points, for the theme on show only.
-    static MARKS: RefCell<Vec<(u32, Tone, LiveShape)>> = RefCell::default();
+    // The resting mark by side and weight, for the theme on show only.
+    static MARKS: RefCell<Vec<([u32; 2], Tone, LiveShape)>> = RefCell::default();
 }
 
 impl Lit {
     pub(crate) fn new(want: Option<OrbState>, tokens: &Tokens) -> Self {
         let mut orb = Orb::showing(want);
         let tone = tone(tokens);
-        let shape = LiveShape::new(paint(&orb.frame(Duration::ZERO, want), tone, SIDE));
+        let shape = LiveShape::new(paint(&orb.frame(Duration::ZERO, want), tone, SIDE, 1.0));
         Self {
             orb,
             shape,
@@ -79,6 +82,7 @@ impl Lit {
                 &self.orb.frame(Duration::ZERO, want),
                 tone(tokens),
                 SIDE,
+                1.0,
             ));
             return false;
         }
@@ -91,7 +95,7 @@ impl Lit {
         let dt = Duration::try_from_secs_f64(gap).unwrap_or_default();
         self.tone = tone(tokens);
         self.shape
-            .set(paint(&self.orb.frame(dt, want), self.tone, SIDE));
+            .set(paint(&self.orb.frame(dt, want), self.tone, SIDE, 1.0));
         true
     }
 
@@ -100,7 +104,7 @@ impl Lit {
         if self.tone != tone(tokens) {
             self.tone = tone(tokens);
             let frame = self.orb.frame(Duration::ZERO, want);
-            self.shape.set(paint(&frame, self.tone, SIDE));
+            self.shape.set(paint(&frame, self.tone, SIDE, 1.0));
         }
     }
 
@@ -112,7 +116,7 @@ impl Lit {
 
 /// Discs in z order, each drawn between the ground and the ink by its depth, as the kitty
 /// painter does over a terminal's ground.
-fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32) -> Shape {
+fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32, weight: f32) -> Shape {
     let k = side / CANVAS;
     let dots = frame.dots.iter();
     dots.fold(Shape::with_capacity(frame.dots.len()), |shape, dot| {
@@ -124,19 +128,24 @@ fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32) -> Shape {
             b: mix(ground.b, ink.b),
             a: dot.a.clamp(0.0, 1.0) as f32,
         };
-        let (x, y, r) = (dot.x as f32 * k, dot.y as f32 * k, dot.r as f32 * k);
+        let (x, y, r) = (
+            dot.x as f32 * k,
+            dot.y as f32 * k,
+            dot.r as f32 * k * weight,
+        );
         shape.rounded_rect([x - r, y - r, 2.0 * r, 2.0 * r], r, colour)
     })
 }
 
 /// The orb on the composer's top edge, above any card there, with its state's word, so it is
-/// always what sits over where you type; at rest the small `Yi` mark.
+/// always what sits over where you type; at rest the `Yi` mark.
 pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>) -> Option<El> {
     let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
     // Incident: on a phone the keyboard, an approval card, the orb and the composer took
-    // every point of the transcript; while the keyboard is up the orb gives its row back.
+    // every point of the transcript; while the keyboard is up the orb and its loop go.
     let posed = narrow::of(hub, window).and_then(|one| one.insets);
     if posed.map_or_else(|| cx.keyboard_inset(), |(_, keyboard)| keyboard) > 0.0 {
+        LIT.with(|windows| windows.try_borrow_mut().map(|mut w| w.remove(&window)).ok());
         return None;
     }
     let still = cx.is_reduced_motion();
@@ -157,7 +166,7 @@ pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>)
         .gap(10.0)
         .center_y();
     if resting {
-        return Some(row.child(mark(tokens, REST)));
+        return Some(row.child(mark(tokens, REST, BOLD)));
     }
     let word = want.map(|state| text(state.label()).font(BODY).color(colour(tokens.fg)));
     Some(
@@ -166,17 +175,19 @@ pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>)
     )
 }
 
-/// The `Yi` mark at rest, `side` points square, painted once a size and theme.
-pub fn mark(tokens: &Tokens, side: f32) -> El {
+/// The `Yi` mark at rest, `side` points square with its dots `weight` times wide, painted
+/// once a size, weight and theme.
+pub fn mark(tokens: &Tokens, side: f32, weight: f32) -> El {
     let tone = tone(tokens);
+    let at = [side.to_bits(), weight.to_bits()];
     let shape = MARKS.with(|marks| {
         let mut marks = marks.try_borrow_mut().ok()?;
         marks.retain(|(_, kept, _)| *kept == tone);
-        let kept = marks.iter().find(|(at, _, _)| *at == side.to_bits());
+        let kept = marks.iter().find(|(drawn, _, _)| *drawn == at);
         let shape = kept.map(|(_, _, shape)| shape.clone()).unwrap_or_else(|| {
             let frame = Orb::default().frame(Duration::ZERO, None);
-            let shape = LiveShape::new(paint(&frame, tone, side));
-            marks.push((side.to_bits(), tone, shape.clone()));
+            let shape = LiveShape::new(paint(&frame, tone, side, weight));
+            marks.push((at, tone, shape.clone()));
             shape
         });
         Some(shape)
@@ -187,6 +198,7 @@ pub fn mark(tokens: &Tokens, side: f32) -> El {
             &Orb::default().frame(Duration::ZERO, None),
             tone,
             side,
+            weight,
         )),
     };
     mark.size(side, side)

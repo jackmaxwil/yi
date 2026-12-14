@@ -1,6 +1,7 @@
 //! The scenes a phone draws, at a phone's size: nothing a finger must hit is under 44 points.
 
 use super::*;
+use yd_ui::grid_view::view::narrow::{self, One};
 
 /// Every scene drawn the way a phone draws it.
 const PHONE: [&str; 6] = [
@@ -74,6 +75,41 @@ fn with_the_keyboard_up_the_transcript_keeps_room() -> Check {
     assert!(
         tall >= ROOM,
         "the transcript is {tall} pt tall above the keyboard"
+    );
+    Ok(())
+}
+
+/// Dies when the orb the keyboard hid keeps the phone drawing its loop at the display's rate,
+/// as it did while an agent waited at an approval card.
+#[test]
+fn an_orb_the_keyboard_hides_asks_for_no_frames() -> Check {
+    const FRAME: f64 = 1.0 / 60.0;
+    let mut runtime = unframed_at("shell/narrow-approval", SIZE)?;
+    let mut now = 0.0;
+    // A caret blink wakes later; only the orb's loop asks for the very next frame.
+    let mut next = |runtime: &mut Runtime<Win>| {
+        for _ in 0..3 {
+            runtime.frame(FRAME);
+            now += FRAME;
+        }
+        runtime
+            .wake_deadline()
+            .is_some_and(|at| at <= now + FRAME / 2.0)
+    };
+    assert!(next(&mut runtime), "the orb on the approval card is still");
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        let keyboard = |one: &mut One| {
+            one.insets = one
+                .insets
+                .map(|(safe, _)| (safe, crate::shell::view::scenes::KEYBOARD))
+        };
+        narrow::edit(&mut hub, crate::root::MAIN, keyboard);
+    }
+    runtime.invalidate();
+    assert!(
+        !next(&mut runtime),
+        "the hidden orb asked for the next frame"
     );
     Ok(())
 }
