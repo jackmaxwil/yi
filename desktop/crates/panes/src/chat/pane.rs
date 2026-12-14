@@ -21,7 +21,7 @@ use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::reduce::turns::CallId;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::grid_view::view::{alone, narrow};
+use yd_ui::grid_view::view::alone;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
@@ -474,10 +474,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let live = transcript.and_then(crate::live_page::newest_fence);
     let items = match (thread, transcript) {
         (Some(thread), Some(transcript)) => Frame {
-            narrow: model
-                .grid
-                .home_of(id)
-                .is_some_and(|window| narrow::of(pane.hub, window).is_some()),
             key: &key,
             pane: id,
             folded,

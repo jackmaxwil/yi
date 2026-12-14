@@ -138,7 +138,6 @@ pub struct Frame<'a> {
     /// An ask holds this thread up.
     pub held: bool,
     pub moving: bool,
-    pub narrow: bool,
     /// The reader lifted this pane's byte budget: every turn of the thread is drawn here.
     pub every: bool,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.

@@ -521,7 +521,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         // Incident: five `Allowed · waited 0:00` lines filled a phone's screen. An allow that
         // came within a second was nobody's wait; a denial or a person's answer keeps its line.
         let instant = answered.0.saturating_sub(gate.asked.0) < 1_000;
-        if allowed && instant && frame.narrow {
+        if allowed && instant {
             return None;
         }
         let said = if allowed { "Allowed" } else { "Denied" };
