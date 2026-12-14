@@ -20,6 +20,43 @@ pub(crate) fn branch_diff(session: &AgentSession, cwd: &Path, params: &Value) ->
     serde_json::to_value(diff).unwrap_or(Value::Null)
 }
 
+impl crate::AcpState {
+    /// `_yi/commits`: the session folder's commits since a time, a page at a time, or one's
+    /// patch; answered from a blocking task, so git does not hold the worker's other requests.
+    pub(crate) fn commits(
+        &mut self,
+        request: Value,
+        params: &Value,
+    ) -> Option<Result<Value, (i64, String)>> {
+        if let Ok(id) = Self::session_id(params) {
+            self.ensure_loaded(&id);
+        }
+        let root = match self.session(params) {
+            Ok((handle, _)) => root(&handle.session, &self.cwd),
+            Err(error) => return Some(Err(error)),
+        };
+        let asked: yi_types::lane::CommitsParams = crate::method::parse(params);
+        let sink = std::sync::Arc::clone(&self.sink);
+        tokio::spawn(async move {
+            let read = move || match asked.commit {
+                Some(sha) => yi_runtime::environment::commit_patch(&root, &sha).map(|patch| {
+                    yi_types::lane::CommitsResult {
+                        patch: Some(patch),
+                        ..Default::default()
+                    }
+                }),
+                None => yi_runtime::environment::commits(&root, asked.since, asked.skip),
+            };
+            let answer = match tokio::task::spawn_blocking(read).await {
+                Ok(found) => Ok(serde_json::to_value(found).unwrap_or(Value::Null)),
+                Err(error) => Err((INTERNAL_ERROR, format!("the commits task failed: {error}"))),
+            };
+            crate::respond(&sink, request, answer);
+        });
+        None
+    }
+}
+
 pub(crate) fn why(session: &AgentSession, cwd: &Path, params: &Value) -> Value {
     let asked: AcpWhyParams = crate::method::parse(params);
     why_answers(&root(session, cwd), &asked.path, &asked.lines)

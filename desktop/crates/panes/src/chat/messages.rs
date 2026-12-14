@@ -9,7 +9,7 @@ use crate::chat::pane::{chat_mut, toggle};
 use crate::chat::{notices, plan, tools, waits};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
-use yd_core::address::uri::Address;
+use yd_core::address::uri::{Address, hidden};
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
@@ -42,18 +42,28 @@ impl Default for Budget {
 }
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
+/// The tool whose call ends a turn; the host appends its words as a reply of their own.
+const ANSWER_TOOL: &str = "answer";
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
 pub use yd_core::reduce::said::{Block, Said};
 
+/// A reply's words, its text blocks joined and trimmed.
+fn prose(said: &Said) -> String {
+    let text = said.blocks.iter().filter_map(|block| match block {
+        Block::Text(text) => Some(text.as_str()),
+        Block::Thinking(_) | Block::Call(_) => None,
+    });
+    text.collect::<String>().trim().to_owned()
+}
+
 /// `text` with control and direction marks taken out, cut at `cap` characters; the second
 /// value is how many characters there were.
 pub fn clean(text: &str, cap: usize) -> (String, usize) {
-    let bidi = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let kept = text
         .chars()
-        .filter(|&c| (!c.is_control() || c == '\n') && !bidi(c));
+        .filter(|&c| (!c.is_control() || c == '\n') && !hidden(c));
     let mut out = String::new();
     let mut total = 0usize;
     for c in kept {
@@ -65,25 +75,50 @@ pub fn clean(text: &str, cap: usize) -> (String, usize) {
     (out, total)
 }
 
+/// `text` with each lone number and full stop (or bracket) made words: CommonMark reads "6."
+/// as an empty list item, which a model means only inside a list it is writing.
+pub fn unlisted(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let blank = |at: Option<&&str>| at.is_none_or(|line| line.trim().is_empty());
+    let mut out = Vec::with_capacity(lines.len());
+    for (at, line) in lines.iter().enumerate() {
+        let word = line.trim();
+        let number = word
+            .strip_suffix(['.', ')'])
+            .filter(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+        let alone = blank(at.checked_sub(1).and_then(|i| lines.get(i))) && blank(lines.get(at + 1));
+        match (number, word.chars().last()) {
+            (Some(number), Some(stop)) if alone => out.push(format!("{number}\\{stop}")),
+            _ => out.push((*line).to_owned()),
+        }
+    }
+    out.join("\n")
+}
+
 /// One line of text, cleaned and cut at `cap` characters with an ellipsis.
 pub fn line(text: &str, cap: usize) -> String {
     let first = text
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or_default();
-    let (mut out, total) = clean(first, cap);
-    if total > cap {
-        out.push('…');
-    }
-    out
+    let (out, _) = clean(first, usize::MAX);
+    yd_core::reduce::state::cut(&out, cap)
 }
 
-/// `HH:MM:SS` of a time.
-// ponytail: UTC; the local offset comes with start-up, which knows the zone.
+/// `HH:MM:SS` of a time, in UTC.
 pub fn clock(at: Millis) -> String {
     let secs = at.0 / 1000;
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
     format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// [`clock`] on the device's own clock when `local`, its time zone and daylight saving then.
+pub fn wall(at: Millis, local: bool) -> String {
+    let Some(ms) = i64::try_from(at.0).ok().filter(|_| local) else {
+        return clock(at);
+    };
+    let at = rune::LocalTime::at(ms);
+    format!("{:02}:{:02}:{:02}", at.hour, at.minute, at.second)
 }
 
 /// A span of work: `3.4 s` under a minute, `2m 5s` past it.
@@ -102,6 +137,25 @@ pub fn count(n: u64) -> String {
         1_000..1_000_000 => format!("{}.{}K", n / 1000, (n % 1000) / 100),
         _ => format!("{}.{}M", n / 1_000_000, (n % 1_000_000) / 100_000),
     }
+}
+
+/// A model's name without a trailing build or date number: "DeepSeek V4.1 Flash 1017" is
+/// "DeepSeek V4.1 Flash".
+pub(crate) fn short(name: &str) -> &str {
+    match name.rsplit_once(' ') {
+        Some((kept, last)) if last.len() >= 4 && last.bytes().all(|b| b.is_ascii_digit()) => kept,
+        _ => name,
+    }
+}
+
+/// The words a person typed in a stored message whose parts are joined a line apart: what comes
+/// before the first attached address, on the same line or the next.
+pub(crate) fn typed(whole: &str) -> &str {
+    let cut = [" yi://", "\nyi://"]
+        .iter()
+        .filter_map(|at| whole.find(at))
+        .min();
+    cut.and_then(|cut| whole.get(..cut)).unwrap_or(whole).trim()
 }
 
 /// The name the server gives a model id among the thread's options, else the id.
@@ -123,12 +177,13 @@ pub struct Frame<'a> {
     pub folded: &'a [u32],
     /// The folder the thread works in, where its commands ran.
     pub folder: &'a str,
-    /// Steps the reader opened.
+    /// Steps the reader pressed: each is drawn the other way from what [`Frame::view`] opens.
     pub steps: &'a [yd_core::reduce::turns::CallId],
+    pub view: crate::chat::pane::View,
     /// Finished plan steps the reader opened, by their row's key.
     pub plans: &'a [String],
-    /// Prompts the thread has not taken yet.
-    pub queued: &'a [&'a str],
+    /// Prompts on their way to the idle thread, drawn as the person's words until its turn starts.
+    pub sending: &'a [&'a str],
     pub tokens: &'a Tokens,
     pub thread: &'a Thread,
     /// What is drawn: the thread's own turns, or one child agent's.
@@ -141,6 +196,8 @@ pub struct Frame<'a> {
     pub every: bool,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
     pub budget: Budget,
+    /// Times read on the device's clock, not UTC.
+    pub local: bool,
     /// The theme's stamp, which a kept answer is drawn again under.
     pub stamp: u64,
     /// The names of the models met in this frame, each looked up once.
@@ -155,9 +212,21 @@ pub struct Frame<'a> {
     pub plan_calls: std::cell::OnceCell<crate::chat::plan::Plans>,
     /// A finger's window with changes to show: the count of files a turn changed opens them.
     pub changes: bool,
+    /// Where the pane's reader is, which each turn and its rows report to.
+    pub anchor: Option<&'a crate::chat::pane::Anchor>,
+    /// A finger's theme: every turn open with no line over it, and a message's line under it
+    /// only once the message is tapped.
+    pub touch: bool,
+    /// The message whose line a tap showed, by its index.
+    pub revealed: Option<usize>,
 }
 
 impl Frame<'_> {
+    /// Whether the thought or step `id` is drawn open: as the view opens it, unless pressed.
+    pub fn open(&self, id: &CallId, thought: bool) -> bool {
+        self.view.opens(thought) != self.steps.contains(id)
+    }
+
     /// The turns this pane draws, newest kept: the byte budget cuts whole turns off the front
     /// and a row at the cut names what it let go.
     pub fn conversation(&self) -> Vec<El> {
@@ -175,12 +244,17 @@ impl Frame<'_> {
         let last = turns.len().saturating_sub(1);
         for (at, turn) in turns.iter().enumerate().skip(kept) {
             match at == last {
-                true => out.push(self.open(Some(*turn))),
+                true => out.push(self.open_turn(Some(*turn))),
                 false => out.push(self.earlier(turn)),
             }
         }
+        for (n, words) in self.sending.iter().enumerate() {
+            let key = format!("{}.sending.{n}", self.key);
+            out.push(self.bubble(&key, words));
+            out.push(self.said_by_you("you · sending".to_owned()));
+        }
         if turns.is_empty() {
-            out.push(self.open(None));
+            out.push(self.open_turn(None));
         }
         out
     }
@@ -214,7 +288,7 @@ impl Frame<'_> {
 
     /// The turn being written, drawn as one growth stack so a streamed answer glides. Kept until
     /// the freshness or the reader's own state moves, so a keystroke draws no message again.
-    fn open(&self, turn: Option<Turn>) -> El {
+    fn open_turn(&self, turn: Option<Turn>) -> El {
         let all = &self.transcript.messages;
         let first = turn.map_or(0, |turn| turn.first);
         let shown = all.get(first..).unwrap_or_default();
@@ -252,7 +326,7 @@ impl Frame<'_> {
         }
         let mut hasher = DefaultHasher::new();
         self.transcript.fresh.hash(&mut hasher);
-        (self.moving, self.held, self.folder, self.stamp).hash(&mut hasher);
+        (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
         let live = self
@@ -296,8 +370,11 @@ impl Frame<'_> {
     fn earlier(&self, turn: &Turn) -> El {
         let part = turn.number.to_string();
         let build = || {
-            let mut rows = vec![self.folded(turn)];
-            if !self.folded.contains(&turn.number) {
+            let mut rows: Vec<El> = (!self.touch)
+                .then(|| self.folded(turn))
+                .into_iter()
+                .collect();
+            if self.touch || !self.folded.contains(&turn.number) {
                 let end = turn.first.saturating_add(turn.len);
                 self.range(Some(*turn), turn.first..end, 0, &mut rows);
             }
@@ -330,7 +407,16 @@ impl Frame<'_> {
             turn.steps,
         );
         what.hash(&mut hasher);
-        let reader = (self.folded.contains(&turn.number), self.plans, self.stamp);
+        let reader = (
+            (
+                self.folded.contains(&turn.number),
+                self.touch,
+                self.revealed,
+            ),
+            self.plans,
+            self.stamp,
+            self.view,
+        );
         (reader, self.moving, self.folder, self.held).hash(&mut hasher);
         // A thought's open state is keyed by its message index, not by a call.
         let thoughts = self.steps.iter().map(CallId::as_str).filter(|step| {
@@ -365,11 +451,23 @@ impl Frame<'_> {
     /// One turn as one keyed row of the timeline, so the timeline lays out only the turns near
     /// the window; the timeline's gap is kept between the turn's own rows.
     fn turn(&self, part: &str, rows: Vec<El>) -> El {
+        let rows = rows.into_iter().map(|row| {
+            let key = row.key_ref().map(str::to_owned);
+            self.mark(row, key)
+        });
         col()
             .key(format!("{}.turns.{part}", self.key))
             .w_full()
             .gap(GAP)
             .children(rows)
+    }
+
+    /// `row`, reporting where it sits to the pane's anchor, which scrolls back to it by `key`.
+    pub(crate) fn mark(&self, row: El, key: Option<String>) -> El {
+        match self.anchor {
+            Some(anchor) => anchor.row(row, key),
+            None => row,
+        }
     }
 
     /// Incident: each answer read its whole turn again to count changed files, 3,600 reads
@@ -390,6 +488,7 @@ impl Frame<'_> {
                 told.clear();
             }
         };
+        let mut drafted: Option<String> = None;
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
@@ -408,6 +507,10 @@ impl Frame<'_> {
                 out.push(waits::watched(self.tokens, &key, &watch));
                 continue;
             }
+            let ended = message.told_end();
+            if ended.is_some_and(|id| self.thread.agents.iter().any(|agent| agent.id == id)) {
+                continue;
+            }
             if let Some(notice) = message.notice() {
                 plan.said(self, &mut steps);
                 flush(&mut steps, out);
@@ -421,6 +524,22 @@ impl Frame<'_> {
                 continue;
             }
             let Some(said) = said else { continue };
+            // Incident: a model that wrote its answer beside the `answer` call showed it twice,
+            // there and in the reply the host appends with the same words.
+            let calls = said.blocks.iter().filter_map(|block| match block {
+                Block::Call(id) => Some(id.as_str()),
+                Block::Text(_) | Block::Thinking(_) => None,
+            });
+            let answers = calls.clone().any(|id| {
+                let call = self.transcript.tools.get(id);
+                call.is_some_and(|call| call.name == ANSWER_TOOL)
+            });
+            let plain = !said.user && calls.count() == 0;
+            if plain && drafted.take().is_some_and(|draft| draft == prose(said)) {
+                continue;
+            }
+            let draft = (answers && !said.user).then(|| prose(said));
+            drafted = draft.filter(|draft| !draft.is_empty());
             close(&mut told, at, out);
             let at = Place { at, turn, files };
             self.message(message, said, at, (&mut steps, &mut plan), out);
@@ -457,7 +576,7 @@ impl Frame<'_> {
     }
 
     fn thought(&self, key: &str, id: CallId, words: &str) -> Vec<El> {
-        let open = self.steps.contains(&id);
+        let open = self.open(&id, true);
         thought(self.tokens, self.pane, (key, id), words, open, BODY)
     }
 
@@ -544,17 +663,18 @@ impl Frame<'_> {
         if said.user {
             plan.said(self, steps);
             flush(steps, out);
-            out.extend(self.user(&key, message, said));
+            out.extend(self.user(&key, message, said, place.at));
             return;
         }
         if said.stopped {
             plan.said(self, steps);
             flush(steps, out);
+            // A Stop is the person's own act, not a fault: it reads as the turn's meta line.
             out.push(
-                text("Stopped")
+                text(format!("Stopped · {}", wall(message.at, self.local)))
                     .key(format!("{key}.stopped"))
                     .font(META)
-                    .color(colour(self.tokens.warn)),
+                    .color(colour(self.tokens.faint)),
             );
         }
         for (n, block) in said.blocks.iter().enumerate() {
@@ -562,7 +682,14 @@ impl Frame<'_> {
                 Block::Text(words) => {
                     plan.said(self, steps);
                     flush(steps, out);
-                    out.push(self.answer(&key, words, message.done.is_none()));
+                    let answer = self.answer(&key, words, message.done.is_none());
+                    out.push(match self.touch {
+                        true => {
+                            let line = self.meta_words(message, said, place);
+                            self.tapped(format!("{key}.said.{n}"), answer, place.at, line)
+                        }
+                        false => answer,
+                    });
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
                         && *at == place.at
                         && message.done.is_some()
@@ -586,31 +713,37 @@ impl Frame<'_> {
                     out.extend(self.thought(&format!("{key}.thought.{n}"), id, words));
                 }
                 Block::Call(id) => {
-                    if let Some(call) = self.transcript.tools.get(id.as_str()) {
+                    let call = self.transcript.tools.get(id.as_str());
+                    // The answer is the reply the host appends after it, as the TUI draws it.
+                    if call.is_some_and(|call| call.name == ANSWER_TOOL) {
+                        continue;
+                    }
+                    if let Some(call) = call {
                         plan.call(self, call, steps, out);
                     }
-                    let children = spawned(self, Some(id.as_str()));
-                    let children: Vec<El> = children.into_iter().collect();
-                    if !children.is_empty() {
-                        plan.hold();
-                    }
-                    steps.extend(children);
+                    // The link is its step's: under the children it would read as theirs.
                     steps.extend(crate::ipython::pane::link(
                         self.key,
                         self.tokens,
                         self.thread,
                         id,
                     ));
+                    let children = spawned(self, Some(id.as_str()));
+                    let children: Vec<El> = children.into_iter().collect();
+                    if !children.is_empty() {
+                        plan.hold();
+                    }
+                    steps.extend(children);
                 }
             }
         }
         let wrote = said.blocks.iter().any(|b| matches!(b, Block::Text(_)));
-        if wrote {
+        if wrote && (!self.touch || self.revealed == Some(place.at)) {
             out.push(self.meta(&key, message, said, place));
         }
     }
 
-    fn user(&self, key: &str, message: &Message, said: &Said) -> Vec<El> {
+    fn user(&self, key: &str, message: &Message, said: &Said, at: usize) -> Vec<El> {
         let words: Vec<&str> = said
             .blocks
             .iter()
@@ -619,15 +752,18 @@ impl Frame<'_> {
                 Block::Thinking(_) | Block::Call(_) => None,
             })
             .collect();
-        let whole = words.join("");
+        let whole = words.join("\n");
         // The server stores what was attached as addresses after the words typed.
         let attached = whole
             .split_whitespace()
             .filter_map(|word| word.parse::<Address>().ok())
             .collect::<Vec<_>>();
-        let typed = whole.split(" yi://").next().unwrap_or_default().trim();
-        let (shown, total) = clean(typed, MAX_CHARS);
-        let mut meta = format!("you · {}", clock(message.at));
+        let (shown, total) = clean(typed(&whole), MAX_CHARS);
+        // A phone's bubble is the person's by its side alone.
+        let mut meta = match self.touch {
+            true => wall(message.at, self.local),
+            false => format!("you · {}", wall(message.at, self.local)),
+        };
         if !attached.is_empty() {
             let files = attached
                 .iter()
@@ -635,7 +771,23 @@ impl Frame<'_> {
             let noun = if files { "files" } else { "things" };
             meta.push_str(&format!(" · {} {noun} in context", attached.len()));
         }
-        let bubble = row().w_full().justify_end().pl(24.0).child(
+        let bubble = self.bubble(key, &shown);
+        let mut out = vec![match self.touch {
+            true => self.tapped(format!("{key}.said"), bubble, at, meta.clone()),
+            false => bubble,
+        }];
+        if total > MAX_CHARS {
+            out.push(self.cut(total));
+        }
+        if !self.touch || self.revealed == Some(at) {
+            out.push(self.said_by_you(meta));
+        }
+        out
+    }
+
+    /// The person's words, at the right in their bubble.
+    fn bubble(&self, key: &str, words: &str) -> El {
+        row().w_full().justify_end().pl(24.0).child(
             col()
                 .key(format!("{key}.bubble"))
                 .shrink()
@@ -645,27 +797,24 @@ impl Frame<'_> {
                 .radius(10.0)
                 .fill(colour(self.tokens.raised))
                 .child(
-                    text(shown)
+                    text(words.to_owned())
                         .font(BODY)
                         .color(colour(self.tokens.fg))
                         .wrap_anywhere()
                         .selectable(true)
                         .selection_color(a11y::selection(self.tokens)),
                 ),
-        );
-        let mut out = vec![bubble];
-        if total > MAX_CHARS {
-            out.push(self.cut(total));
-        }
-        out.push(
-            row().w_full().justify_end().child(
-                text(meta)
-                    .font(META)
-                    .color(colour(self.tokens.faint))
-                    .truncate(),
-            ),
-        );
-        out
+        )
+    }
+
+    /// The line under the person's bubble.
+    fn said_by_you(&self, meta: String) -> El {
+        row().w_full().justify_end().child(
+            text(meta)
+                .font(META)
+                .color(colour(self.tokens.faint))
+                .truncate(),
+        )
     }
 
     fn cut(&self, total: usize) -> El {
@@ -702,7 +851,7 @@ impl Frame<'_> {
             0.0
         };
         let folder = self.folder.to_owned();
-        let body = Markdown::new(shown)
+        let body = Markdown::new(unlisted(&shown))
             .streaming(streaming)
             .reveal(fade)
             .selectable(true)
@@ -789,8 +938,32 @@ impl Frame<'_> {
         }
     }
 
+    /// `shown`, which a tap shows the line of message `at` under and a second tap hides; a
+    /// screen reader hears the line as its description all along.
+    fn tapped(&self, key: String, shown: El, at: usize, line: String) -> El {
+        let pane = self.pane;
+        col()
+            .key(key)
+            .w_full()
+            .min_h(HIT.of(self.tokens))
+            .justify_center()
+            .description(line)
+            .child(shown)
+            .on_press(move |win: &mut Win| {
+                chat_mut(win, pane, |chat| {
+                    chat.revealed = (chat.revealed != Some(at)).then_some(at);
+                });
+            })
+    }
+
     fn meta(&self, key: &str, message: &Message, said: &Said, place: Place) -> El {
-        let words = match message.done {
+        let words = self.meta_words(message, said, place);
+        self.meta_line(key, message, place, words)
+    }
+
+    /// The line under a reply: its model, when it ended, how long it took, what it spent.
+    fn meta_words(&self, message: &Message, said: &Said, place: Place) -> String {
+        match message.done {
             None => {
                 let secs = self.now.0.saturating_sub(message.at.0) / 1000;
                 let mut words = String::from("writing");
@@ -811,8 +984,8 @@ impl Frame<'_> {
                 };
                 let mut words = format!(
                     "{} · {} · {} · {spent}",
-                    self.named(&said.model),
-                    clock(done),
+                    short(&self.named(&said.model)),
+                    wall(done, self.local),
                     span(done.0.saturating_sub(started.0)),
                 );
                 match place.files {
@@ -822,7 +995,10 @@ impl Frame<'_> {
                 }
                 words
             }
-        };
+        }
+    }
+
+    fn meta_line(&self, key: &str, message: &Message, place: Place, words: String) -> El {
         let tint = colour(self.tokens.faint);
         let line = text(words)
             .key(format!("{key}.meta"))
@@ -911,11 +1087,12 @@ pub(crate) fn thought(
     open: bool,
     font: rune::TextStyle,
 ) -> Vec<El> {
-    let (faint, held) = (colour(tokens.faint), key.to_owned());
+    let (faint, held, shut) = (colour(tokens.faint), key.to_owned(), id.clone());
     let said = (!open).then(|| text(line(words, 160)).font(font).color(faint).truncate());
     let face = row()
         .key(key)
         .w_full()
+        .min_h(HIT.of(tokens))
         .gap(5.0)
         .center_y()
         .cursor(Cursor::Pointer)
@@ -930,9 +1107,13 @@ pub(crate) fn thought(
         })
         .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
         .children(said.map(|said| said.grow(1.0).min_w(0.0)));
+    // A finger closes an open thought anywhere on it: on a phone its header is far above.
     let whole = open.then(|| {
         let whole = text(words).key(format!("{key}.whole")).font(font);
-        whole.color(faint).wrap()
+        whole
+            .color(faint)
+            .wrap()
+            .on_press(move |win: &mut Win| toggle(win, pane, &shut))
     });
     std::iter::once(face).chain(whole).collect()
 }
@@ -948,12 +1129,28 @@ pub(crate) fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
 mod tests {
     use std::error::Error;
 
-    use super::{clean, count, span};
+    use super::{clean, count, span, typed};
+
+    /// Dies with "Only for this sessionReply with one word": a stored message's text parts are
+    /// the person's lines, and its attached addresses are not words they typed.
+    #[test]
+    fn a_messages_text_parts_read_a_line_apart() {
+        let parts = ["Only for this session", "Reply with one word: what is 1+1?"].join("\n");
+        assert_eq!(
+            typed(&parts),
+            "Only for this session\nReply with one word: what is 1+1?"
+        );
+        assert_eq!(typed("fix it\nyi://file/src/a.rs"), "fix it");
+        assert_eq!(typed("fix it yi://file/src/a.rs"), "fix it");
+    }
 
     #[test]
     fn server_text_loses_direction_marks_and_stops_at_the_cap() -> Result<(), Box<dyn Error>> {
         let (shown, total) = clean("ab\u{202e}cd\u{7}e", 3);
         assert_eq!((shown.as_str(), total), ("abc", 5));
+        // A family joined by zero-width joiners, and a Persian word that needs a non-joiner.
+        let joined = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+        assert_eq!(clean(joined, 80).0, joined, "joiners are text, not marks");
         let (whole, n) = clean("été", 3);
         assert_eq!(
             (whole.as_str(), n),

@@ -9,9 +9,9 @@ use serde_json::Value;
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, AssistantMessageEvent, RunEnd, Wait, apply, shown_failed};
 use yi_types::message::{AgentMessage, Content, UserContent, join_text};
-use yi_types::subagent::{CHILD_ENTRY, ChildTrail};
+use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
-use crate::ids::{EntryId, Millis};
+use crate::ids::{AgentId, EntryId, Millis};
 use crate::reduce::usage::Spend;
 use crate::wire::frame::{Kept, MAX_FRAME};
 
@@ -224,6 +224,8 @@ pub(crate) enum Fact {
     Permission(CallId),
     /// A child agent was started or ended.
     Child(Box<ChildTrail>, Millis),
+    /// The host told the parent how a child ended: its name, id and exit.
+    Told(Box<(String, AgentId, ChildExit)>),
 }
 
 impl ToolCall {
@@ -304,16 +306,20 @@ impl Message {
         }
     }
 
-    /// The ids of the tool calls it makes, read in place.
-    pub fn calls(&self) -> impl Iterator<Item = &str> {
-        let blocks = match &self.body {
+    /// An answer's blocks as written, newest last; none for any other kind of message.
+    pub fn blocks(&self) -> &[Content] {
+        match &self.body {
             Body::Message(message) => match message.as_ref() {
                 AgentMessage::Assistant { content, .. } => content.as_slice(),
                 _ => &[],
             },
             Body::Raw(_) => &[],
-        };
-        blocks.iter().filter_map(|block| match block {
+        }
+    }
+
+    /// The ids of the tool calls it makes, read in place.
+    pub fn calls(&self) -> impl Iterator<Item = &str> {
+        self.blocks().iter().filter_map(|block| match block {
             Content::ToolCall { id, .. } => Some(id.as_str()),
             _ => None,
         })
@@ -733,12 +739,14 @@ impl Transcript {
                 }
                 message => {
                     self.name_calls(&message);
+                    let told = crate::reduce::agents::told(&message);
                     self.store(
                         EntryId::new(id),
                         Body::Message(Box::new(message)),
                         at,
                         fresh,
                     );
+                    return told.map(|told| Fact::Told(Box::new(told)));
                 }
             },
             Entry::Custom {

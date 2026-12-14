@@ -1,32 +1,35 @@
-//! The thread list: threads grouped by project, forks under their parent. The Mac's sidebar
-//! and a narrow window both draw it; the git feed reaches it only through `base`.
+//! The thread list: threads grouped by project, forks under their parent. A Mac's sidebar, a
+//! narrow window's home and a wide window's column draw it; `base` names a project's branch.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::rc::Rc;
 
-use rune::{Cursor, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{Cursor, Cx, El, GrowthSpec, Icon, ScrollSpec, Tx, col, el, memo, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Run, Target};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::reduce::state::Wire;
-use yd_core::reduce::step::commands::NEW;
+use yd_core::reduce::step::commands::{NEW, PIN};
 use yd_core::reduce::threads::{Status, Thread};
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
-use yd_ui::grid_view::view::narrow;
-use yd_ui::kit::icons::glyph;
+use yd_ui::grid_view::view::{grid, narrow};
+use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::status::dot_colour;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
-use yd_ui::shown::{chosen, roots, show, thread as current};
+use yd_ui::menu::context::PIN_ICON;
+use yd_ui::shown::{chosen, fresh, roots, show, thread as current};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
-use yd_ui::theme::scale::{DOT_HOLLOW, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
+use yd_ui::theme::scale::{DOT_HOLLOW, HIT, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
 use yd_ui::win::{Hub, Win};
 
 pub static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
+static SHUT: Icon = line_icon!("shut", r#"<path d="M9 6l6 6-6 6"/>"#);
 /// Tree connectors, drawn in a box as wide as the gutter and cut at the row's height.
 static STUB: Icon = Icon {
     name: "tree-stub",
@@ -77,10 +80,6 @@ fn ink(word: &str, tokens: &Tokens) -> Rgba {
     }
 }
 
-fn title(thread: &Thread) -> &str {
-    thread.title.as_deref().unwrap_or(thread.id.as_str())
-}
-
 /// One row of the tree as what it draws, so a row is built again only when its hash moves.
 #[derive(Hash)]
 enum Entry {
@@ -88,6 +87,7 @@ enum Entry {
         name: String,
         count: usize,
         base: Option<String>,
+        folded: bool,
     },
     Thread(Item),
 }
@@ -100,21 +100,80 @@ struct Item {
     dot: Dot,
     picked: bool,
     age: Option<String>,
+    pinned: bool,
+    hovered: bool,
+    /// The list the row is in, `thread` or a group's slug, which keys its pin button.
+    form: &'static str,
 }
 
 impl Item {
-    fn of(wire: &Wire, now: Millis, picked: bool, at: (&Thread, Place)) -> Self {
+    fn of(hub: &Hub, picked: bool, at: (&Thread, Place), form: &'static str) -> Self {
         let (thread, place) = at;
         let then = thread.last_activity;
+        let hovered = hub.panes.get::<Hovered>(None).and_then(|on| on.0.as_ref());
         Self {
             id: thread.id.as_str().to_owned(),
-            title: title(thread).to_owned(),
+            title: hub.model.wire.name(thread),
             place,
-            dot: dot(wire, thread),
+            dot: dot(&hub.model.wire, thread),
             picked,
-            age: (then != Millis(0)).then(|| now.age(then)),
+            age: (then != Millis(0)).then(|| hub.model.now.age(then)),
+            pinned: thread.pinned.is_some(),
+            hovered: hovered == Some(&thread.id),
+            form,
         }
     }
+}
+
+/// The thread the pointer rests on, whose row shows its pin button; a finger never sets it.
+#[derive(Default)]
+struct Hovered(Option<ThreadId>);
+
+fn hover(win: &mut Win, id: &ThreadId, inside: bool) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    if let Some(hovered) = hub.panes.get_mut::<Hovered>(None) {
+        if inside {
+            hovered.0 = Some(id.clone());
+        } else if hovered.0.as_ref() == Some(id) {
+            hovered.0 = None;
+        }
+    }
+}
+
+/// The pin at a row's right: always on a pinned row, on any row under the pointer; a press
+/// pins or unpins as the row's menu does.
+fn pin_button(tokens: &Tokens, item: &Item) -> Option<El> {
+    if !item.pinned && !item.hovered {
+        return None;
+    }
+    let target = thing(Kind::Thread, &item.id);
+    let ink = if item.pinned {
+        tokens.dim
+    } else {
+        tokens.faint
+    };
+    // A finger's theme makes the pin a finger's size, so unpinning never opens the row instead.
+    let side = HIT.of(tokens).max(16.0);
+    let button = el()
+        .key(["shell.pin.", item.form, ".", &item.id].concat())
+        .label(if item.pinned {
+            "Unpin"
+        } else {
+            "Pin to the top"
+        })
+        .size(side, side)
+        .center()
+        .radius(RADIUS_CHIP.of(tokens))
+        .cursor(Cursor::Pointer)
+        .hover(colour(HOVER_QUIET.of(tokens)))
+        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            let on = target.clone().unwrap_or_default();
+            command_box::run(win, tx, Run::new(PIN).on(on));
+        })
+        .child(glyph(&PIN_ICON, 11.0, ink));
+    Some(button.ml(3.0))
 }
 
 impl Entry {
@@ -134,7 +193,17 @@ impl Entry {
 
     fn draw(&self, tokens: &Tokens) -> El {
         match self {
-            Entry::Label { name, count, base } => label(tokens, name, *count, base.as_deref()),
+            Entry::Label {
+                name,
+                count,
+                base,
+                folded,
+            } => folding(
+                tokens,
+                name,
+                *folded,
+                label(tokens, name, *count, base.as_deref()),
+            ),
             Entry::Thread(item) => tree_row(tokens, item),
         }
     }
@@ -144,6 +213,7 @@ impl Entry {
 fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
     let key = ["shell.thread.", id, ".sidebar-row"].concat();
     let id = ThreadId::new(id);
+    let over = id.clone();
     let base = a11y::item(row(), tokens, picked)
         .key(key)
         .h(tokens.row)
@@ -152,6 +222,7 @@ fn line(tokens: &Tokens, picked: bool, id: &str) -> El {
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
+        .on_hover_change(move |win: &mut Win, inside, _: &mut Tx| hover(win, &over, inside))
         .on_press(move |win: &mut Win| {
             show(win, id.clone());
             narrow::opened(win);
@@ -228,6 +299,7 @@ fn tree_row(tokens: &Tokens, item: &Item) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
+        .children(pin_button(tokens, item))
         .children(item.age.as_deref().map(|age| age_text(tokens, age).ml(5.0)))
 }
 
@@ -255,6 +327,40 @@ fn label(tokens: &Tokens, name: &str, count: usize, base: Option<&str>) -> El {
                 .min_w(0.0),
         )
         .child(text(summary).font(META).color(colour(tokens.faint)))
+}
+
+/// A project's `label`, which a press folds to the heading alone or opens; the list keeps the
+/// fold in the settings file, so it holds across launches.
+fn folding(tokens: &Tokens, name: &str, folded: bool, label: El) -> El {
+    let (shape, does) = if folded {
+        (&SHUT, "open")
+    } else {
+        (&DOWN, "fold")
+    };
+    let project = name.to_owned();
+    label
+        .role("button")
+        .label(format!("{name}, {does}"))
+        .cursor(Cursor::Pointer)
+        .child(glyph(shape, 10.0, tokens.faint).ml(5.0))
+        .on_press(move |win: &mut Win| fold(win, &project, !folded))
+}
+
+fn fold(win: &mut Win, project: &str, fold: bool) {
+    use yd_core::settings::store::{FOLDED, SettingsMsg};
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let value = hub.model.settings.with_folded(project, fold);
+    let key = yd_core::ids::SettingKey::new(FOLDED);
+    let set = SettingsMsg::Set(key.clone(), Some(value));
+    yd_core::msg::step(&mut hub.model, yd_core::msg::Msg::Settings(set));
+    if let Err(why) = crate::settings::pane::file::keep(&mut hub, &key) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "yi-desktop: the fold was not kept: {why}"
+        );
+    }
 }
 
 fn new_row(tokens: &Tokens, place: Option<String>) -> El {
@@ -301,23 +407,18 @@ fn group(
     hub: &Hub,
     tokens: &Tokens,
     title: &str,
-    slug: &str,
+    slug: &'static str,
     threads: Vec<&Thread>,
 ) -> Vec<El> {
     if threads.is_empty() {
         return Vec::new();
     }
-    let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| &thread.id);
     let head =
         label(tokens, title, threads.len(), None).key(["shell.", slug, ".sidebar-label"].concat());
     let rows = threads.into_iter().map(|thread| {
-        let item = Item::of(
-            wire,
-            hub.model.now,
-            picked == Some(&thread.id),
-            (thread, Place::Root),
-        );
+        let chosen = picked == Some(&thread.id);
+        let item = Item::of(hub, chosen, (thread, Place::Root), slug);
         tree_row(tokens, &item)
             .key(["shell.", slug, ".", thread.id.as_str(), ".sidebar-row"].concat())
     });
@@ -327,7 +428,6 @@ fn group(
 fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entry> {
     let wire = &hub.model.wire;
     let picked = current(hub, win.window).map(|thread| thread.id.clone());
-    let now = hub.model.now;
     let mut roots = roots(wire);
     // The Pinned group holds the pins, so a project stays newest first, its pins in place.
     roots.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
@@ -343,6 +443,7 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
             projects.push(name);
         }
     }
+    let folds = hub.model.settings.folded();
     let mut out = Vec::new();
     for name in projects {
         let members: Vec<&&Thread> = roots
@@ -351,9 +452,15 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
             .collect();
         let base = base(name);
         let count = members.len();
+        let folded = folds.iter().any(|fold| fold == name);
         let name = name.to_owned();
-        out.push(Entry::Label { name, count, base });
-        for root in members {
+        out.push(Entry::Label {
+            name,
+            count,
+            base,
+            folded,
+        });
+        for root in members.into_iter().filter(|_| !folded) {
             let under = forks.remove(&root.id).unwrap_or_default();
             let place = if under.is_empty() {
                 Place::Root
@@ -362,10 +469,10 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
             };
             let chosen = |thread: &Thread| picked.as_ref() == Some(&thread.id);
             out.push(Entry::Thread(Item::of(
-                wire,
-                now,
+                hub,
                 chosen(root),
                 (root, place),
+                "thread",
             )));
             let last = under.len().saturating_sub(1);
             for (index, child) in under.into_iter().enumerate() {
@@ -374,7 +481,7 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
                 } else {
                     Place::Mid
                 };
-                let item = Item::of(wire, now, chosen(child), (child, place));
+                let item = Item::of(hub, chosen(child), (child, place), "thread");
                 out.push(Entry::Thread(item));
             }
         }
@@ -410,7 +517,10 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
                 memo(entry.key(), (look, entry), || entry.draw(&drawn))
             },
         )
-        .virtual_rows_version(&order);
+        .virtual_rows_version(&order)
+        // Incident: a list drawn from one thread, then the host's, kept that thread at its top
+        // and hid every newer thread and the project's heading above it, at launch on a phone.
+        .no_scroll_anchor();
     let list = a11y::list(col(), "Threads")
         .w_full()
         .px(2.0)
@@ -419,7 +529,7 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         .children(pinned(win, hub, tokens))
         .child(rows)
         .child(new_row(tokens, place));
-    col()
+    let scroll = col()
         .key("shell.sidebar.scroll")
         .w_full()
         .grow(1.0)
@@ -427,7 +537,47 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(list)
+        .child(list);
+    // A narrow window draws the list again from nothing each time it comes back to it: the
+    // list is put back where the reader left it, not at its top.
+    let Some((at, back)) = narrow::of(hub, win.window).map(|one| one.list_at.clone()) else {
+        return scroll;
+    };
+    let kept = Rc::clone(&at);
+    scroll
+        .on_scroll_offset(move |pos: rune::ScrollPos| {
+            if matches!(
+                pos.source,
+                rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+            ) {
+                kept.set(pos.offset[1]);
+            }
+        })
+        .on_layout_tx(move |_: &mut Win, _, tx: &mut Tx| {
+            if back.replace(false) {
+                tx.scroll_to_y("shell.sidebar.scroll", at.get());
+            }
+        })
+}
+
+/// The thread list's width beside the grid, in a wide window.
+pub const LIST_W: f32 = 280.0;
+
+/// The wide window's body, drawn by the phone's root and the shell's iPad scene: the thread list a
+/// finger's column wide, then the grid, or New chat in the grid's place as Desktop puts it.
+pub fn beside(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &str) -> El {
+    let list =
+        col()
+            .key(key)
+            .w(LIST_W)
+            .h_full()
+            .child(view(win, hub, hub.model.tokens.row, |_| None));
+    let rest = col().grow(1.0).min_w(0.0).h_full();
+    let rest = match fresh(hub, win.window) {
+        true => rest.child(crate::new_chat::view::body(win, hub, cx)),
+        false => rest.child(grid(win, hub, cx)),
+    };
+    row().w_full().h_full().child(list).child(rest)
 }
 
 pub fn thing(kind: Kind, id: &str) -> Option<Target> {

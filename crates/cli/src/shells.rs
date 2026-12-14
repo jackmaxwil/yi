@@ -246,10 +246,7 @@ fn ensure_daemon(flags: &[String], socket: &std::path::Path) {
 }
 
 pub fn daemon_socket(args: &Args) -> std::path::PathBuf {
-    args.socket.clone().map_or_else(
-        || crate::home().join(".yi/daemon.sock"),
-        std::path::PathBuf::from,
-    )
+    (args.socket.clone()).map_or_else(yi_runtime::slash::daemon_socket, std::path::PathBuf::from)
 }
 
 /// `yi attach`: this machine's daemon over stdin and stdout, so `ssh <host> yi attach` is a link to

@@ -65,6 +65,24 @@ fn a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code()
     Ok(())
 }
 
+/// `yi host pair` with `link` pasted at its prompt, as a person copies it from the host.
+fn pasted(home: &std::path::Path, link: &str) -> Result<String, Box<dyn Error>> {
+    use std::io::Write;
+    let mut child = yi_command(home)
+        .args(["host", "pair"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    writeln!(child.stdin.take().ok_or("no stdin")?, "{link}")?;
+    let out = child.wait_with_output()?;
+    let said = text(&out);
+    if !out.status.success() {
+        return Err(format!("yi host pair <pasted>: {said}").into());
+    }
+    Ok(said)
+}
+
 pub(crate) fn run(home: &std::path::Path, words: &[&str]) -> Result<String, Box<dyn Error>> {
     let out = yi_command(home).args(words).output()?;
     let said = text(&out);
@@ -115,20 +133,47 @@ pub(crate) fn paired_with(
     let daemon = crate::reaped::Reaped(daemon);
     let socket = socket.display().to_string();
     let status = ["daemon", "status", "--socket", &socket];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !run(&host, &status)?.contains("relay: waiting at") {
-        if std::time::Instant::now() > deadline {
-            return Err(format!(
-                "the daemon never reached the relay: {}",
-                run(&host, &status)?
-            )
-            .into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let shown = run(&host, &["daemon", "pair", "--socket", &socket])?;
+    let soon = || std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let reached = || Ok(run(&host, &status)?.contains("relay: waiting at"));
+    crate::serve_daemon::wait_until(soon(), reached).map_err(|_| {
+        let row = run(&host, &status).unwrap_or_default();
+        format!("the daemon never reached the relay: {row}")
+    })?;
+    let shown = run(&host, &["daemon", "pair", "code", "--socket", &socket])?;
     let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
-    let paired = run(&laptop, &["host", "pair", code])?;
+    let last = if code.ends_with('Z') { "Y" } else { "Z" };
+    let wrong = format!(
+        "{}{last}",
+        code.get(..code.len().saturating_sub(1))
+            .ok_or("a short code")?
+    );
+    // Incident: `daemon pair` prints the code before the host's wait reaches the relay, so a
+    // guess sent at once can find no host there; that refusal spends no try, so guess again.
+    let mut told = String::new();
+    let heard = || {
+        let refused = run(&laptop, &["host", "pair", &wrong]).map_err(|why| why.to_string());
+        told = refused.err().ok_or("a wrong secret paired")?;
+        Ok(!told.contains("no host is waiting under this id"))
+    };
+    crate::serve_daemon::wait_until(soon(), heard).map_err(|_| "the host never waited")?;
+    assert!(
+        told.contains("the code did not match; 2 tries left"),
+        "{told}"
+    );
+    drop(relay);
+    let relay = yi_command(&host)
+        .args(["relay", &url])
+        .stdout(quiet())
+        .stderr(quiet())
+        .spawn()?;
+    let relay = crate::reaped::Reaped(relay);
+    let mut paired = None;
+    let again = || {
+        paired = run(&laptop, &["host", "pair", code]).ok();
+        Ok(paired.is_some())
+    };
+    crate::serve_daemon::wait_until(soon(), again).map_err(|_| "the host never waited again")?;
+    let paired = paired.ok_or("the host never waited again")?;
     let name = paired
         .strip_prefix("Paired with ")
         .and_then(|rest| rest.split(" (").next())
@@ -201,6 +246,29 @@ fn a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay() -> Result<
         line.contains(r#""id":1"#) && line.contains(r#""result""#),
         "{line}"
     );
+    // The link under a square pairs a laptop again with nothing typed and no relay read, once;
+    // another home here would take the same machine name, which the host refuses.
+    let shown = run(&pair.host, &["daemon", "pair", "--socket", &pair.socket])?;
+    let link = shown
+        .split_whitespace()
+        .find(|part| part.starts_with("yi://pair/"));
+    let link = link.ok_or(format!("no link: {shown}"))?;
+    let second = &pair.laptop;
+    std::fs::remove_file(second.join(".yi/config.json"))?;
+    let in_argv = run(second, &["host", "pair", link]).map_err(|why| why.to_string());
+    let in_argv = in_argv.err().ok_or("a link was taken from argv")?;
+    assert!(
+        in_argv.contains("paste the link at its prompt"),
+        "{in_argv}"
+    );
+    let paired = pasted(second, link)?;
+    assert!(paired.contains("Paired with "), "{paired}");
+    let again = pasted(second, link).map_err(|why| why.to_string());
+    let again = again.err().ok_or("one link paired twice")?;
+    assert!(
+        again.contains("no host is waiting under this id"),
+        "{again}"
+    );
     Ok(())
 }
 
@@ -244,5 +312,97 @@ fn a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection()
         .args(["host", "connect", &pair.name])
         .output()?;
     assert!(!again.status.success(), "{}", text(&again));
+    Ok(())
+}
+
+/// The bodies a gateway on this machine receives, each answered 200.
+fn gateway() -> Result<(String, std::sync::mpsc::Receiver<String>), Box<dyn Error>> {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/v1/push", listener.local_addr()?);
+    let (said, bodies) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = std::io::BufReader::new(stream);
+            let (mut length, mut header) = (0, String::new());
+            while reader.read_line(&mut header).unwrap_or(0) > 2 {
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                header.clear();
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let _ = reader.get_mut().write_all(ok);
+            if said
+                .send(String::from_utf8_lossy(&body).into_owned())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok((url, bodies))
+}
+
+impl Connection {
+    /// Sends one request and reads past notifications to its answer.
+    fn answer(&mut self, id: u32, method: &str, params: &str) -> Result<String, Box<dyn Error>> {
+        let mut line = self.ask(id, method, params)?;
+        let needle = format!(r#""id":{id}"#);
+        while !line.contains(&needle) {
+            line = self
+                .lines
+                .recv_timeout(std::time::Duration::from_secs(30))?;
+        }
+        Ok(line)
+    }
+}
+
+/// Dies when a run that ends with no client attached reaches no registered phone, reaches it
+/// twice, or drops the session's name or carries any field past the six of the body.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes()
+-> Result<(), Box<dyn Error>> {
+    let short = Scratch::new("yh-push")?;
+    let (url, bodies) = gateway()?;
+    let pair = paired_through_a_local_relay(&short)?;
+    let mut phone = Connection::open(&pair)?;
+    phone.answer(1, "initialize", r#"{"protocolVersion":2}"#)?;
+    let register = format!(r#"{{"gateway":"{url}","token":"t-phone","environment":"sandbox"}}"#);
+    let taken = phone.answer(2, "_yi/push_register", &register)?;
+    assert!(taken.contains(r#""result""#), "{taken}");
+    drop(phone);
+    let repo = short.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let session = crate::serve_daemon::mailed_session(&short.join("sessions"), &repo)?;
+    let body = bodies.recv_timeout(std::time::Duration::from_secs(90))?;
+    let body: serde_json::Value = serde_json::from_str(&body)?;
+    let fields: Vec<&String> = body.as_object().ok_or("not an object")?.keys().collect();
+    assert_eq!(
+        fields,
+        [
+            "token",
+            "environment",
+            "host",
+            "sessionId",
+            "sessionName",
+            "kind"
+        ],
+        "{body}"
+    );
+    assert_eq!(body["sessionId"], session.as_str());
+    assert_eq!(body["sessionName"], "sleeper");
+    assert_eq!(body["host"], pair.name.as_str());
+    assert_eq!(body["kind"], "done");
+    let wait = std::time::Duration::from_secs(25);
+    assert!(
+        bodies.recv_timeout(wait).is_err(),
+        "a second post for one turn"
+    );
+    let status = run(&pair.host, &["daemon", "status", "--socket", &pair.socket])?;
+    assert!(status.contains(": the last post was delivered"), "{status}");
     Ok(())
 }

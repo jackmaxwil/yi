@@ -36,6 +36,11 @@ impl Ink {
 /// The least a thing a finger presses measures, in the view's points. A Mac's theme has none.
 pub const HIT: Num = Num("space.hit", 0.0);
 
+/// Whether `tokens` are a finger's theme: one with a hit size, which has no keys and no drag.
+pub fn touch(tokens: &Tokens) -> bool {
+    HIT.of(tokens) > 0.0
+}
+
 /// How far a window drawn in `tokens` zooms: its body size over the one every view is set in.
 pub fn zoom(tokens: &Tokens) -> f32 {
     let k = tokens.size_body / BODY.size;
@@ -44,8 +49,8 @@ pub fn zoom(tokens: &Tokens) -> f32 {
 
 /// `theme` for a phone: [`Tokens::touch`], its spaces in the points of a view zoomed by
 /// [`zoom`], so a row is 44 points on the glass, and [`HIT`] the same 44.
-pub fn phone(theme: Tokens) -> Tokens {
-    let touch = theme.touch(1.0);
+pub fn phone(theme: Tokens, scale: f32) -> Tokens {
+    let touch = theme.touch(scale);
     let k = zoom(&touch);
     let mut phone = Tokens {
         row: touch.row / k,
@@ -56,6 +61,21 @@ pub fn phone(theme: Tokens) -> Tokens {
     let hit = ThemeValue::Number(f64::from(phone.row));
     phone.extra.insert(HIT.0.to_owned(), hit);
     phone
+}
+
+/// `theme` for a wide touch window, drawn unzoomed at the Mac's type size: [`Tokens::touch`]'s
+/// rows, bar and line and the same [`HIT`], and nothing else moved.
+pub fn wide(theme: Tokens, scale: f32) -> Tokens {
+    let touch = theme.clone().touch(scale);
+    let hit = ThemeValue::Number(f64::from(touch.row));
+    let mut wide = Tokens {
+        row: touch.row,
+        bar: touch.bar,
+        line: touch.line,
+        ..theme
+    };
+    wide.extra.insert(HIT.0.to_owned(), hit);
+    wide
 }
 
 pub const RADIUS_CARET: Num = Num("radius.caret", 1.0);

@@ -1,0 +1,1 @@
+`python3 -I make_v4.py` computes `../pairing-channel-v4.json` and `python3 -I make_v4.py --v5` computes `../pairing-channel-v5.json` with no code from Yi or its crates; `--check` compares both with the committed files (the `pairing` test in crates/types runs that).

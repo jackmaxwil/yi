@@ -77,6 +77,7 @@ fn line_18() -> Result<Thing, Box<dyn Error>> {
         label: "rate_limit.rs:18".to_owned(),
         address,
         excerpt: None,
+        image: None,
     })
 }
 

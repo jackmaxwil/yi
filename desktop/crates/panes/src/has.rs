@@ -26,21 +26,30 @@ fn rows(table: Option<&Table>) -> bool {
 /// Whether `kind` has something to show in `window`: rows, a page, a file, a failure. A kind
 /// with no test here always has.
 fn has(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    filled(hub, window, kind) || failed(hub, window, kind)
+}
+
+/// Whether `kind`'s feed failed and left it nothing to show: its pane says why.
+pub fn failed(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    let feed = match kind {
+        PaneKind::Files => files::pane::FEED,
+        PaneKind::Changes => changes::pane::FEED,
+        PaneKind::Web => web::pane::FEED,
+        _ => return false,
+    };
+    failing(hub.model.tables.get(feed)) && !filled(hub, window, kind)
+}
+
+/// [`has`] without failures: the kind has rows, a page or a file, so a change to it is news.
+pub fn filled(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let tables = &hub.model.tables;
     let thread = yd_ui::shown::thread(hub, window);
     match kind {
-        PaneKind::Files => {
-            let table = tables.get(files::pane::FEED);
-            rows(table) || failing(table)
-        }
-        PaneKind::Changes => {
-            let table = tables.get(changes::pane::FEED);
-            !changes::pane::files(table).is_empty() || failing(table)
-        }
+        PaneKind::Files => rows(tables.get(files::pane::FEED)),
+        PaneKind::Changes => !changes::pane::files(tables.get(changes::pane::FEED)).is_empty(),
         PaneKind::Code => rows(tables.get(OPEN_FILES)),
         PaneKind::Web => {
-            let table = tables.get(web::pane::FEED);
-            web::pane::page_row(table, web::pane::FEED).is_some() || failing(table)
+            web::pane::page_row(tables.get(web::pane::FEED), web::pane::FEED).is_some()
         }
         PaneKind::Remote => remote::pane::has(hub),
         PaneKind::Report => thread.and_then(report::pane::newest).is_some(),
@@ -70,22 +79,27 @@ fn one(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
 
 /// The reasons [`lacks`] gives, in the order a list of every panel says them.
 pub const LACKS: [&str; 3] = [
-    "The host does not send these yet",
+    "Needs the Mac app",
     "These run beside the editor on a Mac",
     "These are scripting on a Mac",
 ];
 
-/// Why a client with no source of its own has nothing of `kind`, for the kinds whose data a
-/// host must send or that only run on a Mac. None for a kind the wire already feeds.
-pub fn lacks(kind: PaneKind) -> Option<&'static str> {
+/// Why a client with no source of its own has nothing of `kind`: a host that does not send it
+/// ([`yd_core::reduce::state::Wire::served`]), or a Mac-only kind. None when something feeds it.
+pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
     use PaneKind::*;
     let [host, editor, scripting] = LACKS;
+    let served = hub.model.wire.served.as_ref();
     match kind {
-        Files | Code | Changes | Terminal | Logs | Containers | Daemons | Web | Design | Report
-        | Remote | Vms | Assets => Some(host),
+        Files | Code | Changes | Logs | Containers | Daemons | Web | Design | Report | Remote
+        | Vms | Assets | Hosts => match served {
+            Some(served) if served.contains(&kind) => None,
+            _ => Some(host),
+        },
         LanguageServers | Debugger => Some(editor),
         Plugins | PluginKit | Script => Some(scripting),
-        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Hosts => None,
+        // A shell starts on the host from any session, so Terminal is never wanting.
+        Chat | Agents | Trace | Findings | IPython | Settings | Themes | Terminal => None,
     }
 }
 
@@ -93,6 +107,11 @@ pub fn lacks(kind: PaneKind) -> Option<&'static str> {
 /// and a kind a far client [`lacks`] has rows of its own, not only a pane to open.
 pub fn shows(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let tables = &hub.model.tables;
+    // A cell with no picture seats no pane by itself, but it is something the list can open.
+    let thread = yd_ui::shown::thread(hub, window);
+    if kind == PaneKind::IPython && thread.is_some_and(|t| t.transcript.cells().next().is_some()) {
+        return true;
+    }
     let fed = |feed| rows(tables.get(feed));
     let fed = match kind {
         PaneKind::Logs => fed(crate::logs::pane::FEED),

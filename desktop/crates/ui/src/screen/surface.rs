@@ -1,4 +1,4 @@
-//! The screen surface: [`Screen::push`] and [`Screen::push_png`] from any thread, [`surface`] draws
+//! The screen surface: [`Screen::push`] and [`Screen::push_picture`] from any thread, [`surface`] draws
 //! it and hands input to a callback, [`marks`] draws labelled boxes. It knows nothing of the page.
 
 use std::io::Cursor;
@@ -54,7 +54,7 @@ impl std::fmt::Display for BadPicture {
             BadPicture::Length { wanted, got } => {
                 write!(f, "a picture of {wanted} bytes came with {got}")
             }
-            BadPicture::Damaged(why) => write!(f, "the PNG did not read: {why}"),
+            BadPicture::Damaged(why) => write!(f, "the picture did not read: {why}"),
         }
     }
 }
@@ -87,9 +87,14 @@ impl Screen {
         Ok(())
     }
 
-    /// Decodes a PNG on the caller's thread, then pushes it as [`Screen::push`] does.
-    pub fn push_png(&self, png: &[u8]) -> Result<(), BadPicture> {
-        let frame = decode(png)?;
+    /// Decodes a frame that is a PNG or a JPEG, by its first bytes, on the caller's thread, then
+    /// pushes it as [`Screen::push`] does.
+    pub fn push_picture(&self, bytes: &[u8]) -> Result<(), BadPicture> {
+        let frame = if bytes.starts_with(&[0xFF, 0xD8]) {
+            decode_jpeg(bytes)?
+        } else {
+            decode(bytes)?
+        };
         self.push(frame.width, frame.height, frame.rgba)
     }
 
@@ -139,6 +144,36 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, BadPicture> {
         ColorType::GrayscaleAlpha => spread(drawn, |&[v, a]: &[u8; 2]| [v, v, v, a]),
         ColorType::Indexed => return Err(BadPicture::Damaged("a palette was left".to_owned())),
     };
+    Ok(Frame {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// Decodes one JPEG frame to RGBA. The header's size is checked against [`MAX_SIDE`] and
+/// [`MAX_PIXELS`] before any pixel is decoded, as a PNG's is.
+pub fn decode_jpeg(bytes: &[u8]) -> Result<Frame, BadPicture> {
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    let side = usize::try_from(MAX_SIDE).unwrap_or(usize::MAX);
+    let options = DecoderOptions::default()
+        .set_max_width(side)
+        .set_max_height(side)
+        .set_strict_mode(true)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    let damaged = |why: zune_jpeg::errors::DecodeErrors| BadPicture::Damaged(why.to_string());
+    decoder.decode_headers().map_err(damaged)?;
+    let info = decoder.info();
+    let (width, height) = info.map_or((0, 0), |info| {
+        (u32::from(info.width), u32::from(info.height))
+    });
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width == 0 || height == 0 || pixels > MAX_PIXELS {
+        return Err(BadPicture::Size { width, height });
+    }
+    let rgba = decoder.decode().map_err(damaged)?;
     Ok(Frame {
         width,
         height,

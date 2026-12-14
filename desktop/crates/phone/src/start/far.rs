@@ -3,6 +3,7 @@
 
 mod diff;
 mod host;
+mod page;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -10,14 +11,17 @@ mod walk;
 
 pub use terminal::{ATTACH_EVERY, ENDED_ROW, NEW_ROW, terminal};
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Component, Path};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, FeedStatus, SourceCmd};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
+use yd_core::feed::{
+    CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, WEB,
+};
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::pane::PaneKind;
@@ -25,8 +29,12 @@ use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending};
 use yd_core::wire::frame::Refusal;
-use yd_core::wire::request::{BRANCH_DIFF, BranchDiff, READ};
+use yd_core::wire::request::{
+    BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, READ,
+};
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
+use yd_sources::git::commits::{self, Commits, of_host};
+use yd_ui::screen::surface::Screen;
 
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
 /// pieces the model would see it in.
@@ -48,9 +56,22 @@ pub fn source(feed: FeedId) -> Option<Source> {
         CONTAINERS => Some(host::containers),
         DAEMONS => Some(host::daemons),
         LOGS => Some(host::logs),
+        FOLDERS => Some(folders),
+        feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
 }
+
+/// The panels the far sources fill, each with the feed it reads: Code reads through Files. A
+/// phone's All lists every other panel a host must send as one it lacks.
+pub const SERVED: [(PaneKind, FeedId); 6] = [
+    (PaneKind::Files, FILES),
+    (PaneKind::Code, FILES),
+    (PaneKind::Changes, CHANGES),
+    (PaneKind::Logs, LOGS),
+    (PaneKind::Containers, CONTAINERS),
+    (PaneKind::Daemons, DAEMONS),
+];
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
 pub const WATCHED: [(FeedId, PaneKind); 3] = [
@@ -65,6 +86,8 @@ pub struct Host {
     asker: Asker,
     name: String,
     session: Arc<Mutex<Option<ThreadId>>>,
+    /// The screen each page feed's frames are drawn to, named before its source starts.
+    screens: Arc<Mutex<HashMap<FeedId, Screen>>>,
 }
 
 impl Host {
@@ -74,7 +97,19 @@ impl Host {
             asker,
             name,
             session: Arc::default(),
+            screens: Arc::default(),
         }
+    }
+
+    /// Names the screen the page of `feed` is drawn to.
+    pub fn show(&self, feed: FeedId, screen: Screen) {
+        let mut screens = self.screens.lock().unwrap_or_else(PoisonError::into_inner);
+        screens.insert(feed, screen);
+    }
+
+    fn screen(&self, feed: FeedId) -> Option<Screen> {
+        let screens = self.screens.lock().unwrap_or_else(PoisonError::into_inner);
+        screens.get(&feed).cloned()
     }
 
     pub fn name(&self) -> &str {
@@ -119,6 +154,26 @@ fn failed(out: &FeedTx, why: &str) -> Result<(), Closed> {
     out.send(FeedEvent::Status(FeedStatus::Error(why.to_owned())))
 }
 
+/// JSON-RPC's "method not found".
+const UNKNOWN_METHOD: i64 = -32601;
+
+/// What a refused call means to a person: a host whose Yi predates the call says to update it,
+/// which the server's own "unknown method" does not.
+pub(super) fn plain(host: &Host, why: &Refusal) -> String {
+    match why {
+        Refusal::Server { code, .. } if *code == UNKNOWN_METHOD => {
+            let name = host.name();
+            format!("Yi on {name} {}", yd_ui::states::status::OLDER)
+        }
+        why => why.to_string(),
+    }
+}
+
+/// [`failed`] in [`plain`] words.
+fn refused(host: &Host, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+    failed(out, &plain(host, why))
+}
+
 /// The tree under the session's folder and the files asked for, as `fs` sends them. Asks that
 /// queued while the host was busy are taken as one: one walk however many refreshes waited.
 pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
@@ -153,7 +208,7 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
             match walk::walked(host, &session) {
                 Ok(rows) => tree = rows,
                 Err(why) => {
-                    failed(&out, &why.to_string())?;
+                    refused(host, &out, &why)?;
                     continue;
                 }
             }
@@ -177,6 +232,7 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
 /// them; read when the folder moves and on `Refresh`. Nothing is put back from here.
 pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let (mut root, mut mirror) = (None, Mirror::default());
+    let mut commits = Commits::default();
     while let Ok(first) = cmds.recv() {
         let mut read = false;
         for ask in std::iter::once(first).chain(cmds.try_iter()) {
@@ -184,10 +240,32 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 SourceCmd::Root(folder) => {
                     if moved(&mut root, folder) {
                         mirror.clear(&out)?;
+                        commits = Commits::default();
                         read = true;
                     }
                 }
                 SourceCmd::Refresh => read = true,
+                SourceCmd::Run(run) if run.command == COMMITS_MORE => {
+                    commits.pages = commits.pages.saturating_add(1);
+                    read = true;
+                }
+                SourceCmd::Run(run) if run.command == COMMIT_OPEN => {
+                    let (Some(sha), Some(session)) = (run.text, host.session()) else {
+                        continue;
+                    };
+                    let asked = host.call(&session, COMMITS, json!({"commit": sha}));
+                    let read_back = asked
+                        .ok()
+                        .map(serde_json::from_value::<Option<CommitsResult>>);
+                    if let Some(patch) = read_back
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|r| r.patch)
+                    {
+                        commits.patches.insert(sha, patch);
+                    }
+                    read = true;
+                }
                 SourceCmd::Revert { .. } => {
                     failed(
                         &out,
@@ -202,17 +280,102 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         };
         match host.call(&session, BRANCH_DIFF, json!({"worktree": true})) {
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
-                Ok(Some(answer)) => mirror.publish(&out, diff::rows(root, &answer))?,
+                Ok(Some(answer)) => {
+                    let mut rows = diff::rows(root, &answer);
+                    rows.extend(listed(host, &session, &commits));
+                    mirror.publish(&out, rows)?;
+                }
                 Ok(None) => {
                     mirror.clear(&out)?;
                     failed(&out, NO_BASE)?;
                 }
                 Err(why) => failed(&out, &format!("the host's branch diff did not read: {why}"))?,
             },
-            Err(why) => failed(&out, &why.to_string())?,
+            Err(why) => refused(host, &out, &why)?,
         }
     }
     Ok(())
+}
+
+/// The folder's commits, the pages asked for, as the host's `_yi/commits` lists them; none from
+/// a host that predates the call.
+fn listed(host: &Host, session: &ThreadId, commits: &Commits) -> Vec<Row> {
+    let (mut all, mut more) = (Vec::new(), false);
+    for page in 0..commits.pages {
+        let skip = page.saturating_mul(commits::PAGE);
+        let Ok(answer) = host.call(session, COMMITS, json!({"skip": skip})) else {
+            return Vec::new();
+        };
+        let Ok(Some(answer)) = serde_json::from_value::<Option<CommitsResult>>(answer) else {
+            return Vec::new();
+        };
+        all.extend(answer.commits.iter().map(of_host));
+        more = answer.more;
+        if !more {
+            break;
+        }
+    }
+    commits.rows(&all, more)
+}
+
+/// The folders in one folder of the host, its home for an empty path: New chat's browser, asked
+/// before any session exists, so no session names the call. Only the newest of queued asks is read.
+pub fn folders(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
+    while let Ok(first) = cmds.recv() {
+        let asks = std::iter::once(first).chain(cmds.try_iter());
+        let Some(at) = asks
+            .filter_map(|ask| match ask {
+                SourceCmd::Root(at) => Some(at),
+                _ => None,
+            })
+            .last()
+        else {
+            continue;
+        };
+        let asked = match at.to_str() {
+            Some("") | None => json!({}),
+            Some(path) => json!({"path": path}),
+        };
+        let answer = host.asker.send(yd_core::wire::request::FOLDERS, asked);
+        let listed = match answer.and_then(|pending| pending.wait(until())) {
+            Ok(answer) => answer,
+            Err(why) => {
+                // Incident: a daemon older than the call hands a call with no session to a
+                // session, and answers "unknown sessionId" where "unknown method" was meant.
+                let why = match why {
+                    Refusal::Server { message, .. } if message == "unknown sessionId" => {
+                        Refusal::Server {
+                            code: UNKNOWN_METHOD,
+                            message,
+                        }
+                    }
+                    why => why,
+                };
+                // The folder asked stays named, so a folder that cannot be read still has a way up.
+                let named = at.to_str().filter(|path| !path.is_empty());
+                let kept = named.map(|path| Row::new("at").text("path", path));
+                out.send(FeedEvent::Reset(kept.into_iter().collect()))?;
+                refused(host, &out, &why)?;
+                continue;
+            }
+        };
+        match serde_json::from_value::<FoldersResult>(listed) {
+            Ok(listed) => out.send(FeedEvent::Reset(listing(&listed)))?,
+            Err(why) => failed(&out, &format!("the host's folders did not read: {why}"))?,
+        }
+    }
+    Ok(())
+}
+
+/// The `at` row, the folder listed and how many the host left out, then `folder:<name>` rows.
+fn listing(listed: &FoldersResult) -> Vec<Row> {
+    let mut at = Row::new("at").text("path", &listed.path);
+    if let Some(more) = listed.more {
+        at = at.text("more", more.to_string());
+    }
+    let names = listed.folders.iter();
+    let rows = names.map(|name| Row::new(["folder:", name].concat()).text("name", name));
+    std::iter::once(at).chain(rows).collect()
 }
 
 /// `path` as an address the host's resolver reads, relative to the session's folder.

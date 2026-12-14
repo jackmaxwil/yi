@@ -7,17 +7,19 @@ use std::task::{Context, Poll};
 use serde_json::{Value, json};
 use tokio::io::ReadBuf;
 
+use spake2::{Ed25519Group, Group};
+
 use super::{
-    Arc, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, EPHEMERAL, FRAME,
-    HKDF_INFO_PSK, Instant, KeyFile, Mutex, NoiseKey, PairHello, Pairing, PairingCode, Path,
-    PoisonError, Served, Side, connect, derive, hex, host, key_path, pair, pairing_rendezvous,
-    write_private,
+    Arc, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Draws, DuplexStream, FIXED, FRAME,
+    Instant, KeyFile, Mutex, NoiseKey, PairHello, Pairing, PairingCode, Path, PoisonError, Served,
+    Side, Slot, connect, hex, host, key_path, pair, pairing_rendezvous, write_private,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Log = Arc<Mutex<Vec<(&'static str, Vec<u8>)>>>;
 
-const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v1-verdict.json");
+const FIXTURE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v4.json");
+const SQUARE: &str = include_str!("../../../types/tests/fixtures/pairing-channel-v5.json");
 
 /// A stream that remembers every write, tagged with the side that made it.
 struct Tee {
@@ -120,11 +122,56 @@ fn frames(log: &Log) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
+/// Sets one field of each side's fixed draws: `hosted` is false for the joiner, true for the host.
+fn fix(set: impl Fn(&mut Draws, bool)) {
+    FIXED.with(|pair| {
+        let mut both = pair.get();
+        for (draws, hosted) in both.iter_mut().zip([false, true]) {
+            set(draws, hosted);
+        }
+        pair.set(both);
+    });
+}
+
 fn set_ephemerals(doc: &Value, at: &str) -> Result<(), Box<dyn std::error::Error>> {
     let client = key(doc, &format!("{at}/clientEphemeral"))?.0;
     let host = key(doc, &format!("{at}/hostEphemeral"))?.0;
-    EPHEMERAL.with(|pair| pair.set([Some(client), Some(host)]));
+    fix(|draws, hosted| draws.ephemeral = Some(if hosted { host } else { client }));
     Ok(())
+}
+
+/// 64 random bytes in hex, read as two 32-byte halves.
+fn random64(doc: &Value, at: &str) -> Result<[u8; 64], Box<dyn std::error::Error>> {
+    let digits = text(doc, at)?;
+    let half = |range| {
+        digits
+            .get(range)
+            .ok_or(format!("{at} is not 128 hex digits"))
+    };
+    let (low, high) = (
+        NoiseKey::parse(half(0..64)?)?,
+        NoiseKey::parse(half(64..128)?)?,
+    );
+    let mut bytes = [0u8; 64];
+    for (slot, byte) in bytes.iter_mut().zip(low.0.iter().chain(high.0.iter())) {
+        *slot = *byte;
+    }
+    Ok(bytes)
+}
+
+fn set_spake(doc: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let joiner = random64(doc, "/pairing/clientSpakeRandom")?;
+    let host = random64(doc, "/pairing/hostSpakeRandom")?;
+    fix(|draws, hosted| draws.spake = Some(if hosted { host } else { joiner }));
+    Ok(())
+}
+
+/// A typed code as a person types it, or a square code's secret as its link carries it.
+fn fixture_code(doc: &Value) -> Result<PairingCode, Box<dyn std::error::Error>> {
+    Ok(match doc["link"].as_str() {
+        Some(link) => yi_types::pairing::PairLink::parse(link)?.code,
+        None => PairingCode::parse(text(doc, "/code")?)?,
+    })
 }
 
 /// Runs the pairing then the connect described by the fixture's inputs, and returns the frames
@@ -144,20 +191,20 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
         key(doc, "/client/public")?,
         key(doc, "/client/private")?,
     )?;
-    let code = PairingCode::parse(text(doc, "/code")?)?;
+    let code = fixture_code(doc)?;
     let (host_says, client_says) = (hello(doc, "/host/hello")?, hello(doc, "/client/hello")?);
 
     set_ephemerals(doc, "/pairing")?;
+    set_spake(doc)?;
     let pairing = Pairing::default();
-    *pairing.0.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((code.clone(), Instant::now()));
+    pairing.open(code.clone(), Instant::now());
     let log = Log::default();
     let (host_end, client_end) = tokio::io::duplex(FRAME);
     let (served, paired_with) = tokio::join!(
         host(
             tee("host", host_end, &log),
             &host_home,
-            &pairing,
+            Slot::Pair(&pairing, &code),
             &host_says
         ),
         pair(
@@ -179,7 +226,7 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
         host(
             tee("host", host_end, &log),
             &host_home,
-            &pairing,
+            Slot::Connect,
             &host_says
         ),
         connect(tee("client", client_end, &log), &client_home, &host_public),
@@ -204,20 +251,69 @@ async fn exchange(doc: &Value) -> Result<(Value, Value), Box<dyn std::error::Err
     Ok((pairing_frames, frames(&log)?))
 }
 
+/// A typed code's pairing (v4), then a square code's (v5), whose relay id hashes the whole secret.
 #[tokio::test]
 async fn the_recorded_pairing_and_connect_replay_byte_for_byte() -> TestResult {
+    for fixture in [FIXTURE, SQUARE] {
+        let doc: Value = serde_json::from_str(fixture)?;
+        let (pairing_frames, connect_frames) = exchange(&doc).await?;
+        assert_eq!(pairing_frames, doc["pairing"]["frames"]);
+        assert_eq!(connect_frames, doc["connect"]["frames"]);
+        assert_eq!(
+            pairing_rendezvous(&fixture_code(&doc)?)?,
+            text(&doc, "/pairing/rendezvous")?
+        );
+        assert_eq!(Ed25519Group::name(), text(&doc, "/labels/spake2Group")?);
+    }
+    Ok(())
+}
+
+/// Dies when the host answers a wrong code with a handshake message: with the pre-shared key at
+/// message 3, message 2 carried the host's long-lived key under keys a stranger held.
+#[tokio::test]
+async fn a_wrong_code_gets_its_verdict_and_no_handshake_message() -> TestResult {
     let doc: Value = serde_json::from_str(FIXTURE)?;
-    let (pairing_frames, connect_frames) = exchange(&doc).await?;
-    assert_eq!(pairing_frames, doc["pairing"]["frames"]);
-    assert_eq!(connect_frames, doc["connect"]["frames"]);
+    let host_home = super::tests::home("wrong-replay-host")?;
+    let client_home = super::tests::home("wrong-replay-client")?;
+    install(
+        &host_home,
+        Side::Daemon,
+        key(&doc, "/host/public")?,
+        key(&doc, "/host/private")?,
+    )?;
     let code = PairingCode::parse(text(&doc, "/code")?)?;
-    assert_eq!(
-        pairing_rendezvous(&code)?,
-        text(&doc, "/pairing/rendezvous")?
+    let wrong = PairingCode::parse("7K4M-2P9R")?;
+    set_ephemerals(&doc, "/pairing")?;
+    set_spake(&doc)?;
+    let pairing = Pairing::default();
+    pairing.open(code.clone(), Instant::now());
+    let (log, stranger) = (Log::default(), hello(&doc, "/client/hello")?);
+    let forge = hello(&doc, "/host/hello")?;
+    let (host_end, client_end) = tokio::io::duplex(FRAME);
+    let (served, paired_with) = tokio::join!(
+        host(
+            tee("host", host_end, &log),
+            &host_home,
+            Slot::Pair(&pairing, &code),
+            &forge
+        ),
+        pair(
+            tee("client", client_end, &log),
+            &client_home,
+            &wrong,
+            &stranger
+        ),
     );
-    assert_eq!(
-        hex(&derive(&code, HKDF_INFO_PSK)?),
-        text(&doc, "/pairing/psk")?
-    );
+    assert!(served.is_err() && paired_with.is_err());
+    let said: Vec<String> = frames(&log)?
+        .as_array()
+        .ok_or("no frames")?
+        .iter()
+        .filter(|frame| frame["from"] == "host")
+        .filter_map(|frame| frame["hex"].as_str().map(str::to_owned))
+        .collect();
+    let verdict = hex(&[b"\x01".as_slice(), b"the code did not match; 2 tries left"].concat());
+    assert_eq!(said.len(), 3, "the host sent {said:?}");
+    assert_eq!(said.get(2), Some(&verdict), "the host sent {said:?}");
     Ok(())
 }

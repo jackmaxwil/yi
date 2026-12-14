@@ -10,6 +10,7 @@ use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
 use yd_core::tokens::Tokens;
+use yd_ui::grid_view::view::narrow;
 use yd_ui::kit::bars::{footer, header, lead};
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::gallery;
@@ -202,6 +203,7 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: theme.file.name.clone(),
         address: Address::new(Kind::Theme, id).ok()?,
         excerpt: Some(theme.file.note.clone()),
+        image: None,
     })
 }
 
@@ -210,13 +212,21 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let fallback = Library::default();
     let library = pane.hub.panes.get::<Library>(None).unwrap_or(&fallback);
     let tokens = pane.tokens();
-    row()
+    // A phone's window has room for the gallery alone: a press picks, the editor is the Mac's.
+    let window = pane.hub.model.grid.home_of(pane.pane);
+    let narrow = window.is_some_and(|window| narrow::of(pane.hub, window).is_some());
+    let list = list(pane, &key, library, tokens);
+    let body = row()
         .key(key.clone())
         .w_full()
         .h_full()
-        .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
-        .child(list(pane, &key, library, tokens))
-        .child(editor::view(pane, cx, &key, library))
+        .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)));
+    match narrow {
+        true => body.child(list.w_full()),
+        false => body
+            .child(list)
+            .child(editor::view(pane, cx, &key, library)),
+    }
 }
 
 fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El {

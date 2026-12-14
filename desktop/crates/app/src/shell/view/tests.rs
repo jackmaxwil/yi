@@ -47,6 +47,7 @@ mod peek;
 mod phone;
 mod pinned;
 mod places;
+mod plus;
 mod pointed;
 mod project;
 mod replay;

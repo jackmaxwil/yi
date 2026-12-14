@@ -12,7 +12,7 @@ use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
 use yd_ui::term::view::state::{Shells, Tab};
 use yd_ui::win::{Hub, Win};
 
-use super::{ASK, DEF, agent_tab, heredoc, mockup};
+use super::{ASK, DEF, agent_tab, heredoc, missing, mockup};
 
 static DEFS: &[&PaneDef] = &[&DEF];
 
@@ -196,6 +196,48 @@ fn a_new_shell_opens_and_closing_it_hangs_it_up() -> Result<(), Box<dyn Error>> 
         sent.borrow()
     );
     assert_ne!(tabs(&rt)?.1, Tab::Shell(second));
+    Ok(())
+}
+
+/// Dies with a failed shell pointing at a + a phone does not draw: its own button starts
+/// another in its place and hangs the failed one up.
+#[test]
+fn a_shell_that_could_not_start_has_a_button_that_starts_another() -> Result<(), Box<dyn Error>> {
+    let (mut rt, sent) = scene(missing)?;
+    let said = texts(&rt.elements());
+    assert!(
+        said.iter().all(|words| !words.contains('+')),
+        "words name a + : {said:?}"
+    );
+    let failed = |rt: &Runtime<Win>| -> Result<Tab, Box<dyn Error>> {
+        let hub = rt.state.hub.try_borrow()?;
+        let shells = hub
+            .panes
+            .get::<Shells>(Some(SCENE_PANE))
+            .ok_or("no shells")?;
+        Ok(shells.active)
+    };
+    let before = failed(&rt)?;
+    let again = rt.elements().into_iter();
+    let mut again = again.filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(".again")));
+    let [x, y, w, h] = again.next_back().ok_or("no button to start another")?.rect;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let hub = rt.state.hub.try_borrow()?;
+    let shells = hub
+        .panes
+        .get::<Shells>(Some(SCENE_PANE))
+        .ok_or("no shells")?;
+    assert_eq!(shells.tabs.len(), 1, "the failed shell's tab went");
+    assert_ne!(shells.active, before, "a new shell shows");
+    assert!(
+        sent.borrow().contains(&SourceCmd::Close),
+        "{:?}",
+        sent.borrow()
+    );
     Ok(())
 }
 

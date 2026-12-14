@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod edits;
 mod lines;
 mod merge;
 mod scenes;
@@ -39,6 +40,14 @@ pub const FEED: FeedId = yd_core::feed::CHANGES;
 /// line of its file, a file's header (`.row.<path>`) the file.
 fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
     let (_, row) = key.split_once(".row.")?;
+    // An unkeyed part inside a row, `<row>/#n`, is no thing: the row one key up is.
+    if row.contains("/#") {
+        return None;
+    }
+    let commit = row
+        .strip_prefix("commit:")
+        .and_then(|row| Some(row.split_once(':')?.1));
+    let row = commit.or_else(|| row.strip_prefix("edit:")).unwrap_or(row);
     let line = row.rsplit_once(".L").and_then(|(at, n)| {
         let number = n.parse::<u32>().ok().filter(|n| *n > 0)?;
         let mut parts = at.rsplitn(3, ':');
@@ -102,6 +111,50 @@ pub struct State {
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
     pub merge: Option<(Option<ThreadId>, merge::Merge)>,
+    /// The commit whose diff is open under it, by its hash.
+    pub commit: Option<String>,
+}
+
+use yd_core::feed::Commit;
+
+/// The commits made since `since` (unix seconds), newest first, and whether older ones made
+/// since may remain: the source lists from the newest, so one listed before `since` ends them.
+pub fn commits(table: Option<&Table>, since: u64) -> (Vec<Commit>, bool) {
+    let rows = table
+        .into_iter()
+        .flat_map(|t| (0..t.len()).filter_map(|i| t.get(i)));
+    let (mut listed, mut more) = (Vec::new(), false);
+    for row in rows {
+        if row.id.as_str() == "commits" {
+            more = matches!(row.get("more"), Some(yd_core::row::Value::Flag(true)));
+        }
+        let Some(sha) = row.id.as_str().strip_prefix("commit:") else {
+            continue;
+        };
+        let number = |field| row.words(field).and_then(|n| n.parse().ok()).unwrap_or(0);
+        listed.push(Commit {
+            sha: sha.to_owned(),
+            subject: row.words("subject").unwrap_or_default().to_owned(),
+            at: number("at"),
+            files: usize::try_from(number("files")).unwrap_or(0),
+            patch: row.words("patch").map(str::to_owned),
+        });
+    }
+    listed.sort_by_key(|commit| std::cmp::Reverse(commit.at));
+    let all = listed.len();
+    listed.retain(|commit| commit.at >= since);
+    let more = more && listed.len() == all;
+    (listed, more)
+}
+
+/// When the chat began, in unix seconds: its UUIDv7 id's time, else its first message kept.
+fn born(thread: &yd_core::reduce::threads::Thread) -> u64 {
+    let hex: String = thread.id.as_str().chars().filter(|c| *c != '-').collect();
+    let v7 = hex.get(12..13) == Some("7");
+    let id = hex.get(..12).filter(|_| v7);
+    let ms = id.and_then(|h| u64::from_str_radix(h, 16).ok());
+    let first = || thread.transcript.messages.first().map(|m| m.at.0);
+    ms.or_else(first).map_or(0, |ms| ms / 1000)
 }
 
 /// One changed file: its path, status letter, counts and parsed diff.
@@ -112,6 +165,22 @@ pub struct File {
     pub added: String,
     pub removed: String,
     pub diff: Option<FileDiff>,
+    /// The tree a chat's edit landed in, when it is not the chat's own folder.
+    pub folder: Option<String>,
+}
+
+impl File {
+    /// A file of a commit's patch, as git counts it.
+    fn of(diff: FileDiff) -> File {
+        File {
+            path: diff.path().to_owned(),
+            status: String::new(),
+            added: diff.additions().to_string(),
+            removed: diff.deletions().to_string(),
+            diff: Some(diff),
+            folder: None,
+        }
+    }
 }
 
 /// The changed files in the order the feed sent them.
@@ -131,6 +200,7 @@ pub fn files(table: Option<&Table>) -> Vec<File> {
             added: cell("added"),
             removed: cell("removed"),
             diff,
+            folder: None,
         })
     })
     .collect()
@@ -199,8 +269,25 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
     let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
-    let files = files(table);
-    if files.is_empty() {
+    let ours = pane.thread().map(edits::edits).unwrap_or_default();
+    let (commits, more) = commits(table, pane.thread().map_or(0, born));
+    let open = state.commit.as_ref();
+    let open = open.and_then(|sha| commits.iter().position(|c| &c.sha == sha));
+    let patch = open.and_then(|c| commits.get(c)?.patch.as_deref());
+    let opened: Vec<File> = patch
+        .map(parse)
+        .unwrap_or_default()
+        .into_iter()
+        .map(File::of)
+        .collect();
+    let parts = lines::Parts {
+        ours: ours.len(),
+        commits: commits.len(),
+        open: open.map(|c| (c, opened.len())),
+        more,
+    };
+    let files: Vec<File> = ours.into_iter().chain(opened).chain(files(table)).collect();
+    if files.is_empty() && commits.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
         return match said {
@@ -256,7 +343,7 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
         .children(said)
-        .child(body(tokens, &key, pane.pane, files, state))
+        .child(body(pane, &key, (files, parts), (commits, state)))
 }
 
 fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) -> El {
@@ -291,9 +378,16 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         })
 }
 
-/// Every file's header, lines and comments on one list of virtual rows.
-fn body(tokens: &Tokens, key: &str, pane: PaneId, files: Vec<File>, state: &State) -> El {
-    let items = lines::items(&files, state);
+/// Every file's header, lines and comments on one list of virtual rows, in the sections `parts`
+/// counts: the chat's own edits, its commits, then what is uncommitted.
+fn body(
+    pane: &PaneCx<'_>,
+    key: &str,
+    (files, parts): (Vec<File>, lines::Parts),
+    (commits, state): (Vec<Commit>, &State),
+) -> El {
+    let (tokens, now) = (pane.tokens(), pane.model().now);
+    let items = lines::items(&files, state, &parts);
     let mut version = DefaultHasher::new();
     (&items, &state.draft, &state.confirm).hash(&mut version);
     for comment in &state.comments {
@@ -302,11 +396,16 @@ fn body(tokens: &Tokens, key: &str, pane: PaneId, files: Vec<File>, state: &Stat
     let draw = Rc::new(Draw {
         tokens: tokens.clone(),
         key: key.to_owned(),
-        pane,
+        pane: pane.pane,
         files,
         items,
         comments: state.comments.clone(),
         draft: state.draft.clone(),
+        fixed: parts.fixed(),
+        ours: parts.ours,
+        open: state.commit.clone().unwrap_or_default(),
+        commits,
+        now,
     });
     let (keyed, built) = (draw.clone(), draw.clone());
     let stack = col()

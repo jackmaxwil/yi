@@ -21,7 +21,14 @@ TIMEOUT = 120
 WHOLE = {"shell/everything": "1"}
 # The scenes drawn at a phone's size, not the default window's.
 PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
+# The iPhone 17 Pro the owner read real sessions on.
+PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
+SIZES |= {f"shell/{name}": "402x874" for name in PRO}
+# An iPad's window a point under the grid's floor, and at its full width.
+# The owner's iPhone 17 Pro, where the composer's row ran out of room.
+SIZES |= {"shell/narrow-composer": "402x874"}
+SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 
 
 def run(cmd):

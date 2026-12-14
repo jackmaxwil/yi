@@ -32,7 +32,7 @@ pub fn clean(text: &str) -> Option<String> {
     let line: String =
         crate::title::first_line(text, &['-', '*', '>', ' '], &['"', '\'', '`', ' '])?
             .chars()
-            .filter(|&ch| !crate::title::invisible(ch) && !ch.is_control())
+            .filter(|&ch| crate::title::shown(ch))
             .collect();
     let line = line.trim();
     let none = line.is_empty()

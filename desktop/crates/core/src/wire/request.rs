@@ -85,6 +85,7 @@ pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";
 pub const EXT_ACT: &str = "_yi/ext_act";
 pub const LOCAL: &str = "_yi/local";
+pub const PAIR_CODE: &str = "_yi/pair_code";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
 pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
@@ -94,6 +95,16 @@ pub const REWRITE: &str = "_yi/rewrite";
 pub const READ: &str = yi_types::acp_method::READ_METHOD;
 /// A session's committed branch against its base: the files, their counts and the patch.
 pub const BRANCH_DIFF: &str = "_yi/branch_diff";
+/// A browser page on the host for this paired device: open it, send it input, close it.
+pub const PAGE_OPEN: &str = yi_types::acp_page::PAGE_OPEN_METHOD;
+pub const PAGE_INPUT: &str = yi_types::acp_page::PAGE_INPUT_METHOD;
+pub const PAGE_CLOSE: &str = yi_types::acp_page::PAGE_CLOSE_METHOD;
+/// The notification a host page's frames, addresses and end come in.
+pub const PAGE: &str = yi_types::acp_page::PAGE_METHOD;
+pub use yi_types::acp_page::MAX_HTML;
+/// A session folder's commits a page at a time, or one's patch.
+pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
+pub use yi_types::lane::CommitsResult;
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
 pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
 pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;
@@ -103,6 +114,8 @@ pub const PTY: &str = yi_types::acp_pty::PTY_METHOD;
 /// What the refusal of an open says when the host no longer runs that shell.
 pub const PTY_ENDED: &str = yi_types::acp_pty::PTY_ENDED;
 pub use yi_types::lane::BranchDiff;
+pub const FOLDERS: &str = yi_types::workspace::FOLDERS_METHOD;
+pub use yi_types::workspace::FoldersResult;
 
 pub fn new_thread(cwd: &str) -> Value {
     json!({"cwd": cwd, "mcpServers": [], "_meta": {"yi": {"shows": true}}})

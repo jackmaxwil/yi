@@ -88,6 +88,7 @@ pub fn thing(path: &str, doc: &Doc, lines: Lines) -> Option<Thing> {
         label: format!("{name}:{range}"),
         address: Address::new(Kind::Lines, path).ok()?.part(part),
         excerpt: (!excerpt.is_empty()).then_some(excerpt),
+        image: None,
     })
 }
 

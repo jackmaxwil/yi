@@ -15,7 +15,7 @@ use yd_sources::docker;
 use yd_sources::launchd;
 use yd_sources::logs::{line_row, whole_lines};
 
-use super::{Host, failed, paged};
+use super::{Host, failed, paged, plain};
 
 /// Bytes of the worker's log asked for in one page.
 pub const PAGE: u64 = 64 * 1024;
@@ -70,9 +70,9 @@ fn said(row: &str) -> &str {
 struct Recover(bool);
 
 impl Recover {
-    fn failed(&mut self, out: &FeedTx, why: &Refusal) -> Result<(), Closed> {
+    fn failed(&mut self, out: &FeedTx, why: String) -> Result<(), Closed> {
         self.0 = true;
-        failed(out, &why.to_string())
+        failed(out, &why)
     }
 
     fn good(&mut self, out: &FeedTx) -> Result<(), Closed> {
@@ -140,7 +140,7 @@ pub fn containers(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result
                 sent.publish(&out, rows.collect(), &said)?;
             }
             Err(why) => {
-                sent.1.failed(&out, &why)?;
+                sent.1.failed(&out, plain(host, &why))?;
             }
         }
     }
@@ -165,7 +165,7 @@ pub fn daemons(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                 sent.publish(&out, services(&lines), &said)?;
             }
             Err(why) => {
-                sent.1.failed(&out, &why)?;
+                sent.1.failed(&out, plain(host, &why))?;
             }
         }
     }
@@ -278,14 +278,15 @@ pub fn logs(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
                 for _ in 0..PAGES {
                     let answer = match host.call(&session, READ, follow.ask()) {
                         Ok(answer) => answer,
-                        Err(Refusal::Server { message, .. }) => {
+                        Err(why @ Refusal::Server { .. }) => {
+                            let message = plain(host, &why);
                             if told.replace(message.clone()).as_ref() != Some(&message) {
                                 lines.push(format!("[…] the worker log cannot be read: {message}"));
                             }
                             break;
                         }
                         Err(why) => {
-                            recover.failed(&out, &why)?;
+                            recover.failed(&out, plain(host, &why))?;
                             break;
                         }
                     };

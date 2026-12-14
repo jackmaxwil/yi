@@ -52,6 +52,7 @@ pub(crate) fn image_pasted(hub: &mut Hub) {
         label,
         address,
         excerpt: None,
+        image: None,
     };
     let _ = yd_core::msg::step(
         &mut hub.model,

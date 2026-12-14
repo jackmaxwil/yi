@@ -920,6 +920,9 @@ daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigterm_
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigterm_settles_a_worker_with_an_ask_open`
 daemon (ACP-router supervisor + worker/root) | `serve_signals::a_second_sigint_stops_a_settling_daemon_at_once` (T2)
 daemon (ACP-router supervisor + worker/root) | `acp_protocol::a_sigint_settles_a_worker_with_an_ask_open`
+ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
+pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
+pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_right_code_pins_each_sides_key_on_the_other`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::a_wrong_code_pins_nothing_on_either_side`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::an_expired_code_is_refused_with_its_reason`
@@ -931,12 +934,31 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_co
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting_host_is_displaced_by_the_daemons_next_wait`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::a_message_two_that_opens_with_the_refusal_byte_still_pairs`
+daemon (ACP-router supervisor + worker/root) | `pair::tests::openers_that_send_nothing_spend_no_try`
+daemon (ACP-router supervisor + worker/root) | `pair::replay::a_wrong_code_gets_its_verdict_and_no_handshake_message`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
+daemon (ACP-router supervisor + worker/root) | `daemon::page::tests::a_page_verb_is_stamped_with_its_own_sender_whatever_it_claims` (T0)
+ACP v2 server | `page_host::tests::a_tap_on_a_flat_page_is_answered_over_a_held_link` (T2)
+ACP v2 server | `page_host::tests::a_tap_on_a_photo_page_is_answered_over_a_held_link` (T2)
+ACP v2 server | `page_host::tests::a_walled_address_inside_an_allowed_page_is_never_asked_for` (T2)
+ACP v2 server | `acp_protocol::a_host_page_is_served_on_stdio_to_the_client_on_the_pipe` (T2)
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::turns_inside_the_delay_are_one_post_carrying_the_sessions_name`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_session_seen_at_second_nineteen_is_not_pushed`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::an_unpaired_device_gets_no_post`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_watched_or_answered_session_is_not_pushed`
+daemon (ACP-router supervisor + worker/root) | `daemon::push::tests::a_silent_gateway_never_holds_the_daemon_and_one_post_is_in_flight`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_phone_is_pushed_once_when_a_session_nobody_watches_finishes` (T2)
 ACP v2 server | `acp_protocol::a_far_client_reads_a_file_and_a_folder_through_the_worker`
 pure loop + event enum | `provider_stream::an_in_flight_budget_402_waits_and_is_retried_up_to_the_cap`
 pure loop + event enum | `openrouter::a_mid_stream_402_keeps_its_metadata`
 final answer (`answer`) | `journeys::a_plain_text_correction_records_one_candidate_and_one_revision` (T2)
 ACP v2 server | `acp_protocol::a_far_client_reads_the_hosts_worker_log_by_address`
+daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_square_ends_the_typed_codes_wait_and_pairs_under_its_own_link`
+daemon (ACP-router supervisor + worker/root) | `host_pair::a_paired_device_cannot_open_an_app_and_unpair_cuts_its_live_connection`
 MCP CLI | `mcp_cli::prompt_get_maps_positionals_and_named_arguments_and_validates_required_ones` (T0)
 MCP CLI | `client::tests::positionals_fill_declared_arguments_in_order` (T0)
 MCP CLI | `client::tests::a_named_argument_wins_and_a_missing_required_one_is_an_error` (T0)
@@ -945,8 +967,23 @@ TUI | `session::run::tests::a_normal_prompt_clears_an_mcp_tail` (T0)
 TUI | `input::tests::a_server_prompt_line_is_a_command` (T0)
 TUI | `input::tests::an_escaped_server_prompt_is_sent_as_a_prompt` (T0)
 TUI | `input::tests::a_path_or_a_second_colon_is_not_a_server_prompt` (T0)
+ACP v2 server | `page_host::tests::a_page_that_does_not_pack_turns_to_jpeg_until_its_next_page_view` (T0)
+desktop app | `desktop/crates/core/src/reduce/orb/tests.rs` (T0: the orb's state at points of real wire recordings, run by `just check` inside `desktop/`)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_command_sent_to_a_terminal_runs_in_the_sessions_folder_on_the_host` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_dropped_link_leaves_the_shell_running_and_the_next_attach_resumes_its_output` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_connection_not_attached_to_a_session_is_refused_a_terminal_on_it` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_devices_shell_is_picked_up_on_the_hosts_socket_and_outlives_the_devices_unpairing` (T2)
 daemon (ACP-router supervisor + worker/root) | `serve_pty::a_stopped_daemon_leaves_no_shell_behind` (T2)
+todo tool + loop coupling | `plan_panel::a_dropped_step_is_never_drawn` (T0)
+daemon (ACP-router supervisor + worker/root) | `serve_daemon::slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served` (T2)
+console sidebar | `drive::the_palettes_pin_key_pins_the_picked_session_and_marks_it` (T0)
+TUI | `slash::tests::a_pinned_session_heads_the_listing_with_its_mark` (T0)
+desktop app | `pinned::the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::touch::an_orb_the_keyboard_hides_asks_for_no_frames` (T0, `just check` inside `desktop/`)
+desktop app | `shell::view::tests::phone::all_lists_as_missing_only_what_the_host_does_not_serve` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_long_press_on_a_project_header_opens_its_menu_and_does_not_fold_it` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::far::a_fresh_phone_browses_the_hosts_folders_and_picks_one` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown` (T0, `just check` inside `desktop/`)
+desktop app | `changes::pane::tests::changes_lead_with_what_the_chat_itself_edited` (T0, `just check` inside `desktop/`)
+desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted` (T0, `just check` inside `desktop/`)

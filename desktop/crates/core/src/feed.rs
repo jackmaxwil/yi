@@ -15,6 +15,17 @@ use crate::row::{Row, Rows, Value};
 pub const FILES: FeedId = FeedId::new("files");
 /// The working folder's branch and uncommitted changes; the `git` source fills it.
 pub const CHANGES: FeedId = FeedId::new("changes");
+/// A commit a Changes source lists: its subject, unix seconds, file count and, once opened, its
+/// patch.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub at: u64,
+    pub files: usize,
+    pub patch: Option<String>,
+}
+
 /// A shell on a PTY; each terminal tab is one instance.
 pub const TERMINAL: FeedId = FeedId::new("terminal");
 /// The code viewer's open files, one row each; `code.open` fills it, no source does.
@@ -28,6 +39,8 @@ pub const DEBUGGER: FeedId = FeedId::new("debugger");
 pub const CONTAINERS: FeedId = FeedId::new("containers");
 /// Machines boxes run on, and the boxes on each; the `hosts` source fills it.
 pub const HOSTS: FeedId = FeedId::new("hosts");
+/// The folders in one folder of a far host, New chat's browser; a phone's far source fills it.
+pub const FOLDERS: FeedId = FeedId::new("folders");
 /// Services on this Mac; the `launchd` source fills it.
 pub const DAEMONS: FeedId = FeedId::new("daemons");
 /// Pages of the built-in browser; the `browser` source fills it.

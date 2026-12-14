@@ -35,7 +35,6 @@ fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Chec
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
-    phone.press("shell.new")?;
     assert!(has(&phone, HOST_FOLDER), "a field for a folder on the host");
     assert!(!has(&phone, PROJECT), "no folder is known, so no chip");
 
@@ -76,8 +75,9 @@ fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Chec
         Some("Another folder on studio…"),
         "the phone's own Files app is not offered as the host's folders"
     );
-    phone.runtime.resolve_popup(None)?;
-    phone.frame();
+    // The phone draws its menus in the window: a press off the menu dismisses it.
+    phone.press("window.popup-scrim")?;
+    assert!(!has(&phone, "window.popup-menu"), "the menu went");
 
     phone.press(".composer.send")?;
     phone.until("the session is made", |model| {
@@ -103,11 +103,11 @@ fn slash_new_in_a_thread_opens_new_chat_not_the_list() -> Check {
     }
     assert!(has(&phone, "new-chat.composer.input"), "New chat shows");
     assert!(
-        !has(&phone, "phone.list"),
+        !has(&phone, "narrow.threads"),
         "the list does not take its place"
     );
     phone.press("phone.back")?;
-    assert!(has(&phone, "phone.list"), "back is the list");
+    assert!(has(&phone, "narrow.threads"), "back is the list");
     Ok(())
 }
 
@@ -118,16 +118,146 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
     phone.until("the host answers", |model| {
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
-    phone.press("shell.new")?;
     phone.press(".composer.input")?;
     phone.runtime.key(KeyEvent::from(Key::Escape));
     phone.frame();
     phone.frame();
     assert!(!has(&phone, "new-chat.composer.input"), "Esc left New chat");
-    phone.rect("phone.back")?;
-    phone.press("phone.back")?;
-    assert!(has(&phone, "phone.list"), "back is the list");
+    phone.rect("narrow.back")?;
+    phone.press("narrow.back")?;
+    assert!(has(&phone, "narrow.threads"), "back is the list");
     phone.press("shell.new")?;
     assert!(has(&phone, "new-chat.composer.input"), "New opens it again");
+    Ok(())
+}
+
+/// Dies with "Choose a folder…" on a phone joined to its own Mac, which sent a phone folder as
+/// the session's `cwd`, or the Mac's projects dropped: the Mac's folders are a far host's.
+#[test]
+fn a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    phone.press("narrow.back")?;
+    phone.press("shell.new")?;
+    phone.press(PROJECT)?;
+    let menu = phone
+        .runtime
+        .popup_menu()
+        .ok_or("the chip opened no menu")?;
+    let ids: Vec<&str> = menu
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) => Some(item.id()),
+            _ => None,
+        })
+        .collect();
+    assert!(ids.contains(&"$PROJECT"), "the host's project: {ids:?}");
+    let last = menu.find(CHOOSE).map(|item| item.title().to_owned());
+    assert_eq!(last.as_deref(), Some("Another folder on this Mac…"));
+    phone.runtime.resolve_popup(Some(CHOOSE))?;
+    phone.frame();
+    assert!(has(&phone, HOST_FOLDER), "a field for a folder on the Mac");
+    Ok(())
+}
+
+const FOLDERS: &str = include_str!("../../../../../fixtures/wire/far-folders.jsonl");
+
+/// The text a key's element shows, when it is drawn.
+fn said(phone: &Phone, end: &str) -> Option<String> {
+    let shown = phone.runtime.elements();
+    let found = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
+    found.and_then(|e| e.text.clone())
+}
+
+/// Dies with a phone that can reach a folder on its host only by typing the path: before any
+/// session exists it lists the host's home, opens a folder, goes back up and picks it.
+#[test]
+fn a_fresh_phone_browses_the_hosts_folders_and_picks_one() -> Check {
+    let mut phone = Phone::start_on(FOLDERS, Some(HOST))?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press(yd_panes::new_chat::browse::OPEN)?;
+    let listed = |name: &'static str| {
+        move |model: &Model| {
+            let table = model.tables.get(yd_core::feed::FOLDERS);
+            let at = table.and_then(|t| t.find(&yd_core::ids::RowId::new("at")));
+            at.and_then(|row| row.words("path")) == Some(name)
+        }
+    };
+    phone.until("the home is listed", listed("$HOME"))?;
+    assert_eq!(
+        said(&phone, "browse.folder.0.name").as_deref(),
+        Some("Documents")
+    );
+    assert_eq!(said(&phone, "browse.folder.1.name").as_deref(), Some("src"));
+    phone.press("browse.folder.1")?;
+    phone.until("src is listed", listed("$HOME/src"))?;
+    assert_eq!(
+        said(&phone, "browse.folder.0.name").as_deref(),
+        Some("atlas-api")
+    );
+    assert_eq!(
+        said(&phone, "browse.folder.1.name").as_deref(),
+        Some("Écoles")
+    );
+    phone.press("browse.up")?;
+    phone.until("the home again", listed("$HOME"))?;
+    phone.press("browse.use")?;
+    assert!(!has(&phone, "new-chat.browse"), "a pick closes the browser");
+    let kept = phone
+        .runtime
+        .state
+        .hub
+        .try_borrow()?
+        .model
+        .settings
+        .projects();
+    assert_eq!(kept, ["$HOME"], "the folder picked is New chat's");
+    Ok(())
+}
+
+/// Dies with a folder that cannot be read leaving the browser with no way up: its error shows
+/// under its name with the back row, and nothing to use. The recording's fourth answer is a refusal.
+#[test]
+fn a_folder_that_cannot_be_read_keeps_the_way_up() -> Check {
+    let mut phone = Phone::start_on(FOLDERS, Some(HOST))?;
+    phone.until("the host answers", |model| {
+        matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
+    })?;
+    phone.press(yd_panes::new_chat::browse::OPEN)?;
+    let at = |model: &Model| {
+        let table = model.tables.get(yd_core::feed::FOLDERS);
+        let row = table.and_then(|t| t.find(&yd_core::ids::RowId::new("at")));
+        row.and_then(|row| row.words("path")).map(str::to_owned)
+    };
+    phone.until("the home", |model| at(model).as_deref() == Some("$HOME"))?;
+    phone.press("browse.folder.1")?;
+    phone.until("src", |model| at(model).as_deref() == Some("$HOME/src"))?;
+    phone.press("browse.up")?;
+    phone.until("the home again", |model| {
+        at(model).as_deref() == Some("$HOME")
+    })?;
+    phone.press("browse.folder.1")?;
+    phone.until("the refusal", |model| {
+        let table = model.tables.get(yd_core::feed::FOLDERS);
+        matches!(
+            table.map(|t| t.status()),
+            Some(yd_core::feed::FeedStatus::Error(_))
+        )
+    })?;
+    let why = said(&phone, "browse.said").unwrap_or_default();
+    assert!(
+        why.contains("$HOME/gone: No such file or directory"),
+        "{why}"
+    );
+    assert_eq!(said(&phone, "browse.up.name").as_deref(), Some("$HOME"));
+    assert!(
+        !has(&phone, "browse.use"),
+        "an unread folder is not offered"
+    );
     Ok(())
 }

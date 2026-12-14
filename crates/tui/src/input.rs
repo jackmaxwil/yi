@@ -607,7 +607,7 @@ pub(crate) fn handle_slash(
             Err(reason) => app.commit_cell(&Cell::Notice { text: reason }),
         },
         "advisor" | "plan" | "goal" | "permissions" | "sessions" | "heartbeat" | "watch"
-        | "todo" => {
+        | "todo" | "pin" => {
             app.pending_command = Some(if args.is_empty() {
                 command.to_owned()
             } else {

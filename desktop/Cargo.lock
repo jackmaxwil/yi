@@ -50,7 +50,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.27.2"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -81,7 +81,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.2"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -96,6 +96,41 @@ name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
+name = "aead"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
+dependencies = [
+ "crypto-common",
+ "generic-array",
+]
+
+[[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "ctr",
+ "ghash",
+ "subtle",
+]
 
 [[package]]
 name = "ahash"
@@ -414,6 +449,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "blake3"
 version = "1.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -576,6 +620,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chacha20"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
+dependencies = [
+ "aead",
+ "chacha20",
+ "cipher",
+ "poly1305",
+ "zeroize",
+]
+
+[[package]]
+name = "cipher"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+dependencies = [
+ "crypto-common",
+ "inout",
+ "zeroize",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -592,7 +671,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.1.14",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -741,7 +820,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
+ "rand_core",
  "typenum",
+]
+
+[[package]]
+name = "ctr"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]
@@ -749,6 +838,33 @@ name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
+
+[[package]]
+name = "curve25519-dalek"
+version = "4.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "curve25519-dalek-derive",
+ "fiat-crypto",
+ "rand_core",
+ "rustc_version",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "data-url"
@@ -764,6 +880,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -929,6 +1046,12 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "fiat-crypto"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "find-msvc-tools"
@@ -1115,6 +1238,17 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "wasi",
+]
+
+[[package]]
+name = "getrandom"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
@@ -1134,6 +1268,16 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+]
+
+[[package]]
+name = "ghash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
+dependencies = [
+ "opaque-debug",
+ "polyval",
 ]
 
 [[package]]
@@ -1257,6 +1401,24 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "icu_collections"
@@ -1461,6 +1623,15 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "inout"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+dependencies = [
+ "generic-array",
 ]
 
 [[package]]
@@ -2268,6 +2439,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "opaque-debug"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2595,7 +2772,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.12.0"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "fontique",
  "harfrust",
@@ -2760,12 +2937,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc6355899e1c9462875b6757c79f3caa011a1fdae12bbb1a2e72dd1f234f8336"
 
 [[package]]
+name = "poly1305"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash",
+]
+
+[[package]]
 name = "polycool"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
 dependencies = [
  "arrayvec",
+]
+
+[[package]]
+name = "polyval"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash",
 ]
 
 [[package]]
@@ -2917,6 +3117,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
+name = "rand_core"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+dependencies = [
+ "getrandom 0.2.17",
+]
+
+[[package]]
 name = "range-alloc"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3052,7 +3261,7 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -3126,7 +3335,7 @@ dependencies = [
 [[package]]
 name = "rune-core"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "js-sys",
  "libc",
@@ -3145,7 +3354,7 @@ dependencies = [
 [[package]]
 name = "rune-edit"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "js-sys",
  "parley",
@@ -3159,7 +3368,7 @@ dependencies = [
 [[package]]
 name = "rune-gpu"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3187,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "rune-headless"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "rune",
 ]
@@ -3195,7 +3404,7 @@ dependencies = [
 [[package]]
 name = "rune-highlights"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "unicode-ident",
  "wasmparser",
@@ -3204,7 +3413,7 @@ dependencies = [
 [[package]]
 name = "rune-image"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "blake3",
  "image",
@@ -3224,12 +3433,12 @@ dependencies = [
 [[package]]
 name = "rune-justify"
 version = "0.1.0"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 
 [[package]]
 name = "rune-kit"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "icu_normalizer",
  "pulldown-cmark",
@@ -3243,7 +3452,7 @@ dependencies = [
 [[package]]
 name = "rune-media"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "ash",
  "blake3",
@@ -3273,12 +3482,12 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 
 [[package]]
 name = "rune-notify"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "async-channel",
  "async-io",
@@ -3294,7 +3503,7 @@ dependencies = [
 [[package]]
 name = "rune-psychoscript"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -3310,7 +3519,7 @@ dependencies = [
 [[package]]
 name = "rune-spell"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -3323,7 +3532,7 @@ dependencies = [
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "wgpu",
  "windows",
@@ -3332,7 +3541,7 @@ dependencies = [
 [[package]]
 name = "rune-taffy"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "stacker",
  "taffy",
@@ -3341,7 +3550,7 @@ dependencies = [
 [[package]]
 name = "rune-text"
 version = "0.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "bytemuck",
  "fontique",
@@ -3372,7 +3581,7 @@ dependencies = [
 [[package]]
 name = "rune-tiny-skia-path"
 version = "0.11.4"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -3673,6 +3882,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "snow"
+version = "0.9.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5009f31bf053078fec5741f014e5ab0dfc17fb474a105a7bc3ff3a41b1481444"
+dependencies = [
+ "aes-gcm",
+ "blake2",
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "rand_core",
+ "rustc_version",
+ "sha2",
+ "subtle",
+]
+
+[[package]]
+name = "spake2"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a"
+dependencies = [
+ "curve25519-dalek",
+ "hkdf",
+ "rand_core",
+ "sha2",
+]
+
+[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3714,6 +3951,12 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 dependencies = [
  "float-cmp",
 ]
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svgtypes"
@@ -4061,6 +4304,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "universal-hash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
+dependencies = [
+ "crypto-common",
+ "subtle",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4171,6 +4424,12 @@ dependencies = [
  "same-file",
  "winapi-util",
 ]
+
+[[package]]
+name = "wasi"
+version = "0.11.1+wasi-snapshot-preview1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasip2"
@@ -4475,7 +4734,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -4843,7 +5102,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/jackmaxwil/rune?rev=16113b575fe58bfb457e10ec8c8630650862bb09#16113b575fe58bfb457e10ec8c8630650862bb09"
+source = "git+https://github.com/jackmaxwil/rune?rev=dc2d14f931dbe7e8cd3e736ef433f68920b67ef7#dc2d14f931dbe7e8cd3e736ef433f68920b67ef7"
 dependencies = [
  "ahash",
  "android-activity",
@@ -4980,6 +5239,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "yi-orb",
  "yi-types",
 ]
 
@@ -4997,12 +5257,14 @@ dependencies = [
 name = "yd-panes"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "rune",
  "rune-kit",
  "rune-psychoscript",
  "yd-core",
  "yd-ui",
  "yi-browser",
+ "yi-orb",
 ]
 
 [[package]]
@@ -5029,6 +5291,7 @@ dependencies = [
  "rune-kit",
  "vt100",
  "yd-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -5068,16 +5331,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "yi-orb"
+version = "0.2.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "yi-types",
+]
+
+[[package]]
 name = "yi-phone"
 version = "0.0.1"
 dependencies = [
+ "hkdf",
+ "rand_core",
  "rune",
  "rune-kit",
+ "rune-notify",
  "serde_json",
+ "sha2",
+ "snow",
+ "spake2",
  "yd-core",
  "yd-panes",
  "yd-sources",
  "yd-ui",
+ "yi-types",
+ "zeroize",
 ]
 
 [[package]]

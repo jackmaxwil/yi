@@ -115,6 +115,21 @@ impl AcpClient {
         Ok(())
     }
 
+    /// One `_yi/*` call on `session` with `more` params beside its id: the last frame answered.
+    pub(crate) fn ask_session(
+        &mut self,
+        id: &str,
+        method: &str,
+        session: &str,
+        more: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        let mut params = json!({"sessionId": session});
+        let more = more.as_object().cloned().unwrap_or_default();
+        params.as_object_mut().ok_or("params")?.extend(more);
+        let frames = self.request(id, method, params)?;
+        Ok(frames.last().ok_or("no reply")?.clone())
+    }
+
     #[track_caller]
     pub(crate) fn request(
         &mut self,
@@ -2239,6 +2254,37 @@ fn a_resource_link_in_a_prompt_reaches_the_model() -> TestResult {
     client.finish()
 }
 
+/// Dies with "Only for this sessionReply with one word" stored and shown: a prompt's text blocks
+/// are the person's lines, so each starts a line of its own, after a link as after text.
+#[test]
+fn a_prompts_text_blocks_reach_the_model_a_line_apart() -> TestResult {
+    let dir = temp_dir("strict-lines")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = strict_session(&mut client, &dir)?;
+    prompt(
+        &mut client,
+        "p",
+        &session_id,
+        json!([
+            {"type": "text", "text": "Only for this session"},
+            {"type": "text", "text": "Reply with one word: what is 1+1?"},
+            {"type": "resource_link", "uri": "file:///repo/sums.md", "name": "sums.md"},
+            {"type": "text", "text": "Use the sheet."},
+        ]),
+    )?;
+    let frames = read_allowing(&mut client, is_idle)?;
+    let inserted = updates_of(&frames, "user_message");
+    let text = inserted
+        .first()
+        .and_then(|frame| frame["params"]["update"]["content"][0]["text"].as_str())
+        .ok_or("no user_message")?;
+    assert_eq!(
+        text,
+        "Only for this session\nReply with one word: what is 1+1? file:///repo/sums.md\nUse the sheet."
+    );
+    client.finish()
+}
+
 fn tool_end(name: &str, details: Value, is_error: bool) -> yi_types::event::AgentEvent {
     yi_types::event::AgentEvent::ToolExecutionEnd {
         tool_call_id: "t1".to_owned(),
@@ -2745,6 +2791,43 @@ fn why_answers_for_a_committed_edit_and_an_unknown_extension_is_not_found() -> T
     client.finish()
 }
 
+/// Dies with `yi acp` on stdio refusing the page verbs, or serving them unjudged: the client
+/// on the pipe owns its pages, so an address is judged and an unopened page is named.
+#[test]
+fn a_host_page_is_served_on_stdio_to_the_client_on_the_pipe() -> TestResult {
+    let dir = temp_dir("page-stdio")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut ask = |id: &str, method: &str, params: Value| -> Result<String, Box<dyn Error>> {
+        let frames = client.request(id, method, params)?;
+        let answer = frames.last().ok_or("no reply")?;
+        Ok(answer["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    };
+    let file = json!({"sessionId": session_id, "page": 1, "url": "file:///etc/passwd"});
+    assert_eq!(
+        ask("3", "_yi/page_open", file)?,
+        "a host page opens an http or https address, not \"file:///etc/passwd\"; send a page's own text as html"
+    );
+    let unopened = json!({"sessionId": session_id, "page": 1, "peer": "peer:phone"});
+    assert_eq!(
+        ask("4", "_yi/page_input", unopened)?,
+        "no open page 1: open it with _yi/page_open first"
+    );
+    // A phone sends its taps with no id: the worker takes them all the same, and says so here.
+    let tap = json!({"sessionId": session_id, "page": 1});
+    client.send(&json!({"jsonrpc": "2.0", "method": "_yi/page_input", "params": tap}))?;
+    let told = client.read_until(|frame| frame["method"] == "_yi/page")?;
+    let told = told.last().ok_or("no note")?;
+    assert_eq!(
+        told["params"]["closed"],
+        "no open page 1: open it with _yi/page_open first"
+    );
+    Ok(())
+}
+
 /// A far client shares no disk with the host: `_yi/read` is its one way to open a file or list a
 /// folder, through the session's resolver, and an address out of the workspace is refused by name.
 #[test]
@@ -2778,6 +2861,46 @@ fn a_far_client_reads_a_file_and_a_folder_through_the_worker() -> TestResult {
     client.finish()
 }
 
+/// Dies with a client's Changes empty of what the chat committed: `_yi/commits` reaches the
+/// session's folder through the worker, a list, then one commit's patch by its hash.
+#[test]
+fn a_client_lists_the_sessions_commits_and_opens_one() -> TestResult {
+    let dir = temp_dir("commits")?;
+    git_in(&dir, &["init", "-q", "-b", "main"])?;
+    std::fs::write(dir.join("notes.txt"), "notes\n")?;
+    git_in(&dir, &["add", "notes.txt"])?;
+    let who = ["-c", "user.email=t@t", "-c", "user.name=t"];
+    git_in(
+        &dir,
+        &[&who[..], &["commit", "-q", "-m", "Write the notes"]].concat(),
+    )?;
+    std::fs::write(dir.join("notes.txt"), "notes\nmore\n")?;
+    let later = [&who[..], &["commit", "-qam", "Add a line"]].concat();
+    git_in(&dir, &later)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let mut ask = |id: &str, more: Value| -> Result<Value, Box<dyn Error>> {
+        let answer = client.ask_session(id, "_yi/commits", &session_id, more)?;
+        Ok(answer["result"].clone())
+    };
+    let listed = ask("3", json!({}))?;
+    let count = |listed: &Value| listed["commits"].as_array().map(Vec::len);
+    assert_eq!(count(&listed), Some(2), "{listed}");
+    // Both commits were made just now: a `since` in 2096 keeps neither.
+    let since = ask("6", json!({"since": 4_000_000_000_000_u64}))?;
+    assert_eq!(count(&since), Some(0), "{since}");
+    let skipped = ask("7", json!({"skip": 1}))?;
+    let first = &skipped["commits"][0];
+    assert_eq!(first["subject"], "Write the notes", "{skipped}");
+    assert_eq!(first["files"], json!(["notes.txt"]), "{skipped}");
+    let sha = first["sha"].as_str().ok_or("no sha")?.to_owned();
+    let opened = ask("4", json!({"commit": sha}))?;
+    let patch = opened["patch"].as_str().unwrap_or_default();
+    assert!(patch.contains("+notes"), "{opened}");
+    assert_eq!(ask("5", json!({"commit": "HEAD"}))?, Value::Null);
+    client.finish()
+}
+
 /// A far client's Logs pane reads the host's worker log as an address: whole under a header that
 /// names the file's size, or paged by byte, and any other name under `log://` is refused by name.
 #[test]
@@ -2788,13 +2911,10 @@ fn a_far_client_reads_the_hosts_worker_log_by_address() -> TestResult {
     let mut client = AcpClient::spawn(&dir)?;
     let session_id = new_faux_session(&mut client, &dir)?;
     let mut read = |id: &str, address: &str, page: Value| -> Result<Value, Box<dyn Error>> {
-        let mut asked = json!({"sessionId": session_id, "address": address});
-        asked
-            .as_object_mut()
-            .ok_or("params")?
-            .extend(page.as_object().cloned().unwrap_or_default());
-        let frames = client.request(id, "_yi/read", asked)?;
-        Ok(frames.last().ok_or("no reply")?.clone())
+        let mut more = json!({"address": address});
+        let page = page.as_object().cloned().unwrap_or_default();
+        more.as_object_mut().ok_or("params")?.extend(page);
+        client.ask_session(id, "_yi/read", &session_id, more)
     };
     let whole = read("3", "log://worker", json!({}))?;
     assert_eq!(

@@ -14,7 +14,7 @@ use crate::pane::{PaneCx, Scene};
 use crate::term::keys;
 use crate::term::screen::{Cell, Palette, Selection, page};
 use crate::theme::look::CODE_LINE;
-use crate::win::{Win, dispatch};
+use crate::win::{Hub, Win, dispatch};
 use state::{FEED, Shell, Shells, Surface, Tab, lock};
 
 pub const SCENES: &[Scene] = &[];
@@ -49,6 +49,7 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
     let (screen, label) = draw(s, &palette);
     let (rows, cols) = screen;
     let (id, feed) = (pane.pane, shell.feed);
+    let touch = s.typing && crate::theme::scale::HIT.of(pane.tokens()) > 0.0;
     let body = grid(
         cols,
         cw,
@@ -60,8 +61,13 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
     .w(f32::from(cols) * cw)
     .h(f32::from(rows) * ch)
     .focusable(true)
+    .on_focus_change(move |win: &mut Win, on, _: &mut Tx| {
+        with(win, id, feed, |s| s.typing = on);
+    })
     .on_key(move |win: &mut Win, ev: &KeyEvent, tx: &mut Tx| key(win, id, feed, ev, tx))
     .on_drag(move |win: &mut Win, d: &mut Drag, tx: &mut Tx| drag(win, id, feed, d, tx))
+    // Invariant: a touch press with a drag and no secondary press of its own has no long press.
+    .on_secondary_press_local(crate::menu::context::press)
     .on_wheel(move |win: &mut Win, e: WheelEvent, _: &mut Tx| wheel(win, id, feed, e));
     col()
         .w_full()
@@ -80,8 +86,87 @@ pub fn surface(pane: &PaneCx<'_>, shell: &Shell) -> El {
                 .min_h(0.0)
                 .clip_rounded(0.0)
                 .on_layout_tx(move |win: &mut Win, r: [f32; 4], _: &mut Tx| fit(win, id, feed, r))
-                .child(body),
+                .child(body)
+                .children(touch.then(|| caret(s, cw, ch))),
         )
+        .children(touch.then(|| bar(pane, id, feed, s.ctrl)))
+}
+
+/// Invariant: iOS raises its keyboard only for an input-method caret, so a touch screen with the
+/// keyboard draws one, unseen, over the shell's own cursor.
+fn caret(s: &Surface, cw: f32, ch: f32) -> El {
+    let (row, col) = lock(&s.parser).screen().cursor_position();
+    let (x, y) = (f32::from(col) * cw, f32::from(row) * ch);
+    rune::el().absolute(x, y).size(cw, ch).ime_cursor()
+}
+
+/// What an iPhone's keyboard has no key for, by name and as shown; Ctrl is held instead.
+const KEYS: [(&str, &str); 9] = [
+    ("esc", "esc"),
+    ("tab", "tab"),
+    ("left", "←"),
+    ("down", "↓"),
+    ("up", "↑"),
+    ("right", "→"),
+    ("pipe", "|"),
+    ("tilde", "~"),
+    ("slash", "/"),
+];
+
+fn named(name: &str, shown: &str) -> rune::Key {
+    match name {
+        "esc" => rune::Key::Escape,
+        "tab" => rune::Key::Tab,
+        "left" => rune::Key::Left,
+        "down" => rune::Key::Down,
+        "up" => rune::Key::Up,
+        "right" => rune::Key::Right,
+        _ => rune::Key::Text(shown.to_owned()),
+    }
+}
+
+/// The row of keys over a phone's keyboard while the screen has it.
+fn bar(pane: &PaneCx<'_>, id: PaneId, feed: FeedId, ctrl: bool) -> El {
+    let tokens = pane.tokens();
+    let at = screen_key(id, feed);
+    let chip = |name: &str, shown: &str, lit: bool| {
+        rune::row()
+            .key(format!("{at}.keys.{name}"))
+            .role("button")
+            .label(shown.to_owned())
+            .h(crate::theme::scale::HIT.of(tokens).max(36.0))
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .fill(crate::theme::look::colour(if lit {
+                tokens.accent
+            } else {
+                tokens.raised
+            }))
+            .child(
+                rune::text(shown.to_owned())
+                    .font(CODE_LINE)
+                    .color(crate::theme::look::colour(tokens.fg)),
+            )
+    };
+    let held = chip("ctrl", "ctrl", ctrl).on_press(move |win: &mut Win| {
+        with(win, id, feed, |s| s.ctrl = !s.ctrl);
+    });
+    let keys = KEYS.iter().map(move |(name, shown)| {
+        let pressed = KeyEvent::from(named(name, shown));
+        chip(name, shown, false)
+            .on_press_tx(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
+    });
+    rune::row()
+        .key(format!("{at}.keys"))
+        .w_full()
+        .gap(6.0)
+        .px(8.0)
+        .py(6.0)
+        .preserve_focus_on_press(true)
+        .scroll_x()
+        .child(held)
+        .children(keys)
 }
 
 /// Gives the keyboard to the shell `pane` shows, once its screen is drawn: a new or chosen
@@ -140,17 +225,51 @@ pub fn send(win: &mut Win, feed: FeedId, ask: SourceCmd) {
     dispatch(win, Msg::Source(feed, ask));
 }
 
+/// The text selected on a surface, from the page scrolled back to when it is scrolled.
+fn selected_on(s: &Surface) -> Option<String> {
+    let sel = s.selection?;
+    let parser = lock(&s.parser);
+    Some(if s.back > 0 {
+        sel.text(page(parser.screen(), &lock(&s.lines), s.back).screen())
+    } else {
+        sel.text(parser.screen())
+    })
+}
+
+/// The text selected on the shell pane `pane` shows; None for no shell or no selection.
+pub fn selected(hub: &Hub, pane: PaneId) -> Option<String> {
+    let shells = hub.panes.get::<Shells>(Some(pane))?;
+    let Tab::Shell(feed) = shells.active else {
+        return None;
+    };
+    selected_on(&shells.shell(feed)?.surface)
+}
+
+/// The shell pane `pane` shows: None for a pane with no shells.
+pub fn shown_shell(hub: &Hub, pane: PaneId) -> Option<FeedId> {
+    match hub.panes.get::<Shells>(Some(pane))?.active {
+        Tab::Shell(feed) => Some(feed),
+        Tab::Agent => None,
+    }
+}
+
+/// Pastes the clipboard into the shell pane `pane` shows: it takes the keyboard, and the
+/// root's paste goes to the screen that has it.
+pub fn paste_into(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let feed = win
+        .hub
+        .try_borrow()
+        .ok()
+        .and_then(|hub| shown_shell(&hub, pane));
+    if let Some(feed) = feed {
+        tx.focus(screen_key(pane, feed), false);
+        tx.request_paste();
+    }
+}
+
 fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('c') {
-        let copied = with(win, pane, feed, |s| {
-            let sel = s.selection?;
-            let parser = lock(&s.parser);
-            Some(if s.back > 0 {
-                sel.text(page(parser.screen(), &lock(&s.lines), s.back).screen())
-            } else {
-                sel.text(parser.screen())
-            })
-        });
+        let copied = with(win, pane, feed, |s| selected_on(s));
         return match copied.flatten() {
             Some(text) => {
                 tx.copy(text);
@@ -162,7 +281,11 @@ fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) ->
     let base = tx.key_base();
     let bytes = with(win, pane, feed, |s| {
         let app_cursor = lock(&s.parser).screen().application_cursor();
-        let bytes = keys::encode(ev, base, app_cursor)?;
+        let mut ev = ev.clone();
+        // A held Ctrl waits for a typed key: Esc, Tab and the arrows go by without spending it.
+        let typed = matches!(ev.key, rune::Key::Text(_));
+        ev.mods.ctrl |= typed && std::mem::take(&mut s.ctrl);
+        let bytes = keys::encode(&ev, base, app_cursor)?;
         s.back = 0;
         s.selection = None;
         Some(bytes)
@@ -174,20 +297,18 @@ fn key(win: &mut Win, pane: PaneId, feed: FeedId, ev: &KeyEvent, tx: &mut Tx) ->
     true
 }
 
-/// Pastes into the terminal that has the keyboard; false when none has it. The app's root
-/// `on_paste` calls it, since Rune hands a paste only to the root.
-pub fn paste(win: &mut Win, text: &str, tx: &mut Tx) -> bool {
+/// Pastes into the terminal that has the keyboard, if one has it. It is each root's
+/// `on_paste`, since Rune hands a paste only to the root.
+pub fn paste(win: &mut Win, text: &str, tx: &mut Tx) {
     let Some((pane, feed)) = tx.focused().and_then(parse_key) else {
-        return false;
+        return;
     };
     let bytes = with(win, pane, feed, |s| {
         keys::paste(text, lock(&s.parser).screen().bracketed_paste())
     });
-    let Some(bytes) = bytes else {
-        return false;
-    };
-    send(win, feed, SourceCmd::Input(bytes.into_bytes()));
-    true
+    if let Some(bytes) = bytes {
+        send(win, feed, SourceCmd::Input(bytes.into_bytes()));
+    }
 }
 
 fn parse_key(key: &str) -> Option<(PaneId, FeedId)> {
@@ -216,12 +337,17 @@ fn drag(win: &mut Win, pane: PaneId, feed: FeedId, d: &mut Drag, tx: &mut Tx) {
     with(win, pane, feed, |s| {
         let at = cell_at(&lock(&s.parser), d.x, d.y);
         match d.phase {
-            Phase::Down => {
-                s.anchor = Some(at);
-                s.selection = None;
-            }
+            // A press keeps the selection until it moves or lifts: a finger's hold on it is
+            // the menu that copies it.
+            Phase::Down => s.anchor = Some(at),
+            Phase::Up if d.cancelled() => {}
             Phase::Move | Phase::Up => {
-                s.selection = s.anchor.map(|anchor| Selection { anchor, head: at })
+                let moved = s.anchor.filter(|anchor| *anchor != at);
+                match moved {
+                    Some(anchor) => s.selection = Some(Selection { anchor, head: at }),
+                    None if d.phase == Phase::Up => s.selection = None,
+                    None => {}
+                }
             }
         }
     });

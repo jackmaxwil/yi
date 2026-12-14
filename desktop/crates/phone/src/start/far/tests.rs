@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, FILES, FeedStatus, LSP, SourceCmd, Table};
+use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, LSP, SourceCmd, Table};
 use yd_core::ids::{FeedId, Millis, RowId, ThreadId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
@@ -185,6 +185,9 @@ pub(super) struct Host {
     pub(super) refusing: Arc<AtomicBool>,
     /// Set once, the next `_yi/read` closes the connection unanswered: a link that falls.
     pub(super) dropping: Arc<AtomicBool>,
+    /// While set, the host knows no `_yi/read`, `_yi/branch_diff` or `_yi/folders`: a Yi older
+    /// than the phone.
+    pub(super) old: Arc<AtomicBool>,
 }
 
 impl Host {
@@ -219,6 +222,7 @@ impl Host {
             heard: Arc::default(),
             refusing: Arc::default(),
             dropping: Arc::default(),
+            old: Arc::default(),
         })
     }
 
@@ -257,6 +261,26 @@ impl Host {
             }
             if asked["method"] == "_yi/read" && self.dropping.swap(false, Ordering::SeqCst) {
                 return None;
+            }
+            let method = asked["method"].as_str().unwrap_or_default();
+            let recorded = self
+                .answers
+                .iter()
+                .any(|(r, _)| r["method"] == asked["method"]);
+            // The recordings predate `_yi/commits`: a host with none answers as such a Yi does.
+            let unknown = method == "_yi/commits" && !recorded;
+            if unknown
+                || self.old.load(Ordering::SeqCst)
+                    && matches!(method, "_yi/read" | "_yi/branch_diff" | "_yi/folders")
+            {
+                // An old daemon routes a call with no session to a session, as 0.1341.0 did.
+                let error = match method {
+                    "_yi/folders" => json!({"code": -32602, "message": "unknown sessionId"}),
+                    _ => json!({"code": -32601, "message": format!("unknown method {method}")}),
+                };
+                let said = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+                writeln!(to, "{said}").ok()?;
+                continue;
             }
             if asked["method"] == "_yi/read" && self.refusing.load(Ordering::SeqCst) {
                 let error = json!({"code": -32602, "message": "the host is busy"});
@@ -694,23 +718,62 @@ fn a_session_in_another_folder_is_walked_once() -> Check {
     Ok(())
 }
 
-/// Dies when a phone joined to this machine's own daemon starts a far source: it keeps saying
-/// the host must send the feed, as it did before there were far sources.
+/// Dies with Files and Changes refused on a phone joined to this Mac's own daemon, as the
+/// simulator is: the daemon sends a phone its files whichever link the phone came in on.
 #[test]
-fn a_local_link_starts_no_far_source() -> Check {
+fn a_local_link_reads_files_and_changes_from_its_daemon() -> Check {
     let at = files_project("local")?;
     let host = Host::recorded(FILES_RECORDED, &at, None)?;
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
-    let refused = Some(FeedStatus::Error(FAR.to_owned()));
-    until(&mut app, "files are refused", |model| {
-        model.tables.get(FILES).map(|t| t.status().clone()) == refused
+    until(&mut app, "files and changes are read", |model| {
+        rows(model.tables.get(FILES)).len() > 1 && rows(model.tables.get(CHANGES)).len() > 1
+    })?;
+    assert!(host.heard().iter().any(|call| call["method"] == "_yi/read"));
+    let hub = app.state.hub.try_borrow()?;
+    assert_eq!(hub.model.wire.far, None, "still this Mac's own daemon");
+    Ok(())
+}
+
+/// Dies with "the server refused: unknown method _yi/read (-32601)" over Files and Changes: a
+/// host whose Yi predates the phone's reads says so, and what to do, in words.
+#[test]
+fn a_host_too_old_to_read_says_to_update_its_yi() -> Check {
+    let at = files_project("old")?;
+    let host = Host::recorded(FILES_RECORDED, &at, None)?;
+    host.old.store(true, Ordering::SeqCst);
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    let said = |model: &Model, feed| match model.tables.get(feed).map(|t| t.status().clone()) {
+        Some(FeedStatus::Error(why)) => Some(why),
+        _ => None,
+    };
+    until(&mut app, "both feeds fail", |model| {
+        said(model, FILES).is_some() && said(model, CHANGES).is_some()
+    })?;
+    app.update(|win, _| dispatch(win, Msg::Source(FOLDERS, SourceCmd::Root("".into()))));
+    until(&mut app, "the folders fail", |model| {
+        said(model, FOLDERS).is_some()
     })?;
     let hub = app.state.hub.try_borrow()?;
-    assert_eq!(
-        hub.model.tables.get(CHANGES).map(|t| t.status().clone()),
-        refused
-    );
-    assert!(!host.heard().iter().any(|call| call["method"] == "_yi/read"));
+    for feed in [FILES, CHANGES, FOLDERS] {
+        let why = said(&hub.model, feed).unwrap_or_default();
+        assert_eq!(
+            why,
+            "Yi on this Mac is older than this app: update it there to use this"
+        );
+    }
     Ok(())
+}
+
+/// Dies with a panel listed as served that no far source fills: All would offer a tile that only
+/// ever fails.
+#[test]
+fn every_panel_a_phone_says_its_host_serves_has_a_source() {
+    for (kind, feed) in super::SERVED {
+        assert!(
+            super::source(feed).is_some(),
+            "{kind:?} reads {feed:?}, which nothing fills"
+        );
+    }
 }

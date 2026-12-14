@@ -136,3 +136,60 @@ fn binds_at_once_lose_no_binding() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with a host whose folder holds more than the cap answering with every name, or cutting
+/// without saying how many it left out.
+#[test]
+fn a_folder_listing_stops_at_its_cap_and_counts_the_rest() -> TestResult {
+    let dir = Scratch::new("yi-folders-cap")?;
+    let at = dir.join("many");
+    for n in 0..workspace::FOLDERS_CAP {
+        std::fs::create_dir_all(at.join(format!("f{n:04}")))?;
+    }
+    let full = workspace::folders(&at)?;
+    assert_eq!(
+        (full.folders.len(), full.more),
+        (workspace::FOLDERS_CAP, None)
+    );
+    std::fs::create_dir_all(at.join("f9999"))?;
+    let over = workspace::folders(&at)?;
+    assert_eq!(
+        (over.folders.len(), over.more),
+        (workspace::FOLDERS_CAP, Some(1))
+    );
+    assert_eq!(over.folders.last().map(String::as_str), Some("f0999"));
+    Ok(())
+}
+
+/// Dies with a phone's folder browser missing a linked folder, or offering a dead link or a file
+/// it cannot open: a link to a folder is a folder, and nothing else is.
+#[cfg(unix)]
+#[test]
+fn a_folder_listing_follows_a_link_to_a_folder_and_drops_a_dead_one() -> TestResult {
+    let dir = Scratch::new("yi-folders-links")?;
+    let at = dir.join("top");
+    std::fs::create_dir_all(at.join("real"))?;
+    std::fs::write(at.join("notes.txt"), "a file")?;
+    std::os::unix::fs::symlink(at.join("real"), at.join("linked"))?;
+    std::os::unix::fs::symlink(at.join("gone"), at.join("dead"))?;
+    let listed = workspace::folders(&at)?;
+    assert_eq!(listed.folders, ["linked", "real"]);
+    assert_eq!(listed.more, None);
+    Ok(())
+}
+
+/// Dies with a folder whose name is not UTF-8 left out with no count: a client is told how many
+/// it was not shown. Linux only: APFS refuses such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_named_outside_utf8_is_counted_in_more() -> TestResult {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = Scratch::new("yi-folders-bytes")?;
+    let at = dir.join("top");
+    std::fs::create_dir_all(at.join("plain"))?;
+    std::fs::create_dir_all(at.join(std::ffi::OsStr::from_bytes(b"menu\xe9")))?;
+    let listed = workspace::folders(&at)?;
+    assert_eq!(listed.folders, ["plain"]);
+    assert_eq!(listed.more, Some(1));
+    Ok(())
+}

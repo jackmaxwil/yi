@@ -146,6 +146,18 @@ fn a_diff_line_is_found_as_that_line_and_a_header_as_its_file() -> Result<(), Bo
         Some("yi://file/src/middleware/rate_limit.rs")
     );
     assert_eq!(find("changes-3.comment.1"), None, "a comment is no row");
+    // Incident: a held line of the chat's own edits opened the menu of a file named `edit:…`.
+    let edit = find("changes-3.row.edit:src/middleware/rate_limit.rs:1:2.L20");
+    assert_eq!(
+        edit.as_deref(),
+        Some("yi://lines/src/middleware/rate_limit.rs#L20")
+    );
+    // Incident: a held word inside a line was taken for a file named after the line, `#2` and all.
+    let inside = find("changes-3.row.src/middleware/rate_limit.rs:0:5.L18/#2");
+    assert_eq!(
+        inside, None,
+        "a part of a line is found as its line, one key up"
+    );
     Ok(())
 }
 
@@ -534,5 +546,231 @@ fn uncommitted_work_offers_to_ask_the_agent_to_commit() -> Result<(), Box<dyn Er
     });
     assert!(asked, "no prompt to commit: {sent:?}");
     assert_eq!(line_of(&rt), "", "the line goes once asked");
+    Ok(())
+}
+
+/// `yi serve` on faux/faux-1 running a turn that writes notes.txt twice and is refused a write
+/// outside its folder: `tools/fixtures/chat_edits.py` recorded it.
+const EDITS: &str = include_str!("../../../../../fixtures/wire/chat-edits.jsonl");
+
+/// Dies with the chat's own edits gone from Changes once the folder shows nothing uncommitted:
+/// they lead the panel, one file with both writes' diffs in order, and a refused write adds none.
+#[test]
+fn changes_lead_with_what_the_chat_itself_edited() -> Result<(), Box<dyn Error>> {
+    let shared = Hub::new(&[], Vec::new());
+    {
+        let mut hub = shared.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, EDITS)?;
+        let id = hub
+            .model
+            .wire
+            .threads
+            .keys()
+            .next()
+            .cloned()
+            .ok_or("no thread")?;
+        yd_ui::shown::pick(&mut hub, WindowId(0), id);
+        let none = yd_core::msg::Msg::Feed(FEED, yd_core::feed::FeedEvent::Reset(Vec::new()));
+        yd_core::msg::step(&mut hub.model, none);
+    }
+    let mut rt = Runtime::new(
+        Win::new(shared, WindowId(1)),
+        alone,
+        (660.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let shown: Vec<String> = keys(&rt).into_iter().map(|(key, _)| key).collect();
+    let rows: Vec<&str> = shown
+        .iter()
+        .filter_map(|key| key.strip_prefix("changes-0."))
+        .filter(|key| key.starts_with("section.") || key.starts_with("row."))
+        .filter(|key| !key.ends_with(".path"))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "section.0",
+            "row.edit:notes.txt",
+            "row.edit:notes.txt:0:0.L1",
+            "row.edit:notes.txt:0:1.L2",
+            "row.edit:notes.txt:1:0.L1",
+            "row.edit:notes.txt:1:1.L2",
+            "row.edit:notes.txt:1:2.L2",
+        ],
+        "{shown:?}"
+    );
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t == "+3 −1"),
+        "both writes counted: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("lane.txt")),
+        "a refused write changed nothing"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Revert"),
+        "the chat's edits have no revert"
+    );
+    Ok(())
+}
+
+/// The scene's pane on [`EDITS`]'s chat with the feed's rows `rows`, and its effects.
+fn edited_with(rows: Vec<yd_core::row::Row>) -> Result<(Runtime<Win>, Sent, u64), Box<dyn Error>> {
+    let shared = Hub::new(&[], Vec::new());
+    let sent: Sent = Rc::default();
+    let born = {
+        let mut hub = shared.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, EDITS)?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no thread")?;
+        let born = super::born(thread);
+        let id = thread.id.clone();
+        yd_ui::shown::pick(&mut hub, WindowId(0), id);
+        let rows = rows
+            .into_iter()
+            .map(|row| {
+                let at = row.words("at").and_then(|at| at.parse::<i64>().ok());
+                match at {
+                    Some(at) => row.text("at", born.saturating_add_signed(at).to_string()),
+                    None => row,
+                }
+            })
+            .collect();
+        let reset = yd_core::msg::Msg::Feed(FEED, yd_core::feed::FeedEvent::Reset(rows));
+        yd_core::msg::step(&mut hub.model, reset);
+        let into = sent.clone();
+        hub.set_sink(move |effect| into.borrow_mut().push(effect));
+        born
+    };
+    let mut rt = Runtime::new(
+        Win::new(shared, WindowId(1)),
+        alone,
+        (660.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    Ok((rt, sent, born))
+}
+
+/// A commit row as the source sends it, `at` seconds after the chat began.
+fn commit_row(sha: &str, subject: &str, at: i64) -> yd_core::row::Row {
+    yd_core::row::Row::new(format!("commit:{sha}"))
+        .text("subject", subject)
+        .text("at", at.to_string())
+        .text("files", "1")
+}
+
+fn commits_row(more: bool) -> yd_core::row::Row {
+    yd_core::row::Row::new("commits").cell("more", yd_core::row::Value::Flag(more))
+}
+
+/// The pane's section, commit and file rows, top to bottom.
+fn sections(rt: &Runtime<Win>) -> Vec<String> {
+    let shown = keys(rt).into_iter().map(|(key, _)| key);
+    let shown = shown.filter_map(|key| key.strip_prefix("changes-0.").map(str::to_owned));
+    let parts = ["section.", "commit.", "commits.", "row."];
+    let kept = shown.filter(|key| parts.iter().any(|part| key.starts_with(part)));
+    kept.filter(|key| !key.ends_with(".path") && !key.contains(".L"))
+        .collect()
+}
+
+fn ran(sent: &Sent) -> Vec<(yd_core::ids::CommandId, Option<String>)> {
+    let sent = sent.borrow();
+    let runs = sent.iter().filter_map(|effect| match effect {
+        Effect::Source(feed, SourceCmd::Run(run)) if *feed == FEED => {
+            Some((run.command, run.text.clone()))
+        }
+        _ => None,
+    });
+    runs.collect()
+}
+
+/// Dies with the chat's commits left out, older ones shown, or one that opens no diff: they sit
+/// between its edits and the uncommitted, newest first, and a press opens one's patch under it.
+#[test]
+fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted()
+-> Result<(), Box<dyn Error>> {
+    use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
+    let change = yd_core::row::Row::new("change:todo.txt")
+        .text("status", "M")
+        .text("added", "1")
+        .text("removed", "0")
+        .text("patch", "diff --git a/todo.txt b/todo.txt\n--- a/todo.txt\n+++ b/todo.txt\n@@ -1 +1,2 @@\n one\n+two\n");
+    let rows = vec![
+        commit_row("0aa0aa0", "Before the chat", -3600),
+        commit_row("1bb1bb1", "Write the notes", 60),
+        commit_row("2cc2cc2", "Fix the notes", 120),
+        commits_row(false),
+        change.clone(),
+    ];
+    let (mut rt, sent, _) = edited_with(rows)?;
+    let shown = sections(&rt);
+    let at = |key: &str| shown.iter().position(|k| k == key);
+    let order = [
+        at("section.0"),
+        at("section.1"),
+        at("commit.2cc2cc2"),
+        at("commit.1bb1bb1"),
+        at("section.2"),
+        at("row.todo.txt"),
+    ];
+    assert!(order.iter().all(Option::is_some), "{shown:?}");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{shown:?}");
+    assert_eq!(at("commit.0aa0aa0"), None, "a commit from before the chat");
+    assert_eq!(at("commits.more"), None, "no more to show");
+    let [x, y, w, h] = keys(&rt)
+        .into_iter()
+        .find(|(key, _)| key == "changes-0.commit.2cc2cc2")
+        .ok_or("no commit row")?
+        .1;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(ran(&sent), [(COMMIT_OPEN, Some("2cc2cc2".to_owned()))]);
+    let patch = "diff --git a/notes.txt b/notes.txt\nindex 1b2c3d4..5e6f7a8 100644\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-hello\n+hello, world\n";
+    let read = commit_row("2cc2cc2", "Fix the notes", 0)
+        .text("at", "")
+        .text("patch", patch);
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let born = hub
+            .model
+            .wire
+            .threads
+            .values()
+            .next()
+            .map(super::born)
+            .unwrap_or(0);
+        let read = read.text("at", born.saturating_add(120).to_string());
+        let upsert = yd_core::msg::Msg::Feed(FEED, yd_core::feed::FeedEvent::Upsert(read));
+        yd_core::msg::step(&mut hub.model, upsert);
+    }
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let shown = sections(&rt);
+    let at = |key: &str| shown.iter().position(|k| k == key);
+    let (open, file, next) = (
+        at("commit.2cc2cc2"),
+        at("row.commit:2cc2cc2:notes.txt"),
+        at("commit.1bb1bb1"),
+    );
+    assert!(
+        open < file && file < next && file.is_some(),
+        "its diff under it: {shown:?}"
+    );
+    let (mut rt, sent, _) = edited_with(vec![
+        commit_row("1bb1bb1", "Write the notes", 60),
+        commits_row(true),
+    ])?;
+    let [x, y, w, h] = keys(&rt)
+        .into_iter()
+        .find(|(key, _)| key == "changes-0.commits.more")
+        .ok_or("no Show more")?
+        .1;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(ran(&sent), [(COMMITS_MORE, None)]);
     Ok(())
 }

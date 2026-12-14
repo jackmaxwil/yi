@@ -95,6 +95,29 @@ fn a_child_the_reader_stopped_says_stopped_and_what_it_last_said() -> Check {
     Ok(())
 }
 
+/// Dies with the step's Open in IPython under the child it started, where it reads as the
+/// child's: the link belongs to its own row, above the children.
+#[test]
+fn the_ipython_link_sits_under_its_step_above_the_child_it_started() -> Check {
+    let rt = draw(stopped, READING)?;
+    let tree = rt.elements();
+    let top = |part: &str| {
+        let found = tree
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with(part)));
+        found
+            .map(|e| e.rect[1])
+            .ok_or(format!("no {part} in {}", texts(&tree)))
+    };
+    let link = top("chat-0.ipython.")?;
+    let child = top("chat-0.spawned.sub-cbcfaa6f")?;
+    assert!(
+        link < child,
+        "the link at {link} is under the child at {child}"
+    );
+    Ok(())
+}
+
 #[test]
 fn two_children_get_the_headline_the_header_and_the_frame() -> Check {
     let two = |hub: &mut Hub| {
@@ -276,7 +299,9 @@ fn typed_words_stay_with_their_row_when_another_child_starts_asking() -> Check {
         later.add("reader", Kid::Asks("Which file?"));
     }
     rt.invalidate();
-    for _ in 0..4 {
+    // The open turn grows to the second question over its own glide; Answer is pressed once
+    // the turn holds it whole.
+    for _ in 0..60 {
         rt.frame(0.016);
     }
     press(&mut rt, "chat-0.spawned.sub-001.answer.send")?;

@@ -17,22 +17,6 @@ sys.path.insert(0, str(ROOT / "tests/journeys/daily"))
 import run as daily  # noqa: E402
 
 
-class Logged(daily.Wire):
-    def __init__(self, path, log):
-        self.log = log
-        super().__init__(path)
-
-    def send(self, method, params):
-        n = super().send(method, params)
-        self.log.append({"dir": "send", "frame": {"jsonrpc": "2.0", "id": n, "method": method, "params": params}})
-        return n
-
-    def frame(self, deadline):
-        got = super().frame(deadline)
-        self.log.append({"dir": "recv", "frame": got})
-        return got
-
-
 def resume(wire, session, folder, start):
     meta = {"yi": {"replayUpdates": False, "shows": True}}
     params = {"sessionId": session, "cwd": str(folder), "replayFrom": start, "_meta": meta}
@@ -55,17 +39,17 @@ def main():
     server = daily.serve(work, home, sock, ["--confirm"])
     log = []
     try:
-        wire = Logged(sock, log)
+        wire = daily.LoggedWire(sock, log)
         session = wire.request("session/new", {"cwd": str(folder), "mcpServers": []})["sessionId"]
         prompt(wire, session, "first question")
         wire.close()
-        wire = Logged(sock, log)
+        wire = daily.LoggedWire(sock, log)
         cursor = resume(wire, session, folder, 0)
         prompt(wire, session, "second question")
         wire.request("session/close", {"sessionId": session})
         wire.close()
         for start in [cursor, 0]:
-            wire = Logged(sock, log)
+            wire = daily.LoggedWire(sock, log)
             resume(wire, session, folder, start)
             time.sleep(0.2)
             wire.close()

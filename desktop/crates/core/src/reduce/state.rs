@@ -10,6 +10,7 @@ use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
+use crate::reduce::said::Block;
 use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -37,6 +38,12 @@ pub struct Wire {
     /// The host the link reaches when it is another machine, as [`crate::wire::client::Link::far`]
     /// names it; none for this machine's own daemon.
     pub far: Option<String>,
+    /// The machine the sessions run on when it is not the one this app runs on: a far host, or
+    /// the Mac a phone joined. Its folders are named and typed here, never looked for.
+    pub host: Option<String>,
+    /// The panels a host fills for an app that reads nothing itself, a phone's far sources; none
+    /// for an app that reads its own.
+    pub served: Option<Vec<crate::pane::PaneKind>>,
     /// Every thread the server lists or this app opened.
     pub threads: BTreeMap<ThreadId, Thread>,
     /// Permission asks waiting on the user, oldest first.
@@ -48,6 +55,10 @@ pub struct Wire {
     /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
     pub local: Vec<LocalEngine>,
     pub local_said: Option<String>,
+    /// The square code the daemon last minted for a phone, or its refusal in its own words.
+    pub square: Option<Result<crate::wire::PairSquareResult, String>>,
+    /// The request that drew `square`: the daemon's end notice for another code leaves it.
+    pub square_asked: Option<RequestId>,
     /// The last requests that got no result, oldest first.
     pub failures: Vec<Failure>,
     /// Lines from the server that were not frames.
@@ -105,6 +116,19 @@ pub enum Link {
     },
 }
 
+/// The most characters of a first prompt that name its session.
+const NAME_CHARS: usize = 60;
+
+/// `words` cut at `cap` characters, with an ellipsis where it was cut.
+pub fn cut(words: &str, cap: usize) -> String {
+    let mut chars = words.chars();
+    let kept: String = chars.by_ref().take(cap).collect();
+    match chars.next() {
+        Some(_) => format!("{}…", kept.trim_end()),
+        None => kept,
+    }
+}
+
 /// What a request asked for: how its answer is read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
@@ -146,6 +170,8 @@ pub enum Asked {
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
+    /// A square code for a phone: `_yi/pair_code` with `square`.
+    Square,
     /// A slice of a background job's output, for its watch.
     Job(Watched),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
@@ -200,6 +226,7 @@ impl Asked {
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
             (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
+            (request::PAIR_CODE, _) => Self::Square,
             (yi_types::acp::HANDOFF_DONE_METHOD, _) => Self::Handoff,
             (yi_types::acp::JOB_OUTPUT_METHOD, Some(thread)) => {
                 let job = params.get("job").and_then(Value::as_u64);
@@ -274,6 +301,8 @@ impl Wire {
                     thread.ledger = Some(Ledger::Asked);
                 }
             }
+            // A square asked for again hides the last one, which may be spent.
+            Asked::Square => (self.square, self.square_asked) = (None, None),
             Asked::Threads(_)
             | Asked::Settings
             | Asked::Manage
@@ -363,15 +392,35 @@ impl Wire {
 
     /// Prompts sent to `thread` that the server has not taken yet, oldest first.
     pub fn queued(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
-        let (to, unsent, thread) = (thread.clone(), thread.clone(), thread.clone());
-        let held = self.held.iter().filter(move |held| held.thread == to);
-        let pending = self
-            .pending
+        self.prompts(thread, true)
+    }
+
+    /// [`Wire::queued`] less [`Wire::sending`]: the prompts that wait their turn.
+    pub fn behind(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        self.prompts(thread, self.runs(thread))
+    }
+
+    /// Prompts on their way to `thread` while it runs nothing: the person's words, before the
+    /// turn they start shows them.
+    pub fn sending(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let idle = !self.runs(thread);
+        self.prompting(thread).filter(move |_| idle)
+    }
+
+    fn prompting(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
+        let thread = thread.clone();
+        self.pending
             .values()
             .filter_map(move |pending| match &pending.asked {
                 Asked::Prompt { thread: to, text } if *to == thread => Some(text.as_str()),
                 _ => None,
-            });
+            })
+    }
+
+    fn prompts(&self, thread: &ThreadId, sent: bool) -> impl Iterator<Item = &str> + use<'_> {
+        let (to, unsent) = (thread.clone(), thread.clone());
+        let held = self.held.iter().filter(move |held| held.thread == to);
+        let pending = self.prompting(thread).filter(move |_| sent);
         let later = self
             .later
             .iter()
@@ -379,6 +428,30 @@ impl Wire {
         held.map(|held| held.text.as_str())
             .chain(pending)
             .chain(later.map(|later| later.text.as_str()))
+    }
+
+    /// What a session is called: its title, else the first words it was sent, else New chat.
+    /// The server names a session only after its first turn, and its id names nothing.
+    pub fn name(&self, thread: &Thread) -> String {
+        let messages = thread.transcript.messages.iter();
+        let said = messages
+            .filter_map(|message| message.said())
+            .find(|said| said.user);
+        let typed = said.and_then(|said| {
+            said.blocks.into_iter().find_map(|block| match block {
+                Block::Text(words) => Some(words),
+                Block::Thinking(_) | Block::Call(_) => None,
+            })
+        });
+        let first = typed.or_else(|| self.queued(&thread.id).next().map(str::to_owned));
+        let words = first
+            .as_deref()
+            .and_then(|words| words.lines().find(|l| !l.trim().is_empty()));
+        match (&thread.title, words) {
+            (Some(title), _) => title.clone(),
+            (None, Some(words)) => cut(words.trim(), NAME_CHARS),
+            (None, None) => "New chat".to_owned(),
+        }
     }
 
     /// A thread that runs, or has a prompt not yet taken or not yet sent, takes no prompt now.

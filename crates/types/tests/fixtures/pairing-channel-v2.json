@@ -1,0 +1,106 @@
+{
+  "version": 2,
+  "note": "One pairing and one connect, recorded from yi's own channel code with every random input fixed. Frames are the bytes after each frame's big-endian u16 length, in the order they crossed the wire. The code is first stretched by PBKDF2-HMAC-SHA256, 2000000 rounds, salt 'yi pairing code v2', 32 bytes (stretched); the psk and the pairing rendezvous are HKDF-SHA256 of stretched under salt 'yi pairing v1' with info 'psk' and 'rendezvous'. Pairing is Noise_XXpsk3 with that psk; connect is Noise_KK with prologue 'yi kk v1' then the client public key. The last two frames of pairing are the hellos, as JSON in Noise transport messages; the connect request and reply are plaintext each way.",
+  "code": "7K4M2P9Q",
+  "client": {
+    "public": "64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466",
+    "private": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "hello": {
+      "name": "laptop",
+      "os": "macos",
+      "arch": "aarch64"
+    }
+  },
+  "host": {
+    "public": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49",
+    "private": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+    "hello": {
+      "name": "forge",
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "rendezvous": "a96e775fab576a39aebdcefaa3441e9c2a4ff6b310df9355971a665d5584b575"
+  },
+  "pairing": {
+    "clientEphemeral": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+    "hostEphemeral": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+    "stretched": "50fe201c51953dd99f3389bd608598dc9f17b14fe99ef9d7cd143f6a834a5371",
+    "psk": "6f8ee8a3870fce7234c4bf2cdbb966b0b30f9fb4d9ca372819a22e19af0616b0",
+    "rendezvous": "10737f5e5f055c8a32c9fc9a4d171dfb1336758a509b27abf7264a69d44f945a",
+    "frames": [
+      {
+        "from": "client",
+        "hex": "01"
+      },
+      {
+        "from": "host",
+        "hex": "00"
+      },
+      {
+        "from": "client",
+        "hex": "883186b800b41d5cf0429695da9b3cc4f328ebcd184a6e482fa578c103f06c77e66cb4d95134c6a6e6c22b8ce766ad3a"
+      },
+      {
+        "from": "host",
+        "hex": "ad438bfae31f6c093d61d4339255ea798092c9fadd07b97827f4b0ae9dee7c1c6963e792442434abb1780d639720194af2c3d13073781559c0acbe968095cdc68fc137b8e58f16c901e33fff4d88a4af9fd744bf96fddc60c563b31391447716"
+      },
+      {
+        "from": "client",
+        "hex": "d5a73adbf019b59dbe9ed90d7105a882a055c154724c08dfc53562e595857553cde5f0385ad6da67bf15b13a478e759bbe480b4f5632721ffd6ae0d08b2bde2a"
+      },
+      {
+        "from": "host",
+        "hex": "3bc32a1d5161eb65e397fba76c738d36d52acc0de2b68f6bda19dd45c0285ed0f3739bf2bdd5fb924c38d8eb55eaacc36d2ddc9987fd091f2ca0b1eeec"
+      },
+      {
+        "from": "client",
+        "hex": "128a8b76d6873b03581e606d73046e31564e9a82d0cfccbcaccb4215f9e86b21df00489fd517e4fd104a30a5ad530906cb9418a49203805a12aef652b0468a"
+      }
+    ]
+  },
+  "connect": {
+    "clientEphemeral": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+    "hostEphemeral": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n",
+    "reply": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
+    "frames": [
+      {
+        "from": "client",
+        "hex": "0264b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466"
+      },
+      {
+        "from": "host",
+        "hex": "00"
+      },
+      {
+        "from": "client",
+        "hex": "3a553d74792d727efa9b9a4cde3da1ad93f1a2d0c09cb639b1a3c0fda14cbe24777d7c806143c6368279d7ba5c558c23"
+      },
+      {
+        "from": "host",
+        "hex": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a151953fbeda45271b0f02ce7c9299027ec31"
+      },
+      {
+        "from": "client",
+        "hex": "0cb02603f20e1df4b4f16e7d400cc0736379671915a07ae660da166883e8e1174c87dc377c7687d2f03870f234c60a46bc783106d38b2197ed7e338269fdb6"
+      },
+      {
+        "from": "host",
+        "hex": "4a3c5637b4c952395a5b9070050d63493d70169ba90b91f69cd02aeb7d0ad5bfa8db7c29016b1d8b6c013dbb4049f31ba32136f1bf"
+      }
+    ]
+  },
+  "labels": {
+    "pairPrologue": "yi pair v1",
+    "connectPrologue": "yi kk v1",
+    "stretch": "PBKDF2-HMAC-SHA256",
+    "stretchSalt": "yi pairing code v2",
+    "stretchRounds": 2000000,
+    "hkdfSalt": "yi pairing v1",
+    "hkdfInfoPsk": "psk",
+    "hkdfInfoRendezvous": "rendezvous",
+    "hostRendezvousPrefix": "yi host v1",
+    "joinOk": "ok",
+    "joinRefusedPrefix": "refused "
+  }
+}

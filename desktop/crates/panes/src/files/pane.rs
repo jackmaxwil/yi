@@ -37,7 +37,7 @@ use yd_ui::line_icon;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{BODY, CODE, LABEL, META, NONE, colour};
-use yd_ui::theme::scale::{LINE_DIVIDER, LINE_PICKED, ON_ACCENT};
+use yd_ui::theme::scale::{LINE_DIVIDER, LINE_PICKED, ON_ACCENT, touch};
 use yd_ui::win::{Hub, Win};
 
 use body::{Data, Item, data};
@@ -291,7 +291,7 @@ fn search_box(tokens: &Tokens, key: &str, pane: PaneId, state: &State) -> El {
         .child(words)
         .children((!query.is_empty()).then_some(caret))
         .child(spacer())
-        .child(key_hint(tokens, "esc"))
+        .children(key_hint(tokens, "esc"))
 }
 
 /// A key in the search box: letters type, Backspace takes one back, Esc shuts the box.
@@ -473,8 +473,9 @@ impl Rows {
         let (pane, path, dir) = (self.pane, path.to_owned(), matches!(fold, Some(Some(_))));
         let kept = path.clone();
         let (at, carried) = (self.at, Address::new(Kind::File, path.as_str()).ok());
-        let carried = carried.filter(|_| !dir);
-        a11y::item(row(), tokens, on)
+        // A finger's hold is the row's menu, as a right-click is: on a phone no drag takes it.
+        let carried = carried.filter(|_| !dir && !touch(tokens));
+        let built = a11y::item(row(), tokens, on)
             .key(key)
             .h(tokens.row)
             .pl(indent)
@@ -504,12 +505,13 @@ impl Rows {
                 if let (false, Ok(file)) = (dir, Address::new(Kind::File, kept.as_str())) {
                     open_file(win, tx, file);
                 }
-            })
-            .on_drag(move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
-                if let Some(file) = &carried {
-                    carried::hand(win, file, pane, at, drag, tx);
-                }
-            })
+            });
+        match carried {
+            Some(file) => built.on_drag(move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
+                carried::hand(win, &file, pane, at, drag, tx);
+            }),
+            None => built,
+        }
     }
 
     /// The marks at a row's right: writing now, read, edited, and in the flat list the counts.

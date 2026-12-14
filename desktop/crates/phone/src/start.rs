@@ -6,34 +6,36 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
-use yd_core::feed::{CHANGES, FILES, FeedEvent, FeedStatus, SourceCmd, TERMINAL};
+use rune::credentials::Credentials;
+use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::state::Link as State;
 use yd_core::reduce::threads::Run;
-use yd_core::wire::client::{Client, Clock, Config, Link, UnixLink};
+use yd_core::wire::client::{Asker, Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
-use yd_panes::settings::pane::file;
+use yd_panes::settings::pane::{bind, file};
 use yd_sources::pty::Screen;
 use yd_ui::shown;
 use yd_ui::term::view::state::Shells;
 use yd_ui::win::{Hub, Win, dispatch};
 
-use crate::cache;
 use crate::root::MAIN;
+use crate::{cache, hosts};
 
 /// The flag that names the host's socket, as Desktop spells it.
 pub const SOCKET_FLAG: &str = "--socket";
 /// The name `initialize` gives the server.
 pub const CLIENT: &str = "yi-phone";
 /// What a pane is told when its feed is one only the host can fill.
-pub const FAR: &str = "This needs the host to send it.";
+pub const FAR: &str = yd_ui::states::status::UNSENT;
 const POLL: Duration = Duration::from_secs(5);
 /// Asks a far source holds before one more is refused, as Desktop's sources do.
 const ASKS: usize = 256;
@@ -43,9 +45,11 @@ pub struct Running {
     client: Option<Client>,
     pending: Vec<Msg>,
     clock: Clock,
+    /// The client's way to call the host outside the model, and the waker that redraws the window.
+    asker: Option<(Asker, Waker)>,
     /// Feeds already told they have no source here, so each is told once.
     refused: HashSet<FeedId>,
-    /// The host the far sources call: none on a link to this machine's daemon.
+    /// The host the far sources call: the daemon at the other end of the link.
     host: Option<far::Host>,
     /// The far sources, by feed, each started on its first ask.
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
@@ -89,11 +93,24 @@ pub fn setup(win: &mut Win, wake: Waker) {
             Some(dir) => cache::keep(win, dir, link, yd_sources::server::clock()),
             None => link,
         };
-        connect(win, link, wake);
+        connect(win, link, Arc::clone(&wake));
+    }
+    // The list and the key live where the system keeps an app's own files, and backs them up.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let kept = home.join("Library/Application Support/yi-phone");
+        hosts::begin(win, kept, folder(), Credentials::system(), wake);
     }
 }
 
-/// Keeps the saved projects in a file of the app's own, so a folder used once is offered again.
+/// Whether the window is joined to a daemon, this machine's or a host's.
+pub fn running(win: &Win) -> bool {
+    let hub = win.hub.try_borrow().ok();
+    let started = hub.as_ref().and_then(|hub| hub.panes.get::<Started>(None));
+    started.is_some_and(|started| started.0.is_some())
+}
+
+/// Keeps the saved projects and the theme in a file of the app's own, so a folder used once is
+/// offered again.
 fn keep_settings(win: &Win) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
@@ -105,6 +122,8 @@ fn keep_settings(win: &Win) {
     if std::fs::create_dir_all(&dir).is_ok() {
         file::restore(&mut hub, file::Disk::in_folder(&dir));
     }
+    // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
+    bind::theme(&mut hub);
 }
 
 /// Where the saved view lives: the app's own caches, which the system may empty.
@@ -118,15 +137,21 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
-    let (sender, inbox) = inbox(move || wake());
+    let woken = Arc::clone(&wake);
+    let (sender, inbox) = inbox(move || woken());
     hub.set_inbox(inbox);
     let far = link.far();
     hub.model.wire.far.clone_from(&far);
+    // A phone runs no daemon of its own: even its Mac's folders are another machine's.
+    hub.model.wire.host = Some(far.clone().unwrap_or_else(|| "this Mac".to_owned()));
+    let served = far::SERVED.iter().map(|(kind, _)| *kind);
+    hub.model.wire.served = Some(served.collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,
         pending: Vec::new(),
         clock: clock.clone(),
+        asker: None,
         refused: HashSet::new(),
         host: None,
         sources: HashMap::new(),
@@ -144,7 +169,10 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
-            run.host = far.map(|name| far::Host::new(client.asker(), name));
+            run.asker = Some((client.asker(), wake));
+            // The Mac's own daemon serves a phone's files as a far host does: the simulator's.
+            let name = far.unwrap_or_else(|| "this Mac".to_owned());
+            run.host = Some(far::Host::new(client.asker(), name));
             run.client = Some(client);
         }
         Err(error) => {
@@ -165,8 +193,16 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     }
 }
 
-/// Steps what the sink could not step itself, and reads the far feeds again when they went
-/// stale; true when there was anything to step.
+/// The joined host's calls outside the model, and the waker to redraw when one is answered.
+pub fn asker(win: &Win) -> Option<(Asker, Waker)> {
+    let hub = win.hub.try_borrow().ok()?;
+    let started = hub.panes.get::<Started>(None)?.0.as_ref()?;
+    let run = started.try_borrow().ok()?;
+    run.asker.clone()
+}
+
+/// Steps what the sink could not step itself, and reads the far feeds again when the window
+/// shows another session or the shown one's turn ends; true when there was anything to step.
 pub fn settle(win: &mut Win) -> bool {
     let (running, open) = match win.hub.try_borrow() {
         Ok(hub) => {
@@ -225,10 +261,10 @@ impl Running {
         }
     }
 
-    /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder is the
-    /// shown thread's, so its session is the one whose files the host is asked for from then on.
+    /// Hands `ask` to the far source of `feed`, starting it on its first ask. A new folder, but a
+    /// browsed one, is the shown thread's, whose session the host is asked for files from then on.
     fn ask(&mut self, host: far::Host, feed: FeedId, run: far::Source, ask: SourceCmd) {
-        if let SourceCmd::Root(folder) = &ask {
+        if let (SourceCmd::Root(folder), false) = (&ask, feed == FOLDERS) {
             let (session, wrote) = self.shown();
             if host.aim(session) {
                 self.read_at = wrote;
@@ -240,6 +276,12 @@ impl Running {
             return;
         }
         if !self.sources.contains_key(&feed) {
+            if feed.source == WEB.source {
+                match self.page(feed) {
+                    Some(screen) => host.show(feed, screen),
+                    None => return self.fail(feed, "no pane shows this page".to_owned()),
+                }
+            }
             let (tx, rx) = sync_channel(ASKS);
             let out = self.inbox.feed(feed);
             let name = format!("yi-far-{}", feed.source);
@@ -253,6 +295,13 @@ impl Running {
         if let Some(Err(_)) = sent {
             self.fail(feed, format!("{} is not keeping up", feed.source));
         }
+    }
+
+    /// The screen a page of the `web` family is drawn to, found as Desktop finds it.
+    fn page(&self, feed: FeedId) -> Option<yd_ui::screen::surface::Screen> {
+        let hub = self.hub.upgrade()?;
+        let hub = hub.try_borrow().ok()?;
+        yd_panes::live_page::screen_of(&hub, feed)
     }
 
     /// Hands `ask` to the far shell of a terminal tab, started on its first ask with the tab's

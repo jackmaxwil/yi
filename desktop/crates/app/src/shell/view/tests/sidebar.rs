@@ -201,3 +201,48 @@ fn a_long_thread_list_builds_only_the_rows_near_its_view_and_still_reaches_the_o
     );
     Ok(())
 }
+
+/// Dies with no way to fold a project's threads: a press on its heading folds them and keeps the
+/// fold in the settings for the next launch; a second press opens them again.
+#[test]
+fn a_projects_heading_folds_its_threads_and_the_fold_is_kept() -> Check {
+    let mut runtime = runtime("shell/everything")?;
+    rest(&mut runtime);
+    let shown = runtime.elements();
+    let heading = shown.iter().find(|e| {
+        e.key.as_deref().is_some_and(|k| {
+            k.starts_with("shell.group.") && k.ends_with(".sidebar-label") && e.role == "button"
+        })
+    });
+    let heading = heading.ok_or("no project heading a press folds")?;
+    let key = heading.key.clone().unwrap_or_default();
+    let project = key
+        .trim_start_matches("shell.group.")
+        .trim_end_matches(".sidebar-label")
+        .to_owned();
+    let rows = |runtime: &Runtime<Win>| {
+        let shown = runtime.elements();
+        let live = shown.iter().filter(|e| !e.exiting);
+        let rows = live.filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.ends_with(".sidebar-row"))
+        });
+        rows.count()
+    };
+    let open = rows(&runtime);
+    tap(&mut runtime, &key)?;
+    let folded = rows(&runtime);
+    assert!(folded < open, "{project} folded: {folded} rows of {open}");
+    let kept = runtime.state.hub.try_borrow()?.model.settings.folded();
+    assert_eq!(
+        kept,
+        std::slice::from_ref(&project),
+        "the fold is in the settings"
+    );
+    tap(&mut runtime, &key)?;
+    assert_eq!(rows(&runtime), open, "a second press opens it");
+    let kept = runtime.state.hub.try_borrow()?.model.settings.folded();
+    assert_eq!(kept, Vec::<String>::new());
+    Ok(())
+}

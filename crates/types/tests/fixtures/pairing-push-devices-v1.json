@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "devices": {
+    "phone": {
+      "gateway": "http://127.0.0.1:54673/v1/push",
+      "token": "t-phone",
+      "environment": "sandbox"
+    }
+  }
+}
