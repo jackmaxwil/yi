@@ -43,3 +43,27 @@ paired laptops is `~/.yi/paired.json`.
   never replaces a device. `yi daemon unpair <name>` first, or pair under another name.
 - Pairing needs a person at both machines: never run `yi host pair` yourself, hand the user the
   command.
+
+## Pushes to a paired phone
+
+Requests, from a paired device only: `_yi/push_register {gateway, token, environment}` and
+`_yi/push_forget {}`, both answering `{}`. Stored under the device's paired name in `~/.yi/push.json`
+(version 1, mode 0600); `yi daemon unpair <name>` drops it. `yi daemon status` adds a row per device
+a post was tried for: `push: <name>: the last post was delivered`, `... failed: <why>`, or `a post is
+in flight`, with `; N dropped behind one in flight`. A paired device asking sees only its own row.
+
+- When a session turns to an ask (`requires_action`) or from running to idle, the daemon waits 20 s
+  from that first turn and posts once to each paired device, only if the session is still unseen:
+  no client was attached when it turned or is attached at the deadline, none sent `_yi/seen`
+  since, and the run did not resume.
+  A run a person cancelled posts nothing; a run that ends on a question posts `done`.
+- The body is `{token, environment, host, sessionId, sessionName, kind}`, kind `ask`, `done` or
+  `failed`; `sessionName` is left out when the session has none. The gateway and Apple learn the
+  session's id, name and kind, never a command, a diff, a path or a message.
+- "is for a paired device": a client of the host's own socket asked; it sees the session itself.
+- "<name> is no longer paired with this host": its key was dropped; pair again with a fresh code.
+- "a push gateway is an https:// URL ...": plain `http://` is taken only for this machine, so the
+  token never crosses a network in the clear.
+- A post waits 5 s, follows no redirect, counts only a 2xx as delivered, and is tried once more on
+  a timeout or a 5xx, on its own thread; a silent gateway costs the daemon nothing. One post per
+  device is in flight at a time; a later one is dropped and counted in the row.

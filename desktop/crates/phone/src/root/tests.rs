@@ -452,8 +452,7 @@ fn a_window_draws_the_narrow_view_under_720_points_and_the_grid_at_720() -> Chec
     for (width, wide) in [(719.0, false), (720.0, true), (1024.0, true)] {
         let mut runtime = Runtime::new(init(), view, (width, 1000.0), Env::new(true, 2.0));
         runtime.poll = Some(poll);
-        runtime.frame(1.0 / 60.0);
-        runtime.resolve_user_presence(Ok(()))?;
+        pass(&mut runtime)?;
         runtime.update(|win, _| {
             shown::leave(win);
         });
@@ -569,10 +568,17 @@ fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
     runtime.poll = Some(poll);
     runtime.on_key = Some(on_key);
-    runtime.frame(1.0 / 60.0);
-    runtime.resolve_user_presence(Ok(()))?;
+    pass(&mut runtime)?;
     frames(&mut runtime, SIZE);
     Ok(runtime)
+}
+
+/// Past the face check the app asks first, as one the system passed.
+fn pass(runtime: &mut Runtime<Win>) -> Check {
+    runtime.frame(1.0 / 60.0);
+    runtime.resolve_user_presence(Ok(()))?;
+    runtime.frame(1.0 / 60.0);
+    Ok(())
 }
 
 fn frames(runtime: &mut Runtime<Win>, size: (f32, f32)) {
@@ -722,6 +728,61 @@ fn on_an_ipad_nothing_a_finger_must_hit_is_under_44_points() -> Check {
     let hits = phone.runtime.elements().len();
     assert!(hits > 20, "the grid is drawn: {hits} elements");
     assert_eq!(small_hits(&phone), Vec::<String>::new());
+    Ok(())
+}
+
+/// The app the iPad runs hears keys nothing focused took: without the hook a ⌘ chord goes nowhere,
+/// whatever the window does with it.
+#[test]
+fn the_app_the_ipad_runs_has_the_key_hook() {
+    assert!(spec(true).on_key.is_some());
+}
+
+/// Five threads `session/list` gave, recorded from `yi serve`.
+const LISTED: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
+
+/// A list first drawn from one thread under another heading stays at its top when the host's
+/// forty arrive: the rows above that thread show, not scroll off to keep it where it was.
+#[test]
+fn the_list_stays_at_its_top_when_newer_threads_arrive_above_its_first_row() -> Check {
+    let send = LISTED
+        .lines()
+        .find(|line| line.contains("\"session/list\""))
+        .ok_or("no ask")?;
+    let listed = LISTED
+        .lines()
+        .find(|line| line.contains("\"sessions\":[{"))
+        .ok_or("no list")?;
+    let mut row: Value = serde_json::from_str(listed)?;
+    let one = row["frame"]["result"]["sessions"][0].clone();
+    let mut many = Vec::new();
+    for copy in 0..40u64 {
+        let mut session = one.clone();
+        session["sessionId"] = format!("01a1de97-0000-7000-8000-{copy:012}").into();
+        session["_meta"]["yi"]["lastEventMs"] = (1_794_735_853_801 - copy * 1000).into();
+        many.push(session);
+    }
+    let mut last = many.last().cloned().ok_or("no rows")?;
+    last["cwd"] = "$PROJECT".into();
+    row["frame"]["result"]["sessions"] = Value::Array(vec![last]);
+    let alone = format!("{send}\n{row}\n");
+    row["frame"]["result"]["sessions"] = Value::Array(many);
+    let all = format!("{send}\n{row}\n");
+    let win = init();
+    yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, &alone)?;
+    let mut runtime = Runtime::new(win, view, SIZE, Env::new(true, 3.0));
+    runtime.poll = Some(poll);
+    runtime.set_safe_area(INSETS);
+    pass(&mut runtime)?;
+    frames(&mut runtime, SIZE);
+    yd_core::wire::replay::play(&mut runtime.state.hub.try_borrow_mut()?.model, &all)?;
+    frames(&mut runtime, SIZE);
+    let [_, top, _, _] = place(&runtime, "shell.sidebar.scroll")?;
+    let [_, rows, _, _] = place(&runtime, "shell.sidebar.rows")?;
+    assert!(
+        rows >= top,
+        "the list's first row is under its top, not above it: {rows} < {top}"
+    );
     Ok(())
 }
 

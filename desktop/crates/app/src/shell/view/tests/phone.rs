@@ -53,12 +53,18 @@ fn phone_to(recording: &str, to: usize) -> Result<Runtime<Win>, Box<dyn Error>> 
 }
 
 /// [`phone_to`] in a window of `size`.
-fn phone_at(recording: &str, to: usize, size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
-    phone_in(recording, to, size, None)
+pub(super) fn phone_in(
+    recording: &str,
+    to: usize,
+    size: (f32, f32),
+) -> Result<Runtime<Win>, Box<dyn Error>> {
+    phone_kept(recording, to, size, None)
 }
 
+use self::phone_in as phone_at;
+
 /// [`phone_at`] whose settings file is in `kept`, as the phone app keeps its own.
-fn phone_in(
+fn phone_kept(
     recording: &str,
     to: usize,
     size: (f32, f32),
@@ -646,7 +652,7 @@ fn a_panel_opened_from_all_enters_the_bar_and_the_others_keep_their_slots() -> C
 fn the_bar_survives_a_restart() -> Check {
     let folder = std::env::temp_dir().join(format!("yd-bar-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
-    let mut runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
+    let mut runtime = phone_kept(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
     tap(&mut runtime, "narrow.bar.all")?;
     tap(&mut runtime, "narrow.all.agents")?;
     let held = bar(&runtime);
@@ -660,7 +666,7 @@ fn the_bar_survives_a_restart() -> Check {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let again = phone_in(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
+    let again = phone_kept(recording("tools-turn")?, usize::MAX, PRO, Some(&folder))?;
     let after = bar(&again);
     std::fs::remove_dir_all(&folder)?;
     assert_eq!(after, held, "restarted");

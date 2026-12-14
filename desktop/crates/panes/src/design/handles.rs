@@ -288,5 +288,6 @@ pub fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: word("name").to_owned(),
         address: changes::element(word("page"), word("name"))?,
         excerpt: Some(words(row)).filter(|said| !said.is_empty()),
+        image: None,
     })
 }

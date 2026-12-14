@@ -1520,7 +1520,7 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
 ### 17.5 Desktop
 The Mac app is `desktop/`: its own cargo workspace, never a member of Yi's (its lock holds 461 packages,
 most of them Rune's, against Yi's budget of 23 direct and 174 transitive), a client of `yi serve` over the ACP socket. Of Yi's code it
-reads only `yi-types` and `yi-browser`, by path; it takes Rune as a pinned git revision of the
+reads only `yi-types`, `yi-browser` and `yi-orb` (the thought-orb its chat draws, as the TUI's), by path; it takes Rune as a pinned git revision of the
 owner's fork, and gates itself with `desktop/justfile`. Yi's gates read none of it; the repository-wide
 ones take four exemptions: the mirror's address substitutions, the scan's journey fixtures, two blobs,
 the spelling check's wire recordings.

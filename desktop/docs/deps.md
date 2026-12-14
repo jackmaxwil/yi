@@ -11,12 +11,13 @@ Every dependency a crate manifest names; review holds a manifest to this table. 
 | `rune-notify` | the fork at the pinned revision | yi-desktop | System notifications. |
 | `yi-types` | `../crates/types` | yd-core, yd-sources | Yi's wire and session types; in yd-sources, the browser's mouse and key input (`cdp::MouseInput`, `KeyInput`) that `yi-browser` takes. |
 | `yi-browser` | `../crates/browser` | yd-sources, yd-panes, yi-desktop | Yi's client-local browser crate: Chrome frames and input for the web pane in yd-sources; in yd-panes the page file a fence or a picture is written as; in yi-desktop the trace sink. Adds no crate to the lock beyond itself. yi-phone links it through both and starts nothing with it: a page opens through the web feed, which the phone refuses. |
+| `yi-orb` | `../crates/orb` | yd-core, yd-panes | The thought-orb the TUI draws: its states, their loops and the morphs between them. yd-core reads a thread's state with `OrbState::of_turn`, the order and the wait, tool and plan tables the TUI reads; yd-panes steps the `Orb` and draws its frames as discs. Its kitty painter is compiled and never called. Adds no crate to the lock beyond itself: `miniz_oxide` 0.9.1 is already there. |
 | `serde` | 1.0.229 (`derive`, `std`) | yd-core, yd-sources | Wire shapes, rows, theme files. Same version Rune's lock uses. |
 | `serde_json` | 1.0.154 (`std`) | yd-core, yd-sources, yi-phone (tests) | The wire, fixtures, theme files, and the language-server and debug-adapter protocols, which are hand-written here instead of taken from a protocol crate. Yi turns on `preserve_order` through yi-types. |
 | `thiserror` | 2.0.21 (`std`) | yd-core, yd-sources, yd-mac | Typed errors at crate boundaries. Same version Rune's lock uses. |
 | `vt100` | 0.15 | yd-sources, yd-ui | Terminal escape-code parsing (the source) and the parsed screen the terminal surface draws (the UI). The crate Yi's console uses. |
 | `rustix` | 0.38 (`fs`, `process`, `std`, `stdio`; yd-sources adds `pty`, `termios`) | yd-sources | The PTY and its window size. The crate Yi's console uses. |
-| `base64` | 0.22 (`std`) | yd-sources | Decodes the browser's frames, and carries a far terminal's bytes each way. Already in the lock through Rune. |
+| `base64` | 0.22 (`std`) | yd-sources, yd-panes | Decodes browser frames and carries a far terminal's bytes in yd-sources; encodes photos and pasted images in yd-panes for a far host. Already in the lock through Rune. |
 | `png` | 0.18 (no default features) | yd-ui | Decodes a browser frame to RGBA on the source's thread, into the one `Pixels` a screen draws. The version Rune itself depends on, so no crate enters the lock; Rune's own `ImageCache::load` decodes on a worker into a new image and cannot fill a screen's fixed `Pixels`. |
 | `objc2` | 0.5.2 | yd-mac | The Objective-C runtime binding Rune itself links for AppKit. |
 | `block2` | 0.5 | none | Declared for AppKit callbacks; the status items did not need it. |
@@ -35,7 +36,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 | Source | Revision | What it is |
 |---|---|---|
-| the Rune fork | `16113b575fe58bfb457e10ec8c8630650862bb09` | branch `yi-desktop`: the fork at `039e60013a2e87d3e232ce238a9801d189f9d4df` (upstream `dev@f879114b5`, 2026-12-08, with the titlebar and the two pacing patches of `docs/rune-patches.md`) plus one commit, the iOS face check. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
+| the Rune fork | `f574cf0f291580eee06b4247986735bf3b1b2b06` | branch `yi-desktop`: the fork at `039e60013a2e87d3e232ce238a9801d189f9d4df` (upstream `dev@f879114b5`, 2026-12-08, with the titlebar and the two pacing patches of `docs/rune-patches.md`) plus two commits, the iOS face check and the iOS touch through the zoom. The old pin `1fab9bb1` stays reachable on branch `yi-desktop-smooth`. |
 
 ## What later waves use instead of a new dependency
 

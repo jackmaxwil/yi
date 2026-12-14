@@ -74,6 +74,7 @@ pub fn thing(desc: &ListDesc, row: &Row) -> Result<Thing, AddressError> {
         label: name.and_then(words).unwrap_or(row.id.as_str()).to_owned(),
         address: Address::new(desc.kind, row.id.as_str())?,
         excerpt: (!said.is_empty()).then(|| said.join(" · ")),
+        image: None,
     })
 }
 

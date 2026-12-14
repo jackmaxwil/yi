@@ -23,13 +23,15 @@ yd-ui = { path = "crates/ui" }
 yd-panes = { path = "crates/panes" }
 yd-mac = { path = "crates/mac" }
 # Rune's default features minus ogg-audio (MPL-2.0 codecs this app never plays) and dbus (Linux only).
-rune = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "svg", "native-file-dialog"] }
-rune-kit = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09", features = ["markdown"] }
-rune-psychoscript = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
-rune-notify = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
+rune = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "svg", "native-file-dialog"] }
+rune-kit = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06", features = ["markdown"] }
+rune-psychoscript = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }
+rune-notify = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }
 yi-types = { path = "../crates/types" }
 # Yi's client-local browser crate: Chrome frames for the web pane.
 yi-browser = { path = "../crates/browser" }
+# Yi's thought-orb engine: the agent's states as loops and the morphs between them.
+yi-orb = { path = "../crates/orb" }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
@@ -90,8 +92,8 @@ overflow-checks = true
 # Rune's five patched crates: a dependency's `[patch]` does not reach the workspace that
 # depends on it, so an app that builds Rune repeats them.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
-winit = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
-parley_engine = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
-accesskit_windows = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
-accesskit_macos = { git = "https://github.com/jackmaxwil/rune", rev = "16113b575fe58bfb457e10ec8c8630650862bb09" }
+wgpu-hal = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }
+winit = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }
+parley_engine = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }
+accesskit_windows = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }
+accesskit_macos = { git = "https://github.com/jackmaxwil/rune", rev = "f574cf0f291580eee06b4247986735bf3b1b2b06" }

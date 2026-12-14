@@ -199,6 +199,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     let listing = hub.panes.get::<Listing>(None).is_some_and(|l| l.0);
     let (body, pad, zoom) = if !open {
         cx.zoom(1.0);
+        // No box or command layer over the lock: nothing under it can be reached.
         (lock::view(win, &hub), [top, right, under, left], 1.0)
     } else if shown::fresh(&hub, win.window) && !listing && narrow {
         let page = new_chat::view::body(win, &hub, cx);
@@ -225,13 +226,12 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         fit.zoom.set(zoom);
     }
     yd_ui::a11y::focus(cx, &hub.model.tokens);
-    let body = if open {
-        rune_kit::root(
+    let body = match open {
+        true => rune_kit::root(
             boxes::over(body, &hub, cx),
             command_box::layer(win, &hub, cx),
-        )
-    } else {
-        body
+        ),
+        false => body,
     };
     let [pt, pr, pb, pl] = pad;
     col()
@@ -266,7 +266,8 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
-    asked || settled || drained || shown || rested
+    let orbed = yd_panes::chat::orb::tick(win, tx);
+    asked || settled || drained || shown || rested || orbed
 }
 
 fn spec(native: bool) -> AppSpec<Win> {
@@ -283,7 +284,9 @@ fn spec(native: bool) -> AppSpec<Win> {
 /// Invariant: only the native app runs [`start::setup`], which reads the user's own files and joins
 /// a host by itself; a test brings its own link, and a store that keeps nothing past the run.
 pub fn app(native: bool) -> App<Win> {
-    App::new(spec(native))
-        .on_visibility(lock::away)
-        .on_focus(lock::active)
+    yd_ui::menu::popup::install(
+        App::new(spec(native))
+            .on_visibility(lock::away)
+            .on_focus(lock::active),
+    )
 }

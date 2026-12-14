@@ -326,6 +326,7 @@ fn a_full_tray_says_so_and_takes_no_more() -> Check {
                 label: format!("line {n}"),
                 address: Address::new(Kind::Lines, "src/lib.rs")?.part(format!("L{n}")),
                 excerpt: None,
+                image: None,
             };
             step(&mut hub.model, Msg::Attach(AttachMsg::Toggle(thing)));
         }
@@ -429,6 +430,7 @@ fn file_line(_: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: String::new(),
         address: address.part(format!("L{line}-L{}", line.saturating_add(2))),
         excerpt: None,
+        image: None,
     })
 }
 
@@ -440,6 +442,7 @@ fn file_row(_: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         label: String::new(),
         address,
         excerpt: None,
+        image: None,
     })
 }
 
