@@ -55,8 +55,6 @@ pub struct Running {
     sources: HashMap<FeedId, SyncSender<SourceCmd>>,
     inbox: Sender,
     hub: Weak<RefCell<Hub>>,
-    /// The folder last sent to the far sources: a session shown in it sends no new one.
-    root: Option<PathBuf>,
     /// The last writing tool end the far feeds were read for, as [`yd_core::reduce::turns::ToolCall::order`] counts:
     /// one that ends later reads them again, whatever clock stamped it.
     read_at: u64,
@@ -157,7 +155,6 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         sources: HashMap::new(),
         inbox: sender.clone(),
         hub: Rc::downgrade(&win.hub),
-        root: None,
         read_at: 0,
         up: (None, false),
         shown: BTreeSet::new(),
@@ -270,7 +267,6 @@ impl Running {
                 self.read_at = wrote;
             }
             host.root(folder.clone());
-            self.root = Some(folder.clone());
         }
         if ask == SourceCmd::Close {
             self.sources.remove(&feed);
@@ -395,7 +391,8 @@ impl Running {
                 return;
             };
             let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
-            let root = self.root.as_deref();
+            let root = host.folder();
+            let root = root.as_deref();
             let here = thread.is_some_and(|t| {
                 let folders = [shown::works_in(&hub, t), t.cwd.as_str()];
                 folders.iter().any(|folder| Some(Path::new(folder)) == root)

@@ -135,7 +135,8 @@ impl Host {
         *self.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
     }
 
-    fn folder(&self) -> Option<PathBuf> {
+    /// The folder last sent to the far sources: a session shown in it sends no new one.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
         self.folder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
