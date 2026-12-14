@@ -1,4 +1,5 @@
 ---
+version: 0.1502.0
 issue: Closes #2932
 growth: +195 the JPEG turn in the router and the page loop, and one signature helper in yi-types; weighed for deletion: a host-side JPEG encoder (a new dependency where the engine already has one) and a per-frame comparison of both encodings (the engine sends one format at a time)
 raise: comments +20, crate browser +18, crate runtime +123, crate types +9, tests +23
