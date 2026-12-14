@@ -361,13 +361,9 @@ fn saw(win: &mut Win) {
 }
 
 /// "now", "5 min ago", "3 h ago", "2 days ago" for a moment `secs` ago.
-fn ago(secs: u64) -> String {
-    match secs {
-        0..60 => "now".to_owned(),
-        60..3600 => format!("{} min ago", secs / 60),
-        3600..86_400 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86_400),
-    }
+fn ago(at: u64) -> String {
+    let millis = |secs: u64| yd_core::ids::Millis(secs.saturating_mul(1000));
+    yd_panes::chat_doc::view::ago(millis(at), millis(now()))
 }
 
 /// Drops `name` from the list and its saved view; the host itself still holds this device's
@@ -536,14 +532,19 @@ fn keep(win: &mut Win, host: Host) {
     }
 }
 
-/// The Hosts panel's rows: the joined host first, with its link's standing, then every other
-/// paired host. A phone's hosts are the computers it is paired with, not a Mac's box hosts.
-pub fn rows(paired: &[Host], joined: Option<&str>, hub: &Hub) -> Vec<Row> {
-    let dot = match &hub.model.wire.link {
+/// The dot a link's standing shows: up, still starting, or down.
+fn dot(link: &state::Link) -> Dot {
+    match link {
         state::Link::Up { .. } => Dot::Run,
         state::Link::Starting => Dot::Work,
         state::Link::Down { .. } => Dot::Fail,
-    };
+    }
+}
+
+/// The Hosts panel's rows: the joined host first, with its link's standing, then every other
+/// paired host. A phone's hosts are the computers it is paired with, not a Mac's box hosts.
+pub fn rows(paired: &[Host], joined: Option<&str>, hub: &Hub) -> Vec<Row> {
+    let dot = dot(&hub.model.wire.link);
     let row = |name: &str, place: String, address: &str, on: bool| {
         let (dot, said) = match on {
             true => (dot, format!("joined · {}", standing(hub))),
@@ -719,11 +720,7 @@ fn current(hub: &Hub, state: &State, refused: bool) -> Option<El> {
         state::Link::Starting | state::Link::Down { .. } => String::new(),
     };
     let work = format!("{yi}{sessions} sessions in {folders} folders");
-    let dot = match &wire.link {
-        state::Link::Up { .. } => Dot::Run,
-        state::Link::Starting => Dot::Work,
-        state::Link::Down { .. } => Dot::Fail,
-    };
+    let dot = dot(&wire.link);
     let key = format!("phone.hosts.row.{name}");
     let shown = card(
         hub,
@@ -747,12 +744,9 @@ fn current(hub: &Hub, state: &State, refused: bool) -> Option<El> {
 
 /// A paired host this window is not joined to: a tap joins it, its ⓘ opens its details.
 fn other(hub: &Hub, state: &State, host: &Host) -> El {
-    let seen = state
-        .seen
-        .get(&host.key.hex())
-        .map(|at| now().saturating_sub(*at));
-    let seen = seen.map_or("never seen".to_owned(), |secs| {
-        format!("last seen {}", ago(secs))
+    let seen = state.seen.get(&host.key.hex());
+    let seen = seen.map_or("never seen".to_owned(), |at| {
+        format!("last seen {}", ago(*at))
     });
     let under = format!("paired · relay {}", host.relay);
     let key = format!("phone.hosts.row.{}", host.name);
@@ -783,7 +777,7 @@ fn detail(win: &Win, hub: &Hub, state: &State, name: &str) -> El {
         _ => host
             .and_then(|host| state.seen.get(&host.key.hex()))
             .map_or("Never seen".to_owned(), |at| {
-                format!("Last seen {}", ago(now().saturating_sub(*at)))
+                format!("Last seen {}", ago(*at))
             }),
     };
     let how = host.map_or("This Mac's own daemon, by its socket".to_owned(), |host| {
