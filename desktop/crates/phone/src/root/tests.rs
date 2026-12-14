@@ -208,12 +208,8 @@ impl Phone {
         }
     }
 
-    /// The rectangle of the one element on screen whose key ends with `end`.
     pub(crate) fn rect(&self, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
-        let shown = self.runtime.elements();
-        let mut found = shown.iter().filter(|e| !e.exiting);
-        let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
-        Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
+        rect(&self.runtime, end)
     }
 
     /// Draws until the composer is back above the bar: the card takes its room from the
@@ -231,13 +227,27 @@ impl Phone {
     }
 
     pub(crate) fn press(&mut self, end: &str) -> Check {
-        let [x, y, w, h] = self.rect(end)?;
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
-        self.runtime.pointer_down(x, y);
-        self.runtime.pointer_up(x, y);
-        self.frame();
-        Ok(())
+        press(&mut self.runtime, end)
     }
+}
+
+/// The rectangle of the one element on screen whose key ends with `end`.
+pub(crate) fn rect(runtime: &Runtime<Win>, end: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    let shown = runtime.elements();
+    let mut found = shown.iter().filter(|e| !e.exiting);
+    let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
+    Ok(found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect)
+}
+
+/// Presses the middle of the one element on screen whose key ends with `end`, then draws.
+pub(crate) fn press(runtime: &mut Runtime<Win>, end: &str) -> Check {
+    let [x, y, w, h] = rect(runtime, end)?;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.update(|_, _| {});
+    runtime.frame(1.0 / 60.0);
+    Ok(())
 }
 
 fn state<'a>(model: &'a Model, thread: &str) -> Option<&'a Run> {

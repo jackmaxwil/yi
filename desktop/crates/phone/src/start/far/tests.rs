@@ -29,6 +29,7 @@ use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::shown;
 use yd_ui::win::{Win, dispatch};
 
+use crate::root::tests::press;
 use crate::root::{MAIN, init, poll, view};
 use crate::start::{self, FAR};
 
@@ -776,19 +777,6 @@ fn every_panel_a_phone_says_its_host_serves_has_a_source() {
             "{kind:?} reads {feed:?}, which nothing fills"
         );
     }
-}
-
-/// Presses the element whose key ends with `end`, as a finger does.
-fn press(app: &mut Runtime<Win>, end: &str) -> Check {
-    let shown = app.elements();
-    let mut found = shown.iter().filter(|e| !e.exiting);
-    let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
-    let [x, y, w, h] = found.ok_or_else(|| format!("nothing keyed …{end}"))?.rect;
-    let (x, y) = (x + w / 2.0, y + h / 2.0);
-    app.pointer_down(x, y);
-    app.pointer_up(x, y);
-    app.frame(1.0 / 60.0);
-    Ok(())
 }
 
 /// Dies with Browser greyed on a phone's All, or a typed address that never reaches the host:
