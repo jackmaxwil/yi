@@ -1,4 +1,5 @@
 ---
+version: 0.1500.0
 issue: Closes #3003
 shares: #2988 one sentence on the orb's keyboard rule in desktop/docs/architecture.md, apart from that PR's start screen
 ledger+: desktop app | while a phone's keyboard is up the thought-orb is not drawn, so the transcript keeps the row it gives back above the keyboard and any card (`shell::view::tests::touch::with_the_keyboard_up_the_transcript_keeps_room`, T0)
