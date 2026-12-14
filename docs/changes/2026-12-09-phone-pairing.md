@@ -1,4 +1,5 @@
 ---
+version: 0.1508.0
 issue: Closes #2834
 ---
 The phone app pairs with a host by its eight-character code and carries Yi's protocol to it
