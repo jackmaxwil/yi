@@ -987,3 +987,6 @@ desktop app | `root::tests::far::a_fresh_phone_browses_the_hosts_folders_and_pic
 desktop app | `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown` (T0, `just check` inside `desktop/`)
 desktop app | `changes::pane::tests::changes_lead_with_what_the_chat_itself_edited` (T0, `just check` inside `desktop/`)
 desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_lock_turned_off_in_settings_opens_straight_in` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_phone_with_no_passcode_opens_yi` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_failed_check_is_asked_again_once_on_coming_back` (T0, `just check` inside `desktop/`)
