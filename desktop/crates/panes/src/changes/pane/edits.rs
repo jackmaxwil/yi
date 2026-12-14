@@ -17,7 +17,7 @@ pub fn edits(thread: &Thread) -> Vec<File> {
     calls
         .retain(|call| call.state == ToolState::Done && yd_core::writes(&call.name, &call.details));
     calls.sort_by_key(|call| call.order);
-    let mut files: Vec<File> = Vec::new();
+    let mut files: Vec<(File, usize, usize)> = Vec::new();
     for call in calls {
         let Some(patch) = call.details.get("patch").and_then(|patch| patch.as_str()) else {
             continue;
@@ -28,33 +28,35 @@ pub fn edits(thread: &Thread) -> Vec<File> {
             let (added, removed) = (diff.additions(), diff.deletions());
             let kept = files
                 .iter_mut()
-                .find(|file| file.path == path && file.folder == folder);
+                .find(|(file, ..)| file.path == path && file.folder == folder);
             match kept {
-                Some(file) => {
-                    let count = |n: &str, more: usize| {
-                        n.parse::<usize>()
-                            .unwrap_or(0)
-                            .saturating_add(more)
-                            .to_string()
-                    };
-                    file.added = count(&file.added, added);
-                    file.removed = count(&file.removed, removed);
+                Some((file, plus, minus)) => {
+                    *plus = plus.saturating_add(added);
+                    *minus = minus.saturating_add(removed);
                     if let Some(kept) = file.diff.as_mut() {
                         kept.hunks.extend(diff.hunks);
                     }
                 }
-                None => files.push(File {
-                    path,
-                    status: EDITED.to_owned(),
-                    added: added.to_string(),
-                    removed: removed.to_string(),
-                    diff: Some(diff),
-                    folder,
-                }),
+                None => {
+                    let file = File {
+                        path,
+                        status: EDITED.to_owned(),
+                        added: String::new(),
+                        removed: String::new(),
+                        diff: Some(diff),
+                        folder,
+                    };
+                    files.push((file, added, removed));
+                }
             }
         }
     }
-    files
+    let counted = files.into_iter().map(|(file, added, removed)| File {
+        added: added.to_string(),
+        removed: removed.to_string(),
+        ..file
+    });
+    counted.collect()
 }
 
 /// The path a writing tool's result opens with, `[path#hash]`: where the file sits in the tree
@@ -91,7 +93,7 @@ fn placed(path: &str, cwd: &str, named: Option<&str>) -> (String, Option<String>
 
 /// A tree a file landed in as a person names it: Yi's checkout by its slot, any other whole.
 fn folder(tree: &str) -> String {
-    match tree.contains("/.yi/lanes/") {
+    match tree.contains(yd_core::address::LANES) {
         true => format!("checkout {}", tree.rsplit('/').next().unwrap_or(tree)),
         false => tree.to_owned(),
     }
