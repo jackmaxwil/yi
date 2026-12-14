@@ -1,4 +1,5 @@
 ---
+version: 0.1507.0
 issue: Closes #3009
 shares: #2943 it adds the square-code fields to state.rs's Wire, the hidden-mark filter in messages.rs's `clean` and the hosts screen in root.rs; this branch changes the prompt queue, the answer and meta drawing and one `local_time` line, other functions
 shares: #2939 it changes messages.rs's `clean` and adds pairing to root.rs's view and poll; this branch changes the answer and meta drawing and one `local_time` line in `init`

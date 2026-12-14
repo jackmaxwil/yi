@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use rune::{Color, El, Span, TextHighlight, TextStyle, rich};
 use rune_kit::syntax::{Paint, Syntax, builtin};
+use yd_core::address::uri::hidden;
 use yd_core::settings::store::value::Json;
 use yd_core::tokens::Tokens;
 
@@ -374,7 +375,6 @@ fn coloured_len(text: &str) -> usize {
 /// `source` with escape sequences, control and direction characters gone and a tab as four
 /// spaces, and the runs its SGR codes coloured.
 fn clean(source: &str) -> (String, Vec<(Range<usize>, Ink)>) {
-    let bidi = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut out = String::with_capacity(source.len());
     let mut runs = Vec::new();
     let mut ink: Option<(usize, vt100::Color)> = None;
@@ -418,7 +418,7 @@ fn clean(source: &str) -> (String, Vec<(Range<usize>, Ink)>) {
             }
             '\t' => out.push_str("    "),
             '\n' => out.push('\n'),
-            c if c.is_control() || bidi(c) => {}
+            c if c.is_control() || hidden(c) => {}
             c => out.push(c),
         }
     }

@@ -1,0 +1,281 @@
+//! The host list and the key as files and a store, and the two screens at phone size against
+//! a relay that refuses.
+
+use std::error::Error;
+use std::time::{Duration, Instant};
+
+use rune::{KeyEvent, Runtime};
+
+use super::*;
+use crate::link::tests::{UNPAIRED, refusing};
+use crate::root::tests::{INSETS, Phone, SIZE};
+
+type Check = Result<(), Box<dyn Error>>;
+
+fn scratch(name: &str) -> Result<PathBuf, io::Error> {
+    let dir = std::env::temp_dir().join(format!("yi-phone-hosts-{name}-{}", std::process::id()));
+    let _fresh = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn forge(relay: &str) -> Result<(Host, Keys), String> {
+    let theirs = Keys::make()?;
+    let host = Host {
+        name: "forge".to_owned(),
+        key: theirs.public,
+        relay: relay.to_owned(),
+    };
+    Ok((host, theirs))
+}
+
+fn state(runtime: &Runtime<Win>) -> Result<&State, &'static str> {
+    held(&runtime.state).ok_or("the window holds no hosts")
+}
+
+/// Draws frames until `done` holds of the hosts, as a worker or the link's thread lands.
+fn until(phone: &mut Phone, what: &str, done: impl Fn(&Win) -> bool) -> Check {
+    let began = Instant::now();
+    while !done(&phone.runtime.state) {
+        if began.elapsed() > Duration::from_secs(10) {
+            return Err(format!("never: {what}").into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        phone.frame();
+    }
+    phone.frame();
+    Ok(())
+}
+
+#[test]
+fn the_list_comes_back_as_saved_and_a_bad_row_costs_only_itself() -> Check {
+    let dir = scratch("list")?;
+    assert_eq!(load(&dir), [], "no file is no hosts");
+    let (mut forge, _) = forge("relay.example:7421")?;
+    forge.name = "b\u{fc}ro \"mac\"".to_owned();
+    let other = Host {
+        name: "forge".to_owned(),
+        key: Keys::make()?.public,
+        ..forge.clone()
+    };
+    save(&dir, &[forge.clone(), other.clone()])?;
+    assert_eq!(load(&dir), [forge.clone(), other.clone()]);
+
+    // One row whose key is no key, between two good ones.
+    let text = fs::read_to_string(dir.join(FILE))?;
+    let mut doc: Value = serde_json::from_str(&text)?;
+    let rows = doc["hosts"].as_array_mut().ok_or("no rows")?;
+    rows.insert(1, json!({"name": "bad", "key": "24", "relay": "r:1"}));
+    fs::write(dir.join(FILE), doc.to_string())?;
+    assert_eq!(load(&dir), [forge, other.clone()]);
+
+    // Paired again, a host keeps one row; another host under its name does not take its place.
+    let mut list = load(&dir);
+    let again = admit(&mut list, other.clone());
+    assert_eq!((again, list.len()), (other.clone(), 2));
+    let imposter = Host {
+        key: Keys::make()?.public,
+        ..other.clone()
+    };
+    let named = admit(&mut list, imposter.clone()).name;
+    let digits: String = imposter.key.hex().chars().take(8).collect();
+    assert_eq!(named, format!("forge-{digits}"));
+    assert!(list.contains(&other), "the first forge keeps its key");
+
+    fs::write(dir.join(FILE), "30")?;
+    assert_eq!(load(&dir), [], "a file that is not the list is no hosts");
+    Ok(())
+}
+
+#[test]
+fn threads_asking_at_the_first_run_get_one_key_pair_and_the_store_keeps_it() -> Check {
+    let store = Credentials::memory();
+    let source = source(store.clone());
+    let asking: Vec<_> = (0..8)
+        .map(|_| {
+            let source = Arc::clone(&source);
+            std::thread::spawn(move || source().map(|keys| *keys.secret()))
+        })
+        .collect();
+    let mut made = Vec::new();
+    for thread in asking {
+        made.push(thread.join().map_err(|_| "a thread panicked")??);
+    }
+    let first = *made.first().ok_or("no key")?;
+    assert!(made.iter().all(|secret| *secret == first), "one pair");
+    let kept = store.read(SERVICE)?.ok_or("nothing was written")?;
+    assert_eq!(kept.secret(), first);
+    // The next launch reads the pair the first one wrote.
+    assert_eq!(*keys(&store)?.secret(), first);
+    Ok(())
+}
+
+#[test]
+fn a_refusal_shows_under_the_code_in_the_words_of_whoever_refused() -> Check {
+    let relay = refusing("no host waits here".to_owned(), UNPAIRED)?;
+    let mut phone = Phone::bare()?;
+    let dir = scratch("add")?;
+    phone.runtime.update(|win, _| {
+        begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
+    });
+    phone.frame();
+    assert_eq!(state(&phone.runtime)?.screen, Screen::Add, "no host yet");
+    let typed = |win: &Win, at: Field| win.edits.get(&at).map(|edit| edit.text.clone());
+    assert_eq!(
+        typed(&phone.runtime.state, RELAY_FIELD).as_deref(),
+        Some(RELAY),
+        "the relay address is filled in"
+    );
+    let [x, y, w, h] = phone.rect("phone.hosts.pair")?;
+    let inside = x >= 0.0 && x + w <= SIZE.0 && y >= INSETS[0] && y + h <= SIZE.1 - INSETS[2];
+    assert!(
+        inside && h >= HIT,
+        "Pair is a finger tall, on screen: {x} {y} {w} {h}"
+    );
+
+    phone.press("phone.hosts.code")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("7k4m".into())));
+    phone.frame();
+    phone.press("phone.hosts.pair")?;
+    assert_eq!(
+        state(&phone.runtime)?.said.as_deref(),
+        Some("a pairing code has 8 characters, not 4")
+    );
+    phone.rect("phone.hosts.said")?;
+
+    phone.press("phone.hosts.code")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("-2p9q".into())));
+    phone.runtime.update(|win, _| {
+        win.edits.insert(RELAY_FIELD, TextEdit::new(relay.clone()));
+    });
+    phone.frame();
+    phone.press("phone.hosts.pair")?;
+    until(&mut phone, "the relay's refusal", |win| {
+        held(win).is_some_and(|state| state.pairing.is_none() && state.said.is_some())
+    })?;
+    let state = state(&phone.runtime)?;
+    assert_eq!(
+        state.said.clone(),
+        Some(format!(
+            "the relay at {relay} refused: no host is waiting under this id"
+        ))
+    );
+    assert_eq!((state.screen, state.hosts.len()), (Screen::Add, 0));
+    phone.rect("phone.hosts.said")?;
+    Ok(())
+}
+
+#[test]
+fn a_saved_host_is_joined_at_start_and_forgetting_it_opens_add_a_host() -> Check {
+    let (host, _) = forge("")?;
+    let listening = refusing(wire_id(&host), UNPAIRED)?;
+    let host = Host {
+        relay: listening,
+        ..host
+    };
+    let (dir, cache) = (scratch("saved")?, scratch("saved-cache")?);
+    save(&dir, std::slice::from_ref(&host))?;
+    let mut phone = Phone::bare()?;
+    let (kept, views) = (dir.clone(), cache.clone());
+    phone.runtime.update(|win, _| {
+        begin(
+            win,
+            kept,
+            Some(views),
+            Credentials::memory(),
+            Arc::new(|| {}),
+        );
+    });
+    phone.frame();
+    let state_now = state(&phone.runtime)?;
+    assert_eq!(state_now.joined.as_deref(), Some("forge"));
+    assert_eq!(state_now.screen, Screen::Off, "it opens on the threads");
+    phone.until("the host refuses this device", |model| {
+        matches!(&model.wire.link, state::Link::Down { why: Down::Closed(said), .. } if said == UNPAIRED)
+    })?;
+    assert!(cache.join("forge").is_dir(), "its saved view has a folder");
+    cache::forget(&cache, "");
+    assert!(
+        cache.join("forge").is_dir(),
+        "a host with no name is no folder to delete"
+    );
+
+    phone.press("phone.hosts.open")?;
+    phone.rect("phone.hosts.row.forge")?;
+    // Under the host's words, which name a laptop's command, what a phone can do.
+    phone.rect("phone.hosts.again.forge")?;
+    assert_eq!(again("forge"), "Pair again with a new code from forge");
+    {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        assert_eq!(
+            standing(&hub),
+            UNPAIRED,
+            "the row says why, as the host did"
+        );
+    }
+    phone.press("phone.hosts.forget.forge")?;
+    let state_now = state(&phone.runtime)?;
+    assert_eq!(
+        (state_now.screen, state_now.joined.clone()),
+        (Screen::Add, None)
+    );
+    assert_eq!(load(&dir), [], "the list on disk lost it");
+    assert!(!cache.join("forge").exists(), "and so did the saved view");
+    assert!(!start::running(&phone.runtime.state), "nothing is joined");
+    Ok(())
+}
+
+#[test]
+fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers() -> Check {
+    let (forge, _) = forge("")?;
+    let relay = refusing(wire_id(&forge), UNPAIRED)?;
+    let forge = Host {
+        relay: relay.clone(),
+        ..forge
+    };
+    let other = Host {
+        name: "studio".to_owned(),
+        key: Keys::make()?.public,
+        relay,
+    };
+    let dir = scratch("two")?;
+    save(&dir, &[forge, other])?;
+    let mut phone = Phone::bare()?;
+    phone.runtime.update(|win, _| {
+        begin(win, dir, None, Credentials::memory(), Arc::new(|| {}));
+    });
+    // What forge sent while it was joined: one session, as a recorded server gave it.
+    {
+        let mut hub = phone.runtime.state.hub.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, crate::root::tests::ALLOWED)?;
+        assert_eq!(hub.model.wire.threads.len(), 1);
+        assert_eq!(hub.model.wire.far.as_deref(), Some("forge"));
+    }
+    phone.frame();
+    phone.press("phone.hosts.open")?;
+    phone.press("phone.hosts.row.studio")?;
+    let state = state(&phone.runtime)?;
+    assert_eq!(
+        (state.joined.as_deref(), state.screen),
+        (Some("studio"), Screen::Off)
+    );
+    // No host waits under studio's id: the road's fault, so nothing says to pair again.
+    phone.until("studio's relay answers", |model| {
+        matches!(model.wire.link, state::Link::Down { .. })
+    })?;
+    phone.press("phone.hosts.open")?;
+    phone.rect("phone.hosts.row.studio")?;
+    assert!(phone.rect("phone.hosts.again.studio").is_err());
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    assert_eq!(hub.model.wire.far.as_deref(), Some("studio"));
+    assert_eq!(
+        hub.model.wire.threads.len(),
+        0,
+        "forge's session is not studio's"
+    );
+    Ok(())
+}
+
+fn wire_id(host: &Host) -> String {
+    yi_types::pairing_wire::host_rendezvous(&host.key)
+}
