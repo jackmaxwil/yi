@@ -106,3 +106,44 @@ pub fn patch(root: &Path, sha: &str) -> Option<String> {
     let out = git(root, &["show", "--no-color", "--format=", sha], b"").ok()?;
     Some(String::from_utf8_lossy(&out).into_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::fs::tests::{scratch, sh};
+
+    /// Dies with a Changes that drops a page's last commit, offers Show more past the oldest, or
+    /// runs git on a name that is not a hash.
+    #[test]
+    fn a_page_past_fifty_offers_more_and_a_name_not_a_hash_opens_nothing()
+    -> Result<(), Box<dyn Error>> {
+        let at = scratch("commits-page")?;
+        sh(&at, &["init", "-q"])?;
+        sh(&at, &["config", "user.name", "t"])?;
+        sh(&at, &["config", "user.email", "t@t"])?;
+        for n in 0..=PAGE {
+            if n == PAGE {
+                let full = log(&at, 1).map(|(listed, more)| (listed.len(), more));
+                assert_eq!(full, Some((PAGE, false)), "exactly a page has no more");
+            }
+            std::fs::write(at.join("n.txt"), n.to_string())?;
+            sh(&at, &["add", "-A"])?;
+            sh(&at, &["commit", "-qm", &format!("c{n}")])?;
+        }
+        let (first, more) = log(&at, 1).ok_or("no log")?;
+        assert_eq!((first.len(), more), (PAGE, true));
+        let newest = first.first().ok_or("no commit")?;
+        assert_eq!(
+            (newest.subject.clone(), newest.files),
+            (format!("c{PAGE}"), 1)
+        );
+        let (all, more) = log(&at, 2).ok_or("no log")?;
+        assert_eq!((all.len(), more), (PAGE.saturating_add(1), false));
+        let opened = patch(&at, &newest.sha).ok_or("no patch")?;
+        assert!(opened.contains(&format!("+{PAGE}")), "{opened}");
+        assert_eq!(patch(&at, "HEAD"), None);
+        Ok(())
+    }
+}
