@@ -7,13 +7,16 @@ pub(super) fn persist_message(
     shared: &Arc<Shared>,
     message: &AgentMessage,
     terminate: Option<bool>,
-) {
-    if let Some(store) = super::store_of(shared) {
-        let mut session = yi_session::lock_session(&store);
-        let saved = session.append_message_with_terminate("main", message.clone(), terminate);
-        if let Err(error) = saved {
+) -> Option<String> {
+    let store = super::store_of(shared)?;
+    let mut session = yi_session::lock_session(&store);
+    let saved = session.append_message_with_terminate("main", message.clone(), terminate);
+    match saved {
+        Ok(id) => Some(id),
+        Err(error) => {
             let prompt = matches!(message, AgentMessage::User { .. });
             failed_save(shared, &mut session, &error, prompt);
+            None
         }
     }
 }
