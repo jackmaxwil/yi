@@ -1,5 +1,6 @@
 ---
 issue: Closes #3016
+shares: #3015 it rewrites compact.rs's back and bar and adds navigation tests to the two phone test files; this branch adds the Terminal revive to compact.rs's `go` and its own tests, and merges main after #3015 lands
 shares: #2943 it adds pairing tests to phone/src/root/tests.rs; this branch adds one test there, that the bar offers Terminal before any command ran
 shares: #2939 it adds pairing tests to phone/src/root/tests.rs; this branch adds one test there, that the bar offers Terminal before any command ran
 cut: desktop/crates/panes/src/terminal/states.rs | "Open a new tab with + to try again.", | a failed or ended shell carries a Start a new shell button instead of sending the reader to find a +
