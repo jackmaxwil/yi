@@ -88,7 +88,7 @@ pub(crate) struct Parent {
     pub(crate) last_active: Arc<AtomicU64>,
     pub(crate) last_committed_id: Option<String>,
     /// Invariant: true between the forwarded AgentStart and AgentEnd, the turn a client saw;
-    /// the session's own status stays Running past AgentEnd while the end checkpoint settles.
+    /// the session settles past AgentEnd while its end checkpoint is stored.
     pub(crate) running: Arc<AtomicBool>,
     pub(crate) turns: Arc<std::sync::atomic::AtomicBool>,
     turn: crate::turn::Turn,

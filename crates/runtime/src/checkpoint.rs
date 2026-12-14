@@ -86,6 +86,10 @@ fn capture_hook(
         let Some(store) = store() else {
             return;
         };
+        // Invariant: a call's snapshot still running lands before the turn's end checkpoint.
+        if at == CheckpointAt::TurnEnd {
+            drop(calls_settled(&shadow.cwd, SNAPSHOT_KILL));
+        }
         let span = yi_types::trace::span("checkpoint.capture").arg("at", format!("{at:?}"));
         let captured = shadow.get().map(Checkpoints::capture);
         drop(span);
@@ -126,16 +130,23 @@ fn settled() -> &'static std::sync::Condvar {
     &SETTLED
 }
 
-/// The tree after the last call, once the capture that call started has finished.
-fn settled_tree(cwd: &Path) -> Option<String> {
+type Calls = std::sync::MutexGuard<'static, HashMap<PathBuf, CallCaptures>>;
+
+fn calls_settled(cwd: &Path, wait: Duration) -> Calls {
     let trees = calls().lock().unwrap_or_else(PoisonError::into_inner);
     let flying = |trees: &mut HashMap<PathBuf, CallCaptures>| {
         (trees.get(cwd))
             .is_some_and(|tree| matches!(tree.flight, Flight::Running | Flight::RunningWithPending))
     };
     let (trees, _) = settled()
-        .wait_timeout_while(trees, SETTLE_WAIT, flying)
+        .wait_timeout_while(trees, wait, flying)
         .unwrap_or_else(PoisonError::into_inner);
+    trees
+}
+
+/// The tree after the last call, once the capture that call started has finished.
+fn settled_tree(cwd: &Path) -> Option<String> {
+    let trees = calls_settled(cwd, SETTLE_WAIT);
     let tree = trees.get(cwd)?;
     matches!(tree.flight, Flight::Idle)
         .then(|| tree.last.clone())

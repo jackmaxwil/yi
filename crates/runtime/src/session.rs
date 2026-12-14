@@ -133,6 +133,9 @@ struct Shared {
     runs: std::sync::atomic::AtomicU64,
     job_owner: yi_tools::jobs::JobOwner,
     retired: std::sync::atomic::AtomicBool,
+    /// Invariant: true from a run's AgentEnd until its end capture is stored. The session is
+    /// idle across it, so a reader that must see every entry the run wrote waits it out.
+    settling: std::sync::atomic::AtomicBool,
     ended: Mutex<Vec<String>>,
     reactor: Mutex<Option<tokio::runtime::Handle>>,
 }
@@ -285,6 +288,7 @@ impl AgentSession {
                 runs: 0.into(),
                 job_owner: yi_tools::jobs::JobOwner::mint(),
                 retired: false.into(),
+                settling: false.into(),
                 ended: Mutex::new(Vec::new()),
                 reactor: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             }),

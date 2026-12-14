@@ -14,6 +14,7 @@ use crate::update::{PendingPrompts, prompt_dropped_update, update_notification};
 use crate::{AcpState, LineSink, SessionHandle, respond};
 
 const RELOAD_RETRY_MS: u64 = 30_000;
+const SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Away {
@@ -63,6 +64,7 @@ fn owed(id: &str, wake: &WeakUnboundedSender<Incoming>) -> bool {
 pub(crate) fn pinned(handle: &SessionHandle) -> bool {
     let session = &handle.session;
     session.status() == yi_runtime::Status::Running
+        || session.settling()
         || handle.checks.is_open()
         || !crate::update::queued(&handle.prompts).is_empty()
         || session.pending_count() > 0
@@ -144,6 +146,27 @@ impl AcpState {
     /// would otherwise be held forever by the eviction that unloaded it.
     pub(crate) fn release_parked(&self, id: &str) {
         yi_runtime::schedule::release_unloaded(&self.schedules_root, id);
+    }
+
+    /// A request that replays a store, retires one, or loads one and so may unload another.
+    pub(crate) fn reads_settled(&self, method: &str, params: &Value) -> bool {
+        let id = params.get("sessionId").and_then(Value::as_str);
+        matches!(method, "session/new" | "session/resume" | "session/close")
+            || id.is_some_and(|id| !self.sessions.contains_key(id))
+    }
+
+    /// Invariant: a resume replays, and an unload retires, only a store its last run finished.
+    pub(crate) async fn writes_settled(&self) {
+        let settling: Vec<_> = (self.sessions.values())
+            .filter(|handle| handle.session.settling())
+            .map(|handle| std::sync::Arc::clone(&handle.session))
+            .collect();
+        let all = async {
+            for session in settling {
+                session.wait_settled().await;
+            }
+        };
+        let _a_hung_capture_still_lets_it_answer = tokio::time::timeout(SETTLE_BOUND, all).await;
     }
 
     pub(crate) fn drop_session(&mut self, session_id: &str) {
