@@ -1246,8 +1246,8 @@ fn the_checks_own_sheet_making_the_app_inactive_does_not_undo_it() -> Check {
 /// 0.8 s of frames at 60 a second: a hold Rune takes for a long press.
 const HELD_FRAMES: usize = 48;
 
-/// Dies with a held finger on a row doing nothing: the phone has no pointer to rest on a row,
-/// so a long press is its way to the row's menu, whose pin is the Mac's own.
+/// Dies with a held finger on a row doing nothing, or its menu naming keys: a long press is a
+/// phone's way to the row's menu, whose pin is the Mac's own.
 #[test]
 fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     let mut phone = Phone::start(ALLOWED)?;
@@ -1285,6 +1285,11 @@ fn a_long_press_on_a_row_opens_its_menu_with_the_pin() -> Check {
     phone.runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
     phone.frame();
     phone.rect("window.context-menu.row.thread.pin")?;
+    // Showed "⌘⇧P" on its rows and "Hold ⌥ for the system menu" under them: a phone has neither.
+    let shown = phone.runtime.elements();
+    let said = shown.iter().filter_map(|e| e.text.as_deref());
+    let keyed: Vec<&str> = said.filter(|t| t.contains(['⌘', '⌥'])).collect();
+    assert!(keyed.is_empty(), "keys a phone has none of: {keyed:?}");
     Ok(())
 }
 
