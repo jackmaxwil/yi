@@ -291,7 +291,7 @@ fn search_box(tokens: &Tokens, key: &str, pane: PaneId, state: &State) -> El {
         .child(words)
         .children((!query.is_empty()).then_some(caret))
         .child(spacer())
-        .child(key_hint(tokens, "esc"))
+        .children(key_hint(tokens, "esc"))
 }
 
 /// A key in the search box: letters type, Backspace takes one back, Esc shuts the box.

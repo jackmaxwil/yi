@@ -67,8 +67,8 @@ pub fn lines(model: &Model, thread: Option<&Thread>) -> Vec<Row> {
     let Some(thread) = thread else {
         return rows;
     };
-    let name = thread.title.as_deref().unwrap_or(thread.id.as_str());
-    let with_thread = |row: Row| row.text("thread", line(name, 60));
+    let name = model.wire.name(thread);
+    let with_thread = |row: Row| row.text("thread", line(&name, 60));
     let notes = thread.notes.iter().enumerate();
     rows.extend(notes.map(|(n, note)| {
         let level = level(Level::of(None, &note.text).0);

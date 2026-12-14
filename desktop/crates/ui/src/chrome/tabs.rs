@@ -91,6 +91,11 @@ pub static MONITOR: Icon = line_icon!(
     "monitor",
     r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#
 );
+pub static PULSE: Icon = line_icon!("pulse", r#"<path d="M3 12h4l3-7 4 14 3-7h4"/>"#);
+pub static DROP: Icon = line_icon!(
+    "drop",
+    r#"<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>"#
+);
 pub static SLIDERS: Icon = line_icon!(
     "sliders",
     r#"<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>"#
@@ -135,11 +140,9 @@ pub fn icon_of(kind: PaneKind) -> &'static Icon {
         PaneKind::Containers | PaneKind::Hosts | PaneKind::Plugins | PaneKind::PluginKit => &PANEL,
         PaneKind::Daemons => &PLAY,
         PaneKind::Debugger => &TARGET,
-        PaneKind::Design
-        | PaneKind::Trace
-        | PaneKind::LanguageServers
-        | PaneKind::Settings
-        | PaneKind::Themes => &SLIDERS,
+        PaneKind::Trace => &PULSE,
+        PaneKind::Themes => &DROP,
+        PaneKind::Design | PaneKind::LanguageServers | PaneKind::Settings => &SLIDERS,
     }
 }
 

@@ -9,6 +9,9 @@ use crate::theme::scale::{HIT, LINE_QUIET, MENU};
 use crate::win::{Hub, Win};
 
 const KEY: &str = "window.popup";
+/// The element a narrow window draws over its safe area, which the menu stays inside: on a
+/// phone the menu opened under the status bar and the Dynamic Island hid its first row.
+pub const SAFE: &str = "narrow.safe";
 
 /// The request the window draws, until a pick or a press outside answers it.
 #[derive(Default)]
@@ -48,6 +51,8 @@ pub fn layer(win: &Win, hub: &Hub, layer: &mut Vec<El>) {
     }
     // Invariant: opaque, edged in a line, so nothing under the menu reads through it.
     look.c.std_border = colour(LINE_QUIET.of(tokens));
-    let menu = menu.surface_fill(colour(MENU.of(tokens).alpha(1.0)));
+    let menu = menu
+        .surface_fill(colour(MENU.of(tokens).alpha(1.0)))
+        .boundary(SAFE);
     menu.inner_border(1.0).build_overlay(&look, layer);
 }

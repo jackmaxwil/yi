@@ -432,6 +432,58 @@ fn settings_asks_yi_for_its_rows_and_a_search_for_effort_finds_thinking() -> Che
     Ok(())
 }
 
+/// Dies with the Model row's name squeezed to nothing and its value run past the pane: a long
+/// provider/id, set as Yi's own answer carries it, takes the room the name needed.
+#[test]
+fn a_long_value_is_cut_and_its_settings_name_kept() -> Check {
+    static DEFS: [&PaneDef; 1] = [&DEF];
+    let hub = Hub::new(&DEFS, Vec::new());
+    let connected: Vec<&str> = LISTS.lines().take(39).collect();
+    yd_core::wire::replay::play(&mut hub.try_borrow_mut()?.model, &connected.join("\n"))?;
+    let mut rt = Runtime::new(
+        Win::new(hub, WindowId(0)),
+        root,
+        (700.0, 750.0),
+        Env::new(true, 1.0),
+    );
+    let sent = sink(&rt)?;
+    settle(&mut rt);
+    let asked = sent
+        .borrow()
+        .iter()
+        .find(|l| l.contains("_yi/settings"))
+        .cloned();
+    let asked = asked.ok_or("the pane never asked for Yi's settings")?;
+    let id = asked
+        .split(r#""id":"#)
+        .nth(1)
+        .and_then(|rest| rest.split(',').next());
+    let answer = LISTS.lines().nth(40).ok_or("no recorded answer")?;
+    let answer = answer.replacen(r#""id":9,"#, &format!(r#""id":{},"#, id.unwrap_or("")), 1);
+    let long = r#""value":"openrouter/deepseek/deepseek-v4.1-flash-1017""#;
+    let answer = answer.replacen(r#""value":null"#, long, 1);
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        yd_core::wire::replay::play_line(&mut hub.model, &answer)?;
+        let state = hub.panes.get_mut::<super::state::State>(Some(SCENE_PANE));
+        state.ok_or("no pane state")?.group = Some("Models".to_owned());
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    let tree = rt.elements();
+    let [rx, _, rw, _] = find(&tree, &format!("{PANE}.row.model"))?.rect;
+    let [cx, _, cw, _] = find(&tree, &format!("{PANE}.control.model"))?.rect;
+    assert!(
+        cx + cw <= rx + rw + 0.5,
+        "the value runs {} past its row",
+        cx + cw - rx - rw
+    );
+    let name = tree.iter().find(|e| e.text.as_deref() == Some("Model"));
+    let [_, _, nw, _] = name.ok_or("no name")?.rect;
+    assert!(nw > 20.0, "the name is {nw} wide");
+    Ok(())
+}
+
 /// Dies with a long query that draws past its box and over the bar beside it: the field grew
 /// to the width of its words.
 #[test]
@@ -494,4 +546,49 @@ fn a_plugin_row_installs_in_one_press_and_a_removal_asks_before_it_sends() -> Ch
         "the second press did not send"
     );
     Ok(())
+}
+
+/// Dies with a group's line reading "openrouter/deepseek/deepseek-v4.1-flash" and "on · on": a
+/// model is named as the server names it, short, and switches are counted.
+#[test]
+fn a_groups_line_names_its_model_and_counts_its_switches() {
+    use std::borrow::Cow;
+    use yd_core::ids::SettingKey;
+    use yd_core::settings::schema::{Control, Setting, Store};
+    let row = |key: &'static str, control: Control, value: SettingValue| Setting {
+        key: SettingKey::fixed(key),
+        group: Cow::Borrowed("Models"),
+        name: Cow::Borrowed(key),
+        description: Cow::Borrowed(""),
+        control,
+        store: Store::Yi,
+        default: None,
+        value: Some(value),
+    };
+    let id = "openrouter/deepseek/deepseek-v4.1-flash";
+    let models = [(id.to_owned(), "DeepSeek V4.1 Flash 1017".to_owned())];
+    let picked = [row(
+        "model",
+        Control::Text,
+        SettingValue::Text(Cow::Borrowed(id)),
+    )];
+    let said = super::groups::says(&picked, "Models", &models);
+    assert_eq!(said, "DeepSeek V4.1 Flash");
+    let switches = [
+        row("a", Control::Toggle, SettingValue::Flag(true)),
+        row("b", Control::Toggle, SettingValue::Flag(false)),
+        row("c", Control::Toggle, SettingValue::Flag(true)),
+    ];
+    assert_eq!(super::groups::says(&switches, "Models", &[]), "2 of 3 on");
+    let choices = || Control::Select(Cow::Borrowed(&[]));
+    let twice = [
+        row("x", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
+        row("y", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
+        Setting {
+            value: None,
+            ..row("z", choices(), SettingValue::Flag(true))
+        },
+    ];
+    let said = super::groups::says(&twice, "Models", &[]);
+    assert_eq!(said, "moli", "said once, an unset choice left out");
 }

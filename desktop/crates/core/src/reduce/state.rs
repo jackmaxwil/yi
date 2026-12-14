@@ -10,6 +10,7 @@ use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
+use crate::reduce::said::Block;
 use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -104,6 +105,9 @@ pub enum Link {
         since: Millis,
     },
 }
+
+/// The most characters of a first prompt that name its session.
+const NAME_CHARS: usize = 60;
 
 /// What a request asked for: how its answer is read.
 #[derive(Debug, Clone, PartialEq)]
@@ -399,6 +403,34 @@ impl Wire {
         held.map(|held| held.text.as_str())
             .chain(pending)
             .chain(later.map(|later| later.text.as_str()))
+    }
+
+    /// What a session is called: its title, else the first words it was sent, else New chat.
+    /// The server names a session only after its first turn, and its id names nothing.
+    pub fn name(&self, thread: &Thread) -> String {
+        let messages = thread.transcript.messages.iter();
+        let said = messages
+            .filter_map(|message| message.said())
+            .find(|said| said.user);
+        let typed = said.and_then(|said| {
+            said.blocks.into_iter().find_map(|block| match block {
+                Block::Text(words) => Some(words),
+                Block::Thinking(_) | Block::Call(_) => None,
+            })
+        });
+        let first = typed.or_else(|| self.queued(&thread.id).next().map(str::to_owned));
+        let words = first
+            .as_deref()
+            .and_then(|words| words.lines().find(|l| !l.trim().is_empty()));
+        match (&thread.title, words) {
+            (Some(title), _) => title.clone(),
+            (None, Some(words)) if words.trim().chars().count() > NAME_CHARS => {
+                let cut: String = words.trim().chars().take(NAME_CHARS).collect();
+                format!("{}…", cut.trim_end())
+            }
+            (None, Some(words)) => words.trim().to_owned(),
+            (None, None) => "New chat".to_owned(),
+        }
     }
 
     /// A thread that runs, or has a prompt not yet taken or not yet sent, takes no prompt now.
