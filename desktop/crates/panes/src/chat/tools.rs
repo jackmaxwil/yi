@@ -390,7 +390,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         ToolState::Done | ToolState::Failed | ToolState::Lost
     );
     if job.is_some() || !settled {
-        return built(frame, call, key, job);
+        return frame.mark(built(frame, call, key.clone(), job), Some(key));
     }
     // Incident: every tool row of the open turn was built again on each keystroke. Kept under
     // a key outside `.step.`, which pick mode reads as a step's own row.
@@ -402,7 +402,10 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         frame.stamp,
     );
     let version = (call.version(), reader);
-    memo(kept, version, || built(frame, call, key, None))
+    let at = key.clone();
+    memo(kept, version, || {
+        frame.mark(built(frame, call, key, None), Some(at))
+    })
 }
 
 #[cfg(test)]

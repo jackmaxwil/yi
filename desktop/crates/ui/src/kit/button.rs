@@ -55,7 +55,7 @@ fn shaped(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>, wraps:
     let (words, body) = match wraps {
         true => (
             words.wrap().min_w(0.0).shrink(),
-            row().min_h(tall).min_w(0.0).shrink().py(2.0),
+            row().min_h(tall).min_w(hit).shrink().py(2.0),
         ),
         false if hit > 0.0 => (words, row().h(tall).min_w(hit).justify_center()),
         false => (words, row().h(tall)),

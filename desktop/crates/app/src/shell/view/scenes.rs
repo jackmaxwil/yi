@@ -1,5 +1,6 @@
 //! The shell's scenes, built by playing the mockup's threads through the wire reducer.
 
+use rune::{Cx, El};
 use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
@@ -14,7 +15,7 @@ use yd_ui::grid_view::carried::{Carried, Hands};
 use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::grid_view::view::{Grip, Grips};
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
-use yd_ui::win::Hub;
+use yd_ui::win::{Hub, Win};
 
 use crate::root::MAIN;
 use crate::shell::view::{JUST_CHAT, change};
@@ -144,6 +145,16 @@ pub const SCENES: &[Scene] = &[
         setup: phone_all_fed,
     },
     Scene {
+        name: "shell/ipad-narrow",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: phone,
+    },
+    Scene {
+        name: "shell/ipad-wide",
+        stage: Stage::View(ipad),
+        setup: ipad_wide,
+    },
+    Scene {
         name: "shell/new-chat",
         stage: Stage::App,
         setup: new_chat,
@@ -207,7 +218,7 @@ fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
     if let Some(thread) = thread {
         yd_ui::shown::pick(hub, MAIN, thread);
     }
-    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone());
+    hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, 0.0)));
 }
@@ -215,6 +226,17 @@ fn narrowed(hub: &mut Hub, thread: Option<ThreadId>) {
 /// The mockup's session in a phone's window: its chat, with the command it waits on.
 fn phone(hub: &mut Hub) {
     on_phone(hub, "chat/mockup");
+}
+
+/// An iPad's window at its full width: the thread list beside the grid, as the phone app's root
+/// draws it, in the wide touch tokens and the mockup's session.
+fn ipad_wide(hub: &mut Hub) {
+    mockup(hub);
+    hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
+}
+
+fn ipad(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    yd_panes::thread_list::beside(win, hub, cx, "shell.ipad.list")
 }
 
 /// The thread list, a phone's home.
