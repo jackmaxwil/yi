@@ -276,3 +276,28 @@ fn commits_since_a_time_come_a_page_at_a_time_with_their_patch() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with a commit's patch past the cap sent whole, or cut with no word of the rest: a pressed
+/// commit's diff stops at 4 MiB under a row naming the cap and the command that shows it all.
+#[test]
+fn a_commit_patch_past_its_cap_is_cut_under_a_row_naming_the_rest() -> TestResult {
+    let dir = Scratch::new("yi-commit-cap")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    let line = "x".repeat(99) + "\n";
+    std::fs::write(root.join("big.txt"), line.repeat(50_000))?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "big"])?;
+    let listed = yi_runtime::environment::commits(&root, None, 0).ok_or("no log")?;
+    let sha = &listed.commits.first().ok_or("no commit")?.sha;
+    let patch = yi_runtime::environment::commit_patch(&root, sha).ok_or("no patch")?;
+    let cap = 4 << 20;
+    assert!(patch.len() < cap + 200, "{} bytes", patch.len());
+    let last = patch.lines().last().unwrap_or_default();
+    let said = format!(
+        "[… the patch is cut at its cap of {cap} bytes; `git show {sha}` on the host has the rest]"
+    );
+    assert_eq!(last, said);
+    Ok(())
+}
