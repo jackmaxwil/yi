@@ -217,7 +217,8 @@ pub fn settle(win: &mut Win) -> bool {
             let all = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Seen::All);
             let open = far::WATCHED.iter().filter(|(_, kind)| {
                 let mut panes = grid.panes.iter().filter(|pane| pane.kind == *kind);
-                all || panes.any(|pane| grid.window_of(pane.id).is_some())
+                (all && *kind != PaneKind::Remote)
+                    || panes.any(|pane| grid.window_of(pane.id).is_some())
             });
             let open = open.map(|(feed, _)| *feed).collect::<BTreeSet<_>>();
             (
