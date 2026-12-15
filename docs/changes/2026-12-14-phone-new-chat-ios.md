@@ -1,4 +1,6 @@
 ---
+version: 0.1537.0
+decisions: D899
 issue: Closes #3056
 shares: #3050 its phone tests and start.rs sit beside this stack's in separate functions; neither rewrites the other's
 shares: #3057 it adds host listing to hosts.rs and its own phone tests; this adds hosts::chip beside hosts::bar and touches neither
