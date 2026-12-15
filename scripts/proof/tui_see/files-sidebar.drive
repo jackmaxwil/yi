@@ -3,7 +3,7 @@
 # its header; a click on a file row opens it in a panel beside the chat.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 key alt-e
 wait-frame 5000 EXPLORER:
 snap tree

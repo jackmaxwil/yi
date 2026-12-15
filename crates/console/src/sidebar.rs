@@ -489,7 +489,7 @@ fn session_rows(
 ) -> Vec<SidebarRow> {
     let rail = app.state.sidebar == SidebarMode::Rail;
     let mut rows = Vec::new();
-    let label = row.label();
+    let label = app.state.name_shown(row, app.clock.now());
     let row_bg = if is_cursor {
         Some(theme.selection_bg())
     } else if is_focused && !rail {
