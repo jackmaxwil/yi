@@ -1,4 +1,5 @@
 ---
+version: 0.1535.0
 issue: Closes #3048
 raise: crate runtime +57
 raise: tests +25
