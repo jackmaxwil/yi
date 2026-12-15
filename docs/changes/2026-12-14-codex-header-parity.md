@@ -4,6 +4,9 @@ decision: the built-in `openai-codex` provider adopts the pinned Codex CLI 0.177
 growth: +1632 Codex request serializer, WebSocket Responses transport, OAuth wire headers and shared fixtures; deleting the provider-private context, WebSocket client, reference host formatter, or vendored ureq opt-out would leave a reported mismatch open
 raise: crate ai +930, crate oauth +82, crate runtime +620, tests +626
 ledger~: openai-codex login | keeps it across refresh | keeps it across refresh, uses the pinned Codex 0.177.4 application-header identity for ordinary Responses requests and WebSocket upgrades, and matches the Codex OAuth token-request headers and JSON refresh body
+cut: none crates/ai/src/request.rs
+cut: none crates/oauth/src/flow.rs
+cut: none crates/runtime/src/provider.rs
 ---
 Match the Codex 0.177.4 request header set exactly for the built-in provider across ordinary Responses requests, WebSocket upgrades, and OAuth token requests. The comparison covers names, values, duplicates, absence and construction order under shared inputs, with per-session fields checked by Codex’s generation rules and live captures from both binaries.
 
