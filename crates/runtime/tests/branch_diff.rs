@@ -277,6 +277,30 @@ fn commits_since_a_time_come_a_page_at_a_time_with_their_patch() -> TestResult {
     Ok(())
 }
 
+/// Dies with a branch's commit not marked ahead, or main's commit marked ahead: the host marks
+/// each commit by the same base-to-HEAD range the lane's tree state counts.
+#[test]
+fn a_commit_on_the_branch_past_main_is_ahead_in_the_hosts_listing() -> TestResult {
+    let dir = Scratch::new("yi-commits-ahead")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("a.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "on main"])?;
+    git(&["checkout", "-q", "-b", "yi/lane"])?;
+    std::fs::write(root.join("a.rs"), "one\ntwo\n")?;
+    git(&["commit", "-q", "-am", "lane work"])?;
+    let listed = yi_runtime::environment::commits(&root, None, 0).ok_or("no log")?;
+    let said: Vec<(&str, bool)> = listed
+        .commits
+        .iter()
+        .map(|c| (c.subject.as_str(), c.ahead))
+        .collect();
+    assert_eq!(said, [("lane work", true), ("on main", false)]);
+    Ok(())
+}
+
 /// Dies with a commit's patch past the cap sent whole, or cut with no word of the rest: a pressed
 /// commit's diff stops at 4 MiB under a row naming the cap and the command that shows it all.
 #[test]

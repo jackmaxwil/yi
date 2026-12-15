@@ -283,6 +283,13 @@ fn count(text: &str) -> Option<u32> {
     text.trim().parse::<u32>().ok()
 }
 
+/// The commits HEAD has that `base` lacks, as git's full hashes: the range the lane's tree state
+/// counts as ahead and the host's commit listing marks each commit with.
+pub(crate) fn ahead_of(path: &Path, base: &str, deadline: std::time::Instant) -> Result<Vec<String>, String> {
+    let listed = probe_git(path, &["rev-list", &format!("{base}..HEAD")], deadline)?;
+    Ok(listed.lines().map(str::to_owned).collect())
+}
+
 fn tree_state(
     path: &Path,
     status: Result<String, String>,
@@ -308,18 +315,18 @@ fn tree_state(
     let Some(base) = base else {
         return TreeState::Unread { step: "main" };
     };
-    let spec = format!("{}...HEAD", base.as_str());
-    let counts = probe_git(
+    let behind = probe_git(
         path,
-        &["rev-list", "--left-right", "--count", &spec],
+        &["rev-list", "--count", &format!("HEAD..{}", base.as_str())],
         deadline,
     );
-    let Ok(counts) = counts else {
-        return TreeState::Unread { step: "rev-list" };
-    };
-    let mut parts = counts.split_whitespace();
-    match (parts.next().and_then(count), parts.next().and_then(count)) {
-        (Some(behind), Some(ahead)) => TreeState::Known {
+    match (
+        ahead_of(path, base.as_str(), deadline)
+            .ok()
+            .and_then(|list| u32::try_from(list.len()).ok()),
+        behind.ok().as_deref().and_then(count),
+    ) {
+        (Some(ahead), Some(behind)) => TreeState::Known {
             modified,
             untracked,
             ahead,

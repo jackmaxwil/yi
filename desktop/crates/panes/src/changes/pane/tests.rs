@@ -747,6 +747,8 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
         commit_row("0aa0aa0", "Before the chat", -3600),
         commit_row("1bb1bb1", "Write the notes", 60),
         commit_row("2cc2cc2", "Fix the notes", 120),
+        commit_row("4dd4dd4", "Merge main", 30)
+            .cell("ahead", yd_core::row::Value::Flag(false)),
         commits_row(false),
         change.clone(),
     ];
@@ -764,6 +766,11 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
     assert!(order.iter().all(Option::is_some), "{shown:?}");
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{shown:?}");
     assert_eq!(at("commit.0aa0aa0"), None, "a commit from before the chat");
+    assert_eq!(
+        at("commit.4dd4dd4"),
+        None,
+        "main's merge inside the chat's window is not the chat's commit"
+    );
     assert_eq!(at("commits.more"), None, "no more to show");
     let [x, y, w, h] = keys(&rt)
         .into_iter()

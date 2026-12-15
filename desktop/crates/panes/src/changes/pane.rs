@@ -142,7 +142,6 @@ pub fn commits(table: Option<&Table>, since: u64) -> (Vec<Commit>, bool, bool) {
         });
     }
     listed.sort_by_key(|commit| std::cmp::Reverse(commit.at));
-    let all = listed.len();
     // Incident: a checkout at its base listed main's own merges as "Commits in this chat".
     let ours: Vec<Commit> = listed
         .iter()
@@ -152,7 +151,7 @@ pub fn commits(table: Option<&Table>, since: u64) -> (Vec<Commit>, bool, bool) {
     if ours.is_empty() {
         return (listed, more, false);
     }
-    let more = more && ours.len() == all;
+    let more = more && !listed.iter().any(|commit| commit.at < since);
     (ours, more, true)
 }
 
