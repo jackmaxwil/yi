@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
-use yd_core::feed::{DEBUGGER, FeedEvent, FeedStatus, LSP, REMOTE, SourceCmd, TERMINAL, WEB};
+use yd_core::feed::{FeedEvent, FeedStatus, REMOTE, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
 use yd_core::ids::{FeedId, SettingKey};
 use yd_core::inbox::{Sender, inbox};
@@ -353,8 +353,6 @@ fn join_within(mut threads: Vec<JoinHandle<Option<()>>>, grace: Duration) -> usi
     }
 }
 
-/// The feeds Desktop puts on its daemon for a paired phone, which runs no editor of its own.
-const SHARED: [FeedId; 2] = [LSP, DEBUGGER];
 
 /// Puts each shared feed's rows on the daemon when its table changed, at most once per
 /// `FEED_PUT_EVERY_MS`, the daemon's own limit; a change inside it is put when the wait ends.
@@ -366,7 +364,7 @@ pub fn share(win: &Win, tx: &mut rune::Tx) {
         return;
     };
     let (now, every) = (Instant::now(), Duration::from_millis(FEED_PUT_EVERY_MS));
-    for feed in SHARED {
+    for (_, feed) in yd_core::feed::SHARED {
         let Some(table) = hub.model.tables.get(feed) else {
             continue;
         };
@@ -382,7 +380,8 @@ pub fn share(win: &Win, tx: &mut rune::Tx) {
             continue;
         };
         let sent = client.asker().notify(FEED_PUT, feed_put(feed, table));
-        run.shared.insert(feed, (sent.is_ok().then_some(table.version()), now));
+        let unconfirmed = last.is_some_and(|(version, _)| version.is_none());
+        run.shared.insert(feed, ((sent.is_ok() && unconfirmed).then_some(table.version()), now));
     }
 }
 
@@ -579,7 +578,7 @@ mod tests {
     use std::error::Error;
     use std::time::Instant;
 
-    use yd_core::feed::{FILES, REPORT};
+    use yd_core::feed::{FILES, LSP, REPORT};
     use yd_core::ids::Millis;
 
     use super::*;
@@ -861,7 +860,7 @@ mod tests {
                 serve();
             })?;
 
-        let mut win = crate::root::init();
+        let win = crate::root::init();
         let (sender, _inbox) = inbox(|| {});
         let clock: Clock = std::sync::Arc::new(|| Millis(0));
         let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());

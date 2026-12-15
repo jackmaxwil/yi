@@ -86,11 +86,7 @@ pub const SERVED: [(PaneKind, FeedId); 12] = [
     (PaneKind::Remote, REMOTE),
 ];
 
-/// The feeds Desktop on the host shares, each with its panel: served once Desktop has put it.
-pub const SHARED: [(PaneKind, FeedId); 2] = [
-    (PaneKind::LanguageServers, LSP),
-    (PaneKind::Debugger, DEBUGGER),
-];
+pub use yd_core::feed::SHARED;
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
 pub const WATCHED: [(FeedId, PaneKind); 6] = [
