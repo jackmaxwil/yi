@@ -1006,3 +1006,4 @@ desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_
 desktop app | `branch_diff::a_revert_puts_back_the_one_hunk_its_lines_name` (T0, `just check`)
 desktop app | `branch_diff::a_checkouts_branch_merges_into_its_project_folder` (T0, `just check`)
 desktop app | `branch_diff::a_worktree_diff_shows_each_untracked_file_as_new` (T0, `just check`)
+model catalog refresh | `catalog_live::a_model_refreshed_while_the_session_ran_resolves` (T2, `just journeys`; `catalog_refresh::a_miss_on_a_catalog_provider_learns_the_model_once`, T0)
