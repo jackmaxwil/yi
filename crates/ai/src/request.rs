@@ -160,7 +160,7 @@ impl ProxyConfig {
             .no_proxy
             .iter()
             .any(|entry| entry == "*" || host == *entry || host.ends_with(&format!(".{entry}")));
-        (!bypass).then_some(&self.proxy)
+        (!bypass && !loopback(&host)).then_some(&self.proxy)
     }
 }
 
@@ -188,10 +188,17 @@ pub fn host_of(url: &str) -> &str {
     rest.split_once(':').map_or(rest, |(host, _)| host)
 }
 
+/// Invariant: an endpoint on this machine is never proxied, because a local relay behind a
+/// proxy is unreachable and an ambient `HTTP_PROXY` must not capture it.
+fn loopback(host: &str) -> bool {
+    host == "localhost" || host.starts_with("127.") || host == "::1" || host == "[::1]"
+}
+
 pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn agent(url: &str, proxy: Option<&ProxyConfig>, read_timeout: std::time::Duration) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
         .user_agent(yi_types::USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
