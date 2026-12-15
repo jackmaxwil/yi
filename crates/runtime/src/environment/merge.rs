@@ -53,14 +53,14 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
             "The project folder has {n}: commit or stash them first."
         )));
     }
+    let pending = git(root, &["status", "--porcelain"]).map_err(refuse)?;
+    if !pending.trim().is_empty() {
+        return Err((UNCOMMITTED.to_owned(), true));
+    }
     let range = format!("{base}..{branch}");
     let commits = git(root, &["rev-list", "--count", &range]).map_err(refuse)?;
     let commits = commits.trim().parse::<u64>().unwrap_or(0);
     if commits == 0 {
-        let pending = git(root, &["status", "--porcelain"]).map_err(refuse)?;
-        if !pending.trim().is_empty() {
-            return Err((UNCOMMITTED.to_owned(), true));
-        }
         return Err(refuse(format!(
             "{branch} has no commit that {base} lacks: nothing to merge."
         )));

@@ -193,30 +193,48 @@ fn new_files(root: &Path, listed: &str, cap: usize) -> String {
     let names: Vec<&str> = listed.lines().filter(|name| !name.is_empty()).collect();
     let mut out = String::new();
     for (shown, name) in names.iter().enumerate() {
-        let head = format!("diff --git a/{name} b/{name}\nnew file mode 100644\n");
-        let one = match std::fs::read(root.join(name)) {
-            Ok(bytes) if bytes.contains(&0) => {
-                format!("{head}Binary files /dev/null and b/{name} differ\n")
+        match new_file(root, name, cap.saturating_sub(out.len())) {
+            Some(one) if out.len().saturating_add(one.len()) <= cap => out.push_str(&one),
+            _ => {
+                out.push_str(&format!(
+                    "[… {shown} of {} untracked files shown: the patch cap is {cap} bytes; `git status` in the folder lists the rest]\n",
+                    names.len()
+                ));
+                break;
             }
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let lines: Vec<&str> = text.lines().collect();
-                let added: String = lines.iter().map(|line| format!("+{line}\n")).collect();
-                let at = format!("@@ -0,0 +1,{} @@\n", lines.len());
-                format!("{head}--- /dev/null\n+++ b/{name}\n{at}{added}")
-            }
-            Err(error) => format!("{head}[… b/{name} was not read: {error}]\n"),
-        };
-        if out.len().saturating_add(one.len()) > cap {
-            out.push_str(&format!(
-                "[… {shown} of {} untracked files shown: the patch cap is {cap} bytes; `git status` in the folder lists the rest]\n",
-                names.len()
-            ));
-            break;
         }
-        out.push_str(&one);
     }
     out
+}
+
+fn new_file(root: &Path, name: &str, remaining: usize) -> Option<String> {
+    let head = format!("diff --git a/{name} b/{name}\nnew file mode 100644\n");
+    let path = root.join(name);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) => return Some(format!("{head}[… b/{name} was not read: {error}]\n")),
+    };
+    if !meta.is_file() {
+        return Some(format!(
+            "{head}[… b/{name} is not a regular file, so it was not read]\n"
+        ));
+    }
+    if meta.len() > remaining as u64 {
+        return None;
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes.contains(&0) => Some(format!(
+            "{head}Binary files /dev/null and b/{name} differ\n"
+        )),
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            let added: String = lines.iter().map(|line| format!("+{line}\n")).collect();
+            let at = format!("@@ -0,0 +1,{} @@\n", lines.len());
+            Some(format!("{head}--- /dev/null\n+++ b/{name}\n{at}{added}"))
+        }
+        Err(error) => Some(format!("{head}[… b/{name} was not read: {error}]\n")),
+    }
 }
 
 /// Puts back the hunk of `path`'s change against the base whose lines are `shown`, in the
@@ -234,7 +252,10 @@ pub fn revert_hunk(root: &Path, path: &str, shown: &str) -> Result<(), String> {
         .map_while(|n| hunk(&patch, n))
         .find(|one| hunk_lines(one) == shown)
         .ok_or("the hunk changed since it was shown; nothing was put back")?;
-    let name = format!("yi-revert-{}.patch", REVERTS.fetch_add(1, Ordering::Relaxed));
+    let name = format!(
+        "yi-revert-{}.patch",
+        REVERTS.fetch_add(1, Ordering::Relaxed)
+    );
     let saved = git(&["rev-parse", "--git-path", &name])?;
     let saved = root.join(saved.trim());
     std::fs::write(&saved, one).map_err(|error| format!("the hunk was not saved: {error}"))?;

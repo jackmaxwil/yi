@@ -333,6 +333,28 @@ fn a_worktree_diff_shows_each_untracked_file_as_new() -> TestResult {
     Ok(())
 }
 
+/// Dies with the outside file's bytes in the patch: git lists an untracked link by its own name,
+/// and a far client would be sent what the link points at.
+#[test]
+fn an_untracked_link_to_a_file_outside_the_checkout_is_not_read() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-link")?;
+    let root = dir.to_path_buf();
+    let outside = Scratch::new("yi-branch-diff-link-outside")?;
+    let secret = outside.to_path_buf().join("secret.txt");
+    std::fs::write(&secret, "TOP-SECRET\n")?;
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("kept.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    std::os::unix::fs::symlink(&secret, root.join("link.txt"))?;
+    let diff = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let patch = diff.untracked_patch.ok_or("no untracked patch")?;
+    assert!(patch.contains("b/link.txt"), "{patch}");
+    assert!(!patch.contains("TOP-SECRET"), "{patch}");
+    Ok(())
+}
+
 /// Dies with both hunks put back, or with a hunk that changed since it was shown put back: a
 /// revert from a far client takes the one hunk it names by its lines, and only while they hold.
 #[test]
