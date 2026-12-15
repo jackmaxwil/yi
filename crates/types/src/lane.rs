@@ -144,6 +144,10 @@ pub struct BranchDiff {
     /// The untracked listing stopped at its byte or time cap: `untracked` is a floor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untracked_cut: bool,
+    /// Each untracked file as a new-file patch, sent with `worktree`; past the patch cap it ends
+    /// on a whole file with a `[…]` row naming the files kept of those listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untracked_patch: Option<String>,
 }
 
 /// `_yi/branch_diff` params: `worktree` asks for the working tree's edits beside the commits.
@@ -153,6 +157,56 @@ pub struct BranchDiffParams {
     pub worktree: bool,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
+}
+
+/// `_yi/revert_hunk`: puts one hunk of a file's change against the base back in the session's
+/// folder; the result is empty, a refusal says why nothing was put back.
+pub const REVERT_HUNK_METHOD: &str = "_yi/revert_hunk";
+
+/// `_yi/revert_hunk` params: `path` under the folder, and `hunk`, the hunk's lines as shown, each
+/// with its sign and no `@@` header, so a hunk that changed since is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertHunkParams {
+    pub path: String,
+    pub hunk: String,
+}
+
+/// `_yi/merge`: brings a Yi checkout's branch into its project folder with `git merge --no-ff`,
+/// or with `dry` only says what that would take; never a push, never another folder.
+pub const MERGE_METHOD: &str = "_yi/merge";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeParams {
+    #[serde(default)]
+    pub dry: bool,
+}
+
+/// What a merge would take: the checkout's `branch` into `base` in the folder `home`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePlan {
+    pub branch: String,
+    pub base: String,
+    pub home: String,
+    pub commits: u64,
+    pub files: u64,
+}
+
+/// `_yi/merge` result: the `plan`, or why not now (`refused`, with `uncommitted` when the work
+/// is all uncommitted); a merge that ran says how it went in `said`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<MergePlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 /// `_yi/commits`: the commits in a session's folder since a time, newest first, or one's patch.

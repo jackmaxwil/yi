@@ -301,3 +301,107 @@ fn a_commit_patch_past_its_cap_is_cut_under_a_row_naming_the_rest() -> TestResul
     assert_eq!(last, said);
     Ok(())
 }
+
+/// Dies with "N untracked files not shown" over a file the agent made and never added: a far
+/// client sees each one as a new file, with its lines.
+#[test]
+fn a_worktree_diff_shows_each_untracked_file_as_new() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-untracked")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("kept.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    std::fs::write(root.join("notes.md"), "# Notes\nfirst\n")?;
+    std::fs::write(root.join("blob.bin"), [0_u8, 1, 2])?;
+    let diff = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let patch = diff.untracked_patch.ok_or("no untracked patch")?;
+    assert!(
+        patch.contains("+++ b/notes.md\n@@ -0,0 +1,2 @@\n+# Notes\n+first\n"),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("Binary files /dev/null and b/blob.bin differ"),
+        "{patch}"
+    );
+    let committed = yi_runtime::environment::branch_diff(&root).ok_or("no base")?;
+    assert_eq!(
+        committed.untracked_patch, None,
+        "the commits-only diff stays commits only"
+    );
+    Ok(())
+}
+
+/// Dies with both hunks put back, or with a hunk that changed since it was shown put back: a
+/// revert from a far client takes the one hunk it names by its lines, and only while they hold.
+#[test]
+fn a_revert_puts_back_the_one_hunk_its_lines_name() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-revert")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    let twelve: Vec<String> = (1..=12).map(|n| n.to_string()).collect();
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("a.rs"), twelve.join("\n") + "\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    let mut edited = twelve.clone();
+    edited[0] = "uno".to_owned();
+    edited[11] = "doce".to_owned();
+    std::fs::write(root.join("a.rs"), edited.join("\n") + "\n")?;
+    let stale = "-1\n+one\n 2\n 3\n 4";
+    let refused = yi_runtime::environment::revert_hunk(&root, "a.rs", stale);
+    assert!(
+        refused.is_err_and(|why| why.contains("changed since")),
+        "a stale hunk refused"
+    );
+    yi_runtime::environment::revert_hunk(&root, "a.rs", "-1\n+uno\n 2\n 3\n 4")?;
+    let now = std::fs::read_to_string(root.join("a.rs"))?;
+    assert!(
+        now.starts_with("1\n2\n") && now.ends_with("11\ndoce\n"),
+        "{now}"
+    );
+    Ok(())
+}
+
+/// Dies with a phone that cannot bring a checkout's work home, or one told to merge work that
+/// is not committed: the plan names what a merge takes, and the merge lands it in the project.
+#[test]
+fn a_checkouts_branch_merges_into_its_project_folder() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-merge")?;
+    let home = dir.to_path_buf();
+    let lane = home.with_file_name(format!("{}-lane", home.display()));
+    git(&home, &["init", "-q", "-b", "main"])?;
+    std::fs::write(home.join("a.rs"), "one\n")?;
+    git(&home, &["add", "."])?;
+    git(&home, &["commit", "-q", "-m", "base"])?;
+    let text = lane.to_str().ok_or("a path that is not text")?;
+    git(&home, &["worktree", "add", "-q", "-b", "yi/0f3e", text])?;
+    std::fs::write(lane.join("a.rs"), "one\ntwo\n")?;
+    let waiting = yi_runtime::environment::merge(&lane, true);
+    assert!(waiting.uncommitted && waiting.plan.is_none(), "{waiting:?}");
+    git(&lane, &["commit", "-q", "-am", "work"])?;
+    let plan = yi_runtime::environment::merge(&lane, true)
+        .plan
+        .ok_or("no plan")?;
+    assert_eq!(
+        (
+            plan.branch.as_str(),
+            plan.base.as_str(),
+            plan.commits,
+            plan.files
+        ),
+        ("yi/0f3e", "main", 1, 1)
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("a.rs"))?,
+        "one\n",
+        "a dry run merges nothing"
+    );
+    let merged = yi_runtime::environment::merge(&lane, false);
+    let said = merged.said.ok_or("the merge said nothing")?;
+    assert!(said.starts_with("Merged yi/0f3e into main"), "{said}");
+    assert_eq!(std::fs::read_to_string(home.join("a.rs"))?, "one\ntwo\n");
+    let _ = std::fs::remove_dir_all(&lane);
+    Ok(())
+}
