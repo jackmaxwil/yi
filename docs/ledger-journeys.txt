@@ -994,3 +994,4 @@ desktop app | `root::tests::a_lock_turned_off_in_settings_opens_straight_in` (T0
 desktop app | `root::tests::a_phone_with_no_passcode_opens_yi` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::a_failed_check_is_asked_again_once_on_coming_back` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
+desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
