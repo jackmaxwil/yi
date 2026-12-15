@@ -1,4 +1,6 @@
 ---
+version: 0.1536.0
+decisions: D898
 issue: Closes #3043
 cut: desktop/crates/panes/src/compact.rs | fn quiet(look: &Look<'_>, kind: PaneKind, opens: bool) -> El { | All has no dim "Nothing to show yet" rows; every panel is a tile, as the owner asked
 cut: none desktop/crates/app/src/shell/view/tests/phone.rs

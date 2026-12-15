@@ -228,6 +228,8 @@ impl Phone {
         Err("the composer never came back above the bar".into())
     }
 
+    /// Presses the element keyed `…end`, scrolled into view first as a finger scrolls to it: a
+    /// tile pushed below the bar was pressed through the bar and opened nothing.
     pub(crate) fn press(&mut self, end: &str) -> Check {
         press(&mut self.runtime, end)
     }
