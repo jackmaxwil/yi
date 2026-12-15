@@ -35,3 +35,7 @@ path = "tests/integration.rs"
 [[test]]
 name = "custom_lyber"
 path = "tests/custom_lyber.rs"
+
+[[test]]
+name = "live_catalog"
+path = "tests/live_catalog.rs"
