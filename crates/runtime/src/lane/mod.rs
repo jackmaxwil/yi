@@ -315,18 +315,18 @@ fn tree_state(
     let Some(base) = base else {
         return TreeState::Unread { step: "main" };
     };
-    let behind = probe_git(
+    let spec = format!("{}...HEAD", base.as_str());
+    let counts = probe_git(
         path,
-        &["rev-list", "--count", &format!("HEAD..{}", base.as_str())],
+        &["rev-list", "--left-right", "--count", &spec],
         deadline,
     );
-    match (
-        ahead_of(path, base.as_str(), deadline)
-            .ok()
-            .and_then(|list| u32::try_from(list.len()).ok()),
-        behind.ok().as_deref().and_then(count),
-    ) {
-        (Some(ahead), Some(behind)) => TreeState::Known {
+    let Ok(counts) = counts else {
+        return TreeState::Unread { step: "rev-list" };
+    };
+    let mut parts = counts.split_whitespace();
+    match (parts.next().and_then(count), parts.next().and_then(count)) {
+        (Some(behind), Some(ahead)) => TreeState::Known {
             modified,
             untracked,
             ahead,
