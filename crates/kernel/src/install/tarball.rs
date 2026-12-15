@@ -22,7 +22,7 @@ pub fn agent() -> ureq::AgentBuilder {
 
 pub fn agent_with(stall: Duration) -> ureq::AgentBuilder {
     ureq::AgentBuilder::new()
-        .try_proxy_from_env(false)
+        .try_proxy_from_env(true)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(stall)
         .timeout_write(stall)

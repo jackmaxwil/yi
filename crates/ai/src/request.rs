@@ -197,7 +197,9 @@ pub fn host_of(url: &str) -> &str {
 /// Invariant: an endpoint on this machine is never proxied, because a local relay behind a
 /// proxy is unreachable and an ambient `HTTP_PROXY` must not capture it.
 fn loopback(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let url = ureq::get(&format!("http://{host}/")).request_url();
+    let host = url.as_ref().map_or(host, |url| url.host());
+    let host = host.trim_matches(['[', ']']);
     host == "localhost"
         || host
             .parse::<std::net::IpAddr>()
