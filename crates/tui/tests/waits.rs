@@ -79,12 +79,12 @@ fn a_manual_compaction_times_the_tab_title_from_its_own_start() -> TestResult {
     });
     let title = app.refresh_title().unwrap_or_default();
     assert!(
-        title.contains('◌'),
+        title.contains('○'),
         "the title counted the turn before it: {title}"
     );
     app.advance_clock(Duration::from_millis(250));
     let title = app.refresh_title().unwrap_or_default();
-    assert!(title.contains('◍'), "{title}");
+    assert!(title.contains('◎'), "{title}");
     Ok(())
 }
 

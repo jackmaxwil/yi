@@ -1426,7 +1426,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   console's settings pane and solo `/theme` preview a theme live and save it. A tool card has two switches, the call on and the result off unless set: `theme.callColor` colours the code a call ran, a shell command or a notebook cell, and `theme.resultColor` colours its result, code by language, a verdict word at the start of an output row and a path's hue; a shell result takes its language from the files its command printed and each search hit from its own file. Off, that side is one tone on the plain ground with no colour of its own or the program's. `theme.toolColor`, the older switch, colours both sides when on and the result alone when off, so an old false never greys a call. A call about a background job (the command that became one, a wait on it, a stop, a result that arrived on its own) is a wait card in place of a tool card: a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed and a thin closing rule, read from the records the bash tool already writes by one vocabulary in yi-types that the desktop app shares. A job records when its command began, its limit and when it became a job; every result about it, and the result that reaches the session on its own, says how long it ran against that limit, so the card measures the job and not the call that waited. A durable watcher keeps each time its probe's output changed (the latest 32), and its wake is shown as a card of those changes and of how the watch ended; before, the wake was a message only the model read. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
-  or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which
+  or question waits, and `Yi` plus `○ ◎ ◉ ◎` every 250 ms while the foreground run is live, which
   includes retries, compaction and waiting on children (`Delegating`). The label is the first 40
   characters of the latest typed prompt; the solo TUI has no summarizer, so it shows no title.
   Background jobs and child sessions that outlive the run do not keep the title pulsing.
@@ -1461,7 +1461,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s.
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn that ends
+  plays one short chime through the platform's player, watched or not, unless `console.sound` is
+  false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
   sessions in pin order (⌥p, ⌘⇧K or the menu; the daemon's ledger keeps a pin), then one group
   per workspace, the console's own root first: a header with the root's name, a fold mark and a
