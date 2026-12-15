@@ -1,5 +1,6 @@
 ---
 issue: Closes #3060
+growth: +221 the daemon's two feed verbs and the feed event with their DTOs and the phone's shared-feed read; weighed for deletion the hand-kept table of Mac-only panel kinds (deleted from has.rs, one rule instead) and the daemon's own copies of the per-pane frame helpers (moved beside the client they answer)
 cut: desktop/crates/panes/src/has.rs | Plugins | PluginKit | Script => Some(scripting), | a phone greys a panel by one rule, the host does not serve it; no table of Mac-only kinds
 raise: crate acp +186, crate types +35, tests +114, comments +5
 ledger+: desktop app | on a paired phone, Language servers and Debugger open and show the rows Desktop on the host shows, updating as Desktop's rows change, and a phone greys a panel only when its host does not serve it; the daemon carries them as shared feeds, a put only from the host's own clients, at most 500 rows a set with the cut said in the panel, and at most one put each 250 ms (`start::far::shared::tests::a_phone_shows_the_hosts_desktop_language_servers_and_their_cut`, `start::far::shared::tests::a_phone_lists_only_the_panels_desktop_on_the_host_has_put`, `daemon::feed::tests::a_desktops_feed_reaches_a_phone_capped_and_a_phone_cannot_put_one`, T0)
