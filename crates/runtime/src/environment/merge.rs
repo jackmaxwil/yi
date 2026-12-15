@@ -14,11 +14,6 @@ fn git(at: &Path, args: &[&str]) -> Result<String, String> {
     crate::lane::capture(at, "git", args, PROBE)
 }
 
-/// `n` and the noun, which takes an `s` past one.
-fn some(n: u64, noun: &str) -> String {
-    let s = if n == 1 { "" } else { "s" };
-    format!("{n} {noun}{s}")
-}
 
 /// What merging the checkout at `root` would take, or why the project folder must not take it.
 fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
@@ -48,7 +43,7 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
     let changed = git(&home, &["status", "--porcelain", "--untracked-files=no"]).map_err(refuse)?;
     let changed = changed.lines().count() as u64;
     if changed > 0 {
-        let n = some(changed, "uncommitted change");
+        let n = format!("{changed} {}", yi_types::text::plural(changed as usize, "uncommitted change"));
         return Err(refuse(format!(
             "The project folder has {n}: commit or stash them first."
         )));
@@ -105,7 +100,7 @@ pub fn merge(root: &Path, dry: bool) -> MergeResult {
         Ok(_) => format!(
             "Merged {branch} into {base} in {}: {}.",
             plan.home,
-            some(plan.files, "file")
+            format!("{} {}", plan.files, yi_types::text::plural(plan.files as usize, "file"))
         ),
         Err(why) => {
             let unmerged = git(home, &["diff", "--name-only", "--diff-filter=U"]);

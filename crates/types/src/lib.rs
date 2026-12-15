@@ -127,6 +127,7 @@ pub mod status_mark;
 pub mod subagent;
 pub mod task;
 pub mod telemetry;
+pub mod text;
 pub mod todo;
 pub mod todo_row;
 pub mod tool_value;

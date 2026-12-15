@@ -427,3 +427,27 @@ fn a_checkouts_branch_merges_into_its_project_folder() -> TestResult {
     let _ = std::fs::remove_dir_all(&lane);
     Ok(())
 }
+
+/// Dies with an untracked patch past its cap sent whole, or cut with no row saying so: a phone
+/// sees new files up to the cap and a row naming the cut.
+#[test]
+fn an_untracked_patch_past_its_cap_ends_on_a_cut_row() -> TestResult {
+    let dir = Scratch::new("yi-untracked-cap")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("a.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    std::fs::write(root.join("big.txt"), "x".repeat(5 << 20))?;
+    let diff = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let patch = diff.untracked_patch.ok_or("no untracked patch")?;
+    let cap = 4 << 20;
+    assert!(patch.len() < cap + 200, "{} bytes", patch.len());
+    let last = patch.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with(&format!("[… 0 of 1 untracked files shown: the patch cap is {cap} bytes")),
+        "{last}"
+    );
+    Ok(())
+}
