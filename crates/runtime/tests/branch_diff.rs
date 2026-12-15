@@ -446,7 +446,9 @@ fn an_untracked_patch_past_its_cap_ends_on_a_cut_row() -> TestResult {
     assert!(patch.len() < cap + 200, "{} bytes", patch.len());
     let last = patch.lines().last().unwrap_or_default();
     assert!(
-        last.starts_with(&format!("[… 0 of 1 untracked files shown: the patch cap is {cap} bytes")),
+        last.starts_with(&format!(
+            "[… 0 of 1 untracked files shown: the patch cap is {cap} bytes"
+        )),
         "{last}"
     );
     Ok(())

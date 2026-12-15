@@ -155,7 +155,6 @@ fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<Str
     rows.skip(skip).filter(told).cloned().collect()
 }
 
-
 fn count(details: &Value, key: &str) -> Option<u64> {
     details.get(key).and_then(Value::as_u64)
 }
@@ -424,7 +423,10 @@ fn watch(
     let earlier = held.saturating_sub(record.changes.len());
     let mut rows = Vec::new();
     if earlier > 0 {
-        let (noun, kept) = (yi_types::text::plural(earlier, "change"), record.changes.len());
+        let (noun, kept) = (
+            yi_types::text::plural(earlier, "change"),
+            record.changes.len(),
+        );
         let more = format!("… {earlier} earlier {noun} (the watch keeps its latest {kept})");
         rows.push(Line::from(Span::styled(more, theme.dim_style())));
     }
