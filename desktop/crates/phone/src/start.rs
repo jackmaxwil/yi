@@ -215,9 +215,9 @@ pub fn settle(win: &mut Win) -> bool {
             let grid = &hub.model.grid;
             // All's tiles speak for every one of them, so All reads them as their panes do.
             let all = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Seen::All);
-            let open = far::WATCHED.iter().filter(|(_, kind)| {
+            let open = far::WATCHED.iter().filter(|(feed, kind)| {
                 let mut panes = grid.panes.iter().filter(|pane| pane.kind == *kind);
-                all || panes.any(|pane| grid.window_of(pane.id).is_some())
+                all && *feed != REMOTE || panes.any(|pane| grid.window_of(pane.id).is_some())
             });
             let open = open.map(|(feed, _)| *feed).collect::<BTreeSet<_>>();
             (
