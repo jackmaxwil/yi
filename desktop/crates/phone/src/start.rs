@@ -495,7 +495,9 @@ impl Running {
             };
             let id = thread.map(|thread| thread.id.clone());
             let idle = thread.filter(|thread| matches!(thread.state, Run::Idle { .. }));
-            let fresh = thread.map(|t| far::plugins::written(&t.transcript, self.read_at));
+            let fresh = thread
+                .filter(|t| t.transcript.wrote > self.read_at)
+                .map(|t| far::plugins::written(&t.transcript, self.read_at));
             (
                 id,
                 here,
