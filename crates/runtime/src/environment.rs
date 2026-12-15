@@ -252,27 +252,10 @@ pub fn revert_hunk(root: &Path, path: &str, shown: &str) -> Result<(), String> {
         .map_while(|n| hunk(&patch, n))
         .find(|one| hunk_lines(one) == shown)
         .ok_or("the hunk changed since it was shown; nothing was put back")?;
-    let name = format!(
-        "yi-revert-{}.patch",
-        REVERTS.fetch_add(1, Ordering::Relaxed)
-    );
-    let saved = git(&["rev-parse", "--git-path", &name])?;
-    let saved = root.join(saved.trim());
-    std::fs::write(&saved, one).map_err(|error| format!("the hunk was not saved: {error}"))?;
-    let applied = git(&[
-        "apply",
-        "-R",
-        "--whitespace=nowarn",
-        &saved.to_string_lossy(),
-    ]);
-    let _ = std::fs::remove_file(&saved);
-    applied
+    crate::lane::hostgit::git_fed(root, &["apply", "-R", "--whitespace=nowarn"], &one, None)
         .map(drop)
         .map_err(|why| format!("the hunk was not put back: {why}"))
 }
-
-/// Names each revert's patch file apart, so two at once never share one.
-static REVERTS: AtomicU64 = AtomicU64::new(0);
 
 /// The file header of `patch` with its `n`th hunk alone.
 fn hunk(patch: &str, n: usize) -> Option<String> {
