@@ -653,6 +653,7 @@ pub(super) fn parse_from(
             Long("no-tools") => no_tools = true,
             Long("tls-host") => tls_host = Some(parser.value()?.string()?),
             Long("yolo") => mode = Some(yi_runtime::PermissionMode::Yolo),
+            Long("noclip") => mode = Some(yi_runtime::PermissionMode::NoClip),
             Long("auto") => mode = Some(yi_runtime::PermissionMode::Auto),
             Long("confirm") => mode = Some(yi_runtime::PermissionMode::Ask),
             Long("allow") => allow.push(parser.value()?.string()?),

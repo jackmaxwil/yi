@@ -83,6 +83,8 @@ pub struct CatastrophicContext {
     pub workspace_git: Vec<PathBuf>,
     /// Stores only the host writes: the session corpus, whose JSONL kept rules replay from.
     pub host_owned: Vec<PathBuf>,
+    /// Set only by `PermissionMode::NoClip`: no protected path, store, tree or wall is judged.
+    pub full_access: bool,
 }
 
 impl CatastrophicContext {
@@ -95,6 +97,7 @@ impl CatastrophicContext {
                 .map(|home| home.join(".yi/sessions"))
                 .into_iter()
                 .collect(),
+            full_access: false,
         }
     }
 }
@@ -350,6 +353,9 @@ pub(crate) fn absolute(path: &Path, context: &CatastrophicContext) -> PathBuf {
 /// Whether destroying this path is categorically unacceptable. Checked before
 /// decide() and denied in every mode including yolo (design §8, D15).
 pub fn is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
+    if context.full_access {
+        return false;
+    }
     let folded_path = folded(&lexical_normalize(path));
     write_folded_is_catastrophic(&folded_path, context)
         || (SYSTEM_PATHS_PROTECTED_RECURSIVELY
@@ -360,7 +366,7 @@ pub fn is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
 /// Whether writing a file here is categorically unacceptable: a file under a system path is
 /// overwritten as `tee` would, so only destroying one stays denied there.
 pub fn write_is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
-    write_folded_is_catastrophic(&folded(&lexical_normalize(path)), context)
+    !context.full_access && write_folded_is_catastrophic(&folded(&lexical_normalize(path)), context)
 }
 
 fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
@@ -507,6 +513,9 @@ impl ReadGate {
     /// A named path: refused when it or an ancestor is guarded by spelling or by identity, a
     /// missing tail judged by its existing head and a dangling link by where it points.
     pub fn denies(&self, path: &Path) -> bool {
+        if self.context.full_access {
+            return false;
+        }
         self.denies_spelling(path)
             || beneath_via(&self.trees, &self.tree_ids, path, LINK_HOPS)
             || denied_file(&self.ids, fs::metadata(path).ok().as_ref())
@@ -515,6 +524,9 @@ impl ReadGate {
     /// [`Self::denies`] for a path [`fs::canonicalize`] just returned, which has no link left to
     /// resolve a second time.
     fn denies_canonical(&self, real: &Path) -> bool {
+        if self.context.full_access {
+            return false;
+        }
         self.denies_spelling(real)
             || lexically_under(&self.trees, real)
             || (real.ancestors())
@@ -525,7 +537,7 @@ impl ReadGate {
     /// A walk's entry, whose ancestors the walk judged on its way in: the identity `meta` read
     /// without following it. Its spelling adds nothing, since every guarded directory has one.
     pub fn denies_entry(&self, meta: Option<&fs::Metadata>) -> bool {
-        denied_file(&self.ids, meta)
+        !self.context.full_access && denied_file(&self.ids, meta)
     }
 
     /// Why this gate's store scan stopped short, once a hard-linked file made it run.
@@ -611,6 +623,9 @@ impl ReadGate {
     }
 
     pub(crate) fn guard_resolved(&self, at: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
+        if self.context.full_access {
+            return Ok(());
+        }
         let denied = match act {
             Act::Read => self.denies_canonical(at),
             Act::Write => self.denies(at) || write_is_catastrophic(at, &self.context),
@@ -644,6 +659,9 @@ impl ReadGate {
     }
 
     fn denies_spelling(&self, path: &Path) -> bool {
+        if self.context.full_access {
+            return false;
+        }
         let path = lexical_normalize(path);
         if path.starts_with("/dev") || HOME_ROOTS.iter().any(|root| path == Path::new(root)) {
             return true;
@@ -843,6 +861,9 @@ const DESTRUCTIVE_COMMANDS: [&str; 4] = ["rm", "rmdir", "shred", "unlink"];
 /// can name a store, a directory above one, or a path inside one (D324). Quotes and backslashes
 /// are removed as the shell removes them; a path hidden in a variable or a substitution is not.
 pub fn command_reads_credentials(command: &str, context: &CatastrophicContext) -> Option<String> {
+    if context.full_access {
+        return None;
+    }
     let stores = stores(context);
     let home = context.home_dir.as_deref().map(lexical_normalize);
     let above: Vec<PathBuf> = (stores.iter())
@@ -974,7 +995,7 @@ pub fn command_targets_catastrophic(
     command: &str,
     context: &CatastrophicContext,
 ) -> Option<String> {
-    if !command.split(SEPARATORS).any(runs_destructive) {
+    if context.full_access || !command.split(SEPARATORS).any(runs_destructive) {
         return None;
     }
     for token in command.split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c)) {

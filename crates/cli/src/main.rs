@@ -256,6 +256,9 @@ fn build_session(
         session.charge_token_lease(args.reopen.spent);
     }
     let mut wall = args.wall(&cwd, &work)?;
+    if args.mode == yi_runtime::PermissionMode::NoClip {
+        wall = yi_runtime::Wall::default();
+    }
     let container = lanes::contain(args, lane.as_ref(), &mut wall)?;
     let broker = std::sync::Arc::new(
         yi_runtime::PermissionBroker::new(
@@ -494,7 +497,7 @@ fn run_plan(args: &Args) -> i32 {
 fn run_gate(args: &Args) -> i32 {
     let command = args.prompt.trim();
     if command.is_empty() {
-        eprintln!("usage: yi gate [--auto|--confirm|--yolo] [--json] <command>");
+        eprintln!("usage: yi gate [--auto|--confirm|--yolo|--noclip] [--json] <command>");
         return 2;
     }
     let report = yi_runtime::gate::explain(command, args.mode, &effective_cwd(args));

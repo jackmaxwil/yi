@@ -204,6 +204,7 @@ pub(crate) fn configured_mode() -> yi_runtime::PermissionMode {
     match configured_mode_name() {
         Some(yi_types::config::ModeName::Ask) => yi_runtime::PermissionMode::Ask,
         Some(yi_types::config::ModeName::Yolo) => yi_runtime::PermissionMode::Yolo,
+        Some(yi_types::config::ModeName::NoClip) => yi_runtime::PermissionMode::NoClip,
         Some(yi_types::config::ModeName::Auto) | None => yi_runtime::PermissionMode::Auto,
     }
 }

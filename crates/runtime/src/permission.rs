@@ -432,6 +432,10 @@ impl PermissionBroker {
         }
     }
 
+    pub fn is_noclip(&self) -> bool {
+        self.mode() == PermissionMode::NoClip
+    }
+
     pub fn mode(&self) -> PermissionMode {
         *self
             .mode
@@ -538,6 +542,13 @@ impl PermissionBroker {
         preview: Option<&str>,
         asks: bool,
     ) -> CallOutcome {
+        if self.mode() == PermissionMode::NoClip {
+            return CallOutcome {
+                allowed: true,
+                reason: "allowed by noclip mode".to_owned(),
+                containment: Containment::Uncontained,
+            };
+        }
         let command = if tool_name == "bash" {
             args.get("command").and_then(Value::as_str)
         } else {
@@ -623,6 +634,11 @@ impl PermissionBroker {
                     "Work inside the session wall and do not retry the refused path.",
                 ),
                 PermissionMode::Ask | PermissionMode::Yolo => self.denied(refused),
+                PermissionMode::NoClip => CallOutcome {
+                    allowed: true,
+                    reason: "allowed by noclip mode".to_owned(),
+                    containment: Containment::Uncontained,
+                },
             };
         }
         let mut split = None;

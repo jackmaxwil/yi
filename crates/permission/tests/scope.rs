@@ -35,6 +35,7 @@ fn tree(scopes: &[&str]) -> Result<Tree, Box<dyn Error>> {
         working_dir: Some(root.clone()),
         workspace_git: vec![root.join(".git")],
         host_owned: Vec::new(),
+        full_access: false,
     };
     let mut rules = SessionRules::new();
     for scope in scopes {

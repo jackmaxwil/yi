@@ -615,15 +615,19 @@ journey is `web_search_offline_citations_and_cost`.
 A pure `decide` over the call, mode, rules, grants, holds and catastrophic context, then a terminal
 execution or refusal at the broker.
 
-- Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
-  fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
+- Modes `Ask`, `Auto`, `Yolo`, `NoClip`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`,
+  `--yolo`, `--noclip`); one prompt fragment each. Order (skipped whole in `NoClip`): catastrophic
+  (every mode), write scope (every mode), configured deny, session rule or grant, configured
+  allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
   skips configured asks and holds, so it never asks past a credential store. Commands are decided per segment; an unparseable
   command is its own input. Auto never emits a permission request or waits for a person, interactive
   or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
   protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
   person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
+- `NoClip` answers allow first, builds no sandbox and empties the wall: it is the owner's own
+  authority, named so the trade is deliberate. It reads and writes any path the user can, including
+  a key store and `.git`, and no rule or hold applies.
 - A refusal carries `why`, `recoverable_by` and `remedy`. `agent` means the model can apply the named
   rewrite once, such as splitting a compound or moving a write under the tree or tmp. `operator`
   means stop that operation and report the exact rule, pin repair or other action; the model never
