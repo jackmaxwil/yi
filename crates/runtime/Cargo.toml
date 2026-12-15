@@ -52,6 +52,3 @@ path = "tests/behavior.rs"
 name = "request_budget"
 path = "tests/request_budget.rs"
 
-[[test]]
-name = "catalog_refresh"
-path = "tests/catalog_refresh.rs"

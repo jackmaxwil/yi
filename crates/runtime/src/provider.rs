@@ -18,7 +18,7 @@ use yi_types::model::{Effort, LlmContext, Model};
 mod discover;
 pub use discover::{
     available_models, dynamic_model_count, listed_models, pickable_models, pickable_models_cached,
-    proxy_from_env, resolve_model, select_model, set_refresher, usable_routes,
+    proxy_from_env, resolve_model, select_model, usable_routes,
 };
 
 pub fn set_catalog_cache_dir(dir: std::path::PathBuf) {

@@ -1,12 +1,12 @@
 ---
 issue: Refs #3066
-growth: +189 the live catalog costs a stamp check per lookup window and a second resolution on a miss; nothing replaces a deleted line, so the bytes buy the one thing the old shape could not do, and the picker keeps a no-read accessor rather than a second copy of anything
+growth: +135 the live catalog costs a stamp check per lookup window and a second resolution on a miss; nothing replaces a deleted line, so the bytes buy the one thing the old shape could not do, and the picker keeps a no-read accessor rather than a second copy of anything
 decision: a model lookup re-reads the catalog cache when its files move, and a miss on a fetchable provider may spend one fetch | a daemon worker outlives every refresh, so "the next session reads the file" is never a next process, and a model published since the last refresh stayed unknown | revert by dropping the stamp recheck in Live and the learn branch in select_model: both are local to catalog.rs and discover.rs, and no schema, file format or wire shape moves
 ledger~: model catalog refresh | for the next process to read | within a recheck window in any process already running, and a miss on a fetchable provider spends one bounded fetch before the refusal stands
-raise: comments +14
-raise: crate ai +104
-raise: crate runtime +82
-raise: tests +324
+raise: comments +6
+raise: crate ai +132
+raise: crate runtime +0
+raise: tests +445
 cut: crates/ai/src/catalog.rs | static SHARED: OnceLock<Catalog> = OnceLock::new(); | the once-only snapshot is what refused a refreshed model, so the process-long initialiser went with it
 ---
 A model the catalog refresh had written was refused as `unknown model openrouter/deepseek/deepseek-v4.1-flash-1214 (use provider/id)` by a session that had been open before the refresh. Resolution read one snapshot of the cache files and kept it for the process's life, and the daemon reuses one worker per repository, so "the next process reads it" never came: the worker outlived the refresh and the installed binary kept its bundled floor, which no fetched entry reaches.

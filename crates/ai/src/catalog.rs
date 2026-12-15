@@ -90,6 +90,12 @@ pub struct Live {
     generation: u64,
 }
 
+struct Recheck {
+    dir: Option<PathBuf>,
+    found: Vec<Stamp>,
+    generation: u64,
+}
+
 impl Live {
     pub fn open(dir: Option<PathBuf>, window: Duration) -> Self {
         let dir = dir.or_else(|| CACHE_DIR.get().cloned());
@@ -114,17 +120,33 @@ impl Live {
     }
 
     pub fn current(&mut self) -> Arc<Catalog> {
-        if self.force || self.at.elapsed() >= self.window {
-            self.force = false;
-            let found = stamps(self.dir.as_deref());
-            if found != self.stamps {
-                self.catalog = Arc::new(build(self.dir.as_deref()));
-                self.stamps = found;
-                self.generation = self.generation.saturating_add(1);
-            }
-            self.at = Instant::now();
+        if let Some(recheck) = self.due() {
+            self.install(recheck.found, build(recheck.dir.as_deref()));
         }
-        Arc::clone(&self.catalog)
+        self.cached()
+    }
+
+    fn due(&mut self) -> Option<Recheck> {
+        if !self.force && self.at.elapsed() < self.window {
+            return None;
+        }
+        self.force = false;
+        self.at = Instant::now();
+        let found = stamps(self.dir.as_deref());
+        if found == self.stamps {
+            return None;
+        }
+        self.generation = self.generation.saturating_add(1);
+        Some(Recheck {
+            dir: self.dir.clone(),
+            found,
+            generation: self.generation,
+        })
+    }
+
+    fn install(&mut self, found: Vec<Stamp>, catalog: Catalog) {
+        self.catalog = Arc::new(catalog);
+        self.stamps = found;
     }
 
     /// The next `current` rechecks, for the process that just landed a cache file.
@@ -136,10 +158,16 @@ impl Live {
 impl Catalog {
     /// The catalog this process serves, rechecked at most once a window.
     pub fn shared() -> Arc<Self> {
-        SHARED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .current()
+        let recheck = SHARED.lock().unwrap_or_else(PoisonError::into_inner).due();
+        if let Some(recheck) = recheck {
+            let built = build(recheck.dir.as_deref());
+            let mut live = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            if live.generation == recheck.generation {
+                live.install(recheck.found, built);
+            }
+            return live.cached();
+        }
+        Self::shared_cached()
     }
 
     pub fn shared_cached() -> Arc<Self> {

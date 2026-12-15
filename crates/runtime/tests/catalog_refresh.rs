@@ -1,75 +1,118 @@
-//! Invariant: a miss on a catalog provider refreshes once, and the picker never fetches.
-
 use std::error::Error;
-use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use yi_ai::catalog::SCHEMA;
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[path = "../../types/tests/support/catalog_cache.rs"]
 mod catalog_cache;
 
-static REFRESHES: AtomicUsize = AtomicUsize::new(0);
-static CACHE: OnceLock<PathBuf> = OnceLock::new();
-
-fn temp(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("yi-learn-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
-fn stub(provider: &str) -> Result<usize, String> {
-    if provider != "openrouter" {
-        return Err(format!("the stub knows no {provider}"));
-    }
-    REFRESHES.fetch_add(1, Ordering::SeqCst);
-    let dir = CACHE.get().ok_or("no cache dir")?;
-    catalog_cache::write(
-        dir,
-        "openrouter",
-        &["vendor/known", "deepseek/deepseek-v4.1-flash-1214"],
-        SCHEMA,
-    )?;
-    Ok(2)
-}
-
 #[test]
-fn a_miss_on_a_catalog_provider_learns_the_model_once() -> Result<(), Box<dyn Error>> {
-    let dir = temp("once");
-    catalog_cache::write(&dir, "openrouter", &["vendor/known"], SCHEMA)?;
-    let _first = CACHE.set(dir.clone());
-    yi_runtime::set_catalog_cache_dir(dir.clone());
-    yi_runtime::set_refresher(stub);
-    let new = "deepseek/deepseek-v4.1-flash-1214";
-
-    let google = yi_runtime::select_model("google", "gemini-no-such-model").err();
-    let fetched_after_google = REFRESHES.load(Ordering::SeqCst);
-
-    let model = yi_runtime::select_model("openrouter", new)?;
-    let fetched_after_openrouter = REFRESHES.load(Ordering::SeqCst);
-
-    let typo = yi_runtime::select_model("openrouter", "no-such-model").err();
-    let fetched_after_typo = REFRESHES.load(Ordering::SeqCst);
-
-    yi_runtime::pickable_models_cached(&model);
-    let fetched_after_picker = REFRESHES.load(Ordering::SeqCst);
-
-    let _ = std::fs::remove_dir_all(&dir);
+fn a_catalog_miss_never_fetches_and_a_written_model_resolves() -> Result<(), Box<dyn Error>> {
+    if std::env::var_os("CATALOG_MISS_PROBE").is_some() {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("no home")?);
+        let dir = home.join(".yi/catalog");
+        let file = catalog_cache::write(&dir, "openrouter", &["vendor/known"], 3)?;
+        yi_runtime::set_catalog_cache_dir(dir.clone());
+        let known = yi_runtime::select_model("openrouter", "vendor/known")?;
+        assert_eq!(known.id, "vendor/known");
+        let before = std::fs::read(&file)?;
+        let unknown = "unknown model openrouter/vendor/new (use provider/id)";
+        assert_eq!(
+            yi_runtime::select_model("openrouter", "vendor/new")
+                .err()
+                .as_deref(),
+            Some(unknown)
+        );
+        assert_eq!(
+            yi_runtime::select_model("openrouter", "vendor/new")
+                .err()
+                .as_deref(),
+            Some(unknown)
+        );
+        assert_eq!(
+            yi_runtime::select_model("openai", "missing-test-model")
+                .err()
+                .as_deref(),
+            Some("unknown model openai/missing-test-model (use provider/id)")
+        );
+        assert_eq!(std::fs::read(&file)?, before);
+        catalog_cache::write(&dir, "openrouter", &["vendor/known", "vendor/new"], 3)?;
+        yi_ai::catalog::Catalog::touch();
+        let learned = yi_runtime::select_model("openrouter", "vendor/new")?;
+        assert_eq!(learned.id, "vendor/new");
+        assert_eq!(learned.provider, "openrouter");
+        assert_eq!(
+            yi_runtime::select_model("openrouter", "vendor/known")?.id,
+            "vendor/known"
+        );
+        assert_eq!(
+            yi_runtime::select_model("openrouter", "vendor/typo")
+                .err()
+                .as_deref(),
+            Some("unknown model openrouter/vendor/typo (use provider/id)")
+        );
+        return Ok(());
+    }
+    let scratch = crate::scratch::Scratch::new("catalog-miss")?;
+    let home = scratch.home()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let counted = Arc::clone(&hits);
+    let stopped = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(
+                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let proxy = format!("http://{address}");
+    let mut results = Vec::new();
+    for enabled in [true, false] {
+        std::fs::write(
+            home.join(".yi/config.json"),
+            format!(r#"{{"catalog":{{"enabled":{enabled}}}}}"#),
+        )?;
+        results.push(
+            yi_tools::command(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "catalog_refresh::a_catalog_miss_never_fetches_and_a_written_model_resolves",
+                    "--nocapture",
+                ])
+                .env("CATALOG_MISS_PROBE", "1")
+                .env("HOME", &home)
+                .env("HTTPS_PROXY", &proxy)
+                .env("https_proxy", &proxy)
+                .env("HTTP_PROXY", &proxy)
+                .env("http_proxy", &proxy)
+                .env("NO_PROXY", "")
+                .env("no_proxy", "")
+                .output()?,
+        );
+    }
+    stop.store(true, Ordering::SeqCst);
+    drop(TcpStream::connect(address)?);
+    server.join().map_err(|_| "proxy thread panicked")?;
+    for result in results {
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     assert_eq!(
-        google.as_deref(),
-        Some("unknown model google/gemini-no-such-model (use provider/id)"),
-        "a provider with no list adapter kept its refusal"
+        hits.load(Ordering::SeqCst),
+        0,
+        "a catalog miss reached the proxy"
     );
-    assert_eq!(fetched_after_google, 0, "google is not fetchable");
-    assert_eq!(model.id, new, "the miss did not learn the refreshed model");
-    assert_eq!(fetched_after_openrouter, 1, "one miss, one fetch");
-    assert_eq!(
-        typo.as_deref(),
-        Some("unknown model openrouter/no-such-model (use provider/id)"),
-        "a failed learn keeps the refusal a typo reads"
-    );
-    assert_eq!(fetched_after_typo, 1, "the cooldown did not hold");
-    assert_eq!(fetched_after_picker, 1, "the picker fetched");
     Ok(())
 }
