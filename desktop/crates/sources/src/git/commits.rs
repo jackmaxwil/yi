@@ -58,7 +58,7 @@ pub fn of_host(row: &yi_types::lane::CommitRow) -> Commit {
         at: row.at,
         files: row.files.len(),
         patch: None,
-        ahead: false,
+        ahead: row.ahead,
     }
 }
 

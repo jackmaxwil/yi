@@ -179,6 +179,8 @@ pub struct CommitRow {
     pub subject: String,
     pub at: u64,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ahead: bool,
 }
 
 /// `_yi/commits` result: a page of commits and whether older ones remain, or one commit's patch.

@@ -1,5 +1,6 @@
 ---
 issue: Closes #3059
+raise: crate runtime +8, crate types +2
 cut: desktop/crates/panes/src/changes/pane.rs | listed.retain(|commit| commit.at >= since); | a commit made after the chat began is not the chat's unless its branch is past its base
 shares: #3050 its far source edits sit in other functions of far.rs than listed()
 shares: #3055 that one changes Host::call in far.rs, this one listed(); neither touches the other
@@ -9,4 +10,4 @@ Changes no longer files main's merges under a chat's name. "Commits in this chat
 commits on the chat's branch past its base, made since the chat began: the ones its checkout
 made. A chat that made none, such as one whose checkout still sits at its base, lists its
 folder's recent commits under "Recent commits in ~/Development/yi" instead. On a phone the host's
-listing is cut at the branch diff's base; on the Mac, `git rev-list <base>..HEAD` marks them.
+listing carries `ahead`, marked by `git rev-list <base>..HEAD`, as the Mac's own log marks it.
