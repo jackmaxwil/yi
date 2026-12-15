@@ -53,7 +53,7 @@ enum Discovery {
 
 /// OpenRouter's model list omits routing variants (`:exacto`, `:nitro`): one takes its base's entry.
 pub fn resolve_model(provider: &str, id: &str) -> Option<Model> {
-    resolve_in(Catalog::shared(), provider, id).or_else(|| {
+    resolve_in(&Catalog::shared(), provider, id).or_else(|| {
         let Some(Ok(models)) = cached(provider) else {
             return None;
         };
@@ -66,6 +66,9 @@ pub fn select_model(provider: &str, id: &str) -> Result<Model, String> {
         return Ok(model);
     }
     if !dynamic_provider(provider) {
+        if let Some(model) = learn(provider, id) {
+            return Ok(model);
+        }
         return Err(format!("unknown model {provider}/{id} (use provider/id)"));
     }
     let unknown = || format!("unknown model {provider}/{id} (use provider/id)");
@@ -92,6 +95,85 @@ pub fn select_model(provider: &str, id: &str) -> Result<Model, String> {
 
 fn dynamic_provider(id: &str) -> bool {
     provider(id).is_some_and(|provider| provider.models.is_empty())
+}
+
+/// A provider whose catalog can be fetched: `yi_ai::refresh` names a list for it, or it is one of
+/// the account-only providers that fetch answers for.
+fn catalog_refreshable(provider: &str) -> bool {
+    let handled =
+        yi_ai::refresh::list_url(provider).is_some() || yi_ai::refresh::needs_credential(provider);
+    handled
+        && (!yi_ai::refresh::needs_credential(provider) || yi_ai::auth::has_credential(provider))
+}
+
+/// Invariant: one attempt per provider per cooldown, so a typo cannot pull the catalog per
+/// keystroke, and the claim keeps two callers from fetching the same provider at once.
+static REFRESHED_AT: LazyLock<Mutex<BTreeMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+const REFRESH_COOLDOWN: Duration = Duration::from_secs(300);
+
+fn claim_refresh(provider: &str) -> bool {
+    let mut cache = REFRESHED_AT.lock().unwrap_or_else(PoisonError::into_inner);
+    match cache.get(provider) {
+        Some(at) if at.elapsed() < REFRESH_COOLDOWN => false,
+        _ => {
+            cache.insert(provider.to_owned(), Instant::now());
+            true
+        }
+    }
+}
+
+/// Swappable so a test drives the miss path without a fetch; the default is the real one.
+type Refresher = fn(&str) -> Result<usize, String>;
+static REFRESHER: OnceLock<Refresher> = OnceLock::new();
+
+pub fn set_refresher(refresher: Refresher) {
+    let _already_set = REFRESHER.set(refresher);
+}
+
+fn refresh_catalog_now(provider: &str) -> Result<usize, String> {
+    REFRESHER.get().copied().unwrap_or(fetch_catalog)(provider)
+}
+
+/// Incident: the daemon's worker outlives a refresh, so a miss is where a new model is learned.
+fn fetch_catalog(provider: &str) -> Result<usize, String> {
+    let dir = Catalog::cache_dir().ok_or("no catalog cache dir")?;
+    if let Some(home) = yi_tools::plugin::home()
+        && let Some(catalog) = crate::settings::user_config(&home).and_then(|config| config.catalog)
+        && catalog.enabled == Some(false)
+    {
+        return Err("catalog.enabled is off".to_owned());
+    }
+    let proxy = proxy_from_env()?;
+    let workspace = std::env::current_dir().unwrap_or_default();
+    let wall = crate::Wall::default();
+    for target in std::iter::once(yi_ai::refresh::MODELS_DEV.to_owned())
+        .chain(yi_ai::refresh::list_url(provider))
+    {
+        let Ok(url) = target.parse::<yi_types::url::Url>() else {
+            continue;
+        };
+        if let Some(refusal) = wall.check_url(&url, &workspace) {
+            return Err(refusal);
+        }
+    }
+    let key =
+        yi_ai::auth::resolve(provider).map(|credential| credential.secret.expose().to_owned());
+    if key.is_none() && yi_ai::refresh::needs_credential(provider) {
+        return Err(yi_ai::auth::missing_message(provider));
+    }
+    yi_ai::refresh::refresh(dir, provider, key.as_deref(), proxy.as_ref())
+}
+
+/// The miss path a catalog provider never had: refresh once, then look again. A failed attempt
+/// leaves the refusal standing, so what a typo reads does not change.
+fn learn(provider: &str, id: &str) -> Option<Model> {
+    if !catalog_refreshable(provider) || !claim_refresh(provider) {
+        return None;
+    }
+    let _attempt = refresh_catalog_now(provider);
+    Catalog::touch();
+    resolve_model(provider, id)
 }
 
 /// A Cursor id is taken on trust only until the account's model list has been fetched: with a
@@ -158,7 +240,7 @@ pub fn pickable_models(current: &Model) -> Vec<Model> {
 
 /// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
 pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
-    let mut models = Catalog::shared().models();
+    let mut models = Catalog::shared_cached().models();
     for id in dynamic_provider_ids() {
         if let Some(Ok(discovered)) = cached(id) {
             models.extend(discovered.iter().cloned());
