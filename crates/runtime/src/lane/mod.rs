@@ -321,17 +321,31 @@ fn tree_state(
     let Some(base) = base else {
         return TreeState::Unread { step: "main" };
     };
-    let Some((ahead, behind)) = sides(path, base.as_str(), deadline).ok() else {
+    let counts = probe_git(
+        path,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &yi_types::lane::sides_range(base.as_str()),
+        ],
+        deadline,
+    );
+    let Ok(counts) = counts else {
         return TreeState::Unread { step: "rev-list" };
     };
-    match (u32::try_from(ahead.len()), u32::try_from(behind.len())) {
-        (Ok(ahead), Ok(behind)) => TreeState::Known {
-            modified,
-            untracked,
-            ahead,
-            behind,
-        },
-        _ => TreeState::Unread { step: "rev-list" },
+    let mut parts = counts.split_whitespace();
+    let (Some(behind), Some(ahead)) = (
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+    ) else {
+        return TreeState::Unread { step: "rev-list" };
+    };
+    TreeState::Known {
+        modified,
+        untracked,
+        ahead,
+        behind,
     }
 }
 

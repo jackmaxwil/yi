@@ -1,6 +1,6 @@
 ---
 issue: Closes #3059
-raise: crate runtime +14, crate types +21, tests +24, over-cap +1, comments +3
+raise: crate runtime +28, crate types +21, tests +24, over-cap +1, comments +3
 cut: desktop/crates/panes/src/changes/pane.rs | listed.retain(|commit| commit.at >= since); | a commit made after the chat began is not the chat's unless its branch is past its base
 shares: #3050 its far source edits sit in other functions of far.rs than listed()
 shares: #3055 that one changes Host::call in far.rs, this one listed(); neither touches the other
