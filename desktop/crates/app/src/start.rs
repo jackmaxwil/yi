@@ -380,8 +380,7 @@ pub fn share(win: &Win, tx: &mut rune::Tx) {
             continue;
         };
         let sent = client.asker().notify(FEED_PUT, feed_put(feed, table));
-        let unconfirmed = last.is_some_and(|(version, _)| version.is_none());
-        run.shared.insert(feed, ((sent.is_ok() && unconfirmed).then_some(table.version()), now));
+        run.shared.insert(feed, (sent.is_ok().then_some(table.version()), now));
     }
 }
 

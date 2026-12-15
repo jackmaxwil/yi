@@ -27,6 +27,8 @@ does not serve it.
   Language servers has put nothing, so the panel stays under "Needs the Mac app", the one reason
   left. A Mac reads its own panels, so it greys nothing.
 - Plugins, Plugin kit and Script stay greyed on a phone. They run on the phone itself, from its
-  own plugin folder, and that follows separately.
+  own plugin folder, and that follows separately. Their grey reason reads "Needs the Mac app"
+  now, like every other greyed panel, on purpose: the scripting wording the deleted table had
+  is gone with the table.
 - The daemon's frame helpers moved beside the client code they answer, so the daemon's main
   file stays under its ceiling.
