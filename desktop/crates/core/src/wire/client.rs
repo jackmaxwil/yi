@@ -30,7 +30,11 @@ use crate::wire::request::{Request, RequestId};
 /// Requests waiting for the writer; one more is refused, since a full queue is a stuck socket.
 pub const OUT_QUEUE: usize = 256;
 /// How long the server has to answer `initialize`; a test's silent peer waits out a shorter one.
-const HANDSHAKE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
+const HANDSHAKE: Duration = by_test(Duration::from_secs(10), Duration::from_secs(3), cfg!(test));
+/// The wait a constant takes: its app value, or its test value when the caller is under test.
+pub const fn by_test(app: Duration, test: Duration, under_test: bool) -> Duration {
+    if under_test { test } else { app }
+}
 /// How long one write may block before the connection counts as stuck and is closed.
 const WRITE: Duration = Duration::from_secs(10);
 /// The wait before the first try to connect again, and the longest wait between tries.
