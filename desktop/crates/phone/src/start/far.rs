@@ -5,6 +5,7 @@ mod diff;
 mod host;
 mod machines;
 mod page;
+pub mod plugins;
 pub(super) mod shared;
 mod terminal;
 #[cfg(test)]

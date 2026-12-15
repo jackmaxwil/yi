@@ -131,6 +131,11 @@ fn keep_settings(win: &Win) {
     }
     // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
     bind::theme(&mut hub);
+    // The phone's own plugins, run here as Desktop runs its own from its settings' folder.
+    yd_panes::script_pane::pane::open(&mut hub, dir.join("panes"));
+    if let Some(library) = yd_panes::script_pane::pane::library(&mut hub) {
+        library.writes_to = Some(far::plugins::WRITES_TO.to_owned());
+    }
 }
 
 /// Where the saved view lives: the app's own caches, which the system may empty.
@@ -156,7 +161,14 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         .iter()
         .map(|(kind, _)| *kind)
         .chain(PaneKind::WIRED);
-    hub.model.wire.served = Some(served.chain([PaneKind::Hosts]).collect());
+    // Plugins and Script run the phone's own plugins; Plugin kit has Yi build one for it.
+    let own = [
+        PaneKind::Hosts,
+        PaneKind::Plugins,
+        PaneKind::Script,
+        PaneKind::PluginKit,
+    ];
+    hub.model.wire.served = Some(served.chain(own).collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,
@@ -457,10 +469,14 @@ impl Running {
         let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
             return;
         };
-        let (session, here, wrote, up, last) = {
+        let (session, here, wrote, up, last, plugins) = {
             let Ok(hub) = hub.try_borrow() else {
                 return;
             };
+            let library = hub
+                .panes
+                .get::<yd_panes::script_pane::pane::library::Library>(None);
+            let plugins = library.and_then(|library| library.folder.clone());
             let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
             let root = host.folder();
             let root = root.as_deref();
@@ -481,6 +497,7 @@ impl Running {
                 idle.map(|t| t.transcript.wrote),
                 up,
                 thread.map_or(0, |t| t.transcript.wrote),
+                plugins,
             )
         };
         let (mut again, moved) = (false, host.aim(session));
@@ -497,6 +514,11 @@ impl Running {
         };
         self.up = (up.0, (self.up.1 || up.1) && up.0.is_none());
         let watched = far::WATCHED.map(|(feed, _)| feed);
+        if again && let Some(into) = plugins {
+            let host = host.clone();
+            let copying = std::thread::Builder::new().name("yi-far-plugins".to_owned());
+            copying.spawn(move || far::plugins::copy(&host, &into)).ok();
+        }
         let files = [FILES, CHANGES].into_iter().filter(|_| again || back);
         let host_feeds = watched.into_iter().filter(|_| moved || again || back);
         for feed in files.chain(host_feeds) {

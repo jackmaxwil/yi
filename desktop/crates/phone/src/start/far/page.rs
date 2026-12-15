@@ -343,6 +343,23 @@ pub(super) mod tests {
                         let text = json!({"text": "<p>on the host</p>"});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
                     }
+                    // Two plugins Yi is writing under the session's `panes/`: one whole, one
+                    // with its script not saved yet.
+                    Some(READ) if params["address"] == "local://panes/" => {
+                        let text = json!({"text": "half/\nqueue-depth/"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
+                    Some(READ)
+                        if params["address"] == "local://panes/queue-depth/plugin.json"
+                            || params["address"] == "local://panes/half/plugin.json" =>
+                    {
+                        let text = json!({"text": "{\"name\": \"queue-depth\"}"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
+                    Some(READ) if params["address"] == "local://panes/queue-depth/pane.js" => {
+                        let text = json!({"text": "module.exports = {};"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
                     // The host's own words for an address its read does not serve.
                     Some(READ) => {
                         let at = params["address"].as_str().unwrap_or_default();
