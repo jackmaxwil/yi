@@ -17,6 +17,16 @@ pub const MAX_FEED_ROWS: usize = 500;
 /// The least time between two puts of one feed, in milliseconds; a faster put is refused by name.
 pub const FEED_PUT_EVERY_MS: u64 = 250;
 
+/// The cut said in [`AcpFeed::cut`] when a table holds more than [`MAX_FEED_ROWS`] rows: the
+/// first [`MAX_FEED_ROWS`] are kept and the rest are named.
+pub fn row_cut(total: usize) -> Option<String> {
+    (total > MAX_FEED_ROWS).then(|| {
+        format!(
+            "[… {MAX_FEED_ROWS} of {total} rows (MAX_FEED_ROWS {MAX_FEED_ROWS}); the rest are in Desktop on the host]"
+        )
+    })
+}
+
 /// `_yi/feed_put` params, `_yi/feed_get`'s answer and the `_yi/feed` notification: a feed by its
 /// Desktop name and its rows as Desktop's list rows serialize, which the daemon never reads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -26,7 +36,7 @@ pub struct AcpFeed {
     pub feed: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Value>,
-    /// Set by the daemon when it kept [`MAX_FEED_ROWS`] of more: the cut a reader shows as a row.
+    /// Set by the put or the daemon when [`MAX_FEED_ROWS`] of more were kept: the cut a reader shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<String>,
     #[serde(flatten)]

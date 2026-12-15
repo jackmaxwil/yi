@@ -21,13 +21,13 @@ pub(super) struct Shared {
     put: BTreeMap<String, Instant>,
 }
 
-/// `feed` with at most [`MAX_FEED_ROWS`] rows, the cut said in [`AcpFeed::cut`] for a reader.
+/// `feed` with at most [`MAX_FEED_ROWS`] rows, a cut from a put kept and one computed here when
+/// the put carried none.
 fn capped(mut feed: AcpFeed) -> AcpFeed {
-    let total = feed.rows.len();
-    feed.cut = (total > MAX_FEED_ROWS).then(|| {
-        feed.rows.truncate(MAX_FEED_ROWS);
-        format!("[… {MAX_FEED_ROWS} of {total} rows (MAX_FEED_ROWS {MAX_FEED_ROWS}); the rest are in Desktop on the host]")
-    });
+    if feed.cut.is_none() {
+        feed.cut = yi_types::acp_feed::row_cut(feed.rows.len());
+    }
+    feed.rows.truncate(MAX_FEED_ROWS);
     feed
 }
 
@@ -70,7 +70,7 @@ impl Supervisor {
             }
             return;
         }
-        let put = capped(AcpFeed { cut: None, ..put });
+        let put = capped(put);
         self.shared.put.insert(put.feed.clone(), now);
         let note = json!({"jsonrpc": "2.0", "method": FEED_METHOD, "params": &put}).to_string();
         let others: Vec<ClientId> = self

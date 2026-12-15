@@ -107,17 +107,20 @@ pub const FEED_PUT: &str = yi_types::acp_feed::FEED_PUT_METHOD;
 pub const FEED_GET: &str = yi_types::acp_feed::FEED_GET_METHOD;
 /// The notification a client hears when Desktop on its host puts a shared feed's rows.
 pub const FEED: &str = yi_types::acp_feed::FEED_METHOD;
-pub use yi_types::acp_feed::{AcpFeed, FEED_PUT_EVERY_MS};
+pub use yi_types::acp_feed::{AcpFeed, FEED_PUT_EVERY_MS, MAX_FEED_ROWS, row_cut};
 
-/// `_yi/feed_put`'s params: a shared feed's rows, each as Desktop's row serializes.
+/// `_yi/feed_put`'s params: a shared feed's rows, each as Desktop's row serializes, at most
+/// `MAX_FEED_ROWS` of them with the cut from the table's whole count so no row past it is read.
 pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
-    let rows = (0..table.len()).filter_map(|at| table.get(at));
-    let rows = rows
+    let total = table.len();
+    let rows = (0..total.min(MAX_FEED_ROWS))
+        .filter_map(|at| table.get(at))
         .filter_map(|row| serde_json::to_value(row).ok())
         .collect();
     let put = AcpFeed {
         feed: feed.source.to_owned(),
         rows,
+        cut: row_cut(total),
         ..AcpFeed::default()
     };
     serde_json::to_value(put).unwrap_or_default()
