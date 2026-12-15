@@ -76,8 +76,8 @@ pub struct Running {
     inbox: Sender,
     clock: Clock,
     hub: Weak<RefCell<Hub>>,
-    /// Each shared feed's table version last put on the daemon, and when.
-    shared: HashMap<FeedId, (u64, Instant)>,
+    /// Each shared feed's table version last put on the daemon (none when the send failed), and when.
+    shared: HashMap<FeedId, (Option<u64>, Instant)>,
 }
 
 /// Where the hub keeps the running app, so the sink, `poll` and quitting share it.
@@ -371,21 +371,18 @@ pub fn share(win: &Win, tx: &mut rune::Tx) {
             continue;
         };
         let last = run.shared.get(&feed).copied();
-        if last.is_some_and(|(version, _)| version == table.version()) {
+        if last.is_some_and(|(version, _)| version == Some(table.version())) {
             continue;
         }
         if let Some(wait) = last.and_then(|(_, at)| every.checked_sub(now.duration_since(at))) {
             tx.wake_after(wait);
             continue;
         }
-        let put = feed_put(feed, table);
-        let sent = run
-            .client
-            .as_ref()
-            .map(|client| client.asker().notify(FEED_PUT, put));
-        if matches!(sent, Some(Ok(()))) {
-            run.shared.insert(feed, (table.version(), now));
-        }
+        let Some(client) = run.client.as_ref() else {
+            continue;
+        };
+        let sent = client.asker().notify(FEED_PUT, feed_put(feed, table));
+        run.shared.insert(feed, (sent.is_ok().then_some(table.version()), now));
     }
 }
 
