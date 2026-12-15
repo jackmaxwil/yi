@@ -17,6 +17,10 @@ pub const MAX_FEED_ROWS: usize = 500;
 /// The least time between two puts of one feed, in milliseconds; a faster put is refused by name.
 pub const FEED_PUT_EVERY_MS: u64 = 250;
 
+/// The gap the daemon enforces between two puts of one feed, in milliseconds: a margin below
+/// [`FEED_PUT_EVERY_MS`], so a put Desktop paced by the full window is not refused on jitter.
+pub const FEED_PUT_WINDOW_MS: u64 = FEED_PUT_EVERY_MS * 3 / 4;
+
 /// The cut said in [`AcpFeed::cut`] when a table holds more than [`MAX_FEED_ROWS`] rows: the
 /// first [`MAX_FEED_ROWS`] are kept and the rest are named.
 pub fn row_cut(total: usize) -> Option<String> {

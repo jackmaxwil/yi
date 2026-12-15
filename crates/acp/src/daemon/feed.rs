@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use tokio::time::{Duration, Instant};
 use yi_types::acp_feed::{
-    AcpFeed, FEED_GET_METHOD, FEED_METHOD, FEED_PUT_EVERY_MS, FEED_PUT_METHOD, MAX_FEED_ROWS,
+    AcpFeed, FEED_GET_METHOD, FEED_METHOD, FEED_PUT_EVERY_MS, FEED_PUT_METHOD, FEED_PUT_WINDOW_MS,
+    MAX_FEED_ROWS,
     SHARED_FEEDS,
 };
 
@@ -50,7 +51,7 @@ impl Supervisor {
         let refused = self.refuse_peer(client, FEED_PUT_METHOD, "shares this host's Desktop");
         let put: AcpFeed = crate::method::parse(crate::method::params_of(frame));
         let now = Instant::now();
-        let every = Duration::from_millis(FEED_PUT_EVERY_MS);
+        let every = Duration::from_millis(FEED_PUT_WINDOW_MS);
         let soon = self
             .shared
             .put

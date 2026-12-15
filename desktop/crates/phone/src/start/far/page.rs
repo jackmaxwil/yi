@@ -305,7 +305,7 @@ pub(super) mod tests {
                     // Desktop's language servers, the set cut; then a newer, empty set.
                     Some(FEED_GET) => {
                         let server = Row::new("server:rust").text("name", "rust-analyzer");
-                        let cut = "[… 500 of 501 rows (MAX_FEED_ROWS 500); the rest are in Desktop on the host]";
+                        let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
                         let set = json!({"feed": params["feed"], "rows": [server], "cut": cut});
                         let other = json!({"feed": "plugins", "rows": [server]});
                         let newer = json!({"feed": params["feed"], "rows": []});

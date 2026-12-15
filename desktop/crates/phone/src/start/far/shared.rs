@@ -114,7 +114,7 @@ mod tests {
             }
             seen.len() > 1 && seen.last().is_some_and(Vec::is_empty)
         })?;
-        let cut = "[… 500 of 501 rows (MAX_FEED_ROWS 500); the rest are in Desktop on the host]";
+        let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
         let first = vec!["rust-analyzer".to_owned(), cut.to_owned()];
         assert_eq!(seen, [first, Vec::new()], "each set the panel showed");
         assert_eq!(
