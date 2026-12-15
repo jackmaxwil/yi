@@ -185,13 +185,23 @@ fn netloc(url: &str) -> &str {
 
 pub fn host_of(url: &str) -> &str {
     let rest = netloc(url);
+    if rest.starts_with('[') {
+        return rest
+            .find(']')
+            .and_then(|end| rest.get(..=end))
+            .unwrap_or(rest);
+    }
     rest.split_once(':').map_or(rest, |(host, _)| host)
 }
 
 /// Invariant: an endpoint on this machine is never proxied, because a local relay behind a
 /// proxy is unreachable and an ambient `HTTP_PROXY` must not capture it.
 fn loopback(host: &str) -> bool {
-    host == "localhost" || host.starts_with("127.") || host == "::1" || host == "[::1]"
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);

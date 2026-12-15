@@ -37,3 +37,16 @@ fn a_world_host_still_takes_the_proxy() -> Result<(), Box<dyn Error>> {
     assert!(proxy.proxy_for("box.internal").is_none());
     Ok(())
 }
+
+#[test]
+fn a_bracketed_ipv6_loopback_is_never_proxied_and_a_dns_name_is_not_loopback()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(yi_ai::request::host_of("http://[::1]:8080/v1"), "[::1]");
+    let proxy =
+        yi_ai::request::ProxyConfig::from_values(Some("http://proxy.example:8080/"), None, None)?
+            .ok_or("the fixture proxy did not build")?;
+    assert!(proxy.proxy_for("[::1]").is_none());
+    assert!(proxy.proxy_for("::1").is_none());
+    assert!(proxy.proxy_for("127.attacker.example").is_some());
+    Ok(())
+}

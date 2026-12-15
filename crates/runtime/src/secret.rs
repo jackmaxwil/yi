@@ -615,7 +615,7 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
         let config = crate::tls::client_config(roots)?;
         let agent = ureq::AgentBuilder::new()
             .tls_config(Arc::new(config))
-            .try_proxy_from_env(true)
+            .try_proxy_from_env(false)
             .timeout(std::time::Duration::from_secs(60))
             .build();
         let mut request = agent.request(&method, &upstream);
