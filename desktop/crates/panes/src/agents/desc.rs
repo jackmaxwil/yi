@@ -1,6 +1,6 @@
 //! The Agents list: columns and what an opened agent shows.
 
-use crate::starts::command;
+use yd_core::command::by_kind::aimed;
 use yd_core::command::table::Command;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
@@ -16,11 +16,11 @@ pub const STOP: CommandId = CommandId("agents.stop");
 /// The five buttons of an opened agent, with the words the row's `actions` cell names them by,
 /// and the empty panel's own.
 pub const COMMANDS: &[Command] = &[
-    command(RUN_COMMAND, "Run its command", &[Kind::Agent]),
-    command(OPEN_THREAD, "Open thread", &[Kind::Agent]),
-    command(PAUSE, "Pause", &[Kind::Agent]),
-    command(MORE_BUDGET, "More budget", &[Kind::Agent]),
-    command(STOP, "Stop", &[Kind::Agent]),
+    aimed(RUN_COMMAND, "Run its command", &[Kind::Agent]),
+    aimed(OPEN_THREAD, "Open thread", &[Kind::Agent]),
+    aimed(PAUSE, "Pause", &[Kind::Agent]),
+    aimed(MORE_BUDGET, "More budget", &[Kind::Agent]),
+    aimed(STOP, "Stop", &[Kind::Agent]),
     crate::starts::START_AGENT_COMMAND,
 ];
 

@@ -2,9 +2,9 @@
 //! picker, a begun ask for an agent, and a turn that starts the chat's Python session.
 
 use rune::Tx;
-use yd_core::command::table::{Command, Route};
+use yd_core::command::by_kind::aimed;
+use yd_core::command::table::Command;
 use yd_core::ids::{CommandId, PaneId};
-use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_ui::win::Win;
 
@@ -12,20 +12,9 @@ pub const PICK_FILE: CommandId = CommandId("code.pick-file");
 pub const START_AGENT: CommandId = CommandId("agents.start");
 pub const RUN_CODE: CommandId = CommandId("ipython.start");
 
-pub(crate) const fn command(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {
-    Command {
-        id,
-        title,
-        key: None,
-        menu: None,
-        kinds,
-        route: Route::Model,
-    }
-}
-
-pub const PICK_FILE_COMMAND: Command = command(PICK_FILE, "Pick a file", &[]);
-pub const START_AGENT_COMMAND: Command = command(START_AGENT, "Start an agent", &[]);
-pub const RUN_CODE_COMMAND: Command = command(RUN_CODE, "Run code", &[]);
+pub const PICK_FILE_COMMAND: Command = aimed(PICK_FILE, "Pick a file", &[]);
+pub const START_AGENT_COMMAND: Command = aimed(START_AGENT, "Start an agent", &[]);
+pub const RUN_CODE_COMMAND: Command = aimed(RUN_CODE, "Run code", &[]);
 
 /// The ask an agent's start begins: the task is the person's to name.
 const AGENT_ASK: &str = "Start an agent to ";
