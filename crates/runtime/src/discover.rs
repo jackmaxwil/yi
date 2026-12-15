@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -138,10 +139,22 @@ pub fn listed_models() -> Vec<Model> {
     available_models()
 }
 
-/// Every `provider/id` a model search may offer: the catalog's models whose provider has a key.
+static WARMING: AtomicBool = AtomicBool::new(false);
+
+/// Warm the discovery cache without blocking a caller that has a deadline; one at a time.
+pub fn warm_routes() {
+    if WARMING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = available_models();
+    WARMING.store(false, Ordering::Release);
+}
+
+/// Every `provider/id` a settings read may offer: the catalog's models whose provider has a key,
+/// plus whatever discovery already cached. It never sends HTTP: the settings pane has a deadline.
 pub fn usable_routes() -> Vec<String> {
     let usable = crate::subagent::models::usable_models(
-        available_models(),
+        cached_models(),
         None,
         yi_ai::auth::has_credential,
     );
@@ -156,15 +169,24 @@ pub fn pickable_models(current: &Model) -> Vec<Model> {
     )
 }
 
-/// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
-pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
+/// The bundled catalog plus whatever discovery already cached; no provider is contacted.
+fn cached_models() -> Vec<Model> {
     let mut models = Catalog::shared().models();
     for id in dynamic_provider_ids() {
         if let Some(Ok(discovered)) = cached(id) {
             models.extend(discovered.iter().cloned());
         }
     }
-    crate::subagent::models::usable_models(models, Some(current), yi_ai::auth::has_credential)
+    models
+}
+
+/// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
+pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
+    crate::subagent::models::usable_models(
+        cached_models(),
+        Some(current),
+        yi_ai::auth::has_credential,
+    )
 }
 
 pub fn dynamic_model_count(id: &str) -> Result<usize, String> {
