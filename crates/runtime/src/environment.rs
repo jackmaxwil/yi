@@ -213,7 +213,8 @@ pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResu
         .cloned()
         .collect();
     let base = crate::lane::hostgit::trunk(root).to_string();
-    let ahead = crate::lane::ahead_of(root, &base, std::time::Instant::now() + PROBE)
+    let ahead = crate::lane::sides(root, &base, std::time::Instant::now() + PROBE)
+        .map(|(ahead, _)| ahead)
         .unwrap_or_default();
     for commit in &mut commits {
         commit.ahead = ahead.iter().any(|full| full.starts_with(commit.sha.as_str()));

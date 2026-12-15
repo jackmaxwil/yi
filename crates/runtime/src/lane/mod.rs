@@ -279,15 +279,29 @@ fn probe_git(cwd: &Path, args: &[&str], deadline: std::time::Instant) -> Result<
     )
 }
 
-fn count(text: &str) -> Option<u32> {
-    text.trim().parse::<u32>().ok()
-}
 
-/// The commits HEAD has that `base` lacks, as git's full hashes: the range the lane's tree state
-/// counts as ahead and the host's commit listing marks each commit with.
-pub(crate) fn ahead_of(path: &Path, base: &str, deadline: std::time::Instant) -> Result<Vec<String>, String> {
-    let listed = probe_git(path, &["rev-list", &format!("{base}..HEAD")], deadline)?;
-    Ok(listed.lines().map(str::to_owned).collect())
+/// The commits HEAD has that `base` lacks, and the ones `base` has that HEAD lacks, as git's full
+/// hashes: one `rev-list --left-right <base>...HEAD`, the range both the tree state and the host's
+/// commit listing read.
+pub(crate) fn sides(
+    path: &Path,
+    base: &str,
+    deadline: std::time::Instant,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let listed = probe_git(
+        path,
+        &["rev-list", "--left-right", &format!("{base}...HEAD")],
+        deadline,
+    )?;
+    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
+    for line in listed.lines() {
+        if let Some(rest) = line.strip_prefix('>') {
+            ahead.push(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix('<') {
+            behind.push(rest.to_owned());
+        }
+    }
+    Ok((ahead, behind))
 }
 
 fn tree_state(
@@ -315,18 +329,11 @@ fn tree_state(
     let Some(base) = base else {
         return TreeState::Unread { step: "main" };
     };
-    let spec = format!("{}...HEAD", base.as_str());
-    let counts = probe_git(
-        path,
-        &["rev-list", "--left-right", "--count", &spec],
-        deadline,
-    );
-    let Ok(counts) = counts else {
+    let Some((ahead, behind)) = sides(path, base.as_str(), deadline).ok() else {
         return TreeState::Unread { step: "rev-list" };
     };
-    let mut parts = counts.split_whitespace();
-    match (parts.next().and_then(count), parts.next().and_then(count)) {
-        (Some(behind), Some(ahead)) => TreeState::Known {
+    match (u32::try_from(ahead.len()), u32::try_from(behind.len())) {
+        (Ok(ahead), Ok(behind)) => TreeState::Known {
             modified,
             untracked,
             ahead,
