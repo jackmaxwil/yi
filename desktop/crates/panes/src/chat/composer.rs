@@ -855,7 +855,7 @@ pub struct Composer<'a> {
     pub refused: Option<&'a str>,
     /// The shown thread's project files, which an `@` word finds.
     pub files: Option<&'a Table>,
-    /// What the empty box says.
+    /// What the empty box says, and its spoken name; a blank box is named "Message".
     pub hint: &'static str,
     /// One Esc was pressed in the running turn: [`stopping`].
     pub stopping: bool,
@@ -866,6 +866,9 @@ pub struct Composer<'a> {
     /// What became of the last image picked: [`Unattached`].
     pub unattached: Option<&'a str>,
     pub form: Form,
+    /// The window's height above the keyboard, in the view's points: a phone's box grows to two
+    /// fifths of it before it scrolls. 0 keeps a pane's six lines.
+    pub room: f32,
     pub send: Send,
 }
 
@@ -876,6 +879,11 @@ impl Composer<'_> {
         let blank = TextEdit::new("");
         let draft = self.draft.unwrap_or(&blank);
         let (style, lines) = match self.form {
+            Form::Pane if self.room > 0.0 => {
+                let style = BODY.lh(21.0);
+                let most = self.room * 0.4 / style.line_height;
+                (style, (most as usize).max(6))
+            }
             Form::Pane => (BODY.lh(17.0), 6),
             Form::Reading { .. } => (READ_PROSE.lh(19.0), 8),
         };
@@ -888,7 +896,11 @@ impl Composer<'_> {
             .py(((HIT.of(tokens) - style.line_height) / 2.0).max(0.0))
             .color(colour(tokens.fg))
             .placeholder(self.ghost(&draft.text), colour(tokens.faint))
-            .label(self.hint)
+            .label(if self.hint.is_empty() {
+                "Message"
+            } else {
+                self.hint
+            })
             .caret(colour(tokens.accent), a11y::selection(tokens))
             // The Mac's own checker, as the terminal's composer asks it.
             .spellcheck(true)
