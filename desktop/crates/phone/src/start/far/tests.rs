@@ -905,7 +905,7 @@ fn a_phone_shows_the_recorded_machines_screen_in_remote_desktop() -> Check {
 /// listed or run: a phone runs its own plugins as Desktop runs its own.
 #[test]
 fn a_phone_lists_and_runs_its_own_plugin_as_the_mac_does() -> Check {
-    use yd_panes::script_pane::pane::{library::FEED as PLUGINS, open};
+    use yd_panes::script_pane::pane::library::FEED as PLUGINS;
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../panes/src/script_pane/pane/fixtures");
     let at = files_project("plugins")?;
@@ -917,7 +917,7 @@ fn a_phone_lists_and_runs_its_own_plugin_as_the_mac_does() -> Check {
     let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
     let id = host.session().ok_or("no session recorded")?;
     let mut app = joined(&host, &id, &at)?;
-    open(&mut *app.state.hub.try_borrow_mut()?, at.join("kept/panes"));
+    crate::start::keep_settings_at(&app.state, &at.join("kept"));
     press(&mut app, "narrow.bar.all")?;
     press(&mut app, "narrow.all.plugins")?;
     until(&mut app, "the phone's own plugin is listed", |model| {

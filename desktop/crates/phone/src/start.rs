@@ -122,12 +122,16 @@ fn keep_settings(win: &Win) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let dir = PathBuf::from(home).join("Library/Application Support/yi-phone");
+    keep_settings_at(win, &PathBuf::from(home).join("Library/Application Support/yi-phone"));
+}
+
+/// The settings folder the phone reads and writes: `dir` holds the saved record and `panes/`.
+pub(crate) fn keep_settings_at(win: &Win, dir: &std::path::Path) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
-    if std::fs::create_dir_all(&dir).is_ok() {
-        file::restore(&mut hub, file::Disk::in_folder(&dir));
+    if std::fs::create_dir_all(dir).is_ok() {
+        file::restore(&mut hub, file::Disk::in_folder(dir));
     }
     // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
     bind::theme(&mut hub);
@@ -469,7 +473,7 @@ impl Running {
         let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
             return;
         };
-        let (session, here, wrote, up, last, plugins) = {
+        let (session, here, wrote, up, last, plugins, fresh) = {
             let Ok(hub) = hub.try_borrow() else {
                 return;
             };
@@ -491,6 +495,7 @@ impl Running {
             };
             let id = thread.map(|thread| thread.id.clone());
             let idle = thread.filter(|thread| matches!(thread.state, Run::Idle { .. }));
+            let fresh = thread.map(|t| far::plugins::written(&t.transcript, self.read_at));
             (
                 id,
                 here,
@@ -498,6 +503,7 @@ impl Running {
                 up,
                 thread.map_or(0, |t| t.transcript.wrote),
                 plugins,
+                fresh.unwrap_or_default(),
             )
         };
         let (mut again, moved) = (false, host.aim(session));
@@ -517,7 +523,7 @@ impl Running {
         if again && let Some(into) = plugins {
             let host = host.clone();
             let copying = std::thread::Builder::new().name("yi-far-plugins".to_owned());
-            copying.spawn(move || far::plugins::copy(&host, &into)).ok();
+            copying.spawn(move || far::plugins::copy(&host, &into, &fresh)).ok();
         }
         let files = [FILES, CHANGES].into_iter().filter(|_| again || back);
         let host_feeds = watched.into_iter().filter(|_| moved || again || back);

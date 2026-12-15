@@ -16,9 +16,9 @@ const FILES: [&str; 2] = ["plugin.json", "pane.js"];
 /// The most bytes one plugin file may take; a larger one is left on the host.
 const MAX_FILE: usize = 256 * 1024;
 
-/// Copies each plugin under the session's `panes/` that is new or changed into `into`; the
-/// names it copied. A plugin with a file missing is still being written and waits.
-pub fn copy(host: &Host, into: &Path) -> Vec<String> {
+/// Copies each plugin under the session's `panes/` that is new or named in `fresh` into `into`;
+/// the names it copied. A plugin with a file missing is still being written and waits.
+pub fn copy(host: &Host, into: &Path, fresh: &[String]) -> Vec<String> {
     let Some(session) = host.session() else {
         return Vec::new();
     };
@@ -32,6 +32,16 @@ pub fn copy(host: &Host, into: &Path) -> Vec<String> {
         .filter_map(|name| name.strip_suffix('/'));
     let mut copied = Vec::new();
     for name in folders {
+        // Invariant: a folder name from the host is one path part inside the library, or it is
+        // skipped: the name is joined under `into` and must not leave it.
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+            continue;
+        }
+        let at = into.join(name);
+        let kept = FILES.iter().all(|file| at.join(file).is_file());
+        if kept && !fresh.iter().any(|folder| folder == name) {
+            continue;
+        }
         let read = |file: &str| {
             whole(
                 host,
@@ -43,7 +53,6 @@ pub fn copy(host: &Host, into: &Path) -> Vec<String> {
         let Ok(texts) = FILES.map(read).into_iter().collect::<Result<Vec<_>, _>>() else {
             continue;
         };
-        let at = into.join(name);
         let same = FILES.iter().zip(&texts).all(|(file, text)| {
             std::fs::read_to_string(at.join(file)).is_ok_and(|kept| &kept == text)
         });
@@ -58,6 +67,28 @@ pub fn copy(host: &Host, into: &Path) -> Vec<String> {
         }
     }
     copied
+}
+
+/// The plugin folders the transcript's writing calls since `after` name: the part of a written
+/// path after `panes/`, up to the next separator.
+pub fn written(transcript: &yd_core::reduce::turns::Transcript, after: u64) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for call in transcript.tools.values() {
+        if call.order <= after || !yi_types::event::writes(&call.name, &call.details) {
+            continue;
+        }
+        let Ok(text) = serde_json::to_string(&call.args) else {
+            continue;
+        };
+        for (at, _) in text.match_indices("panes/") {
+            let rest = &text[at + "panes/".len()..];
+            let name = rest.split(['/', '"', '\\']).next().unwrap_or_default();
+            if !name.is_empty() && !names.iter().any(|seen| seen == name) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
 }
 
 #[cfg(test)]
@@ -76,12 +107,12 @@ mod tests {
         host.aim(Some(ThreadId::new("s1")));
         let into = std::env::temp_dir().join(format!("yi-phone-plugins-{}", std::process::id()));
         let _fresh = std::fs::remove_dir_all(&into);
-        assert_eq!(copy(&host, &into), ["queue-depth"]);
+        assert_eq!(copy(&host, &into, &[]), ["queue-depth"]);
         let script = std::fs::read_to_string(into.join("queue-depth/pane.js"))?;
         assert_eq!(script, "module.exports = {};");
         assert!(!into.join("half").exists(), "half a plugin was copied");
         assert!(
-            copy(&host, &into).is_empty(),
+            copy(&host, &into, &[]).is_empty(),
             "an unchanged plugin was copied again"
         );
         Ok(())
