@@ -202,20 +202,19 @@ static DAEMON: OnceLock<u32> = OnceLock::new();
 fn daemon_pid() -> u32 {
     *DAEMON.get_or_init(|| {
         let named = std::env::var(yi_types::SERVED_WORKER_VAR).ok();
-        daemon_of(
-            named.as_deref(),
-            std::os::unix::process::parent_id(),
-            std::process::id(),
-        )
+        let parent = std::os::unix::process::parent_id();
+        daemon_of(named.as_deref(), parent, std::process::id())
     })
 }
 
 /// `parent` when the daemon the served-worker variable names is it, else `this`.
 fn daemon_of(named: Option<&str>, parent: u32, this: u32) -> u32 {
-    match named.and_then(|pid| pid.parse::<u32>().ok()) == Some(parent) {
-        true => parent,
-        false => this,
-    }
+    let served = is_served_worker(named, parent).then_some(parent);
+    served.unwrap_or(this)
+}
+
+pub fn is_served_worker(named: Option<&str>, parent: u32) -> bool {
+    named.and_then(|pid| pid.parse::<u32>().ok()) == Some(parent)
 }
 
 /// `text` led by the daemon's row, unless launchd already lists that pid.
