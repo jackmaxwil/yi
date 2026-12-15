@@ -290,18 +290,10 @@ pub(crate) fn sides(
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let listed = probe_git(
         path,
-        &["rev-list", "--left-right", &format!("{base}...HEAD")],
+        &["rev-list", "--left-right", &yi_types::lane::sides_range(base)],
         deadline,
     )?;
-    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
-    for line in listed.lines() {
-        if let Some(rest) = line.strip_prefix('>') {
-            ahead.push(rest.to_owned());
-        } else if let Some(rest) = line.strip_prefix('<') {
-            behind.push(rest.to_owned());
-        }
-    }
-    Ok((ahead, behind))
+    Ok(yi_types::lane::sides_of(&listed))
 }
 
 fn tree_state(

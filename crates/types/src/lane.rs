@@ -199,3 +199,22 @@ pub struct CommitsResult {
 pub fn branch_for_session(session: &str) -> String {
     format!("yi/{session}")
 }
+
+/// The range `git rev-list --left-right` lists the sides of `base` from: `base...HEAD`.
+pub fn sides_range(base: &str) -> String {
+    format!("{base}...HEAD")
+}
+
+/// The commits HEAD has that `base` lacks and the ones `base` has that HEAD lacks, parsed from
+/// `git rev-list --left-right <sides_range(base)>`, as git's full hashes.
+pub fn sides_of(listed: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
+    for line in listed.lines() {
+        if let Some(rest) = line.strip_prefix('>') {
+            ahead.push(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix('<') {
+            behind.push(rest.to_owned());
+        }
+    }
+    (ahead, behind)
+}

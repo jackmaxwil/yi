@@ -77,13 +77,13 @@ pub fn log(root: &Path, pages: usize) -> Option<(Vec<Commit>, bool)> {
     let mut listed: Vec<Commit> = text.split('\x1e').filter_map(parse).collect();
     let more = listed.len() > shown;
     listed.truncate(shown);
-    let range = super::base(root).map(|base| format!("{base}..HEAD"));
-    let ours = range.and_then(|range| git(root, &["rev-list", &range], b"").ok());
-    let ours = ours
-        .map(|out| String::from_utf8_lossy(&out).into_owned())
+    let range = super::base(root).map(|base| yi_types::lane::sides_range(&base));
+    let sides = range.and_then(|range| git(root, &["rev-list", "--left-right", &range], b"").ok());
+    let (ahead, _) = sides
+        .map(|out| yi_types::lane::sides_of(&String::from_utf8_lossy(&out)))
         .unwrap_or_default();
     for commit in &mut listed {
-        commit.ahead = ours.lines().any(|full| full.starts_with(&commit.sha));
+        commit.ahead = ahead.iter().any(|full| full.starts_with(&commit.sha));
     }
     Some((listed, more))
 }
