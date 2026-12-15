@@ -817,4 +817,98 @@ mod tests {
         );
         assert!(unsent, "the model hears it never left");
     }
+
+    /// The main window puts a shared feed's rows on the daemon when its table changes.
+    #[test]
+    fn a_changed_lsp_table_is_put_on_the_daemon_by_the_main_windows_poll()
+    -> Result<(), Box<dyn Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        use yd_core::row::Row;
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/share");
+        std::fs::create_dir_all(&dir)?;
+        let socket = dir.join(format!("share-{}.sock", std::process::id()));
+        if socket.exists() {
+            std::fs::remove_file(&socket)?;
+        }
+        let listener = UnixListener::bind(&socket)?;
+        let (puts, heard) = std::sync::mpsc::channel();
+        let server = std::thread::Builder::new()
+            .name("fake-daemon".to_owned())
+            .spawn(move || {
+                let serve = || -> Option<()> {
+                    let (stream, _) = listener.accept().ok()?;
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .ok()?;
+                    let mut writer = stream.try_clone().ok()?;
+                    let mut lines = BufReader::new(stream).lines();
+                    let hello = lines.next()?.ok()?;
+                    let id = hello.split("\"id\":").nth(1)?.split([',', '}']).next()?;
+                    let agent =
+                        r#"{"protocolVersion":2,"agentInfo":{"name":"yi","version":"0"}}"#;
+                    writeln!(writer, r#"{{"jsonrpc":"2.0","id":{id},"result":{agent}}}"#)
+                        .ok()?;
+                    for line in lines.map_while(Result::ok) {
+                        if line.contains(FEED_PUT) {
+                            puts.send(line).ok();
+                        }
+                    }
+                    Some(())
+                };
+                serve();
+            })?;
+
+        let mut win = crate::root::init();
+        let (sender, _inbox) = inbox(|| {});
+        let clock: Clock = std::sync::Arc::new(|| Millis(0));
+        let mut running = Running::new(Rc::downgrade(&win.hub), sender.clone(), clock.clone());
+        let config = Config {
+            link: Box::new(UnixLink::new(socket.clone(), None)),
+            poll: None,
+            client: APP,
+        };
+        running.client = Some(Client::spawn(config, sender, clock)?);
+        let running = Rc::new(RefCell::new(running));
+        {
+            let mut hub = win.hub.try_borrow_mut()?;
+            hub.panes.get_mut::<Started>(None).ok_or("no slot")?.0 = Some(running);
+        }
+        let mut runtime = rune::Runtime::new(
+            win,
+            crate::root::view,
+            (1200.0, 750.0),
+            rune::Env::new(true, 1.0),
+        );
+        let row = Row::new("lsp-1").text("name", "rust-analyzer");
+        runtime.update(|win, tx| {
+            dispatch(win, Msg::Feed(LSP, FeedEvent::Reset(vec![row])));
+            crate::root::poll(win, 0.0, tx);
+        });
+        let first = heard.recv_timeout(Duration::from_secs(10))?;
+        assert!(
+            first.contains("\"lsp\"") && first.contains("rust-analyzer"),
+            "the rows reached the daemon: {first}"
+        );
+
+        let changed = Row::new("lsp-1").text("name", "rust-analyzer (changed)");
+        runtime.update(|win, _| {
+            dispatch(win, Msg::Feed(LSP, FeedEvent::Upsert(changed)));
+        });
+        std::thread::sleep(Duration::from_millis(FEED_PUT_EVERY_MS.saturating_add(100)));
+        runtime.update(|win, tx| {
+            crate::root::poll(win, 0.0, tx);
+        });
+        let second = heard.recv_timeout(Duration::from_secs(10))?;
+        assert!(
+            second.contains("rust-analyzer (changed)"),
+            "the changed row reached the daemon: {second}"
+        );
+        drop(runtime);
+        let _ = server.join();
+        std::fs::remove_file(&socket)?;
+        Ok(())
+    }
 }
