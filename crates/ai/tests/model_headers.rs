@@ -157,3 +157,56 @@ fn an_empty_overlay_value_removes_the_header() -> Res {
     assert!(!lower.contains("x-api-key"), "{request}");
     Ok(())
 }
+
+#[test]
+fn a_response_turn_state_is_captured_and_sent_on_the_next_request() -> Res {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for index in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return requests;
+            };
+            let mut buf = [0u8; 16384];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            requests.push(String::from_utf8_lossy(&buf[..read]).into_owned());
+            let token = if index == 0 {
+                "x-codex-turn-state: token-reference\r\n"
+            } else {
+                ""
+            };
+            let payload = b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-test\",\"status\":\"completed\",\"output\":[]}}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n{token}\r\n",
+                payload.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(payload);
+        }
+        requests
+    });
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let options = yi_ai::openai::OpenAiOptions {
+        codex_turn_state: Some(std::sync::Arc::clone(&slot)),
+        ..Default::default()
+    };
+    let model = model("openai-responses", "openai", port, serde_json::Value::Null)?;
+    for _ in 0..2 {
+        let mut next = options.clone();
+        if let Ok(held) = slot.lock()
+            && let Some(token) = held.as_deref()
+        {
+            next.extra_headers = vec![("x-codex-turn-state".to_owned(), token.to_owned())];
+        }
+        drain(|| yi_ai::openai_responses::stream(&model, &context(), &next, "key-test"))?;
+    }
+    let requests = server.join().map_err(|_| "server thread")?;
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[1].contains("x-codex-turn-state: token-reference"),
+        "{}",
+        requests[1]
+    );
+    Ok(())
+}

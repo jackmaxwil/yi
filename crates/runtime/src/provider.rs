@@ -14,6 +14,7 @@ use yi_types::event::AssistantMessageEvent;
 use yi_types::message::{AgentMessage, Content};
 use yi_types::model::{Effort, LlmContext, Model};
 
+mod codex;
 #[path = "discover.rs"]
 mod discover;
 pub use discover::{
@@ -81,6 +82,7 @@ fn provider_api(api: &str) -> Option<ProviderApi> {
 pub struct ProviderStream {
     credentials: Arc<Mutex<BTreeMap<String, Arc<Resolved>>>>,
     /// The family's affinity key: the root's id, cut to 64 characters (D314).
+    codex: codex::RequestContext,
     pub session_id: Option<String>,
     pub faux: Arc<Mutex<FauxProvider>>,
     pub(crate) faux_pace: Arc<Mutex<Option<std::time::Duration>>>,
@@ -120,6 +122,7 @@ impl ProviderStream {
     pub fn new(session_id: Option<String>) -> Self {
         Self {
             credentials: Arc::default(),
+            codex: codex::RequestContext::new(session_id.clone()),
             session_id: session_id.map(|id| id.chars().take(64).collect()),
             faux: Arc::default(),
             faux_pace: Arc::default(),
@@ -151,12 +154,17 @@ impl ProviderStream {
         }
     }
 
-    /// A child's stream: the family's credentials, faux script and key, 5-minute marks (D314).
-    #[must_use]
     pub(crate) fn for_child(&self) -> Self {
+        self.for_child_with_subagent(None)
+    }
+
+    pub(crate) fn for_child_with_subagent(&self, subagent: Option<String>) -> Self {
+        let mut codex = self.codex.clone();
+        codex.subagent = subagent;
         Self {
             credentials: Arc::clone(&self.credentials),
             session_id: self.session_id.clone(),
+            codex,
             faux: Arc::clone(&self.faux),
             faux_pace: Arc::clone(&self.faux_pace),
             // A drive holds the root's turn; a child's deltas must not count toward it.
@@ -296,17 +304,32 @@ impl ProviderStream {
     }
 }
 
-/// The profile's headers plus the account id a ChatGPT login's id_token carried
-/// (H4) and the originator the `openai-codex` backend keys on.
-fn openai_extra(model: &Model, credential: &Resolved) -> Vec<(String, String)> {
-    let mut extra = credential.headers.clone();
+fn openai_extra(
+    model: &Model,
+    credential: &Resolved,
+    context: &codex::RequestContext,
+    effort: Effort,
+) -> Vec<(String, String)> {
     if model.provider == "openai-codex" {
-        extra.push(("originator".to_owned(), "yi".to_owned()));
+        return context.headers(credential, &model.id, &effort_label(effort));
     }
+    let mut extra = credential.headers.clone();
     if let Some(org) = &credential.org {
         extra.push(("chatgpt-account-id".to_owned(), org.clone()));
     }
     extra
+}
+
+fn effort_label(effort: Effort) -> String {
+    match effort {
+        Effort::Off => "medium".to_owned(),
+        Effort::Minimal => "minimal".to_owned(),
+        Effort::Low => "low".to_owned(),
+        Effort::Medium => "medium".to_owned(),
+        Effort::High => "high".to_owned(),
+        Effort::XHigh => "xhigh".to_owned(),
+        Effort::Max => "max".to_owned(),
+    }
 }
 
 impl StreamFn for ProviderStream {
@@ -437,10 +460,12 @@ impl ProviderStream {
             session_id: self.session_id.clone(),
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
+            codex_turn_state: (model.provider == "openai-codex").then(|| self.codex.turn_state()),
+            codex_compress_body: model.provider == "openai-codex",
             pin: self.pinned_upstream(model),
             avoid: self.avoided_upstreams(model),
             stop: Some(signal.cut_flag()),
-            extra_headers: openai_extra(model, &credential),
+            extra_headers: openai_extra(model, &credential, &self.codex, effort),
             oauth,
             settle: self.settle.lock().ok().and_then(|hook| hook.clone()),
         };
@@ -1177,5 +1202,13 @@ mod tests {
         let (provider, _) = answer_in(0);
         let mut stream = provider.faux_stream();
         assert_eq!(arrived(&mut stream), 7);
+    }
+
+    #[test]
+    fn a_codex_child_stream_uses_its_actual_label() {
+        let parent = ProviderStream::new(None);
+        let child = parent.for_child_with_subagent(Some("worker".to_owned()));
+        assert_eq!(child.codex.subagent.as_deref(), Some("worker"));
+        assert!(parent.codex.subagent.is_none());
     }
 }

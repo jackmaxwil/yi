@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+mod websocket;
+
 pub mod anthropic;
 pub mod auth;
 pub mod breakpoints;

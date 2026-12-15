@@ -10,8 +10,10 @@ use crate::sse::SseEvent;
 use pool::{at_helper_cap, pooled_idle_from_now, send_on_pooled, stream_agent};
 mod pool;
 mod reply;
+mod send;
 
 pub use reply::{Stripped, note_reply, note_resend, note_stripped, note_upstream, record_stripped};
+pub use send::{CodexTurnState, openai_bearer_post, send_stripping_cache, send_with_retry};
 
 pub fn empty_assistant(model: &Model) -> AgentMessage {
     AgentMessage::Assistant {
@@ -193,6 +195,27 @@ pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_
 fn agent(url: &str, proxy: Option<&ProxyConfig>, read_timeout: std::time::Duration) -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new()
         .user_agent(yi_types::USER_AGENT)
+        .timeout_connect(std::time::Duration::from_secs(5))
+        .timeout_read(read_timeout)
+        .timeout_write(read_timeout);
+    if yi_oauth::mirror::mirrored(url)
+        && let Ok(connector) = yi_oauth::mirror::connector()
+    {
+        builder = builder.tls_connector(connector);
+    }
+    if let Some(proxy) = proxy.and_then(|config| config.proxy_for(host_of(url))) {
+        builder = builder.proxy(proxy.clone());
+    }
+    builder.build()
+}
+
+pub(crate) fn websocket_agent(
+    url: &str,
+    proxy: Option<&ProxyConfig>,
+    read_timeout: std::time::Duration,
+) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .without_default_headers()
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
         .timeout_write(read_timeout);
@@ -394,174 +417,6 @@ fn names_token(text: &str, token: &str) -> bool {
             .and_then(|tail| tail.chars().next());
         !before.is_some_and(word) && !after.is_some_and(word)
     })
-}
-
-pub fn send_with_retry(
-    url: &str,
-    headers: &[(String, String)],
-    body: &crate::breakpoints::Encoded,
-    proxy: Option<&ProxyConfig>,
-    retry: &Retry<'_>,
-) -> Result<ureq::Response, String> {
-    send_stripping_cache(url, headers, body, proxy, retry, &Stripped::default())
-}
-
-/// One POST, retried by the policy; a cache-field 400 is asked again without the fields.
-pub fn send_stripping_cache(
-    url: &str,
-    headers: &[(String, String)],
-    body: &crate::breakpoints::Encoded,
-    proxy: Option<&ProxyConfig>,
-    retry: &Retry<'_>,
-    stripped: &Stripped,
-) -> Result<ureq::Response, String> {
-    let policy = RetryPolicy::default();
-    let started = std::time::Instant::now();
-    let proxy_config = proxy;
-    let proxy = proxy.and_then(|config| config.proxy_for(host_of(url)));
-    let (agent, reused) = if yi_oauth::mirror::mirrored(url) {
-        (agent(url, proxy_config, retry.deadline), false)
-    } else {
-        match stream_agent(proxy, retry.deadline, false) {
-            (_, true) if at_helper_cap() => (stream_agent(proxy, retry.deadline, true).0, false),
-            held => held,
-        }
-    };
-    let mut bare: Option<crate::breakpoints::Encoded> = None;
-    let mut serialized = {
-        let _span = yi_types::trace::span("ai.serialize");
-        body.to_string()
-    };
-    let mut attempt: u32 = 0;
-    loop {
-        let carries = |wanted: &str| {
-            headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
-        };
-        let mut request = agent.post(url);
-        if !carries("accept") {
-            request = request.set("accept", "application/json");
-        }
-        if !carries("content-type") {
-            request = request.set("content-type", "application/json");
-        }
-        for (name, value) in headers {
-            request = request.set(name, value);
-        }
-        let sending = yi_types::trace::span("ai.http_send")
-            .arg("attempt", attempt)
-            .arg("bytes", serialized.len());
-        retry.bump();
-        let sent = if reused {
-            send_on_pooled(request, &serialized, retry.deadline)
-        } else {
-            Some(request.send_string(&serialized))
-        };
-        drop(sending);
-        let Some(sent) = sent else {
-            stream_agent(proxy, retry.deadline, true);
-            return Err(read_timeout_notice(retry.deadline, retry.ran()));
-        };
-        match sent {
-            Ok(response) => return Ok(response),
-            Err(ureq::Error::Status(status, response)) => {
-                let retry_after_ms = response
-                    .header("retry-after-ms")
-                    .and_then(|value| value.parse::<f64>().ok());
-                let retry_after = response
-                    .header("retry-after")
-                    .and_then(|value| value.parse::<f64>().ok());
-                let asked = match response.header("x-should-retry") {
-                    Some(value) if value.eq_ignore_ascii_case("true") => Some(true),
-                    Some(value) if value.eq_ignore_ascii_case("false") => Some(false),
-                    _ => None,
-                };
-                let text = response.into_string().unwrap_or_default();
-                if status == 400
-                    && bare.is_none()
-                    && let Some(field) = cache_field(&text)
-                {
-                    stripped.set(field);
-                    bare = Some(body.without(&CACHE_FIELDS));
-                    if let Some(bare) = &bare {
-                        serialized = {
-                            let _span = yi_types::trace::span("ai.serialize");
-                            bare.to_string()
-                        };
-                    }
-                    announce(
-                        retry.on_wait,
-                        attempt.saturating_add(1),
-                        &policy,
-                        None,
-                        format!("HTTP 400 named {field}"),
-                    );
-                    continue;
-                }
-                if quota_exhausted(status, &text, url) {
-                    return Err(format!("HTTP {status} {QUOTA_STAMP} {text}"));
-                }
-                let server = server_wait(retry_after_ms, retry_after)
-                    .or_else(|| crate::retry::body_wait(&text));
-                let budget = server.is_some() && crate::retry::waits_for_budget(status, &text);
-                let retryable = asked.unwrap_or_else(|| is_retryable_status(status) || budget)
-                    && attempt < policy.max_attempts
-                    && started.elapsed() < policy.max_total_wall;
-                if asked == Some(false) {
-                    return Err(format!(
-                        "HTTP {status} {REFUSED_STAMP} x-should-retry: false: {text}"
-                    ));
-                }
-                if !retryable {
-                    return Err(format!("HTTP {status}: {text}"));
-                }
-                let delay = match wait_for(attempt, server, &policy) {
-                    Ok(delay) => delay,
-                    Err(wait) => {
-                        return Err(format!(
-                            "HTTP {status} {REFUSED_STAMP} the provider asked to wait {wait:?}, past the {:?} retry cap: {text}",
-                            policy.max_delay
-                        ));
-                    }
-                };
-                attempt = attempt.saturating_add(1);
-                announce(
-                    retry.on_wait,
-                    attempt,
-                    &policy,
-                    Some(delay),
-                    format!("HTTP {status}"),
-                );
-                if !sleep_in_slices(delay, || retry.cut()) {
-                    return Err(format!(
-                        "HTTP {status}: the turn was cut during the {delay:?} retry wait"
-                    ));
-                }
-            }
-            Err(error) => {
-                // Incident: ureq writes the URL first, so an 80-char cut kept it and lost why.
-                let reason = match &error {
-                    ureq::Error::Transport(transport) => transport_cause(transport),
-                    ureq::Error::Status(..) => error.to_string(),
-                };
-                if read_timed_out(&reason) {
-                    return Err(read_timeout_notice(retry.deadline, retry.ran()));
-                }
-                if attempt < policy.max_attempts && started.elapsed() < policy.max_total_wall {
-                    let delay = crate::retry::retry_delay(attempt);
-                    attempt = attempt.saturating_add(1);
-                    let cause: String = reason.chars().take(80).collect();
-                    announce(retry.on_wait, attempt, &policy, Some(delay), cause);
-                    if !sleep_in_slices(delay, || retry.cut()) {
-                        return Err(format!("the turn was cut during the {delay:?} retry wait"));
-                    }
-                    continue;
-                }
-                return Err(error.to_string());
-            }
-        }
-    }
 }
 
 /// A backoff slept in one call cannot be interrupted: a cut then waits the whole wait out and
@@ -855,28 +710,6 @@ pub fn merge_headers(
     merged
 }
 
-pub fn openai_bearer_post(
-    url: &str,
-    model: &Model,
-    body: &crate::breakpoints::Encoded,
-    wire: Wire<'_>,
-    retry: &Retry<'_>,
-    stripped: &Stripped,
-) -> Result<ureq::Response, String> {
-    let headers = headers_for(
-        model,
-        vec![("authorization", format!("Bearer {}", wire.api_key))],
-    );
-    send_stripping_cache(
-        url,
-        &merge_headers(headers, wire.extra.to_vec()),
-        body,
-        wire.proxy,
-        retry,
-        stripped,
-    )
-}
-
 /// What one request needs beside its body: the key, the proxy, and the loop's cut flag.
 #[derive(Clone, Copy)]
 pub struct Wire<'a> {
@@ -889,6 +722,8 @@ pub struct Wire<'a> {
     /// A stored OAuth credential is on the wire (D191): a 401 then names the login
     /// verb instead of dumping the provider's body.
     pub oauth: bool,
+    pub codex_turn_state: Option<&'a CodexTurnState>,
+    pub codex_compress_body: bool,
     pub settle: Option<&'a crate::settle::Settle>,
 }
 
@@ -909,6 +744,8 @@ pub struct WireOwned {
     pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub extra: Vec<(String, String)>,
     pub oauth: bool,
+    pub codex_turn_state: Option<CodexTurnState>,
+    pub codex_compress_body: bool,
     pub settle: Option<crate::settle::Settle>,
 }
 
@@ -935,8 +772,10 @@ pub fn spawn_stream(
             proxy: owned.proxy.as_ref(),
             stop: owned.stop.as_deref(),
             extra: &owned.extra,
+            codex_compress_body: owned.codex_compress_body,
             oauth: owned.oauth,
             settle: owned.settle.as_ref(),
+            codex_turn_state: owned.codex_turn_state.as_ref(),
         };
         if let Err(message) = run(&model, &body, wire, sender) {
             let _ = sender.blocking_send(fail(&model, &message));

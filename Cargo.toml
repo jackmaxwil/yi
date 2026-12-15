@@ -84,6 +84,7 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 vt100 = { version = "0.15", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rmcp = { version = "3", default-features = false, features = ["server", "transport-io", "macros"] }
+os_info = { version = "=3.14.0", default-features = false }
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
@@ -166,3 +167,4 @@ opt-level = 3
 # syntect with its regex dependencies cut to the Unicode tables the grammars use (D263).
 [patch.crates-io]
 syntect = { path = "vendor/syntect" }
+ureq = { path = "vendor/ureq" }
