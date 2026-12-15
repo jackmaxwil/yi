@@ -1003,3 +1003,4 @@ desktop app | `root::tests::a_long_draft_grows_new_chats_box_to_two_fifths_of_th
 desktop app | `root::tests::hosts_is_the_right_end_of_new_chats_top_row_and_the_lists_heading` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
 desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
+model catalog refresh | `catalog_live::a_model_refreshed_while_the_session_ran_resolves` (T2, `just journeys`; `catalog_refresh::a_miss_on_a_catalog_provider_learns_the_model_once`, T0)
