@@ -1,4 +1,6 @@
 ---
+version: 0.1538.0
+decisions: D900
 issue: Refs #3066
 growth: +135 the live catalog costs a stamp check per lookup window and a second resolution on a miss; nothing replaces a deleted line, so the bytes buy the one thing the old shape could not do, and the picker keeps a no-read accessor rather than a second copy of anything
 decision: a model lookup re-reads the catalog cache when its files move, and a miss on a fetchable provider may spend one fetch | a daemon worker outlives every refresh, so "the next session reads the file" is never a next process, and a model published since the last refresh stayed unknown | revert by dropping the stamp recheck in Live and the learn branch in select_model: both are local to catalog.rs and discover.rs, and no schema, file format or wire shape moves
