@@ -170,13 +170,23 @@ fn each_recording_ends_on_a_phone_whose_all_tiles_every_panel_it_can_open() -> C
         for kind in [Chat, Agents, IPython, Terminal] {
             assert!(tiles.contains(&kind), "{name}: no {kind:?} tile: {tiles:?}");
         }
-        // The Mac app's own window lacks nothing, so no tile sends it to the Mac app.
+        // The host serves only what the wire fills: every other panel's tile says it needs
+        // the Mac app.
         let shown = runtime.elements();
-        let labels = shown.iter().filter_map(|e| e.label.as_deref());
-        let mac = labels
+        let mut said: Vec<&str> = shown
+            .iter()
+            .filter_map(|e| e.label.as_deref())
             .filter(|l| l.contains(yd_panes::compact::MAC_APP))
-            .count();
-        assert_eq!(mac, 0, "{name}: a tile that needs the Mac app, on the Mac");
+            .filter_map(|l| l.split(", ").next())
+            .collect();
+        said.sort_unstable();
+        let mut lacks: Vec<&str> = PaneKind::ALL
+            .iter()
+            .filter(|kind| !PaneKind::WIRED.contains(kind))
+            .map(|kind| kind.title())
+            .collect();
+        lacks.sort_unstable();
+        assert_eq!(said, lacks, "{name}: the tiles that need the Mac app");
     }
     Ok(())
 }
@@ -884,6 +894,9 @@ fn a_panel_with_nothing_in_it_carries_no_news_dot() -> Check {
     use yd_core::feed::{CHANGES, FeedEvent, FeedStatus};
     let mut runtime = phone(include_str!("../../../../../../fixtures/wire/turn.jsonl"))?;
     runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.wire.served = Some(vec![Changes]);
+        }
         let failed = FeedStatus::Error(yd_ui::states::status::UNSENT.to_owned());
         let failed = yd_core::msg::Msg::Feed(CHANGES, FeedEvent::Status(failed));
         yd_ui::win::dispatch(win, failed);
