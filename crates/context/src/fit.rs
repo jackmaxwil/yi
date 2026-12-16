@@ -380,12 +380,7 @@ fn block_fit(
     None
 }
 
-pub fn fit_window(
-    messages: &[AgentMessage],
-    budget: Tokens,
-    charge: Charge,
-    _rules: &FitRules,
-) -> Fitted {
+pub fn fit_window(messages: &[AgentMessage], budget: Tokens, charge: Charge) -> Fitted {
     let cleaned = crate::wrapper::drop_internal(messages);
     let all = cleaned.as_slice();
     let total = all.len();
