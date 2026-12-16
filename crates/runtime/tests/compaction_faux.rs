@@ -1370,7 +1370,16 @@ async fn an_in_loop_compaction_reads_the_loop_requests_prefix() -> Result<(), Bo
         sse_reply(&serde_json::json!({"content": "## Goal\nProbe"}), "stop"),
         sse_reply(&serde_json::json!({"content": "done"}), "stop"),
     ])?;
-    let session = openrouter_session(port, 1_500)?;
+    let session = openrouter_session_with(
+        port,
+        10_000,
+        Settings {
+            keep_recent_tokens: Tokens(1_500),
+            reserve_tokens: Tokens(8_800),
+            threshold_below: Tokens(0),
+            ..tight_settings()
+        },
+    )?;
     session.prompt("say something")?;
     session.wait_idle().await;
     session.prompt("read the probe")?;
@@ -2371,7 +2380,16 @@ async fn an_in_loop_compaction_redelivers_late_slots_on_the_next_request()
         sse_reply(&serde_json::json!({"content": "## Goal\nProbe"}), "stop"),
         sse_reply(&serde_json::json!({"content": "done"}), "stop"),
     ])?;
-    let session = openrouter_session(port, 1_500)?;
+    let session = openrouter_session_with(
+        port,
+        128_000,
+        Settings {
+            keep_recent_tokens: Tokens(1_500),
+            reserve_tokens: Tokens(126_800),
+            threshold_below: Tokens(0),
+            ..tight_settings()
+        },
+    )?;
     session.install_extensions(yi_runtime::ext::install(yi_runtime::ext::ExtOptions {
         cwd: dir.to_path_buf(),
         home: dir.to_path_buf(),
