@@ -1,4 +1,5 @@
 ---
+version: 0.1541.0
 issue: Closes #3101
 growth: +1186 compaction fitter in yi-context replaces count-based retry, no new dependency
 raise: tests +136, crate context +596, crate runtime +590
