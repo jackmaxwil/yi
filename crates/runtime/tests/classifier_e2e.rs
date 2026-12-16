@@ -427,9 +427,9 @@ fn an_uncertain_refusal_never_goes_to_the_user() -> TestResult {
     Ok(())
 }
 
-/// A lent tool no longer passes the ask to its client in auto: auto refuses without a person.
+/// A lent tool's arguments belong to its client, so a live client answers without classifier review.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lent_tool_is_refused_without_asking_in_auto() -> TestResult {
+async fn a_lent_tool_uses_its_clients_consent_without_the_classifier() -> TestResult {
     let (port, _served) = sidecar(vec![])?;
     let Gate {
         broker,
@@ -446,7 +446,7 @@ async fn a_lent_tool_is_refused_without_asking_in_auto() -> TestResult {
     let signal = yi_loop::interrupt::InterruptSignal::default();
     let outcome = yi_loop::AgentTool::execute(lent.as_ref(), "c1", args, &signal).await;
     assert!(records.recv_timeout(Duration::from_millis(100)).is_err());
-    assert_eq!(*asked.lock().map_err(|_| "lock")?, 0);
+    assert_eq!(*asked.lock().map_err(|_| "lock")?, 1);
     let called = called.load(std::sync::atomic::Ordering::SeqCst);
     assert!(outcome.is_error && called == 0, "{called}");
     Ok(())

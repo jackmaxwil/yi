@@ -713,7 +713,9 @@ impl PermissionBroker {
                     refusal.as_ref(),
                 );
             }
-            Decision::Ask { description, .. } if self.mode() == PermissionMode::Auto => {
+            Decision::Ask { description, .. }
+                if self.mode() == PermissionMode::Auto && (!lent || self.asker.is_none()) =>
+            {
                 return self.auto_agent(
                     description,
                     "This call cannot run in auto mode; pick an allowed alternative.",

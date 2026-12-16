@@ -937,7 +937,7 @@ fn auto_allows_what_a_checkpoint_can_undo() -> TestResult {
     );
     let mut opaque = write_call(&[], false);
     opaque.tool_name = "ipython";
-    assert!(matches!(auto(&opaque), Decision::Deny { .. }));
+    assert!(matches!(auto(&opaque), Decision::Ask { .. }));
     Ok(())
 }
 

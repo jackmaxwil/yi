@@ -384,11 +384,7 @@ fn auto(call: &ToolCall<'_>) -> Decision {
         // A call naming no path is judged by the tool that made it: the kernel screens its
         // own shell cells, and nothing else claims to be reversible without a path.
         return if call.irreversible {
-            denial(
-                "the call names no path Yi can check",
-                RecoverableBy::Agent,
-                "Keep the target inside the working tree or use Ask mode.",
-            )
+            reviewable_ask(call, "the call names no path Yi can check")
         } else {
             Decision::Allow {
                 reason: "the tool reports this call as reversible".to_owned(),
@@ -427,6 +423,19 @@ fn ask(call: &ToolCall<'_>, reason: &str) -> Decision {
         title: format!("{} requires permission", call.tool_name),
         description: format!("{reason}: {}", call.display),
         reviewable: false,
+    }
+}
+
+fn reviewable_ask(call: &ToolCall<'_>, reason: &str) -> Decision {
+    match ask(call, reason) {
+        Decision::Ask {
+            title, description, ..
+        } => Decision::Ask {
+            title,
+            description,
+            reviewable: true,
+        },
+        other => other,
     }
 }
 
