@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 use tokio::time::{Duration, Instant};
 use yi_types::acp_feed::{
     AcpFeed, FEED_GET_METHOD, FEED_METHOD, FEED_PUT_EVERY_MS, FEED_PUT_METHOD, FEED_PUT_WINDOW_MS,
-    MAX_FEED_ROWS,
-    SHARED_FEEDS,
+    MAX_FEED_ROWS, SHARED_FEEDS,
 };
 
 use super::{ClientId, Supervisor, error_frame, result_frame};
