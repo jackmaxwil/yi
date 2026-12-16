@@ -18,7 +18,7 @@ use yd_core::row::{Dot, Row, Rows, Value as Cell};
 use yd_ui::shown;
 use yd_ui::win::{Win, dispatch};
 
-use super::super::tests::{Check, Host, rows, until, workdir};
+use super::super::tests::{Check, Fault, Host, rows, until, workdir};
 use super::{Follow, LOG, wait};
 use crate::root::{MAIN, init, poll, view};
 use crate::start;
@@ -549,7 +549,7 @@ fn failed_then_good(kind: PaneKind, feed: FeedId, drop: bool, many: usize) -> Ch
     let work =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/far-scratch");
     let (host, _heard) = replay(RECORDED, &work, Some("studio"))?;
-    let (refusing, dropping) = (host.refusing.clone(), host.dropping.clone());
+    let (refusing, faults) = (host.refusing.clone(), host.clone());
     let mut app = joined_as(host, &session(RECORDED)?, WIDE)?;
     for _ in 0..30 {
         until(&mut app, "a frame", |_| true)?;
@@ -565,7 +565,7 @@ fn failed_then_good(kind: PaneKind, feed: FeedId, drop: bool, many: usize) -> Ch
     let refresh =
         |app: &mut Runtime<Win>| dispatch(&mut app.state, Msg::Source(feed, SourceCmd::Refresh));
     match drop {
-        true => dropping.store(true, SeqCst),
+        true => faults.fail_next("_yi/read", Fault::Drop),
         false => refusing.store(true, SeqCst),
     }
     refresh(&mut app);

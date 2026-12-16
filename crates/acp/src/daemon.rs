@@ -55,7 +55,7 @@ pub struct DaemonOptions {
 /// shell holding the variable, or any process the worker started, is a launcher.
 pub fn served_worker() -> bool {
     let named = std::env::var(yi_types::SERVED_WORKER_VAR).ok();
-    named.and_then(|pid| pid.parse::<u32>().ok()) == Some(std::os::unix::process::parent_id())
+    yi_runtime::fetch::is_served_worker(named.as_deref(), std::os::unix::process::parent_id())
 }
 
 pub(crate) type ClientId = u64;

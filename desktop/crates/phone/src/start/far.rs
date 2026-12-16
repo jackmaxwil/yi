@@ -30,10 +30,10 @@ use yd_core::inbox::{Closed, FeedTx};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::DEADLINE;
 use yd_core::row::{Row, Value as Cell};
-use yd_core::wire::client::{Answer, Asker, Pending};
+use yd_core::wire::client::{Answer, Asker, Pending, by_test};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{
-    BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, READ,
+    BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, PTY_OPEN, READ,
 };
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 use yd_sources::git::commits::{self, Commits, of_host};
@@ -175,16 +175,29 @@ impl Host {
         self.asker.send(method, params)
     }
 
+    /// A call the host did not answer in time is asked once more before the panel says so; a
+    /// terminal open is left to its own retry.
     fn call(&self, session: &ThreadId, method: &str, params: Value) -> Answer {
-        self.ask(session, method, params)?.wait(until())
+        match self.ask(session, method, params.clone())?.wait(until()) {
+            Err(Refusal::TimedOut) if method != PTY_OPEN => {
+                self.ask(session, method, params)?.wait(until())
+            }
+            answer => answer,
+        }
     }
 }
 
-/// When a call sent now has waited as long as any request of the app's own may.
+/// As long as any request of the app's own may wait; a test's host times out sooner.
+const WAIT: Duration = by_test(
+    Duration::from_millis(DEADLINE.0),
+    Duration::from_millis(2_000),
+    cfg!(test),
+);
+
+/// When a call sent now has waited [`WAIT`].
 fn until() -> Instant {
     let now = Instant::now();
-    now.checked_add(Duration::from_millis(DEADLINE.0))
-        .unwrap_or(now)
+    now.checked_add(WAIT).unwrap_or(now)
 }
 
 fn failed(out: &FeedTx, why: &str) -> Result<(), Closed> {

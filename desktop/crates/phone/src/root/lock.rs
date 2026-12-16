@@ -1,9 +1,12 @@
 //! Until a face or the passcode opens it, the window shows only the lock, so nothing can be
 //! typed, pressed or sent. It shuts as the app opens and after a background past a grace.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use rune::{El, Tx, UserPresenceError, UserPresenceOptions, col, row, text};
+use yd_core::ids::SettingKey;
+use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
 use yd_ui::theme::look::{BODY, colour};
 use yd_ui::win::{Hub, Win};
 
@@ -33,7 +36,25 @@ struct Gate {
     inactive: bool,
     /// When the app last went to the background, while it is there.
     hidden_at: Option<Instant>,
+    /// A check that did not pass was asked again on coming back, as it is only once.
+    retried: bool,
 }
+
+/// The setting that turns the lock on.
+pub const KEY: &str = "phone.lock";
+
+/// Invariant: a simulator can present no face, so its builds start with the lock off; turning
+/// it on in Settings still tests the whole flow there.
+pub const SETTING: Setting = Setting {
+    key: SettingKey::fixed(KEY),
+    group: Cow::Borrowed("Security"),
+    name: Cow::Borrowed("Face ID lock"),
+    description: Cow::Borrowed("Ask for Face ID or the passcode when Yi opens or comes back."),
+    control: Control::Toggle,
+    store: Store::App,
+    default: Some(SettingValue::Flag(!cfg!(target_abi = "sim"))),
+    value: None,
+};
 
 /// How long an open app may sit in the background and come back still open.
 pub const GRACE: Duration = Duration::from_secs(30);
@@ -55,6 +76,13 @@ pub fn scene(win: &mut Win) {
 
 /// Asks once the app is shown and active while the lock is due; true when it asked.
 pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
+    let wanted = win.hub.try_borrow().map_or(true, |hub| {
+        hub.model.settings.value(KEY) != Some(&SettingValue::Flag(false))
+    });
+    if let (false, Some(gate)) = (wanted, win.local.get_mut::<Gate>(None)) {
+        gate.lock = Lock::Open;
+        return false;
+    }
     let due = win
         .local
         .get_mut::<Gate>(None)
@@ -74,8 +102,11 @@ pub fn away(win: &mut Win, visible: bool, _: &mut Tx) {
     };
     if !visible {
         gate.hidden_at = Some(Instant::now());
-        if gate.lock != Lock::Open {
-            gate.lock = Lock::Due;
+        match gate.lock {
+            Lock::Open => {}
+            Lock::Shut(_) if gate.retried => {}
+            Lock::Shut(_) => (gate.lock, gate.retried) = (Lock::Due, true),
+            Lock::Due | Lock::Asking(_) => gate.lock = Lock::Due,
         }
         return;
     }
@@ -123,7 +154,7 @@ fn ask(win: &mut Win, tx: &mut Tx) {
     gate.lock = Lock::Asking(attempt);
     gate.up = Some(attempt);
     tx.request_user_presence(
-        UserPresenceOptions::new(REASON),
+        UserPresenceOptions::new(REASON).allow_device_credential(true),
         move |win: &mut Win, said, _| {
             let Some(gate) = win.local.get_mut::<Gate>(None) else {
                 return;
@@ -132,8 +163,15 @@ fn ask(win: &mut Win, tx: &mut Tx) {
                 gate.up = None;
             }
             if gate.lock == Lock::Asking(attempt) {
-                // Invariant: only a passed check opens; unavailable and not enrolled stay shut.
-                gate.lock = said.map_or_else(Lock::Shut, |()| Lock::Open);
+                // Invariant: a pass opens, and so does a phone with no passcode or face, which
+                // has no security for the lock to stand on; anything else stays shut.
+                gate.lock = match said {
+                    Ok(()) | Err(UserPresenceError::NotEnrolled) => Lock::Open,
+                    Err(why) => Lock::Shut(why),
+                };
+                if gate.lock == Lock::Open {
+                    gate.retried = false;
+                }
             }
         },
     );
@@ -144,7 +182,6 @@ fn why(error: &UserPresenceError) -> String {
     match error {
         UserPresenceError::Cancelled => "Unlock to go on.".to_owned(),
         UserPresenceError::Unavailable => "This build of Yi cannot ask for Face ID.".to_owned(),
-        UserPresenceError::NotEnrolled => "Set a passcode on this phone to use Yi.".to_owned(),
         UserPresenceError::LockedOut => {
             "Face ID is locked. Unlock the phone with its passcode, then come back to Yi."
                 .to_owned()
@@ -165,12 +202,16 @@ pub fn view(win: &Win, hub: &Hub) -> El {
         });
     let unlock = row()
         .key("phone.unlock")
+        .role("button")
         .label("Unlock")
         .h(44.0)
-        .px(16.0)
-        .center_y()
+        .px(28.0)
+        .mt(8.0)
+        .center()
+        .radius(22.0)
+        .fill(colour(tokens.accent))
         .on_press_tx(ask)
-        .child(text("Unlock").font(BODY).color(colour(tokens.fg)));
+        .child(text("Unlock").font(BODY).color(colour(tokens.window)));
     let words = col()
         .items_center()
         .gap(12.0)

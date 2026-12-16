@@ -24,7 +24,9 @@ use yd_ui::win::dispatch;
 
 use super::*;
 
+mod all;
 mod far;
+mod folders;
 mod saved;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -226,6 +228,8 @@ impl Phone {
         Err("the composer never came back above the bar".into())
     }
 
+    /// Presses the element keyed `…end`, scrolled into view first as a finger scrolls to it: a
+    /// tile pushed below the bar was pressed through the bar and opened nothing.
     pub(crate) fn press(&mut self, end: &str) -> Check {
         press(&mut self.runtime, end)
     }
@@ -280,9 +284,8 @@ fn opened(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>
     let row = format!("shell.thread.{thread}.sidebar-row");
     // The narrow view is zoomed: its points are the window's over the zoom.
     let k = phone.runtime.zoom();
-    // The hosts row heads the list, so it is what sits under the notch.
-    let [_, top, _, _] = phone.rect("phone.hosts.open")?;
-    let [_, _, wide, _] = phone.rect("narrow.threads")?;
+    // The list's heading, Hosts at its right end, is what sits under the notch.
+    let [_, top, wide, _] = phone.rect("narrow.threads")?;
     assert!(
         (top - INSETS[0] / k).abs() < 0.01 && (wide - SIZE.0 / k).abs() < 0.01,
         "the list is under the notch and across the window: {top} {wide}"
@@ -416,6 +419,74 @@ fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check 
     phone.runtime.touch(1, Ended, 160.0, y, 0.2);
     phone.frame();
     phone.rect("narrow.threads")?;
+    Ok(())
+}
+
+/// Dies with "New chat's empty box says: Describe it, or paste an error": the box is blank until
+/// something is typed, and only its spoken name says what it is for.
+#[test]
+fn new_chats_empty_box_shows_no_words() -> Check {
+    let mut phone = Phone::bare()?;
+    phone.frame();
+    phone.rect("new-chat.composer.input")?;
+    let tree = phone.runtime.accessibility_tree();
+    let ghosts: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.placeholder())
+        .collect();
+    assert!(ghosts.is_empty(), "New chat's empty box says: {ghosts:?}");
+    Ok(())
+}
+
+/// Dies with "the box stopped at 109 of the 357 points it may grow to": New chat's box grows line
+/// by line to 40% of the window above the keyboard, then scrolls inside, never past the window.
+#[test]
+fn a_long_draft_grows_new_chats_box_to_two_fifths_of_the_room() -> Check {
+    let mut phone = Phone::bare()?;
+    phone.frame();
+    phone.press("new-chat.composer.input")?;
+    let long = "a draft long enough to wrap many times over ".repeat(40);
+    phone.runtime.key(KeyEvent::from(Key::Text(long)));
+    for _ in 0..40 {
+        phone.frame();
+    }
+    let k = phone.runtime.zoom();
+    let room = (SIZE.1 - INSETS[0] - INSETS[2]) / k;
+    let [x, _, w, h] = phone.rect("new-chat.composer")?;
+    let most = room * 0.4;
+    assert!(
+        h > most * 0.8 && h < most * 1.15,
+        "the box stopped at {h} of the {most} points it may grow to"
+    );
+    assert!(
+        x + w <= SIZE.0 / k,
+        "the box runs past the window's right edge"
+    );
+    Ok(())
+}
+
+/// Dies with "Hosts is not on the phone.back row": Hosts had a row of its own under "‹ Sessions"
+/// and over the list's heading. It is the right end of each, so neither screen gives up a row.
+#[test]
+fn hosts_is_the_right_end_of_new_chats_top_row_and_the_lists_heading() -> Check {
+    let mut phone = Phone::bare()?;
+    phone.frame();
+    let k = phone.runtime.zoom();
+    for (row, then) in [("phone.back", Some("phone.back")), ("narrow.threads", None)] {
+        let [_, y, _, h] = phone.rect(row)?;
+        let [x, top, w, tall] = phone.rect("phone.hosts.open")?;
+        let mid = top + tall / 2.0;
+        assert!(mid > y && mid < y + h, "Hosts is not on the {row} row");
+        let gap = SIZE.0 / k - (x + w);
+        assert!(
+            (0.0..40.0).contains(&gap),
+            "Hosts ends {gap} short of the right edge"
+        );
+        if let Some(end) = then {
+            phone.press(end)?;
+        }
+    }
     Ok(())
 }
 
@@ -1150,29 +1221,24 @@ fn the_app_opens_locked_and_only_a_passed_check_opens_it() -> Check {
     runtime.frame(1.0 / 60.0);
     assert!(runtime.user_presence().is_some(), "opening asks");
     assert!(shows(&runtime, "phone.lock") && !shows(&runtime, OPEN));
-    // The toolkit pinned today answers this on iOS: the app stays shut and says why.
-    for refused in [
-        UserPresenceError::Unavailable,
-        UserPresenceError::NotEnrolled,
-    ] {
-        runtime.resolve_user_presence(Err(refused))?;
-        runtime.frame(1.0 / 60.0);
-        assert!(
-            runtime.user_presence().is_none(),
-            "a refusal does not ask again by itself"
-        );
-        assert!(shows(&runtime, "phone.unlock") && !shows(&runtime, OPEN));
-        let [x, y, w, h] = runtime
-            .elements()
-            .iter()
-            .find(|e| e.key.as_deref() == Some("phone.unlock"))
-            .ok_or("no Unlock")?
-            .rect;
-        runtime.pointer_down(x + w / 2.0, y + h / 2.0);
-        runtime.pointer_up(x + w / 2.0, y + h / 2.0);
-        runtime.frame(1.0 / 60.0);
-        assert!(runtime.user_presence().is_some(), "Unlock asks again");
-    }
+    // A build that cannot ask for Face ID stays shut and says why.
+    runtime.resolve_user_presence(Err(UserPresenceError::Unavailable))?;
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        runtime.user_presence().is_none(),
+        "a refusal does not ask again by itself"
+    );
+    assert!(shows(&runtime, "phone.unlock") && !shows(&runtime, OPEN));
+    let [x, y, w, h] = runtime
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("phone.unlock"))
+        .ok_or("no Unlock")?
+        .rect;
+    runtime.pointer_down(x + w / 2.0, y + h / 2.0);
+    runtime.pointer_up(x + w / 2.0, y + h / 2.0);
+    runtime.frame(1.0 / 60.0);
+    assert!(runtime.user_presence().is_some(), "Unlock asks again");
     runtime.resolve_user_presence(Ok(()))?;
     runtime.frame(1.0 / 60.0);
     assert!(shows(&runtime, OPEN) && !shows(&runtime, "phone.lock"));
@@ -1536,5 +1602,81 @@ fn a_paste_on_a_phone_is_typed_into_the_shell_shown() -> Check {
         String::from_utf8_lossy(&typed).contains("echo pasted"),
         "typed: {typed:?}"
     );
+    Ok(())
+}
+
+/// Dies with a phone that has no passcode and no face locked out of Yi for good: a phone with no
+/// security of its own has nothing for the lock to stand on, so Yi opens.
+#[test]
+fn a_phone_with_no_passcode_opens_yi() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    runtime.resolve_user_presence(Err(UserPresenceError::NotEnrolled))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with a face check that has no passcode to fall back on, so a face the camera cannot read
+/// leaves the person at a dead end.
+#[test]
+fn the_check_lets_the_passcode_stand_in_for_a_face() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    let asked = runtime.user_presence().ok_or("no check asked")?;
+    assert!(asked.allow_device_credential, "biometrics only");
+    Ok(())
+}
+
+/// Dies with the lock asked for when Settings turned it off: a simulator, which can present no
+/// face, starts with it off, and a phone whose owner turned it off opens straight in.
+#[test]
+fn a_lock_turned_off_in_settings_opens_straight_in() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        let key = yd_core::ids::SettingKey::new(lock::KEY);
+        let off = yd_core::settings::store::SettingsMsg::Set(
+            key,
+            Some(yd_core::settings::schema::SettingValue::Flag(false)),
+        );
+        yd_core::msg::step(&mut hub.model, Msg::Settings(off));
+    }
+    runtime.frame(TICK);
+    runtime.frame(TICK);
+    assert!(runtime.user_presence().is_none(), "asked anyway");
+    assert!(shows(&runtime, "new-chat.composer.input") && !shows(&runtime, "phone.lock"));
+    Ok(())
+}
+
+/// Dies with a timed-out face left at a dead end: coming back to Yi asks once more by itself,
+/// and only once, so a phone left on the table does not ask over and over.
+#[test]
+fn a_failed_check_is_asked_again_once_on_coming_back() -> Check {
+    let mut runtime = app(false).headless_runtime(SIZE, Env::new(true, 3.0));
+    runtime.frame(TICK);
+    let timed_out = || UserPresenceError::Failed("Authentication timed out.".to_owned());
+    runtime.resolve_user_presence(Err(timed_out()))?;
+    runtime.frame(TICK);
+    assert!(shows(&runtime, "phone.unlock"), "no Unlock");
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_some(),
+        "coming back did not ask again"
+    );
+    runtime.resolve_user_presence(Err(timed_out()))?;
+    runtime.frame(TICK);
+    leave(&mut runtime);
+    runtime.set_live_visible(true);
+    runtime.window_focus(true);
+    runtime.frame(TICK);
+    assert!(
+        runtime.user_presence().is_none(),
+        "asked again a second time"
+    );
+    assert!(shows(&runtime, "phone.unlock"), "no Unlock");
     Ok(())
 }

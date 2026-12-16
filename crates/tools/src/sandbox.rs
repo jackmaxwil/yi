@@ -564,6 +564,7 @@ fn scrubbed_env() -> Vec<String> {
         .chain(unset)
         .chain(std::iter::once(java_ipv4()))
         .chain(NO_GIT_MAINTENANCE.map(str::to_owned))
+        .chain(std::iter::once("RUSTC_WRAPPER=".to_owned()))
         .collect()
 }
 

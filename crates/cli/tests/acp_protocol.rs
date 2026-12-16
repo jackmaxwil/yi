@@ -4945,6 +4945,37 @@ fn a_resume_after_an_entry_replays_what_follows_it_and_refuses_an_unknown_one() 
     client.finish()
 }
 
+/// Dies with a resume answered while the turn it follows still writes: the end checkpoint lands
+/// after the idle frame, and a resume sent on that frame must replay it.
+#[test]
+fn a_resume_on_the_idle_frame_replays_the_turns_end_checkpoint() -> TestResult {
+    let dir = temp_dir("resume-settled")?;
+    let script = faux_script(&dir, &[json!({"text": "one"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let session_id = turns_session(&mut client, &dir)?;
+    prompt(
+        &mut client,
+        "p1",
+        &session_id,
+        json!([{"type": "text", "text": "one?"}]),
+    )?;
+    read_allowing(&mut client, is_idle)?;
+    let meta = json!({"yi": {"replayUpdates": false}});
+    let params = json!({"sessionId": session_id, "cwd": dir.display().to_string(), "replayFrom": 0, "_meta": meta});
+    let frames = client.request("resume", "session/resume", params)?;
+    let ends = (updates_of(&frames, "_yi/replay").iter())
+        .flat_map(|frame| {
+            frame["params"]["update"]["entries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|entry| entry["customType"] == "checkpoint" && entry["data"]["at"] == "turnEnd")
+        .count();
+    assert_eq!(ends, 1, "{frames:?}");
+    client.finish()
+}
+
 /// Dies with a cursor replay that walks the store instead of the branch: after a rewind, the
 /// entries after a cursor are the active branch's, never the abandoned turn's reply.
 #[test]

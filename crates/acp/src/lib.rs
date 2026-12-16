@@ -932,6 +932,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         continue;
                     }
                     let _span = yi_types::trace::span(format!("acp {method}"));
+                    if state.reads_settled(&method, &params) {
+                        state.writes_settled().await;
+                    }
                     // The worker keeps serving after a prepared answer: the supervisor retires it by
                     // closing stdin, so a refusal it already sent stays true.
                     let outcome = match method.as_str() {

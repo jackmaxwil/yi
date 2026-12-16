@@ -201,6 +201,7 @@ pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResu
             subject: subject.to_owned(),
             at: at.trim().parse().ok()?,
             files: files.collect(),
+            ahead: false,
         })
     };
     let listed: Vec<CommitRow> = out.split('\x1e').filter_map(row).collect();
@@ -211,6 +212,9 @@ pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResu
         .take_while(|c| c.at >= since)
         .cloned()
         .collect();
+    let base = crate::lane::hostgit::trunk(root).to_string();
+    let (ahead, _) = crate::lane::sides(root, &base, std::time::Instant::now() + PROBE).ok()?;
+    yi_types::lane::mark_ahead(&mut commits, &ahead);
     let more = commits.len() > COMMITS_PAGE;
     commits.truncate(COMMITS_PAGE);
     Some(CommitsResult {

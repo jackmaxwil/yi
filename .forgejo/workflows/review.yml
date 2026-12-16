@@ -134,7 +134,6 @@ jobs:
         timeout-minutes: 1
         env:
           # No token in the env, and the checkout keeps none in .git/config: the program reads the tapes alone.
-          YI_REVIEW_MODEL: openrouter/anthropic/claude-haiku-5.5
           YI_ROUND_AUTHORS: yi-bot,jack
           REVIEW_CAP: ${{ vars.REVIEW_CAP }}
           BOT_ASK: ${{ vars.BOT_ASK }}

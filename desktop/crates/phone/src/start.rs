@@ -27,6 +27,7 @@ use yd_core::wire::client::{Asker, Client, Clock, Config, Link, UnixLink};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::pty::Screen;
+use yd_ui::grid_view::view::narrow::{self, Screen as Seen};
 use yd_ui::shown;
 use yd_ui::term::view::state::Shells;
 use yd_ui::win::{Hub, Win, dispatch};
@@ -223,9 +224,12 @@ pub fn settle(win: &mut Win) -> bool {
     let (running, open) = match win.hub.try_borrow() {
         Ok(hub) => {
             let grid = &hub.model.grid;
+            // All's tiles speak for every one of them, so All reads them as their panes do.
+            let all = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Seen::All);
             let open = far::WATCHED.iter().filter(|(_, kind)| {
                 let mut panes = grid.panes.iter().filter(|pane| pane.kind == *kind);
-                panes.any(|pane| grid.window_of(pane.id).is_some())
+                (all && *kind != PaneKind::Remote)
+                    || panes.any(|pane| grid.window_of(pane.id).is_some())
             });
             let open = open.map(|(feed, _)| *feed).collect::<BTreeSet<_>>();
             (

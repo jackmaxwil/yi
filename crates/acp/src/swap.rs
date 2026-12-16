@@ -669,7 +669,7 @@ impl AcpState {
             .collect();
         for (id, handle) in &self.sessions {
             let session = &handle.session;
-            if session.status() == yi_runtime::Status::Running {
+            if session.status() == yi_runtime::Status::Running || session.settling() {
                 blockers.push(format!("session {id} is running a turn"));
             }
             if !crate::update::queued(&handle.prompts).is_empty() {
@@ -717,6 +717,7 @@ impl AcpState {
     /// `_yi/prepare_replace`: the inventory, then a checked flush of every kernel so the next worker
     /// boots the same variables; `inventory` stops before the flush, so no root flushes alone.
     pub(crate) async fn prepare_replace(&mut self, inventory: bool, accept_loss: bool) -> Value {
+        self.writes_settled().await;
         let blockers = self.replace_blockers(accept_loss);
         if !blockers.is_empty() || inventory {
             let prepared = blockers.is_empty();
@@ -760,6 +761,7 @@ impl AcpState {
             return said(yi_runtime::image::USAGE.to_owned());
         }
         self.ensure_loaded(&id);
+        self.writes_settled().await;
         let session = Arc::clone(&self.session(params)?.0.session);
         let blockers = self.reload_blockers(&id, accept);
         let why = session.reload_refused().map(str::to_owned);
