@@ -570,11 +570,14 @@ fn session_rows(
     });
     if state_rows == 2 {
         let text: String = state.chars().take(cols.saturating_add(2)).collect();
+        let used = 6_usize.saturating_add(drawn_width(&text));
+        let pad = cols.saturating_add(8).saturating_sub(used);
         rows.push(SidebarRow::plain(
             Some(index),
             Line::from(vec![
                 Span::styled(" ".repeat(6), on_row(Style::default())),
                 Span::styled(text, on_row(theme.dim_style())),
+                Span::styled(" ".repeat(pad), on_row(Style::default())),
             ]),
         ));
     }
