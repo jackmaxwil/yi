@@ -1,4 +1,5 @@
 ---
+version: 0.1542.0
 issue: Closes #3060
 growth: +231 the daemon's two feed verbs and the feed event with their DTOs and the phone's shared-feed read; weighed for deletion the hand-kept table of Mac-only panel kinds (deleted from has.rs, one rule instead) and the daemon's own copies of the per-pane frame helpers (moved beside the client they answer)
 cut: desktop/crates/panes/src/has.rs | Plugins | PluginKit | Script => Some(scripting), | a phone greys a panel by one rule, the host does not serve it; no table of Mac-only kinds
