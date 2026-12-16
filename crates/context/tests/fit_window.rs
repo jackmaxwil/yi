@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use yi_context::{Charge, FitRules, Tokens, budget_for, excerpt_text, fit_window};
+use yi_context::{Charge, Tokens, budget_for, excerpt_text, fit_window};
 use yi_types::message::{AgentMessage, UserContent};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -42,7 +42,7 @@ fn excerpt_keeps_head_and_tail_within_the_limit() -> TestResult {
 fn one_oversized_message_is_excerpted_rather_than_dropped() -> TestResult {
     let messages = vec![user(&"x".repeat(12_000))];
     let budget = Tokens(600);
-    let fitted = fit_window(&messages, budget, Charge::default(), &FitRules::default());
+    let fitted = fit_window(&messages, budget, Charge::default());
     assert_eq!(fitted.kept.len(), 1);
     assert_eq!(fitted.truncated, 1);
     assert_eq!(fitted.dropped, 0);
@@ -59,7 +59,7 @@ fn fit_keeps_newest_messages_and_drops_the_oldest() -> TestResult {
         user(&"d".repeat(1200)),
     ];
     let budget = Tokens(700);
-    let fitted = fit_window(&messages, budget, Charge::default(), &FitRules::default());
+    let fitted = fit_window(&messages, budget, Charge::default());
     assert!(fitted.dropped >= 2);
     assert!(Charge::default().messages(&fitted.kept) <= budget);
     let joined: String = fitted
@@ -82,7 +82,7 @@ fn fit_keeps_newest_messages_and_drops_the_oldest() -> TestResult {
 fn an_exact_budget_keeps_every_message_whole() -> TestResult {
     let messages = vec![user("first"), user("second")];
     let exact = Charge::default().messages(&messages);
-    let fitted = fit_window(&messages, exact, Charge::default(), &FitRules::default());
+    let fitted = fit_window(&messages, exact, Charge::default());
     assert_eq!(fitted.kept.len(), messages.len());
     assert_eq!(fitted.dropped, 0);
     assert_eq!(fitted.truncated, 0);
@@ -98,12 +98,7 @@ fn kept_size_is_monotone_in_budget() -> TestResult {
     ];
     let mut previous = 0usize;
     for budget in [200u64, 400, 700, 1000, 1500, 2500] {
-        let fitted = fit_window(
-            &messages,
-            Tokens(budget),
-            Charge::default(),
-            &FitRules::default(),
-        );
+        let fitted = fit_window(&messages, Tokens(budget), Charge::default());
         assert!(Charge::default().messages(&fitted.kept) <= Tokens(budget));
         assert!(fitted.kept.len() >= previous);
         previous = fitted.kept.len();
