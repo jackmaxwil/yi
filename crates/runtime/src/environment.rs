@@ -217,7 +217,9 @@ pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResu
         .map(|(ahead, _)| ahead)
         .unwrap_or_default();
     for commit in &mut commits {
-        commit.ahead = ahead.iter().any(|full| full.starts_with(commit.sha.as_str()));
+        commit.ahead = ahead
+            .iter()
+            .any(|full| full.starts_with(commit.sha.as_str()));
     }
     let more = commits.len() > COMMITS_PAGE;
     commits.truncate(COMMITS_PAGE);

@@ -20,6 +20,8 @@ mod names;
 pub mod reap;
 pub mod remote;
 pub mod settle;
+mod sides;
+pub(crate) use sides::sides;
 pub mod stage;
 pub mod toolchain;
 pub mod tree;
@@ -279,23 +281,6 @@ fn probe_git(cwd: &Path, args: &[&str], deadline: std::time::Instant) -> Result<
     )
 }
 
-
-/// The commits HEAD has that `base` lacks, and the ones `base` has that HEAD lacks, as git's full
-/// hashes: one `rev-list --left-right <base>...HEAD`, the range both the tree state and the host's
-/// commit listing read.
-pub(crate) fn sides(
-    path: &Path,
-    base: &str,
-    deadline: std::time::Instant,
-) -> Result<(Vec<String>, Vec<String>), String> {
-    let listed = probe_git(
-        path,
-        &["rev-list", "--left-right", &yi_types::lane::sides_range(base)],
-        deadline,
-    )?;
-    Ok(yi_types::lane::sides_of(&listed))
-}
-
 fn tree_state(
     path: &Path,
     status: Result<String, String>,
@@ -321,14 +306,10 @@ fn tree_state(
     let Some(base) = base else {
         return TreeState::Unread { step: "main" };
     };
+    let range = yi_types::lane::sides_range(base.as_str());
     let counts = probe_git(
         path,
-        &[
-            "rev-list",
-            "--left-right",
-            "--count",
-            &yi_types::lane::sides_range(base.as_str()),
-        ],
+        &["rev-list", "--left-right", "--count", &range],
         deadline,
     );
     let Ok(counts) = counts else {
