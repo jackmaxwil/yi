@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
@@ -70,6 +70,8 @@ pub struct Running {
     shown: BTreeSet<FeedId>,
     /// The machines adapter the machines feeds were last told.
     adapter: String,
+    /// The panels Desktop on the host serves, said as the phone learns of each.
+    offered: Option<Receiver<PaneKind>>,
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -150,7 +152,10 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     // A phone runs no daemon of its own: even its Mac's folders are another machine's.
     hub.model.wire.host = Some(far.clone().unwrap_or_else(|| "this Mac".to_owned()));
     // Hosts lists the computers this phone is paired with, which the phone itself knows.
-    let served = far::SERVED.iter().map(|(kind, _)| *kind);
+    let served = far::SERVED
+        .iter()
+        .map(|(kind, _)| *kind)
+        .chain(PaneKind::WIRED);
     hub.model.wire.served = Some(served.chain([PaneKind::Hosts]).collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
@@ -167,6 +172,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         up: (None, false),
         shown: BTreeSet::new(),
         adapter: String::new(),
+        offered: None,
     };
     let config = Config {
         link,
@@ -175,6 +181,11 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
+            let (found, offered) = channel();
+            let (asker, woken) = (client.asker(), Arc::clone(&wake));
+            let looked = std::thread::Builder::new().name("yi-far-offered".to_owned());
+            let looked = looked.spawn(move || far::shared::offered(&asker, &found, &*woken));
+            run.offered = looked.ok().map(|_| offered);
             run.asker = Some((client.asker(), wake));
             // The Mac's own daemon serves a phone's files as a far host does: the simulator's.
             let name = far.unwrap_or_else(|| "this Mac".to_owned());
@@ -233,6 +244,7 @@ pub fn settle(win: &mut Win) -> bool {
     {
         run.follow();
         run.watch(open);
+        run.offer();
     }
     let pending = running
         .and_then(|run| Some(std::mem::take(&mut run.try_borrow_mut().ok()?.pending)))
@@ -243,6 +255,23 @@ pub fn settle(win: &mut Win) -> bool {
 }
 
 impl Running {
+    /// Lists each panel Desktop on the host has begun to serve among the host's panels.
+    fn offer(&mut self) {
+        let Some(offered) = &self.offered else { return };
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        let Ok(mut hub) = hub.try_borrow_mut() else {
+            return;
+        };
+        let served = hub.model.wire.served.get_or_insert_default();
+        for kind in offered.try_iter() {
+            if !served.contains(&kind) {
+                served.push(kind);
+            }
+        }
+    }
+
     /// The sink: a request to the client; a source's ask to its far source when the host fills
     /// the feed, else refused once, since the phone fills none itself. Windows and notices drop.
     fn carry(&mut self, effect: Effect) {

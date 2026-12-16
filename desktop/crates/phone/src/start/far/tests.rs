@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, LSP, SourceCmd, Table};
+use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, SourceCmd, Table};
 use yd_core::ids::{FeedId, Millis, RowId, ThreadId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
@@ -31,7 +31,7 @@ use yd_ui::win::{Win, dispatch};
 
 use crate::root::tests::press;
 use crate::root::{MAIN, init, poll, view};
-use crate::start::{self, FAR};
+use crate::start;
 
 pub(super) type Check = Result<(), Box<dyn Error>>;
 
@@ -644,12 +644,6 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
     assert_eq!(repo.words("base"), Some(BASE));
     let held = "with uncommitted edits · 1 untracked file not shown";
     assert_eq!(repo.words("commit"), Some(held));
-    let wanted = Some(FeedStatus::Error(FAR.to_owned()));
-    assert_eq!(
-        model.tables.get(LSP).map(|t| t.status().clone()),
-        wanted,
-        "no far LSP"
-    );
     Ok(())
 }
 
