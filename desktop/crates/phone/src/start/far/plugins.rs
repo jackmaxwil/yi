@@ -80,12 +80,13 @@ pub fn written(transcript: &yd_core::reduce::turns::Transcript, after: u64) -> V
         let Ok(text) = serde_json::to_string(&call.args) else {
             continue;
         };
-        for (at, _) in text.match_indices("panes/") {
-            let rest = &text[at + "panes/".len()..];
-            let name = rest.split(['/', '"', '\\']).next().unwrap_or_default();
+        let mut rest = text.as_str();
+        while let Some((_, after)) = rest.split_once("panes/") {
+            let name = after.split(['/', '"', '\\']).next().unwrap_or_default();
             if !name.is_empty() && !names.iter().any(|seen| seen == name) {
                 names.push(name.to_owned());
             }
+            rest = after;
         }
     }
     names

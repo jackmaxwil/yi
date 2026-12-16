@@ -122,7 +122,10 @@ fn keep_settings(win: &Win) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    keep_settings_at(win, &PathBuf::from(home).join("Library/Application Support/yi-phone"));
+    keep_settings_at(
+        win,
+        &PathBuf::from(home).join("Library/Application Support/yi-phone"),
+    );
 }
 
 /// The settings folder the phone reads and writes: `dir` holds the saved record and `panes/`.
@@ -525,7 +528,9 @@ impl Running {
         if again && let Some(into) = plugins {
             let host = host.clone();
             let copying = std::thread::Builder::new().name("yi-far-plugins".to_owned());
-            copying.spawn(move || far::plugins::copy(&host, &into, &fresh)).ok();
+            copying
+                .spawn(move || far::plugins::copy(&host, &into, &fresh))
+                .ok();
         }
         let files = [FILES, CHANGES].into_iter().filter(|_| again || back);
         let host_feeds = watched.into_iter().filter(|_| moved || again || back);
