@@ -1,4 +1,5 @@
 ---
+version: 0.1540.0
 issue: Closes #3059
 raise: crate runtime +30, crate types +44, tests +24, over-cap +1, comments +4
 cut: desktop/crates/panes/src/changes/pane.rs | listed.retain(|commit| commit.at >= since); | a commit made after the chat began is not the chat's unless its branch is past its base
