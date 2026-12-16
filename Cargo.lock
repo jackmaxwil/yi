@@ -3112,7 +3112,6 @@ version = "0.2.0"
 dependencies = [
  "globset",
  "miniz_oxide",
- "os_info",
  "proptest",
  "regex",
  "rustix",

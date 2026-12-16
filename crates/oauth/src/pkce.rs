@@ -22,17 +22,14 @@ pub struct Pkce {
 }
 
 pub fn generate() -> Result<Pkce, String> {
-    let verifier = hex(&random_bytes(32)?);
-    let digest = sha2::Sha256::digest(verifier.as_bytes());
-    Ok(Pkce {
-        challenge: base64url_nopad(&digest),
-        verifier,
-        state: hex(&random_bytes(16)?),
-    })
+    from_verifier(hex(&random_bytes(32)?))
 }
 
 pub fn generate_codex() -> Result<Pkce, String> {
-    let verifier = base64url_nopad(&random_bytes(64)?);
+    from_verifier(base64url_nopad(&random_bytes(64)?))
+}
+
+fn from_verifier(verifier: String) -> Result<Pkce, String> {
     let digest = sha2::Sha256::digest(verifier.as_bytes());
     Ok(Pkce {
         challenge: base64url_nopad(&digest),

@@ -804,7 +804,11 @@ fn run_websocket_request(
         };
     let payload = websocket_payload(body)?;
     connection.send_text(&payload)?;
-    loop {
+    let cut = || {
+        wire.stop
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    while !(cut() || mapper.failed || mapper.completed) {
         let text = connection.recv_text()?;
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -815,13 +819,11 @@ fn run_websocket_request(
         for item in mapper.push(&payload) {
             let _ = sender.blocking_send(item);
         }
-        if mapper.failed || mapper.completed {
-            for item in mapper.finish() {
-                let _ = sender.blocking_send(item);
-            }
-            return Ok(());
-        }
     }
+    for item in mapper.finish() {
+        let _ = sender.blocking_send(item);
+    }
+    Ok(())
 }
 
 pub fn stream(

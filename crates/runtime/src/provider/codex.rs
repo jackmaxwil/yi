@@ -10,16 +10,6 @@ pub const REFERENCE_ORIGINATOR: &str = "codex_exec";
 const STREAM_EXCLUSIONS: &str = "delta.sequence_number,reasoning.added.encrypted_content";
 const DEFAULT_BETA_FEATURES: &str = "remote_compaction_v2";
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum UsageAttribution {
-    #[allow(
-        dead_code,
-        reason = "The alternate reference policy is exercised by parity cases"
-    )]
-    Retain,
-    Exclude,
-}
-
 #[derive(Clone)]
 pub struct RequestContext {
     pub session_id: Option<String>,
@@ -33,7 +23,6 @@ pub struct RequestContext {
     pub residency: Option<String>,
     pub subagent: Option<String>,
     pub responses_lite: bool,
-    pub usage_attribution: UsageAttribution,
     pub compress_body: bool,
     pub window_number: u32,
     pub installation_id: String,
@@ -47,9 +36,7 @@ pub struct RequestContext {
     pub sandbox_mode: String,
     pub analytics_enabled: bool,
     pub turn_started_at_unix_ms: u64,
-    pub workspace_cwd: String,
-    pub workspace: Value,
-    pub reasoning_effort_override: Option<String>,
+    pub workspace: std::sync::OnceLock<(String, Value)>,
 }
 
 impl RequestContext {
@@ -57,7 +44,6 @@ impl RequestContext {
         let now = yi_session::now_ms();
         let seed = session_id.clone().unwrap_or_default();
         let turn_id = id_from(&format!("turn:{seed}:{now}"), now);
-        let (workspace_cwd, workspace) = workspace_metadata();
         Self {
             thread_id: session_id.clone(),
             session_id,
@@ -70,7 +56,6 @@ impl RequestContext {
             residency: None,
             subagent: None,
             responses_lite: false,
-            usage_attribution: UsageAttribution::Exclude,
             compress_body: true,
             window_number: 0,
             installation_id: id_v4_from(&format!("installation:{seed}")),
@@ -84,9 +69,7 @@ impl RequestContext {
             sandbox_mode: "read-only".to_owned(),
             analytics_enabled: true,
             turn_started_at_unix_ms: now,
-            workspace_cwd,
-            workspace,
-            reasoning_effort_override: None,
+            workspace: std::sync::OnceLock::new(),
         }
     }
 
@@ -123,11 +106,7 @@ impl RequestContext {
         if self.compress_body {
             push(&mut headers, "content-encoding", "zstd");
         }
-        let exclusions = match self.usage_attribution {
-            UsageAttribution::Retain => "tools",
-            UsageAttribution::Exclude => "tools,usage.attribution",
-        };
-        push(&mut headers, "x-codex-exclude", exclusions);
+        push(&mut headers, "x-codex-exclude", "tools,usage.attribution");
         push(
             &mut headers,
             "x-codex-exclude-stream-fields",
@@ -177,15 +156,11 @@ impl RequestContext {
         headers
     }
 
-    fn turn_metadata(&self, model_id: &str, reasoning_effort: &str) -> String {
+    fn turn_metadata(&self, model_id: &str, effort: &str) -> String {
         let window_id = self
             .session_id
             .as_ref()
             .map(|session| format!("{session}:{}", self.window_number));
-        let effort = self
-            .reasoning_effort_override
-            .as_deref()
-            .unwrap_or(reasoning_effort);
         let mut metadata = Map::new();
         metadata.insert(
             "installation_id".to_owned(),
@@ -241,9 +216,10 @@ impl RequestContext {
             Value::Bool(false),
         );
         metadata.insert("node_repl_disabled".to_owned(), Value::Bool(false));
-        if !self.workspace_cwd.is_empty() && self.workspace.is_object() {
+        let (workspace_cwd, workspace) = self.workspace.get_or_init(workspace_metadata);
+        if !workspace_cwd.is_empty() && workspace.is_object() {
             let mut workspaces = Map::new();
-            workspaces.insert(self.workspace_cwd.clone(), self.workspace.clone());
+            workspaces.insert(workspace_cwd.clone(), workspace.clone());
             metadata.insert("workspaces".to_owned(), Value::Object(workspaces));
         }
         metadata.insert(
@@ -312,27 +288,8 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
 }
 
 fn host_user_agent(originator: &str) -> String {
-    let info = os_info::get();
-    let terminal = terminal_user_agent();
-    format!(
-        "{originator}/{REFERENCE_VERSION} ({} {}; {}) {terminal} ({originator}; {REFERENCE_VERSION})",
-        info.os_type(),
-        info.version(),
-        info.architecture().unwrap_or("unknown"),
-    )
-}
-
-fn terminal_user_agent() -> String {
-    let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    let version = std::env::var("TERM_PROGRAM_VERSION").unwrap_or_default();
-    if !program.is_empty() {
-        return if version.is_empty() {
-            program
-        } else {
-            format!("{program}/{version}")
-        };
-    }
-    std::env::var("TERM").unwrap_or_else(|_| "unknown".to_owned())
+    let base = yi_ai::codex_user_agent(originator);
+    format!("{base} ({originator}; {REFERENCE_VERSION})")
 }
 
 fn platform_sandbox() -> String {
@@ -423,8 +380,9 @@ mod tests {
         context.root_turn_id = "turn-reference".to_owned();
         context.context_window_id = "context-reference".to_owned();
         context.turn_started_at_unix_ms = 123;
-        context.workspace_cwd = "/workspace".to_owned();
-        context.workspace = json!({"has_changes": true});
+        let _ = context
+            .workspace
+            .set(("/workspace".to_owned(), json!({"has_changes": true})));
         context.compress_body = true;
         let _ = context.user_agent.set(
             "codex_exec/0.177.4 (Mac OS 27.3.0; arm64) ghostty/1.4.0 (codex_exec; 0.177.4)"
@@ -521,7 +479,6 @@ mod tests {
         context.residency = Some("us".to_owned());
         context.subagent = Some("worker".to_owned());
         context.responses_lite = true;
-        context.usage_attribution = UsageAttribution::Retain;
         let present = context.headers(&credential(), "gpt-5.5", "medium");
         for (name, value) in [
             ("OpenAI-Organization", "org-test"),

@@ -59,32 +59,6 @@ impl Write for RustlsStream {
     }
 }
 
-fn env_root_certs(store: &mut rustls::RootCertStore) {
-    use base64::Engine as _;
-
-    let Ok(path) = std::env::var("SSL_CERT_FILE") else {
-        return;
-    };
-    let Ok(pem) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let mut inside = false;
-    let mut encoded = String::new();
-    for line in pem.lines().map(str::trim) {
-        if line == "-----BEGIN CERTIFICATE-----" {
-            inside = true;
-            encoded.clear();
-        } else if line == "-----END CERTIFICATE-----" {
-            inside = false;
-            if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(encoded.as_bytes()) {
-                let _ = store.add(rustls::pki_types::CertificateDer::from(der));
-            }
-        } else if inside {
-            encoded.push_str(line);
-        }
-    }
-}
-
 #[cfg(feature = "native-certs")]
 fn root_certs() -> rustls::RootCertStore {
     use log::error;
@@ -101,17 +75,14 @@ fn root_certs() -> rustls::RootCertStore {
             "no valid certificates loaded by rustls-native-certs. all HTTPS requests will fail."
         );
     }
-    env_root_certs(&mut root_cert_store);
     root_cert_store
 }
 
 #[cfg(not(feature = "native-certs"))]
 fn root_certs() -> rustls::RootCertStore {
-    let mut store = rustls::RootCertStore {
+    rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    env_root_certs(&mut store);
-    store
+    }
 }
 
 impl TlsConnector for Arc<rustls::ClientConfig> {

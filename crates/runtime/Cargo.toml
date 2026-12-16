@@ -29,7 +29,6 @@ globset = { workspace = true }
 rustix = { workspace = true }
 regex = { workspace = true }
 miniz_oxide = { workspace = true }
-os_info = { workspace = true }
 
 [build-dependencies]
 sha2 = { workspace = true }

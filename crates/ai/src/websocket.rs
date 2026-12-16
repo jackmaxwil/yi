@@ -267,13 +267,13 @@ impl Inflater {
 
 fn websocket_key() -> Result<String, ConnectError> {
     let bytes = random_bytes::<16>().map_err(ConnectError::Failed)?;
-    Ok(base64(&bytes))
+    Ok(yi_types::encoding::base64(&bytes))
 }
 
 fn websocket_accept(key: &str) -> String {
     let input = format!("{key}{GUID}");
     let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes());
-    base64(digest.as_ref())
+    yi_types::encoding::base64(digest.as_ref())
 }
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
@@ -282,29 +282,6 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     rng.fill(&mut bytes)
         .map_err(|_| "system random source unavailable".to_owned())?;
     Ok(bytes)
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or(0);
-        let c = chunk.get(2).copied().unwrap_or(0);
-        out.push(TABLE[(a >> 2) as usize] as char);
-        out.push(TABLE[(((a & 0x03) << 4) | (b >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[(((b & 0x0f) << 2) | (c >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(c & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ fn agent_builder(proxy: Option<&ureq::Proxy>, user_agent: Option<&str>) -> ureq:
 
 const CODEX_VERSION: &str = "0.177.4";
 
-pub(crate) fn codex_user_agent() -> String {
+pub fn codex_user_agent(originator: &str) -> String {
     let info = os_info::get();
     let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     let version = std::env::var("TERM_PROGRAM_VERSION").unwrap_or_default();
@@ -49,7 +49,7 @@ pub(crate) fn codex_user_agent() -> String {
         std::env::var("TERM").unwrap_or_else(|_| "unknown".to_owned())
     };
     format!(
-        "codex_exec/{CODEX_VERSION} ({} {}; {}) {terminal}",
+        "{originator}/{CODEX_VERSION} ({} {}; {}) {terminal}",
         info.os_type(),
         info.version(),
         info.architecture().unwrap_or("unknown")
@@ -159,7 +159,7 @@ fn post_token(
         if refresh {
             request = request
                 .set("originator", "codex_exec")
-                .set("user-agent", &codex_user_agent());
+                .set("user-agent", &codex_user_agent("codex_exec"));
         }
         request = request
             .set("accept", "*/*")
