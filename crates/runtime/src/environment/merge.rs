@@ -98,16 +98,13 @@ pub fn merge(root: &Path, dry: bool) -> MergeResult {
     let home = Path::new(&plan.home);
     let merged = git(home, &["merge", "--no-ff", "--no-edit", &plan.branch]);
     let (branch, base) = (&plan.branch, &plan.base);
+    let files = format!(
+        "{} {}",
+        plan.files,
+        yi_types::text::plural(plan.files as usize, "file")
+    );
     let said = match merged {
-        Ok(_) => format!(
-            "Merged {branch} into {base} in {}: {}.",
-            plan.home,
-            format!(
-                "{} {}",
-                plan.files,
-                yi_types::text::plural(plan.files as usize, "file")
-            )
-        ),
+        Ok(_) => format!("Merged {branch} into {base} in {}: {files}.", plan.home),
         Err(why) => {
             let unmerged = git(home, &["diff", "--name-only", "--diff-filter=U"]);
             let names: Vec<String> = unmerged
