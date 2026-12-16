@@ -96,7 +96,9 @@ pub fn merge(root: &Path, dry: bool) -> MergeResult {
         };
     }
     let home = Path::new(&plan.home);
-    let merged = git(home, &["merge", "--no-ff", "--no-edit", &plan.branch]);
+    let merge = ["merge", "--no-ff", "--no-edit", &plan.branch];
+    let args = [&crate::lane::hostgit::identity(home)[..], &merge[..]].concat();
+    let merged = git(home, &args);
     let (branch, base) = (&plan.branch, &plan.base);
     let files = format!(
         "{} {}",

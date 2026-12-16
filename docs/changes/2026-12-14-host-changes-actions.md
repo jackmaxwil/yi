@@ -1,7 +1,7 @@
 ---
 issue: Refs #3062
 growth: +320 the hunk revert with its hunk split (the Mac's own logic, which the host cannot reach in the desktop workspace), the dry and real merge of a checkout into its project folder with each refusal in words, untracked files as new-file patches cut at the patch cap, and the three wire shapes; weighed for deletion: a generic git verb for clients (refused: a client must not name git arguments), sending untracked files whole through _yi/read (refused: one call a file), and a merge without the dry plan (kept: the phone's Merge row shows what a merge takes before it is pressed)
-raise: crate runtime +234
+raise: crate runtime +236
 raise: crate types +64
 raise: crate acp +13
 raise: comments +11
