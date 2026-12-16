@@ -27,8 +27,9 @@ does not serve it.
   as served once a set exists or is put while it is joined. A host whose Desktop never opened
   Language servers has put nothing, so the panel stays under "Needs the Mac app", the one reason
   left. A Mac reads its own panels, so it greys nothing.
-- Plugins, Plugin kit and Script are greyed by the feeds alone; the phone's own served list
-  (`desktop/crates/phone/src/start.rs`) un-greys them, since they run on the phone itself from
-  its own plugin folder.
+- Plugins, Plugin kit and Script stay greyed on a phone. They run on the phone itself, from its
+  own plugin folder, and that follows separately. Their grey reason reads "Needs the Mac app"
+  now, like every other greyed panel, on purpose: the scripting wording the deleted table had
+  is gone with the table.
 - The daemon's frame helpers moved beside the client code they answer, so the daemon's main
   file stays under its ceiling.

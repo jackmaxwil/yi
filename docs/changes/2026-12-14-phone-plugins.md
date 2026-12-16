@@ -5,6 +5,10 @@ ledger+: desktop app | on a phone, Plugins lists and Script runs the phone's own
 Plugins, Plugin kit and Script work on a phone (the owner's dogfood run of 2026-12-14: "i
 want all to be functional, not to be greyed out").
 
+- The phone's own served list (`desktop/crates/phone/src/start.rs`) names Plugins, Plugin kit
+  and Script, so the host's feeds no longer grey them: they run on the phone itself, from its
+  own plugin folder.
+
 - The phone keeps its own plugin library in `panes/` beside its settings file. It looks at that
   folder and runs its plugins with the same script engine and the same library code Desktop
   uses, so Plugins lists them and Script shows and runs one, as on the Mac.
