@@ -255,10 +255,12 @@ impl RequestContext {
             Value::Bool(self.analytics_enabled),
         );
         metadata.insert("model".to_owned(), Value::String(model_id.to_owned()));
-        metadata.insert(
-            "reasoning_effort".to_owned(),
-            Value::String(effort.to_owned()),
-        );
+        if !effort.is_empty() {
+            metadata.insert(
+                "reasoning_effort".to_owned(),
+                Value::String(effort.to_owned()),
+            );
+        }
         Value::Object(metadata).to_string()
     }
 }

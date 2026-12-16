@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "codexVersion": "0.177.4",
+  "source": "codex models_cache.json",
+  "models": {
+    "codex-auto-review": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-5.6-luna": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-5.6-sol": {
+      "defaultReasoningEffort": "low"
+    },
+    "gpt-5.6-terra": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-6-astra": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-6-luna": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-6-sol": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-6.1-sol": {
+      "defaultReasoningEffort": "low"
+    },
+    "gpt-6.1-terra": {
+      "defaultReasoningEffort": "low"
+    },
+    "gpt-6.2-astra": {
+      "defaultReasoningEffort": "low"
+    },
+    "gpt-6.2-sol": {
+      "defaultReasoningEffort": "low"
+    },
+    "gpt-6.3-astra": {
+      "defaultReasoningEffort": "medium"
+    },
+    "gpt-reserve": {
+      "defaultReasoningEffort": "medium"
+    }
+  }
+}

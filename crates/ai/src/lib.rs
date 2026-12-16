@@ -8,6 +8,7 @@ pub mod auth;
 pub mod breakpoints;
 pub mod catalog;
 pub mod cloudcode;
+pub mod codex_models;
 pub mod compat;
 pub mod cursor;
 pub mod decide;

@@ -311,7 +311,7 @@ fn openai_extra(
     effort: Effort,
 ) -> Vec<(String, String)> {
     if model.provider == "openai-codex" {
-        return context.headers(credential, &model.id, &effort_label(effort));
+        return context.headers(credential, &model.id, &codex_metadata_effort(model, effort));
     }
     let mut extra = credential.headers.clone();
     if let Some(org) = &credential.org {
@@ -320,9 +320,24 @@ fn openai_extra(
     extra
 }
 
+fn codex_metadata_effort(model: &Model, effort: Effort) -> String {
+    if effort == Effort::default() {
+        return yi_ai::codex_models::default_reasoning_effort(&model.id)
+            .unwrap_or("")
+            .to_owned();
+    }
+    model
+        .thinking_level_map
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .and_then(|map| map.get(effort.as_str()))
+        .and_then(serde_json::Value::as_str)
+        .map_or_else(|| effort_label(effort), str::to_owned)
+}
+
 fn effort_label(effort: Effort) -> String {
     match effort {
-        Effort::Off => "medium".to_owned(),
+        Effort::Off => "none".to_owned(),
         Effort::Minimal => "minimal".to_owned(),
         Effort::Low => "low".to_owned(),
         Effort::Medium => "medium".to_owned(),
