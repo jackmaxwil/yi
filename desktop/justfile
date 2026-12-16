@@ -83,6 +83,19 @@ ios-sim DEVICE="":
     xcrun simctl install "${device:-booted}" "$target/ios/yi-phone/aarch64-apple-ios-sim/debug/Yi.app"; \
     xcrun simctl launch "${device:-booted}" dev.yi.phone
 
+# Build the phone app for an iPhone plugged into this Mac, install it and start it there.
+# DEVICE is the phone's name or UDID (`xcrun devicectl list devices`), SIGN the codesign
+# identity (an Apple Development certificate), PROFILE the .mobileprovision for dev.yi.phone.
+ios-device DEVICE SIGN PROFILE:
+    rune="$(cargo metadata --format-version 1 | {{py}} tools/package/rune_root.py)"; \
+    target="${CARGO_TARGET_DIR:-$PWD/target}"; \
+    CARGO_TARGET_DIR="$target" "$rune/scripts/ios-app" -p yi-phone \
+        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target device \
+        --release --sign "{{SIGN}}" --provisioning-profile "{{PROFILE}}" \
+        --info-plist "$PWD/crates/phone/Info.plist"; \
+    xcrun devicectl device install app --device "{{DEVICE}}" "$target/ios/yi-phone/aarch64-apple-ios/release/Yi.app"; \
+    xcrun devicectl device process launch --device "{{DEVICE}}" dev.yi.phone
+
 # Lay out target/package/Yi Desktop.app (unsigned, the build without tooling) and prove a tooling
 # build kept beside it starts headless from inside the bundle.
 package:
