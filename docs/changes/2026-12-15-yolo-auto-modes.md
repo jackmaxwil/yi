@@ -1,7 +1,8 @@
 ---
-raise: crate cli +3, crate permission +31, crate runtime +81, tests +201
+raise: crate cli +3, crate permission +31, crate runtime +81, tests +213
 decision: yolo runs unconfined with no prompts and an open network | the requested yolo contract: everything is run and network calls are allowed | revert the yolo branches in decide.rs, permission.rs, late.rs, egress.rs, kernel.rs and main.rs
 decision: auto runs unproven commands contained without a classifier and never asks a person | truly automatic mode with containment replacing proof and no false-positive asks | revert auto.rs, safety.rs, catastrophic.rs and the confirmation gates
+decision: auto egress allows any public domain with no classifier and no ask, while loopback, private, link-local, unique-local and .local/.internal/.localhost names are refused | the owner's ask counts network commands such as curl and ssh among mined false positives that must run, and a contained command that can reach only seeded hosts would keep failing on them | restrict the auto_public branch of egress_allowed in crates/runtime/src/permission/egress.rs to seeded and configured domains
 ledger~: permission modes/rules/holds, deterministic auto | `--yolo` runs without prompts but inside the sandbox, refusing what the sandbox would have to ask about | `--yolo` runs without prompts, outside any sandbox, with the network open, and only the catastrophic denylist refuses
 ledger~: permission modes/rules/holds, deterministic auto | Auto never asks a person: static allows run, an explicitly enabled classifier may approve uncertain calls contained, and every other refusal carries agent or operator recovery | Auto never asks a person: proven-safe commands run, anything unproven runs contained automatically with no classifier needed, an explicitly enabled classifier may approve or deny a contained run, and a real refusal carries agent recovery
 cut: none crates/permission/src/safety.rs

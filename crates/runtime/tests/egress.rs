@@ -286,6 +286,18 @@ fn auto_egress_without_a_classifier_allows_a_public_domain() -> TestResult {
 }
 
 #[test]
+fn auto_egress_refuses_ipv6_link_local_and_unique_local_literals() -> TestResult {
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let lease = proxy.lease_for(headless()?, wall(), "make build")?;
+    for literal in ["[fe80::1]", "[fc00::1]", "[fd00:ec2::254]"] {
+        let (status, _) = through(&lease, literal)?;
+        assert!(status.contains("501"), "{literal}: {status}");
+        assert!(!status.contains("200"), "{literal}: {status}");
+    }
+    Ok(())
+}
+
+#[test]
 fn auto_egress_verdicts_are_cached_only_for_the_turn() -> TestResult {
     let (port, served) = crate::classifier_e2e::sidecar(vec![
         crate::classifier_e2e::safe(0.99),
