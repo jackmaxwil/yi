@@ -30,3 +30,21 @@ pub fn generate() -> Result<Pkce, String> {
         state: hex(&random_bytes(16)?),
     })
 }
+
+pub fn generate_codex() -> Result<Pkce, String> {
+    let verifier = base64url_nopad(&random_bytes(64)?);
+    let digest = sha2::Sha256::digest(verifier.as_bytes());
+    Ok(Pkce {
+        challenge: base64url_nopad(&digest),
+        verifier,
+        state: hex(&random_bytes(16)?),
+    })
+}
+
+pub(crate) fn pkce_for(spec: &crate::registry::OauthCode) -> Result<Pkce, String> {
+    if spec.id == crate::registry::CODEX_ID {
+        generate_codex()
+    } else {
+        generate()
+    }
+}

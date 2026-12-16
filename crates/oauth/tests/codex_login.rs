@@ -182,8 +182,6 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     let lowercase = request.to_ascii_lowercase();
     for header in [
         "content-type: application/x-www-form-urlencoded",
-        "originator: codex_exec",
-        "user-agent: codex_exec/0.177.4 (",
         "accept: */*",
         "accept-encoding: zstd,gzip",
         "host: ",
@@ -191,7 +189,18 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     ] {
         assert!(lowercase.contains(header), "{header} missing in {request}");
     }
+    assert!(!lowercase.contains("originator:"), "{request}");
+    assert!(!lowercase.contains("user-agent:"), "{request}");
     assert!(!request.contains("&state="), "{request}");
+    assert_eq!(
+        request
+            .split("code_verifier=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .map(str::len),
+        Some(86),
+        "{request}"
+    );
     Ok(())
 }
 

@@ -156,12 +156,15 @@ fn post_token(
             .split_once("://")
             .map_or(spec.token.as_str(), |(_, rest)| rest);
         let host = rest.split('/').next().unwrap_or(rest);
+        if refresh {
+            request = request
+                .set("originator", "codex_exec")
+                .set("user-agent", &codex_user_agent());
+        }
         request = request
-            .set("host", host)
-            .set("originator", "codex_exec")
-            .set("user-agent", &codex_user_agent())
             .set("accept", "*/*")
             .set("accept-encoding", "zstd,gzip")
+            .set("host", host)
             .set("content-length", &body.len().to_string());
     }
     finish_token_response(request.send_bytes(body.as_bytes()), &spec.token)
@@ -252,7 +255,7 @@ pub fn login_oauth(
             loopback::redirect_uri(&listener, &login.redirect_host, &login.callback_path)?;
         (Some(listener), redirect)
     };
-    let pkce = pkce::generate()?;
+    let pkce = pkce::pkce_for(spec)?;
     let mut auth_url = authorize_url(spec, &login.authorize, &redirect, &pkce);
     for (key, value) in &login.extra_authorize {
         auth_url.push_str(&format!("&{key}={}", urlencode(value)));
@@ -333,7 +336,7 @@ pub fn login_paste(
     proxy: Option<&ureq::Proxy>,
     input: &mut impl std::io::BufRead,
 ) -> Result<Credential> {
-    let pkce = pkce::generate()?;
+    let pkce = pkce::pkce_for(spec)?;
     let mut auth_url = authorize_url(spec, &login.authorize, &login.redirect_uri, &pkce);
     auth_url.push_str("&code=true");
     open_url(&auth_url, options.no_browser);
