@@ -1007,3 +1007,5 @@ desktop app | `branch_diff::a_revert_puts_back_the_one_hunk_its_lines_name` (T0,
 desktop app | `branch_diff::a_checkouts_branch_merges_into_its_project_folder` (T0, `just check`)
 desktop app | `branch_diff::a_worktree_diff_shows_each_untracked_file_as_new` (T0, `just check`)
 model catalog refresh | `catalog_live::a_model_refreshed_while_the_session_ran_resolves` (T2, `just journeys`; `catalog_refresh::a_miss_on_a_catalog_provider_learns_the_model_once`, T0)
+desktop app | `changes::pane::tests::a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such` (T0, `just check` inside `desktop/`)
+desktop app | `git::commits::tests::only_a_branchs_commits_past_main_are_ahead` (T0, `just check` inside `desktop/`)

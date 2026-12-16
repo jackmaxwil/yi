@@ -233,6 +233,8 @@ pub struct CommitRow {
     pub subject: String,
     pub at: u64,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ahead: bool,
 }
 
 /// `_yi/commits` result: a page of commits and whether older ones remain, or one commit's patch.
@@ -250,4 +252,46 @@ pub struct CommitsResult {
 /// The branch a session or child holds in its tree.
 pub fn branch_for_session(session: &str) -> String {
     format!("yi/{session}")
+}
+
+/// The range `git rev-list --left-right` lists the sides of `base` from: `base...HEAD`.
+pub fn sides_range(base: &str) -> String {
+    format!("{base}...HEAD")
+}
+
+/// The commits HEAD has that `base` lacks and the ones `base` has that HEAD lacks, parsed from
+/// `git rev-list --left-right <sides_range(base)>`, as git's full hashes.
+pub fn sides_of(listed: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
+    for line in listed.lines() {
+        if let Some(rest) = line.strip_prefix('>') {
+            ahead.push(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix('<') {
+            behind.push(rest.to_owned());
+        }
+    }
+    (ahead, behind)
+}
+
+/// A commit row the ahead mark is set on, by its sha.
+pub trait Ahead {
+    fn sha(&self) -> &str;
+    fn set_ahead(&mut self, ahead: bool);
+}
+
+/// Marks each row `ahead` whose sha is one of the full hashes `ahead` lists.
+pub fn mark_ahead<T: Ahead>(rows: &mut [T], ahead: &[String]) {
+    for row in rows {
+        let on = ahead.iter().any(|full| full.starts_with(row.sha()));
+        row.set_ahead(on);
+    }
+}
+
+impl Ahead for CommitRow {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn set_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
 }
