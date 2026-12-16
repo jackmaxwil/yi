@@ -1,7 +1,7 @@
 ---
 issue: Closes #3101
-growth: +1194 compaction fitter in yi-context replaces count-based retry, no new dependency
-raise: tests +141, crate context +601, crate runtime +593
+growth: +1186 compaction fitter in yi-context replaces count-based retry, no new dependency
+raise: tests +136, crate context +596, crate runtime +590
 cut: none crates/runtime/src/compaction.rs
 cut: none crates/context/src/policy.rs
 cut: none crates/context/src/serialize.rs
