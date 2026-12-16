@@ -900,3 +900,45 @@ fn a_phone_shows_the_recorded_machines_screen_in_remote_desktop() -> Check {
     )?;
     Ok(())
 }
+
+/// Dies with Plugins or Script greyed on a phone, or a plugin in the phone's own folder never
+/// listed or run: a phone runs its own plugins as Desktop runs its own.
+#[test]
+fn a_phone_lists_and_runs_its_own_plugin_as_the_mac_does() -> Check {
+    use yd_panes::script_pane::pane::library::FEED as PLUGINS;
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../panes/src/script_pane/pane/fixtures");
+    let at = files_project("plugins")?;
+    let plugin = at.join("kept/panes/queue-depth");
+    std::fs::create_dir_all(&plugin)?;
+    for file in ["plugin.json", "pane.js"] {
+        std::fs::copy(fixtures.join(file), plugin.join(file))?;
+    }
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    crate::start::keep_settings_at(&app.state, &at.join("kept"));
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.plugins")?;
+    until(&mut app, "the phone's own plugin is listed", |model| {
+        let table = model.tables.get(PLUGINS);
+        (0..rows(table).len())
+            .filter_map(|at| table?.get(at))
+            .any(|row| row.words("name") == Some("queue-depth"))
+    })?;
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.script")?;
+    for _ in 0..30 {
+        app.frame(1.0 / 60.0);
+    }
+    let texts: Vec<String> = app
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Waiting"),
+        "the plugin's view: {texts:?}"
+    );
+    Ok(())
+}
