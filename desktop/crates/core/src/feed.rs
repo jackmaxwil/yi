@@ -28,6 +28,15 @@ pub struct Commit {
     pub ahead: bool,
 }
 
+impl yi_types::lane::Ahead for Commit {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn set_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
+}
+
 /// A shell on a PTY; each terminal tab is one instance.
 pub const TERMINAL: FeedId = FeedId::new("terminal");
 /// The code viewer's open files, one row each; `code.open` fills it, no source does.

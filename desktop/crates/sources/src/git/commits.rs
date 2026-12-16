@@ -82,9 +82,7 @@ pub fn log(root: &Path, pages: usize) -> Option<(Vec<Commit>, bool)> {
     let (ahead, _) = sides
         .map(|out| yi_types::lane::sides_of(&String::from_utf8_lossy(&out)))
         .unwrap_or_default();
-    for commit in &mut listed {
-        commit.ahead = ahead.iter().any(|full| full.starts_with(&commit.sha));
-    }
+    yi_types::lane::mark_ahead(&mut listed, &ahead);
     Some((listed, more))
 }
 

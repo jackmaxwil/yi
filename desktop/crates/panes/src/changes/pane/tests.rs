@@ -747,8 +747,7 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
         commit_row("0aa0aa0", "Before the chat", -3600),
         commit_row("1bb1bb1", "Write the notes", 60),
         commit_row("2cc2cc2", "Fix the notes", 120),
-        commit_row("4dd4dd4", "Merge main", 30)
-            .cell("ahead", yd_core::row::Value::Flag(false)),
+        commit_row("4dd4dd4", "Merge main", 30).cell("ahead", yd_core::row::Value::Flag(false)),
         commits_row(false),
         change.clone(),
     ];

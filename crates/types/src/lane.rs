@@ -218,3 +218,26 @@ pub fn sides_of(listed: &str) -> (Vec<String>, Vec<String>) {
     }
     (ahead, behind)
 }
+
+/// A commit row the ahead mark is set on, by its sha.
+pub trait Ahead {
+    fn sha(&self) -> &str;
+    fn set_ahead(&mut self, ahead: bool);
+}
+
+/// Marks each row `ahead` whose sha is one of the full hashes `ahead` lists.
+pub fn mark_ahead<T: Ahead>(rows: &mut [T], ahead: &[String]) {
+    for row in rows {
+        let on = ahead.iter().any(|full| full.starts_with(row.sha()));
+        row.set_ahead(on);
+    }
+}
+
+impl Ahead for CommitRow {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn set_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
+}
