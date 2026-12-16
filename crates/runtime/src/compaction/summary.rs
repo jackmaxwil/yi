@@ -63,7 +63,6 @@ impl Compactor {
         loop_request: &LoopRequest,
     ) -> Result<(String, Vec<AgentMessage>), OverheadTooLarge> {
         let charge = self.charge();
-        let rules = FitRules::default();
         let window = Tokens(if model.context_window == 0 {
             4_000_000
         } else {
@@ -102,7 +101,7 @@ impl Compactor {
             });
         }
         let remaining = available.saturating_sub(summary_cost(&composed));
-        let fit = fit_window(&tail, remaining, charge, &rules);
+        let fit = fit_window(&tail, remaining, charge);
         Ok((composed, fit.kept))
     }
 
@@ -110,7 +109,6 @@ impl Compactor {
     pub(super) async fn summarize_fitted(
         &self,
         messages: &[AgentMessage],
-        _model: &Model,
         summarizer: &Model,
         warm: bool,
         loop_request: &LoopRequest,
@@ -183,7 +181,7 @@ impl Compactor {
                         .as_deref()
                         .map_or(Tokens(0), |summary| charge.text(summary)),
                 );
-            let fit1 = fit_window(messages, msg_budget, charge, &rules);
+            let fit1 = fit_window(messages, msg_budget, charge);
             let mut fit = fit1.clone();
             let mut digest = String::new();
             if fit1.dropped > 0 {
@@ -192,7 +190,7 @@ impl Compactor {
                 let dcost = charge.text(&digest);
                 if dcost.0 > 0 && dcost < msg_budget {
                     msg_budget = msg_budget.saturating_sub(dcost);
-                    fit = fit_window(messages, msg_budget, charge, &rules);
+                    fit = fit_window(messages, msg_budget, charge);
                 }
             }
             let mut converted = if warm_now {
@@ -498,11 +496,11 @@ impl Compactor {
         let message_budget = available
             .saturating_sub(pinned_cost)
             .saturating_sub(summary_reserve);
-        let mut fit = fit_window(&candidates, message_budget, charge, &rules);
+        let mut fit = fit_window(&candidates, message_budget, charge);
         if fit.dropped > 0 || fit.truncated > 0 {
             let marker_reserve = charge.text(marker_estimate);
             if let Some(reduced) = message_budget.0.checked_sub(marker_reserve.0) {
-                let fit2 = fit_window(&candidates, Tokens(reduced), charge, &rules);
+                let fit2 = fit_window(&candidates, Tokens(reduced), charge);
                 if fit2.dropped > 0 || fit2.truncated > 0 {
                     fit = fit2;
                 }
