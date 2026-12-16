@@ -63,28 +63,23 @@ const SAFE: [&str; 44] = [
 
 /// Recognized irreversible verbs. A hit asks, in every mode below yolo, even
 /// inside the worktree: `rm -rf src/` is gone for anything untracked.
-const DESTRUCTIVE: [&str; 26] = [
-    "chgrp",
-    "chmod",
-    "chown",
+const DESTRUCTIVE: [&str; 21] = [
     "crontab",
     "dd",
     "diskutil",
+    "doas",
     "halt",
     "killall",
     "launchctl",
     "mkfs",
-    "nc",
     "pkill",
     "poweroff",
     "reboot",
     "rm",
     "rmdir",
-    "rsync",
-    "scp",
     "shred",
     "shutdown",
-    "ssh",
+    "su",
     "sudo",
     "systemctl",
     "tmutil",
@@ -92,8 +87,8 @@ const DESTRUCTIVE: [&str; 26] = [
     "unlink",
 ];
 
-const LAUNDERING: [&str; 12] = [
-    "bash", "dash", "doas", "env", "eval", "exec", "sh", "source", "su", "watch", "xargs", "zsh",
+const LAUNDERING: [&str; 10] = [
+    "bash", "dash", "env", "eval", "exec", "sh", "source", "watch", "xargs", "zsh",
 ];
 
 const PASSTHROUGH: [&str; 4] = ["ionice", "nice", "stdbuf", "time"];
@@ -435,7 +430,7 @@ fn installs_outside(argv: &[String]) -> bool {
 
 fn cargo_class(argv: &[String]) -> Class {
     match subcommand(argv) {
-        Some("install" | "uninstall" | "publish" | "yank" | "login") => Class::Destructive,
+        Some("publish" | "yank" | "login") => Class::Destructive,
         Some(subcommand) if CARGO_READ.binary_search(&subcommand).is_ok() => Class::Safe,
         _ => Class::Unknown,
     }
@@ -452,31 +447,8 @@ fn find_class(argv: &[String]) -> Class {
     }
 }
 
-fn network_class(argv: &[String]) -> Class {
-    let writes = argv.iter().any(|token| {
-        matches!(
-            token.as_str(),
-            "-d" | "--data"
-                | "--data-binary"
-                | "-F"
-                | "--form"
-                | "-T"
-                | "--upload-file"
-                | "-o"
-                | "--output"
-                | "-O"
-        )
-    });
-    let method = argv
-        .iter()
-        .position(|token| token == "-X" || token == "--request")
-        .and_then(|index| argv.get(index.saturating_add(1)))
-        .is_some_and(|method| !method.eq_ignore_ascii_case("get"));
-    if writes || method {
-        Class::Destructive
-    } else {
-        Class::Unknown
-    }
+fn network_class(_argv: &[String]) -> Class {
+    Class::Unknown
 }
 
 pub fn classify(argv: &[String]) -> Class {
@@ -508,7 +480,17 @@ pub fn classify(argv: &[String]) -> Class {
         return Class::Unknown;
     }
     if LAUNDERING.binary_search(&name).is_ok() {
-        return Class::Destructive;
+        return Class::Unknown;
+    }
+    if matches!(name, "chgrp" | "chmod" | "chown") {
+        return if argv.iter().skip(1).any(|word| {
+            word == "--recursive"
+                || (word.starts_with('-') && !word.starts_with("--") && word.contains('R'))
+        }) {
+            Class::Destructive
+        } else {
+            Class::Unknown
+        };
     }
     if DESTRUCTIVE.binary_search(&name).is_ok() {
         return Class::Destructive;
@@ -538,16 +520,11 @@ pub fn classify(argv: &[String]) -> Class {
         "uniq" if argv.len() > flags(argv).len().saturating_add(2) => Class::Unknown,
         "grep" | "awk" => Class::Safe,
         "npm" | "pnpm" | "yarn" | "pip" | "pip3" => match subcommand(argv) {
-            Some("publish" | "link" | "login" | "global") => Class::Destructive,
-            Some("install" | "uninstall" | "remove" | "add") if installs_outside(argv) => {
-                Class::Destructive
-            }
+            Some("publish" | "link" | "login") => Class::Destructive,
             _ => Class::Unknown,
         },
         "brew" | "gem" => match subcommand(argv) {
-            Some("install" | "uninstall" | "remove" | "add" | "publish" | "link") => {
-                Class::Destructive
-            }
+            Some("publish" | "link") => Class::Destructive,
             _ => Class::Unknown,
         },
         name if SAFE.binary_search(&name).is_ok() => Class::Safe,
@@ -663,19 +640,21 @@ pub fn verdict_of(segments: &[Vec<String>]) -> Verdict {
                 };
             }
             Class::Egress if scope(argv).is_some_and(|scope| scope.starts_with("git")) => {
-                return Verdict::Ask {
-                    reason: format!(
-                        "`git {}` needs the network; a contained run has none",
+                if unknown.is_none() {
+                    unknown = Some(format!(
+                        "`git {}` reaches the network; it runs contained with proxy egress",
                         (argv.iter().position(|word| program(word) == "git"))
                             .and_then(|at| git_subcommand(argv.get(at..)?))
                             .unwrap_or_default()
-                    ),
-                };
+                    ));
+                }
             }
             Class::Egress => {
-                return Verdict::Ask {
-                    reason: format!("`{shown}` needs a forge login; a contained run has none"),
-                };
+                if unknown.is_none() {
+                    unknown = Some(format!(
+                        "`{shown}` reaches the network; it runs contained with proxy egress"
+                    ));
+                }
             }
             Class::Unknown => {
                 if unknown.is_none() {

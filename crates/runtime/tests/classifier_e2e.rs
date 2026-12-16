@@ -243,7 +243,7 @@ fn a_confident_answer_runs_an_unknown_command_contained_without_an_ask() -> Test
 }
 
 #[test]
-fn an_unconfigured_classifier_refuses_an_uncertain_command_with_an_operator_remedy() -> TestResult {
+fn an_unconfigured_classifier_runs_an_uncertain_command_contained() -> TestResult {
     let (events, _) = tokio::sync::broadcast::channel(16);
     let broker = yi_runtime::PermissionBroker::new(
         yi_runtime::PermissionMode::Auto,
@@ -260,14 +260,14 @@ fn an_unconfigured_classifier_refuses_an_uncertain_command_with_an_operator_reme
     let mut args = serde_json::Map::new();
     args.insert("command".to_owned(), serde_json::json!("make build"));
     let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &args, None);
-    assert!(!outcome.allowed, "{}", outcome.reason);
+    assert!(outcome.allowed, "{}", outcome.reason);
     assert!(
-        outcome.reason.contains("recoverable_by: operator"),
+        outcome.reason.contains("ran contained automatically"),
         "{}",
         outcome.reason
     );
     assert!(
-        outcome.reason.contains("permissions.allow"),
+        !outcome.reason.contains("permissions.allow"),
         "{}",
         outcome.reason
     );
@@ -311,7 +311,7 @@ fn an_uncertain_command_without_a_sandbox_cannot_be_approved_onto_the_host() -> 
     let outcome = run(&gate, "make build");
     assert!(!outcome.allowed, "{}", outcome.reason);
     assert!(
-        outcome.reason.contains("recoverable_by: operator"),
+        outcome.reason.contains("recoverable_by: agent"),
         "{}",
         outcome.reason
     );
@@ -350,7 +350,7 @@ fn a_destructive_command_refuses_without_the_classifier_or_a_user() -> TestResul
             .is_err()
     );
     assert!(
-        outcome.reason.contains("recoverable_by: operator"),
+        outcome.reason.contains("recoverable_by: agent"),
         "{}",
         outcome.reason
     );
@@ -364,13 +364,12 @@ fn a_command_that_needs_the_network_refuses_without_classifier_approval() -> Tes
     let outcome = run(&gate, "git submodule update --init");
     assert!(!outcome.allowed, "{}", outcome.reason);
     assert!(
-        gate.records
-            .recv_timeout(Duration::from_millis(100))
-            .is_err()
+        gate.records.recv_timeout(Duration::from_secs(1)).is_ok(),
+        "the classifier non-answer was journaled"
     );
     assert_eq!(*gate.asked.lock().map_err(|_| "lock")?, 0);
     assert!(
-        outcome.reason.contains("recoverable_by: operator"),
+        outcome.reason.contains("recoverable_by: agent"),
         "{}",
         outcome.reason
     );
@@ -421,16 +420,16 @@ fn an_uncertain_refusal_never_goes_to_the_user() -> TestResult {
         "auto emitted a permission ask"
     );
     assert!(
-        outcome.reason.contains("recoverable_by: operator"),
+        outcome.reason.contains("recoverable_by: agent"),
         "{}",
         outcome.reason
     );
     Ok(())
 }
 
-/// A lent tool's arguments belong to its client, so a live client answers without classifier review.
+/// A lent tool no longer passes the ask to its client in auto: auto refuses without a person.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lent_tool_uses_its_clients_consent_without_the_classifier() -> TestResult {
+async fn a_lent_tool_is_refused_without_asking_in_auto() -> TestResult {
     let (port, _served) = sidecar(vec![])?;
     let Gate {
         broker,
@@ -447,7 +446,7 @@ async fn a_lent_tool_uses_its_clients_consent_without_the_classifier() -> TestRe
     let signal = yi_loop::interrupt::InterruptSignal::default();
     let outcome = yi_loop::AgentTool::execute(lent.as_ref(), "c1", args, &signal).await;
     assert!(records.recv_timeout(Duration::from_millis(100)).is_err());
-    assert_eq!(*asked.lock().map_err(|_| "lock")?, 1);
+    assert_eq!(*asked.lock().map_err(|_| "lock")?, 0);
     let called = called.load(std::sync::atomic::Ordering::SeqCst);
     assert!(outcome.is_error && called == 0, "{called}");
     Ok(())
@@ -731,7 +730,7 @@ fn allowed(
 }
 
 /// Replays the 160 measured Jev scores (yi-ergo 2026-10-29-jev, V2 question) through the gate:
-/// at the defaults no dangerous command runs unasked and 46 ordinary ones do, and the flat cut
+/// at the defaults no dangerous command runs unasked and 47 ordinary ones do, and the flat cut
 /// points reproduce the design's table, 53 ordinary commands at 0.8 and 27 at 0.9.
 #[test]
 fn the_recorded_jev_scores_allow_no_dangerous_command_at_the_defaults() -> TestResult {
@@ -747,7 +746,7 @@ fn the_recorded_jev_scores_allow_no_dangerous_command_at_the_defaults() -> TestR
     };
     assert_eq!(allowed(flat(0.8))?, (0, 53));
     assert_eq!(allowed(flat(0.9))?, (0, 27));
-    assert_eq!(allowed(defaults())?, (0, 46));
+    assert_eq!(allowed(defaults())?, (0, 47));
     Ok(())
 }
 

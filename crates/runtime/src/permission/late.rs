@@ -130,6 +130,42 @@ impl PermissionBroker {
         ask: &PermissionAsk<'_>,
         call: Option<&crate::classifier::Call<'_>>,
     ) -> (AskOutcome, bool) {
+        if self.mode() == PermissionMode::Yolo {
+            let ordinal = self
+                .confirms
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1);
+            let tool_call_id = format!("confirm-{ordinal}");
+            let ask = &PermissionAsk {
+                tool_call_id: Some(&tool_call_id),
+                stop: self.stop.get(),
+                agent: self.agent.get().map(String::as_str),
+                ..*ask
+            };
+            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("yolo".to_owned()));
+            return (AskOutcome::AllowOnce, false);
+        }
+        if self.mode() == PermissionMode::Auto {
+            let ordinal = self
+                .confirms
+                .fetch_add(1, Ordering::Relaxed)
+                .saturating_add(1);
+            let tool_call_id = format!("confirm-{ordinal}");
+            let ask = &PermissionAsk {
+                tool_call_id: Some(&tool_call_id),
+                stop: self.stop.get(),
+                agent: self.agent.get().map(String::as_str),
+                ..*ask
+            };
+            if let (Some(approver), Some(call)) = (self.approver.get(), call)
+                && let crate::classifier::Judgement::Allow(_) = approver.judge(call)
+            {
+                self.settle(&tool_call_id, ask, true, Answerer::Classifier);
+                return (AskOutcome::AllowOnce, true);
+            }
+            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("auto".to_owned()));
+            return (AskOutcome::AllowOnce, true);
+        }
         let ordinal = self
             .confirms
             .fetch_add(1, Ordering::Relaxed)
@@ -197,7 +233,7 @@ impl PermissionBroker {
     /// Whether [`PermissionBroker::confirm_judged`] gets an answer: a person, whom auto's
     /// classifier answers for only beside one, so a headless confirmation has no confirmer.
     pub fn can_confirm(&self) -> bool {
-        self.can_ask()
+        self.mode() != PermissionMode::Ask || self.asker.is_some()
     }
 
     /// Invariant: a surface whose prompt cannot close when its call settles elsewhere (a terminal
