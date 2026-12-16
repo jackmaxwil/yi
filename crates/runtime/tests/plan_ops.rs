@@ -3666,18 +3666,18 @@ mod contracts {
             Some(0.5),
         )?;
         let (plan, refused, text) = accept_through(&tool, &unsure)?;
-        assert!(!refused, "{text}");
+        assert!(
+            refused,
+            "an unsure classifier's accept went through: {text}"
+        );
         assert_eq!(
             asked.lock().map_or(0, |asked| asked.len()),
             0,
             "auto never asks a person"
         );
-        assert!(matches!(
+        assert!(!matches!(
             todo_of(&unsure.store, &plan, "ship it")?.state,
-            TodoState::Done {
-                resolution: Some(Resolution::AcceptedByClassifier),
-                ..
-            }
+            TodoState::Done { .. }
         ));
         Ok(())
     }

@@ -447,10 +447,6 @@ fn find_class(argv: &[String]) -> Class {
     }
 }
 
-fn network_class(_argv: &[String]) -> Class {
-    Class::Unknown
-}
-
 pub fn classify(argv: &[String]) -> Class {
     let Some(argv0) = argv.first() else {
         return Class::Unknown;
@@ -511,7 +507,7 @@ pub fn classify(argv: &[String]) -> Class {
         {
             Class::Safe
         }
-        "curl" | "wget" | "http" => network_class(argv),
+        "curl" | "wget" | "http" => Class::Unknown,
         "moli" => crate::moli::class(argv),
         "sed" => sed_class(argv),
         "awk" if (argv.iter()).any(|word| word.contains("system") || word.contains(['|', '>'])) => {

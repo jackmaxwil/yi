@@ -1,5 +1,5 @@
 ---
-raise: crate cli +3, crate permission +35, crate runtime +104, tests +179
+raise: crate cli +3, crate permission +31, crate runtime +81, tests +201
 decision: yolo runs unconfined with no prompts and an open network | the requested yolo contract: everything is run and network calls are allowed | revert the yolo branches in decide.rs, permission.rs, late.rs, egress.rs, kernel.rs and main.rs
 decision: auto runs unproven commands contained without a classifier and never asks a person | truly automatic mode with containment replacing proof and no false-positive asks | revert auto.rs, safety.rs, catastrophic.rs and the confirmation gates
 ledger~: permission modes/rules/holds, deterministic auto | `--yolo` runs without prompts but inside the sandbox, refusing what the sandbox would have to ask about | `--yolo` runs without prompts, outside any sandbox, with the network open, and only the catastrophic denylist refuses

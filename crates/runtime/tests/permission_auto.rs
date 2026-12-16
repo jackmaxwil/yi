@@ -182,3 +182,25 @@ fn yolo_never_asks_and_runs_mixed_network_commands_uncontained() -> TestResult {
     }
     Ok(())
 }
+
+/// Auto with no classifier refuses a confirmation and never asks the person.
+#[test]
+fn auto_refuses_an_unjudged_confirmation_without_asking() {
+    let asker: yi_runtime::Asker =
+        Arc::new(|_ask: &yi_runtime::PermissionAsk<'_>| yi_runtime::AskOutcome::AllowOnce);
+    let (events, _heard) = tokio::sync::broadcast::channel(16);
+    let cwd = PathBuf::from("/tmp");
+    let broker = PermissionBroker::new(PermissionMode::Auto, cwd, Vec::new(), Some(asker), events);
+    let ask = yi_runtime::PermissionAsk {
+        title: "plan",
+        description: "accept the plan",
+        patch: None,
+        changes: &[],
+        grants: &[],
+        tool_call_id: None,
+        stop: None,
+        agent: None,
+    };
+    let (outcome, _classified) = broker.confirm_judged(&ask, None);
+    assert_eq!(outcome, yi_runtime::AskOutcome::Reject);
+}

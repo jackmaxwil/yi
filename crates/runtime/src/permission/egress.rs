@@ -242,18 +242,7 @@ impl PermissionBroker {
 fn public_domain(domain: &Domain) -> bool {
     let name = domain.as_str();
     if let Ok(ip) = name.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(ip) => {
-                !(ip.is_loopback()
-                    || ip.is_private()
-                    || ip.is_link_local()
-                    || ip.is_unspecified()
-                    || ip.is_multicast())
-            }
-            std::net::IpAddr::V6(ip) => {
-                !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast())
-            }
-        };
+        return crate::egress::public_address(ip);
     }
     let lowered = name.trim_end_matches('.').to_ascii_lowercase();
     lowered.contains('.')

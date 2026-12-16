@@ -130,42 +130,6 @@ impl PermissionBroker {
         ask: &PermissionAsk<'_>,
         call: Option<&crate::classifier::Call<'_>>,
     ) -> (AskOutcome, bool) {
-        if self.mode() == PermissionMode::Yolo {
-            let ordinal = self
-                .confirms
-                .fetch_add(1, Ordering::Relaxed)
-                .saturating_add(1);
-            let tool_call_id = format!("confirm-{ordinal}");
-            let ask = &PermissionAsk {
-                tool_call_id: Some(&tool_call_id),
-                stop: self.stop.get(),
-                agent: self.agent.get().map(String::as_str),
-                ..*ask
-            };
-            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("yolo".to_owned()));
-            return (AskOutcome::AllowOnce, false);
-        }
-        if self.mode() == PermissionMode::Auto {
-            let ordinal = self
-                .confirms
-                .fetch_add(1, Ordering::Relaxed)
-                .saturating_add(1);
-            let tool_call_id = format!("confirm-{ordinal}");
-            let ask = &PermissionAsk {
-                tool_call_id: Some(&tool_call_id),
-                stop: self.stop.get(),
-                agent: self.agent.get().map(String::as_str),
-                ..*ask
-            };
-            if let (Some(approver), Some(call)) = (self.approver.get(), call)
-                && let crate::classifier::Judgement::Allow(_) = approver.judge(call)
-            {
-                self.settle(&tool_call_id, ask, true, Answerer::Classifier);
-                return (AskOutcome::AllowOnce, true);
-            }
-            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("auto".to_owned()));
-            return (AskOutcome::AllowOnce, true);
-        }
         let ordinal = self
             .confirms
             .fetch_add(1, Ordering::Relaxed)
@@ -178,6 +142,30 @@ impl PermissionBroker {
             agent: self.agent.get().map(String::as_str),
             ..*ask
         };
+        if self.mode() == PermissionMode::Yolo {
+            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("yolo".to_owned()));
+            return (AskOutcome::AllowOnce, false);
+        }
+        if self.mode() == PermissionMode::Auto {
+            if let (Some(approver), Some(call)) = (self.approver.get(), call) {
+                let allowed =
+                    matches!(approver.judge(call), crate::classifier::Judgement::Allow(_));
+                self.settle(&tool_call_id, ask, allowed, Answerer::Classifier);
+                let outcome = if allowed {
+                    AskOutcome::AllowOnce
+                } else {
+                    AskOutcome::Reject
+                };
+                return (outcome, true);
+            }
+            self.journal_decision(
+                &tool_call_id,
+                ask,
+                false,
+                Answerer::Other("auto".to_owned()),
+            );
+            return (AskOutcome::Reject, true);
+        }
         let _ = self.events.send(AgentEvent::PermissionRequested {
             tool_call_id: tool_call_id.clone(),
             title: ask.title.to_owned(),
