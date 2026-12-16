@@ -874,7 +874,6 @@ impl Compactor {
         } else {
             self.summarize_fitted(
                 messages,
-                model,
                 summarizer,
                 warm,
                 loop_request,
