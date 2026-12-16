@@ -353,7 +353,6 @@ fn join_within(mut threads: Vec<JoinHandle<Option<()>>>, grace: Duration) -> usi
     }
 }
 
-
 /// Puts each shared feed's rows on the daemon when its table changed, at most once per
 /// `FEED_PUT_EVERY_MS`, the daemon's own limit; a change inside it is put when the wait ends.
 pub fn share(win: &Win, tx: &mut rune::Tx) {
@@ -380,7 +379,8 @@ pub fn share(win: &Win, tx: &mut rune::Tx) {
             continue;
         };
         let sent = client.asker().notify(FEED_PUT, feed_put(feed, table));
-        run.shared.insert(feed, (sent.is_ok().then_some(table.version()), now));
+        run.shared
+            .insert(feed, (sent.is_ok().then_some(table.version()), now));
     }
 }
 
@@ -845,10 +845,8 @@ mod tests {
                     let mut lines = BufReader::new(stream).lines();
                     let hello = lines.next()?.ok()?;
                     let id = hello.split("\"id\":").nth(1)?.split([',', '}']).next()?;
-                    let agent =
-                        r#"{"protocolVersion":2,"agentInfo":{"name":"yi","version":"0"}}"#;
-                    writeln!(writer, r#"{{"jsonrpc":"2.0","id":{id},"result":{agent}}}"#)
-                        .ok()?;
+                    let agent = r#"{"protocolVersion":2,"agentInfo":{"name":"yi","version":"0"}}"#;
+                    writeln!(writer, r#"{{"jsonrpc":"2.0","id":{id},"result":{agent}}}"#).ok()?;
                     for line in lines.map_while(Result::ok) {
                         if line.contains(FEED_PUT) {
                             puts.send(line).ok();
