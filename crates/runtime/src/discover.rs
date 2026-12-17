@@ -54,7 +54,7 @@ enum Discovery {
 
 /// OpenRouter's model list omits routing variants (`:exacto`, `:nitro`): one takes its base's entry.
 pub fn resolve_model(provider: &str, id: &str) -> Option<Model> {
-    resolve_in(Catalog::shared(), provider, id).or_else(|| {
+    resolve_in(&Catalog::shared(), provider, id).or_else(|| {
         let Some(Ok(models)) = cached(provider) else {
             return None;
         };
@@ -171,7 +171,7 @@ pub fn pickable_models(current: &Model) -> Vec<Model> {
 
 /// The bundled catalog plus whatever discovery already cached; no provider is contacted.
 fn cached_models() -> Vec<Model> {
-    let mut models = Catalog::shared().models();
+    let mut models = Catalog::shared_cached().models();
     for id in dynamic_provider_ids() {
         if let Some(Ok(discovered)) = cached(id) {
             models.extend(discovered.iter().cloned());

@@ -389,11 +389,7 @@ impl StreamFn for ArmedStream<'_> {
 
 /// Per-turn output cap on the OpenAI-style paths: a model's catalog ceiling (131k on flash) let
 /// one reasoning turn run to the limit with no tool call and end the trial.
-pub const OUTPUT_CEILING: u64 = 32_768;
-
-pub fn output_cap(model: &Model) -> u64 {
-    model.max_tokens.min(OUTPUT_CEILING)
-}
+pub use yi_context::{OUTPUT_CEILING, output_cap};
 
 impl ProviderStream {
     fn stream_with(

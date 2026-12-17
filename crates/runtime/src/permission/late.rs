@@ -142,6 +142,30 @@ impl PermissionBroker {
             agent: self.agent.get().map(String::as_str),
             ..*ask
         };
+        if self.mode() == PermissionMode::Yolo {
+            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("yolo".to_owned()));
+            return (AskOutcome::AllowOnce, false);
+        }
+        if self.mode() == PermissionMode::Auto {
+            if let (Some(approver), Some(call)) = (self.approver.get(), call) {
+                let allowed =
+                    matches!(approver.judge(call), crate::classifier::Judgement::Allow(_));
+                self.settle(&tool_call_id, ask, allowed, Answerer::Classifier);
+                let outcome = if allowed {
+                    AskOutcome::AllowOnce
+                } else {
+                    AskOutcome::Reject
+                };
+                return (outcome, true);
+            }
+            self.journal_decision(
+                &tool_call_id,
+                ask,
+                false,
+                Answerer::Other("auto".to_owned()),
+            );
+            return (AskOutcome::Reject, true);
+        }
         let _ = self.events.send(AgentEvent::PermissionRequested {
             tool_call_id: tool_call_id.clone(),
             title: ask.title.to_owned(),
@@ -197,7 +221,7 @@ impl PermissionBroker {
     /// Whether [`PermissionBroker::confirm_judged`] gets an answer: a person, whom auto's
     /// classifier answers for only beside one, so a headless confirmation has no confirmer.
     pub fn can_confirm(&self) -> bool {
-        self.can_ask()
+        self.mode() != PermissionMode::Ask || self.asker.is_some()
     }
 
     /// Invariant: a surface whose prompt cannot close when its call settles elsewhere (a terminal
