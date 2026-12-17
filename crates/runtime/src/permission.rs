@@ -265,7 +265,7 @@ impl PermissionBroker {
     }
 
     pub fn unattended(&self) -> bool {
-        self.unattended
+        self.unattended || self.mode() != PermissionMode::Ask
     }
 
     pub fn with_sandbox(mut self, sandbox: Option<yi_tools::Sandbox>) -> Self {
@@ -331,11 +331,6 @@ impl PermissionBroker {
             reason,
             containment: Containment::Uncontained,
         };
-        if self.mode() == PermissionMode::Yolo {
-            return Ok(outside(format!(
-                "{reason}; yolo runs it uncontained with the network open"
-            )));
-        }
         let Some(command) = command.filter(|_| self.sandbox.is_some()) else {
             return Ok(outside(reason));
         };
@@ -433,10 +428,17 @@ impl PermissionBroker {
             },
             None => base.clone(),
         };
-        let mut profile = self.scoped(profile, cwd)?;
+        let mut profile = if self.mode() != PermissionMode::Yolo {
+            self.scoped(profile, cwd)?
+        } else {
+            profile
+        };
+        profile.network = yi_permission::network_policy(self.mode());
         profile.writable.extend_from_slice(widen);
-        wall.clone().everywhere(None).fence(&mut profile)?;
-        narrow_loopback(&mut profile, wall);
+        if self.mode() != PermissionMode::Yolo {
+            wall.clone().everywhere(None).fence(&mut profile)?;
+            narrow_loopback(&mut profile, wall);
+        }
         Ok(Some(profile))
     }
 
@@ -465,10 +467,17 @@ impl PermissionBroker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-
-    /// A switch re-attaches the mode slot: the model is told the new policy.
     pub fn set_mode_and_fragment(&self, mode: PermissionMode, session: &crate::AgentSession) {
+        let previous = self.mode();
         self.set_mode(mode);
+        if previous != mode
+            && let Some(service) = session.kernel_service()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                service.kill().await;
+            });
+        }
         if let Some(host) = session.extensions()
             && let Ok(mut host) = host.lock()
         {
@@ -478,7 +487,6 @@ impl PermissionBroker {
             );
         }
     }
-
     pub fn set_mode(&self, mode: PermissionMode) {
         *self
             .mode
@@ -570,7 +578,9 @@ impl PermissionBroker {
         } else {
             None
         };
-        if let Some(outcome) = self.host_recipe(command) {
+        if self.mode() == PermissionMode::Ask
+            && let Some(outcome) = self.host_recipe(command)
+        {
             return outcome;
         }
         let cwd_text = self.cwd.to_string_lossy().into_owned();
@@ -638,19 +648,19 @@ impl PermissionBroker {
             &active_holds,
             &self.context,
         );
-        let decision = self.forge_gate(command, decision);
-        // The session pass is the exact command an "always" kept, never a scope (review of #933).
-        let passed = session_rules.decision_for(rule_kind, &canonical) == Some(RuleDecision::Allow);
+        let decision = if self.mode() == PermissionMode::Ask {
+            self.forge_gate(command, decision)
+        } else {
+            decision
+        };
+        let passed = self.mode() == PermissionMode::Ask
+            && session_rules.decision_for(rule_kind, &canonical) == Some(RuleDecision::Allow);
         drop(session_rules);
         let refusal = self.retried_refusal(command);
-        if let Some(refused) = self.walled_retry(command, refusal.as_ref()) {
-            return match self.mode() {
-                PermissionMode::Auto => self.auto_agent(
-                    refused,
-                    "Work inside the session wall and do not retry the refused path.",
-                ),
-                PermissionMode::Ask | PermissionMode::Yolo => self.denied(refused),
-            };
+        if self.mode() != PermissionMode::Yolo
+            && let Some(refused) = self.walled_retry(command, refusal.as_ref())
+        {
+            return self.denied(refused);
         }
         let mut split = None;
         if self.mode() == PermissionMode::Yolo {
@@ -673,23 +683,24 @@ impl PermissionBroker {
             };
         }
         let (title, description, _reviewable, _reason) = match decision {
+            Decision::Allow { reason } if self.mode() == PermissionMode::Auto => {
+                match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
+                    Ok(outcome) => return outcome,
+                    Err(reason) => {
+                        return self.refusal(
+                            reason,
+                            yi_permission::RecoverableBy::Agent,
+                            "Split host-needed and ordinary segments into separate calls, or keep the write under the working tree.".to_owned(),
+                        );
+                    }
+                }
+            }
             Decision::Allow { reason } => {
                 split = (command.and_then(|command| leaves_sandbox(command, &self.context)))
                     .filter(|(_, every)| !every)
                     .map(|(why, _)| why);
                 match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
                     Ok(outcome) => return outcome,
-                    Err(reason) if self.mode() == PermissionMode::Auto => {
-                        let remedy = match split {
-                            Some(_) => {
-                                "Split host-needed and ordinary segments into separate calls."
-                            }
-                            None => {
-                                "Move the refused write under the working tree or tmp, then retry once."
-                            }
-                        };
-                        return self.auto_agent(reason, remedy);
-                    }
                     Err(reason) => (
                         format!("{tool_name} requires permission"),
                         format!("{reason}: {display}"),
@@ -704,22 +715,7 @@ impl PermissionBroker {
                 remedy,
             } => return self.refusal(reason, recoverable_by, remedy),
             Decision::Contain { reason } if self.mode() == PermissionMode::Auto => {
-                return self.auto_uncertain(
-                    reason,
-                    tool_call_id,
-                    command,
-                    &display,
-                    &canonical,
-                    refusal.as_ref(),
-                );
-            }
-            Decision::Ask { description, .. }
-                if self.mode() == PermissionMode::Auto && (!lent || self.asker.is_none()) =>
-            {
-                return self.auto_agent(
-                    description,
-                    "This call cannot run in auto mode; pick an allowed alternative.",
-                );
+                return self.auto_uncertain(reason);
             }
             Decision::Contain { reason } => (
                 format!("{tool_name} requires permission"),
@@ -883,14 +879,6 @@ impl PermissionBroker {
             set.pop_front();
         }
         set.push_back(canonical.to_owned());
-    }
-
-    fn answered(&self, canonical: &str) -> bool {
-        self.refused
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|known| known == canonical)
     }
 
     fn run_ask(

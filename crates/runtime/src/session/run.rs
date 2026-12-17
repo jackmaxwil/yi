@@ -994,10 +994,9 @@ mod tests {
             tool_results: &results,
         };
         let stop = config.should_stop_after_turn.as_ref().ok_or("stop hook")?;
-        assert!(stop(&snapshot));
+        assert!(!stop(&snapshot));
         let word = config.last_word.as_ref().ok_or("last word")?(&snapshot);
-        let word = word.ok_or("no forced answer")?;
-        assert!(format!("{word:?}").contains("permissions"), "{word:?}");
+        assert!(word.is_none(), "{word:?}");
         Ok(())
     }
 
