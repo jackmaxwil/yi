@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE as MERGE_COMMAND};
 use yd_core::feed::{
     ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FOLDERS, FeedEvent, FeedStatus, LSP,
     REMOTE, REPORT, SourceCmd, VMS, WEB,
@@ -34,7 +34,8 @@ use yd_core::row::{Row, Value as Cell};
 use yd_core::wire::client::{Answer, Asker, Pending, by_test};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{
-    BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, PTY_OPEN, READ,
+    BRANCH_DIFF, BranchDiff, COMMITS, CommitsResult, FoldersResult, MERGE, MergeResult, PTY_OPEN,
+    READ, REVERT_HUNK,
 };
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 use yd_sources::git::commits::{self, Commits, of_host};
@@ -280,10 +281,12 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
 }
 
 /// The session's changes against its base, the working tree's edits in them, as `git` sends
-/// them; read when the folder moves and on `Refresh`. Nothing is put back from here.
+/// them; read when the folder moves and on `Refresh`. A hunk is put back and the checkout merged
+/// by the host's own verbs.
 pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let (mut root, mut mirror) = (None, Mirror::default());
     let mut commits = Commits::default();
+    let mut said = Said::default();
     while let Ok(first) = cmds.recv() {
         let mut read = false;
         for ask in std::iter::once(first).chain(cmds.try_iter()) {
@@ -292,6 +295,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                     if moved(&mut root, folder) {
                         mirror.clear(&out)?;
                         commits = Commits::default();
+                        said = Said::default();
                         read = true;
                     }
                 }
@@ -317,11 +321,32 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                     }
                     read = true;
                 }
-                SourceCmd::Revert { .. } => {
-                    failed(
-                        &out,
-                        "a hunk is put back on the host itself: this client only reads its changes",
-                    )?;
+                SourceCmd::Revert { file, hunk } => {
+                    let (Some(path), Some(session)) = (file.to_str(), host.session()) else {
+                        continue;
+                    };
+                    let asked = json!({"path": path, "hunk": hunk});
+                    match host.call(&session, REVERT_HUNK, asked) {
+                        Ok(_) => read = true,
+                        Err(why) => refused(host, &out, &why)?,
+                    }
+                }
+                SourceCmd::Run(run) if run.command == MERGE_COMMAND => {
+                    let Some(session) = host.session() else {
+                        continue;
+                    };
+                    said.done = said.done.saturating_add(1);
+                    match host.call(&session, MERGE, json!({"dry": false})) {
+                        Ok(answer) => {
+                            said.words = serde_json::from_value::<Option<MergeResult>>(answer)
+                                .ok()
+                                .flatten()
+                                .and_then(|result| result.said)
+                                .unwrap_or_default();
+                            read = true;
+                        }
+                        Err(why) => refused(host, &out, &why)?,
+                    }
                 }
                 _ => {}
             }
@@ -333,6 +358,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
                 Ok(Some(answer)) => {
                     let mut rows = diff::rows(root, &answer);
+                    rows.extend(merge_row(host, &session, &said));
                     rows.extend(listed(host, &session, &commits));
                     mirror.publish(&out, rows)?;
                 }
@@ -346,6 +372,39 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// What the phone asked the host's `_yi/merge` to do: how many times and the host's words of the
+/// last, as the Changes pane reads them off the `merge` row.
+#[derive(Default)]
+struct Said {
+    done: u32,
+    words: String,
+}
+
+/// What merging this checkout's branch into its project folder would take, from the host's dry
+/// `_yi/merge`: the plan the pane's button reads, or why not; none where the folder is no Yi
+/// checkout.
+fn merge_row(host: &Host, session: &ThreadId, said: &Said) -> Option<Row> {
+    let answer = host.call(session, MERGE, json!({"dry": true})).ok()?;
+    let result = serde_json::from_value::<Option<MergeResult>>(answer).ok()??;
+    let row = Row::new("merge")
+        .text("said", said.words.as_str())
+        .text("done", said.done.to_string());
+    match (result.plan, result.refused) {
+        (Some(plan), _) => Some(
+            row.text("branch", plan.branch)
+                .text("base", plan.base)
+                .text("home", plan.home)
+                .text("commits", plan.commits.to_string())
+                .text("files", plan.files.to_string()),
+        ),
+        (None, Some(why)) if !why.contains("is not a Yi checkout's branch") => Some(
+            row.text("refused", why)
+                .text("uncommitted", if result.uncommitted { "1" } else { "0" }),
+        ),
+        _ => None,
+    }
 }
 
 /// The folder's commits, the pages asked for, as the host's `_yi/commits` lists them; none from

@@ -202,6 +202,14 @@ pub(super) fn rows(root: &Path, diff: &BranchDiff) -> Vec<Row> {
         Some((head, last)) if last.starts_with("[…") => (head, Some(last)),
         _ => (patch, None),
     };
+    let loose = diff.untracked_patch.as_deref().map(|untracked| {
+        // The host ends a patch cut at its cap with its own `[…]` row, which is no file's diff.
+        let untracked = match untracked.trim_end_matches('\n').rsplit_once('\n') {
+            Some((head, last)) if last.starts_with("[…") => head,
+            _ => untracked,
+        };
+        blocks(untracked)
+    });
     let mut blocks = blocks(patch);
     let listed = match (&diff.numstat_z, &diff.name_status_z) {
         (Some(numstat), Some(status)) => nul(numstat, status),
@@ -235,6 +243,21 @@ pub(super) fn rows(root: &Path, diff: &BranchDiff) -> Vec<Row> {
                 .text("patch", cut(patch)),
         );
     }
+    for (name, (_, chunk)) in loose.unwrap_or_default() {
+        let added = chunk
+            .lines()
+            .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
+            .count() as u64;
+        total.0 = total.0.saturating_add(added);
+        rows.push(
+            Row::new(["change:", &name].concat())
+                .text("path", &name)
+                .text("status", "A")
+                .text("added", added.to_string())
+                .text("removed", "0")
+                .text("patch", cut(chunk)),
+        );
+    }
     let project = root.file_name().and_then(|name| name.to_str());
     let mut repo = Row::new("repo")
         .text("project", project.unwrap_or_default())
@@ -256,9 +279,12 @@ fn holds(diff: &BranchDiff, cut: Option<String>) -> String {
         true => "with uncommitted edits",
         false => "committed changes only",
     };
+    let shown = diff.untracked_patch.is_some();
     let untracked = match (diff.untracked as u64, diff.untracked_cut) {
         (0, false) => None,
         (0, true) => Some("untracked files not counted".to_owned()),
+        (n, true) if shown => Some(format!("at least {n} untracked {} shown", noun(n))),
+        (n, false) if shown => Some(format!("{n} untracked {} shown", noun(n))),
         (n, true) => Some(format!("at least {n} untracked {} not shown", noun(n))),
         (n, false) => Some(format!("{n} untracked {} not shown", noun(n))),
     };
