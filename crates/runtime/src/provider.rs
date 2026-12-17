@@ -321,7 +321,7 @@ fn openai_extra(
 }
 
 fn codex_metadata_effort(model: &Model, effort: Effort) -> String {
-    if effort == Effort::default() {
+    if effort == Effort::Off {
         return yi_ai::codex_models::default_reasoning_effort(&model.id)
             .unwrap_or("")
             .to_owned();
@@ -851,6 +851,16 @@ impl FauxTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_metadata_reports_the_effort_the_body_sends() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut model = resolve_model("openai-codex", "gpt-5.5").ok_or("no gpt-5.5")?;
+        model.id = "gpt-6.1-sol".to_owned();
+        model.thinking_level_map = None;
+        assert_eq!(codex_metadata_effort(&model, Effort::Medium), "medium");
+        Ok(())
+    }
 
     #[test]
     fn the_output_cap_clamps_the_catalog_never_raises_it() -> Result<(), Box<dyn std::error::Error>>

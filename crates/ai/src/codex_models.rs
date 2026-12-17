@@ -1,33 +1,24 @@
-use std::sync::OnceLock;
-
-use serde_json::{Map, Value};
-
-struct Catalog {
-    models: Map<String, Value>,
-}
-
-static CATALOG: OnceLock<Catalog> = OnceLock::new();
-
-fn catalog() -> &'static Catalog {
-    CATALOG.get_or_init(|| {
-        let parsed: Value = serde_json::from_str(include_str!("../data/codex-reasoning.json"))
-            .unwrap_or(Value::Null);
-        let models = parsed
-            .get("models")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        Catalog { models }
-    })
-}
+const DEFAULT_REASONING_EFFORT: &[(&str, &str)] = &[
+    ("codex-auto-review", "medium"),
+    ("gpt-5.6-luna", "medium"),
+    ("gpt-5.6-sol", "low"),
+    ("gpt-5.6-terra", "medium"),
+    ("gpt-6-astra", "medium"),
+    ("gpt-6-luna", "medium"),
+    ("gpt-6-sol", "medium"),
+    ("gpt-6.1-sol", "low"),
+    ("gpt-6.1-terra", "low"),
+    ("gpt-6.2-astra", "low"),
+    ("gpt-6.2-sol", "low"),
+    ("gpt-6.3-astra", "medium"),
+    ("gpt-reserve", "medium"),
+];
 
 pub fn default_reasoning_effort(model_id: &str) -> Option<&'static str> {
-    let catalog: &'static Catalog = catalog();
-    catalog
-        .models
-        .get(model_id)
-        .and_then(|model| model.get("defaultReasoningEffort"))
-        .and_then(Value::as_str)
+    DEFAULT_REASONING_EFFORT
+        .iter()
+        .find(|(id, _)| *id == model_id)
+        .map(|(_, effort)| *effort)
 }
 
 #[cfg(test)]
