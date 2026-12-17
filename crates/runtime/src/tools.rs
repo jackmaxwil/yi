@@ -702,7 +702,7 @@ impl ToolAdapter {
                     let preview = gate_tool.preview(&gate_args, &gate_cwd);
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
-                    let (name, kind) = (gate_tool.name(), gate_tool.kind());
+                    let (name, kind) = (gate_tool.name(), gate_tool.kind_for(&gate_args));
                     let irreversible = gate_tool.irreversible(&gate_args);
                     let lent = gate_tool.lent();
                     let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
