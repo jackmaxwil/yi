@@ -153,11 +153,8 @@ pub fn warm_routes() {
 /// Every `provider/id` a settings read may offer: the catalog's models whose provider has a key,
 /// plus whatever discovery already cached. It never sends HTTP: the settings pane has a deadline.
 pub fn usable_routes() -> Vec<String> {
-    let usable = crate::subagent::models::usable_models(
-        cached_models(),
-        None,
-        yi_ai::auth::has_credential,
-    );
+    let usable =
+        crate::subagent::models::usable_models(cached_models(), None, yi_ai::auth::has_credential);
     usable.iter().map(Model::route).collect()
 }
 

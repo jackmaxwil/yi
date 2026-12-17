@@ -15,8 +15,7 @@ pub(crate) fn attach(session: &AgentSession, wiring: &RuntimeWiring) {
                 .and_then(yi_permission::HoldPattern::new);
             // NoClip never asks, so an advisor Hold must degrade to a delivered
             // Warn instead of sitting in the broker where the mode ignores it.
-            let Some(pattern) = pattern.filter(|_| broker.can_ask() && !broker.is_noclip())
-            else {
+            let Some(pattern) = pattern.filter(|_| broker.can_ask() && !broker.is_noclip()) else {
                 return false;
             };
             broker.insert_hold(yi_permission::Hold {
