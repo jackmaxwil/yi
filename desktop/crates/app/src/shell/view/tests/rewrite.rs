@@ -44,10 +44,31 @@ fn return_rewrites_the_draft_return_again_sends_it_and_esc_puts_the_words_back()
         marker(&runtime)
     );
     strike(&mut runtime, Key::Text("fix it".into()), Mods::default());
+    {
+        let lines = lines.borrow();
+        let picked: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains(r#""method":"_yi/rewrite_length""#))
+            .collect();
+        let [line] = picked.as_slice() else {
+            return Err(format!("one length pick, not {lines:?}").into());
+        };
+        assert!(
+            line.contains(r#""length":"long""#),
+            "the pick reaches the server: {line}"
+        );
+        assert!(
+            line.contains(r#""sessionId""#),
+            "the length pick names the thread: {line}"
+        );
+    }
     strike(&mut runtime, Key::Enter, Mods::default());
     let line = {
         let lines = lines.borrow();
-        let asked: Vec<&String> = lines.iter().filter(|l| l.contains("_yi/rewrite")).collect();
+        let asked: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains(r#""method":"_yi/rewrite""#))
+            .collect();
         let [line] = asked.as_slice() else {
             return Err(format!("one rewrite, not {lines:?}").into());
         };
@@ -57,10 +78,6 @@ fn return_rewrites_the_draft_return_again_sends_it_and_esc_puts_the_words_back()
         );
         (*line).clone()
     };
-    assert!(
-        line.contains(r#""draft":"fix it","length":"long""#),
-        "{line}"
-    );
     assert!(
         marker(&runtime)?.contains("improving"),
         "{:?}",

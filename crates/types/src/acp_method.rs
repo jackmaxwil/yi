@@ -921,6 +921,25 @@ pub struct AcpHostReleaseParams {
     pub extra: Map<String, Value>,
 }
 
+/// The composer's chosen rewrite length, set live on the session and saved as the config default.
+pub const REWRITE_LENGTH_METHOD: &str = "_yi/rewrite_length";
+
+/// `_yi/rewrite_length` params; a missing or unknown `length` is refused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpRewriteLengthParams {
+    #[serde(default, deserialize_with = "text")]
+    pub session_id: String,
+    #[serde(
+        default,
+        deserialize_with = "length",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub length: Option<crate::config::RewriteLength>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A far client's read of one address, served by the resolver the agent's own `read` uses.
 pub const READ_METHOD: &str = "_yi/read";
 

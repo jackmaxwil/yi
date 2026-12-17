@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use serde_json::Value;
-use yi_types::acp_method::AcpRewriteParams;
+use yi_types::acp_method::{AcpRewriteLengthParams, AcpRewriteParams};
 
 use crate::{AcpState, INVALID_PARAMS, respond};
 
@@ -9,7 +11,33 @@ impl AcpState {
         session_id: &str,
     ) -> Option<yi_types::config::RewriteLength> {
         let handle = self.sessions.get(session_id)?;
-        handle.session.rewriter().map(|rewriter| rewriter.start())
+        handle.session.rewriter().map(|rewriter| rewriter.length())
+    }
+
+    pub(crate) fn set_rewrite_length(
+        &mut self,
+        params: &Value,
+    ) -> Option<Result<Value, (i64, String)>> {
+        let asked: AcpRewriteLengthParams = crate::method::parse(params);
+        if let Ok(id) = Self::session_id(params) {
+            self.ensure_loaded(&id);
+        }
+        let (handle, id) = match self.session(params) {
+            Ok(found) => found,
+            Err(error) => return Some(Err(error)),
+        };
+        let Some(length) = asked.length else {
+            return Some(Err((
+                INVALID_PARAMS,
+                "length is short, medium or long".to_owned(),
+            )));
+        };
+        let session = Arc::clone(&handle.session);
+        if let Err(why) = yi_runtime::rewrite::remember_length(&session, &self.home, length) {
+            return Some(Err((crate::INTERNAL_ERROR, why)));
+        }
+        self.emit_config(&id);
+        Some(Ok(serde_json::json!({"length": length})))
     }
 }
 

@@ -304,7 +304,7 @@ impl App {
             }
             Some((_, crate::render::Hit::Improve(pane, position))) => {
                 self.pending_close = None;
-                return self.pick_rewrite(pane, position);
+                return self.pick_rewrite(outbound, pane, position);
             }
             Some((_, crate::render::Hit::FilesRefresh)) => {
                 if let Some(files) = &mut self.state.files {

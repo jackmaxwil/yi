@@ -737,6 +737,9 @@ impl App {
             Command::Rewrite { ask, length, draft } => {
                 self.send_rewrite(outbound, session, (ask, length, draft));
             }
+            Command::RewriteLength(length) => {
+                self.send_rewrite_length(outbound, session, length);
+            }
             Command::Suggest { ask } => self.send_suggest(outbound, session, ask),
             Command::Slash(line) => self.send_request(
                 outbound,
