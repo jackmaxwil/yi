@@ -131,13 +131,15 @@ impl SubagentHost {
     }
 
     pub(crate) fn schedule_deadline(&self, deadline_ms: Option<u64>) {
-        let Some(ends) = deadline_ms else {
-            return;
-        };
-        let left = ends.saturating_sub(self.lease_now());
+        if let Some(ends) = deadline_ms {
+            self.arm_timer(ends.saturating_sub(self.lease_now()));
+        }
+    }
+
+    fn arm_timer(&self, ms: u64) {
         let timer = self.grant.lock().ok().and_then(|grant| grant.timer.clone());
         if let Some(timer) = timer {
-            timer(Duration::from_millis(left));
+            timer(Duration::from_millis(ms));
         }
     }
 
@@ -302,10 +304,7 @@ impl SubagentHost {
         }
         let cancel = Draft::of(Kind::Cancel, reason);
         let mut reply = self.route_mail(PARENT_NAME, &name, &cancel)?;
-        let timer = self.grant.lock().ok().and_then(|grant| grant.timer.clone());
-        if let Some(timer) = timer {
-            timer(Duration::from_millis(grace_ms));
-        }
+        self.arm_timer(grace_ms);
         reply.insert("revoked".to_owned(), Value::String(name));
         reply.insert("grace_ms".to_owned(), Value::from(grace_ms));
         Ok(reply)
@@ -341,6 +340,11 @@ impl SubagentHost {
             if record.deadline_hit {
                 return Err(format!(
                     "child \"{target}\" has already reached its deadline"
+                ));
+            }
+            if record.session.past_last_word() {
+                return Err(format!(
+                    "child \"{target}\" is writing its final answer and cannot be extended"
                 ));
             }
             let Some(previous) = record.lease.deadline_ms else {

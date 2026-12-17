@@ -186,6 +186,10 @@ impl super::AgentSession {
         Ok(())
     }
 
+    pub(crate) fn past_last_word(&self) -> bool {
+        self.shared.last_word_due() || self.shared.winding_down()
+    }
+
     pub fn set_turn_cap(&self, turns: u32) {
         self.restore_turn_cap(Some(turns));
     }

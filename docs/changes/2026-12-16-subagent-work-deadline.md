@@ -1,7 +1,7 @@
 ---
 issue: Closes #3113
-growth: +372 reuse the lease deadline, cleanup reserve and stop grace; no parallel deadline path added, and the new hard stop and extension paths were kept to one verb and one record
-raise: crate acp +6, crate runtime +325, crate types +41, tests +352
+growth: +380 reuse the lease deadline, cleanup reserve and stop grace; no parallel deadline path added, and the new hard stop and extension paths were kept to one verb and one record
+raise: crate acp +6, crate runtime +333, crate types +41, tests +352
 decision: A child's work deadline is an inherited absolute lease clock with no fixed role default, a 60 s minimum for an inherited window, a protected final-answer reserve, a hard stop at expiry, and a parent-only rlm.extend bounded by the parent's remaining clock; the 30 s stop grace and cleanup reserve stay separate | the 30 s values in the lease read as a work deadline and a parent near its clock can silently lease a child no useful time, while a forced last word can overrun the lease | delete lease_extended, rlm.extend, the inherited minimum and the child deadline timer, and restore the old reserve formula
 ledger~: kernel + ipython + rlm() subagents | children admitted under a lease, a wall and the family cap | children admitted under a lease, a wall and the family cap, with a child work deadline inherited from the parent's remaining clock (60 s minimum, 30 s cleanup reserve), a protected final-answer reserve, a hard stop at expiry and a parent-only rlm.extend within the parent's remaining clock
 cut: none crates/acp/src/host.rs
