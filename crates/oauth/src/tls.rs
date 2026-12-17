@@ -20,7 +20,7 @@ pub fn client_config(roots: RootCertStore) -> Result<ClientConfig, String> {
 
 pub fn agent() -> ureq::AgentBuilder {
     let _ = ureq::rustls::crypto::CryptoProvider::install_default(provider().as_ref().clone());
-    ureq::AgentBuilder::new().try_proxy_from_env(false)
+    ureq::AgentBuilder::new().try_proxy_from_env(true)
 }
 pub fn negotiated_group(config: Arc<ClientConfig>, host: &str) -> Result<String, String> {
     let host = host.strip_prefix("https://").unwrap_or(host);
