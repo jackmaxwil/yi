@@ -9,6 +9,11 @@ use serde_json::Value;
 
 #[path = "../../../types/tests/support/loopback.rs"]
 mod loopback;
+#[allow(
+    unused_imports,
+    reason = "not every test binary parses a JSON request body"
+)]
+pub use loopback::json_body;
 use loopback::read_request;
 
 pub type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -16,7 +21,7 @@ pub type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub type Seen = Arc<Mutex<Vec<String>>>;
 
 /// Answers each request with the next scripted reply and closes; past the script the port
-/// refuses. A request is recorded as its request line and form body; a string body goes raw.
+/// refuses. A request is recorded as raw bytes before the response is sent.
 pub fn serve(script: Vec<(u16, Value)>) -> Res<(u16, Seen)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -31,10 +36,8 @@ pub fn serve(script: Vec<(u16, Value)>) -> Res<(u16, Seen)> {
             let mut reader = BufReader::new(stream);
             let request = read_request(&mut reader);
             let mut stream = reader.into_inner();
-            let line = request.lines().next().unwrap_or_default();
-            let form = request.rsplit("\r\n").next().unwrap_or_default();
             if let Ok(mut log) = log.lock() {
-                log.push(format!("{line}\n{form}"));
+                log.push(request);
             }
             let body = match body {
                 Value::String(raw) => raw,
