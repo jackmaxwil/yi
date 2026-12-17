@@ -396,8 +396,10 @@ fn wire_plan_request(
     if let Some(deadline) = session.deadline()
         && let Some(ends) = deadline.started.checked_add(deadline.total)
     {
-        verifier = verifier.with_deadline(ends);
+        let handle = std::sync::Arc::new(std::sync::Mutex::new(Some(ends)));
+        verifier = verifier.with_deadline_handle(std::sync::Arc::clone(&handle));
         host.set_deadline(Some(ends));
+        host.set_verify_deadline(Some(handle));
     }
     engine = engine.with_verifier(verifier);
     // The staging and verification checkouts come from the lane pool, split with the host's

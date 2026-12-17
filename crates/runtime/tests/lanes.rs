@@ -1735,6 +1735,7 @@ mod accept {
                 budget: None,
                 wall: None,
                 parent_close: None,
+                deadline_s: None,
                 extra: serde_json::Map::new(),
             },
             accept: Check::Command("true".to_owned()),

@@ -25,7 +25,7 @@ It is for heavy, large-scale work, and the decision is yours. A supervisor costs
 
 ## The brief
 
-Say what the area is, what must be true when it is done, and which check judges it. Put the user's own words in the `partition` as `user://<n>`, never your paraphrase. `tokens` and `deadline_s` are its lease, and its rows' children draw on it.
+Say what the area is, what must be true when it is done, and which check judges it. Put the user's own words in the `partition` as `user://<n>`, never your paraphrase. `tokens` and `deadline_s` are its lease, and its rows' children draw on it. Omitted `deadline_s` inherits your remaining clock less 30 s cleanup, with a 60 s minimum. No parent deadline and no `deadline_s` means no deadline. Extend a live local child with `await rlm.extend(name, by_s=...)` within your remaining clock.
 
 ## What comes back
 

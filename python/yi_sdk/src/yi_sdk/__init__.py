@@ -543,6 +543,10 @@ class Session:
         """Take a running child's lease back: it is sent a cancel and has `grace_s` to stop."""
         return self._pipe.run(self._core.revoke(target, grace_s, reason))
 
+    def extend(self, target, *, by_s):
+        """Extend a live local child's work deadline by `by_s` seconds within this session's clock."""
+        return self._pipe.run(self._core.extend(target, by_s))
+
     def find_models(self, query="", limit=8):
         return self._pipe.run(self._core.find_models(query, limit))
 

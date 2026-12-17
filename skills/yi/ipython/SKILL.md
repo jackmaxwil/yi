@@ -104,6 +104,17 @@ the same; a changed file asks again. It never covers a reader with tools, which 
 `ValueError` (it could look past its brief), an answer that failed its schema, or another session.
 
 ## Reading a child's brief report
+## A child's work deadline
+
+`rlm.run` draws `deadline_s` from this session's clock. Omitted, the child inherits this
+session's remaining time less 30 s kept for cleanup, and an inherited window under 60 s is
+refused with both numbers. An explicit `deadline_s` may be shorter. With no parent deadline and
+no `deadline_s` the child has no deadline. The 30 s `revoke` and `parent_close` value is stop
+grace, not a work deadline. A child at its deadline gets a protected final-answer turn and is
+then hard-stopped as failed with class `deadline`. Extend a live local child with
+`await rlm.extend(name, by_s=...)` within this session's remaining clock; a remote child
+refuses it.
+
 
 When a child ends, its finish notice and the `brief` key of its `result` say what the child's own
 calls show about the brief you wrote:

@@ -105,6 +105,7 @@ Pass `deny_write` on the acceptance instrument so a child reports a
 mismatch instead of editing the standard.
 
     h = await rlm.run(brief, role='root', isolation='worktree')
+    # SpawnSpec.deadline_s forwards an explicit work deadline to the row's child.
     await rlm.wait(120)
     r = await h.result(timeout=420)
 

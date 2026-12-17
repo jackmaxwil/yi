@@ -349,6 +349,9 @@ class Session:
     async def revoke(self, target, *, grace_s=30, reason=""):
         return await self.pipe.run(self._core.revoke(target, grace_s, reason))
 
+    async def extend(self, target, *, by_s):
+        return await self.pipe.run(self._core.extend(target, by_s))
+
     async def find_models(self, query="", limit=8):
         return await self.pipe.run(self._core.find_models(query, limit))
 

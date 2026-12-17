@@ -132,7 +132,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
 
 fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
     use yi_types::host_verb::{
-        HostAgents, HostDeleteReply, HostInterruptReply, HostModels, HostReceipts,
+        HostAgents, HostDeleteReply, HostExtendReply, HostInterruptReply, HostModels, HostReceipts,
         HostReceiveReply, HostRequestReply, HostResultReply, HostRevokeReply, HostSpawnReply,
         HostStatusReply, HostSubagents, HostWaitReply,
     };
@@ -170,6 +170,7 @@ fn host_replies(file: &str) -> Result<usize, Box<dyn Error>> {
             Some("rlm.interrupt") => through::<HostInterruptReply>,
             Some("rlm.delete_subagent") => through::<HostDeleteReply>,
             Some("rlm.revoke") => through::<HostRevokeReply>,
+            Some("rlm.extend") => through::<HostExtendReply>,
             Some("rlm.find_models") => through::<HostModels>,
             Some("agent_message.send") => through::<HostReceipts>,
             Some("agent_message.request") => through::<HostRequestReply>,

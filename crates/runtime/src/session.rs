@@ -116,7 +116,7 @@ struct Shared {
     tasks: Mutex<Option<Arc<crate::task::TaskStore>>>,
     spec: Mutex<Option<Arc<crate::spec::SpecStore>>>,
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
-    deadline: OnceLock<Deadline>,
+    deadline: Mutex<Option<Deadline>>,
     turn_cap: Mutex<Option<u32>>,
     lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
@@ -275,7 +275,7 @@ impl AgentSession {
                 projection_dirty: Mutex::new(false),
                 projection_calls: Mutex::new(std::collections::HashMap::new()),
                 waits: Mutex::new(None),
-                deadline: OnceLock::new(),
+                deadline: Mutex::new(None),
                 turn_cap: Mutex::new(None),
                 lease: Mutex::default(),
                 shape: OnceLock::new(),
@@ -374,7 +374,7 @@ impl AgentSession {
     }
 
     pub(crate) fn deadline(&self) -> Option<Deadline> {
-        self.shared.deadline.get().copied()
+        self.shared.deadline.lock().ok().and_then(|slot| *slot)
     }
 
     pub fn reuse(&self) -> yi_types::model::Reuse {

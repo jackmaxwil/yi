@@ -2,11 +2,32 @@
 
 use std::fmt;
 
+use crate::plan::ids::AgentId;
+use crate::url::{Durability, Scheme, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 pub const DIGEST_PREFIX: &str = "sha256:";
+
+/// Invariant: a terminal record may not name a referent that dies before it — never a live
+/// agent, and a kernel variable only in the plan owner's own namespace.
+pub fn terminal_durability(url: &Url, owner: &AgentId) -> Durability {
+    match url.scheme() {
+        Scheme::Agent => Durability::Ephemeral,
+        Scheme::Kernel => match url.path().split_once('/') {
+            Some((agent, _)) if agent != owner.as_str() => Durability::Ephemeral,
+            Some(_) | None => Durability::Durable,
+        },
+        Scheme::Local
+        | Scheme::Plan
+        | Scheme::History
+        | Scheme::Checkpoint
+        | Scheme::Mcp
+        | Scheme::User
+        | Scheme::External(_) => Durability::Durable,
+    }
+}
 
 /// A journal line chained on digests: `sha256(prev ‖ canonical(record without "digest"))`, one
 /// canonical JSON line per record; the plan journal and the memory journal both chain this way.

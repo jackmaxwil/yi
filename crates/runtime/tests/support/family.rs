@@ -296,6 +296,23 @@ impl Family {
             .collect()
     }
 
+    pub fn extensions(&self) -> Vec<yi_types::lease::LeaseExtension> {
+        let query = yi_session::EntryQuery {
+            custom_type: Some("lease_extended".to_owned()),
+            order: yi_session::EntryOrder::OldestFirst,
+            ..yi_session::EntryQuery::default()
+        };
+        yi_session::lock_session(&self.store)
+            .find_entries(&query)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                yi_types::entry::Entry::Custom { data, .. } => serde_json::from_value(data?).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn state_of(&self, name: &str) -> Option<String> {
         let status = self.host.status();
         let members = status["members"].as_array()?;

@@ -62,6 +62,8 @@ pub(crate) struct ChildRecord {
     pub(crate) phase: crate::family::Phase,
     pub(crate) lease: yi_types::lease::Lease,
     pub(crate) parent_close: yi_types::lease::ParentClose,
+    pub(crate) deadline_hit: bool,
+    pub(crate) remote: bool,
     pub(crate) activity: ChildActivity,
     /// Where this incarnation's own turns start in the kept transcript: 0 for every child but
     /// a respawned service, whose predecessor's turns were billed to the lease that ended.
@@ -219,7 +221,8 @@ pub struct SubagentHost {
     /// verification reserve so both shares are counted over one pool (section 7.6).
     pub(crate) capacity: Arc<crate::plan::capacity::Capacity>,
     /// The run's end (D177): every settle, merge and discard of a lane is bounded by it.
-    deadline: Mutex<Option<std::time::Instant>>,
+    pub(crate) deadline: Mutex<Option<std::time::Instant>>,
+    pub(crate) verify_deadline: Mutex<Option<Arc<std::sync::Mutex<Option<std::time::Instant>>>>>,
     pub(crate) children: Mutex<Children>,
     /// Invariant: a reap pin names `history://<child>`, and a child's file lives
     /// under a `sub-*` directory no session repo scans, so it is kept by name here.
@@ -300,6 +303,7 @@ impl SubagentHost {
             capacity: crate::plan::capacity::Capacity::for_slots(options.lane_slots),
             options,
             deadline: Mutex::new(None),
+            verify_deadline: Mutex::new(None),
             children: Mutex::new(Children::default()),
             reaped: trail::Kept::default(),
             mail: Mutex::default(),
@@ -340,17 +344,6 @@ impl SubagentHost {
 
     pub fn capacity(&self) -> Arc<crate::plan::capacity::Capacity> {
         Arc::clone(&self.capacity)
-    }
-
-    /// The run's end, read by every lane settle this host runs (D177).
-    pub fn set_deadline(&self, ends: Option<std::time::Instant>) {
-        if let Ok(mut slot) = self.deadline.lock() {
-            *slot = ends;
-        }
-    }
-
-    pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.deadline.lock().ok().and_then(|slot| *slot)
     }
 
     pub(crate) fn checker(&self) -> crate::goal::Checker {
@@ -512,7 +505,9 @@ impl SubagentHost {
         let session_name =
             requested_name.unwrap_or_else(|| build::default_session_name(&prompt, &child_id));
         let (reserved, lease) = self.reserve(&session_name, &ask, &standing)?;
+        let deadline_ms = lease.deadline_ms;
         let placement = remote::place(self, dest, &kwargs, &session_name, &lease, &cast.2)?;
+        let remote_child = placement.is_some();
         let stagger = reader::share(self, &kwargs, seed.as_ref(), &mut cast);
         if let Isolation::Container(image) = &isolation {
             crate::node::placeable(&self.options.home, image)?;
@@ -570,6 +565,8 @@ impl SubagentHost {
                     exit: None,
                     phase: crate::family::Phase::Queued,
                     lease,
+                    deadline_hit: false,
+                    remote: remote_child,
                     parent_close: ask.parent_close,
                     activity: ChildActivity::Waiting,
                     billed_from: 0,
@@ -598,6 +595,7 @@ impl SubagentHost {
             spawn_dir.keep();
         }
         drop(reserved);
+        self.schedule_deadline(deadline_ms);
         self.watch(child_id.clone(), &session);
         let host = Arc::clone(self);
         let task_child_id = child_id.clone();

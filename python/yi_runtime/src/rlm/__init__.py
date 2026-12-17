@@ -637,10 +637,13 @@ async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     login; ``tokens``, ``deadline_s`` and this session's scope hold there, and ``fork``, ``tree``,
     ``carry`` and ``check`` are refused with it. ``host="local"`` is this machine.
     ``deadline_s`` and ``tokens`` are the child's lease, drawn from this session's own: an
-    ask past what is left here is refused with both numbers, never clamped, and a ``tokens``
-    cap stops the child after the reply that crosses it, reading ``failed`` with
-    ``class: "lease_spent"``. ``parent_close``
-    is ``"terminate"`` (default, 30 s grace) or ``"request_cancel"``; work is kept either way.
+    ask past what is left here is refused with both numbers, never clamped. With no
+    ``deadline_s`` the child inherits this session's remaining deadline less 30 s kept for
+    cleanup, and an inherited window under 60 s is refused. An explicit ``deadline_s`` may be
+    shorter. With no parent deadline and no ``deadline_s`` the child has no deadline. A
+    ``tokens`` cap stops the child after the reply that crosses it, reading ``failed`` with
+    ``class: "lease_spent"``. ``parent_close`` is ``"terminate"`` (default, 30 s stop grace) or
+    ``"request_cancel"``; stop grace is not a work deadline and work is kept either way.
     A bare call makes a question-child (``role="reader"``, the default; ``role="root"`` is a
     full child with this session's prompt and tools): a short reader prompt instead of this session's,
     ``tools`` from ``["read", "grep"]`` (both by default, ``[]`` for one request), at most
@@ -1321,6 +1324,20 @@ async def revoke(
     """
     payload = {"target": _worktree_target(target), "grace_ms": int(grace_s * 1000), "reason": reason}
     return await host_request("rlm.revoke", payload)
+
+
+@_public
+async def extend(target: "str | RLMSubagent", *, by_s: float) -> dict[str, Any]:
+    """Extend a live local child's work deadline by ``by_s`` seconds.
+
+    The extension is bounded by this session's own remaining clock less the cleanup reserve.
+    A child with no deadline, a child that has ended or passed its deadline, and a remote child
+    are refused.
+    """
+    if by_s <= 0:
+        raise ValueError("by_s must be positive")
+    payload = {"target": _worktree_target(target), "by_ms": int(by_s * 1000)}
+    return await host_request("rlm.extend", payload)
 
 
 @_public

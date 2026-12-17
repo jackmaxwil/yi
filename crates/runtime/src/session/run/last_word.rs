@@ -33,7 +33,12 @@ pub(super) fn wire_last_word(
     let word_flag = Arc::clone(&capped_word);
     config.last_word = Some(Box::new(move |_| {
         let cancelled = clock.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        let out_of_time = clock.deadline.get().is_some_and(|at| at.winding_down());
+        let out_of_time = clock
+            .deadline
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .is_some_and(|at| at.winding_down());
         let out_of_time = out_of_time || clock.last_word_due();
         let refused = refused_word
             .as_ref()

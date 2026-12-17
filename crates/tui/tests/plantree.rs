@@ -50,6 +50,7 @@ fn delegated(label: &str) -> Result<Todo, Box<dyn Error>> {
             budget: None,
             wall: None,
             parent_close: None,
+            deadline_s: None,
             extra: serde_json::Map::new(),
         },
         accept: Check::Command("just check".to_owned()),

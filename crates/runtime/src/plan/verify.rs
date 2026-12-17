@@ -2,6 +2,7 @@
 //! item, aggregated by section 6.2; the done path (`done.rs`) owns the token and the journal.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -118,7 +119,7 @@ fn read_schema(
 pub struct Verifier {
     timeout_ms: u64,
     /// The session's own clock (D177): a verification never outlives the run it belongs to.
-    deadline: Option<Instant>,
+    deadline: Option<Arc<Mutex<Option<Instant>>>>,
     checker: crate::goal::Checker,
     refusal_cap: u32,
 }
@@ -186,8 +187,12 @@ impl Verifier {
     }
 
     pub fn with_deadline(self, at: Instant) -> Self {
+        self.with_deadline_handle(Arc::new(Mutex::new(Some(at))))
+    }
+
+    pub fn with_deadline_handle(self, deadline: Arc<Mutex<Option<Instant>>>) -> Self {
         Self {
-            deadline: Some(at),
+            deadline: Some(deadline),
             ..self
         }
     }
@@ -204,6 +209,8 @@ impl Verifier {
     /// The session deadline the verifier was built with, so a settle can read the same clock.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+            .as_ref()
+            .and_then(|deadline| deadline.lock().ok().and_then(|at| *at))
     }
 
     /// Run every item under one whole-verification deadline and each item's own, then
@@ -215,7 +222,7 @@ impl Verifier {
         snapshot: &Snapshot<'_>,
     ) -> Verdict {
         let started = Instant::now();
-        let whole = self.deadline.map_or_else(
+        let whole = self.deadline().map_or_else(
             || deadline_after(started, self.timeout_ms),
             |at| deadline_after(started, self.timeout_ms).min(at),
         );

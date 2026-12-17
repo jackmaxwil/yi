@@ -608,6 +608,26 @@ class HostRevokeReply:
 
 
 @dataclass(frozen=True)
+class HostExtendPayload:
+    target: object = None
+    by_ms: object = None
+    extra: object = None
+    WIRE = {'target': ('target', 'String'), 'by_ms': ('by_ms', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
+class HostExtendReply:
+    extended: object = None
+    previous_deadline_ms: object = None
+    deadline_ms: object = None
+    by_ms: object = None
+    extra: object = None
+    WIRE = {'extended': ('extended', 'String'), 'previous_deadline_ms': ('previous_deadline_ms', 'u64'), 'deadline_ms': ('deadline_ms', 'u64'), 'by_ms': ('by_ms', 'u64'), 'extra': ('extra', 'Map<String, Value>')}
+    __getitem__ = _key
+
+
+@dataclass(frozen=True)
 class HostModel:
     provider: object = None
     id: object = None
@@ -1037,4 +1057,4 @@ class Entry:
     VARIANTS = {'message': Message, 'model_change': ModelChange, 'thinking_level_change': ThinkingLevelChange, 'active_tools_change': ActiveToolsChange, 'compaction': Compaction, 'branch_summary': BranchSummary, 'custom': Custom}
 
 
-SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat, 'HostWorktreeMerge': HostWorktreeMerge, 'HostChangedFile': HostChangedFile, 'HostWorktreeDiscard': HostWorktreeDiscard, 'Entry': Entry}
+SHAPES = {'AgentEvent': AgentEvent, 'AssistantMessageEvent': AssistantMessageEvent, 'ToolResult': ToolResult, 'Wait': Wait, 'RunEnd': RunEnd, 'AgentMessage': AgentMessage, 'Content': Content, 'Usage': Usage, 'Cost': Cost, 'StopReason': StopReason, 'ChildUpdate': ChildUpdate, 'ChildStatus': ChildStatus, 'AcpTurn': AcpTurn, 'CheckLine': CheckLine, 'SessionStats': SessionStats, 'HostSpawnReply': HostSpawnReply, 'HostWaitReply': HostWaitReply, 'HostResultReply': HostResultReply, 'HostMember': HostMember, 'HostSubagent': HostSubagent, 'HostInterruptReply': HostInterruptReply, 'HostDeleteReply': HostDeleteReply, 'HostReceipt': HostReceipt, 'HostRevokeReply': HostRevokeReply, 'HostExtendPayload': HostExtendPayload, 'HostExtendReply': HostExtendReply, 'HostModel': HostModel, 'HostReceipts': HostReceipts, 'HostRequestReply': HostRequestReply, 'HostAgent': HostAgent, 'HostReceiveReply': HostReceiveReply, 'HostTreeFork': HostTreeFork, 'HostTreeDiff': HostTreeDiff, 'HostTreeMerge': HostTreeMerge, 'HostTreeDiscard': HostTreeDiscard, 'HostMemorySaved': HostMemorySaved, 'HostMemoryNote': HostMemoryNote, 'HostMemoryForgot': HostMemoryForgot, 'HostMemoryHits': HostMemoryHits, 'HostMemoryHit': HostMemoryHit, 'Envelope': Envelope, 'Job': Job, 'Goal': Goal, 'HostWatchCancelled': HostWatchCancelled, 'HostHeartbeatDeleted': HostHeartbeatDeleted, 'HostPlanReply': HostPlanReply, 'HostCompactStatus': HostCompactStatus, 'HostWatchCheck': HostWatchCheck, 'HostTreeCheck': HostTreeCheck, 'HostHeartbeat': HostHeartbeat, 'HostWorktreeMerge': HostWorktreeMerge, 'HostChangedFile': HostChangedFile, 'HostWorktreeDiscard': HostWorktreeDiscard, 'Entry': Entry}

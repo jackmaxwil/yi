@@ -4412,6 +4412,7 @@ fn write_canonical_plan(cwd: &std::path::Path, todos: &[(&str, &str)]) -> TestRe
                         budget: None,
                         wall: None,
                         parent_close: None,
+                        deadline_s: None,
                         extra: Map::new(),
                     },
                     accept: Check::Command((*check).to_owned()),
