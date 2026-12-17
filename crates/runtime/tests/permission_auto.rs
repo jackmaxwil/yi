@@ -120,3 +120,87 @@ fn no_descendant_writes_a_linked_session_store_by_its_resolved_path() -> TestRes
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// Yolo never asks an asker, even with a sandbox attached, and lets unparsed network commands run.
+#[test]
+fn yolo_never_asks_and_runs_mixed_network_commands_uncontained() -> TestResult {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let asker: yi_runtime::Asker = Arc::new(move |_ask: &yi_runtime::PermissionAsk<'_>| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        yi_runtime::AskOutcome::Reject
+    });
+    let (events, mut heard) = tokio::sync::broadcast::channel(16);
+    let cwd = PathBuf::from("/tmp");
+    let broker = PermissionBroker::new(
+        PermissionMode::Yolo,
+        cwd.clone(),
+        Vec::new(),
+        Some(asker),
+        events,
+    )
+    .with_sandbox(Some(yi_tools::Sandbox::for_workspace(
+        &cwd,
+        &cwd.join("home"),
+        None,
+    )));
+    for command in [
+        "ls ~/.yi",
+        "python3 - <<'PY'\nprint(1)\nPY",
+        "curl -sS https://example.com | head -3",
+        "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 80))\"",
+    ] {
+        let mut args = Map::new();
+        args.insert("command".to_owned(), Value::String(command.to_owned()));
+        let outcome =
+            broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &args, None);
+        assert!(outcome.allowed, "{command}: {}", outcome.reason);
+    }
+    let ask = yi_runtime::PermissionAsk {
+        title: "plan",
+        description: "accept the plan",
+        patch: None,
+        changes: &[],
+        grants: &[],
+        tool_call_id: None,
+        stop: None,
+        agent: None,
+    };
+    let (outcome, classified) = broker.confirm_judged(&ask, None);
+    assert_eq!(outcome, yi_runtime::AskOutcome::AllowOnce);
+    assert!(!classified);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    while let Ok(event) = heard.try_recv() {
+        assert!(
+            !matches!(
+                event,
+                yi_types::event::AgentEvent::PermissionRequested { .. }
+            ),
+            "yolo emitted a permission request"
+        );
+    }
+    Ok(())
+}
+
+/// Auto with no classifier refuses a confirmation and never asks the person.
+#[test]
+fn auto_refuses_an_unjudged_confirmation_without_asking() {
+    let asker: yi_runtime::Asker =
+        Arc::new(|_ask: &yi_runtime::PermissionAsk<'_>| yi_runtime::AskOutcome::AllowOnce);
+    let (events, _heard) = tokio::sync::broadcast::channel(16);
+    let cwd = PathBuf::from("/tmp");
+    let broker = PermissionBroker::new(PermissionMode::Auto, cwd, Vec::new(), Some(asker), events);
+    let ask = yi_runtime::PermissionAsk {
+        title: "plan",
+        description: "accept the plan",
+        patch: None,
+        changes: &[],
+        grants: &[],
+        tool_call_id: None,
+        stop: None,
+        agent: None,
+    };
+    let (outcome, _classified) = broker.confirm_judged(&ask, None);
+    assert_eq!(outcome, yi_runtime::AskOutcome::Reject);
+}

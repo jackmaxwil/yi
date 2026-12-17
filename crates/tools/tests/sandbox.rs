@@ -104,6 +104,10 @@ fn the_policy_denies_by_default_and_names_its_roots() -> TestResult {
             && arg.ends_with("-Djava.net.preferIPv4Stack=true")),
         "a JVM gets IPv4 sockets, which reach loopback"
     );
+    assert!(
+        args.iter().any(|arg| arg == "RUSTC_WRAPPER="),
+        "a configured rustc wrapper is disabled inside the sandbox"
+    );
 
     let own = Path::new("/home/user/.yi/kernel-connections/1-0");
     let (program, prefix) = sandbox.kernel_prefix(own, &[]);
@@ -678,6 +682,22 @@ fn a_contained_command_inherits_no_secret_variable() -> TestResult {
     assert!(
         code == 0 && contained.contains("PATH=") && leaked.is_empty() && stripped.is_empty(),
         "a contained `env` exited {code}, saw {leaked:?}, lost the settings {stripped:?}"
+    );
+    Ok(())
+}
+
+/// Incident: sccache's server needs a home cache write and a unix socket the sandbox denies.
+#[test]
+fn a_contained_command_ignores_a_rustc_wrapper() -> TestResult {
+    seatbelt()?;
+    // SAFETY: nextest runs each test in a process of its own, so no thread reads the env.
+    unsafe { std::env::set_var("RUSTC_WRAPPER", "scripts/rustc_cached.sh") };
+    let (_root, project, home) = workspace("wrapper")?;
+    let sandbox = Sandbox::for_workspace(&project, &home, None);
+    let (code, contained) = run("env", &project, Some(&sandbox))?;
+    assert!(
+        code == 0 && contained.contains("RUSTC_WRAPPER=\n"),
+        "a contained command still saw the inherited wrapper: {contained}"
     );
     Ok(())
 }

@@ -93,7 +93,9 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         tx.focus_when_shown("new-chat.composer.input", false);
         return true;
     }
-    yd_panes::chat::pane::child::carry(win, tx, command, target)
+    yd_panes::starts::carry(win, tx, command, compact::show)
+        || yd_panes::agents::pane::carry(win, tx, command, target)
+        || yd_panes::chat::pane::child::carry(win, tx, command, target)
         || yd_panes::chat::pane::moves::carry(win, tx, command, target)
         || yd_panes::chat::pane::carry(win, tx, command, target)
 }
@@ -183,10 +185,16 @@ fn word(tokens: &Tokens, key: &str, said: &str) -> El {
 }
 
 /// The row over a narrow New chat: back to the thread list. Themes are Settings'.
-fn back(hub: &Hub) -> El {
+fn back(win: &Win, hub: &Hub) -> El {
     let tokens = &hub.model.tokens;
     let list = word(tokens, "phone.back", "‹ Sessions").label("All sessions");
-    row().w_full().child(list.on_press(home))
+    row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .pr(4.0)
+        .child(list.on_press(home))
+        .child(hosts::chip(win, hub))
 }
 
 /// Whether a narrow window is on its pane, not the list or All: where a fresh one is New chat.
@@ -223,23 +231,17 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         cx.zoom(k);
         let page = col().w_full().grow(1.0).min_h(0.0);
         let page = page.child(new_chat::view::body(win, &hub, cx));
-        let head = col()
-            .w_full()
-            .child(back(&hub))
-            .child(hosts::bar(win, &hub));
+        let head = col().w_full().child(back(win, &hub));
         let head = head.children(saved(&hub));
         let page = col().w_full().h_full().child(head).child(page);
         // The bar's shell keeps the page clear of the insets, as the narrow view's panes are.
         let page = page.on_edge_drag(SwipeEdge::Left, EDGE, swiped);
-        let body = compact::shell(win, &hub, cx, None, Some(page));
+        let body = compact::shell(win, &hub, cx, None, None, Some(page));
         (body, [0.0; 4], k)
     } else if narrow {
         // The narrow view zooms its own text and keeps clear of the insets itself.
-        let note = col()
-            .w_full()
-            .child(hosts::bar(win, &hub))
-            .children(saved(&hub));
-        let body = compact::noted(win, &hub, cx, Some(note));
+        let host = Some(hosts::chip(win, &hub));
+        let body = compact::noted(win, &hub, cx, saved(&hub), host);
         (body, [0.0; 4], scale::zoom(&hub.model.tokens))
     } else {
         cx.zoom(1.0);
@@ -254,7 +256,9 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     yd_ui::a11y::focus(cx, &hub.model.tokens);
     let body = if open {
         let body = boxes::over(body, &hub, cx);
-        rune_kit::root(body, command_box::layer(win, &hub, cx))
+        let mut layer = command_box::layer(win, &hub, cx);
+        new_chat::view::folders(win, &hub, &mut layer);
+        rune_kit::root(body, layer)
     } else {
         body
     };
@@ -288,7 +292,7 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
-pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let asked = lock::poll(win, tx);
     let paired = hosts::poll(win);
     let settled = start::settle(win);
@@ -299,7 +303,9 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
     let pushed = push::poll(win, tx);
-    asked || paired || settled || drained || shown || rested || orbed || bound || pushed
+    let scripted = yd_panes::script_pane::pane::tick(win, seconds, tx);
+    let heard = asked || paired || settled || drained || shown || rested || orbed || bound;
+    heard || pushed || scripted
 }
 
 fn spec(native: bool) -> AppSpec<Win> {

@@ -150,3 +150,18 @@ panes! {
     Plugins "plugins" "Plugins" true, Settings "settings" "Settings" true, Themes "themes" "Themes" true,
     PluginKit "plugin-kit" "Plugin kit" false, Script "script" "Script" false, IPython "ipython" "IPython" false,
 }
+
+impl PaneKind {
+    /// The panels any client fills by itself, whatever its host serves: its session's wire, its
+    /// own settings and themes, and a shell, which starts on the host from any session.
+    pub const WIRED: [PaneKind; 8] = [
+        PaneKind::Chat,
+        PaneKind::Agents,
+        PaneKind::Trace,
+        PaneKind::Findings,
+        PaneKind::IPython,
+        PaneKind::Settings,
+        PaneKind::Themes,
+        PaneKind::Terminal,
+    ];
+}

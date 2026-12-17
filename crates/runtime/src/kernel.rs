@@ -190,7 +190,16 @@ impl KernelService {
     }
 
     /// The kernel's profile as this boot builds it; refused, naming why, when the fence cannot be.
+    fn yolo(&self) -> bool {
+        self.holder
+            .as_ref()
+            .is_some_and(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Yolo)
+    }
+
     pub(crate) fn profile(&self) -> Result<Option<yi_tools::Sandbox>, String> {
+        if self.yolo() {
+            return Ok(None);
+        }
         let Some(mut profile) = self.options.sandbox.clone() else {
             return Ok(None);
         };
@@ -447,7 +456,7 @@ impl KernelService {
             // A sys.path entry missing at boot is cached as absent, and the install never imports.
             let _a_failed_install_says_so = std::fs::create_dir_all(dir.join("site"));
         }
-        if wrap.is_none() && self.own_paths.is_some() {
+        if wrap.is_none() && self.own_paths.is_some() && !self.yolo() {
             return Err(crate::gate::WALLED_KERNEL_UNCONFINED.to_owned());
         }
         let snapshot = state
