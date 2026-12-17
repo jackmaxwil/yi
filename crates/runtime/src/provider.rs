@@ -321,16 +321,16 @@ fn openai_extra(
 }
 
 fn codex_metadata_effort(model: &Model, effort: Effort) -> String {
-    if effort == Effort::Off {
+    let mapped = model
+        .thinking_level_map
+        .as_ref()
+        .and_then(|map| map.get(effort.as_str()));
+    if effort == Effort::Off && (!model.reasoning || mapped == Some(&serde_json::Value::Null)) {
         return yi_ai::codex_models::default_reasoning_effort(&model.id)
             .unwrap_or("")
             .to_owned();
     }
-    model
-        .thinking_level_map
-        .as_ref()
-        .and_then(serde_json::Value::as_object)
-        .and_then(|map| map.get(effort.as_str()))
+    mapped
         .and_then(serde_json::Value::as_str)
         .map_or_else(|| effort_label(effort), str::to_owned)
 }
@@ -859,6 +859,9 @@ mod tests {
         model.id = "gpt-6.1-sol".to_owned();
         model.thinking_level_map = None;
         assert_eq!(codex_metadata_effort(&model, Effort::Medium), "medium");
+        assert_eq!(codex_metadata_effort(&model, Effort::Off), "none");
+        model.reasoning = false;
+        assert_eq!(codex_metadata_effort(&model, Effort::Off), "low");
         Ok(())
     }
 
