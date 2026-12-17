@@ -886,4 +886,9 @@ impl App {
         self.commit_cell(&Cell::Notice { text: text.into() });
         self.scheduler.request();
     }
+
+    pub fn recap(&mut self, text: impl Into<String>) {
+        self.commit_cell(&Cell::Recap { text: text.into() });
+        self.scheduler.request();
+    }
 }

@@ -78,6 +78,8 @@ pub const STEER: &str = "_yi/steer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
+/// The recap of the span since the thread's last user message: `_yi/recap`.
+pub const RECAP: &str = "_yi/recap";
 pub const FORK: &str = "_yi/fork";
 pub const REWIND: &str = "_yi/rewind";
 pub const PLAN: &str = "_yi/plan";

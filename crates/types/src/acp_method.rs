@@ -351,6 +351,17 @@ pub struct AcpSuggestResult {
     pub extra: Map<String, Value>,
 }
 
+/// `_yi/recap` result: the recap `text`, null when the span holds no work, or the `reason`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpRecapResult {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// The `text` reply of `_yi/child_answer`, `_yi/slash` and `_yi/heartbeat`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpTextResult {

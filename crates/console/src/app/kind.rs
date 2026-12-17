@@ -31,6 +31,7 @@ pub enum RequestKind {
     Shutdown,
     Rewrite(SessionId, u64),
     Suggest(SessionId, u64),
+    Recap(SessionId),
     Watch(PaneId),
     Handoff,
 }

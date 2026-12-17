@@ -369,6 +369,7 @@ impl Wire {
         }
         if unseen && up {
             self.call(request::SEEN, request::of_thread(id), at, out);
+            self.call(request::RECAP, request::of_thread(id), at, out);
         }
     }
 
