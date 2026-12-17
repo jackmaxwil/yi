@@ -1,0 +1,8 @@
+---
+raise: crate acp +13, crate runtime +22, comments +5
+decision: A `_yi/settings` read answers from the bundled catalog and the discovery cache, never from provider discovery | opening Settings on a fresh daemon drew `request timed out: Settings(PaneId(2), Read)` after the settings handler called `usable_routes()`, which probed every custom provider serially and exceeded the console's 10 s deadline; the same reply answered in about a second warm, carrying 440 routes and 47 KB | send settings back through `available_models()`
+---
+
+The settings pane has a 10 s request deadline. `usable_routes()` was calling `available_models()`, which discovers every custom provider with no declared models, serially, before the settings reply could be built. On a cold daemon with a slow provider, that is a timeout; the pane then reports `request timed out: Settings(PaneId(2), Read)`.
+
+The read now uses the bundled catalog plus whatever discovery already cached. The picker's cached path and the settings read share one helper, so neither sends HTTP from a path that has a deadline. The reply keeps the current model route, and a background pass warms discovery for the next open.
