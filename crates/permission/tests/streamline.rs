@@ -181,7 +181,7 @@ fn ask_rules_are_config_allow_scope_and_read_only() -> TestResult {
         &holds,
         &context,
     );
-    assert!(matches!(decision, Decision::Allow { .. }), "{decision:?}");
+    assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     let destructive = bash("rm -rf /");
     let decision = decide(
         &destructive,
@@ -191,7 +191,7 @@ fn ask_rules_are_config_allow_scope_and_read_only() -> TestResult {
         &holds,
         &context,
     );
-    assert!(matches!(decision, Decision::Ask { .. }), "{decision:?}");
+    assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     let targets = [PathBuf::from("/home/user/project/other/file.txt")];
     let outside = write_call(&targets, true);
     let decision = decide(

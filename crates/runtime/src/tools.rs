@@ -188,12 +188,7 @@ async fn gate_armed(
     walled: (&[PathBuf], &[PathBuf]),
     context: &ToolContext,
 ) -> Option<String> {
-    let skip_wall = broker.is_some_and(|broker| {
-        matches!(
-            broker.mode(),
-            crate::PermissionMode::Yolo | crate::PermissionMode::Auto
-        )
-    });
+    let skip_wall = broker.is_some_and(|broker| broker.mode() == crate::PermissionMode::Yolo);
     let rules = if skip_wall {
         None
     } else {
@@ -232,12 +227,9 @@ pub(crate) fn host_gate(
     let (wall, cwd) = (wiring.wall.clone(), wiring.cwd.clone());
     let roots = walled_roots(&wall, broker.as_deref());
     Arc::new(move |command: &str| {
-        let skip_wall = broker.as_deref().is_some_and(|broker| {
-            matches!(
-                broker.mode(),
-                crate::PermissionMode::Yolo | crate::PermissionMode::Auto
-            )
-        });
+        let skip_wall = broker
+            .as_deref()
+            .is_some_and(|broker| broker.mode() == crate::PermissionMode::Yolo);
         let refusing = if skip_wall {
             None
         } else {
@@ -610,10 +602,12 @@ impl ToolAdapter {
                     yi_types::event::ToolErrorKind::Denied,
                 ));
             }
-            let kind = match tool.kind_for(&args) {
+            let call_kind = tool.kind_for(&args);
+            let kind = match call_kind {
                 yi_tools::ToolKind::Write => yi_tools::ToolKind::Write,
                 _ => tool.kind(),
             };
+            let call_irreversible = tool.irreversible(&args);
             let row = match (tool.lent(), tool.user_program()) {
                 (true, _) => "lent:*",
                 (false, true) => "exec:*",
@@ -627,7 +621,7 @@ impl ToolAdapter {
             let network = yi_tools::Sandbox::confines_network();
             let walls_apply = permission
                 .as_deref()
-                .is_none_or(|broker| broker.mode() == crate::PermissionMode::Ask);
+                .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
             if let Some(denial) = walls_apply
                 .then(|| {
                     (wall.table.gate(row, tool.name(), &wall, lift))
@@ -662,17 +656,6 @@ impl ToolAdapter {
                 }
             }
             if crate::handoff::asked(tool.name(), &args) {
-                if permission.as_deref().is_some_and(|broker| {
-                    matches!(
-                        broker.mode(),
-                        crate::PermissionMode::Yolo | crate::PermissionMode::Auto
-                    )
-                }) {
-                    return refuse(yi_loop::tool::error_tool_result_kind(
-                        "hand-off is unavailable in yolo and auto modes; run the command with plain bash",
-                        yi_types::event::ToolErrorKind::Denied,
-                    ));
-                }
                 let session = session_id.clone().unwrap_or_default();
                 let handed = tokio::task::spawn_blocking(move || {
                     crate::handoff::hand(handoff.as_deref(), &args, &context, session)
@@ -702,8 +685,8 @@ impl ToolAdapter {
                     let preview = gate_tool.preview(&gate_args, &gate_cwd);
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
-                    let (name, kind) = (gate_tool.name(), gate_tool.kind_for(&gate_args));
-                    let irreversible = gate_tool.irreversible(&gate_args);
+                    let (name, kind) = (gate_tool.name(), call_kind);
+                    let irreversible = call_irreversible;
                     let lent = gate_tool.lent();
                     let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
                     gate_broker.judge_call(call, &gate_args, preview.as_deref())
@@ -752,7 +735,7 @@ impl ToolAdapter {
                 .is_some_and(|path| path.starts_with("yi://"));
             let walls_apply = permission
                 .as_deref()
-                .is_none_or(|broker| broker.mode() == crate::PermissionMode::Ask);
+                .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
             if let Some(denial) = walls_apply
                 .then(|| walled_root_refusal(&command, &walled_roots, &spared, &context.cwd))
                 .flatten()

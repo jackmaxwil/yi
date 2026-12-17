@@ -9,15 +9,7 @@ impl PermissionBroker {
         false
     }
 
-    pub(super) fn auto_uncertain(
-        &self,
-        reason: String,
-        _tool_call_id: &str,
-        _command: Option<&str>,
-        _display: &str,
-        _canonical: &str,
-        _refusal: Option<&yi_tools::SandboxRefusal>,
-    ) -> CallOutcome {
+    pub(super) fn auto_uncertain(&self, reason: String) -> CallOutcome {
         if self.sandbox.is_none() {
             return CallOutcome {
                 allowed: true,

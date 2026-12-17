@@ -1,9 +1,13 @@
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use yi_types::permission::{RuleDecision, RuleKind};
 
-use crate::catastrophic::CatastrophicContext;
+use crate::catastrophic::{
+    CatastrophicContext, PROTECTED_CREDENTIAL_SUBPATHS, absolute, command_reads_alias,
+    command_reads_credentials, command_targets_catastrophic, folded, lexical_normalize,
+    read_is_catastrophic, resolve, stores, write_is_catastrophic,
+};
 use crate::rules::{ConfigRule, ConfigRuleAction, SessionRules};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,9 +183,99 @@ pub fn decide(
     mode: PermissionMode,
     config_rules: &[ConfigRule],
     session_rules: &SessionRules,
-    _holds: &[Hold],
+    holds: &[Hold],
     catastrophic_context: &CatastrophicContext,
 ) -> Decision {
+    let yolo = mode == PermissionMode::Yolo;
+    if !yolo {
+        let reads = call.reads_only && !call.irreversible;
+        for target in call.targets {
+            let opened = absolute(target, catastrophic_context);
+            let target = resolve(target, catastrophic_context);
+            if read_is_catastrophic(&opened, catastrophic_context)
+                || (!reads && write_is_catastrophic(&target, catastrophic_context))
+            {
+                return denial(
+                    format!(
+                        "{} targets a protected path ({}); this is denied in every mode.",
+                        call.tool_name,
+                        target.display()
+                    ),
+                    RecoverableBy::Agent,
+                    "Use an unprotected path inside the working tree.",
+                );
+            }
+        }
+        if let Some(command) = call.command
+            && let Some(hit) = command_targets_catastrophic(command, catastrophic_context)
+        {
+            let unlock = if hit.ends_with("/index.lock") {
+                " `yi lanes unlock` removes a git index lock once no git holds it."
+            } else {
+                ""
+            };
+            return denial(
+                format!(
+                    "command targets a protected path ({hit}); this is denied in every mode.{unlock}"
+                ),
+                RecoverableBy::Agent,
+                "Use an unprotected path inside the working tree.",
+            );
+        }
+        if let Some(command) = call.command
+            && let Some(hit) = command_reads_credentials(command, catastrophic_context)
+            && !spared_store_read(&hit)
+        {
+            if names_a_store_file(&hit, catastrophic_context) {
+                return denial(
+                    format!(
+                        "command reads a credential store ({hit}); this is denied in every mode."
+                    ),
+                    RecoverableBy::Agent,
+                    "Use the tool that owns the credential instead of reading its store.",
+                );
+            }
+            if let Some(decision) = credential_suspicion(
+                mode,
+                call,
+                format!("the command may read a credential store ({hit})"),
+            ) {
+                return decision;
+            }
+        }
+        if let Some(command) = call.command
+            && let Some(hit) =
+                crate::catastrophic::command_reads_above_store(command, catastrophic_context)
+            && let Some(decision) = credential_suspicion(
+                mode,
+                call,
+                format!(
+                    "the command walks a directory above a credential store ({hit}); it stays contained"
+                ),
+            )
+        {
+            return decision;
+        }
+        if let Some(hit) = call
+            .command
+            .and_then(|command| command_reads_alias(command, catastrophic_context))
+        {
+            if hit.contains("cd targets") {
+                return denial(
+                    format!("the command may read a credential store ({hit})."),
+                    RecoverableBy::Agent,
+                    "Use a directory change that cannot reach a credential store.",
+                );
+            }
+            if let Some(decision) = credential_suspicion(
+                mode,
+                call,
+                format!("the command may read a credential store ({hit})"),
+            ) {
+                return decision;
+            }
+        }
+    }
     if let Some(rule) = config_deny(call, config_rules) {
         return configured_denial(call, rule);
     }
@@ -190,7 +284,13 @@ pub fn decide(
             reason: "allowed by yolo mode".to_owned(),
         },
         PermissionMode::Auto => auto(call),
-        PermissionMode::Ask => ask_mode(call, config_rules, session_rules, catastrophic_context),
+        PermissionMode::Ask => ask_mode(
+            call,
+            config_rules,
+            session_rules,
+            holds,
+            catastrophic_context,
+        ),
     }
 }
 
@@ -198,6 +298,7 @@ fn ask_mode(
     call: &ToolCall<'_>,
     config_rules: &[ConfigRule],
     session_rules: &SessionRules,
+    holds: &[Hold],
     catastrophic_context: &CatastrophicContext,
 ) -> Decision {
     if !session_rules.state().rules.is_empty()
@@ -209,10 +310,20 @@ fn ask_mode(
             "Keep writes inside the session's write scope.",
         );
     }
-    if session_rules.decision_for(call.rule_kind, call.canonical) == Some(RuleDecision::Allow) {
-        return Decision::Allow {
-            reason: "allowed by session rule".to_owned(),
-        };
+    match session_rules.decision_for(call.rule_kind, call.canonical) {
+        Some(RuleDecision::Allow) => {
+            return Decision::Allow {
+                reason: "allowed by session rule".to_owned(),
+            };
+        }
+        Some(RuleDecision::Deny) => {
+            return denial(
+                format!("denied by session rule for {}", call.display),
+                RecoverableBy::Operator,
+                "Do not retry this call; only the operator can change its session deny rule.",
+            );
+        }
+        None => {}
     }
     let subject = call.command.unwrap_or(call.display);
     if let Some(rule) = config_rules
@@ -235,6 +346,11 @@ fn ask_mode(
             ConfigRuleAction::Deny => {}
         }
     }
+    if let Some(hold) = holds.iter().find(|hold| {
+        hold.pattern.as_str() == call.tool_name || subject.contains(hold.pattern.as_str())
+    }) {
+        return ask(call, &hold.reason);
+    }
     if call.reads_only && !call.irreversible {
         Decision::Allow {
             reason: "read-only invocation allowed".to_owned(),
@@ -242,6 +358,45 @@ fn ask_mode(
     } else {
         ask(call, "tool invocation is not read-only")
     }
+}
+
+fn spared_store_read(path: &str) -> bool {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let name = name.trim_end_matches([';', '&', '|', '<', '>', '(', ')']);
+    name.ends_with(".pub") || matches!(name, "known_hosts" | "known_hosts2" | "config")
+}
+
+fn credential_suspicion(
+    mode: PermissionMode,
+    call: &ToolCall<'_>,
+    reason: String,
+) -> Option<Decision> {
+    match mode {
+        PermissionMode::Yolo => None,
+        PermissionMode::Auto => Some(Decision::Contain { reason }),
+        PermissionMode::Ask => Some(ask(call, &reason)),
+    }
+}
+
+fn names_a_store_file(hit: &str, context: &CatastrophicContext) -> bool {
+    let path = folded(&lexical_normalize(Path::new(hit)));
+    if stores(context)
+        .iter()
+        .map(|store| folded(&lexical_normalize(store)))
+        .any(|store| path.starts_with(&store))
+    {
+        return true;
+    }
+    let Some(home) = context.home_dir.as_deref() else {
+        return false;
+    };
+    let home = folded(&lexical_normalize(home));
+    PROTECTED_CREDENTIAL_SUBPATHS
+        .iter()
+        .any(|sub| path.starts_with(folded(&home.join(sub))))
 }
 
 fn auto(call: &ToolCall<'_>) -> Decision {
@@ -333,22 +488,77 @@ pub fn public_address(address: IpAddr) -> bool {
 }
 
 fn private_destination(command: &str) -> Option<String> {
+    let mut client = false;
+    let mut skip_values = 0u8;
     for raw in command.split_whitespace() {
         let token =
             raw.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ';' | ',' | '<' | '>'));
-        let Some(host) = host_of(token) else {
+        if token.is_empty() {
             continue;
-        };
-        let lower = host.to_ascii_lowercase();
-        if lower == "localhost"
-            || lower.ends_with(".localhost")
-            || lower.ends_with(".local")
-            || matches!(lower.as_str(), "metadata.google.internal" | "metadata.goog")
-        {
-            return Some(host);
         }
-        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>()
-            && !public_address(ip)
+        if matches!(token, "|" | "||" | "&&" | ";" | "(" | ")") {
+            client = false;
+            skip_values = 0;
+            continue;
+        }
+        if skip_values > 0 {
+            skip_values -= 1;
+            continue;
+        }
+        if let Some((_, rest)) = token.split_once("://") {
+            let raw_host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            if let Some(host) = host_of(raw_host)
+                && non_public_host(&host)
+            {
+                return Some(host);
+            }
+            continue;
+        }
+        let program = token.rsplit('/').next().unwrap_or(token);
+        if matches!(
+            program,
+            "curl"
+                | "wget"
+                | "ssh"
+                | "scp"
+                | "rsync"
+                | "nc"
+                | "ncat"
+                | "netcat"
+                | "telnet"
+                | "ftp"
+                | "http"
+                | "https"
+                | "ping"
+        ) {
+            client = true;
+            continue;
+        }
+        if token.starts_with('-') {
+            if matches!(
+                program,
+                "-H" | "--header"
+                    | "-d"
+                    | "--data"
+                    | "--data-raw"
+                    | "-o"
+                    | "--output"
+                    | "-u"
+                    | "--user"
+                    | "-e"
+                    | "--referer"
+                    | "-x"
+                    | "--proxy"
+            ) {
+                skip_values = 1;
+            }
+            continue;
+        }
+        if !client {
+            continue;
+        }
+        if let Some(host) = host_of(token)
+            && non_public_host(&host)
         {
             return Some(host);
         }
@@ -356,23 +566,32 @@ fn private_destination(command: &str) -> Option<String> {
     None
 }
 
+fn non_public_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || matches!(lower.as_str(), "metadata.google.internal" | "metadata.goog")
+    {
+        return true;
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        return !public_address(ip);
+    }
+    false
+}
+
 fn host_of(token: &str) -> Option<String> {
     let mut text = token;
-    if let Some((_, rest)) = text.split_once("://") {
-        text = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    } else if let Some((_, rest)) = text.rsplit_once('@') {
-        text = rest;
-    } else if let Some((_, value)) = text.split_once('=')
-        && (value.contains("://") || value.parse::<IpAddr>().is_ok())
-    {
-        text = value.split_once("://").map_or(value, |(_, rest)| rest);
-        text = text.split(['/', '?', '#']).next().unwrap_or(text);
-    }
     if let Some((_, rest)) = text.rsplit_once('@') {
         text = rest;
     }
     if let Some(rest) = text.strip_prefix('[') {
-        return rest.split(']').next().map(ToOwned::to_owned);
+        return rest
+            .split(']')
+            .next()
+            .filter(|host| !host.is_empty())
+            .map(ToOwned::to_owned);
     }
     if text.parse::<IpAddr>().is_ok() {
         return Some(text.to_owned());

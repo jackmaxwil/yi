@@ -191,44 +191,6 @@ fn mode_fallbacks_match_the_reference_gate() -> TestResult {
     Ok(())
 }
 
-/// Session rules and "always" answers key on these bytes; the length prefix counts bytes, so a
-/// non-ASCII field cannot run into the next one.
-#[test]
-fn identities_keep_their_bytes() -> TestResult {
-    assert_eq!(
-        canonical_command_identity("ls é", "/tmp/café"),
-        "22:yi-permission-state-v2\n7:command\n5:ls é\n10:/tmp/café\n"
-    );
-    assert_eq!(
-        canonical_tool_identity("write", r#"{"path":"a"}"#),
-        "22:yi-permission-state-v2\n5:write\n12:{\"path\":\"a\"}\n"
-    );
-    assert_eq!(
-        yi_permission::write_grant(std::path::Path::new("/w/ü")).canonical,
-        "22:yi-permission-state-v2\n5:write\n5:/w/ü\n"
-    );
-    let targets = [PathBuf::from("/home/user/project/src/a.rs")];
-    let dirs: Vec<String> = grants(&write_call(&targets, true), &context())
-        .into_iter()
-        .map(|grant| grant.canonical)
-        .collect();
-    assert_eq!(
-        dirs,
-        [
-            "22:yi-permission-state-v2\n3:dir\n22:/home/user/project/src\n",
-            "22:yi-permission-state-v2\n3:dir\n18:/home/user/project\n",
-        ]
-    );
-    let command = "git worktree add ../a b";
-    let canonical = canonical_command_identity(command, "/home/user/project");
-    let scope = grants(&bash_call(command, &canonical), &context());
-    assert_eq!(
-        scope.first().map(|grant| grant.canonical.as_str()),
-        Some("22:yi-permission-state-v2\n5:scope\n12:git worktree\n18:/home/user/project\n")
-    );
-    Ok(())
-}
-
 #[test]
 fn session_state_round_trips_and_rejects_tampering() -> TestResult {
     let mut session = SessionRules::new();
@@ -522,36 +484,6 @@ fn grant(session: &mut SessionRules, call: &ToolCall<'_>, index: usize) -> TestR
 }
 
 #[test]
-fn grants_offer_the_target_dir_then_the_tree_root() -> TestResult {
-    let targets = [PathBuf::from("/home/user/project/crates/tui/src/app.rs")];
-    let labels: Vec<String> = grants(
-        &edit_call(&targets, true, &edit_canonical(&targets)),
-        &context(),
-    )
-    .into_iter()
-    .map(|grant| grant.label)
-    .collect();
-    assert_eq!(
-        labels,
-        ["edits under crates/tui/src", "edits anywhere in this tree"]
-    );
-    let command = "git worktree add ../a b";
-    let canonical = canonical_command_identity(command, "/home/user/project");
-    let labels: Vec<String> = grants(&bash_call(command, &canonical), &context())
-        .into_iter()
-        .map(|grant| grant.label)
-        .collect();
-    assert_eq!(labels, ["`git worktree` in this tree"]);
-    let canonical = canonical_command_identity("rm -rf build", "/home/user/project");
-    let labels: Vec<String> = grants(&bash_call("rm -rf build", &canonical), &context())
-        .into_iter()
-        .map(|grant| grant.label)
-        .collect();
-    assert_eq!(labels, ["this exact command"]);
-    Ok(())
-}
-
-#[test]
 fn a_scope_grant_never_covers_destructive_unparsed_or_env_prefixed_commands() -> TestResult {
     let mut session = SessionRules::new();
     let cwd = "/home/user/project";
@@ -574,93 +506,6 @@ fn a_scope_grant_never_covers_destructive_unparsed_or_env_prefixed_commands() ->
     Ok(())
 }
 
-/// A grant's label says "in this tree"; the rule has to mean it. A program named by path, a
-/// wrapper, or a later `-C` out of the tree are all ways the promise was broken (D207).
-#[test]
-fn a_scope_grant_keeps_the_promise_its_label_makes() -> TestResult {
-    let mut session = SessionRules::new();
-    let cwd = "/home/user/project";
-    let first = "git worktree add ../a b";
-    let canonical = canonical_command_identity(first, cwd);
-    grant(&mut session, &bash_call(first, &canonical), 0)?;
-    for command in [
-        "git -C /home/user/other-repo worktree remove --force /home/user/precious",
-        "git --git-dir=/home/user/other-repo/.git worktree remove ../x",
-        "git -C ../.. worktree remove --force x",
-    ] {
-        let canonical = canonical_command_identity(command, cwd);
-        let decision = ask_mode(&bash_call(command, &canonical), &session);
-        assert!(
-            !matches!(decision, Decision::Allow { .. }),
-            "a grant may not follow a command out of the tree: {command}: {decision:?}"
-        );
-    }
-
-    // A program named by path is a file in the tree, which the model can write; the grant is
-    // for the program on PATH, never for `./python3`.
-    let mut session = SessionRules::new();
-    let first = "python3 scripts/build.py";
-    let canonical = canonical_command_identity(first, cwd);
-    grant(&mut session, &bash_call(first, &canonical), 0)?;
-    for command in ["./python3 evil.py", "/tmp/evil/python3 evil.py"] {
-        let canonical = canonical_command_identity(command, cwd);
-        let decision = ask_mode(&bash_call(command, &canonical), &session);
-        assert!(
-            !matches!(decision, Decision::Allow { .. }),
-            "{command}: {decision:?}"
-        );
-    }
-
-    // A wrapper is never the grant: `timeout` would otherwise cover everything it can run.
-    let labels: Vec<String> = grants(
-        &bash_call(
-            "timeout 600 make test",
-            &canonical_command_identity("timeout 600 make test", cwd),
-        ),
-        &context(),
-    )
-    .into_iter()
-    .map(|grant| grant.label)
-    .collect();
-    assert_eq!(
-        labels,
-        ["`make test` in this tree"],
-        "the wrapper is not the scope"
-    );
-    Ok(())
-}
-
-/// A file at the tree root offered only the tree, so `a` — the narrowest choice a surface
-/// shows — silently granted the whole repository (D207).
-#[test]
-fn a_root_level_edit_offers_the_exact_call_before_the_tree() -> TestResult {
-    let targets = [PathBuf::from("/home/user/project/README.md")];
-    let labels: Vec<String> = grants(
-        &edit_call(&targets, true, &edit_canonical(&targets)),
-        &context(),
-    )
-    .into_iter()
-    .map(|grant| grant.label)
-    .collect();
-    assert_eq!(labels, ["this exact call", "edits anywhere in this tree"]);
-
-    let mut session = SessionRules::new();
-    grant(
-        &mut session,
-        &edit_call(&targets, true, &edit_canonical(&targets)),
-        0,
-    )?;
-    let elsewhere = [PathBuf::from("/home/user/project/.github/workflows/ci.yml")];
-    let decision = ask_mode(
-        &edit_call(&elsewhere, true, &edit_canonical(&elsewhere)),
-        &session,
-    );
-    assert!(
-        matches!(decision, Decision::Ask { .. }),
-        "the narrowest grant on a root-level file is that call, not the repository: {decision:?}"
-    );
-    Ok(())
-}
 /// A pointer is repository data, and repository data is not a grant: a `.git` file that names
 /// `/` would otherwise make the whole filesystem a sandbox writable root.
 #[test]

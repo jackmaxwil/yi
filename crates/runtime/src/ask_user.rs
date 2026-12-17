@@ -130,7 +130,7 @@ impl yi_tools::Tool for AskUserTool {
             || self
                 .broker
                 .as_ref()
-                .is_some_and(|broker| broker.mode() != crate::PermissionMode::Ask);
+                .is_some_and(|broker| broker.unattended());
         if free {
             let options = ask_options(input.get("options"));
             let default = input.get("default").and_then(Value::as_str);

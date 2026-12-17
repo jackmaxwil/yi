@@ -292,10 +292,7 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
                 && mode == PermissionMode::Ask
-                && match crate::permission::leaves_sandbox(command, &context) {
-                    Some((why, _)) => why == "network" && mode == PermissionMode::Auto,
-                    None => true,
-                }
+                && crate::permission::leaves_sandbox(command, &context).is_none()
         }
         Decision::Ask { .. } | Decision::Deny { .. } => false,
     };
