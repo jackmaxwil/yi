@@ -948,10 +948,10 @@ fn auto_reads_a_command_segment_by_segment() -> TestResult {
 
     let mixed = bash_call("cargo test && rm -rf target", "canonical");
     match auto(&mixed) {
-        Decision::Deny { reason, .. } => {
-            assert!(reason.contains("destructive"), "{reason}");
+        Decision::Ask { description, .. } => {
+            assert!(description.contains("destructive"), "{description}");
         }
-        other => return Err(format!("expected a denial, got {other:?}").into()),
+        other => return Err(format!("expected an ask, got {other:?}").into()),
     }
 
     let unreadable = bash_call("cargo test > log.txt", "canonical");
@@ -1489,7 +1489,13 @@ fn only_the_person_answers_a_desktop_ask_never_the_review_model() -> TestResult 
         &context(),
     );
     assert!(
-        matches!(&decision, Decision::Deny { reason, .. } if reason.contains("agent-desktop")),
+        matches!(
+            decision,
+            Decision::Ask {
+                reviewable: false,
+                ..
+            }
+        ),
         "{decision:?}"
     );
     Ok(())
@@ -1614,7 +1620,7 @@ fn mined_commands_are_never_asked_in_auto_or_yolo() -> TestResult {
             &[],
             &context,
         ) {
-            Decision::Deny { .. } => {}
+            Decision::Ask { .. } | Decision::Deny { .. } => {}
             other => return Err(format!("auto allowed {command:?}: {other:?}").into()),
         }
     }

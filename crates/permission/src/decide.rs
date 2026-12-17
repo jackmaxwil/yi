@@ -399,22 +399,14 @@ fn auto(call: &ToolCall<'_>) -> Decision {
             }
             _ => "agent-desktop reads or acts in another app, outside the sandbox",
         };
-        return denial(
-            why,
-            RecoverableBy::Agent,
-            "Use a command that does not drive another app or browser.",
-        );
+        return ask(call, why);
     }
     match crate::safety::verdict(command) {
         crate::safety::Verdict::Allow => Decision::Allow {
             reason: "every part of the command is read-only".to_owned(),
         },
         crate::safety::Verdict::Uncertain { reason } => Decision::Contain { reason },
-        crate::safety::Verdict::Ask { reason } => denial(
-            reason,
-            RecoverableBy::Agent,
-            "Pick the reversible form instead, or use Ask mode in an interactive session.",
-        ),
+        crate::safety::Verdict::Ask { reason } => reviewable_ask(call, &reason),
     }
 }
 

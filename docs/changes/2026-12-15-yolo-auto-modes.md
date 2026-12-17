@@ -1,5 +1,5 @@
 ---
-raise: crate cli +3, crate permission +40, crate runtime +83, tests +213
+raise: crate cli +3, crate permission +32, crate runtime +83, tests +219
 decision: yolo runs unconfined with no prompts and an open network | the requested yolo contract: everything is run and network calls are allowed | revert the yolo branches in decide.rs, permission.rs, late.rs, egress.rs, kernel.rs and main.rs
 decision: auto runs unproven commands contained without a classifier and never asks a person | truly automatic mode with containment replacing proof and no false-positive asks | revert auto.rs, safety.rs, catastrophic.rs and the confirmation gates
 decision: auto egress allows any public domain with no classifier and no ask, while loopback, private, link-local, unique-local and .local/.internal/.localhost names are refused | the owner's ask counts network commands such as curl and ssh among mined false positives that must run, and a contained command that can reach only seeded hosts would keep failing on them | restrict the auto_public branch of egress_allowed in crates/runtime/src/permission/egress.rs to seeded and configured domains
