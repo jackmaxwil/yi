@@ -61,6 +61,16 @@ fn environment() -> Res {
         unsafe {
             std::env::set_var("PATH", path);
             std::env::set_var("HOME", &home);
+            for name in [
+                "ALL_PROXY",
+                "all_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "HTTP_PROXY",
+                "http_proxy",
+            ] {
+                std::env::remove_var(name);
+            }
         }
     });
     Ok(())
@@ -169,6 +179,28 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     ] {
         assert!(request.contains(field), "{field} missing in {request}");
     }
+    let lowercase = request.to_ascii_lowercase();
+    for header in [
+        "content-type: application/x-www-form-urlencoded",
+        "accept: */*",
+        "accept-encoding: zstd,gzip",
+        "host: ",
+        "content-length: ",
+    ] {
+        assert!(lowercase.contains(header), "{header} missing in {request}");
+    }
+    assert!(!lowercase.contains("originator:"), "{request}");
+    assert!(!lowercase.contains("user-agent:"), "{request}");
+    assert!(!request.contains("&state="), "{request}");
+    assert_eq!(
+        request
+            .split("code_verifier=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .map(str::len),
+        Some(86),
+        "{request}"
+    );
     Ok(())
 }
 
@@ -191,8 +223,20 @@ fn a_refresh_keeps_the_account_id_the_response_does_not_repeat() -> Res {
     let rows = seen.lock().map_err(|_| "poisoned")?.clone();
     assert!(
         rows.iter()
-            .any(|row| row.contains("grant_type=refresh_token")
-                && row.contains("refresh_token=old-refresh")),
+            .any(|row| row.contains("content-type: application/json")
+                && row.contains(r#""grant_type":"refresh_token""#)
+                && row.contains(r#""refresh_token":"old-refresh""#)
+                && row.contains(r#""refresh_reason":"scheduled""#)),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| {
+            let lowercase = row.to_ascii_lowercase();
+            lowercase.contains("originator: codex_exec")
+                && lowercase.contains("user-agent: codex_exec/0.177.4 (")
+                && lowercase.contains("accept: */*")
+                && lowercase.contains("accept-encoding: zstd,gzip")
+        }),
         "{rows:?}"
     );
     Ok(())

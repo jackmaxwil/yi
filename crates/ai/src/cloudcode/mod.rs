@@ -622,6 +622,8 @@ pub fn stream(
             proxy: options.proxy.clone(),
             stop: options.stop.clone(),
             extra: Vec::new(),
+            codex_turn_state: None,
+            codex_compress_body: false,
             oauth: options.oauth,
             settle: None,
         },
