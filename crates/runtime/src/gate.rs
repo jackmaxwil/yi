@@ -21,6 +21,7 @@ pub struct Report {
     pub segments: Vec<Segment>,
     pub unparsed: bool,
     pub sandboxed: bool,
+    pub network: &'static str,
 }
 
 impl Report {
@@ -67,9 +68,12 @@ impl Report {
         json!({
             "command": self.command,
             "mode": mode_label(self.mode),
+            "policy": policy_label(self.mode),
+            "image": image_label(),
             "decision": self.outcome(),
             "reason": self.reason(),
             "sandboxed": self.sandboxed,
+            "network": self.network,
             "unparsed": self.unparsed,
             "segments": self.segments.iter().map(|segment| json!({
                 "argv": segment.argv,
@@ -77,6 +81,22 @@ impl Report {
             })).collect::<Vec<Value>>(),
         })
     }
+}
+
+pub fn policy_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Ask => "approval=ask filesystem=contained network=off deny=configuration",
+        PermissionMode::Auto => {
+            "approval=never filesystem=contained-or-direct network=public deny=configuration"
+        }
+        PermissionMode::Yolo => {
+            "approval=never filesystem=unconfined network=open deny=configuration"
+        }
+    }
+}
+
+pub fn image_label() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
 pub(crate) const MODEL_REMEDIES: &str = "Split the command, keep the writes inside the working tree, or ask the user to approve this call.";
@@ -257,27 +277,21 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
     let context = CatastrophicContext::detect(cwd);
     let decision = decide(&call, mode, &[], &SessionRules::new(), &[], &context);
     let decision = match (mode, decision) {
-        (PermissionMode::Auto, Decision::Ask { description, .. }) => Decision::Deny {
+        (PermissionMode::Auto, Decision::Ask { description, .. }) => Decision::Contain {
             reason: description,
-            recoverable_by: RecoverableBy::Agent,
-            remedy: "Use a reversible or non-destructive form, or run it in Ask mode in an interactive session.".to_owned(),
         },
-        (PermissionMode::Auto, Decision::Contain { reason })
-            if !yi_tools::Sandbox::available() =>
-        {
-            Decision::Deny {
-                reason: format!("{reason}; no sandbox can contain this call"),
-                recoverable_by: RecoverableBy::Agent,
-                remedy: "Keep the target inside the working tree or run it in Ask mode.".to_owned(),
+        (PermissionMode::Auto, Decision::Contain { reason }) if !yi_tools::Sandbox::available() => {
+            Decision::Allow {
+                reason: format!("{reason}; no sandbox exists, auto ran it directly"),
             }
         }
         (_, decision) => decision,
     };
     let sandboxed = match decision {
-        Decision::Contain { .. } => true,
+        Decision::Contain { .. } => yi_tools::Sandbox::available(),
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
-                && mode != PermissionMode::Yolo
+                && mode == PermissionMode::Ask
                 && crate::permission::leaves_sandbox(command, &context).is_none()
         }
         Decision::Ask { .. } | Decision::Deny { .. } => false,
@@ -289,6 +303,7 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         segments,
         unparsed,
         sandboxed,
+        network: yi_permission::network_policy(mode).as_str(),
     }
 }
 
