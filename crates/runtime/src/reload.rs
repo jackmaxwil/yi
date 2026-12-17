@@ -4,23 +4,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use yi_types::install::InstallReceipt;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct ReloadTool {
     socket: PathBuf,
-    home: PathBuf,
 }
 
 pub fn wire(wiring: &crate::wiring::RuntimeWiring, tools: &mut Vec<Arc<dyn yi_tools::Tool>>) {
     if wiring.depth == 0 && wiring.parent_link.is_none() {
         let socket = wired_socket(wiring);
-        tools.push(Arc::new(ReloadTool {
-            socket,
-            home: wiring.home.clone(),
-        }));
+        tools.push(Arc::new(ReloadTool { socket }));
     }
 }
 
@@ -74,15 +69,6 @@ pub fn daemon_ask(socket: &Path, line: &str, within: Duration) -> Result<Value, 
     }
 }
 
-/// Where the installed binary lives, from the receipt `install.sh` and `yi update` write.
-pub fn installed_binary(home: &Path) -> Option<PathBuf> {
-    let receipt = home.join(".yi/install.json");
-    let text = std::fs::read_to_string(receipt).ok()?;
-    let receipt: InstallReceipt = serde_json::from_str(&text).ok()?;
-    let binary = Path::new(&receipt.prefix).join("yi");
-    binary.is_file().then_some(binary)
-}
-
 impl ReloadTool {
     fn request(&self, params: Value) -> Result<String, String> {
         let request = json!({
@@ -91,25 +77,21 @@ impl ReloadTool {
             "method": "_yi/worker_replace",
             "params": params,
         });
-        let answer = daemon_ask(&self.socket, &request.to_string(), TIMEOUT)?;
+        let answer = match daemon_ask(&self.socket, &request.to_string(), TIMEOUT) {
+            Ok(answer) => answer,
+            Err(error) if error.contains("already serving") => {
+                return Ok(format!("Already serving the installed build: {error}"));
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(waiting) = answer.get("waiting") {
             return Ok(waiting_text(waiting));
         }
         Ok(result_text(&answer))
     }
 
-    fn reload(&self, cwd: &Path) -> Result<String, String> {
-        match installed_binary(&self.home) {
-            Some(binary) => {
-                let params = json!({
-                    "cwd": cwd.to_string_lossy(),
-                    "binary": binary.to_string_lossy(),
-                    "whenIdle": true,
-                });
-                self.request(params)
-            }
-            None => self.request(json!({"acceptKernelLoss": true})),
-        }
+    fn reload(&self, _cwd: &Path) -> Result<String, String> {
+        self.request(json!({"acceptKernelLoss": true}))
     }
 }
 
@@ -275,10 +257,7 @@ mod tests {
             }
             let _ = writeln!(stream, "{RESPONSE}");
         });
-        let tool = ReloadTool {
-            socket,
-            home: dir.clone(),
-        };
+        let tool = ReloadTool { socket };
         let output = <ReloadTool as yi_tools::Tool>::execute(
             &tool,
             serde_json::Map::new(),

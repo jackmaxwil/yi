@@ -11,8 +11,8 @@ covers: tool:reload
 # reload
 
 Call `reload` once after a new `yi` binary is installed globally. The tool asks the daemon to
-replace the worker for this project with the installed binary (`~/.yi/install.json` prefix plus
-`yi`), or upgrades the whole server when no installed receipt names one.
+upgrade the running server onto the installed binary, so it works from a lane worktree as well as
+the repository root.
 
 The daemon answers immediately with the blockers still busy (usually this turn), then performs the
 swap when the session is idle and resumes it from the ledger. Finish the answer normally; do not
