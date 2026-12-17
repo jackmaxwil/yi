@@ -352,7 +352,7 @@ fn a_value_past_a_bound_or_of_the_wrong_type_is_refused_with_the_rule() -> Resul
     let mode = find("permissions.mode")?;
     assert_eq!(
         refusal(mode, &json!("never")).as_deref(),
-        Some("permissions.mode takes one of auto, ask, yolo")
+        Some("permissions.mode takes one of auto, ask, yolo, noclip")
     );
     assert_eq!(refusal(mode, &Value::Null), None, "unset is always allowed");
     Ok(())
