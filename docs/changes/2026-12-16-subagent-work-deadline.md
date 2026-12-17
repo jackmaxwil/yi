@@ -7,5 +7,7 @@ ledger~: kernel + ipython + rlm() subagents | children admitted under a lease, a
 cut: none crates/acp/src/host.rs
 cut: none crates/runtime/src/lease.rs
 cut: none crates/runtime/src/session/deadline.rs
+shares: #3117 docs/YI_DESIGN.md only changes the lease and deadline bullet under section 11
+shares: #3088 docs/YI_DESIGN.md only changes the lease and deadline bullet under section 11
 ---
 A child's lease deadline is a work budget, not a fixed 30 second limit. It is inherited from the parent's remaining clock with a 30 s cleanup reserve, has a 60 s minimum when inherited, and is unset when the parent has no clock and the caller passes no deadline. Short budgets reserve a usable final-answer turn, expiry hard-stops a still-running child as a deadline failure, and a parent can extend a live local child within its own remaining clock. The 30 s revocation and parent-close stop grace and the 30 s cleanup reserve remain separate timers.
