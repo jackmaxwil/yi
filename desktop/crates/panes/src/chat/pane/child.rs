@@ -372,6 +372,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         search: None,
         unattached: None,
         form: Form::Pane,
+        room: 0.0,
         send: Send::Answer(to),
     };
     col().w_full().gap(6.0).child(asks).child(composer.view())
