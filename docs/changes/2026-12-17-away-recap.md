@@ -11,6 +11,9 @@ raise: tests +119
 ledger=: console away recap | 17.4 | core | M | S | returning to a session whose ledger row is `DoneUnseen` asks the worker for a recap (`_yi/recap`), written by the summarizer over the span since the last user message and appended as a `Recap` cell in that session's own chat; no away notice is written into any other chat, and `Blocked` keeps its instant needs-your-approval note
 cut: crates/console/src/app.rs | _ => "done while you were away", | the fixed away line is replaced by a recap written into the session itself
 cut: crates/console/src/notify.rs | if matches!(status, SessionStatus::Blocked \| SessionStatus::DoneUnseen) { | a finished session no longer arms a note into another chat
+shares: #3125 the recap adds one RequestKind and one `_yi/` handler beside theirs; conflicts are additive
+shares: #3116 one constant in desktop's request list beside theirs
+shares: #3069 its own drive test function beside theirs
 ---
 
 A session that finished while its owner was away used to get a fixed line, "done while you were
