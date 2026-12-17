@@ -491,7 +491,12 @@ impl ToolAdapter {
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
         let mut args = unsent_empties(&tool.schema(), args);
-        let wall = self.wall.clone().everywhere(None);
+        let full_access = (self.permission.as_deref()).is_some_and(PermissionBroker::is_noclip);
+        let wall = if full_access {
+            crate::wall::Wall::default()
+        } else {
+            self.wall.clone().everywhere(None)
+        };
         let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
         let store = (self.transcript.as_ref()).and_then(|store| store());
@@ -524,6 +529,7 @@ impl ToolAdapter {
             program,
             fuse: yi_tools::Fuse::PROGRAM,
             hold_opens: None,
+            full_access,
         };
         let permission = self.permission.clone();
         let rules = self.rules.clone();
@@ -575,7 +581,8 @@ impl ToolAdapter {
             // User rules gate before permission: a matching gate rule denies with its body.
             let gate_span = yi_types::trace::span("tool.gate").arg("tool", tool.name());
             let args_json = serde_json::to_string(&args).unwrap_or_default();
-            if let Some(rules) = &rules
+            if !full_access
+                && let Some(rules) = &rules
                 && let Some(denial) = rules.check_tool(tool.name(), &args_json)
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(
@@ -598,17 +605,21 @@ impl ToolAdapter {
                 .is_some_and(PermissionBroker::contains);
             let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
-            if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
-                .or_else(|| {
-                    wall.table
-                        .unconfined(row, (&wall, contained, network), lift)
+            if let Some(denial) = (!full_access)
+                .then(|| {
+                    (wall.table.gate(row, tool.name(), &wall, lift))
+                        .or_else(|| {
+                            wall.table
+                                .unconfined(row, (&wall, contained, network), lift)
+                        })
+                        .or_else(|| {
+                            (wall.table)
+                                .scope_unconfined(row, contained)
+                                .filter(|_| scoped)
+                        })
+                        .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
                 })
-                .or_else(|| {
-                    (wall.table)
-                        .scope_unconfined(row, contained)
-                        .filter(|_| scoped)
-                })
-                .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
+                .flatten()
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(
                     &denial,
@@ -616,15 +627,17 @@ impl ToolAdapter {
                 ));
             }
             drop(gate_span);
-            for command in tool.arms(&args) {
-                let walled = (walled_roots.as_slice(), spared.as_slice());
-                let gates = (&rules, &wall, permission.as_ref());
-                let refused = gate_armed(&command, gates, walled, &context).await;
-                if let Some(denial) = refused {
-                    return refuse(yi_loop::tool::error_tool_result_kind(
-                        &denial,
-                        yi_types::event::ToolErrorKind::Denied,
-                    ));
+            if !full_access {
+                for command in tool.arms(&args) {
+                    let walled = (walled_roots.as_slice(), spared.as_slice());
+                    let gates = (&rules, &wall, permission.as_ref());
+                    let refused = gate_armed(&command, gates, walled, &context).await;
+                    if let Some(denial) = refused {
+                        return refuse(yi_loop::tool::error_tool_result_kind(
+                            &denial,
+                            yi_types::event::ToolErrorKind::Denied,
+                        ));
+                    }
                 }
             }
             if crate::handoff::asked(tool.name(), &args) {
