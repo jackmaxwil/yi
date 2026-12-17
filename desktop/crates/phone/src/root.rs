@@ -292,7 +292,7 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells
 /// the grid what the session has: the Mac root's steps that need no Mac.
-pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
+pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let asked = lock::poll(win, tx);
     let paired = hosts::poll(win);
     let settled = start::settle(win);
@@ -303,7 +303,9 @@ pub fn poll(win: &mut Win, _seconds: f64, tx: &mut Tx) -> bool {
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
     let pushed = push::poll(win, tx);
-    asked || paired || settled || drained || shown || rested || orbed || bound || pushed
+    let scripted = yd_panes::script_pane::pane::tick(win, seconds, tx);
+    let heard = asked || paired || settled || drained || shown || rested || orbed || bound;
+    heard || pushed || scripted
 }
 
 fn spec(native: bool) -> AppSpec<Win> {

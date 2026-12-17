@@ -686,6 +686,19 @@ impl AcpState {
                 Ok(method::empty())
             }
             "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
+            yi_types::lane::MERGE_METHOD => {
+                let asked: yi_types::lane::MergeParams = method::parse(params);
+                let root = crate::review::root(&found?.0, &self.cwd);
+                let merged = yi_runtime::environment::merge(&root, asked.dry);
+                Ok(serde_json::to_value(merged).unwrap_or(Value::Null))
+            }
+            yi_types::lane::REVERT_HUNK_METHOD => {
+                let asked: yi_types::lane::RevertHunkParams = method::parse(params);
+                let root = crate::review::root(&found?.0, &self.cwd);
+                yi_runtime::environment::revert_hunk(&root, &asked.path, &asked.hunk)
+                    .map_err(|why| (INVALID_PARAMS, why))?;
+                Ok(method::empty())
+            }
             "_yi/slash" => {
                 let (session, session_id) = found?;
                 let asked: AcpSlashParams = method::parse(params);

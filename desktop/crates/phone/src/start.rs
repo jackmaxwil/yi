@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::time::Duration;
 
 use rune::Waker;
@@ -70,6 +70,8 @@ pub struct Running {
     shown: BTreeSet<FeedId>,
     /// The machines adapter the machines feeds were last told.
     adapter: String,
+    /// The panels Desktop on the host serves, said as the phone learns of each.
+    offered: Option<Receiver<PaneKind>>,
 }
 
 /// Where the hub keeps the running app, so the sink and the poll share it.
@@ -120,15 +122,27 @@ fn keep_settings(win: &Win) {
     let Some(home) = std::env::var_os("HOME") else {
         return;
     };
-    let dir = PathBuf::from(home).join("Library/Application Support/yi-phone");
+    keep_settings_at(
+        win,
+        &PathBuf::from(home).join("Library/Application Support/yi-phone"),
+    );
+}
+
+/// The settings folder the phone reads and writes: `dir` holds the saved record and `panes/`.
+pub(crate) fn keep_settings_at(win: &Win, dir: &std::path::Path) {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };
-    if std::fs::create_dir_all(&dir).is_ok() {
-        file::restore(&mut hub, file::Disk::in_folder(&dir));
+    if std::fs::create_dir_all(dir).is_ok() {
+        file::restore(&mut hub, file::Disk::in_folder(dir));
     }
     // The theme the phone's Settings last picked, as Desktop's start puts its own in use.
     bind::theme(&mut hub);
+    // The phone's own plugins, run here as Desktop runs its own from its settings' folder.
+    yd_panes::script_pane::pane::open(&mut hub, dir.join("panes"));
+    if let Some(library) = yd_panes::script_pane::pane::library(&mut hub) {
+        library.writes_to = Some(far::plugins::WRITES_TO.to_owned());
+    }
 }
 
 /// Where the saved view lives: the app's own caches, which the system may empty.
@@ -150,8 +164,18 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     // A phone runs no daemon of its own: even its Mac's folders are another machine's.
     hub.model.wire.host = Some(far.clone().unwrap_or_else(|| "this Mac".to_owned()));
     // Hosts lists the computers this phone is paired with, which the phone itself knows.
-    let served = far::SERVED.iter().map(|(kind, _)| *kind);
-    hub.model.wire.served = Some(served.chain([PaneKind::Hosts]).collect());
+    let served = far::SERVED
+        .iter()
+        .map(|(kind, _)| *kind)
+        .chain(PaneKind::WIRED);
+    // Plugins and Script run the phone's own plugins; Plugin kit has Yi build one for it.
+    let own = [
+        PaneKind::Hosts,
+        PaneKind::Plugins,
+        PaneKind::Script,
+        PaneKind::PluginKit,
+    ];
+    hub.model.wire.served = Some(served.chain(own).collect());
     let clock: Clock = yd_sources::server::clock();
     let mut run = Running {
         client: None,
@@ -167,6 +191,7 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         up: (None, false),
         shown: BTreeSet::new(),
         adapter: String::new(),
+        offered: None,
     };
     let config = Config {
         link,
@@ -175,6 +200,11 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
     };
     match Client::spawn(config, sender, clock) {
         Ok(client) => {
+            let (found, offered) = channel();
+            let (asker, woken) = (client.asker(), Arc::clone(&wake));
+            let looked = std::thread::Builder::new().name("yi-far-offered".to_owned());
+            let looked = looked.spawn(move || far::shared::offered(&asker, &found, &*woken));
+            run.offered = looked.ok().map(|_| offered);
             run.asker = Some((client.asker(), wake));
             // The Mac's own daemon serves a phone's files as a far host does: the simulator's.
             let name = far.unwrap_or_else(|| "this Mac".to_owned());
@@ -233,6 +263,7 @@ pub fn settle(win: &mut Win) -> bool {
     {
         run.follow();
         run.watch(open);
+        run.offer();
     }
     let pending = running
         .and_then(|run| Some(std::mem::take(&mut run.try_borrow_mut().ok()?.pending)))
@@ -243,6 +274,23 @@ pub fn settle(win: &mut Win) -> bool {
 }
 
 impl Running {
+    /// Lists each panel Desktop on the host has begun to serve among the host's panels.
+    fn offer(&mut self) {
+        let Some(offered) = &self.offered else { return };
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        let Ok(mut hub) = hub.try_borrow_mut() else {
+            return;
+        };
+        let served = hub.model.wire.served.get_or_insert_default();
+        for kind in offered.try_iter() {
+            if !served.contains(&kind) {
+                served.push(kind);
+            }
+        }
+    }
+
     /// The sink: a request to the client; a source's ask to its far source when the host fills
     /// the feed, else refused once, since the phone fills none itself. Windows and notices drop.
     fn carry(&mut self, effect: Effect) {
@@ -428,10 +476,14 @@ impl Running {
         let (Some(host), Some(hub)) = (self.host.clone(), self.hub.upgrade()) else {
             return;
         };
-        let (session, here, wrote, up, last) = {
+        let (session, here, wrote, up, last, plugins, fresh) = {
             let Ok(hub) = hub.try_borrow() else {
                 return;
             };
+            let library = hub
+                .panes
+                .get::<yd_panes::script_pane::pane::library::Library>(None);
+            let plugins = library.and_then(|library| library.folder.clone());
             let thread = shown::thread(&hub, MAIN).filter(|_| !shown::fresh(&hub, MAIN));
             let root = host.folder();
             let root = root.as_deref();
@@ -446,12 +498,17 @@ impl Running {
             };
             let id = thread.map(|thread| thread.id.clone());
             let idle = thread.filter(|thread| matches!(thread.state, Run::Idle { .. }));
+            let fresh = thread
+                .filter(|t| t.transcript.wrote > self.read_at)
+                .map(|t| far::plugins::written(&t.transcript, self.read_at));
             (
                 id,
                 here,
                 idle.map(|t| t.transcript.wrote),
                 up,
                 thread.map_or(0, |t| t.transcript.wrote),
+                plugins,
+                fresh.unwrap_or_default(),
             )
         };
         let (mut again, moved) = (false, host.aim(session));
@@ -468,6 +525,13 @@ impl Running {
         };
         self.up = (up.0, (self.up.1 || up.1) && up.0.is_none());
         let watched = far::WATCHED.map(|(feed, _)| feed);
+        if again && let Some(into) = plugins {
+            let host = host.clone();
+            let copying = std::thread::Builder::new().name("yi-far-plugins".to_owned());
+            copying
+                .spawn(move || far::plugins::copy(&host, &into, &fresh))
+                .ok();
+        }
         let files = [FILES, CHANGES].into_iter().filter(|_| again || back);
         let host_feeds = watched.into_iter().filter(|_| moved || again || back);
         for feed in files.chain(host_feeds) {
