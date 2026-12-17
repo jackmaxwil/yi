@@ -119,9 +119,11 @@ pub(crate) fn age(secs: u64) -> String {
     }
 }
 
-fn tile_span(app: &App, text: String, hue: usize) -> Span<'static> {
+/// Incident: the blank that stands in for a tile under a kitty avatar carried no style, so a
+/// selected row wore a dark square where every other span wore the row's own ground.
+fn tile_span(app: &App, text: String, hue: usize, ground: Style) -> Span<'static> {
     if app.kitty {
-        Span::raw(" ".repeat(text.chars().count()))
+        Span::styled(" ".repeat(text.chars().count()), ground)
     } else {
         Span::styled(text, tile_style_at(hue))
     }
@@ -518,7 +520,7 @@ fn session_rows(
             index: Some(index),
             line: Line::from(vec![
                 Span::styled(slot_text, on_row(number)),
-                tile_span(app, name_tile(row.seed()), hue),
+                tile_span(app, name_tile(row.seed()), hue, on_row(Style::default())),
                 Span::styled("  ".to_owned(), on_row(Style::default())),
                 Span::styled(
                     row.status.glyph().to_owned(),
@@ -537,7 +539,7 @@ fn session_rows(
     }
     let mut spans = vec![
         Span::styled(slot_text, on_row(number)),
-        tile_span(app, name_tile(row.seed()), hue),
+        tile_span(app, name_tile(row.seed()), hue, on_row(Style::default())),
         Span::styled(" ".to_owned(), on_row(Style::default())),
         Span::styled(
             row.status.glyph().to_owned(),
@@ -568,11 +570,14 @@ fn session_rows(
     });
     if state_rows == 2 {
         let text: String = state.chars().take(cols.saturating_add(2)).collect();
+        let used = 6_usize.saturating_add(drawn_width(&text));
+        let pad = cols.saturating_add(8).saturating_sub(used);
         rows.push(SidebarRow::plain(
             Some(index),
             Line::from(vec![
                 Span::styled(" ".repeat(6), on_row(Style::default())),
                 Span::styled(text, on_row(theme.dim_style())),
+                Span::styled(" ".repeat(pad), on_row(Style::default())),
             ]),
         ));
     }
@@ -682,7 +687,7 @@ fn child_rows(
         let hue = app.accent_of(&id.0, parent_seed);
         let mut spans = vec![
             Span::styled(connector.to_owned(), theme.dim_style()),
-            tile_span(app, name_tile(name), hue),
+            tile_span(app, name_tile(name), hue, Style::default()),
             Span::raw(" "),
         ];
         if !rail {

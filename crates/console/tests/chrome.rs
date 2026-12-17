@@ -2013,3 +2013,64 @@ fn dragging_new_session_also_asks_which_project() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with a dark square behind a kitty avatar on the selected row: the blank that stands in
+/// for the tile took no style, so the image composited over the terminal ground, not the row's.
+#[test]
+fn a_blanks_tile_wears_the_rows_ground_behind_its_avatar() -> TestResult {
+    let mut app = App::new("/repo".to_owned(), theme());
+    app.kitty = true;
+    app.state.upsert_row(SessionRow {
+        id: SessionId("s-alpha".to_owned()),
+        root: "/repo".to_owned(),
+        status: SessionStatus::Idle,
+        attached: true,
+        name: Some("alpha".to_owned()),
+        created_ms: 0,
+        last_ms: 0,
+        pinned: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(60, 10))?;
+    draw(&mut app, &mut terminal)?;
+    let buffer = terminal.backend().buffer();
+    let slot = buffer.cell((0, 0)).ok_or("no slot cell")?;
+    for x in [2, 3] {
+        let cell = buffer.cell((x, 0)).ok_or("no tile cell")?;
+        assert_eq!(cell.symbol(), " ", "the tile is blank under an image");
+        assert_eq!(cell.bg, slot.bg, "cell {x} does not wear the row's ground");
+    }
+    Ok(())
+}
+
+/// Dies with a selected row's state line stopping short: its spans covered the text and left the
+/// rest of the line on the terminal's ground, so the highlight ended mid-row.
+#[test]
+fn a_rows_state_line_wears_the_ground_to_the_sidebars_edge() -> TestResult {
+    let mut app = App::new("/repo".to_owned(), theme());
+    app.kitty = true;
+    app.state.sidebar = SidebarMode::Full;
+    app.state.upsert_row(SessionRow {
+        id: SessionId("s-alpha".to_owned()),
+        root: "/repo".to_owned(),
+        status: SessionStatus::Working,
+        attached: true,
+        name: Some("alpha".to_owned()),
+        created_ms: 0,
+        last_ms: 0,
+        pinned: None,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(60, 10))?;
+    draw(&mut app, &mut terminal)?;
+    let buffer = terminal.backend().buffer();
+    let row = 4;
+    let width = app.state.sidebar_cols.saturating_add(8);
+    let first = buffer.cell((0, row)).ok_or("no state cell")?;
+    assert_ne!(first.bg, ratatui::style::Color::Reset, "no ground at all");
+    for x in 0..width {
+        let cell = buffer
+            .cell((u16::try_from(x).unwrap_or(u16::MAX), row))
+            .ok_or("no state cell")?;
+        assert_eq!(cell.bg, first.bg, "cell {x} leaves the row's ground");
+    }
+    Ok(())
+}
