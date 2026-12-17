@@ -1,5 +1,5 @@
 ---
-issue: 3126
+issue: Closes #3126
 growth: +298 recapped the span since a session's last user message and dropped the fixed "done while you were away" notice; nothing shipped could be deleted in its place because the notice was one compiled string, and the new code is one runtime module plus an ACP route and one TUI cell family
 raise: comments +5
 raise: crate acp +41
