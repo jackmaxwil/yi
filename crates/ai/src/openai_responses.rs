@@ -804,11 +804,7 @@ fn run_websocket_request(
         };
     let payload = websocket_payload(body)?;
     connection.send_text(&payload)?;
-    let cut = || {
-        wire.stop
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
-    };
-    while !(cut() || mapper.failed || mapper.completed) {
+    while !(crate::request::stopped(wire.stop) || mapper.failed || mapper.completed) {
         let text = connection.recv_text()?;
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -872,6 +868,16 @@ mod websocket_parity_tests {
             headers,
             read_timeout_secs: None,
         }
+    }
+
+    #[test]
+    fn only_codex_at_the_codex_base_url_takes_the_websocket() {
+        let mut codex = model(None);
+        assert!(is_codex_websocket(&codex));
+        codex.base_url.push('/');
+        assert!(is_codex_websocket(&codex));
+        codex.provider = "openai".to_owned();
+        assert!(!is_codex_websocket(&codex));
     }
 
     fn fixture_extra() -> (Vec<(String, String)>, String) {
@@ -1042,6 +1048,58 @@ mod websocket_parity_tests {
         let parsed: Value = serde_json::from_str(&payload)?;
         assert_eq!(parsed["model"], "gpt-5.5");
         assert_eq!(parsed["stream"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn a_set_stop_ends_a_websocket_turn_before_reading_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let head = crate::websocket::tests::read_head(&mut socket);
+            let key = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+                .unwrap()
+                .trim()
+                .to_owned();
+            let accept = crate::websocket::websocket_accept(&key);
+            let upgrade = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            socket.write_all(upgrade.as_bytes()).unwrap();
+            let mut frame = [0u8; 64];
+            let _ = socket.read(&mut frame);
+            let reply = br#"{"type":"response.completed","response":{"id":"r1"}}"#;
+            let mut frame = vec![0x81, reply.len() as u8];
+            frame.extend_from_slice(reply);
+            let _ = socket.write_all(&frame);
+        });
+        let mut model = model(None);
+        model.base_url = format!("http://127.0.0.1:{port}");
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let wire = crate::request::Wire {
+            api_key: "token",
+            proxy: None,
+            stop: Some(&stop),
+            extra: &[],
+            oauth: true,
+            codex_turn_state: None,
+            codex_compress_body: false,
+            settle: None,
+        };
+        let body = Encoded::provider_prefix(json!({"model": "gpt-5.5"}), "input", vec![]);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+        let mut mapper = EventMapper::new(&model);
+        run_websocket_request(&model, &body, wire, &sender, &mut mapper)?;
+        server.join().map_err(|_| "server panicked")?;
+        assert!(!mapper.completed);
+        while let Ok(event) = receiver.try_recv() {
+            assert!(!matches!(event, AssistantMessageEvent::Done { .. }));
+        }
         Ok(())
     }
 }

@@ -193,8 +193,26 @@ pub fn host_of(url: &str) -> &str {
 pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn agent(url: &str, proxy: Option<&ProxyConfig>, read_timeout: std::time::Duration) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new()
-        .user_agent(yi_types::USER_AGENT)
+    let builder = ureq::AgentBuilder::new().user_agent(yi_types::USER_AGENT);
+    build_agent(builder, url, proxy, read_timeout)
+}
+
+pub(crate) fn websocket_agent(
+    url: &str,
+    proxy: Option<&ProxyConfig>,
+    read_timeout: std::time::Duration,
+) -> ureq::Agent {
+    let builder = ureq::AgentBuilder::new().without_default_headers();
+    build_agent(builder, url, proxy, read_timeout)
+}
+
+fn build_agent(
+    builder: ureq::AgentBuilder,
+    url: &str,
+    proxy: Option<&ProxyConfig>,
+    read_timeout: std::time::Duration,
+) -> ureq::Agent {
+    let mut builder = builder
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
         .timeout_write(read_timeout);
@@ -209,25 +227,8 @@ fn agent(url: &str, proxy: Option<&ProxyConfig>, read_timeout: std::time::Durati
     builder.build()
 }
 
-pub(crate) fn websocket_agent(
-    url: &str,
-    proxy: Option<&ProxyConfig>,
-    read_timeout: std::time::Duration,
-) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new()
-        .without_default_headers()
-        .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout_read(read_timeout)
-        .timeout_write(read_timeout);
-    if yi_oauth::mirror::mirrored(url)
-        && let Ok(connector) = yi_oauth::mirror::connector()
-    {
-        builder = builder.tls_connector(connector);
-    }
-    if let Some(proxy) = proxy.and_then(|config| config.proxy_for(host_of(url))) {
-        builder = builder.proxy(proxy.clone());
-    }
-    builder.build()
+pub(crate) fn stopped(stop: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// Invariant: both retry layers count into one place, so the notice names the requests that ran.
@@ -257,7 +258,7 @@ impl<'a> Retry<'a> {
     }
 
     fn cut(&self) -> bool {
-        (self.stop).is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+        stopped(self.stop)
     }
 
     fn bump(&self) {
@@ -463,9 +464,8 @@ pub fn pump_sse(
     let mut pending: Vec<u8> = Vec::new();
     let mut consumed: u64 = 0;
     // the loop's cut is read between events; dropping the reader closes the connection (D163).
-    let cut = || stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
     loop {
-        if cut() {
+        if stopped(stop) {
             return Ok(());
         }
         let read =
@@ -497,7 +497,7 @@ pub fn pump_sse(
         pending.drain(..valid);
         consumed = consumed.saturating_add(u64::try_from(valid).unwrap_or(u64::MAX));
         for event in decoder.feed(&chunk) {
-            if cut() {
+            if stopped(stop) {
                 return Ok(());
             }
             if !on_event(event)? {

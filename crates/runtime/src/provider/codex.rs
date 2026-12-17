@@ -330,7 +330,7 @@ fn workspace_metadata() -> (String, Value) {
     let mut remotes = Map::new();
     for name in ["forge", "github", "origin"] {
         if let Some(url) = git(&["remote", "get-url", name]) {
-            remotes.insert(name.to_owned(), Value::String(url));
+            remotes.insert(name.to_owned(), Value::String(without_userinfo(url)));
         }
     }
     let mut workspace = Map::new();
@@ -343,6 +343,18 @@ fn workspace_metadata() -> (String, Value) {
     let has_changes = git(&["status", "--porcelain"]).is_some();
     workspace.insert("has_changes".to_owned(), Value::Bool(has_changes));
     (top, Value::Object(workspace))
+}
+
+fn without_userinfo(url: String) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url;
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at_checked(end).unwrap_or((rest, ""));
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return url;
+    };
+    format!("{scheme}://{host}{path}")
 }
 
 fn push(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -389,6 +401,14 @@ mod tests {
                 .to_owned(),
         );
         context
+    }
+
+    #[test]
+    fn remote_urls_leave_out_embedded_credentials() {
+        let url = "https://user:token@example.com/apex/yi.git".to_owned();
+        assert_eq!(without_userinfo(url), "https://example.com/apex/yi.git");
+        let scp = "git@example.com:apex/yi.git".to_owned();
+        assert_eq!(without_userinfo(scp.clone()), scp);
     }
 
     #[test]

@@ -270,7 +270,7 @@ fn websocket_key() -> Result<String, ConnectError> {
     Ok(yi_types::encoding::base64(&bytes))
 }
 
-fn websocket_accept(key: &str) -> String {
+pub(crate) fn websocket_accept(key: &str) -> String {
     let input = format!("{key}{GUID}");
     let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, input.as_bytes());
     yi_types::encoding::base64(digest.as_ref())
@@ -285,12 +285,12 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::thread;
 
-    fn read_head(stream: &mut std::net::TcpStream) -> String {
+    pub(crate) fn read_head(stream: &mut std::net::TcpStream) -> String {
         let mut data = Vec::new();
         let mut byte = [0u8; 1];
         while !data.ends_with(b"\r\n\r\n") {
