@@ -29,6 +29,7 @@ pub mod render;
 pub mod select;
 pub mod settings;
 pub mod sidebar;
+pub mod sound;
 mod start;
 mod title;
 
@@ -67,6 +68,7 @@ pub struct ConsoleOptions {
     pub autostart: bool,
     pub auto_side: bool,
     pub auto_watch: bool,
+    pub sound: bool,
     pub title: Option<TitleOptions>,
     pub open_apps: Vec<String>,
     pub sidebar: crate::model::SidebarMode,
@@ -842,6 +844,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.update_daemon.clone_from(&options.update_daemon);
     app.state.auto_side = options.auto_side;
     app.state.auto_watch = options.auto_watch;
+    app.state.sound = options.sound;
     app.state.title_start = app.clock.now();
     app.state.title = options
         .title

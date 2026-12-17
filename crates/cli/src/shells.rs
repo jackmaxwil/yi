@@ -709,6 +709,12 @@ pub fn run_console_command(args: &Args) -> i32 {
             .as_ref()
             .and_then(|console| console.auto_watch)
             .unwrap_or(false),
+        sound: !args.headless
+            && config()
+                .console
+                .as_ref()
+                .and_then(|console| console.sound)
+                .unwrap_or(true),
         title,
         open_apps: config()
             .open

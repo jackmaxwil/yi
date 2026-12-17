@@ -996,6 +996,7 @@ desktop app | `root::tests::a_lock_turned_off_in_settings_opens_straight_in` (T0
 desktop app | `root::tests::a_phone_with_no_passcode_opens_yi` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::a_failed_check_is_asked_again_once_on_coming_back` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
+finished-turn ping | `sound::a_ping_follows_only_the_two_states_that_wait_for_you`
 desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
 desktop app | `root::tests::all::every_panel_the_host_serves_is_a_tile_on_all` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::all::all_reads_the_host_feeds_its_tiles_speak_for` (T0, `just check` inside `desktop/`)
