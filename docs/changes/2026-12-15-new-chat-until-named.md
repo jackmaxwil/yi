@@ -1,5 +1,6 @@
 ---
-raise: crate console +160, tests +138, comments +11
+raise: crate console +169, tests +138, comments +15
+growth: +318 the name reveal, the chime, the tab mark, the avatar ground and the settings read; weighed moving the name reveal and the credential stores into their own modules, and every file past its ceiling was split instead
 ledger~: console sidebar | one line per session: its slot, tile, label and state glyph | one line per session: its slot, tile, label (New chat until the first prompt names it, printed in once over a third of a second) and state glyph
 ---
 An unstarted chat says `New chat`, not `untitled`. The word was document vocabulary — an artifact saved before it had a name — and a chat nobody has typed into is not an artifact. `New chat` is what the session is, it is what every other chat product calls it, and it is still findable by search.

@@ -225,13 +225,6 @@ fn spawn_ledger_writer(
     (sender, writer)
 }
 
-fn load_ledger(
-    socket: &std::path::Path,
-    session_dir: &std::path::Path,
-) -> HashMap<String, SessionEntry> {
-    crate::ledger::load(socket, session_dir)
-}
-
 fn prompt_title(frame: &Value) -> Option<String> {
     let text = frame
         .pointer("/params/prompt")?
@@ -400,23 +393,7 @@ impl Supervisor {
         // A frame with an id and no method is a response to a
         // worker-originated request (the permission bridge).
         if method.is_empty() {
-            if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = ["show_", "handoff_"]
-                    .iter()
-                    .any(|kind| request_id.starts_with(kind));
-                let held = self.worker_requests.get(request_id);
-                let foreign = held
-                    .and_then(|held| held.only)
-                    .is_some_and(|only| only != client);
-                let asked = if (frame.get("error").is_some() && shown) || foreign {
-                    None
-                } else {
-                    self.worker_requests.remove(request_id)
-                };
-                if let Some(held) = asked {
-                    self.forward_response_to_worker(&held.root, frame).await;
-                }
-            }
+            self.worker_response(client, frame).await;
             return;
         }
         match method.as_str() {
@@ -922,7 +899,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
         let adopt = options.adopt;
         let mut supervisor = Supervisor {
-            sessions: load_ledger(&options.socket, &options.session_dir),
+            sessions: crate::ledger::load(&options.socket, &options.session_dir),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
             options,

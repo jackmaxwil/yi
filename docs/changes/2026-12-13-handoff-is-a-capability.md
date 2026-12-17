@@ -1,5 +1,5 @@
 ---
-raise: crate runtime +160, tests +82, comments +3
+raise: crate runtime +161, tests +82, comments +3
 growth: +124 the capability table and the demotion that spends a hand-off flag on a plain command; weighed filtering per mode and keeping the flag as data, and the table reads the command while the permission mode never enters it
 ---
 

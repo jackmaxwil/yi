@@ -122,6 +122,29 @@ impl super::Supervisor {
         }
         true
     }
+
+    /// A frame with an id and no method answers a worker-originated request; the permission
+    /// bridge's reply is the one that must never be dropped.
+    pub(super) async fn worker_response(&mut self, client: ClientId, frame: Value) {
+        let Some(request_id) = frame.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            return;
+        };
+        let shown = ["show_", "handoff_"]
+            .iter()
+            .any(|kind| request_id.starts_with(kind));
+        let held = self.worker_requests.get(&request_id);
+        let foreign = held
+            .and_then(|held| held.only)
+            .is_some_and(|only| only != client);
+        let asked = if (frame.get("error").is_some() && shown) || foreign {
+            None
+        } else {
+            self.worker_requests.remove(&request_id)
+        };
+        if let Some(held) = asked {
+            self.forward_response_to_worker(&held.root, frame).await;
+        }
+    }
 }
 
 pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
