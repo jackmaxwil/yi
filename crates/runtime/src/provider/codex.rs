@@ -333,8 +333,8 @@ fn workspace_metadata_in(cwd: String) -> (String, Value) {
     };
     let mut remotes = Map::new();
     for name in ["forge", "github", "origin"] {
-        if let Some(url) = git(&["remote", "get-url", name]) {
-            remotes.insert(name.to_owned(), Value::String(without_userinfo(url)));
+        if let Some(url) = git(&["remote", "get-url", name]).and_then(without_userinfo) {
+            remotes.insert(name.to_owned(), Value::String(url));
         }
     }
     let mut workspace = Map::new();
@@ -349,18 +349,19 @@ fn workspace_metadata_in(cwd: String) -> (String, Value) {
     (top, Value::Object(workspace))
 }
 
-fn without_userinfo(url: String) -> String {
+fn without_userinfo(url: String) -> Option<String> {
     let Some((scheme, rest)) = url.split_once("://") else {
-        return url;
+        return Some(url);
+    };
+    let Some(host) = yi_types::url::url_authority(&url) else {
+        return Some(url);
     };
     let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
-    let Some((authority, path)) = rest.split_at_checked(end) else {
-        return url;
-    };
-    let Some((_, host)) = authority.rsplit_once('@') else {
-        return url;
-    };
-    format!("{scheme}://{host}{path}")
+    let (_, path) = rest.split_at_checked(end)?;
+    if path.contains('@') {
+        return None;
+    }
+    Some(format!("{scheme}://{host}{path}"))
 }
 
 fn push(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -412,9 +413,14 @@ mod tests {
     #[test]
     fn remote_urls_leave_out_embedded_credentials() {
         let url = "https://user:token@example.com/apex/yi.git".to_owned();
-        assert_eq!(without_userinfo(url), "https://example.com/apex/yi.git");
+        assert_eq!(
+            without_userinfo(url).as_deref(),
+            Some("https://example.com/apex/yi.git")
+        );
         let scp = "git@example.com:apex/yi.git".to_owned();
-        assert_eq!(without_userinfo(scp.clone()), scp);
+        assert_eq!(without_userinfo(scp.clone()), Some(scp));
+        let slash = "https://user:pa/ss@example.com/apex/yi.git".to_owned();
+        assert_eq!(without_userinfo(slash), None);
     }
 
     #[test]

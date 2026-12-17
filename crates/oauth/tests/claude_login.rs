@@ -1,12 +1,12 @@
 //! The Claude subscription login: a pasted `code#state` exchanged as a JSON token body,
 //! and the built-in profile that a file at the same id replaces.
 
-use serde_json::{Value, json};
+use serde_json::json;
 use yi_oauth::flow::{self, LoginOptions};
 use yi_oauth::registry::{self, Kind, Login};
 
 mod common;
-use common::Res;
+use common::{Res, json_body};
 
 fn local_spec(port: u16) -> Result<registry::OauthCode, Box<dyn std::error::Error>> {
     let Kind::OauthCode(mut spec) = yi_oauth::claude::profile() else {
@@ -45,9 +45,7 @@ fn a_pasted_code_is_exchanged_as_a_json_body_with_state_and_verifier() -> Res {
     assert_eq!(credential.refresh.as_deref(), Some("sk-ant-ort01-refresh"));
     assert_eq!(credential.org.as_deref(), Some("org-1"));
     let log = seen.lock().map_err(|_| "poisoned")?;
-    let request = log.first().ok_or("no request")?;
-    let (_, body) = request.split_once("\r\n{").ok_or("no body")?;
-    let sent: Value = serde_json::from_str(&format!("{{{body}"))?;
+    let sent = json_body(log.first().ok_or("no request")?)?;
     assert_eq!(sent["grant_type"], "authorization_code");
     assert_eq!(sent["code"], "the-code");
     assert_eq!(sent["client_id"], "9d1c250a-e61b-44d9-88ed-5944d1962f5e");

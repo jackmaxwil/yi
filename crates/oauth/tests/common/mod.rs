@@ -9,6 +9,11 @@ use serde_json::Value;
 
 #[path = "../../../types/tests/support/loopback.rs"]
 mod loopback;
+#[allow(
+    unused_imports,
+    reason = "not every test binary parses a JSON request body"
+)]
+pub use loopback::json_body;
 use loopback::read_request;
 
 pub type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
