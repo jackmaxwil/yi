@@ -4,9 +4,11 @@
 pub mod account;
 pub mod attribution;
 pub mod budget;
+pub mod charge;
 pub mod convert;
 pub mod cut;
 pub mod details;
+pub mod fit;
 pub mod floor;
 pub mod policy;
 pub mod prepare;
@@ -21,13 +23,20 @@ pub use account::{
 };
 pub use attribution::{CHILD_USAGE_CAUSE, attribute_child_usage};
 pub use budget::{Bytes, SourceBudgets, Truncated, fit};
+pub use charge::{
+    Charge, DEFAULT_ALPHA_MILLI, OUTPUT_CEILING, RequestParts, output_cap, text_tokens, wide,
+};
 pub use convert::convert_to_llm;
 pub use cut::{Cut, is_cut_point, select_cut};
 pub use details::{FileOps, nested_calls};
+pub use fit::{
+    EXCERPT_READ, FitRules, Fitted, OverheadTooLarge, budget_for, excerpt_message, excerpt_text,
+    fit_window,
+};
 pub use floor::{RETENTION_FLOOR_BUDGET, retain_floor};
 pub use policy::{
-    BLOCK_BELOW, ContextUsage, MAX_OUTPUT_HEADROOM, Settings, THRESHOLD_BELOW, WARN_BELOW,
-    should_compact, should_compact_with, usage_level,
+    BLOCK_BELOW, ContextUsage, Settings, THRESHOLD_BELOW, WARN_BELOW, should_compact,
+    should_compact_with, usage_level,
 };
 pub use prepare::{
     DROPPED_CARRIED_CAP, Preparation, VALUES_CARRIED_CAP, compose_summary, keep_values,

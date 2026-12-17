@@ -160,6 +160,8 @@ pub struct Draw {
     /// How many of the fixed files are the chat's edits; the rest are the open commit's.
     pub ours: usize,
     pub commits: Vec<Commit>,
+    /// What the commits are: the chat's own, or the folder's recent ones when it made none.
+    pub heading: String,
     /// The open commit's hash, which its files' keys carry.
     pub open: String,
     pub now: Millis,
@@ -231,7 +233,7 @@ impl Draw {
     fn section(&self, key: String, n: u8) -> El {
         let words = match n {
             0 => "This chat's edits",
-            1 => "Commits in this chat",
+            1 => self.heading.as_str(),
             _ => "Uncommitted in the working folder",
         };
         row()

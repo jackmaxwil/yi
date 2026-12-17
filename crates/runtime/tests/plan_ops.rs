@@ -3586,7 +3586,7 @@ mod contracts {
             std::thread::sleep(std::time::Duration::from_secs(3));
             AskOutcome::Reject
         });
-        let (events, mut heard) = tokio::sync::broadcast::channel(16);
+        let (events, _heard) = tokio::sync::broadcast::channel(16);
         let broker = PermissionBroker::new(
             PermissionMode::Auto,
             rig.ws.clone(),
@@ -3621,18 +3621,10 @@ mod contracts {
         );
         let (_plan, refused, text) = accept_through(&tool, &rig)?;
         assert!(!refused, "{text}");
-        let shown = shown
-            .lock()
-            .map_err(|_| "poisoned")?
-            .clone()
-            .ok_or("the prompt carried no id")?;
-        let mut resolved = None;
-        while let Ok(event) = heard.try_recv() {
-            if let yi_types::event::AgentEvent::PermissionResolved { tool_call_id, .. } = event {
-                resolved = Some(tool_call_id);
-            }
-        }
-        assert_eq!(resolved.as_deref(), Some(shown.as_str()));
+        assert!(
+            shown.lock().map_err(|_| "poisoned")?.is_none(),
+            "auto must not show a person prompt"
+        );
         Ok(())
     }
 
@@ -3674,18 +3666,18 @@ mod contracts {
             Some(0.5),
         )?;
         let (plan, refused, text) = accept_through(&tool, &unsure)?;
-        assert!(!refused, "{text}");
+        assert!(
+            refused,
+            "an unsure classifier's accept went through: {text}"
+        );
         assert_eq!(
             asked.lock().map_or(0, |asked| asked.len()),
-            1,
-            "an unsure classifier asks"
+            0,
+            "auto never asks a person"
         );
-        assert!(matches!(
+        assert!(!matches!(
             todo_of(&unsure.store, &plan, "ship it")?.state,
-            TodoState::Done {
-                resolution: Some(Resolution::AcceptedByUser),
-                ..
-            }
+            TodoState::Done { .. }
         ));
         Ok(())
     }

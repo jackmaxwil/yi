@@ -292,6 +292,7 @@ fn refresh_cursor(
         .map(Map::len)
         .unwrap_or(0);
     write_atomic(&cache_path(dir, "cursor"), &catalog)?;
+    Catalog::touch();
     Ok(count)
 }
 
@@ -313,6 +314,7 @@ fn refresh_antigravity(
     let catalog = crate::cloudcode::catalog_from(&list)?;
     let count = catalog["cloudcode"].as_object().map(Map::len).unwrap_or(0);
     write_atomic(&cache_path(dir, "antigravity"), &catalog)?;
+    Catalog::touch();
     Ok(count)
 }
 
@@ -368,6 +370,7 @@ pub fn refresh(
         ));
     }
     write_atomic(&cache_path(dir, provider), &catalog)?;
+    Catalog::touch();
     Ok(count)
 }
 
