@@ -57,7 +57,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--no-deltas` | with ask --json: drop the per-token message_update lines |
 | `--no-tools` | with ask: offer the model no tools |
 | `--yolo` | run without permission prompts |
-| `--noclip` | run with no prompts, sandbox, wall or protected path |
+| `--noclip` | run with no prompts, sandbox, wall or protected path, except deleting home |
 | `--auto` | let the policy judge each call (the default) |
 | `--confirm` | ask before every write or command |
 | `--allow-write <dir>` | let the sandbox write dir too; repeatable |

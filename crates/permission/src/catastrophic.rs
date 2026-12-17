@@ -332,14 +332,27 @@ pub(crate) fn absolute(path: &Path, context: &CatastrophicContext) -> PathBuf {
 /// Whether destroying this path is categorically unacceptable. Checked before
 /// decide() and denied in every mode including yolo (design §8, D15).
 pub fn is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
-    if context.full_access {
-        return false;
-    }
     let folded_path = folded(&lexical_normalize(path));
+    if context.full_access {
+        return destroys_home(&folded_path, context);
+    }
     write_folded_is_catastrophic(&folded_path, context)
         || (SYSTEM_PATHS_PROTECTED_RECURSIVELY
             .iter()
             .any(|protected| folded_path.starts_with(folded(Path::new(protected)))))
+}
+
+/// Invariant: no mode destroys the home directory or one of its wholesale-destruction paths,
+/// noclip included; every other catastrophic target is open there.
+fn destroys_home(path: &Path, context: &CatastrophicContext) -> bool {
+    let Some(home) = &context.home_dir else {
+        return false;
+    };
+    let home = folded(&lexical_normalize(home));
+    path == home
+        || PROTECTED_HOME_SUBPATHS
+            .iter()
+            .any(|sub| path == folded(&home.join(sub)))
 }
 
 /// Whether writing a file here is categorically unacceptable: a file under a system path is
@@ -938,7 +951,7 @@ pub fn command_targets_catastrophic(
     command: &str,
     context: &CatastrophicContext,
 ) -> Option<String> {
-    if context.full_access || !command.split(SEPARATORS).any(runs_destructive) {
+    if !command.split(SEPARATORS).any(runs_destructive) {
         return None;
     }
     for token in command.split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c)) {

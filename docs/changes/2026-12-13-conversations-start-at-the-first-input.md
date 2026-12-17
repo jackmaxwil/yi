@@ -1,5 +1,5 @@
 ---
-raise: crate acp +106, crate runtime +207, crate session +85, tests +143, comments +32
+raise: crate acp +106, crate runtime +207, crate session +85, tests +177, comments +34
 growth: +470 the deferred session store, the sweep that forgets a session with no message, and the test that closes the door on both; weighed folding the pending lines into the header write and keeping the sweep in the CLI, and the store owns them because a session without a file must still hold its own lines
 ---
 
