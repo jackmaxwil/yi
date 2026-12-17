@@ -719,8 +719,8 @@ fn slash_verbs_run_on_the_worker_and_unknown_ones_are_refused() -> TestResult {
         json!({"sessionId": session_id, "line": "sessions"}),
     )?;
     assert!(
-        text_of(&listed).is_some_and(|text| text.contains(&session_id)),
-        "/sessions lists this root: {listed:?}"
+        text_of(&listed).is_some_and(|text| text.contains("no sessions for this directory")),
+        "an untouched session is not a conversation yet: {listed:?}"
     );
     let undone = client.request(
         "5u",
@@ -2951,8 +2951,10 @@ fn replay_lines(
 ) -> Result<(u64, Vec<ReplayLine>), Box<dyn Error>> {
     use yi_runtime::session_store::{EntryQuery, JsonlRepo, SessionRepo, lock_session};
     let dir = temp_dir("replay-bytes")?;
-    let mut client = AcpClient::spawn(&dir)?;
+    let script = faux_script(&dir, &[json!({"text": "hi"})])?;
+    let mut client = AcpClient::spawn_with(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
     let session_id = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "2b", &session_id, "hi")?;
     client.request("3", "session/close", json!({"sessionId": session_id}))?;
     let held = {
         let mut repo = JsonlRepo::new(dir.join("sessions"), dir.display().to_string());
@@ -3031,11 +3033,7 @@ fn a_resume_past_the_byte_budget_replays_in_frames_under_it() -> TestResult {
             "a {bytes}-byte replay frame"
         );
         assert_eq!(from, next, "frames are contiguous");
-        assert_eq!(
-            name.as_deref(),
-            Some("first ask"),
-            "named by the oldest ask"
-        );
+        assert_eq!(name.as_deref(), Some("hi"), "named by the oldest ask");
         next = to;
     }
     assert_eq!(next, held + messages.len() as u64, "every entry arrives");

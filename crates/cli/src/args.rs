@@ -285,9 +285,11 @@ impl Args {
         }
         args.allow.extend(words.allow.iter().cloned());
         args.name = words.name.clone().or(args.name);
-        // The limits are journaled at `session/new` and every build reads them from there.
+        // A deferred session's journal is not on disk when its first worker builds, so its
+        // word narrows this build's flag directly, as the journal does on every later build.
         if let Some(tokens) = words.tokens {
             parse_tokens(&tokens.0.to_string()).map_err(|e| refused(e.to_string()))?;
+            args.tokens = Some(args.tokens.map_or(tokens.0, |flag| flag.min(tokens.0)));
         }
         if words.deadline_s == Some(0) {
             return Err(refused(
