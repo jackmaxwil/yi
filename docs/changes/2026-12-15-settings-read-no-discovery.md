@@ -1,5 +1,5 @@
 ---
-raise: crate acp +17, crate runtime +22, comments +5
+raise: crate acp +13, crate runtime +22, comments +5
 decision: A `_yi/settings` read answers from the bundled catalog and the discovery cache, never from provider discovery | opening Settings on a fresh daemon drew `request timed out: Settings(PaneId(2), Read)` after the settings handler called `usable_routes()`, which probed every custom provider serially and exceeded the console's 10 s deadline; the same reply answered in about a second warm, carrying 440 routes and 47 KB | send settings back through `available_models()`
 ---
 
