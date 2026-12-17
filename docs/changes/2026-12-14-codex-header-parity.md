@@ -1,4 +1,6 @@
 ---
+version: 0.1548.0
+decisions: D906
 issue: #3065
 decision: the built-in `openai-codex` provider adopts the pinned Codex CLI 0.177.4 application-header identity across ordinary Responses requests, WebSocket upgrades, OAuth refresh, and OAuth authorization-code exchange, and derives each model's default reasoning effort from a generated Codex model-catalog JSON map | exact parity was requested and cannot be met by sending Yi's identity or by emitting placeholders for Codex request context | revert the Codex-only request serializer, WebSocket transport, and OAuth agent branch
 growth: +1768 Codex request serializer, WebSocket Responses transport, OAuth wire headers, generated reasoning-effort catalog and shared fixtures; deleting the provider-private context, WebSocket client, reference host formatter, or vendored ureq opt-out would leave a reported mismatch open
