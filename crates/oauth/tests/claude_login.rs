@@ -45,13 +45,9 @@ fn a_pasted_code_is_exchanged_as_a_json_body_with_state_and_verifier() -> Res {
     assert_eq!(credential.refresh.as_deref(), Some("sk-ant-ort01-refresh"));
     assert_eq!(credential.org.as_deref(), Some("org-1"));
     let log = seen.lock().map_err(|_| "poisoned")?;
-    let sent: Value = serde_json::from_str(
-        log.first()
-            .ok_or("no request")?
-            .split_once('\n')
-            .ok_or("no body")?
-            .1,
-    )?;
+    let request = log.first().ok_or("no request")?;
+    let (_, body) = request.split_once("\r\n{").ok_or("no body")?;
+    let sent: Value = serde_json::from_str(&format!("{{{body}"))?;
     assert_eq!(sent["grant_type"], "authorization_code");
     assert_eq!(sent["code"], "the-code");
     assert_eq!(sent["client_id"], "9d1c250a-e61b-44d9-88ed-5944d1962f5e");

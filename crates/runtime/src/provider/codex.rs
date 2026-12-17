@@ -350,17 +350,17 @@ fn workspace_metadata_in(cwd: String) -> (String, Value) {
 }
 
 fn without_userinfo(url: String) -> String {
-    let Some(host) = yi_types::url::url_authority(&url) else {
+    let Some((scheme, rest)) = url.split_once("://") else {
         return url;
     };
-    let start = host.as_ptr().addr().saturating_sub(url.as_ptr().addr());
-    let Some((before, after)) = url.split_at_checked(start) else {
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let Some((authority, path)) = rest.split_at_checked(end) else {
         return url;
     };
-    match before.split_once("://") {
-        Some((scheme, _)) if before.ends_with('@') => format!("{scheme}://{after}"),
-        _ => url,
-    }
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return url;
+    };
+    format!("{scheme}://{host}{path}")
 }
 
 fn push(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
