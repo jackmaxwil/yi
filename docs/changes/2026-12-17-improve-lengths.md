@@ -1,5 +1,6 @@
 ---
 issue: Closes #3124
+shares: #3116 both add one constant block in desktop/crates/core/src/wire/request.rs beside its neighbours
 growth: +248 the improve control's live length and saved default across runtime, ACP, console, TUI and desktop, plus the config-options move out of acp/lib.rs; weighed for deletion the desktop pane's per-pane pick state (replaced by thread state) and the client-side rewriter reset path
 cut: crates/acp/src/lib.rs | fn config_options(session: &AgentSession) -> Vec<acp::SessionConfigOption> { | moved config_options and its helpers to acp/update.rs to keep lib.rs under its 1000-line ceiling
 cut: crates/runtime/src/rewrite.rs |     start: RewriteLength, | replaced the fixed start with a lock-guarded current length that a pick moves on the live session
