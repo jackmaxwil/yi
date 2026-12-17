@@ -16,16 +16,45 @@ pub(crate) fn http_agent(proxy: Option<&ureq::Proxy>) -> ureq::Agent {
 }
 
 pub(crate) fn http_builder(proxy: Option<&ureq::Proxy>) -> ureq::AgentBuilder {
+    agent_builder(proxy, Some(yi_types::USER_AGENT))
+}
+
+fn agent_builder(proxy: Option<&ureq::Proxy>, user_agent: Option<&str>) -> ureq::AgentBuilder {
     let mut builder = crate::tls::agent()
-        .user_agent(yi_types::USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(10))
         .timeout_read(std::time::Duration::from_secs(30));
+    match user_agent {
+        Some(user_agent) => builder = builder.user_agent(user_agent),
+        None => builder = builder.without_default_headers(),
+    }
     if let Some(proxy) = proxy {
         builder = builder.proxy(proxy.clone());
     }
     builder
 }
 
+const CODEX_VERSION: &str = "0.177.4";
+
+pub fn codex_user_agent(originator: &str) -> String {
+    let info = os_info::get();
+    let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    let version = std::env::var("TERM_PROGRAM_VERSION").unwrap_or_default();
+    let terminal = if !program.is_empty() {
+        if version.is_empty() {
+            program
+        } else {
+            format!("{program}/{version}")
+        }
+    } else {
+        std::env::var("TERM").unwrap_or_else(|_| "unknown".to_owned())
+    };
+    format!(
+        "{originator}/{CODEX_VERSION} ({} {}; {}) {terminal}",
+        info.os_type(),
+        info.version(),
+        info.architecture().unwrap_or("unknown")
+    )
+}
 pub(crate) fn seconds(body: &Value, key: &str) -> Option<std::time::Duration> {
     body.get(key)
         .and_then(Value::as_f64)
@@ -83,35 +112,77 @@ fn post_token(
     refresh: bool,
 ) -> Result<Credential> {
     https_or_local(&spec.token)?;
-    let agent = http_agent(proxy);
+    let codex = spec.id == crate::registry::CODEX_ID;
+    let agent = if codex {
+        agent_builder(proxy, None).build()
+    } else {
+        http_agent(proxy)
+    };
     let mut request = agent.post(&spec.token);
     if refresh {
         for (name, value) in &spec.refresh_headers {
             request = request.set(name, value);
         }
     }
-    let response = if spec.json_token {
-        let mut map = serde_json::Map::new();
-        for (key, value) in fields {
-            map.insert((*key).to_owned(), json!(*value));
+    let body = if spec.json_token || (codex && refresh) {
+        let mut sorted = fields.to_vec();
+        if codex {
+            sorted.sort_by_key(|(key, _)| *key);
         }
-        request
-            .set("content-type", "application/json")
-            .send_string(&Value::Object(map).to_string())
+        let mut map = serde_json::Map::new();
+        for (key, value) in sorted {
+            map.insert(key.to_owned(), json!(value));
+        }
+        request = request.set("content-type", "application/json");
+        Value::Object(map).to_string()
+    } else if codex {
+        let mut encoded = String::new();
+        for (index, (key, value)) in fields.iter().enumerate() {
+            if index > 0 {
+                encoded.push('&');
+            }
+            encoded.push_str(&urlencode(key));
+            encoded.push('=');
+            encoded.push_str(&urlencode(value));
+        }
+        request = request.set("content-type", "application/x-www-form-urlencoded");
+        encoded
     } else {
-        request.send_form(fields)
+        return finish_token_response(request.send_form(fields), &spec.token);
     };
+    if codex {
+        let rest = spec
+            .token
+            .split_once("://")
+            .map_or(spec.token.as_str(), |(_, rest)| rest);
+        let host = rest.split('/').next().unwrap_or(rest);
+        if refresh {
+            request = request
+                .set("originator", "codex_exec")
+                .set("user-agent", &codex_user_agent("codex_exec"));
+        }
+        request = request
+            .set("accept", "*/*")
+            .set("accept-encoding", "zstd,gzip")
+            .set("host", host)
+            .set("content-length", &body.len().to_string());
+    }
+    finish_token_response(request.send_bytes(body.as_bytes()), &spec.token)
+}
+
+fn finish_token_response(
+    response: std::result::Result<ureq::Response, ureq::Error>,
+    token_url: &str,
+) -> Result<Credential> {
     let text = match response {
         Ok(ok) => ok
             .into_string()
             .map_err(|error| format!("token response: {error}"))?,
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            return Err(format!(
-                "token request failed: {}: status code {code}: {body}",
-                spec.token
-            )
-            .into());
+            return Err(
+                format!("token request failed: {token_url}: status code {code}: {body}").into(),
+            );
         }
         Err(error) => return Err(format!("token request failed: {error}").into()),
     };
@@ -184,7 +255,7 @@ pub fn login_oauth(
             loopback::redirect_uri(&listener, &login.redirect_host, &login.callback_path)?;
         (Some(listener), redirect)
     };
-    let pkce = pkce::generate()?;
+    let pkce = pkce::pkce_for(spec)?;
     let mut auth_url = authorize_url(spec, &login.authorize, &redirect, &pkce);
     for (key, value) in &login.extra_authorize {
         auth_url.push_str(&format!("&{key}={}", urlencode(value)));
@@ -232,15 +303,26 @@ fn exchange_code(
         .map(|(code, state)| (code, Some(state)))
         .unwrap_or((code, None));
     let state = hash_state.unwrap_or(state);
-    let mut fields = vec![
-        ("grant_type", "authorization_code"),
-        ("code", code),
-        ("state", state),
-        ("redirect_uri", redirect),
-        ("client_id", spec.client_id.as_str()),
-        ("code_verifier", pkce.verifier.as_str()),
-    ];
-    if let Some(secret) = spec.client_secret.as_deref() {
+    let codex = spec.id == crate::registry::CODEX_ID;
+    let mut fields = if codex {
+        vec![
+            ("grant_type", "authorization_code"),
+            ("client_id", spec.client_id.as_str()),
+            ("code", code),
+            ("redirect_uri", redirect),
+            ("code_verifier", pkce.verifier.as_str()),
+        ]
+    } else {
+        vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("state", state),
+            ("redirect_uri", redirect),
+            ("client_id", spec.client_id.as_str()),
+            ("code_verifier", pkce.verifier.as_str()),
+        ]
+    };
+    if !codex && let Some(secret) = spec.client_secret.as_deref() {
         fields.push(("client_secret", secret));
     }
     post_token(spec, proxy, &fields, false)
@@ -254,7 +336,7 @@ pub fn login_paste(
     proxy: Option<&ureq::Proxy>,
     input: &mut impl std::io::BufRead,
 ) -> Result<Credential> {
-    let pkce = pkce::generate()?;
+    let pkce = pkce::pkce_for(spec)?;
     let mut auth_url = authorize_url(spec, &login.authorize, &login.redirect_uri, &pkce);
     auth_url.push_str("&code=true");
     open_url(&auth_url, options.no_browser);
@@ -306,6 +388,9 @@ pub fn refresh(
         ("refresh_token", refresh_token),
         ("client_id", spec.client_id.as_str()),
     ];
+    if spec.id == crate::registry::CODEX_ID {
+        fields.push(("refresh_reason", "scheduled"));
+    }
     if let Some(secret) = spec.client_secret.as_deref() {
         fields.push(("client_secret", secret));
     }
