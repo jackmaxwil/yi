@@ -1,4 +1,5 @@
 ---
+version: 0.1547.0
 ledger~: reload tool | one `reload` model tool asks the daemon to replace this project's worker with the installed `yi` binary (or upgrade the whole server when no install receipt names one) | one `reload` model tool asks the daemon to upgrade the running server onto the installed `yi` binary, regardless of the lane worktree cwd
 cut: none crates/runtime/src/reload.rs
 cut: none skills/yi/reload/SKILL.md
