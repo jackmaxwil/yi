@@ -23,6 +23,13 @@ fn context() -> CatastrophicContext {
     }
 }
 
+fn noclip_context() -> CatastrophicContext {
+    CatastrophicContext {
+        full_access: true,
+        ..context()
+    }
+}
+
 fn bash_call<'a>(command: &'a str, canonical: &'a str) -> ToolCall<'a> {
     ToolCall {
         tool_name: "bash",
@@ -160,7 +167,7 @@ fn catastrophic_command_targets_are_denied_even_in_yolo() -> TestResult {
 /// catastrophic and key-store targets every other mode refuses are allowed here.
 #[test]
 fn noclip_allows_what_every_other_mode_refuses() -> TestResult {
-    let context = context();
+    let context = noclip_context();
     let session = SessionRules::new();
     for command in [
         "rm -rf ~/.ssh",
@@ -186,6 +193,33 @@ fn noclip_allows_what_every_other_mode_refuses() -> TestResult {
     assert!(
         matches!(decision, Decision::Allow { .. }),
         "read a key: {decision:?}"
+    );
+    Ok(())
+}
+
+/// Dies when noclip lets a destructive command destroy home: the owner kept that one line.
+#[test]
+fn noclip_refuses_destroying_home() -> TestResult {
+    let context = noclip_context();
+    let session = SessionRules::new();
+    for command in [
+        "rm -rf ~",
+        "rm -rf $HOME",
+        "rm -rf /home/user",
+        "true; rm -rf ~",
+    ] {
+        let call = bash_call(command, command);
+        let decision = decide(&call, PermissionMode::NoClip, &[], &session, &[], &context);
+        let Decision::Deny { reason, .. } = decision else {
+            return Err(format!("{command}: {decision:?}").into());
+        };
+        assert!(reason.contains("home directory"), "{command}: {reason}");
+    }
+    let call = bash_call("rm -rf ~/project/target", "ok");
+    let decision = decide(&call, PermissionMode::NoClip, &[], &session, &[], &context);
+    assert!(
+        matches!(decision, Decision::Allow { .. }),
+        "a project under home stays open: {decision:?}"
     );
     Ok(())
 }
