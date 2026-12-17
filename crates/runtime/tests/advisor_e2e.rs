@@ -266,7 +266,7 @@ async fn an_untargeted_hold_warns_instead_of_holding_every_call() -> TestResult 
     assert_eq!(advices.len(), 1, "the advise tool call must be captured");
 
     let asks = Arc::new(std::sync::Mutex::new(0_usize));
-    let (mut session, broker) =
+    let (session, broker) =
         wired_session(&provider, &root, yi_runtime::PermissionMode::Auto, &asks)?;
     let advisor = session.advisor().ok_or("attach_runtime wires an advisor")?;
     advisor.deliver_reviewed(advices, 0);
@@ -421,7 +421,7 @@ async fn noclip_degrades_an_advisor_hold_to_a_warn() -> TestResult {
     let root = Scratch::new("yi-noclip-advisor")?;
     let provider = Arc::new(ProviderStream::new(None));
     let asks = Arc::new(std::sync::Mutex::new(0_usize));
-    let (mut session, broker) =
+    let (session, broker) =
         wired_session(&provider, &root, yi_runtime::PermissionMode::NoClip, &asks)?;
     let advisor = session.advisor().ok_or("attach_runtime wires an advisor")?;
     advisor.deliver_reviewed(
