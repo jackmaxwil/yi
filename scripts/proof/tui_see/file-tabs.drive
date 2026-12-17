@@ -2,7 +2,7 @@
 # Files open as sticky tabs in one editor panel: the strip names each file with a ✕, a click shows one.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 key alt-e
 wait-frame 5000 EXPLORER:
 mouse down 120 2

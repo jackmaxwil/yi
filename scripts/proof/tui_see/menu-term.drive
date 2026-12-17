@@ -3,7 +3,7 @@
 # a pane's on its title tile; no image may draw through it. The gear sits in the sidebar's last row.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 type hello menu
 key enter
 wait-frame 30000 faux:

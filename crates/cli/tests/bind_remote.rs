@@ -160,7 +160,7 @@ fn bare_yi_in_a_bound_checkout_joins_its_home_in_the_homes_checkout() -> TestRes
         "{}",
         String::from_utf8_lossy(&bound.stderr)
     );
-    let keys = "wait-frame 8000 no sessions for this root\nkey alt-n\nwait-frame 8000 untitled\n\
+    let keys = "wait-frame 8000 no sessions for this root\nkey alt-n\nwait-frame 8000 ask below, or start with\n\
         type hello home\nkey enter\nwait-frame 15000 faux:\nwait-idle 15000\nquit\n";
     let ran = console(&rig, &here, &[], "", keys)?;
     let stderr = String::from_utf8_lossy(&ran.stderr);
