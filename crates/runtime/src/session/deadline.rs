@@ -70,6 +70,10 @@ impl super::Shared {
         clock.is_some_and(|clock| clock.last_word_due(longest))
     }
 
+    pub(super) fn past_last_word(&self) -> bool {
+        self.winding_down() || self.last_word_due()
+    }
+
     pub(super) fn time_turn(&self, event: &yi_types::event::AgentEvent) {
         use yi_types::event::AgentEvent;
         let Ok(mut clock) = self.turn_time.lock() else {
@@ -163,13 +167,9 @@ impl super::AgentSession {
 
     pub(crate) fn set_child_deadline(&self, total: Duration) {
         if let Ok(mut slot) = self.shared.deadline.lock() {
-            match slot.as_mut() {
-                Some(clock) => {
-                    clock.child = true;
-                    clock.total = total;
-                }
-                None => *slot = Some(Deadline::new_child(total)),
-            }
+            let clock = slot.get_or_insert_with(|| Deadline::new_child(total));
+            clock.child = true;
+            clock.total = total;
         }
     }
 
@@ -187,7 +187,7 @@ impl super::AgentSession {
     }
 
     pub(crate) fn past_last_word(&self) -> bool {
-        self.shared.last_word_due() || self.shared.winding_down()
+        self.shared.past_last_word()
     }
 
     pub fn set_turn_cap(&self, turns: u32) {

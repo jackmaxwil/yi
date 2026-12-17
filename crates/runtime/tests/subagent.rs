@@ -767,6 +767,62 @@ async fn a_parent_extension_moves_a_live_childs_deadline_and_journals_it() -> Te
 }
 
 #[tokio::test]
+async fn a_parent_cannot_extend_a_child_writing_its_last_word() -> TestResult {
+    let root = scratch::Scratch::new("yi-extend-last-word")?;
+    let store = support::memory_store("extend-last-word");
+    let family = support::family(
+        root.to_path_buf(),
+        std::env::temp_dir(),
+        store,
+        Some("sleep 1000"),
+    );
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    family
+        .host
+        .set_lease_clock(Some(Arc::new(move || clock.load(Ordering::SeqCst))), None);
+    family.hold.arm("text_delta", 1);
+    family.host.spawn(
+        "hold".to_owned(),
+        kwargs(&[("name", json!("finishing")), ("deadline_s", json!(5))]),
+    )?;
+    assert!(
+        support::wait_until(4_500, || family.hold.reached()).await,
+        "the final answer never started"
+    );
+    let views = family.host.children_view();
+    let child = views.first().ok_or("the child disappeared")?;
+    let store = child.session.store().ok_or("the child has no transcript")?;
+    let entries =
+        yi_session::lock_session(&store).find_entries(&yi_session::EntryQuery::default())?;
+    assert!(entries.iter().any(|entry| matches!(entry, yi_types::entry::Entry::Message { message, .. } if message.plain_text().contains("[deadline] Time is up"))), "the held stream is not the forced final answer");
+    let refusal = family.host.extend("finishing", 10_000);
+    assert_eq!(
+        refusal,
+        Err("child \"finishing\" is writing its final answer and cannot be extended".to_owned())
+    );
+    assert!(
+        family.extensions().is_empty(),
+        "a refused extension was journaled"
+    );
+    now.store(1_005_000, Ordering::SeqCst);
+    assert!(family.host.expire().await.is_empty());
+    assert!(
+        family.reaches("finishing", "failed").await,
+        "the original deadline did not stop the child"
+    );
+    let views = family.host.children_view();
+    assert_eq!(
+        views.first().ok_or("the child disappeared")?.update.exit,
+        Some(ChildExit::Failed {
+            class: FailClass::Deadline
+        })
+    );
+    assert!(family.hold.release());
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_extension_without_a_deadline_or_past_the_parent_bound_is_refused() -> TestResult {
     let root = scratch::Scratch::new("yi-extend-refused")?;
     let store = support::memory_store("extend-refused");

@@ -25,7 +25,7 @@ pub(super) fn wire_last_word(
         let refused = refused
             .as_ref()
             .is_some_and(|broker| broker.refusal_limit_reached());
-        stop.winding_down() || stop.last_word_due() || at_cap || refused
+        stop.past_last_word() || at_cap || refused
     }));
     // Incident: the wind-down ended three confirmation runs on a tool call, with no answer.
     let clock = Arc::clone(shared);
