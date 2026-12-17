@@ -193,23 +193,22 @@ fn patch_cut(row: &str, bare: usize) -> String {
     }
 }
 
+/// A patch without the `[…]` row the host ends a cut patch with, and that row.
+fn uncut(patch: &str) -> (&str, Option<&str>) {
+    match patch.trim_end_matches('\n').rsplit_once('\n') {
+        Some((head, last)) if last.starts_with("[…") => (head, Some(last)),
+        _ => (patch, None),
+    }
+}
+
 /// The `repo` row and a `change:<path>` row a file, as `git` makes them; the counts are the
 /// host's `git diff --numstat`, not counted again here.
 pub(super) fn rows(root: &Path, diff: &BranchDiff) -> Vec<Row> {
-    let patch = diff.patch.as_str();
-    // The host ends a patch cut at its cap with its own `[…]` row, which is no file's diff.
-    let (patch, cut_row) = match patch.trim_end_matches('\n').rsplit_once('\n') {
-        Some((head, last)) if last.starts_with("[…") => (head, Some(last)),
-        _ => (patch, None),
-    };
-    let loose = diff.untracked_patch.as_deref().map(|untracked| {
-        // The host ends a patch cut at its cap with its own `[…]` row, which is no file's diff.
-        let untracked = match untracked.trim_end_matches('\n').rsplit_once('\n') {
-            Some((head, last)) if last.starts_with("[…") => head,
-            _ => untracked,
-        };
-        blocks(untracked)
-    });
+    let (patch, cut_row) = uncut(diff.patch.as_str());
+    let loose = diff
+        .untracked_patch
+        .as_deref()
+        .map(|untracked| blocks(uncut(untracked).0));
     let mut blocks = blocks(patch);
     let listed = match (&diff.numstat_z, &diff.name_status_z) {
         (Some(numstat), Some(status)) => nul(numstat, status),

@@ -281,8 +281,7 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
 }
 
 /// The session's changes against its base, the working tree's edits in them, as `git` sends
-/// them; read when the folder moves and on `Refresh`. A hunk is put back and the checkout merged
-/// by the host's own verbs.
+/// them; read when the folder moves and on `Refresh`. A hunk goes back by the host's verb.
 pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let (mut root, mut mirror) = (None, Mirror::default());
     let mut commits = Commits::default();
@@ -383,8 +382,7 @@ struct Said {
 }
 
 /// What merging this checkout's branch into its project folder would take, from the host's dry
-/// `_yi/merge`: the plan the pane's button reads, or why not; none where the folder is no Yi
-/// checkout.
+/// `_yi/merge`: the plan the pane's button reads, or why not.
 fn merge_row(host: &Host, session: &ThreadId, said: &Said) -> Option<Row> {
     let answer = host.call(session, MERGE, json!({"dry": true})).ok()?;
     let result = serde_json::from_value::<Option<MergeResult>>(answer).ok()??;

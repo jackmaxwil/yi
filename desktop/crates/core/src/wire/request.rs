@@ -100,7 +100,7 @@ pub const BRANCH_DIFF: &str = "_yi/branch_diff";
 /// its project folder or says what that would take.
 pub const REVERT_HUNK: &str = yi_types::lane::REVERT_HUNK_METHOD;
 pub const MERGE: &str = yi_types::lane::MERGE_METHOD;
-pub use yi_types::lane::{MergePlan, MergeResult, RevertHunkParams};
+pub use yi_types::lane::MergeResult;
 /// A browser page on the host for this paired device: open it, send it input, close it.
 pub const PAGE_OPEN: &str = yi_types::acp_page::PAGE_OPEN_METHOD;
 pub const PAGE_INPUT: &str = yi_types::acp_page::PAGE_INPUT_METHOD;
