@@ -252,10 +252,6 @@ impl crate::session::AgentSession {
             .and_then(|slot| slot.clone())
     }
 
-    pub fn rewrite_length(&self) -> Option<RewriteLength> {
-        self.rewriter().map(|rewriter| rewriter.length())
-    }
-
     pub fn set_rewrite_length(&self, length: RewriteLength) -> Result<(), String> {
         let rewriter = (self.rewriter()).ok_or("no rewriter model is configured")?;
         rewriter.set_length(length);

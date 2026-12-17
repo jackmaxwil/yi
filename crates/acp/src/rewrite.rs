@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use yi_types::acp_method::{AcpRewriteLengthParams, AcpRewriteParams};
+use yi_types::acp_method::AcpRewriteParams;
 
 use crate::{AcpState, INVALID_PARAMS, respond};
 
@@ -18,7 +18,7 @@ impl AcpState {
         &mut self,
         params: &Value,
     ) -> Option<Result<Value, (i64, String)>> {
-        let asked: AcpRewriteLengthParams = crate::method::parse(params);
+        let asked: AcpRewriteParams = crate::method::parse(params);
         if let Ok(id) = Self::session_id(params) {
             self.ensure_loaded(&id);
         }
