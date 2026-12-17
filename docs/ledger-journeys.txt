@@ -1012,3 +1012,4 @@ model catalog refresh | `catalog_live::a_model_refreshed_while_the_session_ran_r
 desktop app | `changes::pane::tests::a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such` (T0, `just check` inside `desktop/`)
 desktop app | `git::commits::tests::only_a_branchs_commits_past_main_are_ahead` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::plugins::tests::a_plugin_yi_built_on_the_host_is_copied_whole_into_the_phones_folder` (T0, `just check` inside `desktop/`)
+reload tool | `reload::tests::reload_queues_waiting_and_reports_result`
