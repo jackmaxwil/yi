@@ -219,6 +219,9 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let bound = yd_panes::settings::pane::bind::follow(win);
     seen::poll(win);
     start::keep(win);
+    if win.window == MAIN {
+        start::share(win, tx);
+    }
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
     let heard = heard || pointed || edited || orbed;
     heard || themed || scripted || bound || asked || watched

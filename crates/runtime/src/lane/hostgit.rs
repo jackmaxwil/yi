@@ -271,7 +271,7 @@ pub fn trunk(repo: &Path) -> BranchName {
 }
 
 /// `-c` for what a repository's identity lacks: a host commit must not fail for want of a name.
-pub(super) fn identity(tree: &Path) -> Vec<&'static str> {
+pub(crate) fn identity(tree: &Path) -> Vec<&'static str> {
     let has = |key| git(tree, &["config", key]).is_ok_and(|value| !value.trim().is_empty());
     let name = (!has("user.name")).then_some(["-c", "user.name=yi"]);
     let email = (!has("user.email")).then_some(["-c", "user.email=yi@localhost"]);

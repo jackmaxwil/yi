@@ -51,25 +51,24 @@ impl PermissionBroker {
             );
         }
         if self.sandbox.is_none() {
-            return self.auto_operator(
+            return self.auto_agent(
                 format!("{reason}; no sandbox can contain this uncertain call"),
-                tool_name,
-                display,
+                "Keep the target inside the working tree or use Ask mode in an interactive session.",
             );
         }
         if self.answered(canonical) {
-            return self.auto_operator(
+            return self.auto_agent(
                 format!("{reason}; this call was already refused"),
-                tool_name,
-                display,
+                "Do not retry the same call.",
             );
         }
         let Some(approver) = self.approver.get() else {
-            return self.auto_operator(
-                format!("{reason}; no classifier is configured"),
-                tool_name,
-                display,
-            );
+            self.remember_refusal(canonical, false);
+            return CallOutcome {
+                allowed: true,
+                reason: format!("{reason}; ran contained automatically"),
+                containment: self.containment_with(None),
+            };
         };
         let ask = PermissionAsk {
             title: "uncertain call",
@@ -104,31 +103,12 @@ impl PermissionBroker {
             _ => {
                 self.remember_refusal(canonical, true);
                 self.settle(tool_call_id, &ask, false, Answerer::Classifier);
-                self.auto_operator(
+                self.auto_agent(
                     format!("{reason}; the classifier did not approve contained execution"),
-                    tool_name,
-                    display,
+                    "Pick a narrower command or run this in Ask mode in an interactive session.",
                 )
             }
         }
-    }
-
-    pub(super) fn auto_operator(
-        &self,
-        reason: String,
-        tool_name: &str,
-        display: &str,
-    ) -> CallOutcome {
-        let remedy = if display == tool_name && tool_name != "bash" {
-            "Ask the operator to approve this exact call in an interactive session; do not retry it.".to_owned()
-        } else {
-            let entry =
-                serde_json::Value::String(format!("{tool_name} {}", globset::escape(display)));
-            format!(
-                "The operator can allow exactly this call with permissions.allow entry {entry} in ~/.yi/config.json. Do not retry it or edit that configuration yourself."
-            )
-        };
-        self.refusal(reason, yi_permission::RecoverableBy::Operator, remedy)
     }
 
     pub(super) fn auto_agent(&self, reason: String, remedy: &str) -> CallOutcome {

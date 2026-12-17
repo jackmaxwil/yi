@@ -679,6 +679,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
             .state::<crate::chat::composer::Unattached>()
             .and_then(|u| u.0.as_deref()),
         form: Form::Pane,
+        room: 0.0,
         send: Send::Prompt,
     }
     .view()

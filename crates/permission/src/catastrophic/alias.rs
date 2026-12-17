@@ -1,8 +1,11 @@
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{CatastrophicContext, FileId, file_id, judge_command_paths, stores};
+use super::{
+    CatastrophicContext, FileId, HOME_ROOTS, expand, file_id, judge_command_paths,
+    lexical_normalize, resolve_links, stores,
+};
 
 /// How many directory entries name one file.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -177,4 +180,36 @@ pub fn command_reads_alias(command: &str, context: &CatastrophicContext) -> Opti
         Ok(None) => aliases.outside(&stores),
         Ok(Some(why)) | Err(why) => Some(why),
     }
+}
+
+/// Why a command that walks a directory above a credential store stays contained in auto:
+/// the directory itself is not a store read, and the sandbox refuses the store underneath.
+pub fn command_reads_above_store(command: &str, context: &CatastrophicContext) -> Option<String> {
+    let stores = stores(context);
+    let home = context.home_dir.as_deref().map(lexical_normalize);
+    let above: Vec<PathBuf> = stores
+        .iter()
+        .flat_map(|store| store.ancestors().skip(1).map(Path::to_path_buf))
+        .chain(HOME_ROOTS.iter().map(PathBuf::from))
+        .filter(|path| {
+            HOME_ROOTS.iter().any(|root| Path::new(root) == path)
+                || home.as_ref().is_some_and(|home| path.starts_with(home))
+        })
+        .collect();
+    crate::operands::command_path_arguments(command)
+        .into_iter()
+        .skip(1)
+        .map(|token| token.replace(['\'', '"', '\\'], ""))
+        .filter(|token| !token.starts_with('-'))
+        .map(|token| {
+            let path = expand(&token, context);
+            let opened = resolve_links(&path);
+            (path, opened)
+        })
+        .find(|(path, opened)| {
+            above
+                .iter()
+                .any(|directory| path == directory || opened == directory)
+        })
+        .map(|(path, _)| path.to_string_lossy().into_owned())
 }

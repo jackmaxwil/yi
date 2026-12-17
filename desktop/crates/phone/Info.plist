@@ -35,6 +35,8 @@
     </array>
     <key>NSFaceIDUsageDescription</key>
     <string>Yi asks for your face before it shows your sessions or sends anything to your hosts.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Yi reaches your hosts' relays and Macs on this Wi-Fi and local network.</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>MinimumOSVersion</key>
