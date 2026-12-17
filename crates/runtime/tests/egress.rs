@@ -276,13 +276,24 @@ fn an_always_reaches_later_holders_unasked() -> TestResult {
 }
 
 #[test]
-fn auto_egress_without_a_classifier_refuses_with_an_operator_remedy() -> TestResult {
+fn auto_egress_without_a_classifier_allows_a_public_domain() -> TestResult {
     let proxy = Proxy::start(stand_in()?, limits())?;
     let lease = proxy.lease_for(headless()?, wall(), "make build")?;
-    assert!(through(&lease, "example.com")?.0.contains("403"));
+    assert!(through(&lease, "example.com")?.0.contains("200"));
     let rows = lease.take_rows().join("\n");
-    assert!(rows.contains("recoverable_by: operator"), "{rows}");
-    assert!(rows.contains("sandbox.egress"), "{rows}");
+    assert!(!rows.contains("recoverable_by: agent"), "{rows}");
+    Ok(())
+}
+
+#[test]
+fn auto_egress_refuses_ipv6_link_local_and_unique_local_literals() -> TestResult {
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let lease = proxy.lease_for(headless()?, wall(), "make build")?;
+    for literal in ["[fe80::1]", "[fc00::1]", "[fd00:ec2::254]"] {
+        let (status, _) = through(&lease, literal)?;
+        assert!(status.contains("501"), "{literal}: {status}");
+        assert!(!status.contains("200"), "{literal}: {status}");
+    }
     Ok(())
 }
 
