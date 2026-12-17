@@ -300,14 +300,18 @@ fn platform_sandbox() -> String {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "turn metadata mirrors the workspace identity recorded by the Codex client"
-)]
 fn workspace_metadata() -> (String, Value) {
     let cwd = std::env::current_dir()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
+    workspace_metadata_in(cwd)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "turn metadata mirrors the workspace identity recorded by the Codex client"
+)]
+fn workspace_metadata_in(cwd: String) -> (String, Value) {
     if cwd.is_empty() || !Path::new(&cwd).is_dir() {
         return (String::new(), Value::Null);
     }
@@ -346,15 +350,17 @@ fn workspace_metadata() -> (String, Value) {
 }
 
 fn without_userinfo(url: String) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
+    let Some(host) = yi_types::url::url_authority(&url) else {
         return url;
     };
-    let end = rest.find('/').unwrap_or(rest.len());
-    let (authority, path) = rest.split_at_checked(end).unwrap_or((rest, ""));
-    let Some((_, host)) = authority.rsplit_once('@') else {
+    let start = host.as_ptr().addr().saturating_sub(url.as_ptr().addr());
+    let Some((before, after)) = url.split_at_checked(start) else {
         return url;
     };
-    format!("{scheme}://{host}{path}")
+    match before.split_once("://") {
+        Some((scheme, _)) if before.ends_with('@') => format!("{scheme}://{after}"),
+        _ => url,
+    }
 }
 
 fn push(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -409,6 +415,32 @@ mod tests {
         assert_eq!(without_userinfo(url), "https://example.com/apex/yi.git");
         let scp = "git@example.com:apex/yi.git".to_owned();
         assert_eq!(without_userinfo(scp.clone()), scp);
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test builds a git repository"
+    )]
+    fn workspace_metadata_leaves_credentials_out_of_remote_urls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("yi-codex-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let git = |args: &[&str]| Command::new("git").arg("-C").arg(&dir).args(args).status();
+        git(&["init", "-q"])?;
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://user:token@example.com/apex/yi.git",
+        ])?;
+        let (_, workspace) = workspace_metadata_in(dir.to_string_lossy().into_owned());
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            workspace["associated_remote_urls"]["origin"],
+            "https://example.com/apex/yi.git"
+        );
+        Ok(())
     }
 
     #[test]

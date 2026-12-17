@@ -1,8 +1,8 @@
 ---
 issue: #3065
 decision: the built-in `openai-codex` provider adopts the pinned Codex CLI 0.177.4 application-header identity across ordinary Responses requests, WebSocket upgrades, OAuth refresh, and OAuth authorization-code exchange, and derives each model's default reasoning effort from a generated Codex model-catalog JSON map | exact parity was requested and cannot be met by sending Yi's identity or by emitting placeholders for Codex request context | revert the Codex-only request serializer, WebSocket transport, and OAuth agent branch
-growth: +1730 Codex request serializer, WebSocket Responses transport, OAuth wire headers, generated reasoning-effort catalog and shared fixtures; deleting the provider-private context, WebSocket client, reference host formatter, or vendored ureq opt-out would leave a reported mismatch open
-raise: crate ai +1003, crate oauth +100, crate runtime +627, tests +730
+growth: +1762 Codex request serializer, WebSocket Responses transport, OAuth wire headers, generated reasoning-effort catalog and shared fixtures; deleting the provider-private context, WebSocket client, reference host formatter, or vendored ureq opt-out would leave a reported mismatch open
+raise: crate ai +1003, crate oauth +100, crate runtime +659, tests +756
 ledger~: openai-codex login | keeps it across refresh | keeps it across refresh, uses the pinned Codex 0.177.4 application-header identity for ordinary Responses requests and WebSocket upgrades, and matches Codex token-request headers for both refresh and authorization-code grants
 cut: none crates/ai/src/request.rs
 cut: none crates/oauth/src/flow.rs
