@@ -1,4 +1,6 @@
 ---
+version: 0.1545.0
+decisions: D901, D902, D903
 raise: crate cli +3, crate permission +32, crate runtime +83, tests +219
 decision: yolo runs unconfined with no prompts and an open network | the requested yolo contract: everything is run and network calls are allowed | revert the yolo branches in decide.rs, permission.rs, late.rs, egress.rs, kernel.rs and main.rs
 decision: auto runs unproven commands contained without a classifier and never asks a person | truly automatic mode with containment replacing proof and no false-positive asks | revert auto.rs, safety.rs, catastrophic.rs and the confirmation gates
