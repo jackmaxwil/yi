@@ -348,6 +348,7 @@ fn confined_to(project: &Path) -> Sandbox {
         walled: Vec::new(),
         scope: None,
         loopback: None,
+        network: yi_permission::NetworkPolicy::Off,
     }
 }
 

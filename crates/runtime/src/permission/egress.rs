@@ -139,55 +139,14 @@ impl PermissionBroker {
         &self,
         domain: &Domain,
         port: u16,
-        command: &str,
+        _command: &str,
     ) -> Result<(), String> {
-        let refusal = |reason: &str| {
-            let circuit = self.note_auto_refusal();
-            format!(
-                "{reason}\nrecoverable_by: agent\nremedy: Use a seeded or configured domain, keep the target inside the working tree and network policy, or run in Ask mode in an interactive session. Do not retry the same domain.{circuit}"
-            )
-        };
-        let Some(approver) = self.approver.get() else {
-            return Err(refusal(&format!(
-                "the auto egress policy blocks the private or local domain {domain}:{port}"
-            )));
-        };
-        let cwd = self.cwd.to_string_lossy();
-        let reason = format!("contained command requests egress to {domain}:{port}");
-        let call = crate::classifier::Call {
-            tool: "bash",
-            display: command,
-            command: Some(command),
-            reason: &reason,
-            cwd: &cwd,
-        };
-        let key = approver
-            .decision_key(&call, domain, port)
-            .map_err(|error| refusal(&error))?;
-        if let Some(allowed) = self
-            .egress
-            .verdicts
-            .lock()
-            .ok()
-            .and_then(|verdicts| verdicts.get(&key).copied())
-        {
-            return allowed
-                .then_some(())
-                .ok_or_else(|| refusal("the classifier refused this domain earlier in the turn"));
-        }
-        let allowed = matches!(
-            approver.judge(&call),
-            crate::classifier::Judgement::Allow(_)
-        );
-        if let Ok(mut verdicts) = self.egress.verdicts.lock() {
-            verdicts.insert(key, allowed);
-        }
-        self.first_egress(domain, allowed, Answerer::Classifier);
-        if allowed {
-            Ok(())
-        } else {
-            Err(refusal("the classifier did not approve this domain"))
-        }
+        let reason =
+            format!("the auto egress policy blocks the private or local domain {domain}:{port}");
+        self.first_egress(domain, false, Answerer::Other("auto".to_owned()));
+        Err(format!(
+            "{reason}\nrecoverable_by: agent\nremedy: Use a seeded or configured public domain. Do not retry the same domain."
+        ))
     }
 
     /// Blocks until a person answers; a headless session has none, and that is a refusal.

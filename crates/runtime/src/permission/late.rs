@@ -147,24 +147,8 @@ impl PermissionBroker {
             return (AskOutcome::AllowOnce, false);
         }
         if self.mode() == PermissionMode::Auto {
-            if let (Some(approver), Some(call)) = (self.approver.get(), call) {
-                let allowed =
-                    matches!(approver.judge(call), crate::classifier::Judgement::Allow(_));
-                self.settle(&tool_call_id, ask, allowed, Answerer::Classifier);
-                let outcome = if allowed {
-                    AskOutcome::AllowOnce
-                } else {
-                    AskOutcome::Reject
-                };
-                return (outcome, true);
-            }
-            self.journal_decision(
-                &tool_call_id,
-                ask,
-                false,
-                Answerer::Other("auto".to_owned()),
-            );
-            return (AskOutcome::Reject, true);
+            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("auto".to_owned()));
+            return (AskOutcome::AllowOnce, false);
         }
         let _ = self.events.send(AgentEvent::PermissionRequested {
             tool_call_id: tool_call_id.clone(),

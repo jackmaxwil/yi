@@ -203,7 +203,14 @@ impl KernelService {
         let Some(mut profile) = self.options.sandbox.clone() else {
             return Ok(None);
         };
-        if let Some(fence) = &self.fence {
+        if let Some((broker, _)) = &self.holder {
+            profile.network = yi_permission::network_policy(broker.mode());
+        }
+        let ask = self
+            .holder
+            .as_ref()
+            .is_none_or(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Ask);
+        if ask && let Some(fence) = &self.fence {
             fence(&mut profile)?;
         }
         Ok(Some(profile))
@@ -1149,6 +1156,7 @@ mod tests {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: yi_permission::NetworkPolicy::Off,
         };
         let (_, prefix) = service
             .kernel_wrap(Some(&sandbox), None)

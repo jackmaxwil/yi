@@ -35,6 +35,8 @@ pub enum Refusal {
     Scoped,
     #[error("nobody attends this session to press Enter")]
     Unattended,
+    #[error("hand-off is unavailable in yolo and auto modes")]
+    Mode,
     #[error("this run ends once idle, so the shell's end could wake nothing")]
     ExitsIdle,
     #[error("a program's call cannot end the turn a hand-off waits on")]
@@ -237,6 +239,10 @@ pub(crate) fn wire(session: &crate::AgentSession, wiring: &crate::wiring::Runtim
         (
             broker.is_some_and(crate::PermissionBroker::unattended),
             Refusal::Unattended,
+        ),
+        (
+            broker.is_some_and(|broker| broker.mode() != crate::PermissionMode::Ask),
+            Refusal::Mode,
         ),
         (wiring.exits_idle, Refusal::ExitsIdle),
     ];

@@ -23,8 +23,8 @@ pub use catastrophic::{
 };
 pub use copies::{same_place, worktrees};
 pub use decide::{
-    Decision, Hold, HoldPattern, HoldSource, PermissionMode, RecoverableBy, ToolCall, decide,
-    mode_fragment,
+    Decision, Hold, HoldPattern, HoldSource, NetworkPolicy, PermissionMode, RecoverableBy,
+    ToolCall, decide, mode_fragment, network_policy, public_address,
 };
 pub use desktop::{drives, source};
 pub use rules::{
