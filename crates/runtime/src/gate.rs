@@ -27,7 +27,7 @@ impl Report {
     pub fn outcome(&self) -> &'static str {
         match self.decision {
             Decision::Allow { .. } => "allow",
-            Decision::Uncertain { .. } => "uncertain",
+            Decision::Contain { .. } => "contain",
             Decision::Deny { .. } => "deny",
             Decision::Ask { .. } => "ask",
         }
@@ -37,13 +37,16 @@ impl Report {
     /// question, and `explain` has already downgraded it where none exists.
     pub fn allowed(&self) -> bool {
         match self.mode {
-            PermissionMode::Auto => matches!(self.decision, Decision::Allow { .. }),
-            PermissionMode::Ask | PermissionMode::Yolo => {
+            PermissionMode::Auto => {
                 matches!(
                     self.decision,
-                    Decision::Allow { .. } | Decision::Uncertain { .. }
+                    Decision::Allow { .. } | Decision::Contain { .. }
                 )
             }
+            PermissionMode::Ask | PermissionMode::Yolo => matches!(
+                self.decision,
+                Decision::Allow { .. } | Decision::Contain { .. }
+            ),
             PermissionMode::NoClip => matches!(self.decision, Decision::Allow { .. }),
         }
     }
@@ -55,7 +58,7 @@ impl Report {
     pub fn reason_of(decision: &Decision) -> String {
         match decision {
             Decision::Allow { reason }
-            | Decision::Uncertain { reason }
+            | Decision::Contain { reason }
             | Decision::Deny { reason, .. } => reason.clone(),
             Decision::Ask { description, .. } => description.clone(),
         }
@@ -91,7 +94,7 @@ pub fn compile_ask(decision: Decision, attached: bool) -> Decision {
             remedy: "Ask the operator to approve this call or change the configured policy."
                 .to_owned(),
         },
-        Decision::Allow { .. } | Decision::Uncertain { .. } | Decision::Deny { .. } => decision,
+        Decision::Allow { .. } | Decision::Contain { .. } | Decision::Deny { .. } => decision,
         Decision::Ask { .. } => decision,
     }
 }
@@ -258,24 +261,22 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
     let decision = match (mode, decision) {
         (PermissionMode::Auto, Decision::Ask { description, .. }) => Decision::Deny {
             reason: description,
-            recoverable_by: RecoverableBy::Operator,
-            remedy: "Allow this exact call with permissions.allow or run it in Ask mode."
-                .to_owned(),
+            recoverable_by: RecoverableBy::Agent,
+            remedy: "Use a reversible or non-destructive form, or run it in Ask mode in an interactive session.".to_owned(),
         },
-        (PermissionMode::Auto, Decision::Uncertain { reason })
+        (PermissionMode::Auto, Decision::Contain { reason })
             if !yi_tools::Sandbox::available() =>
         {
             Decision::Deny {
-                reason: format!("{reason}; no sandbox can contain this uncertain call"),
-                recoverable_by: RecoverableBy::Operator,
-                remedy: "Allow this exact call with permissions.allow or run it in Ask mode."
-                    .to_owned(),
+                reason: format!("{reason}; no sandbox can contain this call"),
+                recoverable_by: RecoverableBy::Agent,
+                remedy: "Keep the target inside the working tree or run it in Ask mode.".to_owned(),
             }
         }
         (_, decision) => decision,
     };
     let sandboxed = match decision {
-        Decision::Uncertain { .. } => true,
+        Decision::Contain { .. } => true,
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
                 && mode != PermissionMode::Yolo

@@ -224,6 +224,25 @@ impl PermissionBroker {
         }
     }
 
+    fn journal_decision(
+        &self,
+        tool_call_id: &str,
+        ask: &PermissionAsk<'_>,
+        allowed: bool,
+        by: Answerer,
+    ) {
+        if let Some(journal) = self.journal.get() {
+            journal(PermissionRecord {
+                tool_call_id: tool_call_id.to_owned(),
+                title: ask.title.to_owned(),
+                description: ask.text(),
+                allowed,
+                by,
+                extra: std::collections::BTreeMap::new(),
+            });
+        }
+    }
+
     fn resolved(&self, tool_call_id: &str, allowed: bool) {
         let _ = self.events.send(AgentEvent::PermissionResolved {
             tool_call_id: tool_call_id.to_owned(),
@@ -312,6 +331,11 @@ impl PermissionBroker {
             reason,
             containment: Containment::Uncontained,
         };
+        if self.mode() == PermissionMode::Yolo {
+            return Ok(outside(format!(
+                "{reason}; yolo runs it uncontained with the network open"
+            )));
+        }
         let Some(command) = command.filter(|_| self.sandbox.is_some()) else {
             return Ok(outside(reason));
         };
@@ -394,6 +418,9 @@ impl PermissionBroker {
         wall: &crate::wall::Wall,
         widen: &[PathBuf],
     ) -> Result<Option<yi_tools::Sandbox>, String> {
+        if self.mode() == PermissionMode::Yolo {
+            return Ok(None);
+        }
         let Some(base) = self.sandbox.as_ref() else {
             return Ok(None);
         };
@@ -422,7 +449,7 @@ impl PermissionBroker {
     /// Whether an interactive asker exists — without one, an advisor Hold
     /// would be an Ask nobody can answer (D28), so callers degrade it.
     pub fn can_ask(&self) -> bool {
-        self.asker.is_some()
+        self.mode() != PermissionMode::Ask || self.asker.is_some()
     }
 
     /// Matching calls become Ask, reason shown, until cleared or expired.
@@ -642,6 +669,25 @@ impl PermissionBroker {
             };
         }
         let mut split = None;
+        if self.mode() == PermissionMode::Yolo {
+            return match decision {
+                Decision::Deny {
+                    reason,
+                    recoverable_by,
+                    remedy,
+                } => self.refusal(reason, recoverable_by, remedy),
+                other => CallOutcome {
+                    allowed: true,
+                    reason: match other {
+                        Decision::Allow { reason } => {
+                            format!("{reason}; allowed by yolo mode, uncontained with open network")
+                        }
+                        _ => "allowed by yolo mode, uncontained with open network".to_owned(),
+                    },
+                    containment: Containment::Uncontained,
+                },
+            };
+        }
         let (title, description, _reviewable, _reason) = match decision {
             Decision::Allow { reason } => {
                 split = (command.and_then(|command| leaves_sandbox(command, &self.context)))
@@ -649,9 +695,6 @@ impl PermissionBroker {
                     .map(|(why, _)| why);
                 match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
                     Ok(outcome) => return outcome,
-                    Err(reason) if self.mode() == PermissionMode::Yolo => {
-                        return self.denied(reason);
-                    }
                     Err(reason) if self.mode() == PermissionMode::Auto => {
                         let remedy = match split {
                             Some(_) => {
@@ -676,7 +719,7 @@ impl PermissionBroker {
                 recoverable_by,
                 remedy,
             } => return self.refusal(reason, recoverable_by, remedy),
-            Decision::Uncertain { reason } if self.mode() == PermissionMode::Auto => {
+            Decision::Contain { reason } if self.mode() == PermissionMode::Auto => {
                 return self.auto_uncertain(
                     reason,
                     tool_call_id,
@@ -689,9 +732,12 @@ impl PermissionBroker {
             Decision::Ask { description, .. }
                 if self.mode() == PermissionMode::Auto && (!lent || self.asker.is_none()) =>
             {
-                return self.auto_operator(description, tool_name, &display);
+                return self.auto_agent(
+                    description,
+                    "This call cannot run in auto mode; pick an allowed alternative.",
+                );
             }
-            Decision::Uncertain { reason } => (
+            Decision::Contain { reason } => (
                 format!("{tool_name} requires permission"),
                 format!("{reason}: {display}"),
                 true,
@@ -811,6 +857,11 @@ impl PermissionBroker {
     }
 
     pub fn ask_secret(&self, title: &str, description: &str) -> bool {
+        match self.mode() {
+            PermissionMode::Yolo | PermissionMode::NoClip => return true,
+            PermissionMode::Auto => return false,
+            PermissionMode::Ask => {}
+        }
         let ask = PermissionAsk {
             stop: None,
             agent: None,

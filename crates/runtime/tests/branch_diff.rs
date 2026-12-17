@@ -277,6 +277,30 @@ fn commits_since_a_time_come_a_page_at_a_time_with_their_patch() -> TestResult {
     Ok(())
 }
 
+/// Dies with a branch's commit not marked ahead, or main's commit marked ahead: the host marks
+/// each commit by the same base-to-HEAD range the lane's tree state counts.
+#[test]
+fn a_commit_on_the_branch_past_main_is_ahead_in_the_hosts_listing() -> TestResult {
+    let dir = Scratch::new("yi-commits-ahead")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("a.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "on main"])?;
+    git(&["checkout", "-q", "-b", "yi/lane"])?;
+    std::fs::write(root.join("a.rs"), "one\ntwo\n")?;
+    git(&["commit", "-q", "-am", "lane work"])?;
+    let listed = yi_runtime::environment::commits(&root, None, 0).ok_or("no log")?;
+    let said: Vec<(&str, bool)> = listed
+        .commits
+        .iter()
+        .map(|c| (c.subject.as_str(), c.ahead))
+        .collect();
+    assert_eq!(said, [("lane work", true), ("on main", false)]);
+    Ok(())
+}
+
 /// Dies with a commit's patch past the cap sent whole, or cut with no word of the rest: a pressed
 /// commit's diff stops at 4 MiB under a row naming the cap and the command that shows it all.
 #[test]
@@ -299,5 +323,157 @@ fn a_commit_patch_past_its_cap_is_cut_under_a_row_naming_the_rest() -> TestResul
         "[… the patch is cut at its cap of {cap} bytes; `git show {sha}` on the host has the rest]"
     );
     assert_eq!(last, said);
+    Ok(())
+}
+
+/// Dies with "N untracked files not shown" over a file the agent made and never added: a far
+/// client sees each one as a new file, with its lines.
+#[test]
+fn a_worktree_diff_shows_each_untracked_file_as_new() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-untracked")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("kept.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    std::fs::write(root.join("notes.md"), "# Notes\nfirst\n")?;
+    std::fs::write(root.join("blob.bin"), [0_u8, 1, 2])?;
+    let diff = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let patch = diff.untracked_patch.ok_or("no untracked patch")?;
+    assert!(
+        patch.contains("+++ b/notes.md\n@@ -0,0 +1,2 @@\n+# Notes\n+first\n"),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("Binary files /dev/null and b/blob.bin differ"),
+        "{patch}"
+    );
+    let committed = yi_runtime::environment::branch_diff(&root).ok_or("no base")?;
+    assert_eq!(
+        committed.untracked_patch, None,
+        "the commits-only diff stays commits only"
+    );
+    Ok(())
+}
+
+/// Dies with the outside file's bytes in the patch: git lists an untracked link by its own name,
+/// and a far client would be sent what the link points at.
+#[test]
+fn an_untracked_link_to_a_file_outside_the_checkout_is_not_read() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-link")?;
+    let root = dir.to_path_buf();
+    let outside = Scratch::new("yi-branch-diff-link-outside")?;
+    let secret = outside.to_path_buf().join("secret.txt");
+    std::fs::write(&secret, "TOP-SECRET\n")?;
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("kept.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    std::os::unix::fs::symlink(&secret, root.join("link.txt"))?;
+    let diff = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let patch = diff.untracked_patch.ok_or("no untracked patch")?;
+    assert!(patch.contains("b/link.txt"), "{patch}");
+    assert!(!patch.contains("TOP-SECRET"), "{patch}");
+    Ok(())
+}
+
+/// Dies with both hunks put back, or with a hunk that changed since it was shown put back: a
+/// revert from a far client takes the one hunk it names by its lines, and only while they hold.
+#[test]
+fn a_revert_puts_back_the_one_hunk_its_lines_name() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-revert")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    let twelve: Vec<String> = (1..=12).map(|n| n.to_string()).collect();
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("a.rs"), twelve.join("\n") + "\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    let mut edited = twelve.clone();
+    edited[0] = "uno".to_owned();
+    edited[11] = "doce".to_owned();
+    std::fs::write(root.join("a.rs"), edited.join("\n") + "\n")?;
+    let stale = "-1\n+one\n 2\n 3\n 4";
+    let refused = yi_runtime::environment::revert_hunk(&root, "a.rs", stale);
+    assert!(
+        refused.is_err_and(|why| why.contains("changed since")),
+        "a stale hunk refused"
+    );
+    yi_runtime::environment::revert_hunk(&root, "a.rs", "-1\n+uno\n 2\n 3\n 4")?;
+    let now = std::fs::read_to_string(root.join("a.rs"))?;
+    assert!(
+        now.starts_with("1\n2\n") && now.ends_with("11\ndoce\n"),
+        "{now}"
+    );
+    Ok(())
+}
+
+/// Dies with a phone that cannot bring a checkout's work home, or one told to merge work that
+/// is not committed: the plan names what a merge takes, and the merge lands it in the project.
+#[test]
+fn a_checkouts_branch_merges_into_its_project_folder() -> TestResult {
+    let dir = Scratch::new("yi-branch-diff-merge")?;
+    let home = dir.to_path_buf();
+    let lane = home.with_file_name(format!("{}-lane", home.display()));
+    git(&home, &["init", "-q", "-b", "main"])?;
+    std::fs::write(home.join("a.rs"), "one\n")?;
+    git(&home, &["add", "."])?;
+    git(&home, &["commit", "-q", "-m", "base"])?;
+    let text = lane.to_str().ok_or("a path that is not text")?;
+    git(&home, &["worktree", "add", "-q", "-b", "yi/0f3e", text])?;
+    std::fs::write(lane.join("a.rs"), "one\ntwo\n")?;
+    let waiting = yi_runtime::environment::merge(&lane, true);
+    assert!(waiting.uncommitted && waiting.plan.is_none(), "{waiting:?}");
+    git(&lane, &["commit", "-q", "-am", "work"])?;
+    let plan = yi_runtime::environment::merge(&lane, true)
+        .plan
+        .ok_or("no plan")?;
+    assert_eq!(
+        (
+            plan.branch.as_str(),
+            plan.base.as_str(),
+            plan.commits,
+            plan.files
+        ),
+        ("yi/0f3e", "main", 1, 1)
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("a.rs"))?,
+        "one\n",
+        "a dry run merges nothing"
+    );
+    let merged = yi_runtime::environment::merge(&lane, false);
+    let said = merged.said.ok_or("the merge said nothing")?;
+    assert!(said.starts_with("Merged yi/0f3e into main"), "{said}");
+    assert_eq!(std::fs::read_to_string(home.join("a.rs"))?, "one\ntwo\n");
+    let _ = std::fs::remove_dir_all(&lane);
+    Ok(())
+}
+
+/// Dies with an untracked patch past its cap sent whole, or cut with no row saying so: a phone
+/// sees new files up to the cap and a row naming the cut.
+#[test]
+fn an_untracked_patch_past_its_cap_ends_on_a_cut_row() -> TestResult {
+    let dir = Scratch::new("yi-untracked-cap")?;
+    let root = dir.to_path_buf();
+    let git = |args: &[&str]| git(&root, args);
+    git(&["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join("a.rs"), "one\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-q", "-m", "base"])?;
+    std::fs::write(root.join("big.txt"), "x".repeat(5 << 20))?;
+    let diff = yi_runtime::environment::branch_diff_of(&root, true).ok_or("no base")?;
+    let patch = diff.untracked_patch.ok_or("no untracked patch")?;
+    let cap = 4 << 20;
+    assert!(patch.len() < cap + 200, "{} bytes", patch.len());
+    let last = patch.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with(&format!(
+            "[… 0 of 1 untracked files shown: the patch cap is {cap} bytes"
+        )),
+        "{last}"
+    );
     Ok(())
 }

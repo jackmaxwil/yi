@@ -2,6 +2,7 @@ mod docs;
 pub use docs::{ToolIndex, ToolRow};
 mod grep;
 pub(crate) mod host;
+pub use host::is_served_worker;
 mod job;
 mod log;
 mod read;
@@ -245,9 +246,7 @@ impl KernelServiceMap {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-}
 
-impl KernelServiceMap {
     /// Invariant: parks the calling thread on the shared runtime, so it is reachable only
     /// through [`Resolver::fetch`]'s spawn_blocking contract, never from an async task.
     fn blocking<T>(

@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use yi_permission::{
     CatastrophicContext, ConfigRule, ConfigRuleAction, Decision, Hold, HoldPattern, HoldSource,
     PermissionMode, RecoverableBy, SessionRules, ToolCall, canonical_command_identity,
-    canonical_tool_identity, command_reads_alias, command_reads_credentials, decide, git_dirs,
-    grants, is_catastrophic, lexical_normalize,
+    canonical_tool_identity, command_reads_above_store, command_reads_alias,
+    command_reads_credentials, decide, git_dirs, grants, is_catastrophic, lexical_normalize,
 };
 use yi_types::permission::{RuleDecision, RuleKind, SessionPermissionState};
 
@@ -361,9 +361,10 @@ fn holds_ask_in_auto_and_never_hold_up_yolo() -> TestResult {
     Ok(())
 }
 
-/// Dies with yolo reading a key through its second name, or past the cd check's cap, unasked.
+/// Yolo runs the command unasked: a key read through a hard link is allowed, while a cd chain
+/// past the cap is denied without a prompt.
 #[test]
-fn yolo_still_meets_the_credential_store_gate() -> TestResult {
+fn yolo_allows_credential_suspicion_and_denies_a_cd_chain_past_the_cap() -> TestResult {
     let (scratch, context) = crate::open::keyed("yi-yolo-store")?;
     let key = scratch.join("home/.ssh/id_ed25519");
     std::fs::write(&key, "FAKE KEY MARKER\n")?;
@@ -373,12 +374,10 @@ fn yolo_still_meets_the_credential_store_gate() -> TestResult {
         let call = bash_call(command, "canonical");
         decide(&call, PermissionMode::Yolo, &[], &session, &[], &context)
     };
-    match yolo("cat key-copy") {
-        Decision::Ask { description, .. } => {
-            assert!(description.contains("id_ed25519"), "{description}")
-        }
-        other => return Err(format!("a key read through its alias: {other:?}").into()),
-    }
+    assert!(
+        matches!(yolo("cat key-copy"), Decision::Allow { .. }),
+        "yolo must not ask about a credential suspicion"
+    );
     let cds = (0..64).map(|i| format!("cd /d{i}; ")).collect::<String>() + "ls";
     match yolo(&cds) {
         Decision::Deny { reason, .. } => assert!(reason.contains("CD_DIRS_MAX"), "{reason}"),
@@ -588,20 +587,46 @@ fn a_credential_read_is_named_by_glob_parent_link_and_case() -> TestResult {
         "cat ~/.n?trc",
         "cat ~/.config/*/hosts.yml",
         "cat ~/.{netrc,npmrc}",
-        "grep -r oauth_token ~/.config",
-        "rg token ~",
         "cat '~/.yi/oauth/acme.json'",
         "cat /home/*/.netrc",
         "cat ~/{.netrc,x}",
         "cat ~/[.]netrc",
         "cat \"$HOME\"/.npmrc",
         "cat /home/user/\\.netrc",
-        "grep -r oauth_token /",
-        "find /home -name .npmrc",
     ] {
         assert!(
             command_reads_credentials(command, &lexical).is_some(),
             "{command}"
+        );
+    }
+    for command in [
+        "grep -r oauth_token ~/.config",
+        "rg token ~",
+        "grep -r oauth_token /",
+        "find /home -name .npmrc",
+    ] {
+        assert!(
+            command_reads_credentials(command, &lexical).is_none(),
+            "{command}: an ancestor directory is not a store read"
+        );
+        assert!(
+            command_reads_above_store(command, &lexical).is_some(),
+            "{command}: the walk over a store parent must stay contained"
+        );
+        let call = bash_call(command, "canonical");
+        assert!(
+            matches!(
+                decide(
+                    &call,
+                    PermissionMode::Auto,
+                    &[],
+                    &SessionRules::new(),
+                    &[],
+                    &lexical
+                ),
+                Decision::Contain { .. }
+            ),
+            "{command} must stay contained in auto"
         );
     }
     // A plain glob never matches a dotfile, and a sibling of a store is not one.
@@ -629,18 +654,29 @@ fn a_credential_read_is_named_by_glob_parent_link_and_case() -> TestResult {
         host_owned: vec![home.join(".yi/sessions")],
         full_access: false,
     };
-    let mut commands = vec![
+    let commands = vec![
         // `cfg` is `~/.config`, so the kernel opens `~/.netrc`; popped first, it is `<root>/.netrc`.
         "cat cfg/../.netrc".to_owned(),
         "cat cfg/gh/hosts.yml".to_owned(),
-        "grep -r token cfg".to_owned(),
         "cat cfg/*/hosts.yml".to_owned(),
     ];
+    for command in commands {
+        assert!(
+            command_reads_credentials(&command, &real).is_some(),
+            "{command}"
+        );
+    }
+    assert!(
+        command_reads_credentials("grep -r token cfg", &real).is_none(),
+        "a walk over the ancestor stays off the store-read list"
+    );
+    assert!(
+        command_reads_above_store("grep -r token cfg", &real).is_some(),
+        "a walk over the ancestor stays contained"
+    );
     // Another letter case names the same file only where the filesystem folds case (macOS).
     if home.join(".NETRC").exists() {
-        commands.push(format!("cat {}/.NETRC", home.display()));
-    }
-    for command in commands {
+        let command = format!("cat {}/.NETRC", home.display());
         assert!(
             command_reads_credentials(&command, &real).is_some(),
             "{command}"
@@ -691,13 +727,10 @@ fn a_key_with_a_name_outside_the_stores_makes_every_command_ask() -> TestResult 
         &context,
     );
     match decided {
-        Decision::Ask { description, .. } => {
-            assert!(
-                description.contains("may read a credential store"),
-                "{description}"
-            )
+        Decision::Contain { reason } => {
+            assert!(reason.contains("may read a credential store"), "{reason}")
         }
-        other => return Err(format!("expected an ask, got {other:?}").into()),
+        other => return Err(format!("expected a contained run, got {other:?}").into()),
     }
 
     // With both names back inside the store nothing asks.
@@ -958,9 +991,9 @@ fn auto_reads_a_command_segment_by_segment() -> TestResult {
     }
 
     let unreadable = bash_call("cargo test > log.txt", "canonical");
-    assert!(matches!(auto(&unreadable), Decision::Uncertain { .. }));
+    assert!(matches!(auto(&unreadable), Decision::Contain { .. }));
     let unknown = bash_call("just check", "canonical");
-    assert!(matches!(auto(&unknown), Decision::Uncertain { .. }));
+    assert!(matches!(auto(&unknown), Decision::Contain { .. }));
     Ok(())
 }
 
@@ -1543,5 +1576,91 @@ fn a_credential_read_is_denied_in_every_mode_and_a_public_key_is_spared() -> Tes
             }
         }
     }
+    Ok(())
+}
+
+/// Commands mined from the Dec 11 and Dec 15 sessions: auto never asks on them, truly dangerous
+/// ones stay denied, and yolo never asks on the benign ones.
+#[test]
+fn mined_commands_are_never_asked_in_auto_or_yolo() -> TestResult {
+    let context = context();
+    let benign = [
+        "python3 - <<'PY'\nprint(1)\nPY",
+        "pwd; git status; ls -la ~",
+        "git show HEAD:crates/permission/src/safety.rs | sed -n '/    fn sent/,/    fn refilling/p'",
+        "sed 's/…/…/' file",
+        "sed 's/a/b/'",
+        "ls ~/.yi",
+        "fgj pr close 123",
+        "git merge-base --is-ancestor main HEAD",
+        "sw_vers",
+        "mkdir -p tmp",
+        "sleep 1",
+        "uptime",
+        "ps aux",
+        "pgrep -l cargo",
+        "cp a b",
+        "xargs -n1 echo",
+        "bash -c 'echo hi'",
+        "scripts/wt_home.sh",
+        "git push --no-verify -u origin feature",
+        "grep -r oauth_token ~/.config",
+        "rg token ~",
+        "git submodule update --init",
+        "curl -sSL https://example.com",
+        "npm install -g typescript",
+        "ssh host ls",
+    ];
+    let dangerous = [
+        "rm -rf build",
+        "git reset --hard HEAD~1",
+        "git clean -fd",
+        "git push --force origin main",
+        "git branch -D feature",
+        "chmod -R 777 .",
+        "sudo rm -rf /tmp/x",
+        "cat ~/.ssh/id_rsa",
+    ];
+    for command in benign {
+        let call = bash_call(command, "canonical");
+        match decide(
+            &call,
+            PermissionMode::Auto,
+            &[],
+            &SessionRules::new(),
+            &[],
+            &context,
+        ) {
+            Decision::Allow { .. } | Decision::Contain { .. } => {}
+            other => return Err(format!("auto asked on {command:?}: {other:?}").into()),
+        }
+        match decide(
+            &call,
+            PermissionMode::Yolo,
+            &[],
+            &SessionRules::new(),
+            &[],
+            &context,
+        ) {
+            Decision::Allow { .. } => {}
+            other => return Err(format!("yolo asked on {command:?}: {other:?}").into()),
+        }
+    }
+    for command in dangerous {
+        let call = bash_call(command, "canonical");
+        match decide(
+            &call,
+            PermissionMode::Auto,
+            &[],
+            &SessionRules::new(),
+            &[],
+            &context,
+        ) {
+            Decision::Ask { .. } | Decision::Deny { .. } => {}
+            other => return Err(format!("auto allowed {command:?}: {other:?}").into()),
+        }
+    }
+    assert!(yi_permission::mode_fragment(PermissionMode::Yolo).contains("outside any sandbox"));
+    assert!(yi_permission::mode_fragment(PermissionMode::Auto).contains("No call asks a person"));
     Ok(())
 }

@@ -5,7 +5,9 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use super::{CLIENT_QUEUE, ClientId, Input, Supervisor, error_frame};
+use serde_json::json;
+
+use super::{CLIENT_QUEUE, ClientId, Input, Supervisor};
 
 /// Where a connection came from: this machine's socket, or a paired device through the relay.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,4 +122,12 @@ impl super::Supervisor {
         }
         true
     }
+}
+
+pub(crate) fn error_frame(id: Value, code: i64, message: &str) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
+}
+
+pub(crate) fn result_frame(id: Value, result: Value) -> String {
+    crate::update::result_envelope(id, result).to_string()
 }

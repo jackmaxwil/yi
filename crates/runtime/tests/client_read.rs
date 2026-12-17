@@ -124,6 +124,13 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
                 "{role}: {refused}"
             );
         }
+        // The Yi serving this read is a running daemon whether or not launchd started it.
+        let own = format!("{}\t0\tyi.serve", std::process::id());
+        let services = client.at("service://yi")?.text;
+        assert!(
+            services.lines().any(|line| line == own),
+            "{role}: {services}"
+        );
         let log = client.at("log://worker")?.text;
         assert_eq!(
             log, "log worker · daemon.worker.log · 4 bytes\none\n",
