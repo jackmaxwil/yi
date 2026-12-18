@@ -1,4 +1,6 @@
 ---
+version: 0.1549.0
+decisions: D907
 raise: crate oauth +30, crate compress +56, crate types +27, tests +124
 cut: none crates/oauth/tests/common/mod.rs
 cut: crates/cli/src/update.rs | out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6)); | the gzip test builder moved to crates/types/tests/support/gzip.rs
