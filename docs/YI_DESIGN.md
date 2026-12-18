@@ -1577,7 +1577,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `regex` | `std`, `perf`, `unicode-case`, `unicode-script` | tools, runtime | the `grep` tool and watcher match patterns; the Age and break-property tables stay out | — |
 | `thiserror` | `std` | types, oauth, session, permission, tools, mcp-cli, kernel, runtime, ai | typed errors at crate boundaries (§19) | `anyhow` (banned) |
 | `lexopt` | — | cli | argument parsing | `clap`: size and startup |
-| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime, oauth | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball, a tree plugin's zip (`yi plugin add chrome`) and a gzip Content-Encoding on the Codex token response, read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
+| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime, oauth, types | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball, a tree plugin's zip (`yi plugin add chrome`) and a gzip Content-Encoding on the Codex token response; the shared gzip container and CRC-32 in `yi-types` serve the token, tarball and PNG paths, read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
 | `ratatui` | `crossterm`, `scrolling-regions`, `underline-color` | tui, console | terminal rendering | — |
 | `tui-textarea` | `crossterm` | tui, console | the composer | — |
 | `pulldown-cmark` | — | tui | Markdown rendering | — |
@@ -1589,7 +1589,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `os_info` | host details only; default features off | runtime | reproduce the pinned Codex 0.177.4 public client's OS fields in its user agent, discovered lazily only on Codex traffic | hand-maintained per-platform probes, which would drift from the reference's formatting and fallback behavior |
 
 Dev: `vt100`, `proptest` (types, runtime), `rand_core` 0.6 (acp: fixed SPAKE2 scalars for the recorded pairing), `rmcp` with `server`, `transport-io`,
-`macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
+`macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime, types) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
 
 ### 18.4 Features
 Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep:yi-console"]`.

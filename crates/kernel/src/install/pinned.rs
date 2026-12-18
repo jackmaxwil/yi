@@ -256,7 +256,8 @@ pub(crate) mod tests {
         let mut out = vec![0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3];
         out.extend_from_slice(b"uv.tar\0");
         out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6));
-        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&yi_types::compress::crc32(tar.iter().copied()).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(tar.len()).unwrap_or(0).to_le_bytes());
         out
     }
 

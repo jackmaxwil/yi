@@ -3177,6 +3177,7 @@ dependencies = [
 name = "yi-types"
 version = "0.2.0"
 dependencies = [
+ "miniz_oxide",
  "proptest",
  "serde",
  "serde_json",

@@ -20,13 +20,14 @@ pub fn ustar(members: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
     tar
 }
 
-/// The digest, not the CRC, is what yi checks, so the trailer is zeros.
+/// The trailer carries the CRC-32 and length the unpacker now checks.
 pub fn gzip_stored(tar: &[u8]) -> Result<Vec<u8>, std::num::TryFromIntError> {
     let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
     let len = u16::try_from(tar.len())?;
     out.extend(len.to_le_bytes());
     out.extend((!len).to_le_bytes());
     out.extend(tar);
-    out.extend([0; 8]);
+    out.extend_from_slice(&yi_types::compress::crc32(tar.iter().copied()).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(tar.len())?.to_le_bytes());
     Ok(out)
 }

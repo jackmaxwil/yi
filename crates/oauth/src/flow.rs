@@ -165,7 +165,7 @@ fn post_token(
         }
         request = request
             .set("accept", "*/*")
-            .set("accept-encoding", "zstd,gzip")
+            .set("accept-encoding", "gzip")
             .set("host", host)
             .set("content-length", &body.len().to_string());
     }
@@ -179,9 +179,10 @@ fn finish_token_response(
     let body = match response {
         Ok(ok) => read_body(ok)?,
         Err(ureq::Error::Status(code, resp)) => {
-            let body = read_body(resp)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
+            let body = match read_body(resp) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(error) => format!("<{error}>"),
+            };
             return Err(
                 format!("token request failed: {token_url}: status code {code}: {body}").into(),
             );
@@ -212,89 +213,10 @@ fn read_body(response: ureq::Response) -> Result<Vec<u8>> {
     }
     match encoding.as_str() {
         "" | "identity" => Ok(raw),
-        "gzip" | "x-gzip" => gunzip(&raw),
+        "gzip" | "x-gzip" => yi_types::compress::gunzip(&raw, TOKEN_BODY_LIMIT)
+            .map_err(|error| format!("token response {error}").into()),
         other => Err(format!("token response uses unsupported content-encoding {other}").into()),
     }
-}
-
-fn gunzip(input: &[u8]) -> Result<Vec<u8>> {
-    const MAGIC: [u8; 3] = [0x1f, 0x8b, 0x08];
-    if input.get(..3) != Some(MAGIC.as_slice()) {
-        return Err("token response is not gzip".into());
-    }
-    let flags = input.get(3).copied().unwrap_or_default();
-    let mut offset = 10usize;
-    if flags & 0x04 != 0 {
-        let extra = input
-            .get(offset..offset.saturating_add(2))
-            .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
-            .map(u16::from_le_bytes)
-            .ok_or("gzip token response has a truncated header")?;
-        offset = offset.saturating_add(2).saturating_add(usize::from(extra));
-    }
-    for flag in [0x08u8, 0x10] {
-        if flags & flag != 0 {
-            let rest = input
-                .get(offset..)
-                .ok_or("gzip token response is truncated")?;
-            let end = rest
-                .iter()
-                .position(|byte| *byte == 0)
-                .ok_or("gzip token response has an unterminated header")?;
-            offset = offset.saturating_add(end).saturating_add(1);
-        }
-    }
-    if flags & 0x02 != 0 {
-        offset = offset.saturating_add(2);
-    }
-    let trailer_at = input
-        .len()
-        .checked_sub(8)
-        .ok_or("gzip token response is truncated")?;
-    let block = input
-        .get(offset..trailer_at)
-        .ok_or("gzip token response is truncated")?;
-    let trailer = input
-        .get(trailer_at..)
-        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-        .ok_or("gzip token response is truncated")?;
-    let expected_crc = u32::from_le_bytes(
-        trailer
-            .get(..4)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .ok_or("gzip token response is truncated")?,
-    );
-    let expected_size = u32::from_le_bytes(
-        trailer
-            .get(4..)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .ok_or("gzip token response is truncated")?,
-    );
-    let output = miniz_oxide::inflate::decompress_to_vec_with_limit(block, TOKEN_BODY_LIMIT)
-        .map_err(|error| format!("gzip token response does not inflate: {:?}", error.status))?;
-    if u64::try_from(output.len())
-        .ok()
-        .map(|len| len & 0xffff_ffff)
-        != Some(u64::from(expected_size))
-    {
-        return Err("gzip token response has the wrong length".into());
-    }
-    if crc32(&output) != expected_crc {
-        return Err("gzip token response failed its checksum".into());
-    }
-    Ok(output)
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
 }
 
 pub fn desktop_opener() -> &'static str {

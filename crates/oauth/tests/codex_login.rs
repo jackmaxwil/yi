@@ -178,7 +178,7 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     for header in [
         "content-type: application/x-www-form-urlencoded",
         "accept: */*",
-        "accept-encoding: zstd,gzip",
+        "accept-encoding: gzip",
         "host: ",
         "content-length: ",
     ] {
@@ -247,9 +247,28 @@ fn a_refresh_keeps_the_account_id_the_response_does_not_repeat() -> Res {
             lowercase.contains("originator: codex_exec")
                 && lowercase.contains("user-agent: codex_exec/0.177.4 (")
                 && lowercase.contains("accept: */*")
-                && lowercase.contains("accept-encoding: zstd,gzip")
+                && lowercase.contains("accept-encoding: gzip")
         }),
         "{rows:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_gzip_error_response_is_reported_decoded() -> Res {
+    environment()?;
+    let body = include_bytes!("fixtures/codex/error-response.json.gz").to_vec();
+    let (port, _) = common::serve_gzip(vec![(401, body)])?;
+    let mut spec = codex_spec()?;
+    spec.token = format!("http://127.0.0.1:{port}/oauth/token");
+    let store = Store::open(scratch("gzip-error-store"));
+    store.save(&spec.id, &expired(None))?;
+
+    let error = flow::live_oauth(&spec, &store, None)
+        .err()
+        .ok_or("a 401 must fail the refresh")?
+        .to_string();
+    assert!(error.contains("status code 401"), "{error}");
+    assert!(error.contains("invalid_grant"), "{error}");
     Ok(())
 }

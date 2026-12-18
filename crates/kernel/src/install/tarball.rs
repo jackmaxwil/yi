@@ -255,35 +255,9 @@ pub fn untar(archive: &[u8], into: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// RFC 1952: a 10-byte header, optional fields named by the flag byte, raw deflate, an
-/// 8-byte trailer. Callers authenticate the bytes first, so the CRC is not re-checked.
+/// RFC 1952 gzip shared with the token reader and the plugin unzipper.
 pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let bad = || "is not gzip".to_owned();
-    if bytes.get(..3) != Some(&[0x1f, 0x8b, 8][..]) {
-        return Err(bad());
-    }
-    let flags = *bytes.get(3).ok_or_else(bad)?;
-    let mut at = 10usize;
-    if flags & 0x04 != 0 {
-        let len = bytes.get(at..at.saturating_add(2)).ok_or_else(bad)?;
-        let len = usize::from(u16::from_le_bytes(len.try_into().map_err(|_| bad())?));
-        at = at.saturating_add(2).saturating_add(len);
-    }
-    for name_or_comment in [0x08, 0x10] {
-        if flags & name_or_comment != 0 {
-            let rest = bytes.get(at..).ok_or_else(bad)?;
-            let end = rest.iter().position(|byte| *byte == 0).ok_or_else(bad)?;
-            at = at.saturating_add(end).saturating_add(1);
-        }
-    }
-    if flags & 0x02 != 0 {
-        at = at.saturating_add(2);
-    }
-    let deflate = bytes
-        .get(at..bytes.len().saturating_sub(8))
-        .ok_or_else(bad)?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(deflate, MAX_TAR_BYTES)
-        .map_err(|error| format!("does not inflate: {:?}", error.status))
+    yi_types::compress::gunzip(bytes, MAX_TAR_BYTES)
 }
 
 pub struct Entry<'a> {

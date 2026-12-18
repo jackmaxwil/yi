@@ -1,9 +1,14 @@
 ---
-raise: crate oauth +108, tests +34
+raise: crate oauth +30, crate types +64, crate cli +1, tests +58
 cut: none crates/oauth/tests/common/mod.rs
+cut: crates/kernel/src/install/tarball.rs | /// 8-byte trailer. Callers authenticate the bytes first, so the CRC is not re-checked. | the gzip decoder moved to yi_types::compress, which checks the CRC on every path
+cut: crates/oauth/src/flow.rs | .set("accept-encoding", "zstd,gzip") | the token request advertises gzip only because yi has no zstd decoder
+cut: crates/oauth/tests/codex_login.rs | "accept-encoding: zstd,gzip", | the token request advertises gzip only
+cut: crates/runtime/src/page_host/pack.rs | fn crc(bytes: impl Iterator<Item = u8>) -> u32 { | the PNG CRC-32 moved to yi_types::compress::crc32
 shares: #3069 another change to crates/oauth/src/flow.rs in a separate function; this one decodes the token response body
 shares: #3122 edits other rows of docs/YI_DESIGN.md; this one edits the miniz_oxide row in §18.3
 shares: #3117 edits other rows of docs/YI_DESIGN.md; this one edits the miniz_oxide row in §18.3
+decision: the Codex token request advertises accept-encoding gzip only, and yi-types owns the gzip container and CRC-32 shared by the token, tarball and PNG paths | ureq decodes no encoding and yi has no zstd decoder, so advertising zstd left the gzip token response failing the login and would fail a zstd response, while the tarball decoder and PNG CRC-32 were already duplicated | restore zstd,gzip in the token request once a zstd decoder is in the tree, and move the shared compress module if another crate needs it
+ledger~: openai-codex login | and matches Codex token-request headers for both refresh and authorization-code grants | and matches Codex token-request headers for both refresh and authorization-code grants except accept-encoding, which is gzip only
 ---
----
-`yi login openai-codex` parsed a gzip-compressed token response as JSON and failed with `expected value at line 1 column 1`. The Codex token request advertises `accept-encoding: zstd,gzip` for Codex CLI parity, and `auth.openai.com` answers with `content-encoding: gzip`; the vendored ureq build has no gzip feature, so the compressed bytes reached `serde_json`. The token response reader now decodes a gzip body in-tree with `miniz_oxide`, verifying the gzip checksum and length, so the authorization-code exchange and refresh both parse their token response again. The request header stays as pinned.
+`yi login openai-codex` parsed a gzip-compressed token response as JSON and failed with `expected value at line 1 column 1`. The Codex token request advertised `accept-encoding: zstd,gzip`; `auth.openai.com` answers with `content-encoding: gzip`, and the vendored ureq build has no gzip feature, so the compressed bytes reached `serde_json`. The token response reader now decodes a gzip body through the shared `yi_types::compress::gunzip` (header, length and CRC-32 checked), and the token request advertises only `gzip`, which it can decode. Error-status bodies decode through the same reader, and the tarball and PNG paths now use the shared gzip and CRC-32 rather than their own copies.
