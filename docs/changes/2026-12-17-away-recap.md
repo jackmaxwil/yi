@@ -1,10 +1,10 @@
 ---
 issue: Closes #3126
-growth: +333 recapped the span since a session's last user message and dropped the fixed "done while you were away" notice; nothing shipped could be deleted in its place because the notice was one compiled string, and the new code is one runtime module plus an ACP route and one TUI cell family
+growth: +334 recapped the span since a session's last user message and dropped the fixed "done while you were away" notice; nothing shipped could be deleted in its place because the notice was one compiled string, and the new code is one runtime module plus an ACP route and one TUI cell family
 raise: comments +4
 raise: crate acp +28
 raise: crate console +35
-raise: crate runtime +269
+raise: crate runtime +270
 raise: crate tui +10
 raise: crate types +0
 raise: tests +173
