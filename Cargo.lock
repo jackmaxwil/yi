@@ -2996,7 +2996,6 @@ dependencies = [
  "agent-client-protocol-schema",
  "landlock",
  "lexopt",
- "miniz_oxide",
  "rustix",
  "serde_json",
  "tokio",
@@ -3008,6 +3007,14 @@ dependencies = [
  "yi-runtime",
  "yi-tools",
  "yi-tui",
+ "yi-types",
+]
+
+[[package]]
+name = "yi-compress"
+version = "0.2.0"
+dependencies = [
+ "miniz_oxide",
  "yi-types",
 ]
 
@@ -3047,6 +3054,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "ureq",
+ "yi-compress",
  "yi-types",
  "zeromq",
 ]
@@ -3085,6 +3093,7 @@ dependencies = [
  "sha2",
  "thiserror 2.0.20",
  "ureq",
+ "yi-compress",
  "yi-types",
 ]
 
