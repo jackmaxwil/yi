@@ -17,7 +17,7 @@ use common::Res;
 
 #[path = "common/identity.rs"]
 mod identity;
-use identity::{ID_TOKEN, expired};
+use identity::expired;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yi-codex-{tag}-{}", std::process::id()));
@@ -95,13 +95,8 @@ fn query(url: &str, key: &str) -> Option<String> {
 #[test]
 fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     environment()?;
-    let body = json!({
-        "access_token": "chatgpt-access",
-        "refresh_token": "chatgpt-refresh",
-        "expires_in": 3600,
-        "id_token": ID_TOKEN
-    });
-    let (token_port, seen) = common::serve(vec![(200, body)])?;
+    let body = include_bytes!("fixtures/codex/token-response.json.gz").to_vec();
+    let (token_port, seen) = common::serve_gzip(vec![(200, body)])?;
     let callback_port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
 
     let mut spec = codex_spec()?;
@@ -201,6 +196,23 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
         Some(86),
         "{request}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_gzip_token_response_is_decoded() -> Res {
+    environment()?;
+    let body = include_bytes!("fixtures/codex/token-response.json.gz").to_vec();
+    let (port, _) = common::serve_gzip(vec![(200, body)])?;
+    let mut spec = codex_spec()?;
+    spec.token = format!("http://127.0.0.1:{port}/oauth/token");
+    let store = Store::open(scratch("gzip-store"));
+    store.save(&spec.id, &expired(None))?;
+
+    let live = flow::live_oauth(&spec, &store, None)?;
+    assert_eq!(live.access, "chatgpt-access");
+    assert_eq!(live.refresh.as_deref(), Some("chatgpt-refresh"));
+    assert_eq!(live.org.as_deref(), Some("acct-7"));
     Ok(())
 }
 

@@ -3079,6 +3079,7 @@ dependencies = [
 name = "yi-oauth"
 version = "0.2.0"
 dependencies = [
+ "miniz_oxide",
  "os_info",
  "rustls",
  "serde_json",
