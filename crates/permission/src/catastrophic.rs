@@ -821,7 +821,45 @@ pub fn file_id(_meta: &fs::Metadata) -> Option<FileId> {
     None
 }
 
+pub(crate) const SEPARATORS: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
 const DESTRUCTIVE_COMMANDS: [&str; 4] = ["rm", "rmdir", "shred", "unlink"];
+
+fn runs_destructive(segment: &str) -> bool {
+    segment
+        .split_whitespace()
+        .find(|token| !wraps(token))
+        .is_some_and(|token| {
+            DESTRUCTIVE_COMMANDS.contains(&token.rsplit('/').next().unwrap_or(token))
+        })
+}
+
+/// A destructive verb in any segment sends every path-shaped token of the whole command through
+/// the denylist, since a quoted `;` may cut a segment short. No shell parsing (D15).
+pub fn command_targets_catastrophic(
+    command: &str,
+    context: &CatastrophicContext,
+) -> Option<String> {
+    if !command.split(SEPARATORS).any(runs_destructive) {
+        return None;
+    }
+    for token in command.split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c)) {
+        let token = token.trim_matches(['"', '\'']);
+        if token.is_empty() || token.starts_with('-') {
+            continue;
+        }
+        let trimmed = token.trim_end_matches(['*', '/']);
+        let bare = match (trimmed.is_empty(), token.starts_with('/')) {
+            (false, _) => trimmed,
+            (true, true) => "/",
+            (true, false) => ".",
+        };
+        let expanded = expand(bare, context);
+        if is_catastrophic(&expanded, context) {
+            return Some(expanded.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
 
 /// A key read into the transcript has already left the machine, so credential stores are
 /// read-gated too. Only a path at or inside a store counts, never an ancestor directory.
@@ -924,8 +962,6 @@ const WRAPPERS: [&str; 15] = [
     "strace", "sudo", "time", "timeout", "xargs",
 ];
 
-pub(crate) const SEPARATORS: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
-
 /// Reading past a wrapper, keyword, flag, assignment or number widens what belt and wall see.
 pub fn wraps(word: &str) -> bool {
     WRAPPERS.contains(&word.rsplit('/').next().unwrap_or(word))
@@ -934,43 +970,4 @@ pub fn wraps(word: &str) -> bool {
         || word.starts_with('-')
         || word.contains('=')
         || word.chars().all(|character| character.is_ascii_digit())
-}
-
-fn runs_destructive(segment: &str) -> bool {
-    segment
-        .split_whitespace()
-        .find(|token| !wraps(token))
-        .is_some_and(|token| {
-            DESTRUCTIVE_COMMANDS.contains(&token.rsplit('/').next().unwrap_or(token))
-        })
-}
-
-/// A destructive verb in any segment sends every path-shaped token of the whole command through
-/// the denylist, since a quoted `;` may cut a segment short. No shell parsing (D15).
-pub fn command_targets_catastrophic(
-    command: &str,
-    context: &CatastrophicContext,
-) -> Option<String> {
-    if !command.split(SEPARATORS).any(runs_destructive) {
-        return None;
-    }
-    for token in command.split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c)) {
-        let token = token.trim_matches(['"', '\'']);
-        if token.is_empty() || token.starts_with('-') {
-            continue;
-        }
-        // Incident: `rm -rf /` trimmed to an empty path that expanded to the working dir and
-        // `rm -rf .git` was skipped for having no slash. Every non-flag argument counts now.
-        let trimmed = token.trim_end_matches(['*', '/']);
-        let bare = match (trimmed.is_empty(), token.starts_with('/')) {
-            (false, _) => trimmed,
-            (true, true) => "/",
-            (true, false) => ".",
-        };
-        let expanded = expand(bare, context);
-        if is_catastrophic(&expanded, context) {
-            return Some(expanded.to_string_lossy().into_owned());
-        }
-    }
-    None
 }

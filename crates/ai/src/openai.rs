@@ -32,6 +32,8 @@ pub struct OpenAiOptions {
     /// The upstreams the session ledger convicted: a router is asked to skip them.
     pub avoid: Vec<String>,
     pub extra_headers: Vec<(String, String)>,
+    pub codex_turn_state: Option<crate::request::CodexTurnState>,
+    pub codex_compress_body: bool,
     /// A stored OAuth credential is on the wire (D191): a 401 names `yi login`.
     pub oauth: bool,
     /// The loop's cut of this request (D163): set, the pump stops at the next event.
@@ -912,6 +914,8 @@ pub fn stream(
             proxy: options.proxy.clone(),
             stop: options.stop.clone(),
             extra: options.extra_headers.clone(),
+            codex_turn_state: options.codex_turn_state.clone(),
+            codex_compress_body: options.codex_compress_body,
             oauth: options.oauth,
             settle: options.settle.clone(),
         },

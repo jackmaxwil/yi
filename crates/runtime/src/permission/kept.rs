@@ -145,10 +145,10 @@ impl PermissionBroker {
         )
     }
 
-    /// Invariant: a holder with a wall or a write scope never runs a call outside a sandbox that
-    /// exists, whatever a rule or an approval says: outside, neither holds (#2583).
     pub(super) fn kept_inside(&self) -> bool {
-        (self.walled || self.launched || self.holds_scope()) && self.contains()
+        self.mode() != crate::PermissionMode::Yolo
+            && (self.walled || self.launched || self.holds_scope())
+            && self.contains()
     }
 
     pub(crate) fn holds_scope(&self) -> bool {
@@ -190,6 +190,9 @@ impl PermissionBroker {
         command: Option<&str>,
         refusal: Option<&yi_tools::SandboxRefusal>,
     ) -> Option<String> {
+        if self.mode() == crate::PermissionMode::Yolo {
+            return None;
+        }
         let confined = command.filter(|_| self.kept_inside());
         let host = match self.confines_walled() {
             true => confined
@@ -519,6 +522,7 @@ mod tests {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: yi_permission::NetworkPolicy::Off,
         };
         assert!(
             protected(Some(&sandbox), Path::new("/repo")),

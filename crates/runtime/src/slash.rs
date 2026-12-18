@@ -397,14 +397,21 @@ fn permissions(session: &AgentSession, args: &str) -> String {
             .map(|rule| format!("\nkept: {rule}"))
             .collect();
         return format!(
-            "permission mode: {}{kept}",
-            crate::gate::mode_label(broker.mode())
+            "permission mode: {}{kept}\npolicy: {}\nimage: {}",
+            crate::gate::mode_label(broker.mode()),
+            crate::gate::policy_label(broker.mode()),
+            crate::gate::image_label()
         );
     }
     match parse_mode(args) {
         Ok(mode) => {
             broker.set_mode_and_fragment(mode, session);
-            format!("permission mode: {}", crate::gate::mode_label(mode))
+            format!(
+                "permission mode: {}\npolicy: {}\nimage: {}",
+                crate::gate::mode_label(mode),
+                crate::gate::policy_label(mode),
+                crate::gate::image_label()
+            )
         }
         Err(want) => format!("/permissions [{want}]"),
     }
