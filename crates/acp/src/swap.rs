@@ -661,7 +661,7 @@ impl Supervisor {
 
 impl AcpState {
     /// Every reason this worker may not be replaced, named; empty means it may.
-    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool) -> Vec<String> {
+    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool, carry: bool) -> Vec<String> {
         let mut blockers: Vec<String> = self
             .building
             .keys()
@@ -675,8 +675,8 @@ impl AcpState {
             if !crate::update::queued(&handle.prompts).is_empty() {
                 blockers.push(format!("session {id} has a queued prompt"));
             }
-            if session.pending_count() > 0 {
-                blockers.push(format!("session {id} has an unread follow-up"));
+            if !carry && session.pending_count() > 0 {
+                blockers.push(format!("session {id} has pending session input"));
             }
             if let Some(kernel) = session.kernel_service() {
                 if kernel.user_cell_running() {
@@ -716,9 +716,14 @@ impl AcpState {
 
     /// `_yi/prepare_replace`: the inventory, then a checked flush of every kernel so the next worker
     /// boots the same variables; `inventory` stops before the flush, so no root flushes alone.
-    pub(crate) async fn prepare_replace(&mut self, inventory: bool, accept_loss: bool) -> Value {
+    pub(crate) async fn prepare_replace(
+        &mut self,
+        inventory: bool,
+        accept_loss: bool,
+        carry: bool,
+    ) -> Value {
         self.writes_settled().await;
-        let blockers = self.replace_blockers(accept_loss);
+        let blockers = self.replace_blockers(accept_loss, carry);
         if !blockers.is_empty() || inventory {
             let prepared = blockers.is_empty();
             return json!({"prepared": prepared, "blockers": blockers, "sessions": []});
@@ -730,17 +735,30 @@ impl AcpState {
             }
         }
         // A scheduler wake can start a turn while the disposes are awaited, so ask again.
-        let blockers = self.replace_blockers(accept_loss);
+        let blockers = self.replace_blockers(accept_loss, carry);
         if !blockers.is_empty() {
             return json!({"prepared": false, "blockers": blockers, "sessions": []});
         }
-        json!({"prepared": true, "blockers": [], "sessions": sessions})
+        let mut input = serde_json::Map::new();
+        if carry {
+            for (id, handle) in &self.sessions {
+                if handle.session.pending_count() != 0 {
+                    match handle.session.pending_input() {
+                        Ok(queue) => {
+                            input.insert(id.clone(), queue);
+                        }
+                        Err(why) => return json!({"prepared":false,"blockers":[why]}),
+                    }
+                }
+            }
+        }
+        json!({"prepared": true, "blockers": [], "sessions": sessions,"input":input})
     }
 
     /// Every blocker but another session's: a job or a permission ask belongs to the worker.
     fn reload_blockers(&self, id: &str, accept: bool) -> Vec<String> {
         let mine = format!("session {id} ");
-        let blockers = self.replace_blockers(accept).into_iter();
+        let blockers = self.replace_blockers(accept, false).into_iter();
         blockers
             .filter(|why| why.starts_with(&mine) || !why.starts_with("session "))
             .collect()
@@ -819,6 +837,24 @@ impl AcpState {
                 Ok(_) => restored.push(id),
                 Err(why) => failed.push(format!("session {id}: {why}")),
             }
+        }
+        if let Some(input) = params.get("input").and_then(Value::as_object) {
+            restored.retain(|id| {
+                let Some(queue) = input.get(id) else {
+                    return true;
+                };
+                self.settle(id);
+                let result = self
+                    .sessions
+                    .get(id)
+                    .ok_or_else(|| "session did not start".to_owned())
+                    .and_then(|handle| handle.session.restore_input(queue));
+                if let Err(why) = result {
+                    failed.push(format!("session {id}: {why}"));
+                    return false;
+                }
+                true
+            });
         }
         if let Some(said) = said {
             let told = restored.iter().map(|id| (id.clone(), said.to_owned()));

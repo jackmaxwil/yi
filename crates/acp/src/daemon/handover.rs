@@ -236,8 +236,7 @@ fn said(id: Value, text: String) -> String {
 }
 
 impl Supervisor {
-    /// `/update`, `/update status`, `/reload project`, `/reload all` and `/pin` are this server's
-    /// own; false hands the line to its session's worker, `/reload` of that one session included.
+    /// The server handles reloads before routing session commands to workers.
     pub(crate) async fn app_slash(
         &mut self,
         client: ClientId,
@@ -259,7 +258,7 @@ impl Supervisor {
                 }
                 None => self.send_client(client, said(id, "unknown sessionId".to_owned())),
             },
-            ["reload", "all"] => {
+            ["reload"] => {
                 let _queued = self
                     .input
                     .send(Input::Upgrade(Trigger::Slash(client, id, accept)));
@@ -272,7 +271,6 @@ impl Supervisor {
                 };
                 self.send_client(client, said(id, text.to_owned()));
             }
-            ["reload"] => return false,
             ["update" | "reload", ..] => {
                 let usage = yi_runtime::image::USAGE.to_owned();
                 self.send_client(client, said(id, usage));
@@ -283,7 +281,7 @@ impl Supervisor {
     }
 
     /// Runs `<image> update` off the loop, each line it prints a notice to the asking session; a
-    /// file it put at this server's path is then moved onto as `/reload all` does.
+    /// file it put at this server's path is then moved onto as `/reload` does.
     fn update(&self, client: ClientId, id: Value, frame: &Value, accept: bool) {
         if self.swap.updating.swap(true, Ordering::SeqCst) {
             let busy = "an /update is already running; its lines go to the session that asked";
@@ -329,7 +327,7 @@ impl Supervisor {
         let pid = std::process::id();
         let mut rows = vec![format!("server pid {pid} serves yi {version} from {path}")];
         rows.push(match self.swap.image.stale() {
-            Some(_) => format!("{path} was replaced since; /update or /reload all moves onto it"),
+            Some(_) => format!("{path} was replaced since; /update or /reload moves onto it"),
             None => format!("{path} is still the file the server started from"),
         });
         let mut moved: Vec<String> = (self.swap.binaries.iter())
@@ -571,7 +569,7 @@ pub(crate) async fn restore(
         }
         match sup.spawn_worker(&root.cwd) {
             Ok(()) => {
-                let asked = json!({"sessions": root.sessions, "said": said});
+                let asked = json!({"sessions": root.sessions, "said": said, "input":root.extra.get("input")});
                 drop(params.insert(root.cwd.clone(), asked));
             }
             Err(why) => failed.push(format!("{}: {why}", root.cwd)),
@@ -698,7 +696,7 @@ async fn attempt(
         let _version = (probe(sup.swap.image.path()).await).map_err(|why| (why, Then::Remember))?;
         sup.swap.probed = stamp;
     }
-    let ask = json!({"inventory": true, "acceptKernelLoss": accept});
+    let ask = json!({"inventory": true, "carryInput":true, "acceptKernelLoss": accept});
     let roots: HashMap<String, Value> = (sup.workers.keys())
         .map(|root| (root.clone(), ask.clone()))
         .collect();
@@ -718,7 +716,7 @@ async fn attempt(
     }
     served.pause();
     sup.swap.retiring = true;
-    let ask = json!({"acceptKernelLoss": accept});
+    let ask = json!({"carryInput":true,"acceptKernelLoss": accept});
     let roots: HashMap<String, Value> = (roots.into_keys())
         .map(|root| (root, ask.clone()))
         .collect();
@@ -748,7 +746,11 @@ async fn attempt(
                 cwd: root.clone(),
                 sessions: strings(frame, "/result/sessions"),
                 binary: (sup.swap.binaries.get(root)).map(|binary| binary.display().to_string()),
-                extra: std::collections::BTreeMap::new(),
+                extra: frame
+                    .pointer("/result/input")
+                    .map(|v| ("input".to_owned(), v.clone()))
+                    .into_iter()
+                    .collect(),
             })
             .collect(),
         extra: std::collections::BTreeMap::new(),
@@ -825,9 +827,6 @@ pub(crate) async fn upgrade(
     let mut stop = false;
     let stamp = sup.swap.image.stale();
     let gone = stamp.is_none() || stamp == sup.swap.upgrade_failed;
-    if gone {
-        sup.swap.pending = None;
-    }
     if let Some(pending) = &mut sup.swap.pending {
         pending.armed &= !matches!(trigger, Trigger::Idle);
         if pending.stamp != stamp {
@@ -865,8 +864,7 @@ pub(crate) async fn upgrade(
             sup.send_client(client, said(id, moved));
         }
         (Ok(_), Trigger::Connect(..) | Trigger::Idle) => {}
-        // Invariant: only a replaced file is waited for; a reload onto the same one is refused.
-        (Err((_, Then::Wait(waiting))), trigger) if stamp.is_some() => {
+        (Err((_, Then::Wait(waiting))), trigger) => {
             let pending = sup.swap.pending.get_or_insert_with(|| Pending {
                 waiting: AcpUpgradeWaiting::default(),
                 accept_kernel_loss: false,
@@ -919,7 +917,13 @@ fn held_for_update(sup: &mut Supervisor, trigger: Trigger) {
 
 fn tell_held(sup: &mut Supervisor, trigger: Trigger, waiting: &AcpUpgradeWaiting) {
     let why = waiting.waiting.join("; ");
-    let held = format!("server upgrade held until these finish: {why}; it then runs by itself");
+    let held = if why.contains("snapshot cannot hold") {
+        format!(
+            "Reload queued. Save kernel state or authorize loss with /reload --accept-kernel-loss. {why}"
+        )
+    } else {
+        format!("Reload queued. Waiting for active work: {why}")
+    };
     match trigger {
         Trigger::Asked(client, id, _) => {
             let data = serde_json::to_value(waiting).unwrap_or_default();

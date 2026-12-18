@@ -769,7 +769,7 @@ pub struct AcpWorkerReplaceParams {
     )]
     pub binary: Option<String>,
     /// The whole-server form only: a kernel variable its snapshot cannot hold stops blocking, and
-    /// is lost when its worker retires.
+    /// is lost when its worker retires. Consent follows retries of this image only, never unread input.
     #[serde(
         rename = "acceptKernelLoss",
         default,
@@ -834,7 +834,7 @@ pub struct AcpServerReplaceResult {
     pub extra: Map<String, Value>,
 }
 
-/// A server upgrade held until these blockers clear, after which it runs by itself: the error
+/// A server upgrade queued until these blockers clear: the error
 /// `data` of a held `_yi/worker_replace`, and `_meta.yi.upgrade` of `initialize`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpUpgradeWaiting {

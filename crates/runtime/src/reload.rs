@@ -91,7 +91,7 @@ impl ReloadTool {
     }
 
     fn reload(&self, _cwd: &Path) -> Result<String, String> {
-        self.request(json!({"acceptKernelLoss": true}))
+        self.request(json!({"acceptKernelLoss": false}))
     }
 }
 
@@ -102,13 +102,13 @@ fn waiting_text(held: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let mut text =
-        "Reload queued: the server moves onto the installed build by itself once these finish:"
-            .to_owned();
+    let mut text = "Reload queued. Current activity:".to_owned();
     for why in waiting {
         text.push_str(&format!("\n  - {why}"));
     }
-    text.push_str("\nThis session resumes on the new build; no /reload is needed.");
+    if text.contains("snapshot cannot hold") {
+        text.push_str("\nSave the values or have the user authorize losing unsaved kernel state with /reload --accept-kernel-loss.");
+    }
     text
 }
 

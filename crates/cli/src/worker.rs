@@ -63,9 +63,18 @@ fn report(args: &Args, answer: &Value) -> i32 {
         .map_or(0, Vec::len);
     let waiting = answer.get("waiting").and_then(Value::as_array);
     if let Some(waiting) = waiting.filter(|waiting| !waiting.is_empty()) {
-        println!("the server moves onto the installed build by itself once these finish:");
-        for why in waiting.iter().filter_map(Value::as_str) {
+        let waiting: Vec<&str> = waiting.iter().filter_map(Value::as_str).collect();
+        println!("Reload queued. Current activity:");
+        for why in &waiting {
             println!("  {why}");
+        }
+        if waiting
+            .iter()
+            .any(|why| why.contains("snapshot cannot hold"))
+        {
+            println!(
+                "Save the values or authorize losing unsaved kernel state with /reload --accept-kernel-loss."
+            );
         }
         return 0;
     }
