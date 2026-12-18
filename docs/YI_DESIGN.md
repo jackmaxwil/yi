@@ -56,6 +56,7 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 | Crate | Owns | Internal deps |
 |---|---|---|
 | `yi-types` | Serialized shapes: messages, events, entries, wire, config, plan, mail, lane, url | none |
+| `yi-compress` | Gzip container shared by the token and tarball paths | yi-types |
 | `yi-loop` | `run_loop`, `LoopConfig`, `AgentTool`, interrupt signal, tool-name repair | yi-types |
 | `yi-ai` | Provider streams, model catalog, retry, SSE | yi-types, yi-oauth |
 | `yi-oauth` | PKCE, loopback callback, token store, `login`/`logout` | yi-types |
@@ -1583,7 +1584,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `regex` | `std`, `perf`, `unicode-case`, `unicode-script` | tools, runtime | the `grep` tool and watcher match patterns; the Age and break-property tables stay out | — |
 | `thiserror` | `std` | types, oauth, session, permission, tools, mcp-cli, kernel, runtime, ai | typed errors at crate boundaries (§19) | `anyhow` (banned) |
 | `lexopt` | — | cli | argument parsing | `clap`: size and startup |
-| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball and a tree plugin's zip (`yi plugin add chrome`), read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
+| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime, compress | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball, a tree plugin's zip (`yi plugin add chrome`) and a gzip Content-Encoding on the Codex token response; the CRC-32 in `yi-types` serves the token, tarball and PNG paths and the gzip container in `yi-compress` serves the token and tarball paths, read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
 | `ratatui` | `crossterm`, `scrolling-regions`, `underline-color` | tui, console | terminal rendering | — |
 | `tui-textarea` | `crossterm` | tui, console | the composer | — |
 | `pulldown-cmark` | — | tui | Markdown rendering | — |
@@ -1592,9 +1593,10 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `rustix` | `fs`, `std`, `stdio`; `pty`, `termios`, `process` in console and acp; `process` in browser (`geteuid`, `test_kill_process`) and cli (`set_dumpable_behavior`, Linux; `getrlimit`/`setrlimit` on open files) | permission, browser, console, runtime, cli, acp | `unlinkat` through the parent the read gate opened with no link on its path, so a parent swapped to a link after the judgement deletes nothing behind it (#964); the terminal pane's PTY pair, its window size, `setsid` and `TIOCSCTTY` in the `yi __pty` shim, and the SIGHUP to a closed pane's process group (#1378); the same PTY pair in the daemon for a far client's shell, with `getsid` over the process list and the kill of every process of the shell's session when its session or the daemon ends (#2842); `dup2` in `yi __fds`, which puts Chrome's CDP pipe on fds 3 and 4 without a `pre_exec` (#1379); `PR_SET_DUMPABLE` 0 at `yi`'s start on Linux, so a command the model runs cannot read the provider key from `/proc/<yi>/environ` or `mem`; the soft open-file limit raised to at most 10,240 at `yi`'s start, since a daemon worker at macOS's 256 failed every spawn (#2927); 0.38, the version crossterm already links | an `unsafe` libc call (breaks `forbid(unsafe_code)`); `/dev/fd/N/name` (macOS resolves no name under a directory descriptor); `chdir` into the parent (process-wide); `portable-pty` (wraps libc in unsafe and spawns through `pre_exec`) |
 | `landlock` | — | cli, Linux only | a contained command restricts itself through the kernel's ruleset calls and execs, with no `unsafe` in Yi: `rustix` has no Landlock calls, and doing them by hand needs `syscall` | hand-written syscalls under `#![forbid(unsafe_code)]`: refused; bubblewrap: a setuid or user-namespace helper CI containers lack |
 | `vt100` | — | console (tui: dev) | the terminal pane's screen: a parsed cell grid with attributes, scrollback, DECCKM and bracketed-paste state (#1378) | `alacritty_terminal` (an event loop and a larger tree); a hand-rolled VT parser |
+| `os_info` | host details only; default features off | runtime | reproduce the pinned Codex 0.177.4 public client's OS fields in its user agent, discovered lazily only on Codex traffic | hand-maintained per-platform probes, which would drift from the reference's formatting and fallback behavior |
 
 Dev: `vt100`, `proptest` (types, runtime), `rand_core` 0.6 (acp: fixed SPAKE2 scalars for the recorded pairing), `rmcp` with `server`, `transport-io`,
-`macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
+`macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime, compress) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
 
 ### 18.4 Features
 Only `yi-cli` declares features: `default = ["tui"]`, `tui = ["dep:yi-tui", "dep:yi-console"]`.

@@ -854,6 +854,8 @@ fn run_request(
         proxy,
         stop,
         extra,
+        codex_turn_state: _,
+        codex_compress_body: _,
         oauth,
         settle: _,
     } = wire;
@@ -908,7 +910,11 @@ fn run_request(
     let resent = match crate::request::pump_sse_with_resend(
         stop,
         &retry,
-        || crate::request::send_stripping_cache(&url, &headers, body, proxy, &retry, &stripped),
+        || {
+            crate::request::send_stripping_cache(
+                &url, &headers, body, proxy, &retry, &stripped, None, false,
+            )
+        },
         |sse| {
             let kind = sse.event.as_deref().unwrap_or("");
             if kind == "error" {
@@ -969,6 +975,8 @@ pub fn stream(
                 proxy: proxy.as_ref(),
                 stop: stop.as_deref(),
                 extra: &extra_headers,
+                codex_turn_state: None,
+                codex_compress_body: false,
                 oauth,
                 settle: None,
             },

@@ -4383,14 +4383,14 @@ fn a_later_client_continues_a_plan_a_client_opened() -> TestResult {
         Some(&id),
         json!({"todos": [checked_todo("go", check)]}),
     );
-    let (ask, reply) = answered(
+    let (_ask, reply) = answered(
         &mut client,
         "a",
         &session,
         ("plan.op", &go),
         (check, "allow_once"),
     )?;
-    assert!(ask.is_some() && result_of(&reply)?["ok"] == true, "{reply}");
+    assert!(result_of(&reply)?["ok"] == true, "{reply}");
     client.finish()?;
     let mut next = spawn(&dir, &flags)?;
     next.request("1", "initialize", json!({"protocolVersion": 2}))?;

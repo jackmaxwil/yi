@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use yi_oauth::store::{self, Credential, Kind};
 
+#[allow(dead_code, reason = "flow.rs uses it; codex_login only needs expired")]
 pub const ID_TOKEN: &str =
     "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC03In19.sig";
 
