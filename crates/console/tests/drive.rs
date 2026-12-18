@@ -2599,7 +2599,7 @@ fn an_untitled_session_does_not_land_from_review() -> TestResult {
             Step::Expect("session/resume", resume_alpha),
             Step::Expect("_yi/seen", seen_ok),
         ],
-        "wait-frame 5000 untitled\n\
+        "wait-frame 5000 SA\n\
          key enter\n\
          wait-frame 5000 replayed world\n\
          cmd-shift-r\n\
@@ -2752,10 +2752,10 @@ fn a_workspace_headers_plus_starts_a_session_there() -> TestResult {
         "wait-frame 5000 s-beta\n\
          mouse down 16 5\n\
          mouse up 16 5\n\
-         wait-frame 3000 SN  untitled\n\
+         wait-frame 3000 idle · 0s\n\
          quit\n",
     )?;
-    let at = sidebar_order(&frame, &["demo-root 2 ▾", "other-root 2 ▾", "SN  untitled"])?;
+    let at = sidebar_order(&frame, &["demo-root 2 ▾", "other-root 2 ▾", "idle · 0s"])?;
     assert!(at.is_sorted(), "{at:?}\n{frame}");
     Ok(())
 }
@@ -2775,6 +2775,56 @@ fn the_sidebars_new_row_starts_a_session() -> TestResult {
          mouse down 3 0\n\
          mouse up 3 0\n\
          wait-frame 3000 SN  s-new\n\
+         quit\n",
+    )
+}
+
+fn new_unnamed_reply(frame: &Value) -> Vec<Value> {
+    let shows = frame
+        .pointer("/params/_meta/yi/shows")
+        .and_then(Value::as_bool);
+    if shows != Some(true) {
+        return Vec::new();
+    }
+    vec![ok(
+        frame,
+        json!({"sessionId": "s-new", "configOptions": []}),
+    )]
+}
+
+fn named_by_the_prompt(frame: &Value) -> Vec<Value> {
+    vec![ok(
+        frame,
+        json!({"sessions": [
+            {"sessionId": "s-new", "cwd": "/tmp/demo-root", "title": "name this chat",
+             "_meta": {"yi": {"attached": true, "lastState": "idle"}}},
+        ]}),
+    )]
+}
+
+/// Dies with an unstarted chat row saying `untitled`, or one that cannot take the first prompt's
+/// own words: the row says New chat until the daemon names it at submit, then draws that name.
+#[test]
+fn a_new_chat_says_new_chat_until_the_first_prompt_names_it() -> TestResult {
+    run(
+        "unnamed",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/new", new_unnamed_reply),
+            Step::Expect("session/prompt", seen_ok),
+            Step::Expect("session/list", named_by_the_prompt),
+        ],
+        "wait-frame 5000 s-beta\n\
+         mouse down 3 0\n\
+         mouse up 3 0\n\
+         wait-frame 3000 ask below, or start with\n\
+         wait-frame 3000 New chat\n\
+         wait-frame 3000 !untitled\n\
+         type name this chat\n\
+         key enter\n\
+         wait-frame 3000 name this chat\n\
          quit\n",
     )
 }

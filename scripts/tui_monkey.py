@@ -109,7 +109,7 @@ def generate(seed: int, surface: str, steps: int = 40) -> str:
     flags = f"{size} --deadline {HANG_SECS}" if surface == "solo" else size
     lines = [f"# monkey seed={seed} surface={surface} steps={steps}", f"#! {surface} --size {flags}"]
     if surface == "console":
-        lines += ["wait-frame 15000 !connecting…", "key alt-n", "wait-frame 8000 untitled"]
+        lines += ["wait-frame 15000 !connecting…", "key alt-n", "wait-frame 8000 ask below, or start with"]
     lines += ["type hello", "key enter", "wait-frame 15000 faux:"]
     # One script in four pastes control characters; the rest stay clean so the keys can fail alone.
     pasting = rng.below(4) == 0
