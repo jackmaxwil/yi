@@ -20,7 +20,9 @@ impl App {
 
     pub(super) fn absorb_recap(&mut self, session: &SessionId, reply: &Value) {
         if let Ok(Some(text)) = super::rewrite::side_outcome(reply, true) {
-            self.fan_out(session, || UiEvent::Reply(Reply::Recap(text.clone())));
+            self.fan_out(session, || {
+                UiEvent::Reply(Reply::Advisory("recap", text.clone()))
+            });
         }
     }
 }

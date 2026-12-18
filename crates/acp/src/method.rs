@@ -2,10 +2,9 @@ use serde_json::{Map, Value};
 use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
-    AcpListedYi, AcpOpenResult, AcpPinResult, AcpPlanResult, AcpRecapResult, AcpRewindResult,
-    AcpRewriteResult, AcpSessionList, AcpSettingsResult, AcpSuggestResult, AcpTextResult,
-    AcpTodoResult, AcpTrackedResult, AcpUnpairResult, AcpWhyAnswer, AcpWhyResult,
-    AcpWorkerReplaceResult,
+    AcpListedYi, AcpOpenResult, AcpPinResult, AcpPlanResult, AcpRewindResult, AcpRewriteResult,
+    AcpSessionList, AcpSettingsResult, AcpSuggestResult, AcpTextResult, AcpTodoResult,
+    AcpTrackedResult, AcpUnpairResult, AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
 };
 use yi_types::plan::doc::Plan;
 use yi_types::settings::SettingRow;
@@ -74,18 +73,6 @@ pub fn suggest(answer: Result<Option<String>, String>) -> Value {
         Err(reason) => (None, Some(reason)),
     };
     reply!(&AcpSuggestResult {
-        text,
-        reason,
-        extra: Map::new(),
-    })
-}
-
-pub fn recap(answer: Result<Option<String>, String>) -> Value {
-    let (text, reason) = match answer {
-        Ok(text) => (text, None),
-        Err(reason) => (None, Some(reason)),
-    };
-    reply!(&AcpRecapResult {
         text,
         reason,
         extra: Map::new(),

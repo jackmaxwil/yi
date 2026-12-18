@@ -59,8 +59,7 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
-    /// The recap of the span since the session's last user message, asked for on return.
-    Recap(String),
+    Advisory(&'static str, String),
     Hosts {
         note: Option<String>,
         state: Box<yi_types::place_state::PlaceState>,
@@ -780,7 +779,7 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
-            Reply::Recap(text) => self.recap(text),
+            Reply::Advisory(source, text) => self.advisory(source, text),
             Reply::Hosts { note, state } => {
                 self.commit_cell(&Cell::Hosts { state, note });
                 self.scheduler.request();
