@@ -1,6 +1,10 @@
 //! Release-shaped tarballs for plugin install tests: ustar members in a gzip of one stored
 //! deflate block, which is what a release tarball is to the unpacker.
 
+#[path = "../../../types/tests/support/gzip.rs"]
+mod gzip_support;
+pub use gzip_support::gzip;
+
 /// `(name, typeflag, link target, body)` per member, mode 0755, then the two zero blocks.
 pub fn ustar(members: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
@@ -18,16 +22,4 @@ pub fn ustar(members: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
     }
     tar.extend([0; 1024]);
     tar
-}
-
-/// The trailer carries the CRC-32 and length the unpacker now checks.
-pub fn gzip_stored(tar: &[u8]) -> Result<Vec<u8>, std::num::TryFromIntError> {
-    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1];
-    let len = u16::try_from(tar.len())?;
-    out.extend(len.to_le_bytes());
-    out.extend((!len).to_le_bytes());
-    out.extend(tar);
-    out.extend_from_slice(&yi_compress::crc32(tar.iter().copied()).to_le_bytes());
-    out.extend_from_slice(&u32::try_from(tar.len())?.to_le_bytes());
-    Ok(out)
 }

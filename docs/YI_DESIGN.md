@@ -56,7 +56,7 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 | Crate | Owns | Internal deps |
 |---|---|---|
 | `yi-types` | Serialized shapes: messages, events, entries, wire, config, plan, mail, lane, url | none |
-| `yi-compress` | Gzip container and CRC-32 shared by the token, tarball and PNG paths | none |
+| `yi-compress` | Gzip container shared by the token, tarball and PNG paths | yi-types |
 | `yi-loop` | `run_loop`, `LoopConfig`, `AgentTool`, interrupt signal, tool-name repair | yi-types |
 | `yi-ai` | Provider streams, model catalog, retry, SSE | yi-types, yi-oauth |
 | `yi-oauth` | PKCE, loopback callback, token store, `login`/`logout` | yi-types |
@@ -1578,7 +1578,7 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `regex` | `std`, `perf`, `unicode-case`, `unicode-script` | tools, runtime | the `grep` tool and watcher match patterns; the Age and break-property tables stay out | — |
 | `thiserror` | `std` | types, oauth, session, permission, tools, mcp-cli, kernel, runtime, ai | typed errors at crate boundaries (§19) | `anyhow` (banned) |
 | `lexopt` | — | cli | argument parsing | `clap`: size and startup |
-| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime, compress | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball, a tree plugin's zip (`yi plugin add chrome`) and a gzip Content-Encoding on the Codex token response; the shared gzip container and CRC-32 in `yi-compress` serve the token, tarball and PNG paths, read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
+| `miniz_oxide` | `with-alloc` | orb, ai, kernel, tui, runtime, compress | zlib for the kitty orb's `o=z` frames; inflates the build-time-packed model catalog, Python runtime, logos and the runtime's prompts, the uv archive, the release tarball, a tree plugin's zip (`yi plugin add chrome`) and a gzip Content-Encoding on the Codex token response; the gzip container in `yi-compress` and the CRC-32 in `yi-types` serve the token, tarball and PNG paths, read in-tree rather than by `unzip`, which the CI image lacks | `flate2`: wraps this crate or `libz-sys`; `t=t` temp-file transmission |
 | `ratatui` | `crossterm`, `scrolling-regions`, `underline-color` | tui, console | terminal rendering | — |
 | `tui-textarea` | `crossterm` | tui, console | the composer | — |
 | `pulldown-cmark` | — | tui | Markdown rendering | — |

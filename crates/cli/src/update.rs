@@ -2,6 +2,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
+#[path = "../../types/tests/support/gzip.rs"]
+mod gzip_support;
+
 use yi_runtime::tarball;
 use yi_types::install::InstallReceipt;
 
@@ -723,6 +727,8 @@ mod tests {
     use super::*;
     use crate::plan::scratch::Scratch;
 
+    use super::gzip_support::gzip;
+
     #[test]
     fn the_fgj_token_for_this_forge_is_read() {
         let text =
@@ -854,15 +860,6 @@ mod tests {
         out.extend_from_slice(data);
         out.resize(out.len().div_ceil(512) * 512, 0);
         Ok(())
-    }
-
-    fn gzip(tar: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3];
-        out.extend_from_slice(b"yi.tar\0");
-        out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6));
-        out.extend_from_slice(&yi_compress::crc32(tar.iter().copied()).to_le_bytes());
-        out.extend_from_slice(&u32::try_from(tar.len()).unwrap_or(0).to_le_bytes());
-        out
     }
 
     fn archive(binary: &[u8], skill: &[u8]) -> Result<Vec<u8>, String> {

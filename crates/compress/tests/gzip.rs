@@ -1,4 +1,5 @@
-use yi_compress::{crc32, gunzip};
+use yi_compress::gunzip;
+use yi_types::compress::crc32;
 
 const HELLO: &[u8] = b"hello from yi\n";
 const HELLO_GZ: &[u8] = include_bytes!("fixtures/hello.gz");

@@ -425,9 +425,8 @@ def crate_pass_selfcheck(refute=True):
 
 
 def crates_selfcheck():
-    """The narrowing over the real workspaces: yi-cli is a leaf, yi-types tests with every member built on it, desktop/crates/mac feeds only the app."""
-    crates = members(ROOT.resolve())
-    bad, every = [], dependents({"yi-types"}, crates)
+    """The narrowing over the real workspaces: yi-cli is a leaf, every member reaches yi-types, desktop/crates/mac feeds only the app."""
+    bad, every = [], set(members(ROOT.resolve()))
     cases = (
         ("test", ["crates/cli/src/leaf.rs"], {"yi-cli"}, "a leaf crate tests only itself"),
         ("test", ["crates/types/src/lib.rs"], every, "yi-types tests itself and every crate that depends on it"),

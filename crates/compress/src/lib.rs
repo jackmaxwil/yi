@@ -1,11 +1,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
-pub fn crc32(bytes: impl Iterator<Item = u8>) -> u32 {
-    let step = |crc: u32, _| (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-    !bytes.fold(!0u32, |crc, byte| (0..8).fold(crc ^ u32::from(byte), step))
-}
-
 pub fn gunzip(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     let bad = || "is not gzip".to_owned();
     if bytes.get(..3) != Some(&[0x1f, 0x8b, 8][..]) {
@@ -54,7 +49,7 @@ pub fn gunzip(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     if u64::try_from(out.len()).ok().map(|len| len & 0xffff_ffff) != Some(u64::from(expected_len)) {
         return Err("has the wrong length".to_owned());
     }
-    if crc32(out.iter().copied()) != expected_crc {
+    if yi_types::compress::crc32(out.iter().copied()) != expected_crc {
         return Err("failed its checksum".to_owned());
     }
     Ok(out)

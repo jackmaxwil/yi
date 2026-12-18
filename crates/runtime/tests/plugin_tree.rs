@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use yi_runtime::plugin::{Plugin, Shape, State, add, state};
 use yi_tools::plugin::Asset;
 
-use crate::archive::{gzip_stored, ustar};
+use crate::archive::{gzip, ustar};
 use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -185,10 +185,10 @@ fn a_tar_gz_tree_keeps_its_long_paths_and_links_and_a_link_out_publishes_nothing
     );
     let scratch = Scratch::new("plugin-tar-link-out")?;
     let home = scratch.home()?;
-    let escaping = gzip_stored(&ustar(&[
+    let escaping = gzip(&ustar(&[
         ("tool-2.0/tool", b'0', "", PROGRAM),
         ("tool-2.0/lib/libc.dylib", b'2', "../../../etc/passwd", b""),
-    ]))?;
+    ]));
     let error = add(&tar_tree(&escaping)?, &home, |_| Ok(escaping.clone()))
         .err()
         .ok_or("a link out of the tree installed")?;

@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 yi-types = { workspace = true }
-yi-compress = { workspace = true }
 yi-runtime = { workspace = true }
 yi-acp = { workspace = true }
 yi-tui = { workspace = true, optional = true }

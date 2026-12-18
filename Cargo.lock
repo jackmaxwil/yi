@@ -3003,7 +3003,6 @@ dependencies = [
  "ureq",
  "yi-acp",
  "yi-browser",
- "yi-compress",
  "yi-console",
  "yi-mcp-cli",
  "yi-runtime",
@@ -3017,6 +3016,7 @@ name = "yi-compress"
 version = "0.2.0"
 dependencies = [
  "miniz_oxide",
+ "yi-types",
 ]
 
 [[package]]
@@ -3132,7 +3132,6 @@ dependencies = [
  "ureq",
  "yi-ai",
  "yi-browser",
- "yi-compress",
  "yi-context",
  "yi-kernel",
  "yi-loop",
