@@ -213,7 +213,7 @@ fn read_body(response: ureq::Response) -> Result<Vec<u8>> {
     }
     match encoding.as_str() {
         "" | "identity" => Ok(raw),
-        "gzip" | "x-gzip" => yi_types::compress::gunzip(&raw, TOKEN_BODY_LIMIT)
+        "gzip" | "x-gzip" => yi_compress::gunzip(&raw, TOKEN_BODY_LIMIT)
             .map_err(|error| format!("token response {error}").into()),
         other => Err(format!("token response uses unsupported content-encoding {other}").into()),
     }

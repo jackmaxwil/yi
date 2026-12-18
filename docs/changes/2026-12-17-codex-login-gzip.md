@@ -1,11 +1,11 @@
 ---
-raise: crate oauth +30, crate types +64, crate cli +1, tests +58
+raise: crate oauth +30, crate cli +1, crate compress +61, tests +117
 cut: none crates/oauth/tests/common/mod.rs
 cut: crates/kernel/src/install/tarball.rs | /// 8-byte trailer. Callers authenticate the bytes first, so the CRC is not re-checked. | the gzip decoder moved to yi_types::compress, which checks the CRC on every path
 cut: crates/oauth/src/flow.rs | .set("accept-encoding", "zstd,gzip") | the token request advertises gzip only because yi has no zstd decoder
 cut: crates/oauth/tests/codex_login.rs | "accept-encoding: zstd,gzip", | the token request advertises gzip only
 cut: crates/runtime/src/page_host/pack.rs | fn crc(bytes: impl Iterator<Item = u8>) -> u32 { | the PNG CRC-32 moved to yi_types::compress::crc32
-shares: #3069 another change to crates/oauth/src/flow.rs in a separate function; this one decodes the token response body
+decision: the Codex token request advertises accept-encoding gzip only, and the new yi-compress crate owns the gzip container and CRC-32 shared by the token, tarball and PNG paths | ureq decodes no encoding and yi has no zstd decoder, so advertising zstd left the gzip token response failing the login and would fail a zstd response, while the tarball decoder and PNG CRC-32 were already duplicated | restore zstd,gzip in the token request once a zstd decoder is in the tree, and fold yi-compress back when a shared non-DTO leaf home fits
 shares: #3122 edits other rows of docs/YI_DESIGN.md; this one edits the miniz_oxide row in §18.3
 shares: #3117 edits other rows of docs/YI_DESIGN.md; this one edits the miniz_oxide row in §18.3
 decision: the Codex token request advertises accept-encoding gzip only, and yi-types owns the gzip container and CRC-32 shared by the token, tarball and PNG paths | ureq decodes no encoding and yi has no zstd decoder, so advertising zstd left the gzip token response failing the login and would fail a zstd response, while the tarball decoder and PNG CRC-32 were already duplicated | restore zstd,gzip in the token request once a zstd decoder is in the tree, and move the shared compress module if another crate needs it

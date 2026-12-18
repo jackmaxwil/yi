@@ -257,7 +257,7 @@ pub fn untar(archive: &[u8], into: &Path) -> Result<(), String> {
 
 /// RFC 1952 gzip shared with the token reader and the plugin unzipper.
 pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    yi_types::compress::gunzip(bytes, MAX_TAR_BYTES)
+    yi_compress::gunzip(bytes, MAX_TAR_BYTES)
 }
 
 pub struct Entry<'a> {

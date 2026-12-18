@@ -3003,12 +3003,20 @@ dependencies = [
  "ureq",
  "yi-acp",
  "yi-browser",
+ "yi-compress",
  "yi-console",
  "yi-mcp-cli",
  "yi-runtime",
  "yi-tools",
  "yi-tui",
  "yi-types",
+]
+
+[[package]]
+name = "yi-compress"
+version = "0.2.0"
+dependencies = [
+ "miniz_oxide",
 ]
 
 [[package]]
@@ -3047,6 +3055,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "ureq",
+ "yi-compress",
  "yi-types",
  "zeromq",
 ]
@@ -3079,13 +3088,13 @@ dependencies = [
 name = "yi-oauth"
 version = "0.2.0"
 dependencies = [
- "miniz_oxide",
  "os_info",
  "rustls",
  "serde_json",
  "sha2",
  "thiserror 2.0.20",
  "ureq",
+ "yi-compress",
  "yi-types",
 ]
 
@@ -3123,6 +3132,7 @@ dependencies = [
  "ureq",
  "yi-ai",
  "yi-browser",
+ "yi-compress",
  "yi-context",
  "yi-kernel",
  "yi-loop",
@@ -3177,7 +3187,6 @@ dependencies = [
 name = "yi-types"
 version = "0.2.0"
 dependencies = [
- "miniz_oxide",
  "proptest",
  "serde",
  "serde_json",

@@ -33,7 +33,7 @@ fn repack(data: &str) -> Option<String> {
             }
             out.extend_from_slice(&u32::try_from(again.len()).ok()?.to_be_bytes());
             out.extend_from_slice(b"IDAT");
-            let sum = yi_types::compress::crc32(b"IDAT".iter().chain(&again).copied());
+            let sum = yi_compress::crc32(b"IDAT".iter().chain(&again).copied());
             out.extend_from_slice(&again);
             out.extend_from_slice(&sum.to_be_bytes());
             ended = true;
@@ -55,9 +55,8 @@ mod tests {
             .to_vec();
         chunk.extend_from_slice(name);
         chunk.extend_from_slice(body);
-        chunk.extend_from_slice(
-            &yi_types::compress::crc32(name.iter().chain(body).copied()).to_be_bytes(),
-        );
+        chunk
+            .extend_from_slice(&yi_compress::crc32(name.iter().chain(body).copied()).to_be_bytes());
         chunk
     }
 
@@ -82,7 +81,7 @@ mod tests {
     fn a_packed_frame_is_smaller_and_holds_the_same_pixels()
     -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
-            yi_types::compress::crc32(b"IEND".iter().copied()),
+            yi_compress::crc32(b"IEND".iter().copied()),
             0xAE42_6082,
             "every PNG's last four bytes"
         );
@@ -105,7 +104,7 @@ mod tests {
         assert_eq!(png.get(37..41), Some(&b"IDAT"[..]));
         let end = png.len().checked_sub(16).ok_or("short")?;
         let idat = png.get(41..end).ok_or("no pixels")?;
-        let sum = yi_types::compress::crc32(b"IDAT".iter().chain(idat).copied()).to_be_bytes();
+        let sum = yi_compress::crc32(b"IDAT".iter().chain(idat).copied()).to_be_bytes();
         assert_eq!(
             png.get(end..end + 4),
             Some(&sum[..]),

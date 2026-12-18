@@ -27,7 +27,7 @@ pub fn gzip_stored(tar: &[u8]) -> Result<Vec<u8>, std::num::TryFromIntError> {
     out.extend(len.to_le_bytes());
     out.extend((!len).to_le_bytes());
     out.extend(tar);
-    out.extend_from_slice(&yi_types::compress::crc32(tar.iter().copied()).to_le_bytes());
+    out.extend_from_slice(&yi_compress::crc32(tar.iter().copied()).to_le_bytes());
     out.extend_from_slice(&u32::try_from(tar.len())?.to_le_bytes());
     Ok(out)
 }

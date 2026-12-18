@@ -255,6 +255,30 @@ fn a_refresh_keeps_the_account_id_the_response_does_not_repeat() -> Res {
 }
 
 #[test]
+fn an_undecodable_error_response_names_the_gzip_error() -> Res {
+    environment()?;
+    let (port, seen) = common::serve_gzip(vec![(401, b"not gzip".to_vec())])?;
+    let mut spec = codex_spec()?;
+    spec.token = format!("http://127.0.0.1:{port}/oauth/token");
+    let store = Store::open(scratch("bad-gzip-store"));
+    store.save(&spec.id, &expired(None))?;
+
+    let error = flow::live_oauth(&spec, &store, None)
+        .err()
+        .ok_or("a 401 must fail the refresh")?
+        .to_string();
+    assert!(error.contains("status code 401"), "{error}");
+    assert!(error.contains("<token response is not gzip>"), "{error}");
+    let rows = seen.lock().map_err(|_| "poisoned")?.clone();
+    assert!(
+        rows.iter()
+            .any(|row| row.to_ascii_lowercase().contains("accept-encoding: gzip")),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_gzip_error_response_is_reported_decoded() -> Res {
     environment()?;
     let body = include_bytes!("fixtures/codex/error-response.json.gz").to_vec();

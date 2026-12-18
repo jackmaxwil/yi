@@ -85,7 +85,6 @@ pub mod channel;
 pub mod checkpoint;
 pub mod classifier;
 pub mod compaction;
-pub mod compress;
 pub mod config;
 pub mod desktop;
 pub mod diff;
