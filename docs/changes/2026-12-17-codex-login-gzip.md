@@ -1,5 +1,5 @@
 ---
-raise: crate oauth +30, crate compress +56, crate types +29, tests +124
+raise: crate oauth +30, crate compress +56, crate types +27, tests +124
 cut: none crates/oauth/tests/common/mod.rs
 cut: crates/cli/src/update.rs | out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6)); | the gzip test builder moved to crates/types/tests/support/gzip.rs
 cut: crates/kernel/src/install/pinned.rs | out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6)); | the gzip test builder moved to crates/types/tests/support/gzip.rs

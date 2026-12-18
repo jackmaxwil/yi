@@ -1,5 +1,3 @@
-#![allow(clippy::string_slice)]
-
 const TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0usize;
