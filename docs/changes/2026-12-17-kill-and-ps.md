@@ -1,6 +1,8 @@
 ---
 issue: Closes #3129
 cut: none crates/cli/src/args.rs
+shares: #3125 crates/cli/src/main.rs: this branch adds the kill and ps modules and the stop-word refusal in dispatch; #3125 changes the improve verb elsewhere in the file
+shares: #2823 completions/yi.bash, completions/yi.fish, completions/yi.zsh, crates/cli/src/commands.rs, crates/cli/tests/integration.rs, docs/reference/cli.md: this branch adds the kill, stop, ps and status verb rows and the --force and --turn entries; #2823 changes other entries in the same lists
 raise: crate acp +124
 raise: crate cli +552
 raise: comments +10
