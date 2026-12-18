@@ -1,13 +1,13 @@
 ---
 issue: Closes #3126
-growth: +274 recapped the span since a session's last user message and dropped the fixed "done while you were away" notice; nothing shipped could be deleted in its place because the notice was one compiled string, and the new code is one runtime module plus an ACP route and one TUI cell family
+growth: +333 recapped the span since a session's last user message and dropped the fixed "done while you were away" notice; nothing shipped could be deleted in its place because the notice was one compiled string, and the new code is one runtime module plus an ACP route and one TUI cell family
 raise: comments +4
 raise: crate acp +28
 raise: crate console +35
-raise: crate runtime +210
+raise: crate runtime +269
 raise: crate tui +10
 raise: crate types +0
-raise: tests +118
+raise: tests +173
 ledger=: console away recap | 17.4 | core | M | S | returning to a session whose ledger row is `DoneUnseen` asks the worker for a recap (`_yi/recap`), written by the summarizer over the span since the last user message and appended as a `Recap` cell in that session's own chat; no away notice is written into any other chat, and `Blocked` keeps its instant needs-your-approval note
 cut: crates/console/src/app.rs | _ => "done while you were away", | the fixed away line is replaced by a recap written into the session itself
 cut: crates/console/src/notify.rs | if matches!(status, SessionStatus::Blocked \| SessionStatus::DoneUnseen) { | a finished session no longer arms a note into another chat
