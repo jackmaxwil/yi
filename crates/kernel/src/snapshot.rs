@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use yi_types::kernel::{ExecuteResult, ExecuteStatus, KernelRestoreResult, KernelSnapshotResult};
 
@@ -500,11 +500,20 @@ const FULL_SNAPSHOT_EVERY: u64 = 20;
 
 /// User cells run against the count the last written checkpoint had seen: a dispose whose
 /// checkpoint already holds every cell re-serialized the whole namespace for nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotState {
+    Clean,
+    Pending,
+    Lossy,
+}
+
 #[derive(Default)]
 pub(crate) struct Checkpoints {
     cells: AtomicU64,
     saved: AtomicU64,
     full_at: AtomicU64,
+    state: AtomicU8,
+    state_lock: std::sync::Mutex<()>,
     /// The last snapshot left a name out (over a cap, or unpicklable).
     lossy: std::sync::atomic::AtomicBool,
     /// Invariant: an incremental pass committed since the last full one, so blobs it reused
@@ -543,6 +552,41 @@ impl Checkpoints {
             held.push(code.to_owned());
         }
     }
+
+    fn snapshot_state(&self) -> SnapshotState {
+        match self.state.load(Ordering::SeqCst) {
+            1 => SnapshotState::Pending,
+            2 => SnapshotState::Lossy,
+            _ => SnapshotState::Clean,
+        }
+    }
+
+    fn record_cell(&self, has_snapshot: bool) {
+        let _guard = self
+            .state_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cells.fetch_add(1, Ordering::SeqCst);
+        if has_snapshot {
+            self.state.store(1, Ordering::SeqCst);
+        }
+    }
+
+    fn settle(&self, seen: u64, lossy: bool) {
+        let _guard = self
+            .state_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.lossy.store(lossy, Ordering::SeqCst);
+        let state = if self.cells.load(Ordering::SeqCst) > seen {
+            1
+        } else if lossy {
+            2
+        } else {
+            0
+        };
+        self.state.store(state, Ordering::SeqCst);
+    }
 }
 
 impl KernelManager {
@@ -558,6 +602,15 @@ impl KernelManager {
         self.is_running() && self.inner.checkpoints.lossy.load(Ordering::SeqCst)
     }
 
+    /// Whether the last written snapshot could hold the whole namespace.
+    pub fn checkpoint_state(&self) -> SnapshotState {
+        if self.is_running() {
+            self.inner.checkpoints.snapshot_state()
+        } else {
+            SnapshotState::Clean
+        }
+    }
+
     /// A cell that ran at all may have bound names, failed or not, so it checkpoints.
     pub(crate) fn after_user_cell(&self, code: &str, result: &Result<ExecuteResult, ExecuteError>) {
         if result.is_err() {
@@ -567,7 +620,7 @@ impl KernelManager {
         if self.inner.snapshot.is_some() {
             checkpoints.record(code);
         }
-        checkpoints.cells.fetch_add(1, Ordering::SeqCst);
+        checkpoints.record_cell(self.inner.snapshot.is_some());
         self.schedule_snapshot();
     }
 
@@ -643,14 +696,16 @@ impl KernelManager {
                 None
             }
         };
-        if let Some(parsed) = &parsed {
-            checkpoints.forget(sources.len());
-            checkpoints.saved.fetch_max(seen, Ordering::SeqCst);
-            checkpoints.partial.store(!full, Ordering::SeqCst);
-            checkpoints
-                .lossy
-                .store(!parsed.skipped.is_empty(), Ordering::SeqCst);
-        }
+        let lossy = match &parsed {
+            Some(parsed) => {
+                checkpoints.forget(sources.len());
+                checkpoints.saved.fetch_max(seen, Ordering::SeqCst);
+                checkpoints.partial.store(!full, Ordering::SeqCst);
+                !parsed.skipped.is_empty()
+            }
+            None => true,
+        };
+        checkpoints.settle(seen, lossy);
         parsed
     }
 
@@ -810,6 +865,23 @@ fn push_listing_reason(reasons: &mut Vec<String>, attempt: u32, attempts: u32, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_state_is_pending_until_settled_and_latched_lossy() {
+        let checkpoints = Checkpoints::default();
+        assert_eq!(checkpoints.snapshot_state(), SnapshotState::Clean);
+        checkpoints.record_cell(true);
+        assert_eq!(checkpoints.snapshot_state(), SnapshotState::Pending);
+        checkpoints.settle(1, false);
+        assert_eq!(checkpoints.snapshot_state(), SnapshotState::Clean);
+        checkpoints.record_cell(true);
+        checkpoints.settle(2, true);
+        assert_eq!(checkpoints.snapshot_state(), SnapshotState::Lossy);
+        checkpoints.record_cell(true);
+        assert_eq!(checkpoints.snapshot_state(), SnapshotState::Pending);
+        checkpoints.settle(2, false);
+        assert_eq!(checkpoints.snapshot_state(), SnapshotState::Pending);
+    }
 
     #[test]
     fn marker_line_parses_and_rejects() -> Result<(), String> {

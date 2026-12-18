@@ -679,13 +679,8 @@ impl AcpState {
                 blockers.push(format!("session {id} has pending session input"));
             }
             if let Some(kernel) = session.kernel_service() {
-                if kernel.user_cell_running() {
-                    blockers.push(format!("session {id} is running a kernel cell"));
-                }
-                if kernel.lossy() && !accept_kernel_loss {
-                    blockers.push(format!(
-                        "session {id} has a kernel variable its snapshot cannot hold"
-                    ));
+                for why in kernel.reload_blockers(accept_kernel_loss) {
+                    blockers.push(format!("session {id} {why}"));
                 }
             }
             if let Some(child) = handle

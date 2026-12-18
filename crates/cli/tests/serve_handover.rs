@@ -916,6 +916,101 @@ fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestRes
 }
 
 #[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn reload_before_snapshot_settles_waits_for_snapshot() -> TestResult {
+    let dir = Scratch::new("yi-handover-snapshot")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let mut command = yi_command_at(&installed, &home);
+    command.env(
+        "YI_KERNEL_VENV",
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"),
+    );
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    let cell = json!({"sessionId": session, "code": "g = (i for i in range(3))", "token": "t"});
+    let call = client.request("k", "_yi/kernel_execute", cell)?["result"]["callId"]
+        .as_str()
+        .ok_or("no callId")?
+        .to_owned();
+    client.read_until(|frame| {
+        let update = &frame["params"]["update"];
+        update["toolCallId"] == call.as_str() && update["status"] == "completed"
+    })?;
+    let queued = client.request(
+        "r",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload"}),
+    )?;
+    let text = queued["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?;
+    assert!(text.contains("Reload queued"), "{text}");
+    assert!(text.contains("snapshot"), "{text}");
+    assert!(
+        !text.contains("held until") && !text.contains("it then runs by itself"),
+        "{text}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "reload moved before the snapshot settled"
+    );
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(written(&dir, &session, ".dill"))
+    })?;
+    let first = client.request(
+        "a1",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload"}),
+    )?["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?
+        .to_owned();
+    let second = client.request(
+        "a2",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload"}),
+    )?["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?
+        .to_owned();
+    assert_eq!(
+        first, second,
+        "the same settled state produced different blocker lists"
+    );
+    let accepted = client.request(
+        "accept",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload --accept-kernel-loss"}),
+    )?;
+    let accepted = accepted["result"]["text"]
+        .as_str()
+        .ok_or("no accepted answer")?;
+    assert!(
+        accepted.contains("now serves yi") || accepted.contains("Reload queued"),
+        "{accepted}"
+    );
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    let mut fresh = reconnect(&socket)?;
+    fresh.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resumed = fresh.request(
+        "resume",
+        "session/resume",
+        json!({"sessionId": session, "cwd": root}),
+    )?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    Ok(())
+}
+
+#[test]
 fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestResult {
     let dir = Scratch::new("yi-slash-reload")?;
     let home = dir.home()?;

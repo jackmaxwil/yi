@@ -19,3 +19,6 @@ input into the next worker. Leave sessions alone while it switches.
 
 If a kernel cannot save all its variables, keep the current process. Only the person at the
 terminal can authorize dropping those variables with `/reload --accept-kernel-loss`.
+
+Reload waits for running turns and kernel cells to finish. It never interrupts them.
+`--accept-kernel-loss` only consents to losing kernel values, not to stopping active work.
