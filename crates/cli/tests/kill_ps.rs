@@ -242,6 +242,47 @@ fn sessions_rm_refuses_a_live_session_and_names_kill() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn sessions_rm_refuses_when_daemon_does_not_answer() -> TestResult {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    use yi_runtime::session_store::{JsonlRepo, SessionRepo, lock_session};
+
+    let workspace = Workspace::new("kill-rm-silent")?;
+    let dir = &workspace.0;
+    let root = workspace.project();
+    let home = dir.join("home");
+    let mut repo = JsonlRepo::new(dir.join("sessions"), root.display().to_string());
+    let store = repo.create(Default::default())?;
+    let session = lock_session(&store).metadata().id.clone();
+    drop(store);
+    let file = crate::session_files::first_session_file(&dir.join("sessions"))?;
+    let saved = std::fs::read(&file)?;
+    let socket = dir.join("yi.sock");
+    let listener = UnixListener::bind(&socket)?;
+    let sock = socket.display().to_string();
+    let (code, _, stderr) = text(&at(
+        &home,
+        dir,
+        &root,
+        &["sessions", "rm", &session, "--socket", &sock],
+    )?);
+    listener.set_nonblocking(true)?;
+    let (mut request, _) = listener.accept()?;
+    let mut sent = String::new();
+    request.read_to_string(&mut sent)?;
+    let frame: Value = serde_json::from_str(&sent)?;
+    assert_eq!(frame["method"], "_yi/ps");
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!("session {session} may be live: the daemon at {sock} did not answer; stop it first with `yi kill {session}`")),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&file)?, saved);
+    listener.accept()?;
+    Ok(())
+}
+
 fn silent_daemon(tag: &str) -> Result<(Workspace, std::process::Child, PathBuf), Box<dyn Error>> {
     let workspace = Workspace::new(tag)?;
     let home = workspace.0.join("home");
