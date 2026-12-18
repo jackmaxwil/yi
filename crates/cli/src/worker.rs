@@ -64,7 +64,7 @@ fn report(args: &Args, answer: &Value) -> i32 {
     let waiting = answer.get("waiting").and_then(Value::as_array);
     if let Some(waiting) = waiting.filter(|waiting| !waiting.is_empty()) {
         let waiting: Vec<&str> = waiting.iter().filter_map(Value::as_str).collect();
-        println!("Reload queued. Current activity:");
+        println!("{}", yi_runtime::reload::QUEUED);
         for why in &waiting {
             println!("  {why}");
         }
