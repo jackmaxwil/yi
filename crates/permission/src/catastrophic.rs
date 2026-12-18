@@ -7,31 +7,10 @@ mod alias;
 use alias::Aliases;
 pub use alias::{Links, command_reads_above_store, command_reads_alias, links};
 
-/// Credential stores, protected recursively: destroying one private key inside
-/// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
-/// and MCP OAuth tokens are keys too (#887), and so are the CLI logins egress would carry (#598),
-/// and a kernel's connection file, whose key runs code in that kernel over loopback (#599).
-pub(crate) const PROTECTED_CREDENTIAL_SUBPATHS: [&str; 19] = [
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    ".docker",
-    ".yi/mcp/tokens",
-    ".yi/providers/tokens",
-    ".yi/oauth",
-    ".yi/kernel-connections",
-    ".config/gh",
-    ".config/fgj",
-    ".config/gcloud",
-    ".netrc",
-    ".git-credentials",
-    ".npmrc",
-    ".pypirc",
-    ".cargo/credentials",
-    ".cargo/credentials.toml",
-    ".password-store",
-];
+mod credentials;
+pub(crate) use credentials::PROTECTED_CREDENTIAL_SUBPATHS;
+pub use credentials::credential_stores;
+pub(crate) use credentials::stores;
 
 /// Home directories whose wholesale destruction is unacceptable but whose
 /// individual files are legitimately edited; matched exactly.
@@ -83,6 +62,8 @@ pub struct CatastrophicContext {
     pub workspace_git: Vec<PathBuf>,
     /// Stores only the host writes: the session corpus, whose JSONL kept rules replay from.
     pub host_owned: Vec<PathBuf>,
+    /// Set only by `PermissionMode::NoClip`: no protected path, store, tree or wall is judged.
+    pub full_access: bool,
 }
 
 impl CatastrophicContext {
@@ -95,6 +76,7 @@ impl CatastrophicContext {
                 .map(|home| home.join(".yi/sessions"))
                 .into_iter()
                 .collect(),
+            full_access: false,
         }
     }
 }
@@ -351,16 +333,32 @@ pub(crate) fn absolute(path: &Path, context: &CatastrophicContext) -> PathBuf {
 /// decide() and denied in every mode including yolo (design §8, D15).
 pub fn is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
     let folded_path = folded(&lexical_normalize(path));
+    if context.full_access {
+        return destroys_home(&folded_path, context);
+    }
     write_folded_is_catastrophic(&folded_path, context)
         || (SYSTEM_PATHS_PROTECTED_RECURSIVELY
             .iter()
             .any(|protected| folded_path.starts_with(folded(Path::new(protected)))))
 }
 
+/// Invariant: no mode destroys the home directory or one of its wholesale-destruction paths,
+/// noclip included; every other catastrophic target is open there.
+fn destroys_home(path: &Path, context: &CatastrophicContext) -> bool {
+    let Some(home) = &context.home_dir else {
+        return false;
+    };
+    let home = folded(&lexical_normalize(home));
+    path == home
+        || PROTECTED_HOME_SUBPATHS
+            .iter()
+            .any(|sub| path == folded(&home.join(sub)))
+}
+
 /// Whether writing a file here is categorically unacceptable: a file under a system path is
 /// overwritten as `tee` would, so only destroying one stays denied there.
 pub fn write_is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
-    write_folded_is_catastrophic(&folded(&lexical_normalize(path)), context)
+    !context.full_access && write_folded_is_catastrophic(&folded(&lexical_normalize(path)), context)
 }
 
 fn write_folded_is_catastrophic(path: &Path, context: &CatastrophicContext) -> bool {
@@ -403,29 +401,6 @@ pub(crate) fn folded(path: &Path) -> PathBuf {
         true => PathBuf::from(path.to_string_lossy().to_lowercase()),
         false => path.to_path_buf(),
     }
-}
-
-/// The credential stores under `home`, the one list the destroy gate, the read gate, the bash
-/// read belt and the sandbox's deny-read all take (D323).
-pub fn credential_stores(home: &Path) -> Vec<PathBuf> {
-    PROTECTED_CREDENTIAL_SUBPATHS
-        .iter()
-        .map(|sub| lexical_normalize(&home.join(sub)))
-        .collect()
-}
-
-/// Keys a contained `yi mcp` reads, so no sandbox profile hides them: the MCP config and session
-/// store keep each stdio server's `env` (#906). The read gate and the bash read belt refuse them.
-const CONTAINED_KEY_FILES: [&str; 2] = [".yi/mcp.json", ".yi/mcp/sessions.json"];
-
-pub(crate) fn stores(context: &CatastrophicContext) -> Vec<PathBuf> {
-    let Some(home) = context.home_dir.as_deref() else {
-        return Vec::new();
-    };
-    let files = CONTAINED_KEY_FILES
-        .iter()
-        .map(|sub| lexical_normalize(&home.join(sub)));
-    credential_stores(home).into_iter().chain(files).collect()
 }
 
 /// Directories that hold users' key stores whatever HOME is, refused to a read's walk.
@@ -507,6 +482,9 @@ impl ReadGate {
     /// A named path: refused when it or an ancestor is guarded by spelling or by identity, a
     /// missing tail judged by its existing head and a dangling link by where it points.
     pub fn denies(&self, path: &Path) -> bool {
+        if self.context.full_access {
+            return false;
+        }
         self.denies_spelling(path)
             || beneath_via(&self.trees, &self.tree_ids, path, LINK_HOPS)
             || denied_file(&self.ids, fs::metadata(path).ok().as_ref())
@@ -515,6 +493,9 @@ impl ReadGate {
     /// [`Self::denies`] for a path [`fs::canonicalize`] just returned, which has no link left to
     /// resolve a second time.
     fn denies_canonical(&self, real: &Path) -> bool {
+        if self.context.full_access {
+            return false;
+        }
         self.denies_spelling(real)
             || lexically_under(&self.trees, real)
             || (real.ancestors())
@@ -525,7 +506,7 @@ impl ReadGate {
     /// A walk's entry, whose ancestors the walk judged on its way in: the identity `meta` read
     /// without following it. Its spelling adds nothing, since every guarded directory has one.
     pub fn denies_entry(&self, meta: Option<&fs::Metadata>) -> bool {
-        denied_file(&self.ids, meta)
+        !self.context.full_access && denied_file(&self.ids, meta)
     }
 
     /// Why this gate's store scan stopped short, once a hard-linked file made it run.
@@ -611,6 +592,9 @@ impl ReadGate {
     }
 
     pub(crate) fn guard_resolved(&self, at: &Path, walls: &[PathBuf], act: Act) -> io::Result<()> {
+        if self.context.full_access {
+            return Ok(());
+        }
         let denied = match act {
             Act::Read => self.denies_canonical(at),
             Act::Write => self.denies(at) || write_is_catastrophic(at, &self.context),
@@ -644,6 +628,9 @@ impl ReadGate {
     }
 
     fn denies_spelling(&self, path: &Path) -> bool {
+        if self.context.full_access {
+            return false;
+        }
         let path = lexical_normalize(path);
         if path.starts_with("/dev") || HOME_ROOTS.iter().any(|root| path == Path::new(root)) {
             return true;
@@ -877,6 +864,9 @@ pub fn command_targets_catastrophic(
 /// A key read into the transcript has already left the machine, so credential stores are
 /// read-gated too. Only a path at or inside a store counts, never an ancestor directory.
 pub fn command_reads_credentials(command: &str, context: &CatastrophicContext) -> Option<String> {
+    if context.full_access {
+        return None;
+    }
     let stores = stores(context);
     let real_stores: Vec<PathBuf> = stores.iter().map(|store| resolve_links(store)).collect();
     let store_ids = identities(&stores);

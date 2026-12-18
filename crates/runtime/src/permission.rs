@@ -461,6 +461,10 @@ impl PermissionBroker {
         }
     }
 
+    pub fn is_noclip(&self) -> bool {
+        self.mode() == PermissionMode::NoClip
+    }
+
     pub fn mode(&self) -> PermissionMode {
         *self
             .mode
@@ -573,6 +577,13 @@ impl PermissionBroker {
         preview: Option<&str>,
         asks: bool,
     ) -> CallOutcome {
+        if self.mode() == PermissionMode::NoClip {
+            return CallOutcome {
+                allowed: true,
+                reason: "allowed by noclip mode".to_owned(),
+                containment: Containment::Uncontained,
+            };
+        }
         let command = if tool_name == "bash" {
             args.get("command").and_then(Value::as_str)
         } else {
@@ -648,6 +659,20 @@ impl PermissionBroker {
             &active_holds,
             &self.context,
         );
+        if self.mode() == PermissionMode::NoClip {
+            return match decision {
+                Decision::Deny {
+                    reason,
+                    recoverable_by,
+                    remedy,
+                } => self.refusal(reason, recoverable_by, remedy),
+                _ => CallOutcome {
+                    allowed: true,
+                    reason: "allowed by noclip mode".to_owned(),
+                    containment: Containment::Uncontained,
+                },
+            };
+        }
         let decision = if self.mode() == PermissionMode::Ask {
             self.forge_gate(command, decision)
         } else {
@@ -838,7 +863,7 @@ impl PermissionBroker {
 
     pub fn ask_secret(&self, title: &str, description: &str) -> bool {
         match self.mode() {
-            PermissionMode::Yolo => return true,
+            PermissionMode::Yolo | PermissionMode::NoClip => return true,
             PermissionMode::Auto => return false,
             PermissionMode::Ask => {}
         }

@@ -383,7 +383,8 @@ pub fn parse_mode(text: &str) -> Result<PermissionMode, &'static str> {
         "ask" => Ok(PermissionMode::Ask),
         "auto" => Ok(PermissionMode::Auto),
         "yolo" => Ok(PermissionMode::Yolo),
-        _ => Err("ask, auto, or yolo"),
+        "noclip" => Ok(PermissionMode::NoClip),
+        _ => Err("ask, auto, yolo, or noclip"),
     }
 }
 
@@ -843,5 +844,14 @@ mod tests {
         );
         assert!(params["cwd"].is_string(), "{asked}");
         Ok(())
+    }
+
+    #[test]
+    fn parse_mode_selects_noclip() {
+        assert_eq!(
+            super::parse_mode("noclip"),
+            Ok(crate::PermissionMode::NoClip)
+        );
+        assert_eq!(super::parse_mode("nope"), Err("ask, auto, yolo, or noclip"));
     }
 }

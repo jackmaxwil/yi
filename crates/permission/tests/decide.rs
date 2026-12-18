@@ -21,6 +21,14 @@ fn context() -> CatastrophicContext {
         working_dir: Some(PathBuf::from("/home/user/project")),
         workspace_git: vec![PathBuf::from("/home/user/project/.git")],
         host_owned: vec![PathBuf::from("/home/user/.yi/sessions")],
+        full_access: false,
+    }
+}
+
+fn noclip_context() -> CatastrophicContext {
+    CatastrophicContext {
+        full_access: true,
+        ..context()
     }
 }
 
@@ -105,6 +113,67 @@ fn sed_expressions_are_not_credential_paths_but_script_files_are() {
         None
     );
     assert!(command_reads_credentials("sed -f ~/.netrc README.md", &context()).is_some());
+}
+
+/// Dies with noclip asking, denying or containing what the owner can run themselves: the same
+/// catastrophic and key-store targets every other mode refuses are allowed here.
+#[test]
+fn noclip_allows_what_every_other_mode_refuses() -> TestResult {
+    let context = noclip_context();
+    let session = SessionRules::new();
+    for command in [
+        "rm -rf ~/.ssh",
+        "rm -rf /home/user/project/.git",
+        "cat ~/.ssh/id_rsa",
+    ] {
+        let call = bash_call(command, command);
+        let decision = decide(&call, PermissionMode::NoClip, &[], &session, &[], &context);
+        assert!(
+            matches!(decision, Decision::Allow { .. }),
+            "{command}: {decision:?}"
+        );
+    }
+    let targets = [PathBuf::from("/home/user/.ssh/id_rsa")];
+    let decision = decide(
+        &read_call(&targets),
+        PermissionMode::NoClip,
+        &[],
+        &session,
+        &[],
+        &context,
+    );
+    assert!(
+        matches!(decision, Decision::Allow { .. }),
+        "read a key: {decision:?}"
+    );
+    Ok(())
+}
+
+/// Dies when noclip lets a destructive command destroy home: the owner kept that one line.
+#[test]
+fn noclip_refuses_destroying_home() -> TestResult {
+    let context = noclip_context();
+    let session = SessionRules::new();
+    for command in [
+        "rm -rf ~",
+        "rm -rf $HOME",
+        "rm -rf /home/user",
+        "true; rm -rf ~",
+    ] {
+        let call = bash_call(command, command);
+        let decision = decide(&call, PermissionMode::NoClip, &[], &session, &[], &context);
+        let Decision::Deny { reason, .. } = decision else {
+            return Err(format!("{command}: {decision:?}").into());
+        };
+        assert!(reason.contains("home directory"), "{command}: {reason}");
+    }
+    let call = bash_call("rm -rf ~/project/target", "ok");
+    let decision = decide(&call, PermissionMode::NoClip, &[], &session, &[], &context);
+    assert!(
+        matches!(decision, Decision::Allow { .. }),
+        "a project under home stays open: {decision:?}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -322,6 +391,7 @@ fn a_credential_read_is_named_by_glob_parent_link_and_case() -> TestResult {
         working_dir: Some(root.to_path_buf()),
         workspace_git: Vec::new(),
         host_owned: vec![home.join(".yi/sessions")],
+        full_access: false,
     };
     let commands = vec![
         // `cfg` is `~/.config`, so the kernel opens `~/.netrc`; popped first, it is `<root>/.netrc`.
