@@ -59,6 +59,7 @@ mod daemon_words;
 mod host_pair;
 mod install_script;
 mod journeys;
+mod kill_ps;
 mod kimi_login;
 mod lanes_unlock;
 mod launch_wall;

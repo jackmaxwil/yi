@@ -254,6 +254,7 @@ mod tests {
             blocking: None,
             turns: None,
             schema: None,
+            closes: None,
             lends: None,
         };
         supervisor.requests.insert(3, request);

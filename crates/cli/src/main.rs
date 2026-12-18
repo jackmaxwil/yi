@@ -12,6 +12,7 @@ mod doctor;
 mod early;
 mod fetch;
 mod host;
+mod kill;
 mod lanes;
 mod local;
 mod mcp_child;
@@ -19,6 +20,7 @@ mod memory;
 mod models;
 mod plan;
 mod plugin;
+mod ps;
 mod roles;
 mod rpc;
 mod secret_cmd;
@@ -808,6 +810,12 @@ fn dispatch(args: Args) -> i32 {
     if let Some(verb) = commands::find(word) {
         return commands::run(verb, &args);
     }
+    if args.prompt.is_empty() && commands::stops(word) {
+        eprintln!(
+            "error: `yi {word}` is not a command; stop yi with `yi kill`; to ask the model: yi ask {word}"
+        );
+        return 2;
+    }
     if args.prompt.is_empty()
         && let Some(verb) = commands::near(word)
     {
@@ -917,6 +925,7 @@ fn run_sessions(args: &Args) -> i32 {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args).display().to_string(),
         json: args.json,
+        socket: crate::shells::daemon_socket(args),
     };
     sessions::run(&args.prompt, &options)
 }

@@ -45,6 +45,18 @@ See [Run models locally](local-models.md#when-it-fails).
   quit`, then run `yi` again.
 - **Ctrl+C twice** closes the console and leaves the daemon and its sessions running.
 
+## Stopping yi
+
+- `yi kill` stops the daemon on this machine and every session it serves. `yi kill --force` (also
+  `-9`) takes its workers out at once, without waiting for them to settle.
+- `yi kill <session id or name>` stops one session and frees its lane. `yi kill --turn <session>`
+  cancels only the turn. `yi stop` is the same as `yi kill`.
+- `yi ps` (also `yi status`) lists what is running, the daemon, its sessions, held or leftover
+  lanes and active watchers, and prints the command that stops each row.
+- `yi quit` and `yi exit` are not commands. They answer one line naming `yi kill`.
+- SIGTERM or SIGINT to `yi serve` (`pkill -f "yi serve"`) stops it on the same graceful path as
+  `yi kill`. In the console, Ctrl+C twice only detaches, and Esc cancels a turn.
+
 ## Still stuck
 
 `yi stats` shows the tools and tokens of a session, and `yi sessions` lists them. Session files are
