@@ -2,8 +2,8 @@
 cut: crates/ai/src/openai.rs | let Some(map) = model.thinking_level_map.as_ref() else { | effort mapping now goes through Codex Ultra and Persistent resolution before the map default
 cut: crates/ai/src/openai_responses/encode.rs | ("input", Value::Array(input)), | input is now selected as incremental or full before the request object is built
 issue: Closes #3133
-raise: crate ai +436, crate cli +6, crate runtime +92, crate types +168, tests +108
-growth: +702 the Codex catalog adapter maps the provider's own model list into one response-only catalog and reuses the shared refresh, cache and wall paths rather than adding a parallel store or hand-maintained data
+raise: crate ai +413, crate cli +6, crate runtime +92, crate types +168, tests +108
+growth: +679 the Codex catalog adapter maps the provider's own model list into one response-only catalog and reuses the shared refresh, cache and wall paths rather than adding a parallel store or hand-maintained data
 ledger~: openai-codex login | a profile file at the same id still wins | a profile file at the same id still wins; its model catalog refreshes from the Codex models endpoint on a successful login and when the cached list is stale
 shares: #3130 another change to crates/cli/src/main.rs in a separate change; this branch only wires the new model config keys
 shares: #3125 another change to crates/cli/src/main.rs, crates/types/src/settings.json and docs/reference/config.md; this branch adds four model keys and their rows

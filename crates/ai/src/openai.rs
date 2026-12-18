@@ -461,25 +461,8 @@ pub(crate) fn mapped_effort(model: &Model, effort: Effort) -> Option<&str> {
             None => {}
         }
     }
-    if model.codex_meta().is_some() {
-        match effort {
-            Effort::Persistent => return Some("disabled"),
-            Effort::Ultra => {
-                if let Some(multi) = model
-                    .codex_meta()
-                    .and_then(|meta| meta.get("multiAgentReasoningEffort"))
-                    .and_then(Value::as_str)
-                    .filter(|multi| *multi != "ultra")
-                {
-                    return Some(multi);
-                }
-                if model.supported_efforts().contains(&Effort::Max) {
-                    return Some("max");
-                }
-                return Some("medium");
-            }
-            _ => {}
-        }
+    if model.codex_meta().is_some() && effort == Effort::Persistent {
+        return Some("disabled");
     }
     Some(effort.as_str())
 }

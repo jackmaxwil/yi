@@ -332,12 +332,12 @@ fn convert_tool_choice(choice: &ToolChoice, tools: Option<&[ToolDef]>) -> Value 
 
 fn apply_reasoning(model: &Model, options: &OpenAiOptions, params: &mut Value) {
     if model.codex_meta().is_some() {
-        if let Some(effort) = options
-            .reasoning_effort
-            .filter(|effort| *effort != yi_types::model::Effort::Off)
-            .or_else(|| model.default_effort())
-            && let Some(mapped) = mapped_effort(model, effort)
-        {
+        let effort = options.reasoning_effort.or_else(|| model.default_effort());
+        let mapped = effort.and_then(|effort| match effort {
+            yi_types::model::Effort::Off => Some("none"),
+            effort => mapped_effort(model, effort),
+        });
+        if let Some(mapped) = mapped {
             let mut reasoning = serde_json::Map::new();
             reasoning.insert("effort".to_owned(), json!(mapped));
             if model.supports_reasoning_summary_parameter()
@@ -452,12 +452,17 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
         && let Some(continuation) = options.continuation.as_ref()
         && let Ok(mut state) = continuation.lock()
     {
-        let mut properties = params.clone();
-        if let Some(object) = properties.as_object_mut() {
-            object.remove("input");
-            object.remove("previous_response_id");
-            object.remove("generate");
-        }
+        let properties = Value::Object(
+            params
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    !matches!(key.as_str(), "input" | "previous_response_id" | "generate")
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
         if params.get("previous_response_id").is_none()
             && state.previous_properties.as_ref() == Some(&properties)
             && let Some((index, response_id)) =

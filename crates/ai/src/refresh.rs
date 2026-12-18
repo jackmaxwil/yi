@@ -295,14 +295,7 @@ fn refresh_cursor(
         DEFAULT_READ_TIMEOUT,
     )
     .map_err(|error| error.to_string())?;
-    let catalog = cursor_catalog(&list)?;
-    let count = catalog["cursor-agent"]
-        .as_object()
-        .map(Map::len)
-        .unwrap_or(0);
-    write_atomic(&cache_path(dir, "cursor"), &catalog)?;
-    Catalog::touch();
-    Ok(count)
+    store_catalog(dir, "cursor", "cursor-agent", &cursor_catalog(&list)?)
 }
 
 fn refresh_antigravity(
@@ -320,11 +313,12 @@ fn refresh_antigravity(
         DEFAULT_READ_TIMEOUT,
     )
     .map_err(|error| error.to_string())?;
-    let catalog = crate::cloudcode::catalog_from(&list)?;
-    let count = catalog["cloudcode"].as_object().map(Map::len).unwrap_or(0);
-    write_atomic(&cache_path(dir, "antigravity"), &catalog)?;
-    Catalog::touch();
-    Ok(count)
+    store_catalog(
+        dir,
+        "antigravity",
+        "cloudcode",
+        &crate::cloudcode::catalog_from(&list)?,
+    )
 }
 
 pub fn openai_codex_catalog(list: &Value, bundled: &Catalog) -> Result<Value, String> {
@@ -485,11 +479,12 @@ fn openai_codex_model(id: &str, row: &Value, known: Option<&Model>) -> Model {
 
 fn store_openai_codex(dir: &Path, list: &Value) -> Result<usize, String> {
     let catalog = openai_codex_catalog(list, &Catalog::bundled().with_cache(dir))?;
-    let count = catalog["openai-responses"]
-        .as_object()
-        .map(Map::len)
-        .unwrap_or(0);
-    write_atomic(&cache_path(dir, "openai-codex"), &catalog)?;
+    store_catalog(dir, "openai-codex", "openai-responses", &catalog)
+}
+
+fn store_catalog(dir: &Path, provider: &str, key: &str, catalog: &Value) -> Result<usize, String> {
+    let count = catalog[key].as_object().map(Map::len).unwrap_or(0);
+    write_atomic(&cache_path(dir, provider), catalog)?;
     Catalog::touch();
     Ok(count)
 }
