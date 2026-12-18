@@ -192,6 +192,12 @@ fn build_session(
     let provider = Arc::new(
         yi_runtime::ProviderStream::new(session_id.map(str::to_owned))
             .with_long_cache(interactive)
+            .with_prompt_cache_ttl(config().prompt_cache_ttl.clone())
+            .with_reasoning_controls(
+                config().reasoning_summary.clone(),
+                config().verbosity.clone(),
+                config().output_encrypted_content.unwrap_or(false),
+            )
             .with_proxy(proxy.clone())
             .with_routing(config().routing.clone())
             .with_telemetry(telemetry.clone())

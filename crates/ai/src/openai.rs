@@ -41,6 +41,16 @@ pub struct OpenAiOptions {
     /// Set, a turn owed a settlement ends at once and its usage reaches here once the record
     /// lands; unset, the turn waits for the record as before.
     pub settle: Option<crate::settle::Settle>,
+    pub prompt_cache_key: Option<String>,
+    pub prompt_cache_ttl: Option<String>,
+    pub previous_response_id: Option<String>,
+    pub incremental_input: Option<Value>,
+    pub generate: Option<bool>,
+    pub reasoning_summary: Option<String>,
+    pub verbosity: Option<String>,
+    pub include_output_encrypted_content: bool,
+    pub continuation:
+        Option<std::sync::Arc<std::sync::Mutex<crate::openai_responses::ResponseContinuation>>>,
 }
 
 /// OpenRouter routes by default: Auto Exacto ranks hosts on tool calls and `session_id` keeps a
@@ -444,14 +454,34 @@ pub fn build_params(model: &Model, context: &LlmContext, options: &OpenAiOptions
 /// Invariant: callers clamp through [`Model::clamp_effort`] first, so the `null` arm is
 /// unreachable; it stays as the safe answer rather than sending a rejected level.
 pub(crate) fn mapped_effort(model: &Model, effort: Effort) -> Option<&str> {
-    let Some(map) = model.thinking_level_map.as_ref() else {
-        return Some(effort.as_str());
-    };
-    match map.get(effort.as_str()) {
-        Some(Value::Null) => None,
-        Some(value) => Some(value.as_str().unwrap_or(effort.as_str())),
-        None => Some(effort.as_str()),
+    if let Some(map) = model.thinking_level_map.as_ref() {
+        match map.get(effort.as_str()) {
+            Some(Value::Null) => return None,
+            Some(value) => return Some(value.as_str().unwrap_or(effort.as_str())),
+            None => {}
+        }
     }
+    if model.codex_meta().is_some() {
+        match effort {
+            Effort::Persistent => return Some("disabled"),
+            Effort::Ultra => {
+                if let Some(multi) = model
+                    .codex_meta()
+                    .and_then(|meta| meta.get("multiAgentReasoningEffort"))
+                    .and_then(Value::as_str)
+                    .filter(|multi| *multi != "ultra")
+                {
+                    return Some(multi);
+                }
+                if model.supported_efforts().contains(&Effort::Max) {
+                    return Some("max");
+                }
+                return Some("medium");
+            }
+            _ => {}
+        }
+    }
+    Some(effort.as_str())
 }
 
 fn apply_reasoning_params(model: &Model, options: &OpenAiOptions, params: &mut Value) {

@@ -300,9 +300,21 @@ impl Catalog {
         self.models.keys().any(|(held, _)| held == provider)
     }
 
+    pub fn default_model(&self, provider: Option<&str>) -> Option<Model> {
+        self.models()
+            .into_iter()
+            .find(|model| model.show_in_picker() && provider.is_none_or(|p| model.provider == p))
+    }
+
     pub fn models(&self) -> Vec<Model> {
         let mut listed: Vec<Model> = self.models.values().cloned().collect();
-        listed.sort_by(|left, right| (&left.provider, &left.id).cmp(&(&right.provider, &right.id)));
+        listed.sort_by(|left, right| {
+            (&left.provider, left.priority(), &left.id).cmp(&(
+                &right.provider,
+                right.priority(),
+                &right.id,
+            ))
+        });
         listed
     }
 

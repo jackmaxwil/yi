@@ -131,6 +131,7 @@ pub fn available_models() -> Vec<Model> {
             models.extend(discovered.iter().cloned());
         }
     }
+    models.retain(Model::show_in_picker);
     models
 }
 
@@ -164,6 +165,7 @@ pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
             models.extend(discovered.iter().cloned());
         }
     }
+    models.retain(Model::show_in_picker);
     crate::subagent::models::usable_models(models, Some(current), yi_ai::auth::has_credential)
 }
 
