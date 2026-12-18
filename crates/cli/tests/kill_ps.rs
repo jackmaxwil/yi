@@ -169,8 +169,16 @@ fn kill_stops_the_daemon_and_force_skips_the_settle() -> TestResult {
     assert!(!socket.exists(), "socket left at {}", socket.display());
     assert!(daemon.wait()?.success(), "daemon did not exit 0");
 
-    let (mut daemon, socket) = spawn_daemon(dir)?;
+    let (workspace, mut daemon, socket) = silent_daemon("kill-force")?;
+    let dir = &workspace.0;
+    let root = workspace.project();
+    let home = dir.join("home");
     let sock = socket.display().to_string();
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    prompt(&mut client, "p", &session, "hold the build")?;
+    let started = Instant::now();
     let (code, stdout, stderr) = text(&at(
         &home,
         dir,
@@ -180,8 +188,12 @@ fn kill_stops_the_daemon_and_force_skips_the_settle() -> TestResult {
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("killed the daemon at"), "{stdout}");
     assert!(!socket.exists(), "socket left at {}", socket.display());
-    let status = daemon.wait()?;
-    assert!(status.success(), "daemon did not exit 0");
+    assert!(daemon.wait()?.success(), "daemon did not exit 0");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the running worker was settled, not killed: {:?}",
+        started.elapsed()
+    );
     Ok(())
 }
 

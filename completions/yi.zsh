@@ -66,7 +66,7 @@ _yi() {
         '--deny-url[with ask or acp: wall off fetches of this URL prefix; repeatable]:prefix:'
         '--allow[with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable]:rule:'
         '--name[with ask or acp: store a new session under this title]:title:'
-        '--force[with kill or stop (also -9): stop the daemon workers at once, without the settle]'
+        '--force[with kill or stop: stop the daemon workers at once, without the settle]'
         '--turn[with kill or stop: cancel that session turn alone, keeping it loaded]:session:'
         '--tokens[with ask or acp: run no tool call or model request past n fresh tokens]:n:'
         '--session-dir[session storage root]:dir:_files -/'

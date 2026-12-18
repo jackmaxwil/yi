@@ -145,7 +145,12 @@ fn print_rows(
         let age = row
             .get("lastEventMs")
             .and_then(Value::as_u64)
-            .map_or_else(String::new, |at| format!("  {}", age(now, at)));
+            .map_or_else(String::new, |at| {
+                format!(
+                    "  {}",
+                    yi_runtime::session_store::age_label(now.saturating_sub(at))
+                )
+            });
         println!(
             "session   {id}{name}  {}  {}{age}  stop: yi kill {id}",
             yi_runtime::lane::land::tilde(Path::new(cwd)),
@@ -179,16 +184,6 @@ fn state_words(row: &Value) -> String {
         words.push("idle");
     }
     words.join(", ")
-}
-
-fn age(now_ms: u64, at_ms: u64) -> String {
-    let secs = now_ms.saturating_sub(at_ms) / 1_000;
-    match secs {
-        0..=59 => format!("{secs}s ago"),
-        60..=3_599 => format!("{}m ago", secs / 60),
-        3_600..=86_399 => format!("{}h ago", secs / 3_600),
-        _ => format!("{}d ago", secs / 86_400),
-    }
 }
 
 fn lane_rows(args: &Args, socket: &Path) -> Vec<LaneRow> {

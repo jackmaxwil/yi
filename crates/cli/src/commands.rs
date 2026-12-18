@@ -102,7 +102,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "deny-url", value: Some("prefix"), summary: "with ask or acp: wall off fetches of this URL prefix; repeatable" },
     Flag { name: "allow", value: Some("rule"), summary: "with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable" },
     Flag { name: "name", value: Some("title"), summary: "with ask or acp: store a new session under this title" },
-    Flag { name: "force", value: None, summary: "with kill or stop (also -9): stop the daemon's workers at once, without the settle" },
+    Flag { name: "force", value: None, summary: "with kill or stop: stop the daemon's workers at once, without the settle" },
     Flag { name: "turn", value: Some("session"), summary: "with kill or stop: cancel that session's turn alone, keeping it loaded" },
     Flag { name: "tokens", value: Some("n"), summary: "with ask or acp: run no tool call or model request past n fresh tokens" },
     Flag { name: "session-dir", value: Some("dir"), summary: "session storage root" },

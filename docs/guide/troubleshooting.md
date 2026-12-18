@@ -47,8 +47,8 @@ See [Run models locally](local-models.md#when-it-fails).
 
 ## Stopping yi
 
-- `yi kill` stops the daemon on this machine and every session it serves. `yi kill --force` (also
-  `-9`) takes its workers out at once, without waiting for them to settle.
+- `yi kill` stops the daemon on this machine and every session it serves. `yi kill --force`
+  takes its workers out at once, without waiting for them to settle.
 - `yi kill <session id or name>` stops one session and frees its lane. `yi kill --turn <session>`
   cancels only the turn. `yi stop` is the same as `yi kill`.
 - `yi ps` (also `yi status`) lists what is running, the daemon, its sessions, held or leftover

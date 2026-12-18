@@ -62,7 +62,7 @@ complete -c yi -l deny-read -r -F -d 'with ask or acp: wall off reads and writes
 complete -c yi -l deny-url -r -d 'with ask or acp: wall off fetches of this URL prefix; repeatable'
 complete -c yi -l allow -r -d 'with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable'
 complete -c yi -l name -r -d 'with ask or acp: store a new session under this title'
-complete -c yi -l force -d 'with kill or stop (also -9): stop the daemon\'s workers at once, without the settle'
+complete -c yi -l force -d 'with kill or stop: stop the daemon\'s workers at once, without the settle'
 complete -c yi -l turn -r -d 'with kill or stop: cancel that session\'s turn alone, keeping it loaded'
 complete -c yi -l tokens -r -d 'with ask or acp: run no tool call or model request past n fresh tokens'
 complete -c yi -l session-dir -r -F -d 'session storage root'

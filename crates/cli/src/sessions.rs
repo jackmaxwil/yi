@@ -73,8 +73,13 @@ pub fn run(subcommand: &str, options: &Options) -> i32 {
 }
 
 fn live(socket: &Path, id: &str) -> Option<String> {
-    let ps = crate::ps::query(socket, crate::ps::ANSWER)?;
-    let rows = ps.get("sessions")?.as_array()?;
+    let rows = crate::ps::query(socket, crate::ps::ANSWER)
+        .and_then(|ps| ps.get("sessions")?.as_array().cloned());
+    let Some(rows) = rows else {
+        return crate::ps::reachable(socket).then(|| {
+            format!("session {id} may be live: the daemon at {} did not answer; stop it first with `yi kill {id}`", socket.display())
+        });
+    };
     let running = rows.iter().any(|row| {
         row.get("sessionId").and_then(serde_json::Value::as_str) == Some(id)
             && (row.get("loaded").and_then(serde_json::Value::as_bool) == Some(true)

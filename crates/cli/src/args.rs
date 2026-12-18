@@ -48,7 +48,7 @@ pub(crate) struct Args {
     pub(crate) binary: Option<String>,
     /// `worker replace --if-running`: no daemon is a success, not an error.
     pub(crate) if_running: bool,
-    /// `kill --force` (also `-9`): stop the daemon's workers at once, without the settle.
+    /// `kill --force`: stop the daemon's workers at once, without the settle.
     pub(crate) force: bool,
     /// `kill --turn <session>`: cancel that session's turn alone, keeping it loaded.
     pub(crate) turn: Option<String>,
@@ -671,7 +671,7 @@ pub(super) fn parse_from(
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
             Long("accept-kernel-loss") => loss = true,
-            Long("force") | Short('9') => force = true,
+            Long("force") => force = true,
             Long("turn") => turn = Some(parser.value()?.string()?),
             Long(flag @ ("adopt" | "relay")) => adopt |= flag == "adopt",
             Long("socket") => socket = Some(parser.value()?.string()?),
