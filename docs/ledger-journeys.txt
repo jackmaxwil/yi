@@ -1,3 +1,23 @@
+language intelligence | `lsp_service::hover_definition_references_and_diagnostics_use_the_shared_protocol`
+language intelligence | `lsp_tool::tests::a_cut_page_names_its_cap_and_the_exact_continuation`
+language intelligence | `lsp_service::a_changed_file_sends_one_incremental_utf16_edit`
+language intelligence | `lsp_service::a_quiescent_server_reopens_the_document_and_only_late_answers_return`
+language intelligence | `orient::auto_context_combines_lsp_semantics_with_ripwire_coverage`
+language intelligence | `method::lsp::tests::a_direct_query_shares_the_engine_but_not_the_models_retained_page`
+language intelligence | `acp_lsp::a_client_gets_typed_lsp_capabilities_and_no_silent_disabled_fallback`
+language intelligence | `lsp_service::dynamic_registration_and_pull_diagnostics_keep_their_own_state`
+language intelligence | `lsp_service::diagnostics_that_arrive_before_the_wait_use_the_current_version`
+language intelligence | `lsp_service::a_second_server_waits_for_the_first_permit_to_be_released`
+language intelligence | `lsp_service::a_daemon_permit_is_acquired_and_released_over_the_socket`
+language intelligence | `daemon::page::tests::lsp_permits_are_bounded_released_and_freed_with_the_worker`
+language intelligence | `lsp_service::a_custom_server_definition_starts_the_owned_language_ref`
+language intelligence | `lsp_service::multi_server_returns_one_attributed_result_per_provider`
+language intelligence | `lsp_service::code_actions_and_renames_are_checked_unapplied_proposals`
+language intelligence | `lsp_broker::broker_reuses_a_warm_service_and_evicts_the_oldest`
+language intelligence | `lsp_broker::brokered_tool_lists_only_the_current_root_without_a_file`
+language intelligence | `lsp_distribution::tests::a_verified_typescript_package_installs_with_scripts_disabled`
+language intelligence | `lsp_service::edits::tests::an_external_disk_change_makes_a_proposal_stale`
+language intelligence | `lsp_distribution::tests::a_custom_typescript_id_does_not_claim_the_managed_binary`
 pure loop + event enum | `loop_events::tool_turn_executes_and_continues`
 pure loop + event enum | `loop_events::a_bare_length_stop_is_re_driven_twice_then_ends_on_the_third`
 pure loop + event enum | `interrupt::an_abort_during_the_cut_drain_returns_at_once`

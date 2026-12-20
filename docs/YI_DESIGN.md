@@ -9,7 +9,7 @@ D-rows in [ARCHITECTURE.md](ARCHITECTURE.md) that settle it.
 ### 1.1 What Yi is
 | Topic | Decision | Settled by |
 |---|---|---|
-| Language | Rust workspace of 17 crates (§2); every dependency declared once in `[workspace.dependencies]` (§18) | D31 |
+| Language | Rust workspace of 18 crates (§2); every dependency declared once in `[workspace.dependencies]` (§18) | D31 |
 | Session file | Pi's v4 session JSONL format: a header, then one `Mutation` per line; any other version is rejected (§4.1) | D32 |
 | Pi RPC | `yi rpc` serves Pi's RPC JSONL command names plus Yi's own (§17.1) | |
 | Providers | Five wire APIs (Anthropic messages, OpenAI completions, OpenAI responses, Cursor agent, Antigravity Code Assist) plus `faux`; a compiled-in model catalog, plus providers `config.json` declares on any of the first three (§5) | |
@@ -27,7 +27,7 @@ A top-level feature enters only when one leaves, and this list changes in the sa
 documents carry, cut at `HEAD` and merged by commit (§14) ·
 A resident MCP client or MCP as a registered tool · ACP v1 · unattended skill creation or
 self-modification (a `just refine` variant lands only as a PR the owner merges) · embeddings and
-semantic search · resident LSP or DAP servers · a JavaScript runtime or Node sidecar · embedding
+semantic search · resident DAP servers · a JavaScript runtime or Node sidecar that is not a language server · embedding
 `yi-runtime` through N-API or WASM · document converters compiled into the binary · Windows · dynamically loaded plugins (extensions are
 in-process Rust, §6; a `yi plugin` is a pinned external program whose reader is compiled in,
 §17.1) · a GUI that is not `desktop/`, the Mac client of `yi serve` (§17.5) · a model tool for the console's browser pane, which shows the user a page and gives
@@ -67,7 +67,8 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 | `yi-tools` | `Tool` trait, builtin tools, hashline edits, bash jobs, sandbox, checkpoints | yi-types, yi-permission |
 | `yi-mcp-cli` | The `yi mcp` one-shot JSON-RPC client | yi-oauth, yi-types |
 | `yi-kernel` | Jupyter client: connection file, ZMQ framing, HMAC, snapshot, uv install | yi-types |
-| `yi-runtime` | `AgentSession` and everything that composes the crates above | yi-types, yi-loop, yi-ai, yi-session, yi-context, yi-permission, yi-tools, yi-kernel, yi-browser |
+| `yi-lsp` | Language-server registry, stdio protocol, process lifecycle, documents and capabilities | none |
+| `yi-runtime` | `AgentSession` and everything that composes the crates above | yi-types, yi-loop, yi-ai, yi-session, yi-context, yi-permission, yi-tools, yi-kernel, yi-lsp, yi-browser |
 | `yi-acp` | ACP v2 server and the `yi serve` daemon | yi-types, yi-runtime |
 | `yi-tui` | The ratatui shell | yi-types, yi-runtime, yi-orb |
 | `yi-console` | The multi-pane workspace, an ACP client of the daemon; links `yi-runtime` through `yi-tui` | yi-types, yi-tui, yi-browser |

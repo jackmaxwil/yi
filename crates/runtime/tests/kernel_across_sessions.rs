@@ -74,6 +74,7 @@ async fn child_kernel_answer(
     let host = attach_runtime(
         &mut parent,
         RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider: Arc::clone(&provider),
             system_prompt: String::new(),
@@ -244,6 +245,7 @@ async fn a_root_childs_kernel_boots_before_its_first_cell() -> TestResult {
     let host = attach_runtime(
         &mut parent,
         RuntimeWiring {
+            lsp: None,
             kernel_prewarm: true,
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -292,6 +294,7 @@ pub(crate) fn root_session(
     attach_runtime(
         &mut session,
         RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider,
             system_prompt: String::new(),

@@ -1,0 +1,20 @@
+{
+ "initialize": [
+  {
+   "result": {
+    "capabilities": {
+     "textDocumentSync": 1
+    },
+    "serverInfo": {
+     "name": "fake",
+     "version": "1"
+    }
+   }
+  }
+ ],
+ "shutdown": [
+  {
+   "hold": true
+  }
+ ]
+}

@@ -5279,6 +5279,7 @@ dependencies = [
  "vt100",
  "yd-core",
  "yi-browser",
+ "yi-lsp",
  "yi-types",
 ]
 
@@ -5328,6 +5329,15 @@ dependencies = [
  "yd-sources",
  "yd-ui",
  "yi-browser",
+]
+
+[[package]]
+name = "yi-lsp"
+version = "0.2.0"
+dependencies = [
+ "rustix 0.38.44",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -397,6 +397,7 @@ fn family_root(
     let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider: Arc::clone(&provider),
             system_prompt: String::new(),

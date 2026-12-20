@@ -824,6 +824,7 @@ mod tests {
         parent_link: Option<crate::ParentLink>,
     ) -> crate::RuntimeWiring {
         crate::RuntimeWiring {
+            lsp: None,
             provider: Arc::clone(provider),
             system_prompt: String::new(),
             tool_execution: yi_loop::ExecutionMode::Sequential,

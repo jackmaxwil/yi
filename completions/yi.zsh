@@ -11,6 +11,7 @@ _yi() {
         'trust:trust this repository, or list or revoke'
         'gate:say whether a command would run, and why'
         'fetch:resolve one URL through the wall'
+        'lsp:read language-server status, navigation and diagnostics'
         'catalog:show or refresh the model catalog'
         'models:suggest models per role from OpenRouter benchmarks'
         'doctor:check session invariants, --fix repairs'

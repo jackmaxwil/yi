@@ -31,6 +31,7 @@ pub struct RuntimeWiring {
     pub lane_slots: u8,
     pub broker: Option<Arc<PermissionBroker>>,
     pub tools: Arc<dyn Fn() -> Vec<Arc<dyn yi_tools::Tool>> + Send + Sync>,
+    pub lsp: Option<yi_types::config::LspConfig>,
     pub depth: u8,
     pub max_depth: u8,
     pub rlm_dir: PathBuf,
@@ -620,6 +621,95 @@ pub(crate) fn worker_ipython(
     crate::kernel_tools::ipython_tool(service, Some(calls))
 }
 
+fn wire_attached_tools(
+    session: &mut AgentSession,
+    wiring: &RuntimeWiring,
+    tools: &mut Vec<Arc<dyn yi_tools::Tool>>,
+) {
+    let enabled = crate::lsp_service::tool_enabled(wiring.lsp.as_ref(), &wiring.home);
+    let trust = crate::lsp_service::trust_profile(wiring.lsp.as_ref());
+    if wiring.parent_link.is_none() {
+        let broker = enabled
+            && wiring
+                .lsp
+                .as_ref()
+                .and_then(|config| config.broker)
+                .unwrap_or(false);
+        let service = if broker {
+            match crate::lsp_broker::shared().lock() {
+                Ok(mut broker) => {
+                    match broker.get(&wiring.cwd, wiring.lsp.as_ref(), &wiring.home) {
+                        Ok(service) => service,
+                        Err(why) => {
+                            let mut service = crate::lsp_service::LspService::new();
+                            service.set_languages_result(Err(why));
+                            Arc::new(std::sync::Mutex::new(service))
+                        }
+                    }
+                }
+                Err(_) => return,
+            }
+        } else {
+            Arc::new(std::sync::Mutex::new(crate::lsp_service::LspService::new()))
+        };
+        if let Ok(mut service) = service.lock() {
+            service.set_admission(
+                &wiring.home,
+                wiring
+                    .lsp
+                    .as_ref()
+                    .and_then(|config| config.max_servers)
+                    .unwrap_or(8),
+            );
+            service.set_languages_result(crate::lsp_config::language_refs(wiring.lsp.as_ref()));
+            service.set_trust(trust);
+            let multi = enabled
+                && wiring
+                    .lsp
+                    .as_ref()
+                    .and_then(|config| config.multi_server)
+                    .unwrap_or(false);
+            service.set_multi_server(
+                multi,
+                &wiring.home,
+                wiring
+                    .lsp
+                    .as_ref()
+                    .and_then(|config| config.max_servers)
+                    .unwrap_or(8),
+            );
+        }
+        let provider = crate::lsp_service::resolve_provider(wiring.lsp.as_ref(), &wiring.home);
+        if enabled && provider != yi_types::config::LspProvider::Ripwire {
+            let semantic = Arc::new(crate::lsp_semantic::LspSemanticProvider::new(Arc::clone(
+                &service,
+            )));
+            let fallback = provider == yi_types::config::LspProvider::Auto;
+            if let Some(existing) = tools.iter_mut().find(|tool| tool.name() == "get_context") {
+                *existing = Arc::new(yi_tools::RoutedGetContextTool::new(semantic, fallback));
+            }
+        }
+        let make_tool = |service| {
+            if broker {
+                Arc::new(crate::lsp_tool::LspTool::with_broker(enabled, service))
+            } else {
+                Arc::new(crate::lsp_tool::LspTool::new(enabled, service))
+            }
+        };
+        session.set_lsp_tool(make_tool(Arc::clone(&service)));
+        tools.push(make_tool(service));
+    }
+    let annotate = crate::annotate::AnnotateTool::new(session.store_handle(), session.reclaimed());
+    tools.push(Arc::new(annotate));
+    tools.push(crate::answer::tool(session.answer_handle(), &*tools));
+    tools.extend(session.shower().map(crate::show::tool));
+    crate::reload::wire(wiring, tools);
+    crate::ask_user::wire(wiring, tools);
+    crate::session_tools::wire_tools(tools, wiring, session.store_id_hook()());
+    crate::handoff::wire(session, wiring);
+    crate::wait::wire(session, wiring, tools);
+}
+
 pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> Arc<SubagentHost> {
     if let Some(total) = wiring.deadline {
         session.set_deadline(total);
@@ -714,15 +804,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     crate::web_search::wire_search(&wiring, &mut tools, &resolver, session.screeners());
     let ipython = crate::kernel_tools::ipython_tool(Arc::clone(&service), Some(calls));
     tools.push(ipython);
-    let annotate = crate::annotate::AnnotateTool::new(session.store_handle(), session.reclaimed());
-    tools.push(Arc::new(annotate));
-    tools.push(crate::answer::tool(session.answer_handle(), &tools));
-    tools.extend(session.shower().map(crate::show::tool));
-    crate::reload::wire(&wiring, &mut tools);
-    crate::ask_user::wire(&wiring, &mut tools);
-    crate::session_tools::wire_tools(&mut tools, &wiring, session.store_id_hook()());
-    crate::handoff::wire(session, &wiring);
-    crate::wait::wire(session, &wiring, &mut tools);
+    wire_attached_tools(session, &wiring, &mut tools);
     if let Some(broker) = &wiring.broker {
         broker.set_journal(journal_into(session.store_handle()));
     }

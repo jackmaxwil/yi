@@ -1,0 +1,21 @@
+{
+ "initialize": [
+  {
+   "result": {
+    "capabilities": {
+     "textDocumentSync": 1,
+     "hoverProvider": true
+    },
+    "serverInfo": {
+     "name": "cancel-fake",
+     "version": "1"
+    }
+   }
+  }
+ ],
+ "textDocument/hover": [
+  {
+   "ignore": true
+  }
+ ]
+}

@@ -14,6 +14,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi trust` | trust this repository, or list or revoke |
 | `yi gate` | say whether a command would run, and why |
 | `yi fetch` | resolve one URL through the wall |
+| `yi lsp` | read language-server status, navigation and diagnostics |
 | `yi catalog` | show or refresh the model catalog |
 | `yi models` | suggest models per role from OpenRouter benchmarks |
 | `yi doctor` | check session invariants, --fix repairs |

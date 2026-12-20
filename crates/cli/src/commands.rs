@@ -1,5 +1,5 @@
 use crate::{
-    Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask, run_attach,
+    Args, catalog, debug, doctor, fetch, lanes, lsp, memory, models, run_acp, run_ask, run_attach,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
     run_stats, run_tui, run_undo, run_version, run_why, secret_cmd, todo, tool_import, trust,
     watch, worker,
@@ -45,6 +45,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "trust", route: Run(trust::run), words: Any, summary: "trust this repository, or list or revoke" },
     Verb { name: "gate", route: Run(run_gate), words: Any, summary: "say whether a command would run, and why" },
     Verb { name: "fetch", route: Run(fetch::run), words: Any, summary: "resolve one URL through the wall" },
+    Verb { name: "lsp", route: Run(lsp::run), words: Any, summary: "read language-server status, navigation and diagnostics" },
     Verb { name: "catalog", route: Run(catalog::run), words: Any, summary: "show or refresh the model catalog" },
     Verb { name: "models", route: Run(models::run), words: Only(&["recommend", "refresh"]), summary: "suggest models per role from OpenRouter benchmarks" },
     Verb { name: "doctor", route: Run(doctor::run), words: Only(&[]), summary: "check session invariants, --fix repairs" },

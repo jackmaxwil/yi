@@ -273,6 +273,7 @@ pub(crate) struct Supervisor {
     shared: feed::Shared,
     pushes: push::Pushes,
     terminals: pty::Terminals,
+    lsp_permits: yi_lsp::admission::Permits,
 }
 
 impl Supervisor {
@@ -517,7 +518,7 @@ impl Supervisor {
             verb if feed::VERBS.contains(&verb) => self.feed(client, id, &method, &frame),
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
-            verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
+            verb if page::handles(verb) => self.page(client, id, &method, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
@@ -809,6 +810,7 @@ impl Supervisor {
     }
 
     fn handle_worker_closed(&mut self, root: String) {
+        self.lsp_permits.release_root(&root);
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
@@ -918,6 +920,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
+            lsp_permits: yi_lsp::admission::Permits::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -1096,6 +1099,7 @@ mod tests {
             shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
+            lsp_permits: yi_lsp::admission::Permits::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {

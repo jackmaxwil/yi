@@ -8,6 +8,7 @@ complete -c yi -n __fish_use_subcommand -a lanes -d 'list the lane slots, or rea
 complete -c yi -n __fish_use_subcommand -a trust -d 'trust this repository, or list or revoke'
 complete -c yi -n __fish_use_subcommand -a gate -d 'say whether a command would run, and why'
 complete -c yi -n __fish_use_subcommand -a fetch -d 'resolve one URL through the wall'
+complete -c yi -n __fish_use_subcommand -a lsp -d 'read language-server status, navigation and diagnostics'
 complete -c yi -n __fish_use_subcommand -a catalog -d 'show or refresh the model catalog'
 complete -c yi -n __fish_use_subcommand -a models -d 'suggest models per role from OpenRouter benchmarks'
 complete -c yi -n __fish_use_subcommand -a doctor -d 'check session invariants, --fix repairs'

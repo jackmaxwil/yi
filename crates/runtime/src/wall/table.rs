@@ -301,6 +301,7 @@ pub static ROWS: &[Row] = &[
     row("read", Checked, READS, Checked),
     row("grep", Checked, Checked, Checked),
     row("get_context", Checked, READS, LOCAL),
+    row("lsp", Checked, READS, LOCAL),
     row("write", Checked, Checked, LOCAL),
     row("edit", Checked, Checked, LOCAL),
     all("bash", Confined),

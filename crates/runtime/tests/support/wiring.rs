@@ -73,6 +73,7 @@ pub(crate) fn walled_session(w: Wired<'_>) -> yi_runtime::AgentSession {
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider,
             system_prompt: String::new(),
@@ -111,6 +112,7 @@ pub(crate) fn root_wiring(
 ) -> yi_runtime::RuntimeWiring {
     yi_runtime::admission::fix_roomy_sample();
     yi_runtime::RuntimeWiring {
+        lsp: None,
         compact: Default::default(),
         provider,
         system_prompt: "sys".to_owned(),

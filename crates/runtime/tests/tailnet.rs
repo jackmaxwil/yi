@@ -309,7 +309,10 @@ fn the_status_row_reads_direct_or_relayed() -> TestResult {
 fn the_peer_is_the_machine_the_users_ssh_config_reaches() -> TestResult {
     let dir = Scratch::new("yi-tailnet-alias")?;
     let status = status_with(|_| {})?;
-    for (hostname, trusted) in [("forge.example-tailnet.invalid", true), ("192.0.2.9", false)] {
+    for (hostname, trusted) in [
+        ("forge.example-tailnet.invalid", true),
+        ("192.0.2.9", false),
+    ] {
         let script = format!("printf '%s\\n' \"$@\" > '{}'\n", dir.join("args").display());
         tailnet::probe(
             fake_ssh(&dir, Some(hostname), &script)?,

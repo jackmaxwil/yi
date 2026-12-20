@@ -27,10 +27,13 @@ const fn fake(args: &'static [&'static str]) -> [Language; 1] {
         server: "fake",
         language: "Rust",
         id: "rust",
+        quiescent: false,
         extensions: &["rs"],
         program: "python3",
         args,
-        options: serde_json::Value::default,
+        inherit: &[],
+        offline: |_| &[],
+        options: |_| serde_json::Value::default(),
     }]
 }
 
@@ -53,10 +56,13 @@ const MISSING: &[Language] = &[Language {
     server: "no-such-server",
     language: "Rust",
     id: "rust",
+    quiescent: false,
     extensions: &["rs"],
     program: "yd-no-such-language-server",
     args: &[],
-    options: serde_json::Value::default,
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| serde_json::Value::default(),
 }];
 const GUARDED: &[Language] = &[Language {
     options: LANGUAGES[0].options,
@@ -632,11 +638,11 @@ fn a_rustup_proxy_gives_way_to_a_toolchain_that_has_the_server() -> Result<(), B
     std::os::unix::fs::symlink("rustup", bin.join("rust-analyzer"))?;
     std::fs::write(has.join("rust-analyzer"), "")?;
     let toolchains = home.join("rustup/toolchains");
-    let found = super::server::unproxied(bin.join("rust-analyzer"), &toolchains);
+    let found = yi_lsp::server::unproxied(bin.join("rust-analyzer"), &toolchains);
     assert_eq!(found, has.join("rust-analyzer"));
     let plain = home.join("plain");
     std::fs::write(&plain, "")?;
-    assert_eq!(super::server::unproxied(plain.clone(), &toolchains), plain);
+    assert_eq!(yi_lsp::server::unproxied(plain.clone(), &toolchains), plain);
     Ok(())
 }
 

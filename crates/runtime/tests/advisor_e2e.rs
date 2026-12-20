@@ -54,6 +54,7 @@ fn wired_session(
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider: Arc::clone(provider),
             system_prompt: "sys".to_owned(),

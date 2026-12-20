@@ -57,6 +57,13 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `bash.autoBackgroundMs` | a command running longer moves to the background; unset, never. | next session |
 | `edit.freeformGrammar` | send the patch language as a provider grammar. | next session |
 | `mcp.enabled` | turn MCP servers on. | next session |
+| `lsp.enabled` | start one language server per session on demand. | next session |
+| `lsp.provider` | ripwire keeps legacy behavior; auto uses LSP first with ripwire fallback; lsp disables that fallback. One of `ripwire`, `auto`, `lsp`. | next session |
+| `lsp.trust` | restricted disables external discovery where supported; convenient enables it. One of `restricted`, `convenient`. | next session |
+| `lsp.maxServers` | maximum concurrent language-server processes admitted by the daemon or local process. | next session |
+| `lsp.multiServer` | query every applicable server and attribute each result by provider. | next session |
+| `lsp.broker` | reuse services across sessions in this worker and expose saved views. | next session |
+| `lsp.servers` | user-owned server definitions and trust-specific launch options; edit in config.json. | next session |
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |

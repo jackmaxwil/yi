@@ -19,6 +19,7 @@ pub(crate) fn child_factory(
             .cwd
             .map_or_else(|| wiring.cwd.clone(), Path::to_path_buf);
         let below = RuntimeWiring {
+            lsp: None,
             broker: child_broker(&wiring, &build.wall, &child_cwd, &build.link.child_name),
             depth: wiring.depth.saturating_add(1),
             rlm_dir: build.session_dir.to_path_buf(),
@@ -108,7 +109,14 @@ fn supervisor(
     }
     screen.hand_down(&child.screeners(), crate::classifier::journal(&child));
     let max_depth = supervised_cap(below.max_depth);
-    let host = attach_runtime(&mut child, RuntimeWiring { max_depth, ..below });
+    let host = attach_runtime(
+        &mut child,
+        RuntimeWiring {
+            lsp: None,
+            max_depth,
+            ..below
+        },
+    );
     host.set_grant(child.wall(), build.tokens);
     let _set_once = build.family.set(Arc::downgrade(&host));
     child

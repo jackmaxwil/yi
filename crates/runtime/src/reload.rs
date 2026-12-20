@@ -19,9 +19,13 @@ pub fn wire(wiring: &crate::wiring::RuntimeWiring, tools: &mut Vec<Arc<dyn yi_to
     }
 }
 
-fn wired_socket(wiring: &crate::wiring::RuntimeWiring) -> PathBuf {
+pub fn wired_socket(wiring: &crate::wiring::RuntimeWiring) -> PathBuf {
+    socket_for_home(&wiring.home)
+}
+
+pub fn socket_for_home(home: &Path) -> PathBuf {
     let default = crate::slash::daemon_socket();
-    let home = wiring.home.join(".yi").join("daemon.sock");
+    let home = home.join(".yi").join("daemon.sock");
     if default.is_file() || !home.is_file() {
         default
     } else {

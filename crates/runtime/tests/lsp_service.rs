@@ -1,0 +1,669 @@
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use yi_lsp::model::{CustomLanguage, Language, LanguageRef, Spot, TrustProfile};
+use yi_runtime::lsp_semantic::LspSemanticProvider;
+use yi_runtime::lsp_service::{LspService, Operation};
+use yi_tools::{SemanticProvider, ToolContext};
+
+const FAKE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/server.py"
+);
+const BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/basic.json"
+);
+const QUIESCENT_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/quiescent.json"
+);
+const UNSUPPORTED_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/unsupported.json"
+);
+const INCREMENTAL_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/incremental.json"
+);
+const DYNAMIC_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/dynamic.json"
+);
+const EARLY_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/early.json"
+);
+const RENAME_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/rename.json"
+);
+const LIB: &str = "fn main() {\n    let café = \"🦀\"; let x = 1;\n    let y = x + 1;\n}\n";
+const LANGUAGES: &[Language] = &[Language {
+    server: "fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: false,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| json!({"cargo": {"buildScripts": {"enable": false}}, "procMacro": {"enable": false}, "checkOnSave": false}),
+}];
+const QUIESCENT: &[Language] = &[Language {
+    server: "quiescent-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: true,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, QUIESCENT_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+const UNSUPPORTED: &[Language] = &[Language {
+    server: "unsupported-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: false,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, UNSUPPORTED_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+const INCREMENTAL: &[Language] = &[Language {
+    server: "incremental-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: false,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, INCREMENTAL_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+const DYNAMIC: &[Language] = &[Language {
+    server: "dynamic-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: false,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, DYNAMIC_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+const EARLY: &[Language] = &[Language {
+    server: "early-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: false,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, EARLY_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+const RENAME: &[Language] = &[Language {
+    server: "rename-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: false,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, RENAME_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+
+fn root(name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("yi-lsp-service-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(root.join("src/lib.rs"), LIB)?;
+    Ok(root)
+}
+
+fn pid(root: &Path) -> Result<i32, Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(root.join(".fake.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            return Ok(pid);
+        }
+        if Instant::now() > deadline {
+            return Err("fake server never started".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn gone(pid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let alive = rustix::process::Pid::from_raw(pid)
+            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+        if !alive {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn spot() -> Spot {
+    Spot {
+        path: "src/lib.rs".into(),
+        line: 2,
+        col: 25,
+    }
+}
+
+#[test]
+fn hover_definition_references_and_diagnostics_use_the_shared_protocol()
+-> Result<(), Box<dyn Error>> {
+    let root = root("answers")?;
+    let mut service = LspService::with_languages(LANGUAGES);
+    let spot = spot();
+    let hover = service.execute(Operation::Hover, &spot, &root)?;
+    assert_eq!(
+        hover.pointer("/contents/value").and_then(Value::as_str),
+        Some("line 1 character 25")
+    );
+    let definition = service.execute(Operation::Definition, &spot, &root)?;
+    assert!(
+        definition
+            .pointer("/0/targetUri")
+            .and_then(Value::as_str)
+            .is_some_and(|uri| uri.ends_with("/src/lib.rs"))
+    );
+    let references = service.execute(Operation::References, &spot, &root)?;
+    assert_eq!(references.as_array().map(Vec::len), Some(2));
+    let diagnostics = service.execute(Operation::Diagnostics, &spot, &root)?;
+    assert_eq!(
+        diagnostics.pointer("/0/message").and_then(Value::as_str),
+        Some("unused variable: `x`")
+    );
+    Ok(())
+}
+
+#[test]
+fn code_actions_and_renames_are_checked_unapplied_proposals() -> Result<(), Box<dyn Error>> {
+    let root = root("proposals")?;
+    let mut action_service = LspService::with_languages(LANGUAGES);
+    let actions = action_service.execute(Operation::CodeActions, &spot(), &root)?;
+    let mut service = LspService::with_languages(RENAME);
+    let actions = actions.as_array().ok_or("code actions are not an array")?;
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0]["applied"], false);
+    assert_eq!(actions[1]["commandProhibited"], true);
+    let renamed = service.execute_named(Operation::Rename, &spot(), &root, Some("_x"))?;
+    assert_eq!(renamed["applied"], false);
+    assert_eq!(renamed["checkedFiles"], 1);
+    let error = service
+        .execute_named(Operation::Rename, &spot(), &root, Some("stale"))
+        .err()
+        .ok_or("a stale workspace edit was accepted")?;
+    assert!(
+        error.contains("changed since the fix was offered"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/lib.rs"))?,
+        "fn main() {\n    let café = \"🦀\"; let x = 1;\n    let y = x + 1;\n}\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn dynamic_registration_and_pull_diagnostics_keep_their_own_state() -> Result<(), Box<dyn Error>> {
+    let root = root("dynamic")?;
+    std::fs::write(root.join("src/other.rs"), "fn other() {}\n")?;
+    let mut service = LspService::with_languages(DYNAMIC);
+    let spot = spot();
+    service.execute(Operation::Hover, &spot, &root)?;
+    let definition = service.execute(Operation::Definition, &spot, &root)?;
+    assert!(definition.as_array().is_some_and(|items| !items.is_empty()));
+    let first = service.execute(Operation::Diagnostics, &spot, &root)?;
+    assert_eq!(
+        first.pointer("/0/message").and_then(Value::as_str),
+        Some("pull issue")
+    );
+    let refused = service
+        .execute(Operation::Definition, &spot, &root)
+        .err()
+        .ok_or("an unregistered definition still ran")?;
+    assert!(refused.contains("does not support"), "{refused}");
+    let unchanged = service.execute(Operation::Diagnostics, &spot, &root)?;
+    assert_eq!(unchanged, first);
+    let other = Spot {
+        path: "src/other.rs".to_owned(),
+        ..spot
+    };
+    let related = service.execute(Operation::Diagnostics, &other, &root)?;
+    assert_eq!(
+        related.pointer("/0/message").and_then(Value::as_str),
+        Some("related issue")
+    );
+
+    let recorded = std::fs::read_to_string(root.join(".fake.requests"))?;
+    let requests: Vec<Value> = recorded
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].get("method").and_then(Value::as_str),
+        Some("textDocument/diagnostic")
+    );
+    assert_eq!(requests[0].pointer("/params/previousResultId"), None);
+    assert_eq!(
+        requests[1]
+            .pointer("/params/previousResultId")
+            .and_then(Value::as_str),
+        Some("r1")
+    );
+    assert_eq!(
+        requests[2]
+            .pointer("/params/previousResultId")
+            .and_then(Value::as_str),
+        Some("other-r1")
+    );
+    Ok(())
+}
+
+#[test]
+fn diagnostics_that_arrive_before_the_wait_use_the_current_version() -> Result<(), Box<dyn Error>> {
+    let root = root("early-diagnostics")?;
+    let mut service = LspService::with_languages(EARLY);
+    let diagnostics = service.execute(Operation::Diagnostics, &spot(), &root)?;
+    assert_eq!(
+        diagnostics.pointer("/0/message").and_then(Value::as_str),
+        Some("early issue")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_custom_server_definition_starts_the_owned_language_ref() -> Result<(), Box<dyn Error>> {
+    let root = root("custom")?;
+    let configured = yi_types::config::LspConfig {
+        servers: Some(vec![yi_types::config::LspServerConfig {
+            name: "custom-fake".to_owned(),
+            language: "Custom Rust".to_owned(),
+            id: "rust".to_owned(),
+            extensions: vec!["rs".to_owned()],
+            program: "python3".to_owned(),
+            args: vec![FAKE.to_owned(), BASIC.to_owned()],
+            ..yi_types::config::LspServerConfig::default()
+        }]),
+        ..yi_types::config::LspConfig::default()
+    };
+    let mut service =
+        LspService::with_language_refs(yi_runtime::lsp_config::language_refs(Some(&configured))?);
+    let hover = service.execute(Operation::Hover, &spot(), &root)?;
+    assert_eq!(
+        hover.pointer("/contents/value").and_then(Value::as_str),
+        Some("line 1 character 25")
+    );
+    Ok(())
+}
+
+#[test]
+fn multi_server_returns_one_attributed_result_per_provider() -> Result<(), Box<dyn Error>> {
+    let root = root("multi")?;
+    let custom = |name: &str| {
+        LanguageRef::Custom(std::sync::Arc::new(CustomLanguage {
+            server: name.to_owned(),
+            language: "Rust".to_owned(),
+            id: "rust".to_owned(),
+            quiescent: false,
+            extensions: vec!["rs".to_owned()],
+            program: "python3".to_owned(),
+            args: vec![FAKE.to_owned(), BASIC.to_owned()],
+            inherit: Vec::new(),
+            offline: Vec::new(),
+            options: None,
+            restricted_options: None,
+            convenient_options: None,
+        }))
+    };
+    let mut service = LspService::with_language_refs(vec![custom("fake-a"), custom("fake-b")]);
+    service.set_multi_server(true, &root, 2);
+    let result = service.execute(Operation::Hover, &spot(), &root)?;
+    let rows = result.as_array().ok_or("multi result is not an array")?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["server"], "fake-a");
+    assert_eq!(rows[1]["server"], "fake-b");
+    assert!(rows.iter().all(|row| row["result"].is_object()), "{rows:?}");
+    assert!(!service.provenance(&spot().path).contains("root=unbound"));
+    let pid = service.process_id();
+    service.set_multi_server(true, &root, 2);
+    assert_eq!(service.process_id(), pid, "warm providers were replaced");
+    Ok(())
+}
+
+#[test]
+fn duplicate_custom_server_names_are_refused_before_launch() {
+    let server = yi_types::config::LspServerConfig {
+        name: "duplicate".to_owned(),
+        language: "Rust".to_owned(),
+        id: "rust".to_owned(),
+        extensions: vec!["rs".to_owned()],
+        program: "python3".to_owned(),
+        ..yi_types::config::LspServerConfig::default()
+    };
+    let configured = yi_types::config::LspConfig {
+        servers: Some(vec![server.clone(), server]),
+        ..yi_types::config::LspConfig::default()
+    };
+    let error = yi_runtime::lsp_config::language_refs(Some(&configured))
+        .err()
+        .unwrap_or_else(|| "duplicate names were accepted".to_owned());
+    assert!(
+        error.contains("duplicate custom language server duplicate"),
+        "{error}"
+    );
+    let configured = yi_types::config::LspConfig {
+        servers: Some(vec![yi_types::config::LspServerConfig {
+            name: "rust-analyzer".to_owned(),
+            language: "Rust".to_owned(),
+            id: "rust".to_owned(),
+            extensions: vec!["rs".to_owned()],
+            program: "python3".to_owned(),
+            ..yi_types::config::LspServerConfig::default()
+        }]),
+        ..yi_types::config::LspConfig::default()
+    };
+    let error = yi_runtime::lsp_config::language_refs(Some(&configured))
+        .err()
+        .unwrap_or_else(|| "a built-in name collision was accepted".to_owned());
+    assert!(error.contains("duplicates a built-in"), "{error}");
+}
+
+#[test]
+fn a_quiescent_server_reopens_the_document_and_only_late_answers_return()
+-> Result<(), Box<dyn Error>> {
+    let root = root("quiescent")?;
+    let mut service = LspService::with_languages(QUIESCENT);
+    let hover = service.execute(Operation::Hover, &spot(), &root)?;
+    assert_eq!(
+        hover.pointer("/contents/value").and_then(Value::as_str),
+        Some("late")
+    );
+    let diagnostics = service.execute(Operation::Diagnostics, &spot(), &root)?;
+    assert_eq!(
+        diagnostics.pointer("/0/message").and_then(Value::as_str),
+        Some("late")
+    );
+    let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
+    assert_eq!(
+        methods
+            .lines()
+            .filter(|method| *method == "textDocument/didOpen")
+            .count(),
+        2
+    );
+    assert_eq!(
+        methods
+            .lines()
+            .filter(|method| *method == "textDocument/didClose")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn semantic_context_uses_a_unique_anchor_and_returns_lsp_coverage() -> Result<(), Box<dyn Error>> {
+    let root = root("semantic")?;
+    let service = std::sync::Arc::new(std::sync::Mutex::new(LspService::with_languages(LANGUAGES)));
+    let provider = LspSemanticProvider::new(service);
+    let context = ToolContext::new(root.clone());
+    let found = provider.neighborhood(&["main".to_owned()], 0, &root, &context)?;
+    assert!(found.body.contains("definition of main:"), "{}", found.body);
+    assert!(found.body.contains("references of main:"), "{}", found.body);
+    assert!(found.body.contains("outgoing callees"), "{}", found.body);
+    assert!(found.files.contains(&"src/lib.rs".to_owned()));
+    assert!(!found.complete);
+    Ok(())
+}
+
+#[test]
+fn an_ambiguous_symbol_returns_candidates_without_starting_a_server() -> Result<(), Box<dyn Error>>
+{
+    let root = root("ambiguous")?;
+    std::fs::write(root.join("src/other.rs"), LIB)?;
+    let service = std::sync::Arc::new(std::sync::Mutex::new(LspService::with_languages(LANGUAGES)));
+    let provider = LspSemanticProvider::new(service);
+    let context = ToolContext::new(root.clone());
+    let found = provider.neighborhood(&["main".to_owned()], 0, &root, &context)?;
+    assert!(
+        found.body.contains("the name is ambiguous"),
+        "{}",
+        found.body
+    );
+    assert!(found.body.contains("src/lib.rs:1:4"), "{}", found.body);
+    assert!(found.body.contains("src/other.rs:1:4"), "{}", found.body);
+    assert!(!root.join(".fake.pid").exists());
+    Ok(())
+}
+
+#[test]
+fn a_changed_file_sends_one_incremental_utf16_edit() -> Result<(), Box<dyn Error>> {
+    let root = root("incremental")?;
+    let mut service = LspService::with_languages(INCREMENTAL);
+    service.execute(Operation::Hover, &spot(), &root)?;
+    let source = root.join("src/lib.rs");
+    let reference = root.join("src/reference");
+    std::fs::write(&reference, "")?;
+    let status = yi_tools::command("touch")
+        .arg("-r")
+        .arg(&source)
+        .arg(&reference)
+        .status()?;
+    assert!(status.success());
+    std::fs::write(&source, LIB.replace("x = 1", "y = 22"))?;
+    let status = yi_tools::command("touch")
+        .arg("-m")
+        .arg("-r")
+        .arg(&reference)
+        .arg(&source)
+        .status()?;
+    assert!(status.success());
+    let answer = service.execute(Operation::Hover, &spot(), &root)?;
+    assert_eq!(
+        answer.pointer("/contents/value").and_then(Value::as_str),
+        Some("second")
+    );
+    let changes: Vec<Value> = std::fs::read_to_string(root.join(".fake.changes"))?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let last = changes.last().ok_or("no didChange")?;
+    assert_eq!(
+        last.pointer("/params/textDocument/version"),
+        Some(&json!(2))
+    );
+    assert_eq!(
+        last.pointer("/params/contentChanges/0/range/start/line"),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        last.pointer("/params/contentChanges/0/range/start/character"),
+        Some(&json!(25))
+    );
+    assert_eq!(
+        last.pointer("/params/contentChanges/0/range/end/character"),
+        Some(&json!(30))
+    );
+    assert_eq!(
+        last.pointer("/params/contentChanges/0/text")
+            .and_then(Value::as_str),
+        Some("y = 22")
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unadvertised_operation_is_refused_before_it_reaches_the_server() -> Result<(), Box<dyn Error>>
+{
+    let root = root("unsupported")?;
+    let mut service = LspService::with_languages(UNSUPPORTED);
+    let error = service
+        .execute(Operation::Hover, &spot(), &root)
+        .unwrap_err();
+    assert!(error.contains("textDocument/hover"), "{error}");
+    let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
+    assert!(
+        !methods.lines().any(|method| method == "textDocument/hover"),
+        "{methods}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_second_server_waits_for_the_first_permit_to_be_released() -> Result<(), Box<dyn Error>> {
+    let root = root("admission")?;
+    let permits = std::sync::Arc::new(std::sync::Mutex::new(yi_lsp::admission::Permits::default()));
+    let mut first = LspService::with_languages(LANGUAGES);
+    first.share_permits_for_test(std::sync::Arc::clone(&permits), 1);
+    let mut second = LspService::with_languages(LANGUAGES);
+    second.share_permits_for_test(permits, 1);
+    first.execute(Operation::Hover, &spot(), &root)?;
+    let refused = second
+        .execute(Operation::Hover, &spot(), &root)
+        .err()
+        .ok_or("a second server started over the permit limit")?;
+    assert!(refused.contains("limit"), "{refused}");
+    assert!(refused.contains("250 ms"), "{refused}");
+    drop(first);
+    second.execute(Operation::Hover, &spot(), &root)?;
+    Ok(())
+}
+
+#[test]
+fn a_daemon_permit_is_acquired_and_released_over_the_socket() -> Result<(), Box<dyn Error>> {
+    use std::io::{BufRead, Write};
+
+    let root = root("daemon-admission")?;
+    let socket = root.join("permits.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    let (actions, heard) = std::sync::mpsc::channel();
+    let daemon = std::thread::spawn(move || -> Result<(), Box<dyn Error + Send + Sync>> {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept()?;
+            let mut lines = std::io::BufReader::new(stream.try_clone()?).lines();
+            let line = lines.next().ok_or("permit connection closed")?;
+            let request: Value = serde_json::from_str(&line?)?;
+            let action = request["params"]["action"]
+                .as_str()
+                .ok_or("no action")?
+                .to_owned();
+            actions.send(action.clone())?;
+            let result = match action.as_str() {
+                "acquire" => json!({"admitted": true, "retryAfterMs": null, "released": false}),
+                "release" => json!({"admitted": true, "retryAfterMs": null, "released": true}),
+                _ => return Err("unknown permit action".into()),
+            };
+            writeln!(
+                stream,
+                "{}",
+                json!({"jsonrpc": "2.0", "id": 1, "result": result})
+            )?;
+            stream.flush()?;
+        }
+        Ok(())
+    });
+    let mut service = LspService::with_languages(LANGUAGES);
+    service.set_daemon_permits_for_test(socket, 1);
+    service.execute(Operation::Hover, &spot(), &root)?;
+    drop(service);
+    let finished = daemon.join().map_err(|_| "permit daemon panicked")?;
+    finished.map_err(|error| error.to_string())?;
+    let actions: Vec<String> = heard.into_iter().collect();
+    assert_eq!(actions, ["acquire", "release"]);
+    Ok(())
+}
+
+#[test]
+fn switching_roots_stops_the_old_server() -> Result<(), Box<dyn Error>> {
+    let first = root("first")?;
+    let second = root("second")?;
+    let mut service = LspService::with_languages(LANGUAGES);
+    let spot = spot();
+    service.execute(Operation::Hover, &spot, &first)?;
+    let old = pid(&first)?;
+    service.execute(Operation::Hover, &spot, &second)?;
+    assert!(gone(old), "old server is still running");
+    Ok(())
+}
+
+#[test]
+fn dropping_the_service_stops_its_server() -> Result<(), Box<dyn Error>> {
+    let root = root("drop")?;
+    let mut service = LspService::with_languages(LANGUAGES);
+    let spot = spot();
+    service.execute(Operation::Hover, &spot, &root)?;
+    let old = pid(&root)?;
+    drop(service);
+    assert!(gone(old), "server outlived its service");
+    Ok(())
+}
+
+#[test]
+fn an_unserved_file_gets_a_plain_error() -> Result<(), Box<dyn Error>> {
+    let root = root("unserved")?;
+    let mut service = LspService::with_languages(LANGUAGES);
+    let spot = Spot {
+        path: "README.md".into(),
+        line: 1,
+        col: 1,
+    };
+    let error = service.execute(Operation::Hover, &spot, &root).unwrap_err();
+    assert_eq!(error, "no language server for .md files");
+    Ok(())
+}
+
+#[test]
+fn trust_profiles_map_ty_to_untrusted_workspace() {
+    let language = |server| {
+        yi_lsp::registry::LANGUAGES
+            .iter()
+            .find(|language| language.server == server)
+    };
+    let ty = language("ty");
+    assert_eq!(
+        ty.map(|language| (language.options)(TrustProfile::Restricted)),
+        Some(json!({"untrustedWorkspace": true}))
+    );
+    assert_eq!(
+        ty.map(|language| (language.options)(TrustProfile::Convenient)),
+        Some(json!({"untrustedWorkspace": false}))
+    );
+    let go = language("gopls");
+    assert_eq!(
+        go.map(|language| (language.offline)(TrustProfile::Restricted)),
+        Some(&[("GOPROXY", "off")][..])
+    );
+    assert_eq!(
+        go.map(|language| (language.offline)(TrustProfile::Convenient)),
+        Some(&[][..])
+    );
+    assert_eq!(language("clangd-c").map(|language| language.id), Some("c"));
+    assert_eq!(
+        language("clangd-cpp").map(|language| language.id),
+        Some("cpp")
+    );
+}

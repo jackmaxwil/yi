@@ -333,6 +333,7 @@ mod tests {
 
     fn wiring(root: &std::path::Path, depth: u8) -> crate::RuntimeWiring {
         crate::RuntimeWiring {
+            lsp: None,
             provider: Arc::new(crate::provider::ProviderStream::new(None)),
             system_prompt: String::new(),
             tool_execution: yi_loop::ExecutionMode::Sequential,

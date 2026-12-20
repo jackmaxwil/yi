@@ -200,6 +200,7 @@ const ATTACKED_ELSEWHERE: &[(&str, &str)] = &[
         "get_context",
         "wall_e2e::a_read_deny_keeps_the_orientation_packet_out_of_the_denied_tree",
     ),
+    ("lsp", "lsp_tool::tests::a_denied_input_file_is_not_read"),
     (
         "write",
         "wall_e2e::the_wall_denies_a_write_to_the_instrument_before_it_runs",

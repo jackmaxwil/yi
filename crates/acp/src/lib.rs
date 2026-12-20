@@ -432,7 +432,7 @@ impl AcpState {
                 .capabilities(acp::AgentCapabilities::new().session(session))
         );
         if let Some(result) = result.as_object_mut() {
-            result.insert("authMethods".to_owned(), json!([]));
+            result.extend(method::lsp::capabilities());
         }
         Ok(result)
     }
@@ -968,6 +968,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
+                        method if method::lsp::handles(method) => {
+                            Some(state.lsp(method, &params).await)
+                        }
                         "session/resume" => Some(state.resume_for(&id, &params)),
                         _ => state.handled(id.clone(), &method, &params),
                     };

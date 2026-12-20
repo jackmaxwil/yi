@@ -2,11 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use yi_types::tool_value::{ContextLayer, ContextSlice, ContextValue};
+use yi_types::tool_value::ContextSlice;
 
 use crate::hashline::blocks::{INDENT_LEVEL, indent_width};
 use crate::process::{OUTPUT_CAP, host_command, run_captured};
-use crate::tool::{Tool, ToolContext, ToolKind, ToolOutput, text_output};
+use crate::tool::{Tool, ToolContext, ToolKind, ToolOutput};
+
+mod route;
+pub use route::{RoutedGetContextTool, SemanticNeighborhood, SemanticProvider};
 
 #[cfg(test)]
 const LAYER_CAP: usize = 4_000;
@@ -213,35 +216,15 @@ impl Tool for GetContextTool {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
-        let query = Query::parse(&input, &context.cwd, context);
-        let (text, data) = packet(&query, context);
-        let mut output = text_output(text);
-        output.value = context.program.then(|| {
-            let layer = |layer: Layer| {
-                let (body, absent) = match layer.body {
-                    Some(Ok(text)) => (Some(text), None),
-                    Some(Err(why)) => (None, Some(why)),
-                    None => (None, Some(format!("not asked: {}", layer.unasked))),
-                };
-                ContextLayer {
-                    name: layer.name.to_owned(),
-                    body,
-                    absent,
-                }
-            };
-            let value = ContextValue {
-                layers: data.layers.into_iter().map(layer).collect(),
-                slices: data.slices,
-                tests: data.tests,
-                docs: data.docs,
-            };
-            serde_json::to_value(value).unwrap_or(Value::Null)
-        });
-        output
+        route::execute_with(input, context, None)
     }
 }
 
-fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
+fn packet(
+    query: &Query,
+    context: &ToolContext,
+    route: Option<(&dyn SemanticProvider, bool)>,
+) -> (String, PacketData) {
     let root = context.cwd.as_path();
     let repo_root = crate::ripwire::root(root);
     let (scope_root, scope_prefix) =
@@ -265,7 +248,8 @@ fn packet(query: &Query, context: &ToolContext) -> (String, PacketData) {
         let near = scope.spawn(|| {
             let _span = yi_types::trace::span("context.ripwire");
             (!query.symbols.is_empty()).then(|| {
-                crate::ripwire::neighborhood(
+                route::routed_neighborhood(
+                    route,
                     &query.symbols,
                     query.dropped_symbols,
                     &repo_root,
@@ -823,7 +807,7 @@ fn identifiers(text: &str) -> Vec<&str> {
 
 /// The word after a declaration's keyword (a Go method's, past its receiver), past visibility
 /// and storage words, or in C the word before the `(` of an unindented `type name(`.
-pub(crate) fn defined_name(line: &str) -> Option<String> {
+pub fn defined_name(line: &str) -> Option<String> {
     let indented = line.starts_with(char::is_whitespace);
     let trimmed = line.trim_start();
     (trimmed.starts_with(|first: char| first.is_ascii_alphabetic())).then_some(())?;

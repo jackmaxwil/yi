@@ -32,6 +32,7 @@ yi-types = { path = "../crates/types" }
 yi-browser = { path = "../crates/browser" }
 # Yi's thought-orb engine: the agent's states as loops and the morphs between them.
 yi-orb = { path = "../crates/orb" }
+yi-lsp = { path = "../crates/lsp" }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
