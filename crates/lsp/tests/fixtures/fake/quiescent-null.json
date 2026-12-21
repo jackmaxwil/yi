@@ -1,0 +1,60 @@
+{
+  "initialize": [
+    {
+      "result": {
+        "capabilities": {
+          "textDocumentSync": 1,
+          "hoverProvider": true
+        },
+        "serverInfo": {
+          "name": "quiescent-null-fake",
+          "version": "1"
+        }
+      }
+    }
+  ],
+  "textDocument/didOpen": [
+    {
+      "notify": [
+        {
+          "jsonrpc": "2.0",
+          "method": "textDocument/publishDiagnostics",
+          "params": {
+            "uri": "$ROOT/src/lib.rs",
+            "version": 1,
+            "diagnostics": [{"message": "early"}]
+          }
+        }
+      ]
+    },
+    {
+      "notify": [
+        {
+          "jsonrpc": "2.0",
+          "method": "textDocument/publishDiagnostics",
+          "params": {
+            "uri": "$ROOT/src/lib.rs",
+            "version": 2,
+            "diagnostics": [{"message": "late"}]
+          }
+        }
+      ]
+    }
+  ],
+  "textDocument/didClose": [{}],
+  "textDocument/hover": [
+    {
+      "result": null,
+      "notify": [
+        {
+          "jsonrpc": "2.0",
+          "method": "experimental/serverStatus",
+          "params": {"quiescent": true}
+        }
+      ]
+    },
+    {
+      "result": {"contents": {"kind": "markdown", "value": "late"}}
+    }
+  ]
+}

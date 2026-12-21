@@ -223,7 +223,7 @@ impl Tool for GetContextTool {
 fn packet(
     query: &Query,
     context: &ToolContext,
-    route: Option<(&dyn SemanticProvider, bool)>,
+    route: Option<&dyn SemanticProvider>,
 ) -> (String, PacketData) {
     let root = context.cwd.as_path();
     let repo_root = crate::ripwire::root(root);

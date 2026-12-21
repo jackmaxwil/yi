@@ -626,7 +626,7 @@ fn wire_attached_tools(
     wiring: &RuntimeWiring,
     tools: &mut Vec<Arc<dyn yi_tools::Tool>>,
 ) {
-    let enabled = crate::lsp_service::tool_enabled(wiring.lsp.as_ref(), &wiring.home);
+    let enabled = crate::lsp_service::tool_enabled(wiring.lsp.as_ref());
     let trust = crate::lsp_service::trust_profile(wiring.lsp.as_ref());
     if wiring.parent_link.is_none() {
         let broker = enabled
@@ -679,14 +679,13 @@ fn wire_attached_tools(
                     .unwrap_or(8),
             );
         }
-        let provider = crate::lsp_service::resolve_provider(wiring.lsp.as_ref(), &wiring.home);
+        let provider = crate::lsp_service::resolve_provider(wiring.lsp.as_ref());
         if enabled && provider != yi_types::config::LspProvider::Ripwire {
             let semantic = Arc::new(crate::lsp_semantic::LspSemanticProvider::new(Arc::clone(
                 &service,
             )));
-            let fallback = provider == yi_types::config::LspProvider::Auto;
             if let Some(existing) = tools.iter_mut().find(|tool| tool.name() == "get_context") {
-                *existing = Arc::new(yi_tools::RoutedGetContextTool::new(semantic, fallback));
+                *existing = Arc::new(yi_tools::RoutedGetContextTool::new(semantic));
             }
         }
         let make_tool = |service| {

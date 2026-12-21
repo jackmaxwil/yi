@@ -1074,13 +1074,12 @@ impl SemanticProvider for Stub {
             body: "semantic definition and references".into(),
             files: vec!["alpha.rs".into()],
             slices: Vec::new(),
-            complete: false,
         })
     }
 }
 
-fn routed(root: &Path, input: Map<String, Value>, fallback: bool, stub: Stub) -> String {
-    let output = RoutedGetContextTool::new(std::sync::Arc::new(stub), fallback)
+fn routed(root: &Path, input: Map<String, Value>, stub: Stub) -> String {
+    let output = RoutedGetContextTool::new(std::sync::Arc::new(stub))
         .execute(input, &ToolContext::new(root.to_path_buf()));
     output
         .result
@@ -1093,35 +1092,12 @@ fn routed(root: &Path, input: Map<String, Value>, fallback: bool, stub: Stub) ->
         .collect()
 }
 
-#[cfg(unix)]
-#[test]
-fn auto_context_combines_lsp_semantics_with_ripwire_coverage() -> TestResult {
-    const NAME: &str = "auto_context_combines_lsp_semantics_with_ripwire_coverage";
-    let Some(dir) = std::env::var_os("YI_FAKE_RIPWIRE") else {
-        return with_fake_ripwire(NAME, false, &LAYERS);
-    };
-    let packet = routed(
-        Path::new(&dir),
-        Map::from_iter([("symbol".into(), json!("alpha"))]),
-        true,
-        Stub(false),
-    );
-    assert!(
-        packet.contains("[lsp]\nsemantic definition and references"),
-        "{packet}"
-    );
-    assert!(packet.contains("[ripwire coverage]"), "{packet}");
-    assert!(packet.contains("callees of alpha: 1"), "{packet}");
-    Ok(())
-}
-
 #[test]
 fn lsp_only_context_does_not_fall_back_to_ripwire() -> TestResult {
     let dir = fixture("lsp-only")?;
     let packet = routed(
         &dir,
         Map::from_iter([("symbol".into(), json!("alpha"))]),
-        false,
         Stub(true),
     );
     assert!(packet.contains("absent: no semantic provider"), "{packet}");

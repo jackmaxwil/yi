@@ -47,10 +47,8 @@ pub(crate) fn run(args: &crate::Args) -> i32 {
         }
     };
     let settings = crate::config();
-    if resolve_provider(settings.lsp.as_ref(), crate::home())
-        == yi_types::config::LspProvider::Ripwire
-    {
-        eprintln!("error: lsp.provider is ripwire; choose auto or lsp for language-server queries");
+    if resolve_provider(settings.lsp.as_ref()) == yi_types::config::LspProvider::Ripwire {
+        eprintln!("error: lsp.provider is ripwire; choose lsp for language-server queries");
         return 2;
     }
     let root = match crate::effective_cwd(args).canonicalize() {

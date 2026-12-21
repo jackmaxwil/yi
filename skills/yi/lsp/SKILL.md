@@ -12,9 +12,9 @@ what references and compiler-backed diagnostics attach to it. Use `grep` for nam
 task-packed bodies, and impact or quality workflows. One provider does not replace the other.
 
 The tool is root-session-only and off until `lsp.enabled` is true. `lsp.provider=ripwire` keeps
-legacy behavior; `auto` and `lsp` enable it. Unset resolves to `ripwire` when that plugin is found
-and `auto` otherwise. In `auto`, `get_context` uses LSP definition and reference results and adds
-ripwire for outgoing-callee, task, test and document coverage or fallback; `lsp` never falls back.
+legacy behavior; `lsp` is explicit opt-in. Unset always resolves to `ripwire`, even when that
+plugin is absent. There is no semantic fallback: `get_context` uses the LSP engine in `lsp` mode
+and ripwire's existing task, test and document layers otherwise.
 An ambiguous symbol returns declaration candidates instead of selecting the first match. Startup
 is lazy, one server serves one active worktree, and Restricted trust is the default. A missing
 server is an installation fact, not a request to install one. `lsp.maxServers` bounds admitted

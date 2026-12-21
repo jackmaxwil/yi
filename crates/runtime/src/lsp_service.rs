@@ -16,12 +16,14 @@ use yi_lsp::server::{exited, kill, reap, start, stop, which};
 
 use admission::{Admission, AdmissionMode, local_permits};
 pub use cancellation::LspCancellation;
-use files::{FileStamp, inside, kind, read_text, rel_of};
+use diagnostics::PullState;
+use files::{FileStamp, inside, kind, read_text};
 use multi::Multi;
 pub use operation::{Operation, resolve_provider, tool_enabled, trust_profile};
 
 mod admission;
 mod cancellation;
+mod diagnostics;
 mod edits;
 mod files;
 mod multi;
@@ -32,9 +34,10 @@ const QUERY_CANCELLED: &str = "LSP query cancelled by client";
 const REGISTRATION: Duration = Duration::from_millis(100);
 const DEFAULT_MAX_SERVERS: usize = 8;
 
-struct PullState {
-    result_id: Option<String>,
-    items: Vec<Value>,
+struct IdleWait {
+    ask: Ask,
+    result: Result<Value, String>,
+    started: Instant,
 }
 
 pub struct LspService {
@@ -56,7 +59,7 @@ pub struct LspService {
     pulled: BTreeMap<String, PullState>,
     waiting_diagnostic: Option<String>,
     diagnostic_started: Option<Instant>,
-    waiting_idle: Option<(Ask, Instant)>,
+    waiting_idle: Option<IdleWait>,
     response: Option<Result<Value, String>>,
 }
 
@@ -628,7 +631,11 @@ impl LspService {
             }
         }
         if server.lang.quiescent() && !server.idle {
-            self.waiting_idle = Some((pending.ask, Instant::now()));
+            self.waiting_idle = Some(IdleWait {
+                ask: pending.ask,
+                result,
+                started: Instant::now(),
+            });
             return Ok(());
         }
         self.response = Some(match pending.ask {
@@ -643,92 +650,6 @@ impl LspService {
                 Ask::Initialize | Ask::PullDiagnostics(_) => Value::Null,
             }),
         });
-        Ok(())
-    }
-
-    fn pull_answer(&mut self, path: &str, result: Result<Value, String>) -> Result<Value, String> {
-        let value = result?;
-        let kind = value
-            .get("kind")
-            .and_then(Value::as_str)
-            .ok_or("a diagnostic report has no kind")?;
-        let result_id = value
-            .get("resultId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        match kind {
-            "full" => {
-                let items = value
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .ok_or("a full diagnostic report has no items")?;
-                self.pulled.insert(
-                    path.to_owned(),
-                    PullState {
-                        result_id,
-                        items: items.clone(),
-                    },
-                );
-                self.pull_related(&value)?;
-                Ok(Value::Array(items))
-            }
-            "unchanged" => {
-                let state = self.pulled.get_mut(path).ok_or(
-                    "the server reported unchanged diagnostics without a retained full report",
-                )?;
-                if result_id.is_some() {
-                    state.result_id = result_id;
-                }
-                Ok(Value::Array(state.items.clone()))
-            }
-            other => Err(format!("unsupported diagnostic report kind {other}")),
-        }
-    }
-
-    fn pull_related(&mut self, value: &Value) -> Result<(), String> {
-        let Some(root) = self.root.clone() else {
-            return Ok(());
-        };
-        let Some(related) = value.get("relatedDocuments").and_then(Value::as_object) else {
-            return Ok(());
-        };
-        for (uri, report) in related {
-            let Some(path) = protocol::path_of(uri).and_then(|abs| rel_of(&root, &abs)) else {
-                continue;
-            };
-            let kind = report
-                .get("kind")
-                .and_then(Value::as_str)
-                .ok_or("a related diagnostic report has no kind")?;
-            let result_id = report
-                .get("resultId")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            match kind {
-                "full" => {
-                    let items = report
-                        .get("items")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .ok_or("a related full diagnostic report has no items")?;
-                    self.pulled.insert(path, PullState { result_id, items });
-                }
-                "unchanged" => {
-                    let state = self.pulled.get_mut(&path).ok_or(
-                        "a related unchanged diagnostic report has no retained full report",
-                    )?;
-                    if result_id.is_some() {
-                        state.result_id = result_id;
-                    }
-                }
-                other => {
-                    return Err(format!(
-                        "unsupported related diagnostic report kind {other}"
-                    ));
-                }
-            }
-        }
         Ok(())
     }
 
@@ -768,42 +689,6 @@ impl LspService {
         }
     }
 
-    fn diagnosed(&mut self, params: &Value) -> Result<(), String> {
-        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-            return Ok(());
-        };
-        let Some(abs) = protocol::path_of(uri) else {
-            return Ok(());
-        };
-        let list = params
-            .get("diagnostics")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let path = self
-            .root
-            .as_ref()
-            .and_then(|root| rel_of(root, &abs))
-            .unwrap_or_default();
-        self.diagnostics.insert(path.clone(), list.clone());
-        if let Some(version) = params.get("version").and_then(Value::as_i64) {
-            self.diagnostic_versions
-                .insert(path.clone(), DocumentVersion(version));
-        } else {
-            self.diagnostic_versions.remove(&path);
-        }
-        let ready = self
-            .server
-            .as_ref()
-            .is_none_or(|server| !server.lang.quiescent() || server.idle);
-        if ready && self.waiting_diagnostic.as_deref() == Some(path.as_str()) {
-            self.waiting_diagnostic = None;
-            self.diagnostic_started = None;
-            self.response = Some(Ok(Value::Array(list)));
-        }
-        Ok(())
-    }
-
     fn became_idle(&mut self, params: &Value) -> Result<(), String> {
         if params.get("quiescent").and_then(Value::as_bool) != Some(true) {
             return Ok(());
@@ -817,6 +702,13 @@ impl LspService {
         if !server.lang.quiescent() || std::mem::replace(&mut server.idle, true) {
             return Ok(());
         }
+        let waiting = match self.waiting_idle.take() {
+            Some(wait) if usable(&wait.ask, &wait.result) => {
+                self.response = Some(wait.result);
+                return Ok(());
+            }
+            other => other,
+        };
         let language = server.lang.id();
         let mut told = Vec::new();
         for (path, doc) in &mut server.docs {
@@ -838,13 +730,13 @@ impl LspService {
                 .and_then(|()| server.note("textDocument/didOpen", open));
         }
         sent?;
-        let waiting = self.waiting_idle.take().map(|(ask, _)| ask);
-        if let Some(ask) = waiting {
-            let abs = ask
+        if let Some(wait) = waiting {
+            let abs = wait
+                .ask
                 .path()
                 .and_then(|path| inside(&root, path))
                 .ok_or("the queried file left the working folder")?;
-            self.ask(ask, &abs)?;
+            self.ask(wait.ask, &abs)?;
         }
         Ok(())
     }
@@ -921,7 +813,7 @@ impl LspService {
         let idle = self
             .waiting_idle
             .as_ref()
-            .and_then(|(_, started)| started.checked_add(yi_lsp::model::START));
+            .and_then(|wait| wait.started.checked_add(yi_lsp::model::START));
         [request, diagnostic, idle].into_iter().flatten().min()
     }
 
@@ -930,7 +822,7 @@ impl LspService {
         if self
             .waiting_idle
             .as_ref()
-            .is_some_and(|(_, started)| started.elapsed() >= yi_lsp::model::START)
+            .is_some_and(|wait| wait.started.elapsed() >= yi_lsp::model::START)
         {
             self.waiting_idle = None;
             self.response = Some(Err(
@@ -982,6 +874,15 @@ impl LspService {
         self.response = Some(Err("no answer within 10 s".into()));
         Ok(())
     }
+}
+
+fn usable(ask: &Ask, result: &Result<Value, String>) -> bool {
+    if matches!(ask, Ask::PullDiagnostics(_)) {
+        return false;
+    }
+    result.as_ref().is_ok_and(|value| {
+        !value.is_null() && value.as_array().is_none_or(|items| !items.is_empty())
+    })
 }
 
 impl Drop for LspService {

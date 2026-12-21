@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use yi_lsp::model::{Ask, Spot, TrustProfile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,26 +42,10 @@ impl Operation {
 
 pub fn resolve_provider(
     config: Option<&yi_types::config::LspConfig>,
-    home: &Path,
-) -> yi_types::config::LspProvider {
-    let found = yi_tools::plugin::PLUGINS
-        .iter()
-        .find(|plugin| plugin.name == "ripwire")
-        .and_then(|plugin| plugin.found(home))
-        .is_some();
-    provider_with_ripwire(config, found)
-}
-
-fn provider_with_ripwire(
-    config: Option<&yi_types::config::LspConfig>,
-    found: bool,
 ) -> yi_types::config::LspProvider {
     config
         .and_then(|config| config.provider)
-        .unwrap_or(match found {
-            true => yi_types::config::LspProvider::Ripwire,
-            false => yi_types::config::LspProvider::Auto,
-        })
+        .unwrap_or(yi_types::config::LspProvider::Ripwire)
 }
 
 pub fn trust_profile(config: Option<&yi_types::config::LspConfig>) -> TrustProfile {
@@ -76,9 +58,9 @@ pub fn trust_profile(config: Option<&yi_types::config::LspConfig>) -> TrustProfi
     }
 }
 
-pub fn tool_enabled(config: Option<&yi_types::config::LspConfig>, home: &Path) -> bool {
+pub fn tool_enabled(config: Option<&yi_types::config::LspConfig>) -> bool {
     config.and_then(|config| config.enabled).unwrap_or(false)
-        && resolve_provider(config, home) != yi_types::config::LspProvider::Ripwire
+        && resolve_provider(config) == yi_types::config::LspProvider::Lsp
 }
 
 #[cfg(test)]
@@ -86,19 +68,23 @@ mod tests {
     use yi_types::config::{LspConfig, LspProvider};
 
     #[test]
-    fn an_unset_provider_preserves_an_installed_ripwire_otherwise_uses_auto() {
-        assert_eq!(
-            super::provider_with_ripwire(None, true),
-            LspProvider::Ripwire
-        );
-        assert_eq!(super::provider_with_ripwire(None, false), LspProvider::Auto);
+    fn an_unset_provider_preserves_legacy_behavior_and_lsp_is_explicit_opt_in() {
+        assert_eq!(super::resolve_provider(None), LspProvider::Ripwire);
         let configured = LspConfig {
             provider: Some(LspProvider::Lsp),
             ..LspConfig::default()
         };
-        assert_eq!(
-            super::provider_with_ripwire(Some(&configured), true),
-            LspProvider::Lsp
-        );
+        assert_eq!(super::resolve_provider(Some(&configured)), LspProvider::Lsp);
+        assert!(!super::tool_enabled(None));
+        assert!(!super::tool_enabled(Some(&LspConfig {
+            enabled: Some(true),
+            provider: Some(LspProvider::Ripwire),
+            ..LspConfig::default()
+        })));
+        assert!(super::tool_enabled(Some(&LspConfig {
+            enabled: Some(true),
+            provider: Some(LspProvider::Lsp),
+            ..LspConfig::default()
+        })));
     }
 }

@@ -75,7 +75,6 @@ pub struct LspServerConfig {
 #[serde(rename_all = "lowercase")]
 pub enum LspProvider {
     Ripwire,
-    Auto,
     Lsp,
 }
 

@@ -121,7 +121,6 @@ impl SemanticProvider for LspSemanticProvider {
             body: sections.join("\n\n"),
             files,
             slices,
-            complete: false,
         })
     }
 }

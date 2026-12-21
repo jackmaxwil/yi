@@ -20,6 +20,10 @@ const QUIESCENT_BASIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../lsp/tests/fixtures/fake/quiescent.json"
 );
+const QUIESCENT_NULL_BASIC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/quiescent-null.json"
+);
 const UNSUPPORTED_BASIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../lsp/tests/fixtures/fake/unsupported.json"
@@ -61,6 +65,18 @@ const QUIESCENT: &[Language] = &[Language {
     extensions: &["rs"],
     program: "python3",
     args: &[FAKE, QUIESCENT_BASIC],
+    inherit: &[],
+    offline: |_| &[],
+    options: |_| Value::Null,
+}];
+const QUIESCENT_NULL: &[Language] = &[Language {
+    server: "quiescent-null-fake",
+    language: "Rust",
+    id: "rust",
+    quiescent: true,
+    extensions: &["rs"],
+    program: "python3",
+    args: &[FAKE, QUIESCENT_NULL_BASIC],
     inherit: &[],
     offline: |_| &[],
     options: |_| Value::Null,
@@ -393,10 +409,41 @@ fn duplicate_custom_server_names_are_refused_before_launch() {
 }
 
 #[test]
-fn a_quiescent_server_reopens_the_document_and_only_late_answers_return()
--> Result<(), Box<dyn Error>> {
-    let root = root("quiescent")?;
+fn a_valid_first_answer_skips_replay() -> Result<(), Box<dyn Error>> {
+    let root = root("quiescent-valid")?;
     let mut service = LspService::with_languages(QUIESCENT);
+    let hover = service.execute(Operation::Hover, &spot(), &root)?;
+    assert_eq!(
+        hover.pointer("/contents/value").and_then(Value::as_str),
+        Some("early")
+    );
+    let diagnostics = service.execute(Operation::Diagnostics, &spot(), &root)?;
+    assert_eq!(
+        diagnostics.pointer("/0/message").and_then(Value::as_str),
+        Some("early")
+    );
+    let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
+    assert_eq!(
+        methods
+            .lines()
+            .filter(|method| *method == "textDocument/didOpen")
+            .count(),
+        1
+    );
+    assert_eq!(
+        methods
+            .lines()
+            .filter(|method| *method == "textDocument/didClose")
+            .count(),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn a_null_first_answer_replays_once() -> Result<(), Box<dyn Error>> {
+    let root = root("quiescent-null")?;
+    let mut service = LspService::with_languages(QUIESCENT_NULL);
     let hover = service.execute(Operation::Hover, &spot(), &root)?;
     assert_eq!(
         hover.pointer("/contents/value").and_then(Value::as_str),
@@ -436,7 +483,6 @@ fn semantic_context_uses_a_unique_anchor_and_returns_lsp_coverage() -> Result<()
     assert!(found.body.contains("references of main:"), "{}", found.body);
     assert!(found.body.contains("outgoing callees"), "{}", found.body);
     assert!(found.files.contains(&"src/lib.rs".to_owned()));
-    assert!(!found.complete);
     Ok(())
 }
 

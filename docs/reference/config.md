@@ -58,7 +58,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `edit.freeformGrammar` | send the patch language as a provider grammar. | next session |
 | `mcp.enabled` | turn MCP servers on. | next session |
 | `lsp.enabled` | start one language server per session on demand. | next session |
-| `lsp.provider` | ripwire keeps legacy behavior; auto uses LSP first with ripwire fallback; lsp disables that fallback. One of `ripwire`, `auto`, `lsp`. | next session |
+| `lsp.provider` | ripwire keeps legacy behavior; lsp enables the shared language-server engine. One of `ripwire`, `lsp`. | next session |
 | `lsp.trust` | restricted disables external discovery where supported; convenient enables it. One of `restricted`, `convenient`. | next session |
 | `lsp.maxServers` | maximum concurrent language-server processes admitted by the daemon or local process. | next session |
 | `lsp.multiServer` | query every applicable server and attribute each result by provider. | next session |
