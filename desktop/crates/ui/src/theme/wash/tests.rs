@@ -128,7 +128,9 @@ fn a_still_sky_asks_for_no_frames_and_a_moving_one_does() -> Check {
     let still = window(true)?;
     assert_eq!(still.wake_deadline(), None, "a still sky asked for a frame");
     sky::clear();
-    let moving = window(false)?;
+    let mut moving = window(false)?;
+    moving.window_focus(true);
+    moving.frame(0.016);
     assert!(
         moving.wake_deadline().is_some(),
         "a moving sky asked for no frame"
@@ -153,6 +155,7 @@ fn reduced_motion_holds_the_skys_first_pose() -> Check {
 #[test]
 fn a_sky_rests_while_no_window_is_in_front_and_goes_on_from_there() -> Check {
     let mut rt = window(false)?;
+    assert_eq!(rt.wake_deadline(), None, "it moved before any was in front");
     rt.window_focus(true);
     for _ in 0..8 {
         rt.frame(0.25);
@@ -177,5 +180,23 @@ fn a_sky_rests_while_no_window_is_in_front_and_goes_on_from_there() -> Check {
         back > left && back - left < 1.0,
         "it jumped from {left} to {back}"
     );
+    let mut pick = |theme: usize| {
+        rt.update(move |win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                hub.model.tokens = match theme {
+                    0 => Tokens::default(),
+                    n => Tokens::themed(&file(&ALL[n])).0,
+                };
+            }
+        });
+        for _ in 0..8 {
+            rt.frame(0.25);
+        }
+    };
+    pick(0);
+    assert_eq!(sky::shown_at(), None, "a theme with no sky kept one");
+    pick(1);
+    let again = sky::shown_at().ok_or("no sky")?;
+    assert!(again > 1.0, "a sky picked again stood still");
     Ok(())
 }

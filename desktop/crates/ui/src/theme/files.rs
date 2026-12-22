@@ -197,10 +197,10 @@ impl Default for Library {
             Some(built(ThemeFile::parse(text).ok()?, *unavailable))
         });
         let mut themes: Vec<Theme> = files.collect();
-        // The skies follow the drawn built-ins; Yi Dark's own sky is the first scene.
+        // The skies follow the drawn built-ins, which Yi Dark, a scene too, is one of.
         let skies = scenes::ALL
             .iter()
-            .skip(1)
+            .filter(|scene| scene.id != scenes::YI_DARK.id)
             .map(|scene| built(derive::file(scene), None));
         let drawn = themes
             .iter()

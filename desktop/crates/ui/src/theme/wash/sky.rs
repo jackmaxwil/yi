@@ -37,8 +37,8 @@ struct Sky {
     shown: Option<Shot>,
     /// Reduced motion as the last view saw it: the sky holds its first pose.
     still: bool,
-    /// The windows in front, once one has said so: with none, the sky rests where it is.
-    front: Option<BTreeSet<WindowId>>,
+    /// The windows in front, each by its own word: with none, the sky rests where it is.
+    front: BTreeSet<WindowId>,
     /// The clock when the last moving paint was asked.
     asked: Option<f64>,
     worker: Option<SyncSender<Shot>>,
@@ -111,7 +111,7 @@ pub fn front(win: &mut Win, on: bool, tx: &mut Tx) {
         let Ok(mut sky) = sky.try_borrow_mut() else {
             return;
         };
-        let front = sky.front.get_or_insert_default();
+        let front = &mut sky.front;
         if on {
             front.insert(window);
         } else {
@@ -168,7 +168,7 @@ pub fn tick(tx: &mut Tx) {
             sky.asked = None;
             return None;
         }
-        if sky.front.as_ref().is_some_and(BTreeSet::is_empty) {
+        if sky.front.is_empty() {
             return None;
         }
         let since = sky.asked.map_or(STEP, |asked| now - asked);
@@ -196,7 +196,12 @@ pub fn clear() {
         if let Ok(mut sky) = sky.try_borrow_mut()
             && sky.shown.is_some()
         {
-            *sky = Sky::default();
+            // The windows in front stay so: one says it only when that changes.
+            let front = std::mem::take(&mut sky.front);
+            *sky = Sky {
+                front,
+                ..Sky::default()
+            };
         }
     });
 }

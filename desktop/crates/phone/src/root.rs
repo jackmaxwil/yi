@@ -274,6 +274,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .fill(colour(hub.model.tokens.window))
         .on_secondary_press_local(yd_ui::menu::context::press)
         .on_paste(yd_ui::term::view::paste)
+        .on_window_focus(yd_ui::theme::wash::sky::front)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
         .children(lock::covered(win).then(|| {
             // Over the app, not in its place: the app under it keeps its focus.
