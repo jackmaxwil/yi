@@ -21,6 +21,8 @@ TRAILER_OK = re.compile(r"^(Opt-(Run|Delta|Lever|Cases)|Signed-off-by)$", re.I)
 # because a trailer nothing can resolve indexes nothing.
 PLAN_TRAILER = re.compile(r"^plan://[a-z0-9.-]+/[^\s]+$")
 GITHUB_COMMIT = re.compile(r"[0-9a-f]{40}")
+# What the GitHub import writes: the source commit, or the squash intake's head and two bases (scripts/intake/bridge.py).
+IMPORTED = ("github-commit", "github-head", "mirror-base", "forge-base")
 
 LIMIT = 72
 PREFIX = "Ratchet: "
@@ -75,9 +77,9 @@ def trailer_errors(trailers):
         key = key.strip()
         if not key or TRAILER_OK.match(key):
             continue
-        if key.lower() == "github-commit":
+        if key.lower() in IMPORTED:
             if not GITHUB_COMMIT.fullmatch(value.strip()):
-                errs.append(f"GitHub-Commit trailer {value.strip()!r} is not a full commit id")
+                errs.append(f"{key} trailer {value.strip()!r} is not a full commit id")
             continue
         if key.lower() == "plan":
             if not PLAN_TRAILER.match(value.strip()):
@@ -139,6 +141,8 @@ def selfcheck():
         "a doc beside a baseline": (mix_errors(1, [("M", b), ("M", "docs/FORGE.md")]), False),
         "a forge source trailer": (trailer_errors("GitHub-Commit: d9417b163c2d704763d347b1eecb066b79183a91"), False),
         "a malformed forge source trailer": (trailer_errors("GitHub-Commit: d941"), True),
+        "the squash intake's trailers": (trailer_errors("\x0b".join(f"{key}: {'a1' * 20}" for key in ("GitHub-Head", "Mirror-Base", "Forge-Base"))), False),
+        "a malformed intake trailer": (trailer_errors("Mirror-Base: main"), True),
         "the commit-msg hook on a 72-char subject": (hook_refuses("Add " + "x" * 68 + "\n\nbody\n"), False),
         "the commit-msg hook on a 73-char subject": (hook_refuses("Add " + "x" * 69 + "\n", "73 chars > 72"), True),
         "the commit-msg hook on a co-author trailer": (hook_refuses("Add a thing\n\nCo-authored-by: Claude <c@a.invalid>\n",
