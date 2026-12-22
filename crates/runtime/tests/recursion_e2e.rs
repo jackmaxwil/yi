@@ -3934,8 +3934,9 @@ fn wired_scripted(
         yi_permission::PermissionMode::Ask
     } else {
         match sandbox {
-            Some(_) => yi_permission::PermissionMode::Auto,
-            None => yi_permission::PermissionMode::Yolo,
+            // Yolo ignores the wall, so a walled run is judged by auto.
+            None if wall.is_empty() => yi_permission::PermissionMode::Yolo,
+            _ => yi_permission::PermissionMode::Auto,
         }
     };
     let broker = yi_runtime::PermissionBroker::new(
@@ -4273,8 +4274,8 @@ async fn a_gated_host_still_runs_an_allowed_check_and_holds_a_red_one() -> TestR
     Ok(())
 }
 
-/// Dies with a merge's check reaching the host past the gate: a sandboxed auto session only
-/// contains `rm -rf ..`, so it is refused before it runs and the lane is still there to merge.
+/// Dies with a merge's check reaching the host past the gate: auto denies the
+/// metadata address, so the check is refused before it runs and the lane is still there to merge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
     use yi_kernel::client::HostHandlers as _;
@@ -4314,7 +4315,7 @@ async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
     let mut registry = yi_runtime::HostRegistry::default();
     host.register(&mut registry);
     let marker = root.join("check-marker");
-    let check = format!("touch {}; rm -rf ..", marker.display());
+    let check = format!("touch {}; curl http://169.254.169.254/", marker.display());
     let mut merges = Vec::new();
     for asked in [
         json!({"target": "lane", "check": check}),

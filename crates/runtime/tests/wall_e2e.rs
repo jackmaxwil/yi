@@ -985,8 +985,8 @@ fn plant_own(
     Ok((planted, store, [own_spill, transcript]))
 }
 
-/// #1001: a walled session's bash call that leaves the sandbox (yolo here, as an approval, a
-/// rule or Linux sends one) met the wall only as command text, which named no spill root or
+/// #1001: a walled session's bash call that leaves the sandbox (none exists here, and an
+/// approval, a rule or Linux sends one out) met the wall only as command text, which named no spill root or
 /// store; it now reads its family's spill and its transcript, no other session's, by any spelling.
 #[tokio::test]
 async fn a_walled_call_outside_the_sandbox_reads_no_other_sessions_store() -> TestResult {
@@ -999,8 +999,8 @@ async fn a_walled_call_outside_the_sandbox_reads_no_other_sessions_store() -> Te
     let other = home.join(".yi/spills/author/0123.txt");
     let deep = project.join("a/b");
     std::fs::create_dir_all(&deep)?;
-    let yolo = yi_permission::PermissionMode::Yolo;
-    let (session, provider) = wired_child(&root, &project, juror_wall(&project), yolo, None);
+    let auto = yi_permission::PermissionMode::Auto;
+    let (session, provider) = wired_child(&root, &project, juror_wall(&project), auto, None);
     session.attach_store(store)?;
     let commands = [
         format!("cat {}", planted.author.display()),
@@ -1046,7 +1046,7 @@ async fn a_walled_call_outside_the_sandbox_reads_no_other_sessions_store() -> Te
     let id = stem.split_once('_').ok_or("no id in the name")?.1;
     let header = format!("\"id\":\"{id}\"");
     assert!(own.0.contains(&header), "own transcript: {}", own.0);
-    let open = wired_child(&root, &project, Wall::default(), yolo, None);
+    let open = wired_child(&root, &project, Wall::default(), auto, None);
     let calls = vec![("bash", args(&[("command", &commands[0])]))];
     let (text, _) = run_turns(&open.0, &open.1, calls)
         .await?
@@ -1069,8 +1069,8 @@ async fn a_cd_chain_past_the_host_checks_cap_is_refused_by_name() -> TestResult 
     unsafe { std::env::set_var("HOME", &home) };
     let project = root.join("project");
     let (_, store, _) = plant_own(&home, &project)?;
-    let yolo = yi_permission::PermissionMode::Yolo;
-    let (session, provider) = wired_child(&root, &project, juror_wall(&project), yolo, None);
+    let auto = yi_permission::PermissionMode::Auto;
+    let (session, provider) = wired_child(&root, &project, juror_wall(&project), auto, None);
     session.attach_store(store)?;
     let chain = |n: usize| {
         let cds: Vec<String> = ('a'..='z').take(n).map(|d| format!("cd {d}")).collect();
@@ -1113,8 +1113,8 @@ async fn a_walled_heartbeat_source_names_no_walled_path() -> TestResult {
     std::fs::write(project.join("secret/key.txt"), "WALLED KEY\n")?;
     let mut wall = juror_wall(&project);
     wall.deny_read.push(project.join("secret"));
-    let yolo = yi_permission::PermissionMode::Yolo;
-    let (session, _) = wired_child(&root, &project, wall, yolo, None);
+    let auto = yi_permission::PermissionMode::Auto;
+    let (session, _) = wired_child(&root, &project, wall, auto, None);
     session.attach_store(store)?;
     let heartbeats = session.heartbeat_service().ok_or("no heartbeats")?;
     heartbeats.bind_session("juror".to_owned());
@@ -1183,9 +1183,6 @@ async fn a_user_rule_stops_a_heartbeat_source_it_names() -> TestResult {
 
 /// #1001: with no Seatbelt (Linux) a walled session's kernel and its `bash()` jobs would run with
 /// no profile, so a cell would meet no wall at all; it never boots, and the cell says why.
-///
-/// Yolo: an uncontained Python cell is the permission layer's question in auto, and asking there
-/// stops the call before the wall can answer, hiding what this test defends.
 #[tokio::test]
 async fn a_walled_kernel_with_no_sandbox_never_boots() -> TestResult {
     if yi_tools::Sandbox::available() {
@@ -1197,8 +1194,8 @@ async fn a_walled_kernel_with_no_sandbox_never_boots() -> TestResult {
     unsafe { std::env::set_var("HOME", &home) };
     let project = root.join("project");
     std::fs::create_dir_all(&project)?;
-    let yolo = yi_permission::PermissionMode::Yolo;
-    let (session, provider) = wired_child(&root, &project, juror_wall(&project), yolo, None);
+    let auto = yi_permission::PermissionMode::Auto;
+    let (session, provider) = wired_child(&root, &project, juror_wall(&project), auto, None);
     let cell = vec![("ipython", args(&[("code", "print('cell ' + 'ran')")]))];
     let seen = run_turns(&session, &provider, cell).await?;
     let (text, is_error) = seen.first().ok_or("no cell")?;
