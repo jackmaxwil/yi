@@ -4,7 +4,9 @@ pub mod scenes;
 #[cfg(test)]
 mod tests;
 
-use rune::{Cursor, Cx, El, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
+use rune::{
+    Cursor, El, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
+};
 use yd_core::address::attach::AttachMsg;
 use yd_core::command::by_kind::{ELEMENT_DESIGN, ELEMENT_SOURCE};
 use yd_core::command::table::{Command, Route, Run, Target};
@@ -21,7 +23,7 @@ use yd_core::reduce::step::commands::PROMPT;
 use yd_core::row::Row;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::{TARGET, Tab, Tabs};
-use yd_ui::grid_view::view::{open_file, show_pane};
+use yd_ui::grid_view::view::{narrow, open_file, show_pane};
 use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::label::section;
@@ -34,6 +36,7 @@ use yd_ui::win::{Hub, Win, dispatch, field};
 
 use super::changes::{self, Change};
 use super::states::{PICKING, REFUSED, WORDS};
+use crate::compact;
 
 /// The feed the element and its changes are rows of: the page's own.
 pub const FEED: FeedId = yd_core::feed::WEB;
@@ -49,7 +52,7 @@ const COUNT: TextStyle = TextStyle {
 
 pub const DEF: PaneDef = PaneDef {
     kind: PaneKind::Design,
-    view,
+    view: |pane, _| values(pane),
     scenes: scenes::SCENES,
     commands: COMMANDS,
     settings: &[],
@@ -132,7 +135,15 @@ pub fn start(win: &mut Win) {
     set(win, |mode| (mode.on, mode.picking) = (true, !picked));
     let window = win.window;
     let kind = PaneKind::Design;
-    dispatch(win, Msg::Grid(GridMsg::Open { window, kind }));
+    // A narrow window has no room beside the page: Browser draws this pane under it.
+    if !is_narrow(win) {
+        dispatch(win, Msg::Grid(GridMsg::Open { window, kind }));
+    }
+}
+
+fn is_narrow(win: &Win) -> bool {
+    let hub = win.hub.try_borrow().ok();
+    hub.is_some_and(|hub| narrow::of(&hub, win.window).is_some())
 }
 
 /// The one tab, with the number of changes at the bar's right.
@@ -155,7 +166,10 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     match command {
         START | ELEMENT_DESIGN => {
             start(win);
-            show_pane(win, tx, PaneKind::Design);
+            match is_narrow(win) {
+                true => compact::show(win, tx, PaneKind::Web),
+                false => drop(show_pane(win, tx, PaneKind::Design)),
+            }
             true
         }
         STOP => {
@@ -166,7 +180,13 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
             set(win, |mode| (mode.on, mode.picking) = (true, true));
             true
         }
-        HAND => hand(win).is_some(),
+        HAND => {
+            let handed = hand(win).is_some();
+            if handed && is_narrow(win) {
+                compact::show(win, tx, PaneKind::Chat);
+            }
+            handed
+        }
         ELEMENT_SOURCE => drawn_at(win, tx, target).is_some(),
         _ => false,
     }
@@ -490,7 +510,10 @@ fn actions(tokens: &Tokens, key: &str, any: bool) -> El {
         .on_press_tx(run(RESET));
     let who = text("The agent writes them into the code.")
         .font(LABEL)
-        .color(colour(tokens.faint));
+        .color(colour(tokens.faint))
+        .grow(1.0)
+        .min_w(0.0)
+        .wrap();
     row()
         .key(format!("{key}.actions"))
         .w_full()
@@ -514,7 +537,8 @@ fn said(tokens: &Tokens, key: String, words: &str) -> El {
         .child(text(words).font(BODY).color(colour(ink)).wrap())
 }
 
-fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
+/// The picked element's values, or why there are none.
+pub fn values(pane: &PaneCx<'_>) -> El {
     let key = pane.key(PaneKind::Design);
     let tokens = pane.tokens();
     let table = pane.model().tables.get(FEED);
@@ -550,7 +574,10 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         row: element,
         mode,
     };
-    body.clip_rounded(0.0)
+    let scrolls = ScrollSpec {
+        stick_bottom: false,
+    };
+    body.scroll(scrolls)
         .child(header(pane, &key, element))
         .children(note)
         .child(section(tokens, "Layout", None, None).mt(4.0))

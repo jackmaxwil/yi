@@ -239,6 +239,23 @@ fn hand_to_agent_sends_one_prompt_with_the_list_and_two_attached_things() -> Che
     Ok(())
 }
 
+/// Dies with an agent told an element is "drawn at –", the dash of a page that names no file.
+#[test]
+fn an_element_whose_page_names_no_file_is_handed_over_without_one() -> Check {
+    let (rt, _) = draw("design/mockup", true)?;
+    let hub = rt.state.hub.try_borrow()?;
+    let mut changes = super::changes::list(hub.model.tables.get(FEED));
+    for change in &mut changes {
+        change.source = "–".to_owned();
+    }
+    let prompt = super::changes::prompt(&changes);
+    assert!(
+        prompt.contains("\ndiv.alert on localhost:5173/upload\n"),
+        "{prompt}"
+    );
+    Ok(())
+}
+
 #[test]
 fn hand_to_agent_with_nothing_changed_sends_nothing() -> Check {
     let (mut rt, sent) = draw("design/empty", true)?;
@@ -379,8 +396,8 @@ fn in_design_mode_a_press_picks_once_and_the_page_gets_no_other_input() -> Check
     click(&mut rt);
     assert_eq!(
         asked(&sent),
-        [format!("{} 200,400", AT.0)],
-        "in the picture's pixels"
+        [format!("{} 100,200", AT.0)],
+        "in the page's points"
     );
     assert!(!screened(&sent));
 
@@ -394,23 +411,15 @@ fn in_design_mode_a_press_picks_once_and_the_page_gets_no_other_input() -> Check
 #[test]
 fn the_fit_of_an_element_follows_the_picture_and_refuses_numbers_that_do_not_read() -> Check {
     let row = Row::new(ELEMENT)
-        .text("x", "32")
-        .text("y", "80")
-        .text("w", "1204")
-        .text("h", "60")
-        .text("ratio", "2");
-    let found = fit(&row, (1268, 1316), [634.0, 658.0]).ok_or("no fit")?;
+        .text("x", "16")
+        .text("y", "40")
+        .text("w", "602")
+        .text("h", "30");
+    let found = fit(&row, (634, 658), [634.0, 658.0]).ok_or("no fit")?;
     assert_eq!((found.rect, found.per), ([16.0, 40.0, 602.0, 30.0], 1.0));
-    let half = fit(&row, (1268, 1316), [317.0, 658.0]).ok_or("no fit")?;
+    let half = fit(&row, (634, 658), [317.0, 658.0]).ok_or("no fit")?;
     assert_eq!((half.rect[2], half.per), (301.0, 0.5));
-    assert_eq!(
-        fit(&row.clone().text("x", "NaN"), (1268, 1316), [634.0, 658.0]),
-        None
-    );
-    assert_eq!(
-        fit(&row.text("ratio", "0"), (1268, 1316), [634.0, 658.0]),
-        None
-    );
+    assert_eq!(fit(&row.text("x", "NaN"), (634, 658), [634.0, 658.0]), None);
     Ok(())
 }
 

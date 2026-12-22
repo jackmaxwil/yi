@@ -35,14 +35,18 @@ on the host is what ssh runs, and prints nothing of its own: its stdout is the d
   `/`) under that session's wall and the same permission decision as the model's `read`, which never asks a far client: a read that would ask is refused, naming why. Past 51,200 bytes the text ends in the
   model's `[…]` cut row, and `next` is the `offset` that reads on.
 - A client with no browser of its own on the host (a paired phone, or a Mac joined over ssh)
-  watches and drives a browser page that lives on the host: `_yi/page_open {sessionId, page, url | html, width?, height?, scale?}` starts it under
+  watches and drives a browser page that lives on the host: `_yi/page_open {sessionId, page, url | html, width?, height?, scale?, phone?}` starts it under
   the device's own number `page`; `_yi/page` notifications then carry `{seq, data}` (one frame in
   base64, a PNG, or a JPEG for a photograph page opened with `"jpeg": true`: read its first bytes), `{url}`, `{note}` or `{closed}`. Answer each frame with
   `_yi/page_input {sessionId, page, seen: seq}`: the host sends the next frame only once the frame
   it sent is seen, and keeps only the newest meanwhile (`dropped` counts the ones replaced), so
   nothing queues on a slow link. Input rides the same verb as `input`: `{kind: "tap", x, y}`,
   `scroll {x, y, dx, dy}`, `key {key}`, `text {text}`, `go {url}`, `back`, `forward`, `reload`,
-  `size {width, height, scale}`. A page is its device's by paired name: after a reconnect the same
+  `size {width, height, scale}`, and Design's question, `ask {id, args}`: `{op: "at", x, y}` picks the
+  element there, `{op: "set", p, v, a, b}` changes one of its styles on the page alone, `{op:
+  "reset"}` puts every change back, `{op: "field"}` says whether a text field has the keyboard, and `{answer: {id, result | error}}` comes back in a
+  notification. Sizes are the page's own points: a page at rest is sent once more at `scale` pixels
+  a point, and `phone: true` tells sites they are on an iPhone. A page is its device's by paired name: after a reconnect the same
   `page` number is the same page, and opening it again reuses it. While a page is on screen send
   `_yi/page_input` at least every few minutes (the phone sends one every 20 s, naming the last
   frame drawn): a page not heard from in ten minutes closes, one whose device disconnected closes

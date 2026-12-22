@@ -99,6 +99,10 @@ impl Page for Script {
         let said = format!("{:?} {} {code} {:?}", input.kind, input.key, input.text);
         self.say(said);
     }
+    fn ask(&mut self, args: &serde_json::Map<String, serde_json::Value>) -> u64 {
+        self.say(format!("ask {args:?}"));
+        0
+    }
 }
 
 fn run(
@@ -123,6 +127,8 @@ fn settle(until: impl Fn() -> bool) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Dies with a page blurred on an iPhone, whose pane is 1,200 of the display's pixels across, or
+/// one so wide that it is drawn under the two pixels a point a sharp Mac display needs.
 #[test]
 fn the_source_sends_the_browser_back_reload_and_resize() -> Result<(), Box<dyn Error>> {
     let script = Script::default();
@@ -139,11 +145,11 @@ fn the_source_sends_the_browser_back_reload_and_resize() -> Result<(), Box<dyn E
                 .ok();
             Ok::<_, Missing>(page.clone())
         };
-        let show = move |frame: Vec<u8>| {
+        let show = move |frame: Vec<u8>, _| {
             into.lock().map(|mut s| s.push(frame)).ok();
             Ok(())
         };
-        serve(launch, show, sender.feed(FEED), rx)
+        serve(launch, show, || 1_200, sender.feed(FEED), rx)
     });
     cmds.send(SourceCmd::Resize {
         cols: 400,
@@ -168,7 +174,7 @@ fn the_source_sends_the_browser_back_reload_and_resize() -> Result<(), Box<dyn E
     source.join().map_err(|_| "the source died")??;
     assert_eq!(
         launched.lock().map(|l| l.clone()).unwrap_or_default(),
-        ["http://localhost:5173/upload 400x300@2"]
+        ["http://localhost:5173/upload 400x300@3"]
     );
     assert_eq!(
         calls(),
@@ -207,7 +213,59 @@ fn header(width: u32, height: u32) -> String {
     base64::engine::general_purpose::STANDARD.encode(png)
 }
 
-/// The page is 400 by 300 CSS pixels and its picture twice that, as a Mac's own density.
+/// Incident: a phone's keyboard halved the page and the design box stayed where the element was.
+/// One question at a time, then one more: an engine answers a new size with the layout before it.
+#[test]
+fn a_page_drawn_again_is_asked_where_its_picked_element_went() -> Result<(), Box<dyn Error>> {
+    let script = Script::default();
+    let (sender, _inbox) = inbox(|| {});
+    let (cmds, rx) = mpsc::channel();
+    let page = script.clone();
+    let source = std::thread::spawn(move || {
+        let launch = move |_: &str, _: (u32, u32), _: u32| Ok::<_, Missing>(page.clone());
+        serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)
+    });
+    let sized = |rows| SourceCmd::Resize { cols: 360, rows };
+    let feed = |update| {
+        script.fed.lock().map_err(|_| "poisoned")?.push_back(update);
+        settle(|| script.fed.lock().is_ok_and(|fed| fed.is_empty()))
+    };
+    let calls = || script.calls.lock().map(|c| c.clone()).unwrap_or_default();
+    cmds.send(sized(700))?;
+    let cmds = run(cmds, web::OPEN, Some("localhost:5173"));
+    feed(Update::Frame(header(360, 700)))?;
+    let cmds = run(cmds, yd_core::command::tools::design::AT, Some("20,70"));
+    settle(|| !calls().is_empty())?;
+    let look =
+        serde_json::json!({"result": {"value": {"name": "button#buy", "now": {}, "was": {}}}});
+    feed(Update::Answer(0, Ok(look.clone())))?;
+    cmds.send(sized(172))?;
+    settle(|| calls().iter().any(|call| call.starts_with("resize")))?;
+    for _ in 0..3 {
+        feed(Update::Frame(header(360, 200)))?;
+    }
+    let looks = || calls().iter().filter(|call| call.contains("look")).count();
+    settle(|| looks() > 0)?;
+    assert_eq!(looks(), 1, "asked again before it was answered");
+    feed(Update::Answer(0, Ok(look)))?;
+    settle(|| looks() == 2)?;
+    let (phase, x, y) = (yd_core::feed::Pointer::Press, 100, 150);
+    cmds.send(SourceCmd::Screen(ScreenInput::Pointer { phase, x, y }))?;
+    settle(|| calls().iter().any(|call| call.starts_with("MousePressed")))?;
+    drop(cmds);
+    source.join().map_err(|_| "the source died")??;
+    assert_eq!(looks(), 2, "asked about a page that had not moved since");
+    let calls = calls();
+    let pressed = calls.iter().find(|call| call.starts_with("MousePressed"));
+    assert!(
+        pressed.is_some_and(|call| call.contains(" 100,150 ")),
+        "{calls:?}"
+    );
+    Ok(())
+}
+
+/// Dies with a tap off its place when a frame comes sharper than the last: the picture is twice
+/// the page's 400 by 300 points, and a point of the page stays that point.
 #[test]
 fn a_press_a_wheel_and_a_named_key_reach_the_page_at_its_own_points() -> Result<(), Box<dyn Error>>
 {
@@ -217,7 +275,7 @@ fn a_press_a_wheel_and_a_named_key_reach_the_page_at_its_own_points() -> Result<
     let page = script.clone();
     let source = std::thread::spawn(move || {
         let launch = move |_: &str, _: (u32, u32), _: u32| Ok::<_, Missing>(page.clone());
-        serve(launch, |_: Vec<u8>| Ok(()), sender.feed(FEED), rx)
+        serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)
     });
     cmds.send(SourceCmd::Resize {
         cols: 400,
@@ -229,8 +287,8 @@ fn a_press_a_wheel_and_a_named_key_reach_the_page_at_its_own_points() -> Result<
     settle(|| script.fed.lock().is_ok_and(|fed| fed.is_empty()))?;
     let at = |phase| ScreenInput::Pointer {
         phase,
-        x: 400,
-        y: 300,
+        x: 200,
+        y: 150,
     };
     for input in [
         at(Pointer::Press),
@@ -242,7 +300,7 @@ fn a_press_a_wheel_and_a_named_key_reach_the_page_at_its_own_points() -> Result<
         cmds.send(SourceCmd::Screen(input))?;
     }
     let calls = || script.calls.lock().map(|c| c.clone()).unwrap_or_default();
-    settle(|| calls().len() >= 6)?;
+    settle(|| calls().len() >= 7)?;
     drop(cmds);
     source.join().map_err(|_| "the source died")??;
     assert_eq!(
@@ -250,6 +308,7 @@ fn a_press_a_wheel_and_a_named_key_reach_the_page_at_its_own_points() -> Result<
         [
             "MousePressed 200,150 (1, 1) 0,0",
             "MouseReleased 200,150 (0, 1) 0,0",
+            "ask {\"op\": String(\"field\")}",
             "MouseWheel 200,150 (0, 0) 0,30",
             "KeyDown Enter 13 Some(\"\\r\")",
             "KeyUp Enter 13 None",
@@ -301,7 +360,7 @@ fn a_missing_chrome_is_a_status_with_where_it_looked() -> Result<(), Box<dyn Err
     let (cmds, rx) = mpsc::channel();
     let source = std::thread::spawn(move || {
         let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
-        serve(launch, |_: Vec<u8>| Ok(()), sender.feed(FEED), rx)
+        serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)
     });
     drop(run(cmds, web::OPEN, Some("http://localhost:1/")));
     source.join().map_err(|_| "the source died")??;
@@ -341,7 +400,7 @@ fn a_shim_that_refuses_says_why_in_the_pane_not_that_the_pipe_closed() -> Result
     let (cmds, rx) = mpsc::channel();
     let source = std::thread::spawn(move || {
         let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
-        serve(launch, |_: Vec<u8>| Ok(()), sender.feed(FEED), rx)
+        serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)
     });
     drop(run(cmds, web::OPEN, Some("http://localhost:1/")));
     source.join().map_err(|_| "the source died")??;
@@ -410,7 +469,7 @@ fn the_child_is_stopped_when_the_source_ends() -> Result<(), Box<dyn Error>> {
     let (cmds, rx) = mpsc::channel();
     let source = std::thread::spawn(move || {
         let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
-        serve(launch, |_: Vec<u8>| Ok(()), sender.feed(FEED), rx)
+        serve(launch, |_, _| Ok(()), || 0, sender.feed(FEED), rx)
     });
     let cmds = run(cmds, web::OPEN, Some("http://localhost:1/"));
     settle(|| std::fs::read_to_string(&pid_file).is_ok_and(|p| p.ends_with('\n')))?;
@@ -449,11 +508,11 @@ fn real_chrome_shows_a_local_page_on_the_screen() -> Result<(), Box<dyn Error>> 
     let into = shown.clone();
     let source = std::thread::spawn(move || {
         let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
-        let show = move |png: Vec<u8>| {
+        let show = move |png: Vec<u8>, _| {
             into.lock().map(|mut s| *s = sides(&png)).ok();
             Ok(())
         };
-        serve(launch, show, sender.feed(FEED), rx)
+        serve(launch, show, || 400, sender.feed(FEED), rx)
     });
     cmds.send(SourceCmd::Resize {
         cols: 200,
@@ -461,25 +520,10 @@ fn real_chrome_shows_a_local_page_on_the_screen() -> Result<(), Box<dyn Error>> 
     })?;
     let url = format!("file://{}", page.display());
     let cmds = run(cmds, web::OPEN, Some(&url));
-    // Incident: headless Chrome's screencast came at the CSS size, whatever the scale asked.
-    let seen = settle(|| shown.lock().is_ok_and(|s| *s == Some((200, 120))));
+    // Shown across 400 pixels of glass, a page of 200 points ends twice as sharp as its points.
+    let seen = settle(|| shown.lock().is_ok_and(|s| *s == Some((400, 240))));
     drop(cmds);
     source.join().map_err(|_| "the source died")??;
-    seen.map_err(|_| format!("no 200 by 120 frame; last {:?}", shown.lock().ok()))?;
+    seen.map_err(|_| format!("no 400 by 240 frame; last {:?}", shown.lock().ok()))?;
     Ok(())
-}
-
-/// Dies with a tap on a JPEG frame landing at the wrong place on the page: the pointer's ratio
-/// is read from the frame's own size, a JPEG's as a PNG's.
-#[test]
-fn a_jpeg_frames_size_is_read_as_a_pngs_is() {
-    let photo = include_bytes!("../../../ui/src/screen/surface/photo.jpg");
-    assert_eq!(super::sides(photo), Some((390, 700)));
-    let page = include_bytes!("../../../ui/src/screen/surface/page.png");
-    assert_eq!(super::sides(page), Some((400, 240)));
-    assert_eq!(
-        super::sides(&photo[..20]),
-        None,
-        "a JPEG cut before its frame segment"
-    );
 }

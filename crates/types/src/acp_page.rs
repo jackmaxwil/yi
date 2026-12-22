@@ -14,6 +14,10 @@ pub const PAGE_VERBS: [&str; 3] = [PAGE_OPEN_METHOD, PAGE_INPUT_METHOD, PAGE_CLO
 pub const PAGE_METHOD: &str = "_yi/page";
 /// The largest `html` body `_yi/page_open` carries, in bytes: the host refuses one byte more.
 pub const MAX_HTML: usize = 1 << 20;
+/// The most characters of an element's own text, and of its HTML, that an answer to
+/// [`PageInput::Ask`] carries.
+pub const ELEMENT_WORDS: usize = 512;
+pub const ELEMENT_HTML: usize = 2_000;
 
 /// `_yi/page_open` params: `page` is the device's own number, `url` an http(s) address or `html`
 /// a body the host serves. `peer` is the daemon's stamp, the paired name, never the sender's.
@@ -40,6 +44,9 @@ pub struct AcpPageOpenParams {
     /// True when the client reads a JPEG frame; unset, every frame is a PNG whatever its size.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jpeg: bool,
+    /// True when the page is shown on a phone: sites are told so, and serve their phone layout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -102,9 +109,29 @@ pub enum PageInput {
         height: u32,
         scale: u32,
     },
+    /// Design mode's question: `args` is data for the host's own script, never script itself.
+    /// The answer comes back under `id` as [`AcpPageNote::answer`].
+    Ask {
+        id: u64,
+        #[serde(default)]
+        args: Map<String, Value>,
+    },
     /// A kind a newer client sent; the host refuses it by name.
     #[serde(other)]
     Other,
+}
+
+/// The answer to one [`PageInput::Ask`]: what the page engine evaluated, or why it did not.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageAnswer {
+    pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// A `_yi/page` notification. `data` is one frame in base64, PNG or JPEG, numbered by `seq`; `after`
@@ -129,6 +156,8 @@ pub struct AcpPageNote {
     /// A navigation that failed or an error the page's own script threw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<PageAnswer>,
     /// Why the page is gone; nothing follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<String>,
