@@ -149,6 +149,8 @@ pub enum Asked {
     Options(ThreadId),
     Pin(ThreadId),
     Seen(ThreadId),
+    /// The recap of what happened since the thread's last user message: `_yi/recap`.
+    Recap(ThreadId),
     Fork(ThreadId),
     Rewind(ThreadId),
     Slash(ThreadId),
@@ -245,6 +247,7 @@ impl Asked {
             (request::SET_OPTION, Some(thread)) => Self::Options(thread),
             (request::PIN, Some(thread)) => Self::Pin(thread),
             (request::SEEN, Some(thread)) => Self::Seen(thread),
+            (request::RECAP, Some(thread)) => Self::Recap(thread),
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
@@ -313,6 +316,7 @@ impl Wire {
             | Asked::Prompt { .. }
             | Asked::Options(_)
             | Asked::Pin(_)
+            | Asked::Recap(_)
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Slash(_)

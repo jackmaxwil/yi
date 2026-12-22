@@ -180,6 +180,26 @@ async fn a_cron_tick_creates_one_todo_with_its_intent_and_wakes_an_idle_session(
     Ok(())
 }
 
+/// Dies with a tick queueing its wake on a session whose queue the next worker already has: that
+/// wake was lost with the old worker, and its job had been marked run.
+#[tokio::test]
+async fn a_tick_due_on_a_paused_idle_session_stays_owed() -> TestResult {
+    let (session, todos) = clock_session("tick handled")?;
+    let deliver = session.heartbeat_deliverer();
+    let job = heartbeat_job("hb-paused", 10_000, yi_session::now_ms());
+    let firing = Firing::at(job.next_run_at.unwrap_or(0));
+    session.pause_wakes(true);
+    let held = deliver(&job, &firing);
+    assert_eq!(held, Ok(RunOutcome::Deferred));
+    assert_eq!(
+        (session.pending_count(), todos.list().items().count()),
+        (0, 0)
+    );
+    session.pause_wakes(false);
+    assert_eq!(deliver(&job, &firing), Ok(RunOutcome::Ran));
+    Ok(())
+}
+
 /// Incident shape: `compact_now` summarizes while idle, a due steer heartbeat started a run,
 /// and the summarized history then overwrote the turn it had added.
 #[tokio::test]

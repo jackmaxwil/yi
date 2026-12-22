@@ -769,7 +769,7 @@ pub struct AcpWorkerReplaceParams {
     )]
     pub binary: Option<String>,
     /// The whole-server form only: a kernel variable its snapshot cannot hold stops blocking, and
-    /// is lost when its worker retires.
+    /// is lost when its worker retires. Consent follows retries of this image only, never unread input.
     #[serde(
         rename = "acceptKernelLoss",
         default,
@@ -834,7 +834,7 @@ pub struct AcpServerReplaceResult {
     pub extra: Map<String, Value>,
 }
 
-/// A server upgrade held until these blockers clear, after which it runs by itself: the error
+/// A server upgrade queued until these blockers clear: the error
 /// `data` of a held `_yi/worker_replace`, and `_meta.yi.upgrade` of `initialize`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpUpgradeWaiting {
@@ -920,6 +920,9 @@ pub struct AcpHostReleaseParams {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// The composer's chosen rewrite length, set live on the session and saved as the config default.
+pub const REWRITE_LENGTH_METHOD: &str = "_yi/rewrite_length";
 
 /// A far client's read of one address, served by the resolver the agent's own `read` uses.
 pub const READ_METHOD: &str = "_yi/read";

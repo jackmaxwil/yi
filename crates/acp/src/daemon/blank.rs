@@ -29,7 +29,14 @@ pub(crate) struct Seen {
 }
 
 impl Supervisor {
-    pub(super) fn listed(&mut self) -> AcpDaemonSessionList {
+    pub(super) fn send_list(&mut self, client: u64, id: Option<Value>) {
+        if let Some(id) = id {
+            let list = crate::method::daemon_session_list(self.listed());
+            self.send_client(client, super::result_frame(id, list));
+        }
+    }
+
+    fn listed(&mut self) -> AcpDaemonSessionList {
         let mut list = crate::method::daemon_listed(&self.sessions);
         let dir = &self.options.session_dir;
         list.sessions.retain(|row| {

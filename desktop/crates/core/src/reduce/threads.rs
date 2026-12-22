@@ -130,8 +130,10 @@ pub struct Thread {
     /// The store offset its own replays reached: a resume from it sends only entries after
     /// them. Entries committed live since may come again, and are taken once.
     pub cursor: u64,
-    /// The length its composer's rewrite control starts at; none without a rewriter model.
+    /// The length its composer's rewrite control holds; none without a rewriter model.
     pub rewriter: Option<RewriteLength>,
+    /// The composer's improve control is off on this thread; a pick of a length clears it.
+    pub rewrite_off: bool,
     /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
     pub suggester: bool,
     pub suggestion: Suggestion,
@@ -207,6 +209,7 @@ impl Thread {
             sync: Sync::default(),
             cursor: 0,
             rewriter: None,
+            rewrite_off: false,
             suggester: false,
             suggestion: Suggestion::default(),
             rewritten: None,
@@ -216,6 +219,12 @@ impl Thread {
     /// `yi://thread/<id>`: what a command aimed at this thread is given.
     pub fn address(&self) -> Result<Address, AddressError> {
         Address::new(Kind::Thread, self.id.as_str())
+    }
+
+    /// What the composer's improve control shows: none without a rewriter model, `None` when off.
+    pub fn rewrite_position(&self) -> Option<Option<RewriteLength>> {
+        let length = self.rewriter?;
+        Some((!self.rewrite_off).then_some(length))
     }
 
     /// The git branch Yi gives the thread when it works in a checkout of its own.

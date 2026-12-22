@@ -196,6 +196,7 @@ async fn an_anthropic_retry_over_tool_blocks_is_one_cold_text_request()
     model.id = "claude-haiku-4-5".into();
     model.api = "anthropic-messages".into();
     model.provider = "anthropic".into();
+    model.base_url = "http://anthropic.invalid".into();
     let setup = Setup {
         provider: Some(crate::upstream::stream(&model, port, false)?),
         model: Some(model),
@@ -244,6 +245,7 @@ async fn a_follow_up_restores_tools_and_gets_its_own_repair()
     model.id = "claude-haiku-4-5".into();
     model.api = "anthropic-messages".into();
     model.provider = "anthropic".into();
+    model.base_url = "http://anthropic.invalid".into();
     let setup = Setup {
         provider: Some(crate::upstream::stream(&model, port, false)?),
         model: Some(model),

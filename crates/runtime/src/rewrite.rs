@@ -2,7 +2,7 @@
 //! host puts the typed words under the rewrite, so no model is trusted to quote them.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yi_loop::interrupt::InterruptSignal;
@@ -44,19 +44,19 @@ fn rules(length: RewriteLength) -> (String, &'static str) {
                 "- Add no instruction, constraint, scope, exclusion or step the person did not state. No \"do not\" lines of your own. No {OWN_WAY}"
             ),
             "- Say what done looks like when the draft implies it, in the person's terms.
-- Length: about the draft's length, at most three times it. A draft that is already a clear instruction comes back with its typos fixed and nothing else.",
+- Length: short. Write the request out as one complete, self-contained instruction, longer than the draft, at most five times it and up to about 80 words. State what the person asked for and what done looks like; never return the draft with only its typos fixed.",
         ),
         RewriteLength::Medium => (
             format!(
                 "{wider} You may add what done looks like and what to report back, in the person's terms."
             ),
-            "- Length: medium. A few lines to one short paragraph, whatever the draft's size: the goal in one line, what the person asked for, what done looks like, and what to report back. Stop there.",
+            "- Length: medium. Two to four short paragraphs, whatever the draft's size, up to about 180 words: the goal in one line, what the person asked for with each part spelled out, what done looks like, and what to report back. Stop there.",
         ),
         RewriteLength::Long => (
             format!(
                 "{wider} You may spell out what the draft implies: what each part of the request means so it can be checked, what done looks like, and what to hand back."
             ),
-            "- Length: long. As much as the task deserves, up to about 250 words. Use the guidance's shape where it fits: the mission in one line, the person's request in their own terms, what each part means so it can be checked, what done looks like, and what to hand back item by item. A trivial request still gets only what it can carry.",
+            "- Length: long. As much as the task deserves, up to about 450 words. Use the guidance's shape where it fits: the mission in one line, the person's request in their own terms, what each part means so it can be checked, what done looks like, and what to hand back item by item, with each part spelled out in a sentence or two. Even a trivial request gets a complete restatement, what done looks like, and what to report back.",
         ),
     }
 }
@@ -131,7 +131,7 @@ pub struct Rewriter {
     model: Model,
     effort: Effort,
     skill: Option<String>,
-    start: RewriteLength,
+    length: Mutex<RewriteLength>,
     cwd: PathBuf,
     home: PathBuf,
 }
@@ -149,14 +149,24 @@ impl Rewriter {
             model,
             effort,
             skill,
-            start,
+            length: Mutex::new(start),
             cwd,
             home,
         }
     }
 
-    pub fn start(&self) -> RewriteLength {
-        self.start
+    pub fn length(&self) -> RewriteLength {
+        match self.length.lock() {
+            Ok(length) => *length,
+            Err(poison) => *poison.into_inner(),
+        }
+    }
+
+    pub fn set_length(&self, length: RewriteLength) {
+        match self.length.lock() {
+            Ok(mut held) => *held = length,
+            Err(poison) => *poison.into_inner() = length,
+        }
     }
 
     /// The named skill's body, read on every rewrite so an edit to it applies at once.
@@ -242,6 +252,12 @@ impl crate::session::AgentSession {
             .and_then(|slot| slot.clone())
     }
 
+    pub fn set_rewrite_length(&self, length: RewriteLength) -> Result<(), String> {
+        let rewriter = (self.rewriter()).ok_or("no rewriter model is configured")?;
+        rewriter.set_length(length);
+        Ok(())
+    }
+
     pub async fn rewrite_draft(
         &self,
         length: RewriteLength,
@@ -264,6 +280,19 @@ impl crate::session::AgentSession {
     }
 }
 
+/// Sets the live session's rewrite length and saves it as the config default for later sessions.
+pub fn remember_length(
+    session: &crate::session::AgentSession,
+    home: &Path,
+    length: RewriteLength,
+) -> Result<(), String> {
+    if session.rewriter().is_none() {
+        return Err("no rewriter model is configured".to_owned());
+    }
+    let value = serde_json::to_value(length).map_err(|error| error.to_string())?;
+    crate::settings::save(home, "rewrite.length", value)?;
+    session.set_rewrite_length(length)
+}
 #[cfg(test)]
 mod tests {
     use super::{MESSAGE_CHARS, excerpt, request, system_prompt, with_original};
@@ -275,12 +304,16 @@ mod tests {
     #[test]
     fn a_length_changes_what_may_be_added_and_how_long_and_nothing_else() {
         let short = system_prompt(RewriteLength::Short, None);
+        let medium = system_prompt(RewriteLength::Medium, None);
         let long = system_prompt(RewriteLength::Long, None);
-        assert!(short.contains("at most three times it"));
+        assert!(short.contains("at most five times it"));
+        assert!(short.contains("up to about 80 words"));
+        assert!(medium.contains("up to about 180 words"));
+        assert!(long.contains("up to about 450 words"));
         assert!(short.contains("Add no instruction, constraint, scope, exclusion or step"));
-        assert!(long.contains("up to about 250 words"));
         assert!(long.contains("You may spell out what the draft implies"));
-        assert!(!long.contains("at most three times it"));
+        assert!(!long.contains("at most five times it"));
+        assert!(!short.contains("up to about 450 words"));
         let shared = |prompt: &str| {
             (prompt.lines())
                 .filter(|line| !line.contains("Length") && !line.contains("Add no"))

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use yi_runtime::schedule::watcher;
 use yi_runtime::schedule::{JobStore, jobs_path, schedules_root};
-use yi_types::schedule::Job;
+use yi_types::schedule::{Job, JobStatus};
 
 const USAGE: &str =
     "usage: yi watch [list | show <id> | check <id> | cancel <id>] [--json] [--session <id>]";
@@ -37,6 +37,18 @@ fn all_watchers(session_dir: &Path, session_filter: Option<&str>) -> Vec<(PathBu
     }
     out.sort_by_key(|(_, job)| std::cmp::Reverse(job.created_at));
     out
+}
+
+/// Active watchers of every session, with the session id each one belongs to.
+pub(crate) fn active_watchers(session_dir: &Path) -> Vec<(String, Job)> {
+    all_watchers(session_dir, None)
+        .into_iter()
+        .filter(|(_, job)| job.status == JobStatus::Active)
+        .filter_map(|(path, job)| {
+            let session = path.parent()?.file_name()?.to_str()?.to_owned();
+            Some((session, job))
+        })
+        .collect()
 }
 
 fn print_json(res: serde_json::Result<String>) -> i32 {

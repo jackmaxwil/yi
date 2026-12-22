@@ -23,6 +23,10 @@ impl Deadline {
         }
     }
 
+    pub(crate) fn ends(self) -> Option<Instant> {
+        self.started.checked_add(self.total)
+    }
+
     pub(super) fn passed(self, margin: Duration) -> bool {
         self.started.elapsed().saturating_add(margin) >= self.total
     }
