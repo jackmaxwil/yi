@@ -50,10 +50,10 @@ impl AcpState {
         self.emit_start_notices(&session_id, params);
         let mut result = self.session_result(&session_id);
         if let Some(defaults) = defaults {
-            result.config_options = crate::options_for(
+            result.config_options = crate::update::options_for(
                 &defaults.model,
                 defaults.model.clamp_effort(defaults.effort),
-                crate::mode_value(Some(defaults.mode)),
+                crate::update::mode_value(Some(defaults.mode)),
             );
         }
         Ok(json!(result))

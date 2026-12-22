@@ -8,6 +8,7 @@ use rune::{
     Align, Cursor, Cx, El, FileDialogOptions, PopupItem, PopupMenu, TextCase, TextEdit, TextStyle,
     Tx, col, el, row, text, text_input,
 };
+use rune_kit::{Menu, MenuItem, Placement};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::CHANGES;
@@ -22,11 +23,12 @@ use yd_core::settings::schema::SettingValue;
 use yd_core::settings::store::{PROJECTS, SettingsMsg};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
+use yd_ui::chrome::tabs::FOLDER;
 use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
-use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour};
-use yd_ui::theme::scale::{HIT, LINE_SOFT, SOFT};
+use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour, kit};
+use yd_ui::theme::scale::{HIT, LINE_SOFT, SOFT, zoom};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
@@ -176,6 +178,26 @@ fn chip(tokens: &Tokens, words: &str, menu: bool) -> El {
     } else {
         chip
     }
+}
+
+/// A phone's project chip: a capsule with a folder, the name and a chevron.
+fn capsule(tokens: &Tokens, words: &str) -> El {
+    row()
+        .h(HIT.of(tokens).min(32.0))
+        .px(12.0)
+        .gap(6.0)
+        .center_y()
+        .radius(16.0)
+        .fill(colour(tokens.raised))
+        .cursor(Cursor::Pointer)
+        .child(glyph(&FOLDER, 13.0, tokens.dim))
+        .child(
+            text(words.to_owned())
+                .font(CHIP)
+                .color(colour(tokens.fg))
+                .truncate(),
+        )
+        .child(glyph(&DOWN, 10.0, tokens.dim))
 }
 
 fn section(tokens: &Tokens, words: &str) -> El {
@@ -379,11 +401,16 @@ pub fn choose_folder(win: &mut Win, tx: &mut Tx) {
     });
 }
 
-/// The project menu under the chip: the recent folders, then the chooser.
+/// The project menu under the chip: the recent folders, then the chooser. A phone draws its
+/// own ([`folders`]); the Mac's is the system's.
 fn projects(win: &mut Win, tx: &mut Tx) {
     let Ok(hub) = win.hub.try_borrow() else {
         return;
     };
+    if yd_ui::grid_view::view::narrow::of(&hub, win.window).is_some() {
+        drop(hub);
+        return set_folders(win, true);
+    }
     let current = folder(&hub, win.window);
     let recent = recent(&hub);
     let far = elsewhere(&hub.model).map(str::to_owned);
@@ -413,6 +440,98 @@ fn projects(win: &mut Win, tx: &mut Tx) {
             None => {}
         },
     );
+}
+
+/// The phone's folder menu, keyed so its anchor is `{FOLDERS}-trigger`.
+pub const FOLDERS: &str = "new-chat.folders";
+/// The recent folders a phone's menu lists before More….
+const SHOWN: usize = 6;
+
+/// Whether a phone's folder menu is open.
+#[derive(Default)]
+struct Folders(bool);
+
+fn set_folders(win: &Win, on: bool) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(open) = hub.panes.get_mut::<Folders>(None)
+    {
+        open.0 = on;
+    }
+}
+
+/// Another folder: typed on a far host, the chooser on this Mac.
+fn other(win: &mut Win, tx: &mut Tx) {
+    set_folders(win, false);
+    if far_host(win) {
+        typing(win, tx);
+    } else {
+        choose_folder(win, tx);
+    }
+}
+
+/// Where a folder sits, as the dim line under its name.
+fn parent(folder: &str) -> String {
+    let up = Path::new(folder)
+        .parent()
+        .map(Path::display)
+        .map(|p| p.to_string());
+    tilde(&up.unwrap_or_default())
+}
+
+/// `path` with its home spelled `~`. The home is the host's, not this device's, so any
+/// `/Users/<name>` or `/home/<name>` reads as `~`.
+pub fn tilde(path: &str) -> String {
+    let mut parts = path.splitn(4, '/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("Users" | "home"), Some(_), None) => "~".to_owned(),
+        (Some(""), Some("Users" | "home"), Some(_), Some(rest)) => format!("~/{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// A phone's folder menu, as an iOS menu is: the recent folders over where each sits, the
+/// current one checked, More… past six, then another folder. It is as wide as its longest row.
+pub fn folders(win: &Win, hub: &Hub, layer: &mut Vec<El>) {
+    if !hub.panes.get::<Folders>(None).is_some_and(|open| open.0) {
+        return;
+    }
+    let current = folder(hub, win.window);
+    let recent = recent(hub);
+    let last = match elsewhere(&hub.model) {
+        Some(host) => format!("Other folder on {host}…"),
+        None => "Other folder…".to_owned(),
+    };
+    let mut menu = Menu::new(FOLDERS)
+        .label("Project folder")
+        .open(true)
+        .placement(Placement::Bottom)
+        .min_width(160.0)
+        .max_width(240.0)
+        .boundary(yd_ui::menu::popup::SAFE)
+        .on_close(|win: &mut Win| set_folders(win, false));
+    for each in recent.iter().take(SHOWN) {
+        let picked = each.clone();
+        let item = MenuItem::new(name(each))
+            .key(format!("{FOLDERS}.{}", name(each)))
+            .icon(&FOLDER)
+            .description(parent(each))
+            .checked(current.as_ref() == Some(each))
+            .on_select_tx(move |win: &mut Win, tx: &mut Tx| {
+                set_folders(win, false);
+                pick(win, tx, picked.clone());
+            });
+        menu = menu.item(item);
+    }
+    if recent.len() > SHOWN {
+        let more = MenuItem::new("More…").key(format!("{FOLDERS}.more"));
+        menu = menu.item(more.on_select_tx(other));
+    }
+    if !recent.is_empty() {
+        menu = menu.separator();
+    }
+    let last = MenuItem::new(last).key(format!("{FOLDERS}.other"));
+    menu.item(last.on_select_tx(other))
+        .build_overlay(&kit(&hub.model.tokens), layer);
 }
 
 /// The field a far host's folder is typed in, by the key it is drawn with and the name Rune keeps
@@ -568,7 +687,7 @@ pub fn page(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
 }
 
 /// The page below the window's top bar: the greeting, the box, the project and the cards.
-pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
+pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let tokens = &hub.model.tokens;
     let model = &hub.model;
     let pane = PaneCx {
@@ -581,11 +700,19 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
     let project = name(&folder).to_owned();
     let shown = yd_ui::shown::thread(hub, win.window);
     let fresh = model.wire.fresh();
-    // A phone's window: the pane's box, which fits its width, a hint of one line, and a
-    // greeting a title's size.
-    let narrow = yd_ui::grid_view::view::narrow::of(hub, win.window).is_some();
+    // A phone's window: the pane's box, which fits its width, blank as an iOS message field is,
+    // and a greeting a title's size.
+    let kept = yd_ui::grid_view::view::narrow::of(hub, win.window);
+    let narrow = kept.is_some();
+    // A scene poses its own insets, as the narrow view reads them.
+    let posed = kept.and_then(|one| one.insets);
+    let ([over, _, under, _], keyboard) =
+        posed.unwrap_or_else(|| (cx.safe_area(), cx.keyboard_inset()));
+    // Invariant: the window's size is in the view's zoomed points, its insets in the window's.
+    let left = cx.window_size().1 - (over + under.max(keyboard)) / zoom(tokens);
+    let room = if narrow { left } else { 0.0 };
     let (form, hint, greeting) = match narrow {
-        true => (Form::Pane, "Describe it, or paste an error", PHONE_GREETING),
+        true => (Form::Pane, "", PHONE_GREETING),
         false => (Form::Reading { gap: 22.0 }, HINT, READ_GREETING),
     };
     let composer = Composer {
@@ -605,8 +732,11 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         search: None,
         unattached: None,
         form,
+        room,
         send: Send::New(folder.clone()),
     };
+    // A phone's draft takes the greeting's room, so a long one grows clear of the keyboard.
+    let typed = narrow && drawn(&pane).is_some_and(|draft| !draft.text.is_empty());
     let findings = model.tables.get(FINDINGS).map_or(0, |t| t.len());
     // A far host's folders are typed: the field stands where the chip cannot, and beside it once
     // "Another folder" asked for it.
@@ -619,11 +749,16 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .justify_center()
         .gap(6.0)
         .children((!project.is_empty()).then(|| {
-            chip(tokens, &project, true)
+            let chip = match narrow {
+                true => capsule(tokens, &project),
+                false => chip(tokens, &project, true),
+            };
+            let chip = chip
                 .key(PROJECT)
                 .label(format!("Project: {project}"))
                 .help(folder.clone())
-                .on_press_tx(projects)
+                .on_press_tx(projects);
+            el().key(format!("{FOLDERS}-trigger")).child(chip)
         }))
         .children(
             far.filter(|_| ask)
@@ -660,21 +795,21 @@ pub fn body(win: &Win, hub: &Hub, _cx: &mut Cx<Win>) -> El {
         .max_w(WIDTH)
         .px(SIDE)
         .gap(14.0)
-        .child(
+        .children((!typed).then(|| {
             row()
                 .w_full()
                 .justify_center()
-                .child(crate::chat::orb::mark(tokens, crate::chat::orb::SIDE, 1.0)),
-        )
-        .child(
+                .child(crate::chat::orb::mark(tokens, crate::chat::orb::SIDE, 1.0))
+        }))
+        .children((!typed).then(|| {
             text("What are we working on?")
                 .font(greeting)
                 .color(colour(tokens.fg))
                 .wrap()
                 .align(Align::Center)
                 .w_full()
-                .mb(4.0),
-        )
+                .mb(4.0)
+        }))
         .children(crate::chat::tray::view(&pane))
         .child(composer.view())
         .children(yd_ui::shown::refusal(hub, win.window).map(|said| {

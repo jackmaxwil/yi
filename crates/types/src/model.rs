@@ -15,6 +15,8 @@ pub enum Effort {
     High,
     XHigh,
     Max,
+    Ultra,
+    Persistent,
 }
 
 /// A `--thinking`, config, or wire value that names no [`Effort`].
@@ -30,7 +32,7 @@ impl std::fmt::Display for UnknownEffort {
 impl std::error::Error for UnknownEffort {}
 
 impl Effort {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Off,
         Self::Minimal,
         Self::Low,
@@ -38,11 +40,16 @@ impl Effort {
         Self::High,
         Self::XHigh,
         Self::Max,
+        Self::Ultra,
+        Self::Persistent,
     ];
 
     /// Tiers a cycle shortcut refuses to enter; the picker gates them.
     pub fn is_advanced(self) -> bool {
-        matches!(self, Self::XHigh | Self::Max)
+        matches!(
+            self,
+            Self::XHigh | Self::Max | Self::Ultra | Self::Persistent
+        )
     }
 
     pub fn as_str(self) -> &'static str {
@@ -54,6 +61,8 @@ impl Effort {
             Self::High => "high",
             Self::XHigh => "xhigh",
             Self::Max => "max",
+            Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 
@@ -87,6 +96,9 @@ impl std::str::FromStr for Effort {
         if value == "med" {
             return Ok(Self::Medium);
         }
+        if value == "none" {
+            return Ok(Self::Off);
+        }
         Self::ALL
             .into_iter()
             .find(|effort| effort.as_str() == value)
@@ -98,6 +110,29 @@ impl Model {
     /// Invariant: the advertised levels, low to high, never empty — an all-`null` model falls
     /// back to [`Effort::Off`], so callers take `.first()`/`.last()` with no empty case.
     pub fn supported_efforts(&self) -> Vec<Effort> {
+        if let Some(levels) = self
+            .codex_meta()
+            .and_then(|meta| meta.get("supportedReasoningLevels"))
+            .and_then(Value::as_array)
+        {
+            let mut supported: Vec<Effort> = Vec::new();
+            for level in levels {
+                let name = level
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .or_else(|| level.as_str())
+                    .unwrap_or("");
+                if let Ok(effort) = name.parse::<Effort>()
+                    && !supported.contains(&effort)
+                {
+                    supported.push(effort);
+                }
+            }
+            supported.sort();
+            if !supported.is_empty() {
+                return supported;
+            }
+        }
         if !self.reasoning {
             return vec![Effort::Off];
         }
@@ -119,12 +154,141 @@ impl Model {
         }
     }
 
-    /// Snaps up before down, so an unsupported request is never quietly
-    /// answered with less thinking while a higher rung exists.
+    pub fn codex_meta(&self) -> Option<&Value> {
+        self.compat.as_ref()?.get("codex")
+    }
+
+    pub fn show_in_picker(&self) -> bool {
+        self.codex_meta().is_none_or(|meta| {
+            meta.get("visibility").and_then(Value::as_str) != Some("hide")
+                && meta.get("supportedInApi").and_then(Value::as_bool) != Some(false)
+        })
+    }
+
+    pub fn priority(&self) -> i64 {
+        self.codex_meta()
+            .and_then(|meta| meta.get("priority"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    }
+
+    pub fn default_effort(&self) -> Option<Effort> {
+        self.codex_meta()?
+            .get("defaultReasoningLevel")?
+            .as_str()?
+            .parse()
+            .ok()
+    }
+
+    pub fn supports_reasoning_summary_parameter(&self) -> bool {
+        self.codex_meta()
+            .and_then(|meta| meta.get("supportsReasoningSummaryParameter"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    pub fn default_reasoning_summary(&self) -> Option<&str> {
+        self.codex_meta()?.get("defaultReasoningSummary")?.as_str()
+    }
+
+    pub fn supports_verbosity(&self) -> bool {
+        self.codex_meta()
+            .and_then(|meta| meta.get("supportVerbosity"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn default_verbosity(&self) -> Option<&str> {
+        self.codex_meta()?.get("defaultVerbosity")?.as_str()
+    }
+
+    pub fn use_responses_lite(&self) -> bool {
+        self.codex_meta()
+            .and_then(|meta| meta.get("useResponsesLite"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn max_context_window(&self) -> u64 {
+        self.codex_meta()
+            .and_then(|meta| meta.get("maxContextWindow"))
+            .and_then(Value::as_u64)
+            .unwrap_or(self.context_window)
+    }
+
+    pub fn effective_context_window_percent(&self) -> u64 {
+        self.codex_meta()
+            .and_then(|meta| meta.get("effectiveContextWindowPercent"))
+            .and_then(Value::as_u64)
+            .unwrap_or(100)
+    }
+
+    pub fn usable_context_window(&self) -> u64 {
+        self.context_window
+            .saturating_mul(self.effective_context_window_percent())
+            / 100
+    }
+
+    pub fn auto_compact_token_limit(&self) -> u64 {
+        self.codex_meta()
+            .and_then(|meta| meta.get("autoCompactTokenLimit"))
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| self.context_window.saturating_mul(90) / 100)
+    }
+
     pub fn clamp_effort(&self, effort: Effort) -> Effort {
         let supported = self.supported_efforts();
         if supported.contains(&effort) {
             return effort;
+        }
+        if self.codex_meta().is_some() {
+            if matches!(effort, Effort::Ultra | Effort::Persistent)
+                && let Some(default) = self.default_effort()
+                && supported.contains(&default)
+            {
+                return default;
+            }
+            if let Some(default) = self.default_effort()
+                && supported.contains(&default)
+                && matches!(effort, Effort::Ultra | Effort::Persistent)
+            {
+                return default;
+            }
+            let rank = |candidate: Effort| match candidate {
+                Effort::Off => Some(0),
+                Effort::Minimal => Some(1),
+                Effort::Low => Some(2),
+                Effort::Medium => Some(3),
+                Effort::High => Some(4),
+                Effort::XHigh => Some(5),
+                Effort::Max => Some(6),
+                Effort::Ultra | Effort::Persistent => None,
+            };
+            let wanted = rank(effort);
+            let fallback = wanted.and_then(|wanted| {
+                supported
+                    .iter()
+                    .copied()
+                    .filter_map(|candidate| Some((rank(candidate)?, candidate)))
+                    .filter(|(candidate_rank, _)| *candidate_rank <= wanted)
+                    .max_by_key(|(candidate_rank, _)| *candidate_rank)
+                    .map(|(_, candidate)| candidate)
+            });
+            if let Some(fallback) = fallback {
+                return fallback;
+            }
+            if let Some(default) = self.default_effort()
+                && supported.contains(&default)
+            {
+                return default;
+            }
+            return supported
+                .iter()
+                .copied()
+                .rev()
+                .find(|candidate| !candidate.is_advanced())
+                .or_else(|| supported.last().copied())
+                .unwrap_or(Effort::Off);
         }
         supported
             .iter()

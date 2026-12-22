@@ -38,6 +38,10 @@ fn leaves() -> Vec<String> {
     let top = fields!(UserConfig {
         model,
         thinking,
+        prompt_cache_ttl,
+        reasoning_summary,
+        verbosity,
+        output_encrypted_content,
         models,
         bash,
         plan,
@@ -133,7 +137,8 @@ fn leaves() -> Vec<String> {
                 follow,
                 typos,
                 complete,
-                autocorrect
+                autocorrect,
+                subagent_linger_s
             }),
         ),
         (
@@ -309,6 +314,16 @@ fn follow_is_a_live_choice_with_page_as_the_unset_default() {
             options: ["slide", "page", "still"].map(str::to_owned).to_vec()
         }
     );
+}
+
+#[test]
+fn subagent_linger_is_a_console_restart_number() {
+    let row = rows()
+        .into_iter()
+        .find(|row| row.id == "tui.subagentLingerS")
+        .expect("a tui.subagentLingerS settings row");
+    assert_eq!(row.applies, yi_types::settings::Applies::ConsoleRestart);
+    assert_eq!(row.default, json!(20));
 }
 
 /// A row is only as good as the config it writes: every row's own sample, saved at its path,

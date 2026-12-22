@@ -332,7 +332,7 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
 }
 
 /// Dies when `yi acp --headless` ends a turn at a question nobody will answer, where headless
-/// `yi ask` goes on with the default; without the flag the turn still ends at the question.
+/// `yi ask` goes on with the default; in ask mode without the flag the turn ends at the question.
 #[test]
 fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult {
     let dir = temp_dir("headless-ask")?;
@@ -347,7 +347,10 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
         "content": [{"type": "text", "text": "went on with a"}], "stopReason": "stop", "timestamp": 0});
     std::fs::write(&cassette, format!("{ask}\n{on}\n"))?;
     let cassette = cassette.display().to_string();
-    for (flags, said) in [(&["--headless"][..], "went on with a"), (&[][..], "")] {
+    for (flags, said) in [
+        (&["--headless"][..], "went on with a"),
+        (&["--confirm"][..], ""),
+    ] {
         let model = [
             &["--model", "faux/faux-1", "--faux", cassette.as_str()][..],
             flags,
@@ -382,7 +385,7 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
 }
 
 /// Dies when `yi acp` drops `--scope`, which `yi ask` honours: a write outside the glob runs in a
-/// session opened without the flag and is refused in one opened with it, `--yolo` or not; a glob
+/// session opened without the flag and is refused in one opened with it; a glob
 /// `yi ask` refuses is refused at the session's first prompt.
 #[test]
 fn an_acp_session_refuses_a_write_outside_its_scope() -> TestResult {
@@ -409,11 +412,7 @@ fn an_acp_session_refuses_a_write_outside_its_scope() -> TestResult {
         } else {
             &[]
         };
-        let model = [
-            &["--model", "faux/faux-1", "--faux", &cassette, "--yolo"][..],
-            given,
-        ]
-        .concat();
+        let model = [&["--model", "faux/faux-1", "--faux", &cassette][..], given].concat();
         let mut client = AcpClient::spawn_with(&dir, &model)?;
         let id = new_faux_session(&mut client, &dir)?;
         let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
@@ -1077,6 +1076,7 @@ fn yi_event_stream_is_lossless_for_a_faux_turn() -> TestResult {
         initial_prompt: None,
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
+        subagent_linger: std::time::Duration::from_secs(20),
         assist: None,
         start_notice: None,
     };
@@ -3501,6 +3501,51 @@ fn a_worker_with_a_live_ask_refuses_replacement_and_keeps_serving() -> TestResul
     Ok(())
 }
 
+/// Dies with a wake starting a turn on a worker whose unread steer was already copied for the next
+/// one: that turn read the steer and the next worker restored it. A swap refused after the copy
+/// asks for the inventory again, and the wake it held back starts.
+#[test]
+fn a_prepared_worker_holds_its_wakes_until_the_inventory_is_asked_again() -> TestResult {
+    let dir = temp_dir("prepared-holds")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    // Halted, the session leaves the follow-up its goal queues when a turn ends for later.
+    let goal = json!({"sessionId": session_id, "action": "create", "objective": "ship it"});
+    client.request("g", "_yi/goal", goal)?;
+    let slash = |line: &str| json!({"sessionId": session_id, "line": line});
+    client.request("h", "_yi/slash", slash("heartbeat halt"))?;
+    prompt(
+        &mut client,
+        "p",
+        &session_id,
+        json!([{"type": "text", "text": "hello"}]),
+    )?;
+    client.read_until(is_idle)?;
+    let steer = json!({"sessionId": session_id, "text": "unread steer"});
+    client.request("s", "_yi/steer", steer.clone())?;
+    let prepared = client.request("w", "_yi/prepare_replace", json!({"carryInput": true}))?;
+    let prepared = prepared.last().ok_or("no answer")?;
+    assert_eq!(prepared["result"]["prepared"], true, "{prepared}");
+    let copied = prepared["result"]["input"][&session_id].to_string();
+    assert_eq!(copied.matches("unread steer").count(), 1, "{prepared}");
+
+    client.request("resume", "_yi/slash", slash("heartbeat resume"))?;
+    let kept = client.request("u", "_yi/unsteer", steer)?;
+    let kept = kept.last().ok_or("no answer")?;
+    assert!(
+        kept.get("error").is_none(),
+        "a wake read the copied steer: {kept}"
+    );
+
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "r", "method": "_yi/prepare_replace",
+        "params": {"inventory": true, "carryInput": true}}),
+    )?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "running")?;
+    client.finish()?;
+    Ok(())
+}
+
 fn with_rewriter(dir: &std::path::Path, role: bool) -> TestResult {
     let path = dir.join("home/.yi/config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
@@ -3556,6 +3601,42 @@ fn a_rewrite_request_is_answered_with_text_and_a_malformed_one_is_refused_not_dr
         let refused = asked(&mut client, id, params)?;
         assert_eq!(refused["error"]["code"], -32602, "{refused}");
     }
+    client.finish()
+}
+/// `_yi/rewrite_length` sets the live session's length, saves the config default and announces
+/// the new length in `_yi/config`; a bad length is refused and changes nothing.
+#[test]
+fn a_length_pick_is_live_saved_and_announced() -> TestResult {
+    let dir = temp_dir("rewrite-length")?;
+    with_rewriter(&dir, true)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = client.request(
+        "3",
+        "_yi/rewrite_length",
+        json!({"sessionId": session_id, "length": "short"}),
+    )?;
+    let answer = frames.last().ok_or("no answer")?;
+    assert_eq!(answer["result"]["length"], "short", "{answer}");
+    let config = updates_of(&client.log, "_yi/config");
+    assert!(
+        config
+            .iter()
+            .any(|update| update["params"]["update"]["rewriter"] == "short"),
+        "no config update carried the picked length: {config:?}"
+    );
+    let path = dir.join("home/.yi/config.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved["rewrite"]["length"], "short", "{saved}");
+    let refused = client.request(
+        "4",
+        "_yi/rewrite_length",
+        json!({"sessionId": session_id, "length": "huge"}),
+    )?;
+    let refused = refused.last().ok_or("no answer")?;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let still: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(still["rewrite"]["length"], "short", "{still}");
     client.finish()
 }
 
@@ -4598,7 +4679,7 @@ fn a_forks_shell_writes_only_inside_the_narrowing_in_force() -> TestResult {
 }
 
 /// Dies with `yi acp --session-dir` (yi-sdk's `session_dir=`) named through a link protected by
-/// that spelling only: a session under yolo writes a walled session's file by its real path.
+/// that spelling only: another session writes a walled session's file by its real path.
 #[test]
 fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestResult {
     let dir = temp_dir("linked-store")?;
@@ -4607,7 +4688,7 @@ fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestRe
     let quiet = dir.join("quiet.jsonl");
     std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
     let quiet = quiet.display().to_string();
-    let walled = ["--model", "faux/faux-1", "--yolo", "--deny-read", ".env"];
+    let walled = ["--model", "faux/faux-1", "--deny-read", ".env"];
     let mut first = AcpClient::spawn_with(&dir, &[&walled[..], &["--faux", &quiet]].concat())?;
     let id = new_faux_session(&mut first, &dir)?;
     prompt_until_idle(&mut first, "3", &id, "go")?;
@@ -4634,8 +4715,8 @@ fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestRe
     let writes = dir.join("writes.jsonl");
     std::fs::write(&writes, crate::tui_drive::cassette_lines(&[call], "done"))?;
     let writes = writes.display().to_string();
-    let yolo = ["--model", "faux/faux-1", "--yolo", "--faux", &writes];
-    let mut second = AcpClient::spawn_with(&dir, &yolo)?;
+    let plain = ["--model", "faux/faux-1", "--faux", &writes];
+    let mut second = AcpClient::spawn_with(&dir, &plain)?;
     let other = new_faux_session(&mut second, &dir)?;
     prompt_until_idle(&mut second, "3", &other, "go")?;
     second.finish()?;
@@ -5128,13 +5209,7 @@ fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
     )?;
     let quiet = dir.join("quiet.jsonl");
     std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
-    let walled = [
-        "--model",
-        "faux/faux-1",
-        "--yolo",
-        "--deny-read",
-        "secrets.env",
-    ];
+    let walled = ["--model", "faux/faux-1", "--deny-read", "secrets.env"];
     let walled = [&walled[..], &["--deny-write", "deploy.yml"]].concat();
     let mut first = AcpClient::spawn_with(
         &dir,
@@ -5171,7 +5246,6 @@ fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
     let faux = [
         "--model",
         "faux/faux-1",
-        "--yolo",
         "--faux",
         &writes.display().to_string(),
     ];

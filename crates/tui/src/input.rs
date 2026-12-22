@@ -72,10 +72,25 @@ pub fn handle_terminal_event(
                 return;
             }
             let moved = (mouse.kind == MouseEventKind::Moved).then_some((mouse.column, mouse.row));
+            if let Some((x, y)) = moved {
+                let close = app.close_rect.is_some_and(|rect| {
+                    x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+                });
+                if close != app.hover_close {
+                    app.set_hover_close(close);
+                }
+            }
             if app.hover_at(moved) {
                 app.scheduler.request();
             }
-            if let Some(BottomMouse::Down(x, y)) = event {
+            if let Some(BottomMouse::Down(x, y)) = event
+                && app.close_rect.is_some_and(|rect| {
+                    x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+                })
+            {
+                app.dismiss_finished();
+                app.scheduler.request();
+            } else if let Some(BottomMouse::Down(x, y)) = event {
                 if let Some(action) = app.offer_action_at(x, y) {
                     submit_line(
                         app,
@@ -284,6 +299,7 @@ impl App {
                         if let Some(child) = popup.stop {
                             self.stop_child(&child);
                         }
+                        self.resume_finished(self.clock.now());
                     }
                     Bottom::Pick(pick) => self.act_on_pick(pick.act),
                     Bottom::Manage(page) if page.is_busy() => {
@@ -514,7 +530,18 @@ pub(crate) fn handle_action(
         }
         Action::HistorySearch => app.composer.begin_search(),
         Action::PasteImage => attach_clipboard_image(app, true),
-        Action::CycleRewrite => app.composer.rewrite.cycle(),
+        Action::CycleRewrite => {
+            let before = app.composer.rewrite.position();
+            app.composer.rewrite.cycle();
+            if let Some(length) = app
+                .composer
+                .rewrite
+                .position()
+                .filter(|now| Some(*now) != before)
+            {
+                let _ = cmd_tx.send(Command::RewriteLength(length));
+            }
+        }
         Action::ToggleExpand => app.cycle_mode(),
         Action::ToggleHud => app.hud_hidden = !app.hud_hidden,
         Action::ExternalEditor => app.pending_editor = true,

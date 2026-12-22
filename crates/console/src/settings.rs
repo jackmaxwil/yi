@@ -60,6 +60,8 @@ pub struct Settings {
     pub engines: Vec<Value>,
     /// Every `provider/id` the daemon's last `_yi/settings` answer offered to a model search.
     pub models: Vec<String>,
+    /// Providers whose model list the daemon did not have yet, as that answer named them.
+    pub asking: Vec<String>,
     /// The Models tab shows its tuning rows below the cards.
     pub advanced: bool,
 }
@@ -80,6 +82,7 @@ impl Settings {
             busy: None,
             engines: Vec::new(),
             models: Vec::new(),
+            asking: Vec::new(),
             advanced: false,
         }
     }
@@ -1536,6 +1539,45 @@ mod theme_rows {
             matches!(&saved, Intent::SaveDefault { value, .. } if value == "zzzz/x"),
             "a typed provider/id is kept"
         );
+        Ok(())
+    }
+
+    /// Dies with a fuzzy match saved over the whole id of a provider still being asked.
+    #[test]
+    fn a_full_id_of_a_provider_still_being_asked_is_saved_as_typed() -> TestResult {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        for (asking, downs, want) in [
+            (vec!["or".to_owned()], 0, "or/gpt-5"),
+            (vec!["or".to_owned()], 1, "openrouter/openai/gpt-5"),
+            (vec!["or".to_owned()], 2, "or/gpt-5"),
+            (Vec::new(), 0, "openrouter/openai/gpt-5"),
+        ] {
+            let mut settings = on_suggester(&["openrouter/openai/gpt-5"])?;
+            settings.asking.clone_from(&asking);
+            press(&mut settings, KeyCode::Enter);
+            for ch in "or/gpt-5".chars() {
+                press(&mut settings, KeyCode::Char(ch));
+            }
+            for _ in 0..downs {
+                press(&mut settings, KeyCode::Down);
+            }
+            let drawn: Vec<String> = view(&settings, &[], false, 80, 40, &theme)
+                .iter()
+                .map(text)
+                .collect();
+            let said = drawn.iter().any(|row| row.contains("still asking or ·"));
+            assert_eq!(said, !asking.is_empty(), "{drawn:#?}");
+            let lit = drawn
+                .iter()
+                .find_map(|row| row.trim_start().strip_prefix("▌ "))
+                .ok_or("no highlighted model")?;
+            assert!(lit.starts_with(want), "lit {lit:?}, want {want}");
+            let saved = press(&mut settings, KeyCode::Enter);
+            assert!(
+                matches!(&saved, Intent::SaveDefault { value, .. } if value == want),
+                "{asking:?} {downs} down saved another model than {want}"
+            );
+        }
         Ok(())
     }
 

@@ -15,6 +15,7 @@ mod brief_report;
 mod brief_split;
 mod cache_miss;
 mod caps_runtime;
+mod catalog_refresh;
 mod channel_e2e;
 mod check_probe;
 #[path = "support/checker.rs"]
@@ -97,6 +98,7 @@ mod provider_keys;
 mod reader_e2e;
 mod reader_retry;
 mod reap_kernel;
+mod recap;
 mod recipes;
 #[path = "../../types/tests/support/recorded.rs"]
 mod recorded;

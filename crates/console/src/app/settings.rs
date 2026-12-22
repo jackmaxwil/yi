@@ -360,6 +360,11 @@ impl App {
             .cloned()
             .and_then(|models| serde_json::from_value(models).ok())
             .unwrap_or_default();
+        let asking: Vec<String> = reply
+            .pointer("/result/asking")
+            .cloned()
+            .and_then(|asking| serde_json::from_value(asking).ok())
+            .unwrap_or_default();
         if let Some(rows) = &rows {
             let side = rows.iter().find(|row| row.id == "console.autoSide");
             self.state.auto_side = side.and_then(|row| row.value.as_bool()).unwrap_or(true);
@@ -389,6 +394,9 @@ impl App {
                 settings.rows = Some(rows);
                 if !models.is_empty() {
                     settings.models = models;
+                }
+                if !saved {
+                    settings.asking = asking;
                 }
             }
             (None, None) => settings.status = Some("the daemon sent no settings".to_owned()),

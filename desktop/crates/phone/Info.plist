@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Rune's ios-app default for this app, plus the yi:// scheme a host's square code links to and the
-     Face ID line the lock asks with. -->
+<!-- Rune's ios-app default for this app, plus the yi:// scheme a host's square code links to, the
+     icon files `--icon` writes and the Face ID line the lock asks with. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
@@ -22,6 +22,28 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon60x60</string>
+            </array>
+        </dict>
+    </dict>
+    <key>CFBundleIcons~ipad</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+                <string>AppIcon60x60</string>
+                <string>AppIcon76x76</string>
+                <string>AppIcon83.5x83.5</string>
+            </array>
+        </dict>
+    </dict>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -35,6 +57,8 @@
     </array>
     <key>NSFaceIDUsageDescription</key>
     <string>Yi asks for your face before it shows your sessions or sends anything to your hosts.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Yi reaches your hosts' relays and Macs on this Wi-Fi and local network.</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>MinimumOSVersion</key>

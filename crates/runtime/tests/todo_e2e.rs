@@ -2126,3 +2126,12 @@ fn a_plain_block_on_the_user_points_at_the_unblock_skill() -> TestResult {
     assert!(!is_error && !asked.contains(pointer), "{asked}");
     Ok(())
 }
+
+#[test]
+fn the_todo_schema_requires_op() {
+    let schema = yi_runtime::todo::tool::schema();
+    assert_eq!(schema["required"], json!(["op"]), "{schema}");
+    let text = yi_runtime::todo::tool::ArgError::NoOp.to_string();
+    assert!(text.contains("looks like {"), "{text}");
+    assert!(!text.contains("legal ops"), "{text}");
+}

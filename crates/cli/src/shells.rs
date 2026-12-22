@@ -79,6 +79,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         initial_prompt,
         pace: reveal_pace(args),
         follow: configured_follow(),
+        subagent_linger: configured_subagent_linger(),
         assist: native_assist(args),
         start_notice: crate::last_good_notice(),
     };
@@ -401,6 +402,12 @@ impl yi_console::client::Remote for Tailnet {
     }
 }
 
+/// Incident: a server the console started had no `--relay`, so every restart cut a paired phone off.
+/// An unreadable list counts as paired: the relay then says why no client gets in.
+fn has_paired() -> bool {
+    !yi_acp::pair::paired(crate::home()).is_ok_and(|list| list.clients.is_empty())
+}
+
 pub fn run_serve_command(args: &Args) -> i32 {
     let runtime = match crate::current_thread() {
         Ok(runtime) => runtime,
@@ -417,10 +424,7 @@ pub fn run_serve_command(args: &Args) -> i32 {
             session_dir: crate::default_session_dir(args),
             adopt: args.adopt,
             upgrade_when_stale: crate::update::runs_installed(),
-            relay: args
-                .flags
-                .iter()
-                .any(|flag| flag == "relay")
+            relay: (args.flags.iter().any(|flag| flag == "relay") || has_paired())
                 .then(crate::shells::hosts::relay_url),
         },
         runtime,
@@ -483,6 +487,16 @@ fn reveal_pace(args: &Args) -> u16 {
 fn configured_follow() -> yi_types::config::FollowMode {
     let explicit = config().tui.as_ref().and_then(|tui| tui.follow);
     follow_mode(explicit, reduce_motion)
+}
+
+#[cfg(feature = "tui")]
+fn configured_subagent_linger() -> std::time::Duration {
+    let seconds = config()
+        .tui
+        .as_ref()
+        .and_then(|tui| tui.subagent_linger_s)
+        .unwrap_or(20);
+    std::time::Duration::from_secs(seconds)
 }
 
 #[cfg(feature = "tui")]
@@ -722,6 +736,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         project_order: saved_project_order(&config()),
         pace: reveal_pace(args),
         follow: configured_follow(),
+        subagent_linger: configured_subagent_linger(),
         assist: native_assist(args),
         browser: config()
             .browser

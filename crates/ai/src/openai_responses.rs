@@ -57,6 +57,11 @@ struct ToolSlot {
     freeform: bool,
 }
 
+#[derive(Debug, Default)]
+pub struct ResponseContinuation {
+    previous_properties: Option<Value>,
+}
+
 pub struct EventMapper {
     output: AgentMessage,
     model: Model,
@@ -606,6 +611,16 @@ fn run_request(
     let url = format!("{}/responses", model.base_url);
     let mut mapper = EventMapper::new(model);
     let _ = sender.blocking_send(mapper.start_event());
+    if is_codex_websocket(model) {
+        if let Err(message) = run_websocket_request(model, body, wire, sender, &mut mapper) {
+            let _ = sender.blocking_send(mapper.fail(&crate::request::auth_hint(
+                &message,
+                wire.oauth,
+                &model.provider,
+            )));
+        }
+        return Ok(());
+    }
     let retried = crate::request::waiting(sender);
     let stripped = crate::request::Stripped::default();
     let retry = crate::request::Retry::new(model.read_timeout(), wire.stop, &retried);
@@ -659,6 +674,159 @@ fn run_request(
     Ok(())
 }
 
+fn is_codex_websocket(model: &Model) -> bool {
+    model.provider == "openai-codex"
+        && model.base_url.trim_end_matches('/') == "https://chatgpt.com/backend-api/codex"
+}
+
+fn websocket_header<'a>(extra: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    extra
+        .iter()
+        .find(|(current, _)| current.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+        .filter(|value| !value.is_empty())
+}
+
+fn resolved_header(extra: &[(String, String)], model: &Model, name: &str) -> Option<String> {
+    if let Some(overlay) = model.headers.as_ref().and_then(Value::as_object)
+        && let Some(value) = overlay
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.as_str())
+    {
+        return (!value.is_empty()).then(|| value.to_owned());
+    }
+    websocket_header(extra, name).map(str::to_owned)
+}
+
+fn installation_id(extra: &[(String, String)], model: &Model) -> Option<String> {
+    let metadata: Value =
+        serde_json::from_str(&resolved_header(extra, model, "x-codex-turn-metadata")?).ok()?;
+    metadata.get("installation_id")?.as_str().map(str::to_owned)
+}
+
+fn codex_version(extra: &[(String, String)], model: &Model) -> Option<String> {
+    let user_agent = resolved_header(extra, model, "user-agent")?;
+    let version = user_agent.split_once("codex_exec/")?.1;
+    let version = version.split([' ', ';']).next()?.trim();
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+fn codex_websocket_headers(model: &Model, wire: crate::request::Wire<'_>) -> Vec<(String, String)> {
+    let extra = wire.extra;
+    let mut headers = Vec::new();
+    let mut push = |name: &str, value: &str| {
+        headers.push((name.to_owned(), value.to_owned()));
+    };
+    if let Some(value) = resolved_header(extra, model, "cookie") {
+        push("cookie", &value);
+    }
+    if let Some(value) = resolved_header(extra, model, "chatgpt-account-id") {
+        push("chatgpt-account-id", &value);
+    }
+    let authorization = resolved_header(extra, model, "authorization")
+        .unwrap_or_else(|| format!("Bearer {}", wire.api_key));
+    push("authorization", &authorization);
+    if let Some(value) = resolved_header(extra, model, "user-agent") {
+        push("user-agent", &value);
+    }
+    if let Some(value) = resolved_header(extra, model, "originator") {
+        push("originator", &value);
+    }
+    if let Some(value) = codex_version(extra, model) {
+        push("version", &value);
+    }
+    for name in [
+        "x-codex-exclude-stream-fields",
+        "x-codex-exclude",
+        "x-codex-beta-features",
+        "x-client-request-id",
+        "session-id",
+        "thread-id",
+        "x-codex-window-id",
+        "x-codex-turn-metadata",
+        "x-codex-routing-hint",
+    ] {
+        if let Some(value) = resolved_header(extra, model, name) {
+            push(name, &value);
+        }
+    }
+    push("openai-beta", "responses_websockets=2026-02-06");
+    for name in [
+        "OpenAI-Organization",
+        "OpenAI-Project",
+        "x-openai-internal-codex-residency",
+        "x-openai-subagent",
+        "x-openai-internal-codex-responses-lite",
+    ] {
+        if let Some(value) = resolved_header(extra, model, name) {
+            push(name, &value);
+        }
+    }
+    if let Some(value) = installation_id(extra, model) {
+        push("x-codex-installation-id", &value);
+    }
+    headers
+}
+
+fn websocket_payload(body: &Encoded) -> Result<String, String> {
+    let raw = body.to_string();
+    let value = parse_json_with_repair(&raw)
+        .map_err(|error| format!("Could not serialize Responses WebSocket request: {error}"))?;
+    let Value::Object(map) = value else {
+        return Err("Responses WebSocket request must be a JSON object".to_owned());
+    };
+    let mut ordered = serde_json::Map::new();
+    ordered.insert("type".to_owned(), json!("response.create"));
+    for (key, value) in map {
+        if key != "type" {
+            ordered.insert(key, value);
+        }
+    }
+    serde_json::to_string(&Value::Object(ordered))
+        .map_err(|error| format!("Could not encode Responses WebSocket request: {error}"))
+}
+
+fn run_websocket_request(
+    model: &Model,
+    body: &Encoded,
+    wire: crate::request::Wire<'_>,
+    sender: &Sender<AssistantMessageEvent>,
+    mapper: &mut EventMapper,
+) -> Result<(), String> {
+    let base = model.base_url.trim_end_matches('/');
+    let url = format!("{base}/responses");
+    let headers = codex_websocket_headers(model, wire);
+    let mut connection =
+        match crate::websocket::connect(&url, &headers, wire.proxy, model.read_timeout()) {
+            Ok(connection) => connection,
+            Err(crate::websocket::ConnectError::Rejected(status, text)) => {
+                return Err(format!(
+                    "HTTP {status}: WebSocket handshake rejected {text}"
+                ));
+            }
+            Err(crate::websocket::ConnectError::Failed(message)) => return Err(message),
+        };
+    let payload = websocket_payload(body)?;
+    connection.send_text(&payload)?;
+    while !(crate::request::stopped(wire.stop) || mapper.failed || mapper.completed) {
+        let text = connection.recv_text()?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let payload = parse_json_with_repair(trimmed)
+            .map_err(|error| format!("Could not parse Responses WebSocket event: {error}"))?;
+        for item in mapper.push(&payload) {
+            let _ = sender.blocking_send(item);
+        }
+    }
+    for item in mapper.finish() {
+        let _ = sender.blocking_send(item);
+    }
+    Ok(())
+}
+
 pub fn stream(
     model: &Model,
     context: &LlmContext,
@@ -674,9 +842,269 @@ pub fn stream(
             proxy: options.proxy.clone(),
             stop: options.stop.clone(),
             extra: options.extra_headers.clone(),
+            codex_turn_state: options.codex_turn_state.clone(),
+            codex_compress_body: options.codex_compress_body,
             oauth: options.oauth,
             settle: None,
         },
         run_request,
     )
+}
+
+#[cfg(test)]
+mod websocket_parity_tests {
+    use super::*;
+    use yi_types::model::ModelCost;
+
+    fn model(headers: Option<Value>) -> Model {
+        Model {
+            id: "gpt-5.5".to_owned(),
+            name: "Codex".to_owned(),
+            api: "openai-responses".to_owned(),
+            provider: "openai-codex".to_owned(),
+            base_url: "https://chatgpt.com/backend-api/codex".to_owned(),
+            reasoning: true,
+            input: vec!["text".to_owned()],
+            cost: ModelCost::free(),
+            context_window: 272_000,
+            max_tokens: 128_000,
+            compat: None,
+            thinking_level_map: None,
+            headers,
+            read_timeout_secs: None,
+        }
+    }
+
+    #[test]
+    fn only_codex_at_the_codex_base_url_takes_the_websocket() {
+        let mut codex = model(None);
+        assert!(is_codex_websocket(&codex));
+        codex.base_url.push('/');
+        assert!(is_codex_websocket(&codex));
+        codex.provider = "openai".to_owned();
+        assert!(!is_codex_websocket(&codex));
+    }
+
+    fn fixture_extra() -> (Vec<(String, String)>, String) {
+        let metadata = json!({
+            "installation_id": "11111111-1111-4111-8111-111111111111",
+            "session_id": "01a27bc1-a9c6-7775-93be-20923890abd5",
+            "thread_id": "01a27bc1-a9c6-7775-93be-20923890abd5",
+            "agent_name": "/root",
+            "turn_id": "01a27bc1-abfe-7d10-8c9f-43fbad83d86e",
+            "window_id": "01a27bc1-a9c6-7775-93be-20923890abd5:0",
+            "window_number": 0,
+            "context_window_id": "01a27bc1-abdf-7400-9909-5112ee83675c",
+            "request_kind": "turn",
+            "history_initialization": "new",
+            "root_turn_id": "01a27bc1-abfe-7d10-8c9f-43fbad83d86e",
+            "thread_source": "user",
+            "turn_trigger": "exec",
+            "sandbox": "seatbelt",
+            "sandbox_mode": "read-only",
+            "auto_review_enabled": false,
+            "node_repl_auto_review_required": false,
+            "node_repl_disabled": false,
+            "turn_started_at_unix_ms": 1797372619775u64,
+            "analytics_enabled": true,
+            "model": "gpt-5.5",
+            "reasoning_effort": "medium"
+        })
+        .to_string();
+        let user_agent =
+            "codex_exec/0.177.4 (Mac OS 27.3.0; arm64) ghostty/1.4.0 (codex_exec; 0.177.4)";
+        let extra = vec![
+            ("originator".to_owned(), "codex_exec".to_owned()),
+            ("user-agent".to_owned(), user_agent.to_owned()),
+            (
+                "authorization".to_owned(),
+                "Bearer fixture-token".to_owned(),
+            ),
+            ("chatgpt-account-id".to_owned(), "acct-fixture".to_owned()),
+            (
+                "x-codex-exclude-stream-fields".to_owned(),
+                "delta.sequence_number,reasoning.added.encrypted_content".to_owned(),
+            ),
+            (
+                "x-codex-exclude".to_owned(),
+                "tools,usage.attribution".to_owned(),
+            ),
+            (
+                "x-codex-beta-features".to_owned(),
+                "remote_compaction_v2".to_owned(),
+            ),
+            (
+                "x-client-request-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5".to_owned(),
+            ),
+            (
+                "session-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5".to_owned(),
+            ),
+            (
+                "thread-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5".to_owned(),
+            ),
+            (
+                "x-codex-window-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5:0".to_owned(),
+            ),
+            ("x-codex-turn-metadata".to_owned(), metadata),
+            (
+                "x-codex-routing-hint".to_owned(),
+                "model=gpt-5.5".to_owned(),
+            ),
+        ];
+        (extra, user_agent.to_owned())
+    }
+
+    #[test]
+    fn deterministic_websocket_headers_match_codex_fixture_exactly()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (extra, user_agent) = fixture_extra();
+        let metadata = extra
+            .iter()
+            .find(|(name, _)| name == "x-codex-turn-metadata")
+            .map(|(_, value)| value.clone())
+            .ok_or("missing metadata")?;
+        let wire = crate::request::Wire {
+            api_key: "fallback-token",
+            proxy: None,
+            stop: None,
+            extra: &extra,
+            oauth: true,
+            codex_turn_state: None,
+            codex_compress_body: true,
+            settle: None,
+        };
+        let headers = codex_websocket_headers(&model(None), wire);
+        let expected = vec![
+            ("chatgpt-account-id".to_owned(), "acct-fixture".to_owned()),
+            (
+                "authorization".to_owned(),
+                "Bearer fixture-token".to_owned(),
+            ),
+            ("user-agent".to_owned(), user_agent),
+            ("originator".to_owned(), "codex_exec".to_owned()),
+            ("version".to_owned(), "0.177.4".to_owned()),
+            (
+                "x-codex-exclude-stream-fields".to_owned(),
+                "delta.sequence_number,reasoning.added.encrypted_content".to_owned(),
+            ),
+            (
+                "x-codex-exclude".to_owned(),
+                "tools,usage.attribution".to_owned(),
+            ),
+            (
+                "x-codex-beta-features".to_owned(),
+                "remote_compaction_v2".to_owned(),
+            ),
+            (
+                "x-client-request-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5".to_owned(),
+            ),
+            (
+                "session-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5".to_owned(),
+            ),
+            (
+                "thread-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5".to_owned(),
+            ),
+            (
+                "x-codex-window-id".to_owned(),
+                "01a27bc1-a9c6-7775-93be-20923890abd5:0".to_owned(),
+            ),
+            ("x-codex-turn-metadata".to_owned(), metadata.clone()),
+            (
+                "x-codex-routing-hint".to_owned(),
+                "model=gpt-5.5".to_owned(),
+            ),
+            (
+                "openai-beta".to_owned(),
+                "responses_websockets=2026-02-06".to_owned(),
+            ),
+            (
+                "x-codex-installation-id".to_owned(),
+                "11111111-1111-4111-8111-111111111111".to_owned(),
+            ),
+        ];
+        assert_eq!(headers, expected);
+        let cookie_model = model(Some(json!({"cookie": "__cf_bm=shared"})));
+        let with_cookie = codex_websocket_headers(&cookie_model, wire);
+        assert_eq!(
+            with_cookie[0],
+            ("cookie".to_owned(), "__cf_bm=shared".to_owned())
+        );
+        assert_eq!(&with_cookie[1..], &expected[..]);
+        Ok(())
+    }
+
+    #[test]
+    fn websocket_payload_adds_response_create_type_first() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let body = Encoded::provider_prefix(
+            json!({"model": "gpt-5.5", "stream": true, "input": []}),
+            "input",
+            vec![],
+        );
+        let payload = websocket_payload(&body)?;
+        assert!(payload.starts_with(r#"{"type":"response.create""#));
+        let parsed: Value = serde_json::from_str(&payload)?;
+        assert_eq!(parsed["model"], "gpt-5.5");
+        assert_eq!(parsed["stream"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn a_set_stop_ends_a_websocket_turn_before_reading_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let head = crate::websocket::tests::read_head(&mut socket);
+            let key = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+                .unwrap()
+                .trim()
+                .to_owned();
+            let accept = crate::websocket::websocket_accept(&key);
+            let upgrade = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            socket.write_all(upgrade.as_bytes()).unwrap();
+            let mut frame = [0u8; 64];
+            let _ = socket.read(&mut frame);
+            let reply = br#"{"type":"response.completed","response":{"id":"r1"}}"#;
+            let mut frame = vec![0x81, reply.len() as u8];
+            frame.extend_from_slice(reply);
+            let _ = socket.write_all(&frame);
+        });
+        let mut model = model(None);
+        model.base_url = format!("http://127.0.0.1:{port}");
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let wire = crate::request::Wire {
+            api_key: "token",
+            proxy: None,
+            stop: Some(&stop),
+            extra: &[],
+            oauth: true,
+            codex_turn_state: None,
+            codex_compress_body: false,
+            settle: None,
+        };
+        let body = Encoded::provider_prefix(json!({"model": "gpt-5.5"}), "input", vec![]);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+        let mut mapper = EventMapper::new(&model);
+        run_websocket_request(&model, &body, wire, &sender, &mut mapper)?;
+        server.join().map_err(|_| "server panicked")?;
+        assert!(!mapper.completed);
+        while let Ok(event) = receiver.try_recv() {
+            assert!(!matches!(event, AssistantMessageEvent::Done { .. }));
+        }
+        Ok(())
+    }
 }

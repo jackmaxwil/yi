@@ -1,0 +1,24 @@
+---
+name: reload
+description: >
+  Hot-reload the running session onto the newly installed yi binary with one
+  `reload` call, without the user typing /reload. Use after a global install or
+  when the running server is stale. Do NOT use for config, skill or prompt
+  reloads that do not change the binary.
+covers: tool:reload
+---
+
+# reload
+
+Call `reload` once after a new `yi` binary is installed globally. The tool asks the daemon to
+upgrade the running server onto the installed binary, so it works from a lane worktree as well as
+the repository root.
+
+Bare `/reload` affects every session. A busy turn finishes normally. The server carries unread
+input into the next worker. Leave sessions alone while it switches.
+
+If a kernel cannot save all its variables, keep the current process. Only the person at the
+terminal can authorize dropping those variables with `/reload --accept-kernel-loss`.
+
+Reload waits for running turns and kernel cells to finish. It never interrupts them.
+`--accept-kernel-loss` only consents to losing kernel values, not to stopping active work.

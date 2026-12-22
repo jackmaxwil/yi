@@ -190,11 +190,27 @@ impl KernelService {
     }
 
     /// The kernel's profile as this boot builds it; refused, naming why, when the fence cannot be.
+    fn yolo(&self) -> bool {
+        self.holder
+            .as_ref()
+            .is_some_and(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Yolo)
+    }
+
     pub(crate) fn profile(&self) -> Result<Option<yi_tools::Sandbox>, String> {
+        if self.yolo() {
+            return Ok(None);
+        }
         let Some(mut profile) = self.options.sandbox.clone() else {
             return Ok(None);
         };
-        if let Some(fence) = &self.fence {
+        if let Some((broker, _)) = &self.holder {
+            profile.network = yi_permission::network_policy(broker.mode());
+        }
+        let ask = self
+            .holder
+            .as_ref()
+            .is_none_or(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Ask);
+        if ask && let Some(fence) = &self.fence {
             fence(&mut profile)?;
         }
         Ok(Some(profile))
@@ -211,11 +227,26 @@ impl KernelService {
         }
     }
 
-    /// A kernel whose namespace its snapshot cannot hold whole; a replacement would lose it.
-    pub fn lossy(&self) -> bool {
-        self.manager.try_lock().map_or(true, |slot| {
-            slot.as_ref().is_some_and(|kernel| kernel.lossy())
-        })
+    /// The reasons this kernel blocks a worker replacement, read as one coherent snapshot.
+    pub fn reload_blockers(&self, accept_kernel_loss: bool) -> Vec<&'static str> {
+        if self.user_cell_running() {
+            return vec!["is running a kernel cell"];
+        }
+        let Ok(slot) = self.manager.try_lock() else {
+            return vec!["has a kernel snapshot in progress"];
+        };
+        let Some(kernel) = slot.as_ref() else {
+            return Vec::new();
+        };
+        match kernel.checkpoint_state() {
+            yi_kernel::snapshot::SnapshotState::Pending => {
+                vec!["has a kernel snapshot in progress"]
+            }
+            yi_kernel::snapshot::SnapshotState::Lossy if !accept_kernel_loss => {
+                vec!["has a kernel variable its snapshot cannot hold"]
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub fn awake(&self) -> bool {
@@ -447,7 +478,7 @@ impl KernelService {
             // A sys.path entry missing at boot is cached as absent, and the install never imports.
             let _a_failed_install_says_so = std::fs::create_dir_all(dir.join("site"));
         }
-        if wrap.is_none() && self.own_paths.is_some() {
+        if wrap.is_none() && self.own_paths.is_some() && !self.yolo() {
             return Err(crate::gate::WALLED_KERNEL_UNCONFINED.to_owned());
         }
         let snapshot = state
@@ -1140,6 +1171,7 @@ mod tests {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: yi_permission::NetworkPolicy::Off,
         };
         let (_, prefix) = service
             .kernel_wrap(Some(&sandbox), None)

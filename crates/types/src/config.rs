@@ -45,6 +45,10 @@ pub struct ModelRoles {
 pub struct UserConfig {
     pub model: Option<String>,
     pub thinking: Option<crate::model::Effort>,
+    pub prompt_cache_ttl: Option<String>,
+    pub reasoning_summary: Option<String>,
+    pub verbosity: Option<String>,
+    pub output_encrypted_content: Option<bool>,
     pub models: Option<ModelRoles>,
     pub web_search: Option<WebSearchConfig>,
     pub bash: Option<BashConfig>,
@@ -793,6 +797,7 @@ pub struct TuiConfig {
     pub typos: Option<bool>,
     pub complete: Option<CompleteEngine>,
     pub autocorrect: Option<bool>,
+    pub subagent_linger_s: Option<u64>,
 }
 
 /// `tui.complete`: which word source fills the ghost suffix; `auto` blends both.

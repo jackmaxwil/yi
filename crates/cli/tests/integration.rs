@@ -4,6 +4,8 @@
 
 #[path = "support/acp_schema.rs"]
 mod acp_schema;
+#[path = "../../types/tests/support/catalog_cache.rs"]
+mod catalog_cache;
 #[path = "support/config_option.rs"]
 mod config_option;
 #[path = "support/daemon.rs"]
@@ -46,6 +48,7 @@ mod ask_drive;
 mod bind_home;
 mod bind_remote;
 mod browser;
+mod catalog_live;
 mod cli_surfaces;
 mod config_shadow;
 mod console_drive;
@@ -56,6 +59,7 @@ mod daemon_words;
 mod host_pair;
 mod install_script;
 mod journeys;
+mod kill_ps;
 mod kimi_login;
 mod lanes_unlock;
 mod launch_wall;

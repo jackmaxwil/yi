@@ -3,10 +3,6 @@ use yi_types::model::Model;
 
 use crate::account::Tokens;
 
-/// The output headroom a model's own ceiling is capped at before it is kept clear of the window:
-/// a request that leaves a 20,000-token answer no room is already past the provider's wall.
-pub const MAX_OUTPUT_HEADROOM: u64 = 20_000;
-
 /// Where the surface says the request cannot go out uncompacted at all.
 pub const BLOCK_BELOW: Tokens = Tokens(3_000);
 
@@ -40,10 +36,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The window kept clear for the summary request: the model's own output ceiling, capped,
-    /// plus the gap the summary needs; never below `reserve_tokens`.
+    /// The window kept clear for the summary request: the model's own output ceiling plus the
+    /// gap the summary needs; never below `reserve_tokens`.
     pub fn reserve_for(&self, model: &Model) -> Tokens {
-        let headroom = Tokens(model.max_tokens.min(MAX_OUTPUT_HEADROOM));
+        let headroom = Tokens(crate::charge::output_cap(model));
         self.reserve_tokens
             .max(headroom.saturating_add(self.threshold_below))
     }
@@ -82,7 +78,7 @@ pub fn should_compact(context_tokens: Tokens, context_window: Tokens, settings: 
 pub fn should_compact_with(context_tokens: Tokens, model: &Model, settings: &Settings) -> bool {
     over(
         context_tokens,
-        Tokens(model.context_window),
+        Tokens(model.usable_context_window()),
         settings.reserve_for(model),
         settings,
     )
@@ -96,7 +92,7 @@ fn over(context_tokens: Tokens, window: Tokens, reserve: Tokens, settings: &Sett
 }
 
 pub fn usage_level(sent: Tokens, model: &Model, settings: &Settings) -> ContextUsage {
-    let window = Tokens(model.context_window);
+    let window = Tokens(model.usable_context_window());
     if !settings.enabled || window.0 == 0 {
         return ContextUsage::Ok;
     }

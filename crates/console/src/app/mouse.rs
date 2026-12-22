@@ -98,9 +98,10 @@ impl App {
     /// Invariant: a row's tint is state on the chat app, so one pass lights the row under the
     /// pointer and clears the last one; a hover is redrawn only when the answer changed.
     fn hover_children(&mut self, x: u16, y: u16) -> bool {
-        let at = match self.hits.as_ref().and_then(|hits| hits.hit_at(x, y)) {
-            Some((_, crate::render::Hit::Child(pane, child))) => Some((pane, child)),
-            _ => None,
+        let (at, close) = match self.hits.as_ref().and_then(|hits| hits.hit_at(x, y)) {
+            Some((_, crate::render::Hit::Child(pane, child))) => (Some((pane, child)), None),
+            Some((_, crate::render::Hit::ChildClose(pane))) => (None, Some(pane)),
+            _ => (None, None),
         };
         let mut changed = false;
         for (id, pane) in self.state.panes.iter_mut() {
@@ -117,6 +118,11 @@ impl App {
                 .map(|(_, child)| child.clone());
             if chat.hover_child() != want.as_deref() {
                 chat.set_hover_child(want);
+                changed = true;
+            }
+            let want_close = close.as_ref() == Some(id);
+            if chat.hover_close() != want_close {
+                chat.set_hover_close(want_close);
                 changed = true;
             }
         }
@@ -302,9 +308,23 @@ impl App {
                 self.dirty = true;
                 return;
             }
+            Some((_, crate::render::Hit::ChildClose(pane))) => {
+                self.pending_close = None;
+                if let Some(open) = self.state.panes.get_mut(&pane) {
+                    match &mut open.content {
+                        PaneContent::Session {
+                            chat: Some(chat), ..
+                        } => chat.app.dismiss_finished(),
+                        PaneContent::Child { chat, .. } => chat.app.dismiss_finished(),
+                        _ => {}
+                    }
+                }
+                self.dirty = true;
+                return;
+            }
             Some((_, crate::render::Hit::Improve(pane, position))) => {
                 self.pending_close = None;
-                return self.pick_rewrite(pane, position);
+                return self.pick_rewrite(outbound, pane, position);
             }
             Some((_, crate::render::Hit::FilesRefresh)) => {
                 if let Some(files) = &mut self.state.files {

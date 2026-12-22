@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 
 pub use yi_context::Tokens;
 use yi_context::{
-    CompiledView, ContextUsage, Preparation, Settings, compose_summary, drop_internal,
-    estimate_context, estimate_message, is_cut_point, keep_values, prepare_compaction, prompts,
-    reply_tokens, serialize_conversation, should_compact, should_compact_with, usage_level,
+    Charge, CompiledView, ContextUsage, OverheadTooLarge, Preparation, Settings, compose_summary,
+    drop_internal, estimate_context, keep_values, prepare_compaction, reply_tokens, should_compact,
+    should_compact_with, usage_level,
 };
 
 use yi_loop::interrupt::InterruptSignal;
@@ -14,9 +14,10 @@ use yi_loop::run::StreamFn;
 use yi_types::entry::Entry;
 use yi_types::event::AssistantMessageEvent;
 use yi_types::message::{AgentMessage, StopReason, Usage};
-use yi_types::model::{Effort, LlmContext, Model, Reuse, ToolDef};
+use yi_types::model::{Effort, LlmContext, Model, ToolDef};
 
 use crate::provider::ProviderStream;
+mod summary;
 
 pub type CompactFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<AgentMessage>>> + Send>>;
@@ -102,13 +103,50 @@ impl CompactOutcome {
     }
 }
 
-/// Bytes/3, not chars/4: code and JSON run denser, and a count that runs short overflows.
-fn wide(tokens: Tokens) -> Tokens {
-    Tokens(tokens.0.saturating_mul(4).div_ceil(3))
+fn tools_json(tools: Option<&Vec<ToolDef>>) -> String {
+    tools
+        .and_then(|tools| serde_json::to_string(tools).ok())
+        .unwrap_or_default()
 }
 
-fn text_tokens(text: &str) -> Tokens {
-    Tokens(u64::try_from(text.len()).unwrap_or(u64::MAX).div_ceil(3))
+fn parse_number_after(text: &str, needle: &str) -> Option<u64> {
+    let (_, rest) = text.split_once(needle)?;
+    let digits: String = rest
+        .chars()
+        .skip_while(|ch| !ch.is_ascii_digit())
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn parse_output_tokens(text: &str) -> Option<u64> {
+    let at = text
+        .find(" in the output")
+        .or_else(|| text.find(" in output"))?;
+    let before = text.get(..at)?;
+    let digits: String = before
+        .chars()
+        .rev()
+        .skip_while(|ch| !ch.is_ascii_digit())
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    digits.parse().ok()
+}
+
+fn context_error_numbers(error: &str) -> Option<(u64, u64, u64)> {
+    let window = parse_number_after(error, "maximum context length is ")?;
+    let requested = parse_number_after(error, "requested about ")?;
+    let output = parse_output_tokens(error).unwrap_or(0);
+    Some((window, requested, output))
+}
+
+fn is_context_error(error: &str) -> bool {
+    context_error_numbers(error).is_some()
+        || error.to_ascii_lowercase().contains("context length")
+        || error.to_ascii_lowercase().contains("too long")
 }
 
 /// A summary's own words, without the view and file lists the new summary renders again.
@@ -125,24 +163,93 @@ fn carried(summary: &str) -> &str {
 }
 
 fn left(messages: &[AgentMessage]) -> u64 {
-    wide(
-        messages
-            .iter()
-            .map(estimate_message)
-            .fold(Tokens(0), Tokens::saturating_add),
-    )
-    .0
+    let charge = Charge::default();
+    messages
+        .iter()
+        .map(|message| charge.message(message).0)
+        .fold(0u64, u64::saturating_add)
+}
+
+fn brief_line(message: &AgentMessage) -> String {
+    let head = |text: &str| text.chars().take(80).collect::<String>();
+    match message {
+        AgentMessage::User { content, .. } | AgentMessage::Custom { content, .. } => {
+            let text = match content {
+                yi_types::message::UserContent::Text(text) => text.clone(),
+                yi_types::message::UserContent::Blocks(blocks) => {
+                    yi_types::message::join_text(blocks, " ")
+                }
+            };
+            format!("user: {}", head(text.trim()))
+        }
+        AgentMessage::Assistant { content, .. } => {
+            let text = yi_types::message::join_text(content, " ");
+            let name = content.iter().find_map(|block| match block {
+                yi_types::message::Content::ToolCall { name, .. } => Some(name.as_str()),
+                _ => None,
+            });
+            match name {
+                Some(name) => format!("assistant called {name}"),
+                None => format!("assistant: {}", head(text.trim())),
+            }
+        }
+        AgentMessage::ToolResult {
+            tool_name, content, ..
+        } => {
+            let chars = yi_types::message::join_text(content, " ").chars().count();
+            format!("tool {tool_name}: {chars} chars")
+        }
+        AgentMessage::BashExecution { command, .. } => {
+            format!("bash: {}", head(command.trim()))
+        }
+        AgentMessage::BranchSummary { summary, .. }
+        | AgentMessage::CompactionSummary { summary, .. } => {
+            format!("summary: {}", head(summary.trim()))
+        }
+        AgentMessage::Other(_) => yi_types::message::UNREAD_MESSAGE.to_owned(),
+    }
+}
+
+fn digest_of(messages: &[AgentMessage], budget: Tokens, charge: Charge) -> String {
+    if messages.is_empty() || budget.0 == 0 {
+        return String::new();
+    }
+    let mut lines_rev: Vec<String> = Vec::new();
+    let total = messages.len();
+    let mut used = Tokens(0);
+    for message in messages.iter().rev() {
+        let line = format!("- {}", brief_line(message));
+        let cost = charge.text(&line).saturating_add(Tokens(1));
+        if used.saturating_add(cost) > budget {
+            break;
+        }
+        used = used.saturating_add(cost);
+        lines_rev.push(line);
+    }
+    lines_rev.reverse();
+    let indexed = lines_rev.len();
+    let mut out = lines_rev.join("\n");
+    if indexed < total {
+        let cut = format!(
+            "\n[… {indexed} of {total} dropped messages indexed (digest cap {} tokens); the rest: read(\"history://self/since/0\")]",
+            budget.0
+        );
+        if charge.text(&out).saturating_add(charge.text(&cut)) <= budget {
+            out.push_str(&cut);
+        }
+    }
+    out
 }
 
 /// The earliest cut point from which the rest of `messages` fits `budget`.
 pub(crate) fn fitting_start(messages: &[AgentMessage], budget: Tokens) -> Option<usize> {
     let (mut kept, mut found) = (Tokens(0), None);
     for (index, message) in messages.iter().enumerate().rev() {
-        kept = kept.saturating_add(wide(estimate_message(message)));
+        kept = kept.saturating_add(yi_context::wide(yi_context::estimate_message(message)));
         if kept > budget {
             break;
         }
-        if is_cut_point(message) {
+        if yi_context::is_cut_point(message) {
             found = Some(index);
         }
     }
@@ -162,6 +269,8 @@ pub enum CompactError {
     Unsaved(#[from] yi_session::SessionError),
     #[error("compaction failed: {0}; history left uncompacted, the next prompt retries")]
     NoSummary(String),
+    #[error("{0}")]
+    OverheadTooLarge(OverheadTooLarge),
 }
 
 pub(crate) struct Closing(Arc<WaitFn>);
@@ -190,6 +299,7 @@ pub struct LoopRequest {
     pub tools: Option<Vec<ToolDef>>,
     pub effort: Effort,
     pub convert: Convert,
+    pub tail: Vec<AgentMessage>,
 }
 
 impl LoopRequest {
@@ -206,7 +316,13 @@ impl LoopRequest {
             tools: (!tools.is_empty()).then_some(tools),
             effort,
             convert,
+            tail: Vec::new(),
         }
+    }
+
+    pub fn with_tail(mut self, tail: Vec<AgentMessage>) -> Self {
+        self.tail = tail;
+        self
     }
 }
 
@@ -225,6 +341,7 @@ pub fn loop_hook(
     let gave_up = Arc::new(AtomicBool::new(false));
     let hook = move |messages: &[AgentMessage], model: &Model, effort: Effort| -> CompactFuture {
         let _span = yi_types::trace::span("compact.hook");
+        compactor.note_live(compactor.sent(messages));
         if gave_up.load(Ordering::Relaxed) || !compactor.wanted(messages, model) {
             compactor.announce_pause(&reports);
             return Box::pin(std::future::ready(None));
@@ -353,6 +470,8 @@ pub struct Compactor {
     refills: Mutex<VecDeque<u64>>,
     /// Invariant: set once a tripped breaker has told the model; cleared by `/compact`.
     paused: AtomicBool,
+    alpha_milli: AtomicU64,
+    live_tokens: AtomicU64,
 }
 
 struct Raised<'a>(&'a AtomicBool);
@@ -444,24 +563,6 @@ fn merge(standing: Option<String>, once: Option<String>) -> Option<String> {
         (Some(standing), Some(once)) => Some(format!("{standing}\n\n{once}")),
         (standing, once) => standing.or(once),
     }
-}
-
-fn directive_message(
-    prepared: &Preparation,
-    instructions: Option<&str>,
-    key: &str,
-) -> AgentMessage {
-    let mut text = key.to_owned();
-    if let Some(previous) = &prepared.previous_summary {
-        text.push_str(&format!(
-            "<previous-summary>\n{previous}\n</previous-summary>\n\n"
-        ));
-    }
-    text.push_str(&prompts::build_summarization_prompt(
-        instructions,
-        prepared.previous_summary.as_deref(),
-    ));
-    AgentMessage::task(&text, 0)
 }
 
 impl Compactor {
@@ -588,9 +689,25 @@ impl Compactor {
         self.running.load(Ordering::Relaxed)
     }
 
-    /// The request as the trigger charges it: the provider's count for the last reply plus bytes/3
-    /// for what follows, or bytes/3 throughout when that count is the stale one a compaction kept.
+    fn charge(&self) -> Charge {
+        let alpha = self.alpha_milli.load(Ordering::Relaxed);
+        Charge::new(if alpha == 0 {
+            yi_context::DEFAULT_ALPHA_MILLI
+        } else {
+            alpha
+        })
+    }
+
+    pub fn note_live(&self, tokens: Tokens) {
+        self.live_tokens.store(tokens.0, Ordering::Relaxed);
+    }
+
+    pub fn close_run(&self) {
+        self.live_tokens.store(0, Ordering::Relaxed);
+    }
+
     fn sent(&self, messages: &[AgentMessage]) -> Tokens {
+        let charge = self.charge();
         let estimate = estimate_context(messages);
         let stale = self.stale.lock().ok().and_then(|slot| slot.clone());
         let counted = estimate
@@ -599,21 +716,18 @@ impl Compactor {
         if counted {
             estimate
                 .usage_tokens
-                .saturating_add(wide(estimate.trailing_tokens))
+                .saturating_add(charge.tokens(yi_context::wide(estimate.trailing_tokens)))
         } else {
-            Tokens(left(messages))
+            charge.messages(messages)
         }
     }
 
-    /// Invariant: three applied compactions whose gaps were all three runs or fewer mean the
-    /// summarizer's work is undone as fast as it is made, so auto-compaction waits.
     fn refilling(&self) -> bool {
         self.refills.lock().is_ok_and(|gaps| {
             gaps.len() >= MAX_REFILL_GAPS && gaps.iter().all(|gap| *gap <= MAX_REFILL_RUNS)
         })
     }
 
-    /// The one notice a tripped breaker owes the model: queued once, cleared by `/compact`.
     pub fn announce_pause(&self, reports: &CompactReports) {
         let text = if self.failures.load(Ordering::Relaxed) >= MAX_FAILURES {
             PAUSED_AFTER_FAILURES
@@ -628,8 +742,14 @@ impl Compactor {
     }
 
     pub fn status(&self, messages: &[AgentMessage], model: &Model) -> CompactStatus {
-        let tokens = estimate_context(messages).tokens;
-        let context_window = model.context_window;
+        let live = self.live_tokens.load(Ordering::Relaxed);
+        let tokens = if live > 0 {
+            Tokens(live)
+        } else {
+            estimate_context(messages).tokens
+        };
+        let context_window = model.usable_context_window();
+        let charged = self.sent(messages);
         CompactStatus {
             tokens: tokens.0,
             context_window,
@@ -639,7 +759,7 @@ impl Compactor {
                 tokens.0.saturating_mul(100) / context_window
             },
             scheduled: self.pending.load(Ordering::Relaxed),
-            level: usage_level(self.sent(messages), model, &self.settings),
+            level: usage_level(Tokens(charged.0.max(tokens.0)), model, &self.settings),
         }
     }
 
@@ -662,11 +782,17 @@ impl Compactor {
         }
         let sent = self.sent(messages);
         let reserve = self.settings.reserve_for(model);
+        let usable = model.usable_context_window();
+        let base_window = if model.codex_meta().is_some() {
+            usable.min(model.auto_compact_token_limit())
+        } else {
+            usable
+        };
         let window = match self.ceiling.load(Ordering::Relaxed) {
-            0 => model.context_window,
+            0 => base_window,
             at => {
                 let capped = at.saturating_add(reserve.0);
-                match model.context_window {
+                match base_window {
                     0 => capped,
                     window => window.min(capped),
                 }
@@ -681,105 +807,6 @@ impl Compactor {
             settled == 0 || left(messages) > settled.saturating_add(self.settings.reserve_tokens.0);
         (should_compact_with(sent, model, &self.settings))
             || (grown && should_compact(sent, Tokens(window), &windowed))
-    }
-
-    /// No summary, no room (D337): keep the first user message, the work's opening and the earlier
-    /// summary; fill the rest with the newest messages from a cut point, charged at bytes/3.
-    fn elide(
-        &self,
-        messages: &[AgentMessage],
-        model: &Model,
-        loop_request: &LoopRequest,
-        prepared: &Preparation,
-    ) -> Option<(String, Vec<AgentMessage>, Elision)> {
-        let window = Tokens(model.context_window);
-        if estimate_context(messages).tokens < window {
-            return None;
-        }
-        let (start, earlier) = match messages.first() {
-            Some(AgentMessage::CompactionSummary { summary, .. }) => (1, carried(summary)),
-            _ => (0, ""),
-        };
-        let opening = self.opening.lock().ok().and_then(|slot| slot.clone());
-        let first = messages[start..]
-            .iter()
-            .position(|message| matches!(message, AgentMessage::User { .. }))
-            .map(|offset| start.saturating_add(offset));
-        let run = opening
-            .and_then(|opening| messages.iter().rposition(|message| *message == opening))
-            .filter(|run| Some(*run) != first);
-        let tools = loop_request
-            .tools
-            .as_ref()
-            .and_then(|tools| serde_json::to_string(tools).ok())
-            .unwrap_or_default();
-        // The marker rides twice: in the summary and where the dropped messages sat.
-        let line = format!("[{}]", "#".repeat(96));
-        let widest = format!("{earlier}\n\n{line}");
-        // Incident: charging the whole-cut view here ate the room of every recent tool step. The
-        // view rides only in what the kept tail leaves spare.
-        let bare = CompiledView::default();
-        let (summary_room, _) = compose_summary(&widest, &prepared.file_ops, &bare);
-        let cost = |index: usize| wide(estimate_message(&messages[index]));
-        let room = [&loop_request.system_prompt, &tools, &summary_room, &line]
-            .into_iter()
-            .map(|text| text_tokens(text))
-            .chain(first.map(cost))
-            .fold(
-                window.saturating_sub(self.settings.reserve_for(model)),
-                Tokens::saturating_sub,
-            );
-        let floor = first.map_or(start, |first| first.saturating_add(1));
-        let fit = |room: Tokens| {
-            fitting_start(&messages[floor..], room)
-                .map_or(messages.len(), |offset| floor.saturating_add(offset))
-        };
-        // The run's opening rides in the kept tail when it fits, else it is kept ahead of it.
-        let mut cut = fit(room);
-        let run = run.filter(|run| *run < cut);
-        let mut room = room;
-        if let Some(run) = run {
-            room = room.saturating_sub(cost(run));
-            cut = fit(room);
-        }
-        let mut pinned: Vec<usize> = first.into_iter().chain(run).collect();
-        pinned.sort_unstable();
-        let mut tail: Vec<AgentMessage> = pinned
-            .iter()
-            .map(|index| messages[*index].clone())
-            .collect();
-        tail.extend_from_slice(&messages[cut..]);
-        let mut tail = drop_internal(&tail);
-        let dropped = (start..cut)
-            .filter(|index| !pinned.contains(index))
-            .filter(|index| !matches!(messages[*index], AgentMessage::Custom { .. }))
-            .count();
-        let elision = Elision {
-            total: tail.len().saturating_add(dropped),
-            window,
-            messages: dropped,
-        };
-        if elision.messages == 0 {
-            return None;
-        }
-        let marker = elision.to_string();
-        tail.insert(
-            pinned.len().min(tail.len()),
-            AgentMessage::host_note(COMPACTION_NOTICE, marker.clone(), 0),
-        );
-        let body = if earlier.is_empty() {
-            marker
-        } else {
-            format!("{earlier}\n\n{marker}")
-        };
-        let spare = (cut..messages.len())
-            .map(cost)
-            .fold(room, Tokens::saturating_sub);
-        let (bare_summary, _) = compose_summary(&body, &prepared.file_ops, &bare);
-        let (full, _) = compose_summary(&body, &prepared.file_ops, &prepared.view);
-        let extra = text_tokens(&full).saturating_sub(text_tokens(&bare_summary));
-        let summary = if extra <= spare { full } else { bare_summary };
-        Some((summary, tail, elision))
     }
 
     /// The loop's request plus the directive, a cache read on its model (§7). A failed summary
@@ -823,91 +850,47 @@ impl Compactor {
             .as_deref()
             .map(crate::annotate::findings)
             .unwrap_or_default();
-        let prepared = entries.and_then(|entries| prepare_compaction(&entries, &self.settings));
-        let Some(mut prepared) = prepared else {
-            return Ok(Compacted::NotDue);
-        };
+        let over_wall = self.over_wall(messages, model, loop_request);
+        let prepared =
+            match entries.and_then(|entries| prepare_compaction(&entries, &self.settings)) {
+                Some(prepared) => prepared,
+                None if over_wall => {
+                    let previous_summary = messages.first().and_then(|message| match message {
+                        AgentMessage::CompactionSummary { summary, .. } => Some(summary.clone()),
+                        _ => None,
+                    });
+                    Preparation {
+                        retained_tail: Vec::new(),
+                        is_split_turn: false,
+                        tokens_before: estimate_context(messages).tokens,
+                        previous_summary,
+                        file_ops: yi_context::FileOps::default(),
+                        view: CompiledView::default(),
+                    }
+                }
+                None => return Ok(Compacted::NotDue),
+            };
+        let mut prepared = prepared;
         prepared.view.findings = findings;
         let inputs = store.and_then(|store| crate::fetch::user_inputs(store).ok());
         let summarizer = self.summarizer.as_ref().unwrap_or(model);
-        let warm = summarizer == model;
-        let request = |window_messages: &[AgentMessage], warm: bool| LlmContext {
-            cache_ttl: yi_types::model::Ttl::Min5,
-            cache_tail: true,
-            system_prompt: loop_request.system_prompt.clone(),
-            messages: {
-                // A cold attempt sends no tools, and Anthropic refuses tool blocks without them
-                // (#948): it reads the history as text, whole, since no cache is gained by a cut.
-                let mut converted = if warm {
-                    (loop_request.convert)(window_messages)
-                } else {
-                    let text = serialize_conversation(&yi_context::convert_to_llm(window_messages));
-                    vec![AgentMessage::task(&text, 0)]
-                };
-                let key = yi_context::user_key(window_messages, inputs.as_deref().unwrap_or(&[]));
-                converted.push(directive_message(&prepared, instructions.as_deref(), &key));
-                converted
-            },
-            transient: Vec::new(),
-            schema: None,
-            shared_through: None,
-            reuse: if warm {
-                Reuse::ReadOnly
-            } else {
-                Reuse::OneShot
-            },
-            tools: loop_request.tools.clone().filter(|_| warm),
-            tool_choice: None,
-        };
-        let effort = |warm: bool| {
-            if warm {
-                loop_request.effort
-            } else {
-                summarizer.clamp_effort(Effort::Off)
-            }
-        };
-        let summarize = |context: LlmContext, warm: bool| async move {
-            let (reply, usage) =
-                complete_text(provider, summarizer, &context, effort(warm), signal).await;
-            if let Some(store) = store {
-                // A lost cost row must not undo a compaction that can still apply.
-                crate::spend::book_side_call(store, "side:compact", usage).ok();
-            }
-            match reply {
-                // With the loop's tools attached a reply can be a call alone: no summary in it.
-                Ok(text) if text.trim().is_empty() => {
-                    Err("the summarizer returned no text".to_owned())
-                }
-                outcome => outcome,
-            }
-        };
+        let warm = summarizer == model && !over_wall;
         let summary = if self.render {
-            // Invariant: a render compaction is the view and the file lists alone, so it opens no
-            // summarizer stream and spends no side call.
             Ok(String::new())
         } else {
-            // Past the window the warm request cannot go out: two cold tries, a quarter then half
-            // trimmed. Else warm, then a cold quarter-trimmed retry (no tools, so it must be text).
-            let over = estimate_context(messages).tokens >= Tokens(model.context_window);
-            let len = messages.len();
-            let attempts = if over {
-                [(len / 4, false), (len / 2, false)]
-            } else {
-                [(0, warm), (len / 4, false)]
-            };
-            let mut summary = Err(String::new());
-            for (skip, warm) in attempts {
-                // Never open on a tool result, which no provider takes without its call.
-                let skip = messages[skip..]
-                    .iter()
-                    .position(is_cut_point)
-                    .map_or(len, |offset| skip.saturating_add(offset));
-                summary = summarize(request(&messages[skip..], warm), warm).await;
-                if summary.is_ok() {
-                    break;
-                }
-            }
-            summary
+            self.summarize_fitted(
+                messages,
+                summarizer,
+                warm,
+                loop_request,
+                &prepared,
+                instructions.as_deref(),
+                inputs.as_deref().unwrap_or(&[]),
+                provider,
+                store,
+                signal,
+            )
+            .await
         };
         let (composed, details, retained_tail, elision) = match summary {
             Ok(text) => {
@@ -922,20 +905,23 @@ impl Compactor {
                 };
                 let (composed, details) =
                     compose_summary(&text, &prepared.file_ops, &prepared.view);
-                (
+                let tail = drop_internal(&prepared.retained_tail);
+                let fit = self.fit_replacement(
                     composed,
-                    details,
-                    drop_internal(&prepared.retained_tail),
-                    None,
-                )
+                    tail,
+                    prepared.tokens_before.0,
+                    model,
+                    loop_request,
+                );
+                let (composed, tail) = fit.map_err(CompactError::OverheadTooLarge)?;
+                (composed, details, tail, None)
             }
             Err(reason) => match self.elide(messages, model, loop_request, &prepared) {
-                Some((summary, tail, elision)) => {
+                Ok(Some((summary, tail, elision))) => {
                     let (_, details) = compose_summary("", &prepared.file_ops, &prepared.view);
                     (summary, details, tail, Some(elision))
                 }
-                None => {
-                    // The asked-for compaction and its instructions wait for the retry.
+                Ok(None) => {
                     self.pending.fetch_or(scheduled, Ordering::Relaxed);
                     if let Ok(mut slot) = self.instructions.lock()
                         && slot.is_none()
@@ -945,6 +931,7 @@ impl Compactor {
                     self.failures.fetch_add(1, Ordering::Relaxed);
                     return Err(CompactError::NoSummary(reason));
                 }
+                Err(error) => return Err(CompactError::OverheadTooLarge(error)),
             },
         };
         let timestamp = yi_session::now_ms();
@@ -1011,5 +998,16 @@ mod tests {
         let (reply, usage) = reply_of(receiver).await;
         assert!(reply.is_err());
         assert!(usage.unknown, "{usage:?}");
+    }
+
+    #[test]
+    fn provider_context_errors_yield_their_wall_and_requested_numbers() {
+        let error = "HTTP 400: {\"error\":{\"message\":\"This endpoint's maximum context length is 1048576 tokens. However, you requested about 1166061 tokens (1133293 of text input, 32768 in the output). Please reduce the length of the input.\",\"code\":400}}";
+        assert_eq!(
+            context_error_numbers(error),
+            Some((1_048_576, 1_166_061, 32_768))
+        );
+        assert!(is_context_error(error));
+        assert_eq!(context_error_numbers("HTTP 500: upstream"), None);
     }
 }

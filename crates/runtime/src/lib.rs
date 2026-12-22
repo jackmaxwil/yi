@@ -57,7 +57,9 @@ pub mod post;
 pub mod provider;
 pub mod push;
 pub mod quota_view;
+pub mod recap;
 mod reclaim;
+pub mod reload;
 pub mod retention;
 pub mod rewind;
 pub mod rewrite;
@@ -129,7 +131,7 @@ pub use provider::{
     catalog_age, catalog_cache_dir, catalog_is_stale, catalog_list_url, catalog_needs_credential,
     catalog_rejected, dynamic_model_count, listed_models, pickable_models, pickable_models_cached,
     proxy_from_env, refresh_catalog, resolve_model, select_model, set_catalog_cache_dir,
-    set_custom_providers, usable_routes, warm_routes,
+    set_custom_providers, unlisted_providers, usable_routes, warm_routes,
 };
 pub use rewind::{BranchStub, Rewound, ensure_idle, rewind_to, summarize_branch};
 pub use session::{AgentSession, SessionConfig, SessionError, Status, next_event};

@@ -8,8 +8,8 @@ pub const WORDS: Words = Words {
     loading: said("Opening the file", "", None),
     empty: said(
         "No file open",
-        "Open one from Files, Changes or a chat step.",
-        None,
+        "Pick one from the folder's files, or open one from Changes or a chat step.",
+        Some(crate::starts::PICK_FILE),
     ),
     offline: said(
         "The file cannot be read now",

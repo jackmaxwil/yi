@@ -4,6 +4,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
+use yi_types::settings::SettingKind;
 use yi_types::workspace::{FoldersParams, WorkspacesParams, WorkspacesResult};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
@@ -40,25 +41,31 @@ impl Supervisor {
                 };
                 let line = match answer {
                     Ok(rows) => {
+                        // Asked before the list is read, so a list landing between is not missed.
+                        let asking = (!save).then(yi_runtime::unlisted_providers);
                         let models = if save {
                             Vec::new()
                         } else {
                             let mut routes = yi_runtime::usable_routes();
-                            if let Some(current) = rows
+                            let current = rows
                                 .iter()
-                                .find(|row| row.id == "model")
-                                .and_then(|row| row.value.as_str())
-                                .filter(|current| !current.is_empty())
-                                && !routes.iter().any(|route| route == current)
-                            {
-                                routes.push(current.to_owned());
+                                .filter(|row| matches!(row.kind, SettingKind::Model))
+                                .filter_map(|row| row.value.as_str());
+                            for current in current.filter(|current| !current.is_empty()) {
+                                if !routes.iter().any(|route| route == current) {
+                                    routes.push(current.to_owned());
+                                }
                             }
                             // The reply never waits on a provider; the next open sees what
                             // this background pass cached.
                             std::thread::spawn(yi_runtime::warm_routes);
                             routes
                         };
-                        result_frame(id, crate::method::settings(rows, models))
+                        let mut reply = crate::method::settings(rows, models);
+                        if let (Some(reply), Some(asking)) = (reply.as_object_mut(), asking) {
+                            reply.insert("asking".to_owned(), json!(asking));
+                        }
+                        result_frame(id, reply)
                     }
                     Err(why) => error_frame(id, -32602, &why),
                 };

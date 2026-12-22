@@ -738,6 +738,7 @@ fn run_console(
             sidebar,
             pace: 0,
             follow,
+            subagent_linger: std::time::Duration::from_secs(20),
             browser: None,
             engine: yi_types::config::BrowserEngine::Chrome,
             chrome_pin: None,
@@ -772,6 +773,17 @@ fn run_console(
     Ok(())
 }
 
+/// Incident: a script's first key was pressed before the link was up and the console refused it, so
+/// drive tests that open a session failed under load.
+#[test]
+fn a_scripts_first_key_reaches_a_connected_console() -> TestResult {
+    run(
+        "first-key",
+        new_session_steps(),
+        "key alt-n\nwait-frame 5000 s-new\nquit\n",
+    )
+}
+
 /// A paced type step sleeps per character while it holds the wall clock, so a
 /// long line otherwise outruns the deadline the scene author asked for.
 #[test]
@@ -793,6 +805,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             sidebar: SidebarMode::Rail,
             pace: 0,
             follow: yi_types::config::FollowMode::Page,
+            subagent_linger: std::time::Duration::from_secs(20),
             browser: None,
             engine: yi_types::config::BrowserEngine::Chrome,
             chrome_pin: None,
@@ -914,7 +927,7 @@ fn resume_child_rows(frame: &Value) -> Vec<Value> {
         json!({"type":"custom","id":"child-spawn","customType":"child","data":{
             "event":"spawned","name":"scout","id":"sub-5c90b1bb","session":"child-session",
             "path":"children/sub-5c90b1bb/session.jsonl","brief":"hash","spawnedBy":"call-child",
-            "role":"reader","task":"Inspect replay ordering"},"parentId":null,"seq":3,"timestamp":3}),
+            "role":"reader","task":"Inspect replay ordering"},"parentId":"e2","seq":3,"timestamp":3}),
         json!({"type":"custom","id":"child-end","customType":"child","data":{
             "event":"ended","name":"scout","id":"sub-5c90b1bb","exit":{"kind":"completed"},
             "tokens":0,"elapsedMs":0,"answerPreview":"The child has two persistent rows."},
@@ -1596,7 +1609,7 @@ fn a_hand_off_runs_on_the_users_enter_and_reports_the_exit() -> TestResult {
 fn handoff_request() -> Vec<Value> {
     vec![json!({
         "jsonrpc": "2.0", "id": "handoff_s-alpha_1", "method": "_yi/handoff",
-        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf 'hi\\n'; exit 3",
+        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf '\\nhi\\n'; exit 3",
                    "cwd": env!("CARGO_MANIFEST_DIR")},
     })]
 }
@@ -1852,7 +1865,7 @@ fn mouse_focuses_opens_and_drags() -> TestResult {
 }
 
 #[test]
-fn background_session_notifies_after_delay() -> TestResult {
+fn background_session_recaps_when_returned_to() -> TestResult {
     run_sidebar(
         "notify",
         vec![
@@ -1870,13 +1883,17 @@ fn background_session_notifies_after_delay() -> TestResult {
             Step::Expect("_yi/seen", |frame| {
                 vec![
                     ok(frame, json!({})),
-                    // s-alpha finishes while s-beta holds focus: this must
-                    // surface as a delayed, re-validated note.
+                    // s-alpha finishes while s-beta holds focus: returning to it asks for its recap.
                     update(
                         "s-alpha",
                         json!({"sessionUpdate": "state_update", "state": "idle"}),
                     ),
                 ]
+            }),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", |frame| vec![ok(frame, json!({}))]),
+            Step::Expect("_yi/recap", |frame| {
+                vec![ok(frame, json!({"text": "Finished the sidebar work."}))]
             }),
         ],
         "wait-frame 5000 1 SA\n\
@@ -1886,7 +1903,12 @@ fn background_session_notifies_after_delay() -> TestResult {
          key tab\n\
          key down\n\
          key enter\n\
-         wait-frame 5000 done while you were away\n\
+         wait-frame 5000 s-beta\n\
+         key alt-v\n\
+         key tab\n\
+         key up\n\
+         key enter\n\
+         wait-frame 5000 Finished the sidebar work.\n\
          quit\n",
         false,
         SidebarMode::Rail,
@@ -2972,7 +2994,7 @@ fn subagent_rows_render_under_parent() -> TestResult {
 /// Dies with a resumed session's children missing from the pane: the console replays the child
 /// trail through the reducer the solo screen runs, and draws the one row that reducer lands.
 #[test]
-fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
+fn a_replayed_finished_child_leaves_no_row() -> TestResult {
     let frame = run_frames(
         "child-rows-replay",
         vec![
@@ -2984,18 +3006,10 @@ fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
-         wait-frame 5000 Scout\n\
+         wait-frame 5000 replayed world\n\
          quit\n",
     )?;
-    let rows: Vec<&str> = frame.lines().filter(|row| row.contains("Scout")).collect();
-    let [row] = rows.as_slice() else {
-        return Err(format!("one row for the one recorded child: {frame}").into());
-    };
-    let (_, pane) = row
-        .split_once('●')
-        .ok_or_else(|| format!("no mark: {row}"))?;
-    let said: Vec<&str> = pane.split_whitespace().take(5).collect();
-    assert_eq!(said, ["Scout", "Done", "The", "child", "has"], "{frame}");
+    assert!(!frame.contains("Scout"), "{frame}");
     Ok(())
 }
 

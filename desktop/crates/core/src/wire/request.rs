@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 
-use crate::ids::{AgentId, EntryId, ThreadId};
+use crate::ids::{AgentId, EntryId, FeedId, ThreadId};
+use crate::row::Rows;
 
 /// The id a request carries and its answer echoes. This app's own are numbers, in the order
 /// sent; a recording may hold any JSON, kept as its text.
@@ -77,6 +78,8 @@ pub const STEER: &str = "_yi/steer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
+/// The recap of the span since the thread's last user message: `_yi/recap`.
+pub const RECAP: &str = "_yi/recap";
 pub const FORK: &str = "_yi/fork";
 pub const REWIND: &str = "_yi/rewind";
 pub const PLAN: &str = "_yi/plan";
@@ -91,10 +94,17 @@ pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
 pub const SUGGEST: &str = "_yi/suggest";
 pub const REWRITE: &str = "_yi/rewrite";
+/// The composer's chosen rewrite length: set live on the thread and saved as the config default.
+pub const REWRITE_LENGTH: &str = yi_types::acp_method::REWRITE_LENGTH_METHOD;
 /// A file's text or a folder's entries, through the session's own resolver and wall.
 pub const READ: &str = yi_types::acp_method::READ_METHOD;
 /// A session's committed branch against its base: the files, their counts and the patch.
 pub const BRANCH_DIFF: &str = "_yi/branch_diff";
+/// Puts back one hunk of a file's change against the base, and merges a checkout's branch into
+/// its project folder or says what that would take.
+pub const REVERT_HUNK: &str = yi_types::lane::REVERT_HUNK_METHOD;
+pub const MERGE: &str = yi_types::lane::MERGE_METHOD;
+pub use yi_types::lane::MergeResult;
 /// A browser page on the host for this paired device: open it, send it input, close it.
 pub const PAGE_OPEN: &str = yi_types::acp_page::PAGE_OPEN_METHOD;
 pub const PAGE_INPUT: &str = yi_types::acp_page::PAGE_INPUT_METHOD;
@@ -102,6 +112,28 @@ pub const PAGE_CLOSE: &str = yi_types::acp_page::PAGE_CLOSE_METHOD;
 /// The notification a host page's frames, addresses and end come in.
 pub const PAGE: &str = yi_types::acp_page::PAGE_METHOD;
 pub use yi_types::acp_page::MAX_HTML;
+pub const FEED_PUT: &str = yi_types::acp_feed::FEED_PUT_METHOD;
+pub const FEED_GET: &str = yi_types::acp_feed::FEED_GET_METHOD;
+/// The notification a client hears when Desktop on its host puts a shared feed's rows.
+pub const FEED: &str = yi_types::acp_feed::FEED_METHOD;
+pub use yi_types::acp_feed::{AcpFeed, FEED_PUT_EVERY_MS, MAX_FEED_ROWS, row_cut};
+
+/// `_yi/feed_put`'s params: a shared feed's rows, each as Desktop's row serializes, at most
+/// `MAX_FEED_ROWS` of them with the cut from the table's whole count so no row past it is read.
+pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
+    let total = table.len();
+    let rows = (0..total.min(MAX_FEED_ROWS))
+        .filter_map(|at| table.get(at))
+        .filter_map(|row| serde_json::to_value(row).ok())
+        .collect();
+    let put = AcpFeed {
+        feed: feed.source.to_owned(),
+        rows,
+        cut: row_cut(total),
+        ..AcpFeed::default()
+    };
+    serde_json::to_value(put).unwrap_or_default()
+}
 /// A session folder's commits a page at a time, or one's patch.
 pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
 pub use yi_types::lane::CommitsResult;

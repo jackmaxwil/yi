@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use yi_types::model::Model;
@@ -30,7 +31,11 @@ pub struct Catalog {
     rejected: Vec<String>,
 }
 
-static SHARED: OnceLock<Catalog> = OnceLock::new();
+/// Invariant: a lookup serves the last build until a recheck finds the files unchanged; the
+/// window bounds what a turn pays and how long a refresh written by another process waits.
+pub const RECHECK: Duration = Duration::from_secs(2);
+
+static SHARED: LazyLock<Mutex<Live>> = LazyLock::new(|| Mutex::new(Live::open(None, RECHECK)));
 static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CUSTOM: OnceLock<yi_types::config::Providers> = OnceLock::new();
 
@@ -40,21 +45,144 @@ pub(crate) fn custom_base_url(provider: &str) -> Option<&'static str> {
         .map(|(_, custom)| custom.base_url.as_str())
 }
 
-impl Catalog {
-    /// The bundled catalog under the cache dir's overlay and the config's own providers, parsed
-    /// once per process; model lookup runs per turn and per subagent spawn.
-    pub fn shared() -> &'static Self {
-        SHARED.get_or_init(|| {
-            let catalog = match CACHE_DIR.get() {
-                Some(dir) => Self::bundled().with_cache(dir),
-                None => Self::bundled(),
-            };
-            let models: Vec<Model> = (CUSTOM.get().into_iter())
-                .flat_map(|providers| providers.iter())
-                .flat_map(|(id, provider)| provider.catalog(id))
-                .collect();
-            catalog.with_custom(&models)
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn stamps(dir: Option<&Path>) -> Vec<Stamp> {
+    let Some(dir) = dir else {
+        return Vec::new();
+    };
+    (PROVIDERS.iter())
+        .map(|provider| {
+            let found = std::fs::metadata(crate::refresh::cache_path(dir, provider));
+            Stamp {
+                len: found.as_ref().map_or(0, std::fs::Metadata::len),
+                modified: found.ok().and_then(|meta| meta.modified().ok()),
+            }
         })
+        .collect()
+}
+
+fn build(dir: Option<&Path>) -> Catalog {
+    let floor = match dir {
+        Some(dir) => Catalog::bundled().with_cache(dir),
+        None => Catalog::bundled(),
+    };
+    let models: Vec<Model> = (CUSTOM.get().into_iter())
+        .flat_map(|providers| providers.iter())
+        .flat_map(|(id, provider)| provider.catalog(id))
+        .collect();
+    floor.with_custom(&models)
+}
+
+/// Invariant: a cache file's stamp decides a rebuild, so a refresh another process wrote reaches
+/// this one without a restart, and a lookup with nothing new on disk parses nothing.
+pub struct Live {
+    catalog: Arc<Catalog>,
+    stamps: Vec<Stamp>,
+    at: Instant,
+    force: bool,
+    window: Duration,
+    dir: Option<PathBuf>,
+    generation: u64,
+}
+
+struct Recheck {
+    dir: Option<PathBuf>,
+    found: Vec<Stamp>,
+    generation: u64,
+}
+
+impl Live {
+    pub fn open(dir: Option<PathBuf>, window: Duration) -> Self {
+        let dir = dir.or_else(|| CACHE_DIR.get().cloned());
+        Self {
+            catalog: Arc::new(build(dir.as_deref())),
+            stamps: stamps(dir.as_deref()),
+            at: Instant::now(),
+            force: false,
+            window,
+            dir,
+            generation: 0,
+        }
+    }
+
+    /// Invariant: no disk read, because the model picker asks on the input thread.
+    pub fn cached(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn current(&mut self) -> Arc<Catalog> {
+        if let Some(recheck) = self.due() {
+            self.install(recheck.found, build(recheck.dir.as_deref()));
+        }
+        self.cached()
+    }
+
+    fn due(&mut self) -> Option<Recheck> {
+        if !self.force && self.at.elapsed() < self.window {
+            return None;
+        }
+        self.force = false;
+        self.at = Instant::now();
+        let found = stamps(self.dir.as_deref());
+        if found == self.stamps {
+            return None;
+        }
+        self.generation = self.generation.saturating_add(1);
+        Some(Recheck {
+            dir: self.dir.clone(),
+            found,
+            generation: self.generation,
+        })
+    }
+
+    fn install(&mut self, found: Vec<Stamp>, catalog: Catalog) {
+        self.catalog = Arc::new(catalog);
+        self.stamps = found;
+    }
+
+    /// The next `current` rechecks, for the process that just landed a cache file.
+    pub fn touch(&mut self) {
+        self.force = true;
+    }
+}
+
+impl Catalog {
+    /// The catalog this process serves, rechecked at most once a window.
+    pub fn shared() -> Arc<Self> {
+        let recheck = SHARED.lock().unwrap_or_else(PoisonError::into_inner).due();
+        if let Some(recheck) = recheck {
+            let built = build(recheck.dir.as_deref());
+            let mut live = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            if live.generation == recheck.generation {
+                live.install(recheck.found, built);
+            }
+            return live.cached();
+        }
+        Self::shared_cached()
+    }
+
+    pub fn shared_cached() -> Arc<Self> {
+        SHARED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cached()
+    }
+
+    /// The next lookup rechecks the cache files, for the process that just wrote one.
+    pub fn touch() {
+        SHARED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .touch();
     }
 
     /// Set before the first lookup, beside [`Catalog::set_cache_dir`].
@@ -174,7 +302,13 @@ impl Catalog {
 
     pub fn models(&self) -> Vec<Model> {
         let mut listed: Vec<Model> = self.models.values().cloned().collect();
-        listed.sort_by(|left, right| (&left.provider, &left.id).cmp(&(&right.provider, &right.id)));
+        listed.sort_by(|left, right| {
+            (&left.provider, left.priority(), &left.id).cmp(&(
+                &right.provider,
+                right.priority(),
+                &right.id,
+            ))
+        });
         listed
     }
 
@@ -236,7 +370,7 @@ mod tests {
 
     #[test]
     fn the_shared_catalog_is_parsed_once_and_matches_a_fresh_parse() {
-        assert!(std::ptr::eq(Catalog::shared(), Catalog::shared()));
+        assert!(Arc::ptr_eq(&Catalog::shared(), &Catalog::shared()));
         assert_eq!(Catalog::shared().len(), Catalog::bundled().len());
     }
 

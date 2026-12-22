@@ -25,6 +25,16 @@ pub(super) fn hits<'a>(models: &'a [String], query: &str) -> Vec<&'a String> {
     found.into_iter().map(|(_, _, route)| route).collect()
 }
 
+/// A whole id typed for a provider whose list is not in yet: it is row 0, above the matches, so
+/// Enter saves it rather than a fuzzy match.
+pub(super) fn typed<'a>(settings: &Settings, query: &'a str) -> Option<&'a str> {
+    let id = query.trim();
+    let (provider, model) = id.split_once('/')?;
+    let unlisted = settings.asking.iter().any(|asked| asked == provider);
+    let whole = !model.is_empty() && !id.contains(char::is_whitespace);
+    (unlisted && whole && !settings.models.iter().any(|route| route == id)).then_some(id)
+}
+
 pub(super) fn key(
     settings: &mut Settings,
     key: KeyEvent,
@@ -32,11 +42,14 @@ pub(super) fn key(
     (mut query, mut cursor): (String, usize),
 ) -> Intent {
     let listed = hits(&settings.models, &query);
+    let above = usize::from(self::typed(settings, &query).is_some());
+    let rows = listed.len().saturating_add(above).max(1);
     match key.code {
         KeyCode::Enter => {
             let typed = query.trim();
             let whole = typed.contains('/') && !typed.contains(char::is_whitespace);
-            let chosen = match listed.get(cursor) {
+            let at = cursor.checked_sub(above).and_then(|at| listed.get(at));
+            let chosen = match at {
                 Some(route) => Some((*route).clone()),
                 None => whole.then(|| typed.to_owned()),
             };
@@ -51,12 +64,8 @@ pub(super) fn key(
             };
         }
         KeyCode::Esc => return Intent::None,
-        KeyCode::Up => {
-            cursor = cursor
-                .checked_sub(1)
-                .unwrap_or(listed.len().saturating_sub(1))
-        }
-        KeyCode::Down => cursor = cursor.saturating_add(1) % listed.len().max(1),
+        KeyCode::Up => cursor = cursor.checked_sub(1).unwrap_or(rows.saturating_sub(1)),
+        KeyCode::Down => cursor = cursor.saturating_add(1) % rows,
         KeyCode::Backspace => {
             query.pop();
             cursor = 0;
