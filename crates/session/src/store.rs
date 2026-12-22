@@ -20,8 +20,6 @@ pub struct SessionStore {
     metadata: SessionMetadata,
     state: SessionState,
     file: Option<PathBuf>,
-    /// The lines a store holds while it has no file yet, in write order; `attach_file` writes them.
-    pending: Vec<String>,
     ids: IdGenerator,
     unread: Option<UnreadLines>,
     resequenced: Option<UnreadLines>,
@@ -105,7 +103,6 @@ impl SessionStore {
             metadata,
             state: SessionState::new(),
             file: None,
-            pending: Vec::new(),
             ids: IdGenerator::new(),
             unread: None,
             resequenced: None,
@@ -122,7 +119,6 @@ impl SessionStore {
             state: SessionState::new(),
             file: Some(path),
             ids: IdGenerator::new(),
-            pending: Vec::new(),
             unread: None,
             resequenced: None,
             written_seqs: std::collections::HashSet::new(),
@@ -138,40 +134,6 @@ impl SessionStore {
 
     pub fn file_path(&self) -> Option<&PathBuf> {
         self.file.as_ref()
-    }
-    /// Invariant: a session made before its first input keeps its lines in memory, and attaching
-    /// the file publishes the header and every one of them at once, so no load ever sees a partial.
-    pub fn attach_file(&mut self, path: PathBuf, header: &str) -> Result<(), SessionError> {
-        let mut body = String::from(header);
-        for line in &self.pending {
-            body.push_str(line);
-        }
-        crate::jsonl::publish_atomically(&path, body.as_bytes())?;
-        self.pending.clear();
-        self.prepared = true;
-        self.file = Some(path);
-        Ok(())
-    }
-
-    /// Whether the person has said anything here, which is what makes a session a conversation.
-    pub fn holds_user_message(&self) -> Result<bool, SessionError> {
-        let entries = self.find_entries_on_branch(
-            "main",
-            &EntryQuery {
-                order: EntryOrder::OldestFirst,
-                ..EntryQuery::default()
-            },
-            &BranchBounds::default(),
-        )?;
-        Ok(entries.iter().any(|entry| {
-            matches!(
-                entry,
-                Entry::Message {
-                    message: AgentMessage::User { .. },
-                    ..
-                }
-            )
-        }))
     }
 
     /// Invariant: a load never writes, so a store about to write repairs the last line first,
@@ -282,10 +244,8 @@ impl SessionStore {
             return Err(SessionError::Refused(why.clone()));
         }
         self.prepare_to_write()?;
-        if let Some(path) = self.file.as_deref() {
+        if let Some(path) = &self.file {
             append_to(path, &encode_line(&mutation)?)?;
-        } else {
-            self.pending.push(encode_line(&mutation)?);
         }
         self.state.apply_mutation(mutation)?;
         self.sync_name();

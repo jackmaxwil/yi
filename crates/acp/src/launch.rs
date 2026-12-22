@@ -34,12 +34,12 @@ impl AcpState {
         let creating = yi_types::trace::span("acp.repo_create");
         let store = self
             .repo
-            .create_deferred(CreateOptions::default())
+            .create(CreateOptions::default())
             .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
         drop(creating);
         self.named(Some(&store), name)?;
-        // Invariant: the narrowing and the limits ride in the session's own store and reach the
-        // file the moment it exists, so a worker that replaces this one still builds with both.
+        // Invariant: the narrowing and the limits are on disk before the answer, so a worker
+        // that replaces this one between them still builds the session with both.
         let id = journal_launch(&store, &admitted).map_err(|why| (INTERNAL_ERROR, why))?;
         self.note_shows(&id, params);
         if let Some(words) = words {
@@ -98,39 +98,6 @@ impl AcpState {
         }
         bounded(&words).map_err(refused)?;
         Ok(Some(words))
-    }
-
-    /// Invariant: a session keeps its lines in memory until the person says something, so opening a
-    /// window writes no conversation and the first prompt writes one under the id the pane holds.
-    pub(crate) fn record_input(&mut self, session_id: &str) -> Result<(), (i64, String)> {
-        let Some(store) = self.store_of(session_id) else {
-            return Ok(());
-        };
-        self.repo
-            .materialize(&store)
-            .map(drop)
-            .map_err(|error| (INTERNAL_ERROR, error.to_string()))
-    }
-
-    /// A session closed before its first line was a launch, not history: the boards it made go with
-    /// it, so closing a window leaves the sessions directory as it was.
-    pub(crate) fn reap_untyped(&mut self, session_id: &str) {
-        let Some(store) = self.store_of(session_id) else {
-            return;
-        };
-        let (unwritten, typed) = {
-            let session = lock_session(&store);
-            (
-                session.file_path().is_none(),
-                session.holds_user_message().unwrap_or(true),
-            )
-        };
-        if !unwritten || typed {
-            return;
-        }
-        let _ = self.repo.delete(session_id);
-        self.repo.forget_deferred(session_id);
-        let _ = yi_runtime::session_files::remove(self.repo.root(), session_id);
     }
 }
 
