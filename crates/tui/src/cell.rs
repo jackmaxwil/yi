@@ -382,7 +382,11 @@ impl ToolCell {
         let measure = inner.saturating_sub(crate::card::chips_width(&chips, theme));
         // A head of two rows or more may give the file name its own, indented two columns.
         let spare = measure.saturating_sub(if budget > 1 { 2 } else { measure });
-        let room = (measure.saturating_sub(used), spare);
+        // An expanded card wraps the path; only a folded one cuts it.
+        let room = match expanded {
+            true => (usize::MAX, 0),
+            false => (measure.saturating_sub(used), spare),
+        };
         match crate::links::subject(self, None, room, theme, style) {
             Some(path) => {
                 spans.extend(self.summary_spans(opening.trim_end(), theme, style, cache));

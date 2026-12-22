@@ -206,11 +206,14 @@ pub fn build_terminal(
     height: u16,
     tier: crate::colors::ColorTier,
 ) -> std::io::Result<Terminal<Backend>> {
+    Terminal::new(backend(writer, tier), height)
+}
+
+/// The writer as the screen draws to it, links on; apart from [`build_terminal`] because that
+/// one asks a real terminal for its size.
+pub fn backend(writer: Box<dyn Write + Send>, tier: crate::colors::ColorTier) -> Backend {
     crate::links::enable();
-    Terminal::new(
-        ControlPictures(CrosstermBackend::new(Squiggle::new(writer, tier))),
-        height,
-    )
+    ControlPictures(CrosstermBackend::new(Squiggle::new(writer, tier)))
 }
 
 /// The synchronized bracket lives on the whole frame ([`sync_frame`]), not here: bracketing

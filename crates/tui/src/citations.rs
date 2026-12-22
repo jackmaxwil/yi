@@ -67,17 +67,32 @@ pub(crate) fn lines(
 
 fn citation_row(rows: &[ToolCell], width: usize, theme: &Theme) -> Line<'static> {
     let dim = theme.dim_style();
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut used = 0_usize;
-    let mut shown = 0_usize;
-    for (index, row) in rows.iter().enumerate() {
+    let lead = |index: usize, row: &ToolCell| {
         let gap = if index == 0 { "" } else { "  " };
-        let lead = format!("{gap}{} ", glyph(&row.name));
-        let short = subject_of(&row.name, &row.summary);
+        format!("{gap}{} ", glyph(&row.name))
+    };
+    // The row holds what the names as called hold; a whole path takes only what they leave.
+    let (mut used, mut shown) = (0_usize, 0_usize);
+    for (index, row) in rows.iter().enumerate() {
+        let piece = lead(index, row).width() + subject_of(&row.name, &row.summary).width();
         let hidden = rows.len().saturating_sub(index).saturating_sub(1);
-        let tail = tail_of(hidden).width();
-        let room = width.saturating_sub(used + lead.width() + tail);
-        let subject = match crate::links::subject(row, Some(short), (room, 0), theme, dim) {
+        if index > 0 && used + piece + tail_of(hidden).width() > width {
+            break;
+        }
+        used += piece;
+        shown = index.saturating_add(1);
+    }
+    let tail = tail_of(rows.len().saturating_sub(shown));
+    let mut spare = width.saturating_sub(used + tail.width());
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (index, row) in rows.iter().take(shown).enumerate() {
+        let lead = lead(index, row);
+        let short = subject_of(&row.name, &row.summary);
+        let called = short
+            .width()
+            .min(width.saturating_sub(lead.width() + tail.width()));
+        let subject = match crate::links::subject(row, Some(short), (called + spare, 0), theme, dim)
+        {
             // The dim row keeps one tone: the link is the only thing a path span adds.
             Some(mut path) => {
                 for span in &mut path {
@@ -90,22 +105,14 @@ fn citation_row(rows: &[ToolCell], width: usize, theme: &Theme) -> Line<'static>
             }
             None => vec![Span::styled(short.to_owned(), dim)],
         };
-        let piece: usize = lead.width() + subject.iter().map(Span::width).sum::<usize>();
-        if used + piece + tail <= width {
-            spans.push(Span::styled(lead, dim));
-            spans.extend(subject);
-        } else if index == 0 {
-            let mut all = vec![Span::styled(lead, dim)];
-            all.extend(subject);
-            let room = width.saturating_sub(tail);
-            spans.extend(crate::wrap::fit(Line::from(all), room).spans);
-        } else {
-            break;
-        }
-        used += piece;
-        shown = index.saturating_add(1);
+        let drawn: usize = subject.iter().map(Span::width).sum();
+        spare = spare.saturating_sub(drawn.saturating_sub(called));
+        spans.push(Span::styled(lead, dim));
+        spans.extend(subject);
     }
-    spans.push(Span::styled(tail_of(rows.len().saturating_sub(shown)), dim));
+    let room = width.saturating_sub(tail.width());
+    spans = crate::wrap::fit(Line::from(spans), room).spans;
+    spans.push(Span::styled(tail, dim));
     Line::from(spans)
 }
 

@@ -128,9 +128,26 @@ pub(crate) fn subject(
 
 /// Whether a click would open `path` as a document: an existing file the OS does not run.
 fn opens_as_document(path: &str) -> bool {
-    const LAUNCHED: [&str; 12] = [
-        "terminal", "command", "tool", "webloc", "inetloc", "fileloc", "url", "desktop",
-        "workflow", "scpt", "pkg", "jar",
+    const LAUNCHED: [&str; 19] = [
+        "terminal",
+        "command",
+        "tool",
+        "webloc",
+        "inetloc",
+        "fileloc",
+        "url",
+        "desktop",
+        "workflow",
+        "scpt",
+        "pkg",
+        "jar",
+        "dmg",
+        "mpkg",
+        "mobileconfig",
+        "vncloc",
+        "afploc",
+        "ftploc",
+        "applescript",
     ];
     let Ok(real) = std::fs::canonicalize(path) else {
         return false;

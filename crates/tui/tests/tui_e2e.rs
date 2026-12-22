@@ -24,7 +24,7 @@ use yi_types::message::StopReason;
 use crate::scratch;
 use scratch::Scratch;
 #[path = "../../runtime/tests/support/faux_model.rs"]
-mod faux_model;
+pub(crate) mod faux_model;
 
 use self::faux_model::faux_model;
 

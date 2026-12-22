@@ -682,8 +682,8 @@ impl App {
                 } => {
                     let args = calls.get(tool_call_id.as_str()).unwrap_or(&Value::Null);
                     let mut called = crate::waitcard::called(&self.history, tool_name, args);
-                    // A worker's folder is not known here, so its cards link nothing.
-                    if self.focused.is_none() {
+                    // A worker's folder, and a console chat's checkout, are not known at replay.
+                    if self.focused.is_none() && !self.pane {
                         crate::links::name_targets(&mut called, tool_name, args, self.cwd());
                     }
                     let cell = ToolCell {
