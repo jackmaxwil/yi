@@ -392,6 +392,10 @@ fn a_tapped_shell_on_a_phone_takes_typed_keys_and_its_key_bar() -> Result<(), Bo
     rt.key(KeyEvent::from(Key::Text("echo hi".into())));
     rt.key(KeyEvent::from(Key::Enter));
     let press = |rt: &mut Runtime<Win>, which: &str| -> Result<(), Box<dyn Error>> {
+        // A key past the row's end is scrolled to, clear of the button that hides the keyboard.
+        let reveal = rune::accesskit::Action::ScrollIntoView;
+        rt.accessibility_action(&format!("{key}.keys.{which}"), reveal, None);
+        rt.frame(1.0 / 60.0);
         let bar = rt
             .elements()
             .into_iter()
@@ -421,6 +425,9 @@ fn a_tapped_shell_on_a_phone_takes_typed_keys_and_its_key_bar() -> Result<(), Bo
         Some(key.as_str()),
         "the keys leave the keyboard up"
     );
+    press(&mut rt, "hide")?;
+    let still = rt.elements().into_iter().any(|e| e.focused);
+    assert!(!still, "its button puts the keyboard away");
     let bytes = typed(&sent);
     assert_eq!(bytes, b"echo hi\r\x1b\t\x1b[A\x1b[B\x1b[C\x1b[D|~/\x1b\x03");
     Ok(())

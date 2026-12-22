@@ -6,7 +6,7 @@ mod rows;
 
 pub(crate) use rows::Plans;
 
-pub use panel::{goal, view as panel};
+pub use panel::{folding as panel, goal};
 
 use rune::{Cursor, El, row, text};
 use yd_core::ids::Millis;

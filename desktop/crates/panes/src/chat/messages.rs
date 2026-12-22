@@ -20,7 +20,7 @@ use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::{HIT, RADIUS_CARET};
+use yd_ui::theme::scale::{RADIUS_CARET, fenced, line_hit};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -42,11 +42,10 @@ impl Default for Budget {
 }
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
-/// The tool whose call ends a turn; the host appends its words as a reply of their own.
-const ANSWER_TOOL: &str = "answer";
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
+use yd_core::reduce::said::{ANSWER_TOOL, Answer};
 pub use yd_core::reduce::said::{Block, Said};
 
 /// A reply's words, its text blocks joined and trimmed.
@@ -418,15 +417,14 @@ impl Frame<'_> {
             self.view,
         );
         (reader, self.moving, self.folder, self.held).hash(&mut hasher);
-        // A thought's open state is keyed by its message index, not by a call.
-        let thoughts = self.steps.iter().map(CallId::as_str).filter(|step| {
-            let at = step
-                .strip_prefix("thought.")
-                .and_then(|rest| rest.split('.').next());
+        // A thought's open state is keyed by its message's index, `thought.<message>`, and so are
+        // a note's and a run's of words to the model.
+        let opened = self.steps.iter().map(CallId::as_str).filter(|step| {
+            let at = step.split('.').nth(1);
             at.and_then(|at| at.parse::<usize>().ok())
                 .is_some_and(|at| (turn.first..end).contains(&at))
         });
-        thoughts.for_each(|step| step.hash(&mut hasher));
+        opened.for_each(|step| step.hash(&mut hasher));
         for id in messages.iter().flat_map(Message::calls) {
             let call = self.transcript.tools.get(id);
             if call.is_some_and(|call| !matches!(call.state, ToolState::Done | ToolState::Failed)) {
@@ -489,6 +487,7 @@ impl Frame<'_> {
             }
         };
         let mut drafted: Option<String> = None;
+        let mut answered: Option<usize> = None;
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
@@ -538,15 +537,43 @@ impl Frame<'_> {
             if plain && drafted.take().is_some_and(|draft| draft == prose(said)) {
                 continue;
             }
+            let from = answered.take().filter(|_| plain);
             let draft = (answers && !said.user).then(|| prose(said));
             drafted = draft.filter(|draft| !draft.is_empty());
+            answered = said.answer.as_ref().map(|_| at);
             close(&mut told, at, out);
-            let at = Place { at, turn, files };
+            let later = read.get(index.saturating_add(1)..).unwrap_or_default();
+            let writes = said
+                .answer
+                .as_ref()
+                .filter(|answer| self.stands(answer, said, later));
+            let at = Place {
+                at,
+                turn,
+                files,
+                writes: writes.is_some(),
+                from,
+            };
             self.message(message, said, at, (&mut steps, &mut plan), out);
         }
         plan.end(self, &mut steps, out);
         flush(&mut steps, out);
         close(&mut told, range.end, out);
+    }
+
+    /// Whether the reply an `answer` call carries is drawn from the call: until the host stores
+    /// that reply or refuses it, unless the model wrote the same words beside the call.
+    fn stands(&self, answer: &Answer, said: &Said, later: &[Option<Said>]) -> bool {
+        let refused = self.transcript.tools.get(answer.call.as_str());
+        let refused = refused.is_some_and(|call| {
+            call.state == ToolState::Failed
+                || call.details.get("outcome").and_then(|o| o.as_str()) == Some("held")
+        });
+        let stored = later.iter().flatten().any(|said| {
+            let calls = said.blocks.iter().any(|b| matches!(b, Block::Call(_)));
+            !said.user && !calls && !prose(said).is_empty()
+        });
+        !refused && !stored && !prose(said).starts_with(answer.words.trim())
     }
 
     /// What the server said of this thread since `since` that is for the reader: a refused
@@ -619,7 +646,7 @@ impl Frame<'_> {
         row()
             .key(format!("{}.turn.{}", self.key, turn.number))
             .w_full()
-            .h(HIT.of(self.tokens).max(18.0))
+            .h(line_hit(self.tokens).max(18.0))
             .gap(5.0)
             .center_y()
             .cursor(Cursor::Pointer)
@@ -682,14 +709,12 @@ impl Frame<'_> {
                 Block::Text(words) => {
                     plan.said(self, steps);
                     flush(steps, out);
-                    let answer = self.answer(&key, words, message.done.is_none());
-                    out.push(match self.touch {
-                        true => {
-                            let line = self.meta_words(message, said, place);
-                            self.tapped(format!("{key}.said.{n}"), answer, place.at, line)
-                        }
-                        false => answer,
-                    });
+                    // The stored reply takes the place, and the key, of the one its call drew.
+                    let (key, tap) = match place.from {
+                        Some(from) => self.replied(from),
+                        None => (key.clone(), format!("{key}.said.{n}")),
+                    };
+                    out.push(self.reply((&key, tap), words, message, said, place));
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
                         && *at == place.at
                         && message.done.is_some()
@@ -714,8 +739,14 @@ impl Frame<'_> {
                 }
                 Block::Call(id) => {
                     let call = self.transcript.tools.get(id.as_str());
-                    // The answer is the reply the host appends after it, as the TUI draws it.
-                    if call.is_some_and(|call| call.name == ANSWER_TOOL) {
+                    let answer = said.answer.as_ref().filter(|answer| answer.call == *id);
+                    if let Some(answer) = answer.filter(|_| place.writes) {
+                        plan.said(self, steps);
+                        flush(steps, out);
+                        let (key, tap) = self.replied(place.at);
+                        out.push(self.reply((&key, tap), &answer.words, message, said, place));
+                    }
+                    if answer.is_some() || call.is_some_and(|call| call.name == ANSWER_TOOL) {
                         continue;
                     }
                     if let Some(call) = call {
@@ -738,8 +769,33 @@ impl Frame<'_> {
             }
         }
         let wrote = said.blocks.iter().any(|b| matches!(b, Block::Text(_)));
-        if wrote && (!self.touch || self.revealed == Some(place.at)) {
+        if (wrote || place.writes) && (!self.touch || self.revealed == Some(place.at)) {
             out.push(self.meta(&key, message, said, place));
+        }
+    }
+
+    /// The keys of the reply the `answer` call of message `at` carries, and of its tap.
+    fn replied(&self, at: usize) -> (String, String) {
+        let key = format!("{}.message.{at}.reply", self.key);
+        (key.clone(), format!("{key}.said"))
+    }
+
+    /// Words the agent says; on a phone a tap on them shows their line.
+    fn reply(
+        &self,
+        (key, tap): (&str, String),
+        words: &str,
+        message: &Message,
+        said: &Said,
+        place: Place,
+    ) -> El {
+        let answer = self.answer(key, words, message.done.is_none());
+        match self.touch {
+            true => {
+                let line = self.meta_words(message, said, place);
+                self.tapped(tap, answer, place.at, line)
+            }
+            false => answer,
         }
     }
 
@@ -842,6 +898,7 @@ impl Frame<'_> {
             false => yi_browser::visual_fences(&shown),
         };
         let style = MarkdownStyle::neutral(true).body_font(BODY.lh(17.25));
+        let style = fenced(style, self.tokens);
         // Markdown sets inline code between direction isolates; the label is the plain words.
         let words = shown.replace('`', "");
         // Words fade in as they arrive; under reduced motion they are simply there.
@@ -945,7 +1002,7 @@ impl Frame<'_> {
         col()
             .key(key)
             .w_full()
-            .min_h(HIT.of(self.tokens))
+            .min_h(line_hit(self.tokens))
             .justify_center()
             .description(line)
             .child(shown)
@@ -1014,7 +1071,7 @@ impl Frame<'_> {
             .role("button")
             .label("Show the changes")
             .w_full()
-            .h(HIT.of(self.tokens))
+            .h(line_hit(self.tokens))
             .center_y()
             .cursor(Cursor::Pointer)
             .child(line.min_w(0.0))
@@ -1075,6 +1132,10 @@ struct Place {
     at: usize,
     turn: Option<Turn>,
     files: usize,
+    /// The message's `answer` call draws the reply it carries.
+    writes: bool,
+    /// The message whose `answer` call carried this reply first.
+    from: Option<usize>,
 }
 
 /// A thought as one line, which a press opens to the whole thought in place and folds again;
@@ -1092,7 +1153,7 @@ pub(crate) fn thought(
     let face = row()
         .key(key)
         .w_full()
-        .min_h(HIT.of(tokens))
+        .min_h(line_hit(tokens))
         .gap(5.0)
         .center_y()
         .cursor(Cursor::Pointer)

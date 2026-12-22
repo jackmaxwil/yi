@@ -1,7 +1,7 @@
 //! The plan panel above the composer: a row a group, so a long plan keeps its shape, with the
 //! step in hand and any trouble on it spelled out under its group.
 
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{Cursor, El, TextStyle, col, el, row, text};
 use yd_core::ids::PaneId;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::todos::{
@@ -11,9 +11,12 @@ use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::kit::status::dot;
 use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale::{line_hit, zoom};
+use yd_ui::win::Win;
 
 use super::BEADS_MAX;
 use super::rows::{BOLD, chip, options, state_mark};
+use crate::chat::pane::chat_mut;
 
 const LATER_SHOWN: usize = 2;
 /// Where the lines under a group start: under its name.
@@ -164,11 +167,11 @@ fn step(
         .key(format!("{key}.step"))
         .font(BOLD)
         .color(colour(tokens.fg));
-    let mut out = row().gap(6.0).center_y().min_w(0.0);
+    let mut out = row().gap(6.0).center_y().min_w(0.0).shrink();
     if let Some((lead, _)) = lead {
         out = out.child(lead);
     }
-    (out.child(named.wrap().min_w(0.0)), room)
+    (out.child(named.wrap().min_w(0.0).shrink()), room)
 }
 
 /// Under the group in hand: its question and options, else the refusal standing on its step.
@@ -237,8 +240,61 @@ pub fn goal(tokens: &Tokens, key: &str, thread: &Thread) -> Option<El> {
     )
 }
 
+/// A phone's plan: one line of how far it is and the step in hand, which a press opens over
+/// [`view`]. Incident: a plan of two groups with a question each took a third of the screen.
+pub fn folding(
+    tokens: &Tokens,
+    key: &str,
+    thread: &Thread,
+    pane: PaneId,
+    open: bool,
+) -> Option<El> {
+    if zoom(tokens) <= 1.0 {
+        return view(tokens, key, thread, pane);
+    }
+    thread.work.open()?;
+    let (done_rows, total) = thread.work.count()?;
+    let refusal = refusal(thread);
+    let rows: Vec<&Todo> = (thread.work.groups().iter())
+        .flat_map(|group| group.rows.iter().copied())
+        .collect();
+    let item = in_hand(&rows, refusal.as_ref()).filter(|_| !open);
+    let key = format!("{key}.plan-fold");
+    let asked = item.filter(|item| asks(item).is_some());
+    let line = row()
+        .key(key.clone())
+        .w_full()
+        .h(line_hit(tokens))
+        .gap(6.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .label(format!(
+            "{} the plan, {done_rows} of {total} done",
+            if open { "Close" } else { "Open" }
+        ))
+        .child(quiet(tokens, if open { "▾" } else { "▸" }.to_owned()))
+        .child(text("Plan").font(BOLD).color(colour(tokens.fg)))
+        .child(quiet(tokens, format!("{done_rows}/{total}")))
+        .children(asked.map(|_| {
+            let named = format!("{key}.chip");
+            chip(tokens, named, Standing::Asks, "Needs you")
+        }))
+        .children(item.map(|item| {
+            quiet(tokens, item.label.as_str().to_owned())
+                .key(format!("{key}.step"))
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0)
+        }))
+        .on_press(move |win: &mut Win| {
+            chat_mut(win, pane, |chat| chat.plan_open = !chat.plan_open);
+        });
+    let whole = open.then(|| view(tokens, key.trim_end_matches(".plan-fold"), thread, pane));
+    Some(col().w_full().child(line).children(whole.flatten()))
+}
+
 /// The panel over `thread`'s list while any of it is open; `pane` sends an option as a reply.
-pub fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
+fn view(tokens: &Tokens, key: &str, thread: &Thread, pane: PaneId) -> Option<El> {
     thread.work.open()?;
     let groups = thread.work.groups();
     let (done_rows, total) = thread.work.count()?;

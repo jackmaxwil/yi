@@ -8,6 +8,7 @@ use yd_ui::chrome::tabs::X;
 use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale::line_hit;
 use yd_ui::win::Win;
 
 use crate::chat::messages::Frame;
@@ -43,9 +44,58 @@ fn look(level: Level, tokens: &Tokens) -> (&'static Icon, &'static str, Rgba) {
     }
 }
 
+/// A note whose first line is longer than this many characters is folded until it is pressed.
+const NOTE_LINE: usize = 60;
+
+/// [`one`], a long note folded: a revived kernel's list of names took half a phone's screen.
+pub(super) fn one(frame: &Frame, key: &str, notice: &Notice) -> El {
+    let first = notice.lines.first().map_or("", String::as_str);
+    let long = first.chars().nth(NOTE_LINE).is_some();
+    if notice.level != Level::Note || !long {
+        return whole(frame, key, notice);
+    }
+    // The key's last two parts, `notice.<message>`: `Frame::settled` finds the message in it.
+    let from = key.rmatch_indices('.').nth(1).map(|(at, _)| at);
+    let id = from.and_then(|at| key.get(at.saturating_add(1)..));
+    let id = CallId::new(id.unwrap_or(key));
+    let (open, pane) = (frame.steps.contains(&id), frame.pane);
+    let words = [notice.source.as_str(), first].join(" ");
+    let words = format!("Note · {}", words.trim());
+    let line = folded(frame, format!("{key}.fold"), open, words)
+        .on_press(move |win: &mut Win| toggle(win, pane, &id));
+    col()
+        .key(format!("{key}.folds"))
+        .w_full()
+        .gap(2.0)
+        .child(line)
+        .children(open.then(|| whole(frame, key, notice)))
+}
+
+/// The one line of words folded away, with the mark that says whether they are open.
+fn folded(frame: &Frame, key: String, open: bool, words: String) -> El {
+    let faint = colour(frame.tokens.faint);
+    row()
+        .key(key)
+        .w_full()
+        .h(line_hit(frame.tokens).max(18.0))
+        .gap(5.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .label(format!("{} {words}", if open { "Close" } else { "Open" }))
+        .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
+        .child(
+            text(words)
+                .font(BODY)
+                .color(faint)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
 /// One notice: its kind's icon and word, what was said, its tag at the right, and any further
 /// lines under the first. A notice for the person carries a bar in its kind's colour.
-pub(super) fn one(frame: &Frame, key: &str, notice: &Notice) -> El {
+fn whole(frame: &Frame, key: &str, notice: &Notice) -> El {
     let tokens = frame.tokens;
     let (icon, kind, hue) = look(notice.level, tokens);
     let yours = notice.level.yours();
@@ -117,26 +167,9 @@ pub(super) fn fold(frame: &Frame, at: usize, run: &[(String, Notice)]) -> Vec<El
         run.len(),
         sources.join(" · ")
     );
-    let faint = colour(frame.tokens.faint);
     let pane = frame.pane;
-    let line = row()
-        .key(format!("{}.notes.{at}", frame.key))
-        .w_full()
-        .h(18.0)
-        .gap(5.0)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .label(format!("{} {words}", if open { "Close" } else { "Open" }))
-        .on_press(move |win: &mut Win| toggle(win, pane, &id))
-        .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
-        .child(
-            text(words)
-                .font(BODY)
-                .color(faint)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        );
+    let line = folded(frame, format!("{}.notes.{at}", frame.key), open, words)
+        .on_press(move |win: &mut Win| toggle(win, pane, &id));
     let mut out = vec![line];
     if open {
         out.extend(run.iter().map(|(key, notice)| one(frame, key, notice)));

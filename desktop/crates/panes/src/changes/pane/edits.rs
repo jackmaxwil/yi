@@ -5,21 +5,33 @@ use rune_kit::diff::parse;
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{ToolCall, ToolState};
 
-use super::File;
+use super::{File, Files, parsed};
 
 /// The status of a file the chat edited.
 pub const EDITED: &str = "E";
 
 /// The files `thread`'s writing tool calls changed, first edit first: by their path under the
 /// chat's folder, or under the folder they landed in, which [`File::folder`] names.
-pub fn edits(thread: &Thread) -> Vec<File> {
+pub fn edits(thread: &Thread) -> Files {
     let mut calls: Vec<&ToolCall> = thread.transcript.tools.values().collect();
     calls
         .retain(|call| call.state == ToolState::Done && yd_core::writes(&call.name, &call.details));
     calls.sort_by_key(|call| call.order);
+    let patch = |call: &ToolCall| patch(call).map_or(0, str::len);
+    let ended: Vec<_> = calls.iter().map(|call| (&call.id, patch(call))).collect();
+    parsed((&thread.id, &thread.cwd, ended), || merged(thread, &calls))
+}
+
+/// The diff a call's result carries, which is settled once the call has ended.
+fn patch(call: &ToolCall) -> Option<&str> {
+    call.details.get("patch").and_then(|patch| patch.as_str())
+}
+
+/// The files `calls` wrote, each once with every diff of it.
+fn merged(thread: &Thread, calls: &[&ToolCall]) -> Vec<File> {
     let mut files: Vec<(File, usize, usize)> = Vec::new();
     for call in calls {
-        let Some(patch) = call.details.get("patch").and_then(|patch| patch.as_str()) else {
+        let Some(patch) = patch(call) else {
             continue;
         };
         let named = named(call);

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Records a turn that writes files, against a real `yi serve` on faux/faux-1.
 
-Usage: chat_edits.py WORK (keep it short: the socket lives there). A git project and a checkout
-of it beside it; the project's worker is swapped for one fed a cassette whose turn writes
+Usage: chat_edits.py WORK [answer] (keep it short: the socket lives there). A git project and a
+checkout of it beside it; the project's worker is swapped for one fed a cassette whose turn writes
 notes.txt, writes it again changed, and writes lane.txt in the checkout. Every frame of the turn's
 connection goes to fixtures/wire/chat-edits.jsonl, the paths replaced as that folder's README says.
+With `answer` the turn is one `answer` call, and the frames go to answer-call.jsonl.
 """
 import json, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "fixtures/wire/chat-edits.jsonl"
+ANSWER = sys.argv[2:] == ["answer"]
+OUT = ROOT / "fixtures/wire" / ("answer-call.jsonl" if ANSWER else "chat-edits.jsonl")
 sys.path.insert(0, str(ROOT / "tests/journeys/daily"))
 import run as daily  # noqa: E402
 
@@ -61,6 +63,10 @@ def main():
     cassette = work / "cassette.jsonl"
     turn = [write("w1", "notes.txt", "one\ntwo\n"), write("w2", "notes.txt", "one\nthree\n"),
             write("w3", str(lane / "lane.txt"), "kept apart\n"), reply([{"type": "text", "text": "done"}], "stop")]
+    if ANSWER:
+        text = "The `retry` gate waits **two** seconds, then asks again.\n\n- It gives up after five tries.\n- Café ☕ is kept whole."
+        call = {"type": "toolCall", "id": "a1", "name": "answer", "arguments": {"summary": "Done: the retry gate is in.", "text": text}}
+        turn = [reply([call], "toolUse")]
     cassette.write_text("\n".join(json.dumps(line) for line in turn) + "\n")
     worker = work / "worker.sh"
     worker.write_text(f'#!/bin/sh\nexec yi "$@" --faux "{cassette}"\n')
