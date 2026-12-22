@@ -10,7 +10,11 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | key | what it does | takes effect |
 |---|---|---|
 | `model` | provider/id a new session starts on; unset, models.primary decides. | next session |
-| `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
+| `thinking` | reasoning effort a new session starts with; unset is medium. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`. | next session |
+| `promptCacheTtl` | prompt_cache_options TTL for Codex requests (30m or 12h); unset, provider default. | next session |
+| `reasoningSummary` | reasoning summary for Codex models; unset, model default or auto. | next session |
+| `verbosity` | text verbosity for models that support it; unset, model default. | next session |
+| `outputEncryptedContent` | include output.encrypted_content in Codex requests; unset is off. | next session |
 | `models.primary` | the main role; wins over model when both are set. | next session |
 | `models.recent` | provider/id values /model lists first and ranks higher, newest first; the TUI writes it as you pick, edit it to pin one. | next session |
 | `models.summarizer` | compaction and session titles; unset, the primary. | next session |
@@ -22,7 +26,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `models.rewriter` | naming one restates a composer draft before it is sent; unset, no control is drawn. | next session |
 | `models.suggester` | naming one proposes a next prompt in the empty composer when a turn ends and you pause; unset, none is shown. | next session |
 | `rewrite.skill` | a skill whose body guides the rewriter after its own rules; unset, its rules alone. | next session |
-| `rewrite.length` | where the composer's improve control starts: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
+| `rewrite.length` | where the composer's improve control starts, and where a pick in it is saved: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
 | `rewrite.thinking` | reasoning effort of the rewriter, clamped to its model; unset is low. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `catalog.enabled` | false never fetches a provider's model list. | next session |
 | `catalog.refreshHours` | age past which a session refetches the list (24). | next session |

@@ -5,6 +5,7 @@ use yi_types::acp::DaemonHandover;
 use yi_types::acp_method::AcpServerReplaceResult;
 
 use super::{Input, Supervisor, record_path, restore, retire};
+use crate::daemon::mail;
 
 /// Reads and deletes the record; one that does not parse is dropped, its sessions still on disk.
 fn take_record(socket: &Path) -> Option<DaemonHandover> {
@@ -29,7 +30,10 @@ pub(crate) async fn adopt(
 ) -> bool {
     let Some(record) = take_record(&sup.options.socket) else {
         if announce {
+            sup.swap.image.unpin();
             say("the handover record could not be read");
+        } else {
+            mail::poll(&sup.options.session_dir, sup.input.clone());
         }
         return !announce;
     };
@@ -41,11 +45,13 @@ pub(crate) async fn adopt(
     if announce && !carried(&record).all(|id| sessions.contains(id)) {
         let roots: Vec<String> = sup.workers.keys().cloned().collect();
         retire(sup, rx, &roots, &mut stop).await;
+        sup.swap.image.unpin();
         let why = failed.join("; ").replace('\n', " ");
         say(&format!("unread input not restored: {why}"));
         return false;
     }
     sup.persist();
+    mail::poll(&sup.options.session_dir, sup.input.clone());
     if stop {
         let _ = sup.input.send(Input::Shutdown);
     }

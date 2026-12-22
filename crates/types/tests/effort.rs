@@ -116,7 +116,15 @@ fn only_the_top_two_tiers_are_advanced() {
         .into_iter()
         .filter(|effort| effort.is_advanced())
         .collect();
-    assert_eq!(advanced, vec![Effort::XHigh, Effort::Max]);
+    assert_eq!(
+        advanced,
+        vec![
+            Effort::XHigh,
+            Effort::Max,
+            Effort::Ultra,
+            Effort::Persistent
+        ]
+    );
 }
 
 #[test]

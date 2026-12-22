@@ -45,6 +45,10 @@ pub struct ModelRoles {
 pub struct UserConfig {
     pub model: Option<String>,
     pub thinking: Option<crate::model::Effort>,
+    pub prompt_cache_ttl: Option<String>,
+    pub reasoning_summary: Option<String>,
+    pub verbosity: Option<String>,
+    pub output_encrypted_content: Option<bool>,
     pub models: Option<ModelRoles>,
     pub web_search: Option<WebSearchConfig>,
     pub bash: Option<BashConfig>,

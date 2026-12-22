@@ -16,14 +16,23 @@ pub struct Rewritten {
     pub outcome: Result<String, String>,
 }
 
-/// A REWRITE command's text: the length word, a space, then the draft.
+/// The text of a REWRITE command: the length word, a space, then the draft.
 pub fn rewrite_text(length: RewriteLength, draft: &str) -> String {
-    let word = match length {
+    format!("{} {draft}", word(length))
+}
+
+pub fn word(length: RewriteLength) -> &'static str {
+    match length {
         RewriteLength::Short => "short",
         RewriteLength::Medium => "medium",
         RewriteLength::Long => "long",
-    };
-    format!("{word} {draft}")
+    }
+}
+
+/// `_yi/rewrite_length`'s params from a REWRITE_LENGTH command's text, the length checked.
+pub(crate) fn rewrite_length_params(thread: &ThreadId, text: &str) -> Option<Value> {
+    let length = serde_json::from_value::<RewriteLength>(Value::from(text.trim())).ok()?;
+    Some(json!({"sessionId": thread, "length": word(length)}))
 }
 
 /// `_yi/rewrite`'s params from a REWRITE command's text, the length checked.
@@ -37,6 +46,7 @@ pub(crate) fn rewrite_params(thread: &ThreadId, text: &str) -> Option<Value> {
 pub(crate) fn meta(thread: &mut Thread, result: &Value) {
     let length = result.pointer("/_meta/yi/rewriter").cloned();
     thread.rewriter = length.and_then(|length| serde_json::from_value(length).ok());
+    thread.rewrite_off = false;
 }
 
 impl Wire {

@@ -755,11 +755,7 @@ impl AgentSession {
     }
 
     pub fn context_window(&self) -> u64 {
-        self.shared
-            .model
-            .lock()
-            .map(|model| model.context_window)
-            .unwrap_or_else(|poisoned| poisoned.into_inner().context_window)
+        self.model().usable_context_window()
     }
 
     pub fn summarizer(&self) -> Model {

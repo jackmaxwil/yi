@@ -48,6 +48,10 @@ pub(crate) struct Args {
     pub(crate) binary: Option<String>,
     /// `worker replace --if-running`: no daemon is a success, not an error.
     pub(crate) if_running: bool,
+    /// `kill --force`: stop the daemon's workers at once, without the settle.
+    pub(crate) force: bool,
+    /// `kill --turn <session>`: cancel that session's turn alone, keeping it loaded.
+    pub(crate) turn: Option<String>,
     /// `worker replace --accept-kernel-loss`: a kernel variable its snapshot cannot hold no
     /// longer holds the server upgrade back, and is lost.
     pub(crate) accept_kernel_loss: bool,
@@ -616,22 +620,19 @@ pub(super) fn parse_from(
     argv: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
 ) -> Result<Args, lexopt::Error> {
     use lexopt::prelude::*;
-    let (mut command, mut help, mut given) = (String::new(), false, Vec::new());
-    let (mut model, mut system, mut thinking) = (None, String::new(), None);
+    let (mut command, mut help, mut here, mut given) = (String::new(), false, false, Vec::new());
+    let (mut model, mut system, mut thinking, mut mode) = (None, String::new(), None, None);
     let (mut json, mut no_deltas, mut no_tools, mut tls_host) = (false, false, false, None);
-    let mut mode = None;
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut allow, mut name, mut tokens) = (Vec::new(), None, None);
-    let (mut session_dir, mut cwd, mut here, mut fix) = (None, None, false, false);
+    let (mut allow, mut name, mut tokens, mut check) = (Vec::new(), None, None, Vec::new());
+    let (mut session_dir, mut cwd, mut fix, mut force) = (None, None, false, false);
     let (mut binary, mut if_running, mut isolation, mut socket) = (None, false, None, None);
     let (mut headless, mut lanes, mut solo, mut adopt) = (false, false, false, false);
     let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
     let (mut record, mut snap, mut size, mut session) = (None, None, None, None);
-    let (mut eval, mut deadline, mut accept_kernel_loss, mut continue_leaf) =
-        (false, None, false, false);
-    let (mut schema, mut check) = (None, Vec::new());
+    let (mut eval, mut deadline, mut loss, mut continue_leaf) = (false, None, false, false);
+    let (mut role, mut on, mut schema, mut turn) = (None, None, None, None);
     let mut stats_flags = stats::Flags::default();
-    let (mut role, mut on) = (None, None);
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
@@ -669,7 +670,9 @@ pub(super) fn parse_from(
             Long("fix") => fix = true,
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
-            Long("accept-kernel-loss") => accept_kernel_loss = true,
+            Long("accept-kernel-loss") => loss = true,
+            Long("force") => force = true,
+            Long("turn") => turn = Some(parser.value()?.string()?),
             Long(flag @ ("adopt" | "carry" | "relay")) => adopt |= flag == "adopt",
             Long("socket") => socket = Some(parser.value()?.string()?),
             Long("on") => on = Some(parser.value()?.string()?),
@@ -736,8 +739,10 @@ pub(super) fn parse_from(
         fix,
         binary,
         if_running,
-        accept_kernel_loss,
+        accept_kernel_loss: loss,
         adopt,
+        force,
+        turn,
         socket,
         on,
         headless,

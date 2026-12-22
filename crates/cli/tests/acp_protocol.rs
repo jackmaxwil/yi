@@ -3603,6 +3603,42 @@ fn a_rewrite_request_is_answered_with_text_and_a_malformed_one_is_refused_not_dr
     }
     client.finish()
 }
+/// `_yi/rewrite_length` sets the live session's length, saves the config default and announces
+/// the new length in `_yi/config`; a bad length is refused and changes nothing.
+#[test]
+fn a_length_pick_is_live_saved_and_announced() -> TestResult {
+    let dir = temp_dir("rewrite-length")?;
+    with_rewriter(&dir, true)?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    let frames = client.request(
+        "3",
+        "_yi/rewrite_length",
+        json!({"sessionId": session_id, "length": "short"}),
+    )?;
+    let answer = frames.last().ok_or("no answer")?;
+    assert_eq!(answer["result"]["length"], "short", "{answer}");
+    let config = updates_of(&client.log, "_yi/config");
+    assert!(
+        config
+            .iter()
+            .any(|update| update["params"]["update"]["rewriter"] == "short"),
+        "no config update carried the picked length: {config:?}"
+    );
+    let path = dir.join("home/.yi/config.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved["rewrite"]["length"], "short", "{saved}");
+    let refused = client.request(
+        "4",
+        "_yi/rewrite_length",
+        json!({"sessionId": session_id, "length": "huge"}),
+    )?;
+    let refused = refused.last().ok_or("no answer")?;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let still: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(still["rewrite"]["length"], "short", "{still}");
+    client.finish()
+}
 
 #[test]
 fn a_session_with_no_rewriter_model_says_so_and_announces_none() -> TestResult {

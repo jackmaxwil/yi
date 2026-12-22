@@ -1609,7 +1609,7 @@ fn a_hand_off_runs_on_the_users_enter_and_reports_the_exit() -> TestResult {
 fn handoff_request() -> Vec<Value> {
     vec![json!({
         "jsonrpc": "2.0", "id": "handoff_s-alpha_1", "method": "_yi/handoff",
-        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf 'hi\\n'; exit 3",
+        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf '\\nhi\\n'; exit 3",
                    "cwd": env!("CARGO_MANIFEST_DIR")},
     })]
 }

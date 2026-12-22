@@ -89,6 +89,11 @@ pub struct ProviderStream {
     pub faux_hold: Arc<FauxHold>,
     pub faux_time: Arc<FauxTime>,
     long_cache: bool,
+    continuation: Arc<Mutex<yi_ai::openai_responses::ResponseContinuation>>,
+    pub prompt_cache_ttl: Option<String>,
+    pub reasoning_summary: Option<String>,
+    pub verbosity: Option<String>,
+    pub include_output_encrypted_content: bool,
     /// What the session ledger says of the next gap and write, for its loop requests' TTL
     /// (D315); `None` for a stream no ledger feeds, a child's included.
     cache_advice: Mutex<Option<crate::cache_miss::CacheAdvice>>,
@@ -123,12 +128,17 @@ impl ProviderStream {
         Self {
             credentials: Arc::default(),
             codex: codex::RequestContext::new(session_id.clone()),
-            session_id: session_id.map(|id| id.chars().take(64).collect()),
+            session_id,
             faux: Arc::default(),
             faux_pace: Arc::default(),
             faux_hold: Arc::default(),
             faux_time: Arc::default(),
             long_cache: false,
+            continuation: Arc::default(),
+            prompt_cache_ttl: None,
+            reasoning_summary: None,
+            verbosity: None,
+            include_output_encrypted_content: false,
             cache_advice: Mutex::new(None),
             proxy: None,
             routing: None,
@@ -171,6 +181,11 @@ impl ProviderStream {
             faux_hold: Arc::default(),
             faux_time: Arc::default(),
             long_cache: false,
+            continuation: Arc::default(),
+            prompt_cache_ttl: self.prompt_cache_ttl.clone(),
+            reasoning_summary: self.reasoning_summary.clone(),
+            verbosity: self.verbosity.clone(),
+            include_output_encrypted_content: self.include_output_encrypted_content,
             cache_advice: Mutex::new(None),
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
@@ -267,6 +282,31 @@ impl ProviderStream {
         self
     }
 
+    #[must_use]
+    pub fn with_prompt_cache_ttl(mut self, ttl: Option<String>) -> Self {
+        self.prompt_cache_ttl = ttl;
+        self
+    }
+
+    #[must_use]
+    pub fn with_prompt_cache_key(mut self, key: codex::PromptCacheKey) -> Self {
+        self.codex.prompt_cache_key = key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_reasoning_controls(
+        mut self,
+        summary: Option<String>,
+        verbosity: Option<String>,
+        encrypted: bool,
+    ) -> Self {
+        self.reasoning_summary = summary;
+        self.verbosity = verbosity;
+        self.include_output_encrypted_content = encrypted;
+        self
+    }
+
     /// The session ledger's latest estimate (`cache_miss::attach`).
     pub fn set_cache_advice(&self, advice: Option<crate::cache_miss::CacheAdvice>) {
         if let Ok(mut held) = self.cache_advice.lock() {
@@ -325,6 +365,20 @@ fn codex_metadata_effort(model: &Model, effort: Effort) -> String {
         .thinking_level_map
         .as_ref()
         .and_then(|map| map.get(effort.as_str()));
+    if effort == Effort::Off && model.thinking_level_map.is_some() {
+        if let Some(default) = model.default_effort()
+            && let Some(value) = model
+                .thinking_level_map
+                .as_ref()
+                .and_then(|map| map.get(default.as_str()))
+                .and_then(serde_json::Value::as_str)
+        {
+            return value.to_owned();
+        }
+        if let Some(default) = model.default_effort() {
+            return effort_label(default);
+        }
+    }
     if effort == Effort::Off && (!model.reasoning || mapped == Some(&serde_json::Value::Null)) {
         return yi_ai::codex_models::default_reasoning_effort(&model.id)
             .unwrap_or("")
@@ -344,6 +398,8 @@ fn effort_label(effort: Effort) -> String {
         Effort::High => "high".to_owned(),
         Effort::XHigh => "xhigh".to_owned(),
         Effort::Max => "max".to_owned(),
+        Effort::Ultra => "ultra".to_owned(),
+        Effort::Persistent => "persistent".to_owned(),
     }
 }
 
@@ -466,8 +522,14 @@ impl ProviderStream {
             credential.kind == AuthKind::Oauth,
         );
         let openai = || OpenAiOptions {
-            max_tokens: Some(output_cap(model)),
+            max_tokens: (model.max_tokens > 0).then(|| output_cap(model)),
             reasoning_effort: (effort != Effort::Off).then_some(effort),
+            prompt_cache_key: self.codex.cache_key(),
+            prompt_cache_ttl: self.prompt_cache_ttl.clone(),
+            reasoning_summary: self.reasoning_summary.clone(),
+            verbosity: self.verbosity.clone(),
+            include_output_encrypted_content: self.include_output_encrypted_content,
+            continuation: Some(Arc::clone(&self.continuation)),
             session_id: self.session_id.clone(),
             proxy: self.proxy.clone(),
             routing: self.routing.clone(),
@@ -479,6 +541,7 @@ impl ProviderStream {
             extra_headers: openai_extra(model, &credential, &self.codex, effort),
             oauth,
             settle: self.settle.lock().ok().and_then(|hook| hook.clone()),
+            ..OpenAiOptions::default()
         };
         match api {
             ProviderApi::AnthropicMessages => {
@@ -851,7 +914,7 @@ mod tests {
     #[test]
     fn codex_metadata_reports_the_effort_the_body_sends() -> Result<(), Box<dyn std::error::Error>>
     {
-        let mut model = resolve_model("openai-codex", "gpt-5.5").ok_or("no gpt-5.5")?;
+        let mut model = resolve_model("openai-codex", "gpt-6.3-astra").ok_or("no gpt-6.3-astra")?;
         model.id = "gpt-6.1-sol".to_owned();
         model.thinking_level_map = None;
         assert_eq!(codex_metadata_effort(&model, Effort::Medium), "medium");
