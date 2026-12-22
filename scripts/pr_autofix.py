@@ -2217,10 +2217,16 @@ def without_env(*keys):
             os.environ.pop(key, None) if value is None else os.environ.update({key: value})
 
 
+SCRATCH = "-scratch"
+
+
 @contextlib.contextmanager
 def scratch_worktree(clone, rev):
-    """A detached worktree of `clone` at `rev`, gone when the block ends however it ends."""
-    with pr_review.scratch_worktree(lambda *a, **k: sh(clone, "git", *a, **k), rev, "yi-autofix-tree-") as tree:
+    """A detached worktree of `clone` at `rev`, gone when the block ends however it ends.
+    Incident: 37 of 48 misses built a scratch tree into the clone's target dir, and the clone's next lane ran its newer artifacts (E0599)."""
+    target = scrubbed()["CARGO_TARGET_DIR"] + SCRATCH
+    with without_env("CARGO_TARGET_DIR"), pr_review.scratch_worktree(lambda *a, **k: sh(clone, "git", *a, **k), rev, "yi-autofix-tree-") as tree:
+        os.environ["CARGO_TARGET_DIR"] = target
         yield tree
 
 
@@ -2763,6 +2769,8 @@ def handed_over(work):
     cargo = pathlib.Path(os.environ.get("CARGO_HOME") or real / ".cargo")
     seeds = ((cargo / "registry", work / "cargo/registry"), (cargo / "git", work / "cargo/git"),
              (scrubbed()["CARGO_TARGET_DIR"], work / "target"),
+             # Invariant: a scratch checkout is newer than this seed, so cargo rebuilds its crates and reuses only dependencies.
+             (scrubbed()["CARGO_TARGET_DIR"], work / ("target" + SCRATCH)),
              (real / ".yi", home / ".yi"), (real / ".cache/uv", home / ".cache/uv"))
     home.mkdir()
     # Incident: OpenSSH needs a passwd row; only CI gets one, and workspace removes it with the box.
@@ -5108,7 +5116,7 @@ reach = dict(uid=os.getuid(), token=os.environ.get("FGJ_TOKEN"), home=str(home),
              skills=tried(lambda: pathlib.Path({str(trusted)!r}).open("a").close()),
              binary=tried(lambda: pathlib.Path({str(fixer)!r}).open("a").close()),
              seed=tried(lambda: pathlib.Path({str(tmp / 'seed-target/warm')!r}).open("a").close()),
-             warm=pathlib.Path(os.environ["CARGO_TARGET_DIR"], "warm").is_file(), rustup=os.environ.get("RUSTUP_HOME"),
+             warm=all(pathlib.Path(os.environ["CARGO_TARGET_DIR"] + kind, "warm").is_file() for kind in ("", "-scratch")), rustup=os.environ.get("RUSTUP_HOME"),
              registry=pathlib.Path(os.environ["CARGO_HOME"], "registry/cached").is_file(),
              credentials=pathlib.Path(os.environ["CARGO_HOME"], "credentials.toml").exists())
 (pathlib.Path(os.environ["TMPDIR"]) / "reach.json").write_text(json.dumps(reach))
@@ -5151,7 +5159,7 @@ sys.exit(7)
             if reach["home"] == str(bot_home):
                 errs.append("the PR's code ran under the bot's HOME")
             if not reach["warm"]:
-                errs.append("the PR's build lost the warm target dir")
+                errs.append("the PR's build lost a warm target dir")
             if live:
                 errs.append(f"the PR's code left a process running past its worker: {live}")
         if fixer.read_text() != "the binary\n" or trusted.read_text() != "the rule\n":
@@ -6504,7 +6512,7 @@ def checks():
     installed_passwd, box = PASSWD, pathlib.Path(tempfile.mkdtemp(prefix="yi-autofix-passwd-"))
     try:
         PASSWD, module = box / "passwd", sys.modules[__name__]
-        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + pr_autofix_cases.base_lane_selfcheck(module) + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
+        errs = pr_autofix_cases.loop_selfcheck(module) + pr_autofix_cases.silent_selfcheck(module) + pr_autofix_cases.report_selfcheck(module) + ledger_bytes_cases() + unread_git_cases() + unanswered_cases() + merge_selfcheck() + pr_autofix_cases.gate_selfcheck(module) + waits_selfcheck() + confined_selfcheck() + pr_autofix_cases.base_lane_selfcheck(module) + pr_autofix_cases.scratch_build_selfcheck(module) + stops_selfcheck() + pr_autofix_cases.deletion_cases(module) + marker_name_cases() + unbuilt_cases() + pr_autofix_cases.alike_selfcheck(module)
         errs += [f"the shared-red rule's {name} condition disabled and every case still passes" for name in refuted_conditions()]
         errs += outage_cases() + pr_autofix_cases.streak_cases(module) + pr_autofix_cases.outage_flow_selfcheck(module) + pr_autofix_cases.tier_selfcheck(module) + pr_autofix_cases.free_handoff_selfcheck(module) + pr_autofix_cases.main_red_selfcheck(module) + pr_autofix_cases.floor_selfcheck(module) + pr_autofix_cases.classes_selfcheck(module) + pr_autofix_cases.chatter_selfcheck(module) + pr_autofix_cases.day_sign_selfcheck(module) + pr_autofix_cases.foreign_status_cases(module)
         errs += books_selfcheck()

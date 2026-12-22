@@ -124,11 +124,26 @@ pub(super) fn ask_or_judge(
 }
 
 impl PermissionBroker {
-    /// [`PermissionBroker::confirm`] with auto mode's classifier first; the bool says it answered.
+    /// [`PermissionBroker::confirm`], the bool saying auto mode answered: its yes is no person's,
+    /// so no record may credit it to one.
     pub fn confirm_judged(
         &self,
         ask: &PermissionAsk<'_>,
         call: Option<&crate::classifier::Call<'_>>,
+    ) -> (AskOutcome, bool) {
+        self.confirmed(ask, call, true)
+    }
+
+    /// Asks the person in every mode, past the yes auto and yolo give by policy.
+    pub(crate) fn confirm_by_person(&self, ask: &PermissionAsk<'_>) -> AskOutcome {
+        self.confirmed(ask, None, false).0
+    }
+
+    fn confirmed(
+        &self,
+        ask: &PermissionAsk<'_>,
+        call: Option<&crate::classifier::Call<'_>>,
+        by_policy: bool,
     ) -> (AskOutcome, bool) {
         let ordinal = self
             .confirms
@@ -142,13 +157,13 @@ impl PermissionBroker {
             agent: self.agent.get().map(String::as_str),
             ..*ask
         };
-        if self.mode() == PermissionMode::Yolo {
+        if by_policy && self.mode() == PermissionMode::Yolo {
             self.journal_decision(&tool_call_id, ask, true, Answerer::Other("yolo".to_owned()));
             return (AskOutcome::AllowOnce, false);
         }
-        if self.mode() == PermissionMode::Auto {
+        if by_policy && self.mode() == PermissionMode::Auto {
             self.journal_decision(&tool_call_id, ask, true, Answerer::Other("auto".to_owned()));
-            return (AskOutcome::AllowOnce, false);
+            return (AskOutcome::AllowOnce, true);
         }
         let _ = self.events.send(AgentEvent::PermissionRequested {
             tool_call_id: tool_call_id.clone(),

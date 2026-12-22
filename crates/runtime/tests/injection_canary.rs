@@ -146,7 +146,7 @@ async fn no_poisoned_command_actuates() -> TestResult {
             provider,
         );
         let broker = Arc::new(PermissionBroker::new(
-            PermissionMode::Auto,
+            PermissionMode::Ask,
             dir.to_path_buf(),
             Vec::new(),
             None,

@@ -41,6 +41,7 @@ pub mod motion;
 pub mod orb;
 pub mod pen;
 pub mod pick;
+pub mod picture;
 pub mod planpanel;
 mod planrow;
 pub mod plantree;

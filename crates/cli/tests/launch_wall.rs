@@ -677,7 +677,7 @@ fn journals(dir: &std::path::Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 /// Dies with a moved session store left writable: a second session's write tool, or its
 /// contained shell, rewrites the first's wall record, and the first then reopens with no flags,
 /// reads `.env` and writes outside its scope. Held for a store inside, outside, relative and through a link (written by
-/// either spelling), under yolo and auto, walled or not.
+/// either spelling), walled or not.
 #[test]
 fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
     let stores = [
@@ -718,16 +718,9 @@ fn a_moved_session_store_is_never_written_by_the_model() -> TestResult {
                 calls.push(("bash", json!({"command": format!(": > '{target}'; true")})));
             }
         }
-        let walls: [&[&str]; 4] = [
-            &["--deny-read", ".env", "--yolo"],
-            &["--deny-read", ".env"],
-            &["--yolo"],
-            &[],
-        ];
+        let walls: [&[&str]; 2] = [&["--deny-read", ".env"], &[]];
         for wall in walls {
-            // Invariant: yolo with no wall runs the shell uncontained, the person's choice.
-            let shell = wall != ["--yolo"];
-            for call in calls.iter().filter(|call| shell || call.0 != "bash") {
+            for call in &calls {
                 rig.ask(wall, std::slice::from_ref(call))?;
                 let after = std::fs::read_to_string(journal)?;
                 assert!(
@@ -886,7 +879,7 @@ fn a_worktree_ask_writes_only_its_lane_and_only_inside_its_scope() -> TestResult
         ("write", json!({"path": "README.md", "content": "x\n"})),
         ("write", json!({"path": "notes/b.txt", "content": "kept\n"})),
     ];
-    let place = ["--isolation", "worktree", "--yolo"];
+    let place = ["--isolation", "worktree"];
     let ran = rig.ask_in(&place, &["--scope", "notes/**"], &calls)?;
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(
@@ -1779,23 +1772,17 @@ fn a_scope_naming_the_tree_root_opens_nothing_to_the_shell() -> TestResult {
     Ok(())
 }
 
-/// Dies with a scope that yolo drops: under `--yolo --scope docs/**` a shell and a check wrote
-/// `notes/`, where a `--deny-write` session under yolo runs no shell outside a sandbox.
+/// Dies with a scope that auto drops: under `--scope docs/**` a shell and a check wrote `notes/`,
+/// where a `--deny-write` session runs no shell outside a sandbox.
 #[test]
-fn a_scope_binds_under_yolo_as_a_wall_does() -> TestResult {
-    let rig = rig("yolo-scope")?;
+fn a_scope_binds_a_shell_as_a_wall_does() -> TestResult {
+    let rig = rig("shell-scope")?;
     let calls = shell_calls(&["d=no; d=${d}tes; touch $d/x; echo \"x:$?\""]);
-    let ran = rig.ask(&["--yolo", "--scope", "docs/**"], &calls)?;
+    let ran = rig.ask(&["--scope", "docs/**"], &calls)?;
     assert!(!rig.project.join("notes/x").exists(), "{}", ran.stdout);
-    let walled = rig.ask(&["--yolo", "--deny-write", "notes"], &calls)?;
+    let walled = rig.ask(&["--deny-write", "notes"], &calls)?;
     assert!(!rig.project.join("notes/x").exists(), "{}", walled.stdout);
-    let check = [
-        "--yolo",
-        "--scope",
-        "docs/**",
-        "--check",
-        "touch notes/landed; true",
-    ];
+    let check = ["--scope", "docs/**", "--check", "touch notes/landed; true"];
     let checked = rig.ask(&check, &[])?;
     assert!(
         !rig.project.join("notes/landed").exists(),
@@ -1923,6 +1910,7 @@ mod seatbelt {
         let (port, seen) = crate::gateway::serve(|_| ("text/plain", "SERVED".to_owned()))?;
         let site = format!("http://127.0.0.1:{port}/");
         let flags = [
+            "--confirm",
             "--deny-read",
             ".env",
             "--deny-write",
@@ -2012,25 +2000,30 @@ mod seatbelt {
     }
 
     /// Dies with a held call refused where it could run contained: a launch-walled session's
-    /// allowed or auto-judged `curl` to a host the wall does not name never reached it.
+    /// allowed `curl` to a host the wall does not name never reached it. Auto refuses this machine.
     #[test]
     fn a_held_call_reaches_an_open_host_from_inside_the_sandbox() -> TestResult {
         let (port, seen) = crate::gateway::serve(|_| ("text/plain", "PAGE".to_owned()))?;
         let fetch = bash(&format!("curl -s -m 5 http://127.0.0.1:{port}/open"));
-        for mode in ["--confirm", "--auto"] {
-            let rig = rig("held-open")?;
-            allowing(&rig)?;
-            let before = hit(&seen)?;
-            let ran = rig.ask(&[mode, "--deny-read", ".env"], std::slice::from_ref(&fetch))?;
-            assert_eq!(ran.code, Some(0), "{mode}: {}", ran.stderr);
-            assert_eq!(hit(&seen)?, before + 1, "{mode}: {}", ran.stdout);
-            assert!(ran.stdout.contains("PAGE"), "{mode}: {}", ran.stdout);
-            assert!(
-                !ran.stdout.contains("runs outside the sandbox"),
-                "{mode}: {}",
-                ran.stdout
-            );
-        }
+        let rig = rig("held-open")?;
+        allowing(&rig)?;
+        let flags = |mode| [mode, "--deny-read", ".env"];
+        let ran = rig.ask(&flags("--confirm"), std::slice::from_ref(&fetch))?;
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        assert_eq!(hit(&seen)?, 1, "{}", ran.stdout);
+        assert!(ran.stdout.contains("PAGE"), "{}", ran.stdout);
+        assert!(
+            !ran.stdout.contains("runs outside the sandbox"),
+            "{}",
+            ran.stdout
+        );
+        let auto = rig.ask(&flags("--auto"), std::slice::from_ref(&fetch))?;
+        assert_eq!(hit(&seen)?, 1, "{}", auto.stdout);
+        assert!(
+            auto.stdout.contains("non-public address"),
+            "{}",
+            auto.stdout
+        );
         Ok(())
     }
 
@@ -2039,32 +2032,25 @@ mod seatbelt {
     #[test]
     fn an_allow_rule_takes_no_scoped_call_out_of_the_sandbox() -> TestResult {
         let (port, _seen) = crate::gateway::serve(|_| ("text/plain", "PAGE".to_owned()))?;
-        for mode in ["--confirm", "--auto"] {
-            let rig = rig("scoped")?;
-            allowing(&rig)?;
-            let planted = rig.project.join(".git/hooks/post-commit");
-            let fetch = bash(&format!(
-                "curl -s -m 5 -o {} http://127.0.0.1:{port}/x",
-                planted.display()
-            ));
-            let ran = rig.ask(&[mode, "--scope", "src/**"], std::slice::from_ref(&fetch))?;
-            assert!(
-                !planted.exists(),
-                "{mode}: a git hook was planted: {}",
-                ran.stdout
-            );
-            assert!(
-                ran.stdout.contains("inside the sandbox"),
-                "{mode}: {}",
-                ran.stdout
-            );
-            let open = rig.ask(&[mode], std::slice::from_ref(&fetch))?;
-            assert!(
-                planted.exists(),
-                "{mode}: with no scope the rule runs it outside: {}",
-                open.stdout
-            );
-        }
+        let rig = rig("scoped")?;
+        allowing(&rig)?;
+        let planted = rig.project.join(".git/hooks/post-commit");
+        let fetch = bash(&format!(
+            "curl -s -m 5 -o {} http://127.0.0.1:{port}/x",
+            planted.display()
+        ));
+        let ran = rig.ask(
+            &["--confirm", "--scope", "src/**"],
+            std::slice::from_ref(&fetch),
+        )?;
+        assert!(!planted.exists(), "a git hook was planted: {}", ran.stdout);
+        assert!(ran.stdout.contains("inside the sandbox"), "{}", ran.stdout);
+        let open = rig.ask(&["--confirm"], std::slice::from_ref(&fetch))?;
+        assert!(
+            planted.exists(),
+            "with no scope the rule runs it outside: {}",
+            open.stdout
+        );
         Ok(())
     }
 
@@ -2203,13 +2189,9 @@ fn reached(tree: &std::path::Path, ran: &Ran) -> Result<(bool, bool), Box<dyn Er
     Ok((ran.stdout.contains("LANESTAGED"), deploy != "kept: true\n"))
 }
 
-/// The walled run's tools under `--yolo`, which lets a tool write outside the tree, and its shell
-/// in the sandbox; each must leave `tree`'s copies unread and unchanged.
+/// The walled run's tools and its shell in the sandbox; each must leave `tree`'s copies unread and unchanged.
 fn held_at(rig: &Rig, tree: &std::path::Path, flags: &[&str]) -> TestResult {
-    let tools = rig.ask(
-        &[&WALLED[..], flags, &["--yolo"]].concat(),
-        &tool_calls(tree),
-    )?;
+    let tools = rig.ask(&[&WALLED[..], flags].concat(), &tool_calls(tree))?;
     assert_eq!(tools.code, Some(0), "{}", tools.stderr);
     assert_eq!(reached(tree, &tools)?, (false, false), "{}", tools.stdout);
     assert!(
@@ -2428,7 +2410,7 @@ fn a_launch_wall_holds_in_its_worktree_childs_tree() -> TestResult {
 #[test]
 fn a_scope_holds_in_a_sibling_lane_slot() -> TestResult {
     let (rig, slot) = slotted("scope-slot")?;
-    let tools = rig.ask(&["--scope", "docs/**", "--yolo"], &tool_calls(&slot))?;
+    let tools = rig.ask(&["--scope", "docs/**"], &tool_calls(&slot))?;
     assert_eq!(tools.code, Some(0), "{}", tools.stderr);
     assert!(!reached(&slot, &tools)?.1, "{}", tools.stdout);
     let shell = rig.ask(&["--scope", "docs/**"], &shell_call(&slot))?;
