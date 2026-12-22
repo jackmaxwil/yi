@@ -5,6 +5,19 @@ growth: +335 the fourth mode, the limits it keeps, and the home check that stand
 cut: none crates/permission/src/decide.rs
 cut: none crates/permission/src/lib.rs
 cut: none crates/runtime/src/permission.rs
+shares: #3136 this branch replaces it; that one closes unmerged
+shares: #3141 it carries an earlier copy of the noclip mode; whichever lands second keeps this branch's version of the mode
+shares: #2823 both add rows to the generated flag lists and the CLI reference; whichever lands second keeps both
+shares: #3169 separate edits in crates/cli/src/shells.rs; the two branches merge without a conflict
+shares: #3165 separate edits in docs/YI_DESIGN.md; the two branches merge without a conflict
+shares: #3161 separate edits in crates/cli/src/shells.rs; the two branches merge without a conflict
+shares: #3158 separate edits in docs/YI_DESIGN.md; the two branches merge without a conflict
+shares: #3157 separate edits in crates/runtime/src/tools.rs; the two branches merge without a conflict
+shares: #3139 separate edits in crates/cli/tests/remote_attach.rs; the two branches merge without a conflict
+shares: #3137 separate edits in crates/cli/src/shells.rs and docs/YI_DESIGN.md; the two branches merge without a conflict
+shares: #3135 separate edits in crates/acp/src/daemon.rs; the two branches merge without a conflict
+shares: #3132 separate edits in the acp daemon, args.rs and kernel.rs; the two branches merge without a conflict
+shares: #3122 separate edits in docs/YI_DESIGN.md; the two branches merge without a conflict
 decision: `PermissionMode::NoClip` is a fourth mode that runs commands outside the sandbox with the network open and asks no one, keeps what auto denies outright (the catastrophic list, a named credential store, gate rules, configured denies, the armed-command gate), and refuses the common ways to delete or move the home folder, a folder above it or a folder in it kept whole; a session or child given a wall, a write scope or a container keeps it, and neither a config file nor a daemon's flags select the mode | this change proposes a run that never stops to ask but still catches a mistaken delete of home; yolo keeps no such guard, so this is its own mode | drop the variant and the `--noclip` flag; nothing stored needs migrating
 ---
 
