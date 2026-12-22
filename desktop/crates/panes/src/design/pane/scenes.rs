@@ -21,8 +21,8 @@ use crate::web::pane::{Sample, State as Web};
 const TEXT: &str = include_str!("../../../../../fixtures/mockup/panes/design.text.json");
 const PAGE: &str = include_str!("../../../../../fixtures/mockup/panes/web.text.json");
 const FRAME: &str = include_str!("../../../../../fixtures/mockup/frames/24.strings.json");
-/// Frame 24's page area at 2x: 634 points wide under the tab bar and the browser bar.
-const BLANK: (u32, u32) = (1268, 1316);
+/// Frame 24's page area in points, under the tab bar and the browser bar.
+const BLANK: (u32, u32) = (634, 658);
 /// Where the sample page draws its alert, in CSS pixels: under the site's bar, inset 16.
 const ALERT: (u32, u32) = (16, 40);
 /// The remote screen's picture in the mark-up scene, and the row the mockup boxes on it.
@@ -80,18 +80,16 @@ pub fn rows() -> Vec<Row> {
     let page = strings(FRAME).into_iter().find(|s| s.contains("/upload"));
     let page = page.unwrap_or_default();
     let size = yd_core::command::tools::design::pair(&at(8)).unwrap_or_default();
-    let twice = |v: u32| v.saturating_mul(2).to_string();
     let mut element = Row::new(ELEMENT)
         .text("n", "0")
         .text("name", at(3))
         .text("source", at(4))
         .text("page", page.as_str())
         .text("leaf", "yes")
-        .text("x", twice(ALERT.0))
-        .text("y", twice(ALERT.1))
-        .text("w", twice(size.0))
-        .text("h", twice(size.1))
-        .text("ratio", "2")
+        .text("x", ALERT.0.to_string())
+        .text("y", ALERT.1.to_string())
+        .text("w", size.0.to_string())
+        .text("h", size.1.to_string())
         .text("gap", "10")
         .text("inset", ALERT.0.to_string())
         .text("note", "");

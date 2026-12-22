@@ -5347,6 +5347,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-notify",
+ "rustix 0.38.44",
  "serde_json",
  "sha2",
  "snow",

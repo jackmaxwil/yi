@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use yd_core::feed::SourceCmd;
 use yd_core::ids::ThreadId;
 use yd_core::inbox::{Closed, FeedTx};
@@ -13,6 +13,8 @@ use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{MAX_HTML, PAGE, PAGE_CLOSE, PAGE_INPUT, PAGE_OPEN};
 use yd_sources::browser::{KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, serve};
 use yd_sources::lsp::protocol::path_of;
+use yd_ui::screen::surface::Screen;
+use yi_types::acp_page::PageAnswer;
 
 use super::{Host, UNKNOWN_METHOD, address, plain, relative, until, whole};
 
@@ -25,6 +27,14 @@ const ALIVE: Duration = Duration::from_millis(200);
 /// A press and a release this many CSS pixels apart are still one tap.
 const TAP: u32 = 8;
 
+/// Whether this is an iPhone and no iPad: a size cannot say, for an iPad's keyboard leaves its
+/// page as low as a phone's. A simulator's own model is the Mac's.
+fn iphone() -> bool {
+    let is = |model: &[u8]| model.starts_with(b"iPhone");
+    let simulated = std::env::var("SIMULATOR_MODEL_IDENTIFIER");
+    is(rustix::system::uname().machine().to_bytes()) || simulated.is_ok_and(|m| is(m.as_bytes()))
+}
+
 /// One page on the host, under its feed's own number, so a page opened again after a lost
 /// link or a closed engine takes the place of the one before and never a second place.
 struct FarPage {
@@ -34,11 +44,18 @@ struct FarPage {
     heard: Receiver<Value>,
     press: Option<(u32, u32)>,
     size: (u32, u32),
+    /// The display's pixels to one of the page's. A page at rest is drawn at it; one that moves
+    /// comes a pixel a point, so a scroll over a relay stays light.
+    scale: u32,
+    /// Whether sites are told the page is on an iPhone.
+    phone: bool,
     /// Why a page file could not be sent, said at the next poll as the page's end.
     failed: Option<String>,
     /// The newest frame drawn, which a keep-alive names again in case its first word was lost.
     drawn: Option<u64>,
     alive: Instant,
+    /// The number of the last question asked of the page.
+    asked: u64,
 }
 
 /// What `_yi/page_open` is sent for `url`: the address, or a page file as `html`, read from this
@@ -88,7 +105,8 @@ impl FarPage {
         session: ThreadId,
         page: u64,
         url: &str,
-        size: (u32, u32),
+        (size, scale): ((u32, u32), u32),
+        phone: bool,
     ) -> Result<Self, Missing> {
         // Heard before the open is sent, so the first frame has somewhere to go.
         let heard = host.asker.hear(PAGE);
@@ -99,20 +117,23 @@ impl FarPage {
             heard,
             press: None,
             size,
+            scale,
+            phone,
             failed: None,
             drawn: None,
             alive: Instant::now(),
+            asked: 0,
         };
         far.send(url)?;
         Ok(far)
     }
 
     /// Opens `url` under this page's number; the host closes what the number named before.
-    // ponytail: scale 1, since a frame at 2 is four times the bytes over a relay.
     fn send(&mut self, url: &str) -> Result<(), Missing> {
         let mut params = asked(&self.host, &self.session, url)?;
         (params["page"], params["jpeg"]) = (json!(self.page), json!(true));
         (params["width"], params["height"]) = (json!(self.size.0), json!(self.size.1));
+        (params["scale"], params["phone"]) = (json!(self.scale), json!(self.phone));
         let sent = self.host.ask(&self.session, PAGE_OPEN, params);
         let answer = sent.and_then(|pending| pending.wait(until()));
         // The host's own words: its wall's refusal names the entry; a host too old says so.
@@ -165,6 +186,12 @@ impl Page for FarPage {
             updates.extend(url.map(Update::Url));
             updates.extend(said.map(Update::PageError));
             updates.extend(closed.map(Update::Failed));
+            let answer = note.get_mut("answer").map(Value::take);
+            if let Some(answer) = answer.and_then(|a| serde_json::from_value::<PageAnswer>(a).ok())
+            {
+                let said = answer.result.ok_or(answer.error.unwrap_or_default());
+                updates.push(Update::Answer(answer.id, said));
+            }
         }
         if self.alive.elapsed() >= ALIVE {
             self.alive = Instant::now();
@@ -193,9 +220,9 @@ impl Page for FarPage {
         self.input(json!({"kind": "reload"}));
     }
 
-    fn resize(&mut self, size: (u32, u32), _scale: u32) {
-        self.size = size;
-        self.input(json!({"kind": "size", "width": size.0, "height": size.1, "scale": 1}));
+    fn resize(&mut self, size: (u32, u32), scale: u32) {
+        (self.size, self.scale) = (size, scale);
+        self.input(json!({"kind": "size", "width": size.0, "height": size.1, "scale": scale}));
     }
 
     fn text(&mut self, text: &str) {
@@ -226,21 +253,43 @@ impl Page for FarPage {
             self.input(json!({"kind": "key", "key": input.key}));
         }
     }
+
+    fn ask(&mut self, args: &Map<String, Value>) -> u64 {
+        self.asked = self.asked.saturating_add(1);
+        self.input(json!({"kind": "ask", "id": self.asked, "args": args}));
+        self.asked
+    }
 }
 
 /// A page of the `web` family on the host, drawn to the screen the app named for its feed.
 pub fn page(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
+    page_on(host, iphone(), out, cmds)
+}
+
+fn page_on(host: &Host, phone: bool, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let screen = host.screen(out.id());
     let number = u64::from(out.id().instance).saturating_add(1);
-    let launch = |url: &str, size, _scale| {
+    let laid = screen.clone();
+    let launch = |url: &str, size, scale| {
         let none = || Missing::Host("a host page opens in a session, and none is shown".to_owned());
-        FarPage::open(host, host.session().ok_or_else(none)?, number, url, size)
+        FarPage::open(
+            host,
+            host.session().ok_or_else(none)?,
+            number,
+            url,
+            (size, scale),
+            phone,
+        )
     };
-    let show = move |png: Vec<u8>| match &screen {
-        Some(screen) => screen.push_picture(&png).map_err(|why| why.to_string()),
+    let show = move |png: Vec<u8>, points| match &screen {
+        Some(screen) => {
+            let shown = screen.push_page(&png, points);
+            shown.map_err(|why| why.to_string())
+        }
         None => Ok(()),
     };
-    serve(launch, show, out, cmds)
+    let glass = || laid.as_ref().map_or(0, Screen::glass);
+    serve(launch, show, glass, out, cmds)
 }
 
 #[cfg(test)]
@@ -252,8 +301,12 @@ pub(super) mod tests {
     use std::sync::mpsc::{Sender, channel, sync_channel};
     use std::time::{Duration, Instant};
 
-    use yd_core::command::{table::Run, tools::web};
+    use yd_core::command::{
+        table::Run,
+        tools::{design, web},
+    };
     use yd_core::feed::{FeedStatus, Pointer, ScreenInput, WEB};
+    use yd_core::ids::RowId;
     use yd_core::inbox::inbox;
     use yd_core::model::Model;
     use yd_core::row::Row;
@@ -375,6 +428,19 @@ pub(super) mod tests {
                         let photo = json!({"sessionId": params["sessionId"], "page": params["page"], "seq": 2, "data": PHOTO.trim()});
                         vec![json!({"jsonrpc": "2.0", "method": PAGE, "params": photo})]
                     }
+                    // What the pinned engine answered `yi-runtime`'s pick journey, cut short.
+                    Some(PAGE_INPUT) if params["input"]["kind"] == "ask" => {
+                        let look = json!({"w": 200, "h": 60, "fill": "rgb(253, 236, 236)"});
+                        let mut value =
+                            json!({"n": 0, "name": "button#b", "now": look, "was": look});
+                        if params["input"]["args"]["op"] == "field" {
+                            value = json!({"field": true});
+                        }
+                        let result = json!({"result": {"type": "object", "value": value}});
+                        let answer = json!({"id": params["input"]["id"], "result": result});
+                        let note = json!({"sessionId": params["sessionId"], "page": params["page"], "answer": answer});
+                        vec![json!({"jsonrpc": "2.0", "method": PAGE, "params": note})]
+                    }
                     _ => Vec::new(),
                 };
                 for frame in said {
@@ -432,7 +498,7 @@ pub(super) mod tests {
         host.show(WEB, screen.clone());
         let (tx, rx) = sync_channel(16);
         let out = sender.feed(WEB);
-        std::thread::spawn(move || page(&host, out, rx).ok());
+        std::thread::spawn(move || page_on(&host, true, out, rx).ok());
         let open = |url: &str| {
             let mut run = Run::new(web::OPEN);
             run.text = Some(url.to_owned());
@@ -474,7 +540,7 @@ pub(super) mod tests {
         })?;
         let asked = asked.unwrap_or_default();
         let number = asked["params"]["page"].clone();
-        let sized = json!({"sessionId": "s1", "url": "http://127.0.0.1:3000/", "page": number, "jpeg": true, "width": 390, "height": 700});
+        let sized = json!({"sessionId": "s1", "url": "http://127.0.0.1:3000/", "page": number, "jpeg": true, "width": 390, "height": 700, "scale": 2, "phone": true});
         assert_eq!(asked["params"], sized);
         until("the frame is drawn", || screen.size() == Some((390, 700)))?;
         let seen = json!({"sessionId": "s1", "page": number, "seen": 1});
@@ -504,9 +570,30 @@ pub(super) mod tests {
         until("the tap reaches the host", || {
             hears(PAGE_INPUT, &|params| params["input"] == tap).is_some()
         })?;
+        until(
+            "the page's row says a tapped field wants the keyboard",
+            || {
+                inbox.drain(&mut model);
+                let row = model.tables.get(WEB).and_then(|table| table.get(0));
+                row.and_then(|row| row.words("typing")) == Some("yes")
+            },
+        )?;
         let scroll = json!({"kind": "scroll", "x": 195, "y": 46, "dx": 0, "dy": 120});
         until("the scroll reaches the host", || {
             hears(PAGE_INPUT, &|params| params["input"] == scroll).is_some()
+        })?;
+        let mut at = Run::new(design::AT);
+        at.text = Some("195,46".to_owned());
+        tx.send(SourceCmd::Run(at))?;
+        let asked = json!({"op": "at", "x": 195, "y": 46});
+        until("a pick reaches the host as data", || {
+            hears(PAGE_INPUT, &|params| params["input"]["args"] == asked).is_some()
+        })?;
+        until("the element the host found is the page's row", || {
+            inbox.drain(&mut model);
+            let rows = model.tables.get(WEB);
+            let element = rows.and_then(|table| table.find(&RowId::new(design::ELEMENT)));
+            element.and_then(|row| row.words("name")) == Some("button#b")
         })?;
         drop(tx);
         until("the page is closed on the host when its pane goes", || {

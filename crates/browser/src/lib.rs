@@ -4,6 +4,7 @@
 //! The page engine for the browser pane: Moli, or a Chrome or Chromium, driven by CDP over
 //! `--remote-debugging-pipe`, frames as base64 PNG.
 
+mod ask;
 mod gate;
 mod origin;
 mod router;
@@ -15,6 +16,7 @@ pub use origin::{
 
 pub use trace_sink::install_from_env;
 
+pub use ask::MAX_ELEMENTS;
 pub use gate::Allow;
 pub use router::{Router, Update};
 
@@ -25,6 +27,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
 use yi_types::cdp::CdpMessage;
@@ -237,7 +240,13 @@ pub struct Browser {
     profile: PathBuf,
     origins: Vec<(PathBuf, Origin)>,
     gate: std::sync::Arc<gate::Gate>,
+    /// When the last frame came that the engine drew at one pixel a point.
+    soft: Option<Instant>,
 }
+
+/// Incident: Moli's screencast is one pixel a point whatever the page's scale, so words were
+/// blurred on every sharper screen; a page this long unchanged is drawn once more, sharp.
+const SETTLED: Duration = Duration::from_millis(200);
 
 /// Files a page keeps served at once; the oldest stops when another is opened.
 const ORIGINS: usize = 4;
@@ -376,6 +385,7 @@ impl Browser {
             profile: profile.to_owned(),
             origins,
             gate,
+            soft: None,
         })
     }
 
@@ -402,10 +412,21 @@ impl Browser {
         let mut updates = Vec::new();
         while let Ok(message) = self.inbox.try_recv() {
             match message {
-                Inbound::Message(message) => updates.extend(self.router.feed(*message)),
+                Inbound::Message(message) => {
+                    if self.engine == BrowserEngine::Moli
+                        && message.method.as_deref() == Some("Page.screencastFrame")
+                    {
+                        self.soft = Some(Instant::now());
+                    }
+                    updates.extend(self.router.feed(*message));
+                }
                 Inbound::Skipped(why) => updates.push(Update::Skipped(why)),
                 Inbound::Closed(why) => updates.push(Update::Failed(why)),
             }
+        }
+        if self.soft.is_some_and(|at| at.elapsed() >= SETTLED) {
+            self.soft = None;
+            self.router.still();
         }
         for command in self.router.take() {
             let mut bytes = serde_json::to_vec(&command).unwrap_or_default();

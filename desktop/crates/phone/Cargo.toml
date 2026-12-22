@@ -18,6 +18,7 @@ yd-sources = { workspace = true }
 yd-ui = { workspace = true }
 yi-types = { workspace = true }
 hkdf = { workspace = true }
+rustix = { workspace = true, features = ["system"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 snow = { workspace = true }

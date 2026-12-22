@@ -4,8 +4,10 @@
 use rune::{Cursor, El, Icon, TextEdit, Tx, row, text, text_input};
 use yd_core::address::attach::PICK;
 use yd_core::command::table::{Run, Target};
+use yd_core::command::tools::design::{START, STOP};
 use yd_core::command::tools::web;
 use yd_core::ids::{CommandId, PaneId};
+use yd_core::pane::PaneKind;
 use yd_core::row::Row;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
@@ -90,6 +92,8 @@ fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId) {
     };
     change(win, pane, |state| state.refused = None);
     run(win, tx, pane, web::OPEN, Some(url));
+    // The page takes the keys, which puts a phone's keyboard away.
+    tx.focus_when_shown(format!("{}-{}.page", PaneKind::Web.slug(), pane.0), false);
 }
 
 /// One of the bar's icon buttons, named for what it does: an icon alone says nothing to a
@@ -128,8 +132,8 @@ fn switch(pane: &PaneCx<'_>, key: &str) -> El {
 }
 
 /// The bar over the page. `page` is the feed's row, none before the first address; `wide`
-/// says the pane has room for the three-way switch.
-pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool) -> El {
+/// says the pane has room for the three-way switch, `small` that it fills a narrow window.
+pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: bool) -> El {
     let tokens = pane.tokens();
     let id = pane.pane;
     let word = |cell: &str| page.and_then(|p| p.words(cell)).unwrap_or_default();
@@ -178,10 +182,16 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool) -> El {
     let width = Some(word("width")).filter(|w| !w.is_empty()).map(|w| {
         chip(tokens, Chip::Plain, &format!("{w} wide"), None, false).key(format!("{key}.width"))
     });
-    let pick = chip(tokens, Chip::Pill, "Pick", Some(&TARGET), false)
+    // A finger has no pointer to pick panes with: a narrow window's chip is the page's own.
+    let (word, asked) = match (small, design::mode(pane.hub).is_some_and(|mode| mode.on)) {
+        (true, false) => ("Design", START),
+        (true, true) => ("Done", STOP),
+        (false, _) => ("Pick", PICK),
+    };
+    let pick = chip(tokens, Chip::Pill, word, Some(&TARGET), false)
         .key(format!("{key}.pick"))
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-            command_box::run(win, tx, Run::new(PICK).on(Target::Pane(id)));
+            command_box::run(win, tx, Run::new(asked).on(Target::Pane(id)));
         });
     row()
         .key(format!("{key}.browser-bar"))

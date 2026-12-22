@@ -209,10 +209,8 @@ pub mod design {
     pub const CHANGE: &str = "change:";
     /// What stands for a value the page does not give: no source location, no fill.
     pub const NONE: &str = "–";
-    /// The most characters an element is given to say, and the most kept of what it says.
-    pub const MAX_WORDS: usize = 512;
-    /// The most characters kept of an element's HTML.
-    pub const MAX_HTML: usize = 2_000;
+    /// The most characters of an element's words, typed or kept, and of its HTML.
+    pub use yi_types::acp_page::{ELEMENT_HTML as MAX_HTML, ELEMENT_WORDS as MAX_WORDS};
     /// The widest and tallest an element is made, in CSS pixels.
     pub const MAX_SIDE: u32 = 8_192;
     /// The largest padding and corner radius, in CSS pixels.

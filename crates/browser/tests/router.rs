@@ -120,6 +120,60 @@ fn a_scaled_viewport_asks_for_device_sized_frames() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// Dies with a page on a phone drawn as a desktop's, one left with the soft frame, or one whose
+/// engine will not draw a still taken for dead.
+#[test]
+fn a_phones_page_says_so_and_a_still_is_one_more_frame() -> Result<(), Box<dyn std::error::Error>> {
+    let mut router = Router::new("about:blank", (402, 570), 3);
+    router.phone();
+    router.take();
+    router.feed(serde_json::from_str(
+        r#"{"id": 1, "result": {"targetId": "T"}}"#,
+    )?);
+    router.feed(serde_json::from_str(
+        r#"{"id": 2, "result": {"sessionId": "S"}}"#,
+    )?);
+    let commands = sent(&mut router)?;
+    let params = |method: &str| {
+        let found = commands.iter().find(|command| command["method"] == method);
+        found.map_or(Value::Null, |command| command["params"].clone())
+    };
+    let agent = params("Emulation.setUserAgentOverride")["userAgent"].clone();
+    assert!(agent.as_str().is_some_and(|agent| agent.contains("iPhone")));
+    assert_eq!(
+        params("Emulation.setTouchEmulationEnabled")["enabled"],
+        true
+    );
+    let metrics = params("Emulation.setDeviceMetricsOverride");
+    assert_eq!(
+        (&metrics["width"], &metrics["screenWidth"]),
+        (&402.into(), &402.into())
+    );
+
+    router.still();
+    let still = sent(&mut router)?;
+    assert_eq!(still[0]["method"], "Page.captureScreenshot");
+    let drawn = router.feed(answer(
+        &still[0]["id"],
+        serde_json::json!({"data": "cGFnZQ=="}),
+    )?);
+    assert!(matches!(drawn, Some(Update::Frame(data)) if data == "cGFnZQ=="));
+    router.still();
+    let refused = serde_json::json!({
+        "id": sent(&mut router)?[0]["id"], "error": {"code": -32000, "message": "no"},
+    });
+    let refused = router.feed(serde_json::from_value(refused)?);
+    assert!(refused.is_none(), "the soft frame stays: {refused:?}");
+    router.freeze();
+    sent(&mut router)?;
+    router.still();
+    assert!(
+        sent(&mut router)?.is_empty(),
+        "a frozen page keeps its picture"
+    );
+    Ok(())
+}
+
 /// A bad URL is a page outcome, not a dead browser.
 #[test]
 fn a_navigation_error_is_not_a_failure() -> Result<(), Box<dyn std::error::Error>> {

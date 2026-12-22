@@ -4,13 +4,14 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use yd_core::command::table::Run;
 use yd_core::command::tools::design::{self, AT, CHANGE, ELEMENT, NONE, Property, RESET, SET};
 use yd_core::feed::FeedEvent;
 use yd_core::ids::{CommandId, RowId};
 use yd_core::row::Row;
 use yd_core::tokens::rgb;
+use yi_browser::MAX_ELEMENTS;
 #[cfg(any(test, feature = "test-support"))]
 use yi_browser::Update;
 #[cfg(any(test, feature = "test-support"))]
@@ -18,77 +19,13 @@ use yi_types::cdp::{KeyInput, MouseInput};
 
 use crate::browser::{Answer, Page};
 
-/// The one call design mode makes: the page runs [`SCRIPT`] and hands back what it found.
-pub const METHOD: &str = "Runtime.evaluate";
-/// How long the page may take over one question, in milliseconds.
-const PATIENCE: u32 = 500;
 /// Questions waiting for the page at once; past it the oldest is forgotten.
 const MAX_WAITING: usize = 64;
-/// Elements the page keeps as changed; the script refuses a pick past it.
-const MAX_ELEMENTS: u32 = 64;
 /// The most characters kept of an element's name and of its source location.
 const MAX_NAME: usize = 128;
 const MAX_SOURCE: usize = 512;
 /// Every length the page reports is held within this many pixels of zero.
 const MAX_LENGTH: f64 = 1_000_000.0;
-/// What the pane is told when the link carries no call.
-pub const NO_LINK: &str =
-    "This browser cannot be asked about its elements yet: Yi's link sends no Runtime call.";
-
-/// What runs in the page. It keeps the elements it was asked about in `window.__ydDesign`,
-/// each with its first style and words, so a reset puts back exactly what the page drew.
-const SCRIPT: &str = r#"function(a){
-var S=window.__ydDesign||(window.__ydDesign={list:[],cur:-1});
-var px=function(v){return parseFloat(v)||0};
-if(a.op==='at'){
- var hit=document.elementFromPoint(a.x,a.y);if(!hit)return null;
- var i=-1;for(var k=0;k<S.list.length;k++){if(S.list[k].el===hit)i=k}
- if(i<0){if(S.list.length>=a.max)return {full:true};
-  S.list.push({el:hit,style:hit.getAttribute('style'),text:hit.textContent});i=S.list.length-1}
- S.cur=i}
-if(a.op==='reset'){S.list.forEach(function(e){
- if(e.style===null)e.el.removeAttribute('style');else e.el.setAttribute('style',e.style);
- if(e.el.children.length===0&&e.el.textContent!==e.text)e.el.textContent=e.text;e.was=null})}
-var e=S.list[S.cur];if(!e||!e.el.isConnected)return null;
-var el=e.el,st=el.style;
-if(a.op==='set'){
- if(a.p==='size'){st.setProperty('box-sizing','border-box');
-  st.setProperty('width',a.a+'px');st.setProperty('height',a.b+'px')}
- if(a.p==='padding')st.setProperty('padding',a.a+'px '+a.b+'px');
- if(a.p==='fill')st.setProperty('background-color',a.v);
- if(a.p==='text')st.setProperty('color',a.v);
- if(a.p==='corners')st.setProperty('border-radius',a.a+'px');
- if(a.p==='says'&&el.children.length===0)el.textContent=a.v}
-var cs=getComputedStyle(el),r=el.getBoundingClientRect();
-var next=el.nextElementSibling,par=el.parentElement;
-var cls=typeof el.className==='string'?el.className.trim().split(/\s+/)[0]:'';
-var name=el.tagName.toLowerCase()+(el.id?'#'+el.id:(cls?'.'+cls:''));
-var src='',fk=Object.keys(el).find(function(k){return k.indexOf('__reactFiber$')===0});
-var f=fk?el[fk]:null;
-for(var n=0;f&&n<50&&!src;n++){var d=f._debugSource;
- if(d&&d.fileName)src=d.fileName+':'+d.lineNumber;f=f.return}
-var now={w:r.width,h:r.height,pv:px(cs.paddingTop),ph:px(cs.paddingLeft),
- fill:cs.backgroundColor,ink:cs.color,radius:px(cs.borderTopLeftRadius),
- says:String(el.textContent||'').slice(0,a.words)};
-if(!e.was)e.was=now;
-return {n:S.cur,name:name.slice(0,128),source:String(src).slice(0,512),
- leaf:el.children.length===0,x:r.left,y:r.top,
- html:el.outerHTML.slice(0,a.html),html_size:el.outerHTML.length,
- gap:next?next.getBoundingClientRect().top-r.bottom:0,
- inset:par?r.left-par.getBoundingClientRect().left:0,now:now,was:e.was}
-}"#;
-
-/// The expression that asks `args` of the page.
-fn expression(args: &Value) -> String {
-    format!("({SCRIPT})({args})")
-}
-
-/// What an expression made by this module asks: its arguments. A stand-in reads them.
-pub fn asked(expression: &str) -> Option<Value> {
-    let args = expression.strip_prefix('(')?.strip_prefix(SCRIPT)?;
-    serde_json::from_str(args.strip_prefix(")(")?.strip_suffix(')')?).ok()
-}
-
 /// One element's look, as the page computed it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -191,7 +128,6 @@ enum Op {
 /// Design mode for one page: the questions not yet answered and the change rows sent.
 #[derive(Debug, Default)]
 pub struct Design {
-    next: u64,
     waiting: VecDeque<(u64, Op)>,
     changed: BTreeSet<String>,
     last: Option<Row>,
@@ -203,25 +139,20 @@ impl Design {
         [AT, SET, RESET].contains(&command)
     }
 
-    fn noted(&self, why: &str) -> Vec<FeedEvent> {
+    fn noted(&self, why: &str) -> FeedEvent {
         let row = self.last.clone().unwrap_or_else(|| Row::new(ELEMENT));
-        vec![FeedEvent::Upsert(row.text("note", why))]
+        FeedEvent::Upsert(row.text("note", why))
     }
 
-    /// The arguments `run` asks the page with, or why it asks nothing. `at` turns a picture
-    /// point into a page point.
-    fn args(run: &Run, at: impl Fn(u32, u32) -> (u32, u32)) -> Result<(Op, Value), String> {
+    /// The arguments `run` asks the page with, or why it asks nothing.
+    fn args(run: &Run) -> Result<(Op, Value), String> {
         let text = run.text.as_deref().unwrap_or("");
         if run.command == RESET {
             return Ok((Op::Reset, json!({"op": "reset"})));
         }
         if run.command == AT {
             let (x, y) = design::pair(text).ok_or("Not picked: no point was given")?;
-            let (x, y) = at(x, y);
-            return Ok((
-                Op::Look,
-                json!({"op": "at", "x": x, "y": y, "max": MAX_ELEMENTS}),
-            ));
+            return Ok((Op::Look, json!({"op": "at", "x": x, "y": y})));
         }
         let refused = || format!("Not changed: “{}” is not a value", line(text, 80));
         let (slug, value) = text.split_once('=').ok_or_else(refused)?;
@@ -232,33 +163,29 @@ impl Design {
         Ok((Op::Look, set))
     }
 
-    /// Asks the page what `run` asks. What comes back at once is a note: the ask was refused,
-    /// or this link carries no call.
-    pub fn ask(
-        &mut self,
-        page: &mut impl Page,
-        run: &Run,
-        at: impl Fn(u32, u32) -> (u32, u32),
-    ) -> Vec<FeedEvent> {
-        let (op, mut args) = match Self::args(run, at) {
+    /// Asks the page what `run` asks, or gives back the note that says why it asked nothing.
+    pub fn ask(&mut self, page: &mut impl Page, run: &Run) -> Option<FeedEvent> {
+        let (op, args) = match Self::args(run) {
             Ok(asked) => asked,
-            Err(why) => return self.noted(&why),
+            Err(why) => return Some(self.noted(&why)),
         };
-        if let Some(args) = args.as_object_mut() {
-            args.insert("words".to_owned(), json!(design::MAX_WORDS));
-            args.insert("html".to_owned(), json!(design::MAX_HTML));
+        self.put(page, op, &args);
+        None
+    }
+
+    /// Asks the page where the picked element is now; with none picked, nothing. Incident: a
+    /// host's engine answered a new size with the layout before it, so the box sat a step behind.
+    pub fn look(&mut self, page: &mut impl Page) {
+        if self.last.is_some() {
+            self.put(page, Op::Look, &json!({"op": "look"}));
         }
-        self.next = self.next.saturating_add(1);
-        let params = json!({
-            "expression": expression(&args), "returnByValue": true, "timeout": PATIENCE,
-        });
-        if !page.call(self.next, METHOD, params) {
-            return self.noted(NO_LINK);
-        }
-        self.waiting.push_back((self.next, op));
+    }
+
+    fn put(&mut self, page: &mut impl Page, op: Op, args: &Value) {
+        let id = page.ask(args.as_object().unwrap_or(&Map::new()));
+        self.waiting.push_back((id, op));
         let over = self.waiting.len().saturating_sub(MAX_WAITING);
         self.waiting.drain(..over);
-        Vec::new()
     }
 
     /// The page went elsewhere or loaded again: what was picked and changed there is gone.
@@ -271,8 +198,8 @@ impl Design {
     }
 
     /// Folds the page's answers into rows: the picked element, and a row for each property of
-    /// it that is not as the page drew it. `url` is the page's address and `ratio` its fit.
-    pub fn heard(&mut self, answers: Vec<Answer>, url: &str, ratio: f64) -> Vec<FeedEvent> {
+    /// it that is not as the page drew it. `url` is the page's address.
+    pub fn heard(&mut self, answers: Vec<Answer>, url: &str) -> Vec<FeedEvent> {
         let mut events = Vec::new();
         for (id, answer) in answers {
             let Some(at) = self.waiting.iter().position(|(known, _)| *known == id) else {
@@ -284,11 +211,11 @@ impl Design {
             let seen = match answer.as_ref().map(seen) {
                 Ok(Ok(seen)) => seen,
                 Ok(Err(why)) => {
-                    events.extend(self.noted(why));
+                    events.push(self.noted(why));
                     continue;
                 }
                 Err(why) => {
-                    events.extend(self.noted(&line(why, MAX_SOURCE)));
+                    events.push(self.noted(&line(why, MAX_SOURCE)));
                     continue;
                 }
             };
@@ -296,12 +223,12 @@ impl Design {
                 let gone = std::mem::take(&mut self.changed).into_iter();
                 events.extend(gone.map(|id| FeedEvent::Remove(RowId::new(id))));
             }
-            events.extend(self.rows(&seen, url, ratio));
+            events.extend(self.rows(&seen, url));
         }
         events
     }
 
-    fn rows(&mut self, seen: &Seen, url: &str, ratio: f64) -> Vec<FeedEvent> {
+    fn rows(&mut self, seen: &Seen, url: &str) -> Vec<FeedEvent> {
         let n = side(seen.n).min(MAX_ELEMENTS);
         let name = line(&seen.name, MAX_NAME);
         let source = Some(line(&seen.source, MAX_SOURCE)).filter(|source| !source.is_empty());
@@ -309,12 +236,7 @@ impl Design {
         let page = place(url);
         let html = line(&seen.html, design::MAX_HTML);
         let kept = u32::try_from(html.chars().count()).unwrap_or(u32::MAX);
-        let ratio = if ratio.is_finite() && ratio > 0.0 {
-            ratio
-        } else {
-            1.0
-        };
-        let fitted = |css: f64| whole(css * ratio).to_string();
+        let fitted = |css: f64| whole(css).to_string();
         let mut element = Row::new(ELEMENT)
             .text("n", n.to_string())
             .text("name", name.as_str())
@@ -327,7 +249,6 @@ impl Design {
             .text("y", fitted(seen.y))
             .text("w", fitted(seen.now.w))
             .text("h", fitted(seen.now.h))
-            .text("ratio", format!("{ratio}"))
             .text("gap", whole(seen.gap).to_string())
             .text("inset", whole(seen.inset).to_string())
             .text("note", "");
@@ -391,19 +312,17 @@ pub struct Element {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-/// A page of one element that answers design's questions as Chrome would: what tests drive,
-/// until Yi's link carries the call. It draws nothing and goes nowhere.
+/// A page of one element that answers design's questions as Chrome would: what tests drive.
+/// It draws nothing and goes nowhere.
 #[derive(Debug, Clone, Default)]
 pub struct Scripted {
     now: Element,
     first: Element,
     picked: bool,
     was: Option<Value>,
-    answers: Vec<Answer>,
+    asked: u64,
     url: String,
     landed: Vec<Update>,
-    /// Answers no call, as a page over Yi's link does today.
-    unlinked: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -412,14 +331,6 @@ impl Scripted {
         Self {
             now: element.clone(),
             first: element,
-            ..Self::default()
-        }
-    }
-
-    /// A page that shows and takes input but answers no call: Chrome over Yi's link.
-    pub fn unlinked() -> Self {
-        Self {
-            unlinked: true,
             ..Self::default()
         }
     }
@@ -445,7 +356,7 @@ impl Scripted {
         (self.now, self.was) = (self.first.clone(), None);
     }
 
-    fn answer(&mut self, args: &Value) -> Value {
+    fn answer(&mut self, args: &Map<String, Value>) -> Value {
         let word = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or("");
         let number = |name: &str| args.get(name).and_then(Value::as_f64).unwrap_or(0.0);
         let inside = |v: f64, from: f64, len: f64| v >= from && v < from + len;
@@ -460,6 +371,8 @@ impl Scripted {
                 self.picked = true;
             }
             "reset" => self.redraw(),
+            "look" => {}
+            "field" => return json!({"field": false}),
             _ => match word("p") {
                 "size" => e.size = (number("a"), number("b")),
                 "padding" => e.padding = (number("a"), number("b")),
@@ -504,21 +417,12 @@ impl Page for Scripted {
     fn mouse(&mut self, _: &MouseInput) {}
     fn key(&mut self, _: &KeyInput) {}
 
-    fn call(&mut self, id: u64, method: &str, params: Value) -> bool {
-        if self.unlinked {
-            return false;
-        }
-        let expression = params.get("expression").and_then(Value::as_str);
-        let answer = match expression.and_then(asked).filter(|_| method == METHOD) {
-            Some(args) => Ok(json!({"result": {"type": "object", "value": self.answer(&args)}})),
-            None => Err(format!("{method} is not a call this page knows")),
-        };
-        self.answers.push((id, answer));
-        true
-    }
-
-    fn answers(&mut self) -> Vec<Answer> {
-        std::mem::take(&mut self.answers)
+    fn ask(&mut self, args: &Map<String, Value>) -> u64 {
+        self.asked = self.asked.saturating_add(1);
+        let value = self.answer(args);
+        let answer = Ok(json!({"result": {"type": "object", "value": value}}));
+        self.landed.push(Update::Answer(self.asked, answer));
+        self.asked
     }
 }
 
@@ -541,11 +445,7 @@ mod tests {
     fn look(mut design: Design, value: Value) -> Vec<FeedEvent> {
         design.waiting.push_back((1, Op::Look));
         let answer = Ok(json!({"result": {"type": "object", "value": value}}));
-        design.heard(
-            vec![(1, answer)],
-            "http://localhost:5173/upload?x=1#top",
-            2.0,
-        )
+        design.heard(vec![(1, answer)], "http://localhost:5173/upload?x=1#top")
     }
 
     #[test]
@@ -620,44 +520,11 @@ mod tests {
     }
 
     #[test]
-    fn an_expression_carries_typed_words_as_data_never_as_script() -> Check {
-        let said = "\"});alert(1);({\"";
-        let run = Run {
-            text: Some(format!("says={said}")),
-            ..Run::new(SET)
-        };
-        let (_, args) = Design::args(&run, |x, y| (x, y))?;
-        let back = asked(&expression(&args)).ok_or("the expression did not read back")?;
-        assert_eq!(back.get("v").and_then(Value::as_str), Some(said));
+    fn a_value_that_is_no_colour_is_refused_before_the_page_is_asked() {
         let bad = Run {
             text: Some("fill=red;x".to_owned()),
             ..Run::new(SET)
         };
-        assert!(Design::args(&bad, |x, y| (x, y)).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn a_link_that_carries_no_call_says_so_in_the_elements_note() -> Check {
-        struct Mute;
-        impl Page for Mute {
-            fn poll(&mut self) -> Vec<Update> {
-                Vec::new()
-            }
-            fn navigate(&mut self, _: &str) {}
-            fn go(&mut self, _: i64) {}
-            fn reload(&mut self) {}
-            fn resize(&mut self, _: (u32, u32), _: u32) {}
-            fn text(&mut self, _: &str) {}
-            fn mouse(&mut self, _: &MouseInput) {}
-            fn key(&mut self, _: &KeyInput) {}
-        }
-        let run = Run {
-            text: Some("3,4".to_owned()),
-            ..Run::new(AT)
-        };
-        let events = Design::default().ask(&mut Mute, &run, |x, y| (x, y));
-        assert_eq!(cell(&events, ELEMENT, "note"), Some(NO_LINK));
-        Ok(())
+        assert!(Design::args(&bad).is_err());
     }
 }

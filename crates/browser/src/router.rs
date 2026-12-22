@@ -27,6 +27,9 @@ pub enum Update {
 
 /// The JPEG quality a lossy screencast is sent at.
 const JPEG_QUALITY: u8 = 50;
+/// What a page opened for a phone is told it runs in, so a site serves its phone layout.
+const PHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
+AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 /// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
 /// router only as this listener's `console.error`, installed before the page's own scripts.
 const LISTENER: &str = "addEventListener('error',e=>console.error('uncaught: '+e.message));\
@@ -41,6 +44,8 @@ enum Waiting {
     Raw,
     /// The request pause a gated page asked for.
     Gate,
+    /// One picture at the device's own pixels.
+    Still,
     Other,
 }
 
@@ -54,6 +59,7 @@ pub struct Router {
     watching: bool,
     frozen: bool,
     gated: bool,
+    phone: bool,
     /// The JPEG quality frames are asked for at; none asks for PNG.
     jpeg: bool,
     /// The engine answered that it pauses requests.
@@ -74,6 +80,7 @@ impl Router {
             watching: false,
             frozen: false,
             gated: false,
+            phone: false,
             jpeg: false,
             pausing: false,
         };
@@ -94,6 +101,22 @@ impl Router {
     /// page attaches. An engine that refuses fails the page: nothing loads ungated.
     pub fn gate(&mut self) {
         self.gated = true;
+    }
+
+    /// Tells every site the page is on a phone; set before the page attaches.
+    pub fn phone(&mut self) {
+        self.phone = true;
+    }
+
+    /// Asks for one picture at the device's own pixels, which comes as an [`Update::Frame`].
+    pub fn still(&mut self) {
+        if !self.frozen && self.scale > 1 {
+            let mut still = json!({"format": "png"});
+            if self.jpeg {
+                still = json!({"format": "jpeg", "quality": JPEG_QUALITY});
+            }
+            self.page_call(Waiting::Still, "Page.captureScreenshot", still);
+        }
     }
 
     /// Asks for JPEG frames until the next page view, which starts as PNG again: a photograph
@@ -174,6 +197,10 @@ impl Router {
                 if waiting == Waiting::Navigate {
                     return Some(Update::NavigateFailed(error.message));
                 }
+                // The screencast's own frame stays when the sharper one is refused.
+                if waiting == Waiting::Still {
+                    return None;
+                }
                 return Some(Update::Failed(format!("{method}: {}", error.message)));
             }
             return self.answered(waiting, &message.result);
@@ -245,7 +272,16 @@ impl Router {
                         script,
                     );
                 }
+                if self.phone {
+                    let agent = json!({"userAgent": PHONE, "platform": "iPhone"});
+                    self.call(Waiting::Other, "Emulation.setUserAgentOverride", agent);
+                    let touch = json!({"enabled": true, "maxTouchPoints": 5});
+                    self.call(Waiting::Other, "Emulation.setTouchEmulationEnabled", touch);
+                }
                 self.resize(self.size, self.scale);
+            }
+            Waiting::Still => {
+                return Some(Update::Frame(result.get("data")?.as_str()?.to_owned()));
             }
             Waiting::Navigate => {
                 let error = result.get("errorText").and_then(Value::as_str);
@@ -273,9 +309,13 @@ impl Router {
         if self.session.is_none() {
             return;
         }
-        let metrics = json!({
+        // Never `mobile`: a page with no viewport tag would be laid out 980 wide and shrunk to fit.
+        let mut metrics = json!({
             "width": width, "height": height, "deviceScaleFactor": self.scale, "mobile": false,
         });
+        if self.phone {
+            (metrics["screenWidth"], metrics["screenHeight"]) = (json!(width), json!(height));
+        }
         self.call(
             Waiting::Other,
             "Emulation.setDeviceMetricsOverride",
