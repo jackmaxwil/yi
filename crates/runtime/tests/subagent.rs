@@ -766,6 +766,15 @@ async fn a_parent_extension_moves_a_live_childs_deadline_and_journals_it() -> Te
     Ok(())
 }
 
+fn frozen_lease_clock(family: &support::Family) -> Arc<AtomicU64> {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    family
+        .host
+        .set_lease_clock(Some(Arc::new(move || clock.load(Ordering::SeqCst))), None);
+    now
+}
+
 #[tokio::test]
 async fn a_parent_cannot_extend_a_child_writing_its_last_word() -> TestResult {
     let root = scratch::Scratch::new("yi-extend-last-word")?;
@@ -776,11 +785,7 @@ async fn a_parent_cannot_extend_a_child_writing_its_last_word() -> TestResult {
         store,
         Some("sleep 1000"),
     );
-    let now = Arc::new(AtomicU64::new(1_000_000));
-    let clock = Arc::clone(&now);
-    family
-        .host
-        .set_lease_clock(Some(Arc::new(move || clock.load(Ordering::SeqCst))), None);
+    let now = frozen_lease_clock(&family);
     family.hold.arm("text_delta", 1);
     family.host.spawn(
         "hold".to_owned(),
@@ -850,10 +855,7 @@ async fn an_extension_without_a_deadline_or_past_the_parent_bound_is_refused() -
         store,
         Some("sleep 1000"),
     );
-    let now = Arc::new(AtomicU64::new(1_000_000));
-    let clock = Arc::clone(&now);
-    held.host
-        .set_lease_clock(Some(Arc::new(move || clock.load(Ordering::SeqCst))), None);
+    frozen_lease_clock(&held);
     held.host.spawn(
         "hold".to_owned(),
         kwargs(&[("name", json!("bounded")), ("deadline_s", json!(5))]),
