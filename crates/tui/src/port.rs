@@ -789,7 +789,7 @@ impl App {
                 self.notice("that message could not be taken back, so it stays as sent".to_owned());
             }
             Reply::SecretOutcome { ok, text } => self.secret_outcome(ok, &text),
-            Reply::Rewriter(start) => self.composer.rewrite = crate::rewrite::Rewrite::ready(start),
+            Reply::Rewriter(start) => self.composer.rewrite.learn(start),
             Reply::Rewritten { ask, outcome } => {
                 let held = self.composer.text();
                 match self.composer.rewrite.answer(ask, outcome, &held) {

@@ -546,7 +546,7 @@ impl App {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
-            RequestKind::Cancel | RequestKind::Seen => {}
+            RequestKind::Cancel | RequestKind::Seen | RequestKind::SetRewriteLength(_) => {}
         }
         self.dirty = true;
     }

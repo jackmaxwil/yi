@@ -36,6 +36,14 @@ impl App {
             }
             return true;
         }
+        if let RequestKind::SetRewriteLength(session) = kind {
+            if let Some(error) = reply.pointer("/error/message").and_then(Value::as_str) {
+                self.fan_out(session, || {
+                    UiEvent::Reply(Reply::Notice(format!("improve: {error}")))
+                });
+            }
+            return true;
+        }
         false
     }
 
@@ -49,6 +57,13 @@ impl App {
         }
         if let RequestKind::Recap(_) = kind {
             return;
+        }
+        if let RequestKind::SetRewriteLength(session) = kind {
+            return self.fan_out(session, || {
+                UiEvent::Reply(Reply::Notice(
+                    "improve: the daemon did not answer".to_owned(),
+                ))
+            });
         }
         if let RequestKind::Watch(pane) = kind {
             return self.absorb_watch(*pane, &serde_json::json!({}));

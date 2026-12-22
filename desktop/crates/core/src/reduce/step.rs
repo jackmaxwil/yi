@@ -570,7 +570,10 @@ impl Thread {
             } => {
                 self.options = options;
                 self.usage.window = window.map_or(self.usage.window, Tokens);
-                self.rewriter = rewriter;
+                if self.rewriter != rewriter {
+                    self.rewriter = rewriter;
+                    self.rewrite_off = false;
+                }
                 self.suggester = suggester.unwrap_or(self.suggester);
             }
             Update::Name(name) => self.title = Some(name),
