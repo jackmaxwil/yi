@@ -118,6 +118,8 @@ pub fn anthropic_thinking(model: &Model, effort: Effort) -> Thinking {
         }
         Effort::Minimal | Effort::Low => Thinking::Budget { tokens: 1024 },
         Effort::Medium => Thinking::Budget { tokens: 4096 },
-        Effort::High | Effort::XHigh | Effort::Max => Thinking::Budget { tokens: 16384 },
+        Effort::High | Effort::XHigh | Effort::Max | Effort::Ultra | Effort::Persistent => {
+            Thinking::Budget { tokens: 16384 }
+        }
     }
 }

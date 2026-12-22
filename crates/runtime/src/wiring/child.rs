@@ -68,7 +68,7 @@ pub(crate) fn child_factory(
                 .map_or(yi_permission::PermissionMode::Auto, |broker| broker.mode()),
             user_system: String::new(),
             schema_instruction: None,
-            context_window: child.model().context_window,
+            context_window: child.model().usable_context_window(),
             global_skills: Vec::new(),
             pointer: Some(crate::skills::child_pointer(&build.link)),
             source: None,

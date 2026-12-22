@@ -24,6 +24,7 @@ pub(super) fn stream_agent(
     fresh: bool,
 ) -> (ureq::Agent, bool) {
     let builder = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false)
         .user_agent(yi_types::USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(30))
         .timeout_read(read_timeout)

@@ -78,6 +78,8 @@ pub const STEER: &str = "_yi/steer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
+/// The recap of the span since the thread's last user message: `_yi/recap`.
+pub const RECAP: &str = "_yi/recap";
 pub const FORK: &str = "_yi/fork";
 pub const REWIND: &str = "_yi/rewind";
 pub const PLAN: &str = "_yi/plan";
@@ -92,6 +94,8 @@ pub const CHILD_ANSWER: &str = "_yi/child_answer";
 pub const CHILD_ABORT: &str = "_yi/child_abort";
 pub const SUGGEST: &str = "_yi/suggest";
 pub const REWRITE: &str = "_yi/rewrite";
+/// The composer's chosen rewrite length: set live on the thread and saved as the config default.
+pub const REWRITE_LENGTH: &str = yi_types::acp_method::REWRITE_LENGTH_METHOD;
 /// A file's text or a folder's entries, through the session's own resolver and wall.
 pub const READ: &str = yi_types::acp_method::READ_METHOD;
 /// A session's committed branch against its base: the files, their counts and the patch.

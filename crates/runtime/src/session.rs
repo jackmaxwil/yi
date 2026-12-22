@@ -13,7 +13,7 @@ use yi_types::model::{Effort, Model};
 use crate::ext::Host;
 use crate::provider::ProviderStream;
 mod answer;
-mod deadline;
+pub(crate) mod deadline;
 mod hooks;
 mod projection;
 mod prompt;
@@ -116,7 +116,7 @@ struct Shared {
     tasks: Mutex<Option<Arc<crate::task::TaskStore>>>,
     spec: Mutex<Option<Arc<crate::spec::SpecStore>>>,
     rules: Mutex<Option<Arc<crate::rules::RuleEngine>>>,
-    deadline: Mutex<Option<Deadline>>,
+    deadline: Arc<Mutex<Option<Deadline>>>,
     turn_cap: Mutex<Option<u32>>,
     lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
@@ -275,7 +275,7 @@ impl AgentSession {
                 projection_dirty: Mutex::new(false),
                 projection_calls: Mutex::new(std::collections::HashMap::new()),
                 waits: Mutex::new(None),
-                deadline: Mutex::new(None),
+                deadline: Arc::default(),
                 turn_cap: Mutex::new(None),
                 lease: Mutex::default(),
                 shape: OnceLock::new(),
@@ -375,6 +375,12 @@ impl AgentSession {
 
     pub(crate) fn deadline(&self) -> Option<Deadline> {
         self.shared.deadline.lock().ok().and_then(|slot| *slot)
+    }
+
+    /// This run's end, read live, so an extension reaches everyone who holds it.
+    pub(crate) fn run_ends(&self) -> deadline::RunEnds {
+        let slot = Arc::clone(&self.shared.deadline);
+        Arc::new(move || slot.lock().ok().and_then(|slot| *slot)?.ends())
     }
 
     pub fn reuse(&self) -> yi_types::model::Reuse {
@@ -755,11 +761,7 @@ impl AgentSession {
     }
 
     pub fn context_window(&self) -> u64 {
-        self.shared
-            .model
-            .lock()
-            .map(|model| model.context_window)
-            .unwrap_or_else(|poisoned| poisoned.into_inner().context_window)
+        self.model().usable_context_window()
     }
 
     pub fn summarizer(&self) -> Model {

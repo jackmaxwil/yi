@@ -1,8 +1,8 @@
 use crate::{
-    Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask, run_attach,
-    run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
-    run_stats, run_tui, run_undo, run_version, run_why, secret_cmd, todo, tool_import, trust,
-    watch, worker,
+    Args, catalog, debug, doctor, fetch, kill, lanes, memory, models, ps, run_acp, run_ask,
+    run_attach, run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command,
+    run_sessions, run_stats, run_tui, run_undo, run_version, run_why, secret_cmd, todo,
+    tool_import, trust, watch, worker,
 };
 
 #[path = "bind.rs"]
@@ -57,6 +57,10 @@ const VERBS: &[Verb] = &[
     Verb { name: "memory", route: Run(memory::run), words: Any, summary: "list, search, import or forget memories" },
     Verb { name: "secret", route: Run(secret_cmd::run), words: Any, summary: "add, list or remove a stored secret" },
     Verb { name: "sessions", route: Run(run_sessions), words: Any, summary: "list, show, or remove stored sessions" },
+    Verb { name: "kill", route: Run(kill::run), words: Any, summary: "stop a session, or the daemon when no session is named" },
+    Verb { name: "stop", route: Run(kill::run), words: Any, summary: "the same as yi kill" },
+    Verb { name: "ps", route: Run(ps::run), words: Any, summary: "what yi is running, and the command that stops each row" },
+    Verb { name: "status", route: Run(ps::run), words: Any, summary: "the same as yi ps" },
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
     Verb { name: "attach", route: Run(run_attach), words: Only(&[]), summary: "carry stdin and stdout to the daemon on this machine, for ssh" },
@@ -98,6 +102,8 @@ const FLAGS: &[Flag] = &[
     Flag { name: "deny-url", value: Some("prefix"), summary: "with ask or acp: wall off fetches of this URL prefix; repeatable" },
     Flag { name: "allow", value: Some("rule"), summary: "with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable" },
     Flag { name: "name", value: Some("title"), summary: "with ask or acp: store a new session under this title" },
+    Flag { name: "force", value: None, summary: "with kill or stop: stop the daemon's workers at once, without the settle" },
+    Flag { name: "turn", value: Some("session"), summary: "with kill or stop: cancel that session's turn alone, keeping it loaded" },
     Flag { name: "tokens", value: Some("n"), summary: "with ask or acp: run no tool call or model request past n fresh tokens" },
     Flag { name: "session-dir", value: Some("dir"), summary: "session storage root" },
     Flag { name: "cwd", value: Some("dir"), summary: "working directory" },
@@ -209,6 +215,11 @@ pub(crate) fn near(word: &str) -> Option<&'static str> {
         .filter(|(edits, _)| *edits <= bound)
         .min()
         .map(|(_, name)| name)
+}
+
+/// Words typed to stop a program which are not verbs: answered here so they never become a prompt.
+pub(crate) fn stops(word: &str) -> bool {
+    matches!(word, "quit" | "exit")
 }
 
 fn distance(from: &str, to: &str) -> usize {

@@ -2,7 +2,7 @@
 //! item, aggregated by section 6.2; the done path (`done.rs`) owns the token and the journal.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -15,6 +15,7 @@ use yi_types::plan::contract::{
 use super::artifact::Artifacts;
 pub use super::snapshot::{Snapshotter, TreeHash};
 use crate::goal::run_check_in;
+use crate::session::deadline::RunEnds;
 
 /// Retries of an item the host failed to spawn, backing off this many ms per attempt.
 const ABSTAIN_RETRIES: u32 = 2;
@@ -119,7 +120,7 @@ fn read_schema(
 pub struct Verifier {
     timeout_ms: u64,
     /// The session's own clock (D177): a verification never outlives the run it belongs to.
-    deadline: Option<Arc<Mutex<Option<Instant>>>>,
+    deadline: Option<RunEnds>,
     checker: crate::goal::Checker,
     refusal_cap: u32,
 }
@@ -187,10 +188,10 @@ impl Verifier {
     }
 
     pub fn with_deadline(self, at: Instant) -> Self {
-        self.with_deadline_handle(Arc::new(Mutex::new(Some(at))))
+        self.with_run_ends(Arc::new(move || Some(at)))
     }
 
-    pub fn with_deadline_handle(self, deadline: Arc<Mutex<Option<Instant>>>) -> Self {
+    pub(crate) fn with_run_ends(self, deadline: RunEnds) -> Self {
         Self {
             deadline: Some(deadline),
             ..self
@@ -208,9 +209,7 @@ impl Verifier {
 
     /// The session deadline the verifier was built with, so a settle can read the same clock.
     pub fn deadline(&self) -> Option<Instant> {
-        self.deadline
-            .as_ref()
-            .and_then(|deadline| deadline.lock().ok().and_then(|at| *at))
+        self.deadline.as_ref().and_then(|ends| ends())
     }
 
     /// Run every item under one whole-verification deadline and each item's own, then

@@ -3,11 +3,10 @@
 use crate::scratch;
 use crate::support;
 
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-use serde_json::{Map, Value, json};
 use yi_runtime::family::{MemberState, read_exit};
 use yi_types::subagent::{ChildActivity, ChildExit, ChildStatus, ChildUpdate, FailClass};
 
@@ -237,6 +236,68 @@ async fn a_child_deadline_counts_from_the_grant_clock_not_build_completion() -> 
         deadline < Duration::from_secs(60) && deadline >= Duration::from_secs(55),
         "the build clock was read after the grant: {deadline:?}"
     );
+    Ok(())
+}
+
+/// Dies with the child's clock stamped on the parent's host while wiring the child's plan:
+/// every later spawn from the live parent is refused once that shorter clock elapses.
+#[tokio::test]
+async fn a_child_build_leaves_the_parents_lease_deadline_alone() -> TestResult {
+    let root = scratch::Scratch::new("yi-lease-parent-clock")?;
+    for dir in ["project", "home", "rlm", "plans"] {
+        std::fs::create_dir_all(root.join(dir))?;
+    }
+    yi_runtime::admission::fix_roomy_sample();
+    let provider = Arc::new(yi_runtime::ProviderStream::new(None));
+    let config = || yi_runtime::SessionConfig {
+        system_prompt: String::new(),
+        model: crate::faux_model::faux_model(128_000),
+        thinking_level: None,
+        tool_execution: yi_loop::ExecutionMode::Sequential,
+    };
+    let mut parent_session = yi_runtime::AgentSession::new(config(), Arc::clone(&provider));
+    let parent_host = yi_runtime::attach_runtime(
+        &mut parent_session,
+        yi_runtime::RuntimeWiring {
+            deadline: Some(Duration::from_secs(120)),
+            ..crate::wiring::root_wiring(Arc::clone(&provider), &root)
+        },
+    );
+    let link = yi_runtime::ParentLink {
+        child_name: "probe".to_owned(),
+        host: Arc::downgrade(&parent_host),
+        supervises: false,
+    };
+    let mut child_session = yi_runtime::AgentSession::new(config(), Arc::clone(&provider));
+    let _child_host = yi_runtime::attach_runtime(
+        &mut child_session,
+        yi_runtime::RuntimeWiring {
+            depth: 1,
+            parent_link: Some(link),
+            deadline: Some(Duration::from_millis(100)),
+            ..crate::wiring::root_wiring(Arc::clone(&provider), &root)
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let spawn = |name: &str, seconds: u64| {
+        let asked = kwargs(&[("name", json!(name)), ("deadline_s", json!(seconds))]);
+        parent_host.spawn("work".to_owned(), asked)
+    };
+    let refused = spawn("greedy", 600)
+        .err()
+        .ok_or("the parent's real clock was ignored")?;
+    assert!(refused.contains("600000 ms"), "the ask is named: {refused}");
+    let bound = refused
+        .split_whitespace()
+        .filter_map(|word| word.parse::<u64>().ok())
+        .find(|number| (80_000..=90_000).contains(number));
+    assert!(
+        bound.is_some(),
+        "the parent's real bound is named: {refused}"
+    );
+    let admitted = spawn("after", 10)?;
+    assert_eq!(admitted["name"], json!("after"));
+    parent_host.close();
     Ok(())
 }
 
@@ -738,7 +799,6 @@ async fn a_parent_extension_moves_a_live_childs_deadline_and_journals_it() -> Te
     assert_eq!(reply["deadline_ms"], json!(2_015_000));
     assert_eq!(timers.load(Ordering::SeqCst), 2);
     assert_eq!(family.extensions().len(), 1);
-
     now.fetch_add(6_000, Ordering::SeqCst);
     assert!(family.host.expire().await.is_empty());
     assert_eq!(

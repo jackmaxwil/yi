@@ -26,6 +26,10 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi memory` | list, search, import or forget memories |
 | `yi secret` | add, list or remove a stored secret |
 | `yi sessions` | list, show, or remove stored sessions |
+| `yi kill` | stop a session, or the daemon when no session is named |
+| `yi stop` | the same as yi kill |
+| `yi ps` | what yi is running, and the command that stops each row |
+| `yi status` | the same as yi ps |
 | `yi stats` | tools and tokens of a session, or a rollup |
 | `yi serve` | run the session daemon |
 | `yi attach` | carry stdin and stdout to the daemon on this machine, for ssh |
@@ -66,6 +70,8 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--deny-url <prefix>` | with ask or acp: wall off fetches of this URL prefix; repeatable |
 | `--allow <rule>` | with ask or acp: pre-approve the calls this permissions.allow rule names; repeatable |
 | `--name <title>` | with ask or acp: store a new session under this title |
+| `--force` | with kill or stop: stop the daemon's workers at once, without the settle |
+| `--turn <session>` | with kill or stop: cancel that session's turn alone, keeping it loaded |
 | `--tokens <n>` | with ask or acp: run no tool call or model request past n fresh tokens |
 | `--session-dir <dir>` | session storage root |
 | `--cwd <dir>` | working directory |

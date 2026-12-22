@@ -11,6 +11,8 @@ const LAST_WORD_CAP: Duration = Duration::from_secs(90);
 const LAST_WORD_FLOOR: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(10);
 
+pub(crate) type RunEnds = std::sync::Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deadline {
     pub(crate) started: Instant,
@@ -32,6 +34,10 @@ impl Deadline {
             child: true,
             ..Self::new(total)
         }
+    }
+
+    pub(crate) fn ends(self) -> Option<Instant> {
+        self.started.checked_add(self.total)
     }
 
     pub(super) fn passed(self, margin: Duration) -> bool {

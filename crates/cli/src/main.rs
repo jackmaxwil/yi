@@ -12,6 +12,7 @@ mod doctor;
 mod early;
 mod fetch;
 mod host;
+mod kill;
 mod lanes;
 mod local;
 mod mcp_child;
@@ -19,6 +20,7 @@ mod memory;
 mod models;
 mod plan;
 mod plugin;
+mod ps;
 mod roles;
 mod rpc;
 mod secret_cmd;
@@ -192,6 +194,12 @@ fn build_session(
     let provider = Arc::new(
         yi_runtime::ProviderStream::new(session_id.map(str::to_owned))
             .with_long_cache(interactive)
+            .with_prompt_cache_ttl(config().prompt_cache_ttl.clone())
+            .with_reasoning_controls(
+                config().reasoning_summary.clone(),
+                config().verbosity.clone(),
+                config().output_encrypted_content.unwrap_or(false),
+            )
             .with_proxy(proxy.clone())
             .with_routing(config().routing.clone())
             .with_telemetry(telemetry.clone())
@@ -808,6 +816,12 @@ fn dispatch(args: Args) -> i32 {
     if let Some(verb) = commands::find(word) {
         return commands::run(verb, &args);
     }
+    if args.prompt.is_empty() && commands::stops(word) {
+        eprintln!(
+            "error: `yi {word}` is not a command; stop yi with `yi kill`; to ask the model: yi ask {word}"
+        );
+        return 2;
+    }
     if args.prompt.is_empty()
         && let Some(verb) = commands::near(word)
     {
@@ -898,6 +912,7 @@ fn run_acp(args: &Args) -> i32 {
     let options = yi_acp::AcpOptions {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
+        home: home().to_path_buf(),
         build,
         admit: std::sync::Arc::new(move |words| admit_args.admit(words)),
         agent_version: env!("ARCHITECTURE_VERSION").to_owned(),
@@ -917,6 +932,7 @@ fn run_sessions(args: &Args) -> i32 {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args).display().to_string(),
         json: args.json,
+        socket: crate::shells::daemon_socket(args),
     };
     sessions::run(&args.prompt, &options)
 }

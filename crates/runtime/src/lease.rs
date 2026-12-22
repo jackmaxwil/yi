@@ -143,23 +143,19 @@ impl SubagentHost {
         }
     }
 
-    pub fn set_verify_deadline(
-        &self,
-        handle: Option<Arc<std::sync::Mutex<Option<std::time::Instant>>>>,
-    ) {
-        if let Ok(mut slot) = self.verify_deadline.lock() {
-            *slot = handle;
-        }
+    pub fn set_deadline(&self, ends: Option<std::time::Instant>) {
+        self.follow_deadline(Arc::new(move || ends));
     }
 
-    pub fn set_deadline(&self, ends: Option<std::time::Instant>) {
+    pub(crate) fn follow_deadline(&self, ends: crate::session::deadline::RunEnds) {
         if let Ok(mut slot) = self.deadline.lock() {
-            *slot = ends;
+            *slot = Some(ends);
         }
     }
 
     pub fn deadline(&self) -> Option<std::time::Instant> {
-        self.deadline.lock().ok().and_then(|slot| *slot)
+        let ends = self.deadline.lock().ok()?.clone()?;
+        ends()
     }
 
     /// Invariant: a lease is drawn, never minted: an ask past what this host holds is refused
@@ -315,7 +311,7 @@ impl SubagentHost {
             return Err("rlm.extend requires a positive by_s".to_owned());
         }
         let now = self.lease_now();
-        let (key, previous, session, family) = {
+        let (key, previous, session) = {
             let children = self
                 .children
                 .lock()
@@ -355,12 +351,7 @@ impl SubagentHost {
                     "child \"{target}\" has already reached its deadline"
                 ));
             }
-            (
-                key,
-                previous,
-                Arc::clone(&record.session),
-                record.family.clone(),
-            )
+            (key, previous, Arc::clone(&record.session))
         };
         let new_end = previous.saturating_add(by_ms);
         if let Some(ends) = self.deadline() {
@@ -397,21 +388,6 @@ impl SubagentHost {
             children.touch(&key, crate::family::Cause::Held);
         }
         self.schedule_deadline(Some(new_end));
-        let remaining = new_end.saturating_sub(self.lease_now());
-        let ends = Instant::now().checked_add(Duration::from_millis(remaining));
-        if let Some(host) = family.and_then(|family| family.upgrade()) {
-            host.set_deadline(ends);
-        }
-        let verify = self
-            .verify_deadline
-            .lock()
-            .ok()
-            .and_then(|handle| handle.clone());
-        if let Some(handle) = verify
-            && let Ok(mut at) = handle.lock()
-        {
-            *at = ends;
-        }
         let mut reply = Map::new();
         reply.insert("extended".to_owned(), Value::String(key));
         reply.insert("previous_deadline_ms".to_owned(), Value::from(previous));

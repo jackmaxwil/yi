@@ -221,8 +221,7 @@ pub struct SubagentHost {
     /// verification reserve so both shares are counted over one pool (section 7.6).
     pub(crate) capacity: Arc<crate::plan::capacity::Capacity>,
     /// The run's end (D177): every settle, merge and discard of a lane is bounded by it.
-    pub(crate) deadline: Mutex<Option<std::time::Instant>>,
-    pub(crate) verify_deadline: Mutex<Option<Arc<std::sync::Mutex<Option<std::time::Instant>>>>>,
+    pub(crate) deadline: Mutex<Option<crate::session::deadline::RunEnds>>,
     pub(crate) children: Mutex<Children>,
     /// Invariant: a reap pin names `history://<child>`, and a child's file lives
     /// under a `sub-*` directory no session repo scans, so it is kept by name here.
@@ -303,7 +302,6 @@ impl SubagentHost {
             capacity: crate::plan::capacity::Capacity::for_slots(options.lane_slots),
             options,
             deadline: Mutex::new(None),
-            verify_deadline: Mutex::new(None),
             children: Mutex::new(Children::default()),
             reaped: trail::Kept::default(),
             mail: Mutex::default(),

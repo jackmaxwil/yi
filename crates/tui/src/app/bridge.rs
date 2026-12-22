@@ -109,7 +109,7 @@ pub(crate) fn spawn_runtime_bridge(
     let handle = runtime.handle().clone();
     handle.spawn(forward_root(Arc::clone(session), ui_tx.clone()));
     if let Some(rewriter) = session.rewriter() {
-        let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.start())));
+        let _ = ui_tx.send(UiEvent::Reply(Reply::Rewriter(rewriter.length())));
     }
     if session.suggester().is_some() {
         let _ = ui_tx.send(UiEvent::Reply(Reply::Suggester));
@@ -200,6 +200,20 @@ pub(crate) fn spawn_runtime_bridge(
                             let outcome = session.rewrite_draft(length, &draft).await;
                             let _ = tx.send(UiEvent::Reply(Reply::Rewritten { ask, outcome }));
                         });
+                    }
+                    Command::RewriteLength(length) => {
+                        let saved = match crate::theme_file::home() {
+                            Some(home) => {
+                                yi_runtime::rewrite::remember_length(&driver_session, &home, length)
+                            }
+                            None => {
+                                Err("no home directory, so the choice was not saved".to_owned())
+                            }
+                        };
+                        if let Err(why) = saved {
+                            let _ = reply_tx
+                                .send(UiEvent::Reply(Reply::Notice(format!("improve: {why}"))));
+                        }
                     }
                     Command::Suggest { ask } => {
                         let (session, tx) = (Arc::clone(&driver_session), reply_tx.clone());

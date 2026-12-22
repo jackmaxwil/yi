@@ -704,9 +704,7 @@ fn choices(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool, which: &str) 
                 .map(|(id, name, on)| PopupItem::new(id, name).checked(on))
                 .collect()
         }
-        "improve" if HIT.of(&hub.model.tokens) > 0.0 => {
-            rewrite::items(hub.panes.get::<rewrite::Control>(Some(pane)), thread)
-        }
+        "improve" if HIT.of(&hub.model.tokens) > 0.0 => rewrite::items(thread),
         "view" => match (fresh, hub.panes.get::<crate::chat::pane::Chat>(Some(pane))) {
             (false, Some(chat)) => View::ALL
                 .iter()

@@ -530,7 +530,18 @@ pub(crate) fn handle_action(
         }
         Action::HistorySearch => app.composer.begin_search(),
         Action::PasteImage => attach_clipboard_image(app, true),
-        Action::CycleRewrite => app.composer.rewrite.cycle(),
+        Action::CycleRewrite => {
+            let before = app.composer.rewrite.position();
+            app.composer.rewrite.cycle();
+            if let Some(length) = app
+                .composer
+                .rewrite
+                .position()
+                .filter(|now| Some(*now) != before)
+            {
+                let _ = cmd_tx.send(Command::RewriteLength(length));
+            }
+        }
         Action::ToggleExpand => app.cycle_mode(),
         Action::ToggleHud => app.hud_hidden = !app.hud_hidden,
         Action::ExternalEditor => app.pending_editor = true,
