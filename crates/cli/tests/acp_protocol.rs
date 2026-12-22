@@ -332,7 +332,7 @@ fn a_cassette_session_with_a_routed_model_keeps_every_reply_for_its_turns() -> T
 }
 
 /// Dies when `yi acp --headless` ends a turn at a question nobody will answer, where headless
-/// `yi ask` goes on with the default; without the flag the turn still ends at the question.
+/// `yi ask` goes on with the default; in ask mode without the flag the turn ends at the question.
 #[test]
 fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult {
     let dir = temp_dir("headless-ask")?;
@@ -347,7 +347,10 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
         "content": [{"type": "text", "text": "went on with a"}], "stopReason": "stop", "timestamp": 0});
     std::fs::write(&cassette, format!("{ask}\n{on}\n"))?;
     let cassette = cassette.display().to_string();
-    for (flags, said) in [(&["--headless"][..], "went on with a"), (&[][..], "")] {
+    for (flags, said) in [
+        (&["--headless"][..], "went on with a"),
+        (&["--confirm"][..], ""),
+    ] {
         let model = [
             &["--model", "faux/faux-1", "--faux", cassette.as_str()][..],
             flags,
@@ -382,7 +385,7 @@ fn a_headless_acp_session_goes_on_past_a_question_nobody_answers() -> TestResult
 }
 
 /// Dies when `yi acp` drops `--scope`, which `yi ask` honours: a write outside the glob runs in a
-/// session opened without the flag and is refused in one opened with it, `--yolo` or not; a glob
+/// session opened without the flag and is refused in one opened with it; a glob
 /// `yi ask` refuses is refused at the session's first prompt.
 #[test]
 fn an_acp_session_refuses_a_write_outside_its_scope() -> TestResult {
@@ -409,11 +412,7 @@ fn an_acp_session_refuses_a_write_outside_its_scope() -> TestResult {
         } else {
             &[]
         };
-        let model = [
-            &["--model", "faux/faux-1", "--faux", &cassette, "--yolo"][..],
-            given,
-        ]
-        .concat();
+        let model = [&["--model", "faux/faux-1", "--faux", &cassette][..], given].concat();
         let mut client = AcpClient::spawn_with(&dir, &model)?;
         let id = new_faux_session(&mut client, &dir)?;
         let frames = prompt_until_idle(&mut client, "3", &id, "go")?;
@@ -4599,7 +4598,7 @@ fn a_forks_shell_writes_only_inside_the_narrowing_in_force() -> TestResult {
 }
 
 /// Dies with `yi acp --session-dir` (yi-sdk's `session_dir=`) named through a link protected by
-/// that spelling only: a session under yolo writes a walled session's file by its real path.
+/// that spelling only: another session writes a walled session's file by its real path.
 #[test]
 fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestResult {
     let dir = temp_dir("linked-store")?;
@@ -4608,7 +4607,7 @@ fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestRe
     let quiet = dir.join("quiet.jsonl");
     std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
     let quiet = quiet.display().to_string();
-    let walled = ["--model", "faux/faux-1", "--yolo", "--deny-read", ".env"];
+    let walled = ["--model", "faux/faux-1", "--deny-read", ".env"];
     let mut first = AcpClient::spawn_with(&dir, &[&walled[..], &["--faux", &quiet]].concat())?;
     let id = new_faux_session(&mut first, &dir)?;
     prompt_until_idle(&mut first, "3", &id, "go")?;
@@ -4635,8 +4634,8 @@ fn an_acp_session_never_writes_a_linked_session_dir_by_its_real_path() -> TestRe
     let writes = dir.join("writes.jsonl");
     std::fs::write(&writes, crate::tui_drive::cassette_lines(&[call], "done"))?;
     let writes = writes.display().to_string();
-    let yolo = ["--model", "faux/faux-1", "--yolo", "--faux", &writes];
-    let mut second = AcpClient::spawn_with(&dir, &yolo)?;
+    let plain = ["--model", "faux/faux-1", "--faux", &writes];
+    let mut second = AcpClient::spawn_with(&dir, &plain)?;
     let other = new_faux_session(&mut second, &dir)?;
     prompt_until_idle(&mut second, "3", &other, "go")?;
     second.finish()?;
@@ -5129,13 +5128,7 @@ fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
     )?;
     let quiet = dir.join("quiet.jsonl");
     std::fs::write(&quiet, crate::tui_drive::cassette_lines(&[], "done"))?;
-    let walled = [
-        "--model",
-        "faux/faux-1",
-        "--yolo",
-        "--deny-read",
-        "secrets.env",
-    ];
+    let walled = ["--model", "faux/faux-1", "--deny-read", "secrets.env"];
     let walled = [&walled[..], &["--deny-write", "deploy.yml"]].concat();
     let mut first = AcpClient::spawn_with(
         &dir,
@@ -5172,7 +5165,6 @@ fn a_forks_wall_holds_in_every_worktree_of_its_repository() -> TestResult {
     let faux = [
         "--model",
         "faux/faux-1",
-        "--yolo",
         "--faux",
         &writes.display().to_string(),
     ];

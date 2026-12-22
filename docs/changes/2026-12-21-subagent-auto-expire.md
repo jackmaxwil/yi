@@ -1,4 +1,6 @@
 ---
+version: 0.1550.0
+decisions: D908
 issue: Closes #3148
 growth: +305 finished subagent expiry adds the grace deadline, the sweep and wake, the roster countdown and the close control; removed the scrollback table projection, `Cell::Agents` and the old scrollback card suite
 raise: crate cli +12

@@ -308,7 +308,7 @@ TUI child cards | `child_rows::replay_builds_enriched_and_reduced_legacy_rows` (
 TUI child cards | `child_rows::replayed_rows_match_live_bytes_in_every_mode_and_after_resize` (T0)
 TUI child cards | `child_rows::replayed_rows_reach_a_nonzero_vt100_offset_once` (T0)
 TUI child cards | `child_rows::replay_flushes_an_unresolved_antecedent_at_eof` (T0)
-TUI child cards | `drive::replayed_child_rows_render_in_the_shared_console_reducer` (T0)
+TUI child cards | `drive::a_replayed_finished_child_leaves_no_row` (T0)
 TUI child cards | `child_trail::a_repossession_after_parent_close_journals_that_cause` (T0)
 console right-click menu and pane close mark | `drive::a_right_click_on_a_reply_copies_that_reply`
 console right-click menu and pane close mark | `drive::copy_as_plain_text_drops_the_markdown`

@@ -98,11 +98,15 @@ pub(crate) fn scratch(tag: &str) -> Result<Scratch, Box<dyn Error>> {
 impl Worker {
     /// `yi acp` on the stand-in model, replaying `turns` one model request each.
     pub(crate) fn start(dir: &std::path::Path, turns: &[Value]) -> Result<Self, Box<dyn Error>> {
+        let faux = Self::cassette(dir, turns)?;
+        Self::spawn(dir, &["--model", "faux/faux-1", "--faux", &faux])
+    }
+
+    fn cassette(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn Error>> {
         let cassette = dir.join("cassette.jsonl");
         let lines: Vec<String> = turns.iter().map(Value::to_string).collect();
         std::fs::write(&cassette, lines.join("\n"))?;
-        let faux = cassette.display().to_string();
-        Self::spawn(dir, &["--model", "faux/faux-1", "--faux", &faux])
+        Ok(cassette.display().to_string())
     }
 
     pub(crate) fn spawn(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
@@ -269,7 +273,9 @@ pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Er
 fn calling(tag: &str, tools: Value, args: Value, method: &str) -> Result<Calling, Box<dyn Error>> {
     let dir = scratch(tag)?;
     let turns = [reply(Some(("lookup", args))), reply(None)];
-    let mut worker = Worker::start(&dir, &turns)?;
+    let faux = Worker::cassette(&dir, &turns)?;
+    let model = ["--model", "faux/faux-1", "--faux", &faux, "--confirm"];
+    let mut worker = Worker::spawn(&dir, &model)?;
     let session = session_id(&worker.new_session(&dir, tools)?)?;
     worker.prompt(&session)?;
     let frames = worker.asked(method)?;
@@ -354,8 +360,8 @@ fn a_lent_tool_asks_permission_and_a_refusal_stops_the_call() -> TestResult {
     Ok(())
 }
 
-/// Dies with a lent tool's `path` argument read as a file in the tree, which `auto` lets pass
-/// unasked as a write a checkpoint can undo, though the client's effect is nothing Yi can undo.
+/// Dies with a lent tool's `path` argument read as a file in the tree, which `ask` lets pass
+/// unasked as a read or an edit a checkpoint can undo, though the client's effect is nothing Yi can undo.
 #[test]
 fn a_path_argument_does_not_pass_a_lent_tool_unasked() -> TestResult {
     let mut tool = quick();
