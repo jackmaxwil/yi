@@ -797,6 +797,7 @@ pub struct TuiConfig {
     pub typos: Option<bool>,
     pub complete: Option<CompleteEngine>,
     pub autocorrect: Option<bool>,
+    pub subagent_linger_s: Option<u64>,
 }
 
 /// `tui.complete`: which word source fills the ghost suffix; `auto` blends both.

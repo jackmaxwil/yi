@@ -79,6 +79,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         initial_prompt,
         pace: reveal_pace(args),
         follow: configured_follow(),
+        subagent_linger: configured_subagent_linger(),
         assist: native_assist(args),
         start_notice: crate::last_good_notice(),
     };
@@ -486,6 +487,16 @@ fn configured_follow() -> yi_types::config::FollowMode {
 }
 
 #[cfg(feature = "tui")]
+fn configured_subagent_linger() -> std::time::Duration {
+    let seconds = config()
+        .tui
+        .as_ref()
+        .and_then(|tui| tui.subagent_linger_s)
+        .unwrap_or(20);
+    std::time::Duration::from_secs(seconds)
+}
+
+#[cfg(feature = "tui")]
 fn follow_mode(
     explicit: Option<yi_types::config::FollowMode>,
     probe: impl FnOnce() -> Option<bool>,
@@ -722,6 +733,7 @@ pub fn run_console_command(args: &Args) -> i32 {
         project_order: saved_project_order(&config()),
         pace: reveal_pace(args),
         follow: configured_follow(),
+        subagent_linger: configured_subagent_linger(),
         assist: native_assist(args),
         browser: config()
             .browser

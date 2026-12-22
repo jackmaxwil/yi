@@ -81,7 +81,7 @@ pub struct ToolCell {
     /// The tool's own typed record — an edit's patch, a kernel cell's streams —
     /// merged from the call's arguments and its result.
     pub details: Value,
-    pub pictures: Vec<Content>,
+    pub pictures: Vec<crate::picture::Picture>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,8 +125,6 @@ pub enum Cell {
     },
     Tool(ToolCell),
     Explored(Vec<ToolCell>),
-    /// Children that ended together, drawn as one table.
-    Agents(Vec<TaskCell>),
     Advisory {
         source: String,
         text: String,
@@ -308,9 +306,18 @@ pub(crate) fn subject_spans(
     vec![Span::styled(subject.to_owned(), style)]
 }
 
-pub(crate) fn pictures(content: &[Content]) -> Vec<Content> {
-    let page = |block: &&Content| matches!(block, Content::Image { data, mime_type } if yi_types::image::is_page_picture(mime_type, data));
-    content.iter().filter(page).cloned().collect()
+pub(crate) fn pictures(content: &[Content]) -> Vec<crate::picture::Picture> {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            Content::Image { data, mime_type }
+                if yi_types::image::is_page_picture(mime_type, data) =>
+            {
+                Some(crate::picture::Picture::new(mime_type, data))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Read-only calls group under one bullet: a run of eight is one act of looking, and eight rows of it crowds out the answer.
@@ -489,9 +496,7 @@ impl ToolCell {
         let fold = (self.status, crate::section::head_rows(expanded));
         let mut rows = crate::card::card(Line::from(spans), &chips, body, width, theme, fold);
         for picture in self.pictures.iter().filter(|_| theme.run) {
-            if let Content::Image { data, mime_type } = picture {
-                rows.extend(markdown::picture_rows(mime_type, data, theme));
-            }
+            rows.extend(markdown::picture_rows(picture, width, theme));
         }
         rows
     }
@@ -772,7 +777,6 @@ impl Cell {
                 Cell::Thought { markdown, .. } => ("thought", markdown.len()),
                 Cell::Tool(tool) => ("tool", tool.digest.as_ref().map_or(0, String::len)),
                 Cell::Explored(rows) => ("explored", rows.len()),
-                Cell::Agents(cells) => ("agents", cells.len()),
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
                 Cell::Hosts { state, .. } => ("hosts", state.hosts.len()),
@@ -814,7 +818,6 @@ impl Cell {
             }
             Cell::Tool(tool) => tool.lines(width, theme, mode, spinner_phase),
             Cell::Explored(rows) => crate::citations::lines(rows, width, theme, mode),
-            Cell::Agents(cells) => crate::roster::cells(cells, width, theme),
             Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
             Cell::Notice { text } => callout(None, text, width, theme),
             Cell::Hosts { state, note } => {

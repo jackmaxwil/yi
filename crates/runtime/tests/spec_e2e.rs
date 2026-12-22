@@ -780,3 +780,11 @@ fn a_check_past_the_capture_cap_says_its_output_was_cut() -> TestResult {
     assert!(run.tail.contains("CAPTURE_CAP 262144"), "{}", run.tail);
     Ok(())
 }
+
+#[test]
+fn the_spec_prelude_names_the_artifact_rule_and_the_one_shot_freeze() {
+    let text = yi_runtime::spec::prelude_text("Write a thing", None);
+    assert!(text.contains("Artifacts must sit under the cwd"), "{text}");
+    assert!(text.contains("p2p when it must stay green"), "{text}");
+    assert!(text.contains("After a successful `freeze`"), "{text}");
+}
