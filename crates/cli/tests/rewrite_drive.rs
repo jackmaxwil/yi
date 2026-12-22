@@ -160,7 +160,7 @@ fn a_console_pane_shows_the_control_and_sends_the_rewrite_with_the_typed_words()
              wait-frame 30000 improved \u{b7} enter sends \u{b7} esc restores\n\
              wait-frame 20000 My words, verbatim:\n\
              wait-frame 20000 > fix the tset\n\
-             key enter\nwait-idle 30000\nquit\n",
+             key enter\nwait-frame 30000 No more faux responses queued\nwait-idle 30000\nquit\n",
         )?;
         let output = yi_command(&home)
             .args(["console", "--headless", "--socket"])

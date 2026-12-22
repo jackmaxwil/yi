@@ -107,6 +107,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `telemetry.enabled` | write one span per request, tool call and turn beside the session. | next session |
 | `tui.pace` | the streaming speed in both UIs; 0 paints at once. | console restart |
 | `tui.follow` | slide one row, jump half a page, or hold still as text arrives; unset uses Reduce Motion, then page. One of `slide`, `page`, `still`. | at once |
+| `tui.subagentLingerS` | finished subagent rows leave the table after this many seconds; 0 closes them at once. | console restart |
 | `tui.typos` | underline a misspelled prose word in the composer with the Mac's own spelling checker; no marks elsewhere. | console restart |
 | `tui.complete` | the gray ending after the cursor: ngram uses the words of your recent prompts, apple the Mac's dictionary, auto both. One of `off`, `auto`, `ngram`, `apple`. | console restart |
 | `tui.autocorrect` | on space, replace the word just typed with the Mac's correction for it. | console restart |

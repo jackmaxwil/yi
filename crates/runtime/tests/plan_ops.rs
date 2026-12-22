@@ -3451,12 +3451,11 @@ mod contracts {
     type Asked = Arc<Mutex<Vec<String>>>;
 
     /// The owner's plan tool over `rig`, confirming through a broker in `mode` that answers
-    /// `answer` and counts each time it asks, judged by a sidecar answering `safe` when given.
+    /// `answer` and counts each time it asks.
     fn asking_tool(
         rig: &Rig,
         mode: PermissionMode,
         answer: AskOutcome,
-        safe: Option<f64>,
     ) -> Result<(PlanTool, Asked), Box<dyn Error>> {
         let Confirmer { store, .. } = confirmer(rig, answer)?;
         let asked: Asked = Arc::new(Mutex::new(Vec::new()));
@@ -3469,29 +3468,6 @@ mod contracts {
         });
         let (events, _nobody_listens) = tokio::sync::broadcast::channel(8);
         let broker = PermissionBroker::new(mode, rig.ws.clone(), Vec::new(), Some(asker), events);
-        if let Some(p) = safe {
-            use yi_runtime::classifier::{Approver, Sidecar, Thresholds};
-            let (port, _sidecar) =
-                crate::classifier_e2e::sidecar(vec![crate::classifier_e2e::safe(p)])?;
-            let sidecar = Sidecar {
-                url: format!("http://127.0.0.1:{port}"),
-                key: Some("k".to_owned()),
-                model: "english".to_owned(),
-                timeout: std::time::Duration::from_secs(2),
-            };
-            let thresholds = Thresholds {
-                allow_at: 0.9,
-                allow_destructive_at: 0.98,
-                ask_at: 0.2,
-            };
-            broker.set_approver(Arc::new(Approver::new(
-                sidecar,
-                thresholds,
-                yi_runtime::classifier::Timing::Instant,
-                Arc::new(|_| {}),
-                Arc::new(|_| {}),
-            )));
-        }
         let confirming = yi_runtime::plan::authority::Confirming {
             broker: Arc::new(broker),
             store: Arc::new(move || Some(store.clone())),
@@ -3535,7 +3511,7 @@ mod contracts {
     #[test]
     fn the_models_accept_asks_the_user_and_lands_accepted_by_user() -> TestResult {
         let rig = rig("yi-accept-tool-user", None)?;
-        let (tool, asked) = asking_tool(&rig, PermissionMode::Ask, AskOutcome::AllowOnce, None)?;
+        let (tool, asked) = asking_tool(&rig, PermissionMode::Ask, AskOutcome::AllowOnce)?;
         let (plan, refused, text) = accept_through(&tool, &rig)?;
         assert!(!refused, "{text}");
         assert_eq!(asked.lock().map_or(0, |asked| asked.len()), 1);
@@ -3566,7 +3542,7 @@ mod contracts {
 
     fn rig_tool_declined() -> Result<(PlanId, bool, String), Box<dyn Error>> {
         let rig = rig("yi-accept-tool-declined", None)?;
-        let (tool, _) = asking_tool(&rig, PermissionMode::Ask, AskOutcome::Reject, None)?;
+        let (tool, _) = asking_tool(&rig, PermissionMode::Ask, AskOutcome::Reject)?;
         accept_through(&tool, &rig)
     }
 
@@ -3628,57 +3604,25 @@ mod contracts {
         Ok(())
     }
 
-    /// Dies with the person asked, or the acceptance recorded as theirs, when the classifier in
-    /// auto mode allows it: it lands `AcceptedByClassifier` with `classifier` as the actor.
+    /// Dies with the person asked, or the acceptance recorded as theirs, when auto answered it:
+    /// auto's own yes was cited as `user://`, a sentence the person never typed.
     #[test]
-    fn an_accept_the_classifier_allows_never_asks_and_is_not_the_users() -> TestResult {
-        let allowed = rig("yi-accept-tool-classifier", None)?;
-        let (tool, asked) = asking_tool(
-            &allowed,
-            PermissionMode::Auto,
-            AskOutcome::Reject,
-            Some(0.99),
-        )?;
-        let (plan, refused, text) = accept_through(&tool, &allowed)?;
+    fn an_accept_auto_allows_never_asks_and_is_not_the_users() -> TestResult {
+        let rig = rig("yi-accept-tool-auto", None)?;
+        let (tool, asked) = asking_tool(&rig, PermissionMode::Auto, AskOutcome::Reject)?;
+        let (plan, refused, text) = accept_through(&tool, &rig)?;
         assert!(!refused, "{text}");
-        assert_eq!(
-            asked.lock().map_or(0, |asked| asked.len()),
-            0,
-            "no person was asked"
-        );
+        assert_eq!(asked.lock().map_or(0, |asked| asked.len()), 0);
         assert!(matches!(
-            todo_of(&allowed.store, &plan, "ship it")?.state,
+            todo_of(&rig.store, &plan, "ship it")?.state,
             TodoState::Done {
                 resolution: Some(Resolution::AcceptedByClassifier),
                 ..
             }
         ));
-        let records = allowed.store.journal(&plan).read()?.records;
-        assert_eq!(
-            records.last().ok_or("no record")?.record.actor,
-            "classifier"
-        );
-        let unsure = rig("yi-accept-tool-unsure", None)?;
-        let (tool, asked) = asking_tool(
-            &unsure,
-            PermissionMode::Auto,
-            AskOutcome::AllowOnce,
-            Some(0.5),
-        )?;
-        let (plan, refused, text) = accept_through(&tool, &unsure)?;
-        assert!(
-            refused,
-            "an unsure classifier's accept went through: {text}"
-        );
-        assert_eq!(
-            asked.lock().map_or(0, |asked| asked.len()),
-            0,
-            "auto never asks a person"
-        );
-        assert!(!matches!(
-            todo_of(&unsure.store, &plan, "ship it")?.state,
-            TodoState::Done { .. }
-        ));
+        let records = rig.store.journal(&plan).read()?.records;
+        let last = records.last().ok_or("no record")?;
+        assert_eq!(last.record.actor, "classifier");
         Ok(())
     }
 

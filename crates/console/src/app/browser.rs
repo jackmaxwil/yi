@@ -158,7 +158,7 @@ impl App {
         }
     }
 
-    /// The focused chat's newest html or svg fence or linked picture on screen, live over the rows
+    /// The focused chat's newest html or svg fence or linked file on screen, live over the rows
     /// it keeps: one page a console, reopened when it changes, dropped once it scrolls away.
     pub(super) fn pump_chat_page(&mut self) {
         let due = (|| {
@@ -173,21 +173,17 @@ impl App {
             let pages = &mut chat.pages;
             pages.observe(app.history_stamp());
             let (chip, drawn) =
-                (app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| {
-                    if let Some((mime, data)) = app.chip_picture(cell, ordinal) {
-                        let key =
-                            pages.picture((cell, ordinal), || crate::browser::body_key(mime, data));
-                        return Some((rect, Drawn::Picture(mime, data, key)));
+                (app.run_chips().into_iter().rev()).find_map(|(rect, cell, ordinal)| match app
+                    .chip_block(cell, ordinal)?
+                {
+                    yi_tui::markdown::Block::Visual(mime, body) => {
+                        Some((rect, Drawn::Fence(mime, body)))
                     }
-                    match app.chip_block(cell, ordinal)? {
-                        yi_tui::markdown::Block::Visual(mime, body) => {
-                            Some((rect, Drawn::Fence(mime, body)))
-                        }
-                        yi_tui::markdown::Block::File(link) => pages
-                            .linked((cell, ordinal), app.cwd(), &link)
-                            .map(|(path, key)| (rect, Drawn::Linked(path, key))),
-                        yi_tui::markdown::Block::Picture(..)
-                        | yi_tui::markdown::Block::Shell(_) => None,
+                    yi_tui::markdown::Block::File(link) => pages
+                        .linked((cell, ordinal), app.cwd(), &link)
+                        .map(|(path, key)| (rect, Drawn::Linked(path, key))),
+                    yi_tui::markdown::Block::Picture(..) | yi_tui::markdown::Block::Shell(_) => {
+                        None
                     }
                 })?;
             let inner = self.hits.as_ref()?.rect_of(pane)?;
@@ -206,14 +202,14 @@ impl App {
             };
             let fits = match &drawn {
                 Drawn::Fence(_, body) => yi_browser::fits(body),
-                Drawn::Linked(..) | Drawn::Picture(..) => true,
+                Drawn::Linked(..) => true,
             };
             if area.height < 3 || !fits {
                 return None;
             }
             let key = match &drawn {
                 Drawn::Fence(mime, body) => crate::browser::body_key(mime, body),
-                Drawn::Linked(_, key) | Drawn::Picture(_, _, key) => *key,
+                Drawn::Linked(_, key) => *key,
             };
             let open =
                 matches!(&self.state.chat_page, Some((at, page)) if *at == pane && page.shows(key));
@@ -221,10 +217,6 @@ impl App {
                 Drawn::Fence(mime, body) => crate::browser::NotebookPage::open(mime, &body, key),
                 Drawn::Linked(path, _) => crate::browser::picture_html(&path)
                     .and_then(|html| crate::browser::NotebookPage::open("text/html", &html, key)),
-                Drawn::Picture(mime, data, _) => {
-                    let html = yi_browser::picture_page(mime, data);
-                    crate::browser::NotebookPage::open("text/html", &html, key)
-                }
             });
             Some((pane, area, fresh))
         })();
@@ -436,34 +428,23 @@ mod tests {
     }
 }
 
-enum Drawn<'a> {
+enum Drawn {
     Fence(&'static str, String),
     Linked(std::path::PathBuf, u64),
-    Picture(&'a str, &'a str, u64),
 }
 
 #[derive(Default)]
 pub(crate) struct LinkedCache {
     revision: Option<u64>,
-    epoch: Option<u64>,
     links: std::collections::BTreeMap<(usize, usize), Option<(std::path::PathBuf, u64)>>,
-    pictures: std::collections::BTreeMap<(usize, usize), u64>,
 }
 
 impl LinkedCache {
-    fn observe(&mut self, (revision, epoch): (u64, u64)) {
+    fn observe(&mut self, (revision, _): (u64, u64)) {
         if self.revision != Some(revision) {
             self.links.clear();
             self.revision = Some(revision);
         }
-        if self.epoch != Some(epoch) {
-            self.pictures.clear();
-            self.epoch = Some(epoch);
-        }
-    }
-
-    fn picture(&mut self, chip: (usize, usize), key: impl FnOnce() -> u64) -> u64 {
-        *self.pictures.entry(chip).or_insert_with(key)
     }
 
     fn linked(
@@ -516,24 +497,6 @@ fn newest_page<'p>(written: impl Iterator<Item = (&'p str, u64)>) -> Option<&'p 
 
 #[cfg(test)]
 mod page_tests {
-    #[test]
-    fn pictures_are_hashed_once_until_the_transcript_is_replaced() {
-        let mut cache = super::LinkedCache::default();
-        let calls = std::cell::Cell::new(0);
-        let hash = || {
-            calls.set(calls.get() + 1);
-            42
-        };
-        cache.observe((1, 0));
-        assert_eq!(cache.picture((2, 0), hash), 42);
-        cache.observe((2, 0));
-        assert_eq!(cache.picture((2, 0), hash), 42);
-        assert_eq!(calls.get(), 1);
-        cache.observe((3, 1));
-        assert_eq!(cache.picture((2, 0), hash), 42);
-        assert_eq!(calls.get(), 2);
-    }
-
     #[test]
     fn linked_pages_are_rechecked_when_the_transcript_changes()
     -> Result<(), Box<dyn std::error::Error>> {

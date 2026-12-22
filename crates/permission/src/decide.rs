@@ -275,6 +275,15 @@ pub fn decide(
                 return decision;
             }
         }
+        if !session_rules.state().rules.is_empty()
+            && let Some(reason) = crate::scope::outside(session_rules, call, catastrophic_context)
+        {
+            return denial(
+                reason,
+                RecoverableBy::Agent,
+                "Keep writes inside the session's write scope.",
+            );
+        }
     }
     if let Some(rule) = config_deny(call, config_rules) {
         return configured_denial(call, rule);
@@ -284,13 +293,7 @@ pub fn decide(
             reason: "allowed by yolo mode".to_owned(),
         },
         PermissionMode::Auto => auto(call),
-        PermissionMode::Ask => ask_mode(
-            call,
-            config_rules,
-            session_rules,
-            holds,
-            catastrophic_context,
-        ),
+        PermissionMode::Ask => ask_mode(call, config_rules, session_rules, holds),
     }
 }
 
@@ -299,17 +302,7 @@ fn ask_mode(
     config_rules: &[ConfigRule],
     session_rules: &SessionRules,
     holds: &[Hold],
-    catastrophic_context: &CatastrophicContext,
 ) -> Decision {
-    if !session_rules.state().rules.is_empty()
-        && let Some(reason) = crate::scope::outside(session_rules, call, catastrophic_context)
-    {
-        return denial(
-            reason,
-            RecoverableBy::Agent,
-            "Keep writes inside the session's write scope.",
-        );
-    }
     match session_rules.decision_for(call.rule_kind, call.canonical) {
         Some(RuleDecision::Allow) => {
             return Decision::Allow {

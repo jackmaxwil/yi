@@ -293,8 +293,9 @@ impl Host {
                 .answers
                 .iter()
                 .any(|(r, _)| r["method"] == asked["method"]);
-            // The recordings predate `_yi/commits`: a host with none answers as such a Yi does.
-            let unknown = method == "_yi/commits" && !recorded;
+            // A method the recording never asked is one an older Yi answers "unknown method"
+            // for, as a daemon with no such verb (`_yi/commits`, `_yi/merge`) does.
+            let unknown = !recorded && method != "initialize";
             if unknown
                 || self.old.load(Ordering::SeqCst)
                     && matches!(method, "_yi/read" | "_yi/branch_diff" | "_yi/folders")
