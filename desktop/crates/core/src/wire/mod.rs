@@ -9,4 +9,5 @@ pub mod request;
 pub mod shapes;
 
 pub use yi_types::manage;
+pub use yi_types::pairing::{PAIR_CODE_ENDED, PairLink, PairSquareResult};
 pub use yi_types::settings::Applies;

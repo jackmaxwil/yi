@@ -99,6 +99,15 @@ impl App {
                     None => {}
                 }
             }
+            _ if crate::keys::direct(&key) == Some(crate::keys::Action::Pin) => {
+                let (query, index) = (query.clone(), *selected);
+                let entries = self.palette_entries(&query);
+                let picked = entries.get(index.min(entries.len().saturating_sub(1)));
+                if let Some(PaletteEntry::Session(session)) = picked {
+                    let session = session.clone();
+                    self.toggle_pin(outbound, &session);
+                }
+            }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 query.push(c);
                 *selected = 0;
@@ -112,10 +121,13 @@ impl App {
     /// to the notebook view of its session. True when handled.
     pub(super) fn run_navigator_command(&mut self, query: &str) -> bool {
         let (dir, home) = (self.session_dir(), self.state.home.clone());
-        let resolve = |path: &str| match (path.strip_prefix("~/"), home.as_deref()) {
-            (Some(rest), Some(home)) => format!("{home}/{rest}"),
-            _ if path.starts_with('/') => path.to_owned(),
-            _ => format!("{dir}/{path}"),
+        let resolve = |path: &str| {
+            let path = yi_types::expand_tilde(path, home.as_deref());
+            if path.starts_with('/') {
+                path
+            } else {
+                format!("{dir}/{path}")
+            }
         };
         if query.trim() == "nb" {
             if let Some(pane) = self.state.focused_pane_mut() {

@@ -24,9 +24,10 @@ READS = {
     "jobs": lambda sha, pr: forge_pr.jobs_of(pr, forge_pr.FORGE_SECS),
     "intake": lambda number, pr: r.intake_of(forge_pr.repo(), pr),
     "range": lambda number, sha, pr, rounds: r.round_range(pr, rounds),
+    "alarm": lambda: forge_pr.alarm_of(forge_pr.repo(), r.SPENT_TITLE),
     "message": lambda sha: forge_pr.git("log", "-1", "--format=%B", sha, timeout=forge_pr.GIT_SECS),
 }
-KINDS = ("skip", "cap", "stands", "round", "promote", "unread")
+KINDS = ("skip", "cap", "stands", "round", "promote", "unread", "note")
 ROUND_META = re.compile(r"<!-- yi-round(?:-void)?-meta pr=(\d+) sha=([0-9a-f]{7,40})")
 
 
@@ -55,13 +56,9 @@ def holder(snap, pr):
     return lambda reviewed, head: snap.get("holds", number, base, reviewed, head, also=(snap.merged,))
 
 
-def tier():
-    """What a lens launch runs on, as `pr_review.read_pr` asks it: the model, the thinking and the ask path."""
-    return f"{os.environ.get('YI_REVIEW_MODEL') or ''}/{r.REVIEW_THINKING}/{r.ask_path()}"
-
-
-def review_acts(snap, number):
-    """`pr_review.cmd_review` on PR `number`: skip, a cap notice, a twin still standing, or a round with the lenses it asks."""
+def review_acts(snap, number, swept=None):
+    """`pr_review.cmd_review` on PR `number`: skip, a cap notice, a twin still standing, or a round with the lenses it asks,
+    after the sweep's note when the sweep chose head `swept` as its review job failed (`pr_review.moved`)."""
     pr, listed = snap.get("pull", number), snap.get("notes", number)
     head, holds = pr["head"]["sha"], holder(snap, pr)
     attempts = r.attempts_of(listed, snap.who, number)
@@ -79,6 +76,10 @@ def review_acts(snap, number):
             return [Act("unread", pr, f"the twin check could not run ({err})")]
         if standing and standing == r.twins(twin["findings"]):
             return [Act("stands", pr, twin["n"])]
+    if swept:
+        if head != swept or snap.get("alarm") is not None or snap.get("jobs", head, also=(pr,)).get("review") != "failure":
+            return [Act("skip", pr, f"the head, its review job or the alarm changed since the sweep chose {swept[:8]}")]
+        return [Act("note", pr)] + review_acts(snap, number)
     # Invariant: `read_pr` edits the newest round in place only when it owes a lens and nobody answered it; that much is
     # the snapshot's, and whether its findings came back unchanged is the model's (`compare` reads them off the live round).
     retry = r.unfinished(rounds, attempts, head, holds)
@@ -108,22 +109,24 @@ def sweep_acts(snap):
         try:
             listed = snap.get("notes", pr["number"])
             attempts = r.attempts_of(listed, snap.who, pr["number"])
-            rounds, head = [a for a in attempts if a["kind"] == "round"], pr["head"]["sha"]
+            rounds, head, failed = [a for a in attempts if a["kind"] == "round"], pr["head"]["sha"], False
             if pr["title"].startswith(r.DRAFT):
                 promoted = r.promotes(rounds, head, holder(snap, pr)) and lanes_passed(snap.get("jobs", head, also=(pr,)))
                 acts += [Act("promote", pr)] if promoted else []
                 due = not promoted and r.skip_reason(rounds, head, attempts=attempts) is None
             else:
                 due = bool(rounds) and r.lost_attempt(rounds[-1]) and r.owes_lens(attempts, head, holder(snap, pr))
-            if due and r.review_cap(listed) is None and snap.get("jobs", head, also=(pr,)).get("review") != "pending":
-                targets.append(pr)
+                failed = not due and r.unread_head(listed, snap.who, pr["number"], head) \
+                    and snap.get("jobs", head, also=(pr,)).get("review") == "failure" and snap.get("alarm") is None
+            if (due or failed) and r.review_cap(listed) is None and snap.get("jobs", head, also=(pr,)).get("review") != "pending":
+                targets.append((pr, head if failed else None))
         except (Exception, SystemExit, qp.Unread) as err:
             acts.append(Act("unread", pr, f"sweep: #{pr['number']} skipped this pass: {err}"))
     read = 0
-    for pr in targets:
+    for pr, swept in targets:
         if read >= r.SWEEP_HEADS:
             break
-        found = guarded(snap, pr, lambda: review_acts(snap, pr["number"]))
+        found = guarded(snap, pr, lambda: review_acts(snap, pr["number"], swept))
         read += not any(one.kind == "stands" for one in found)
         acts += found
     return acts
@@ -160,12 +163,14 @@ def rendered(acts, repo, call=("review", 0)):
             number, head = act.pr["number"], act.pr["head"]["sha"]
             if act.kind == "cap":
                 forge_pr.comment(number, r.cap_note(act.what), forge_pr.FORGE_SECS)
+            elif act.kind == "note":
+                forge_pr.comment(number, r.sweep_note(number, head), forge_pr.FORGE_SECS)
             elif act.kind == "promote":
                 forge_pr.undraft(number, act.pr["title"], forge_pr.FORGE_SECS)
             elif act.kind == "round":
                 plan = act.what
                 rows.append(("round", f"#{number}", f"edit of comment {plan['edit']} on {head[:10]}" if plan["edit"] else f"new round on {head[:10]}"))
-                rows += [("launch", f"#{number} {lens} lens", f"{head[:10]} {tier()}") for lens in plan["lenses"]]
+                rows += [("launch", f"#{number} {lens} lens", f"{head[:10]} {r.ask_path()}") for lens in plan["lenses"]]
     code = exit_of(acts, call)
     return rows + ([("exit", "call", str(code))] if code is not None else [])
 
@@ -173,8 +178,8 @@ def rendered(acts, repo, call=("review", 0)):
 def live_writes(replay, posted=None):
     """The tick's writes, lens launches and exit on the tape, in `rendered`'s shape: a round is a new comment, an edit of
     the comment it finishes, or a void. What only a round's answers or the forge's refusals decide is left out (a
-    refuter's launch, the undraft after a round, a round posted beside an edit the forge refused), as is a write retried
-    with the same bytes. `posted` collects each new round's findings by PR, which `compare` reads."""
+    refuter's launch, a lens's model and its relaunch on the fallback model, the undraft after a round, a round posted
+    beside an edit the forge refused), as is a write retried with the same bytes. `posted` collects each new round's findings by PR, which `compare` reads."""
     rows, rounds, posted = [], set(), {} if posted is None else posted
     for row in replay.rows:
         command = row["command"]
@@ -183,8 +188,9 @@ def live_writes(replay, posted=None):
             continue
         if row["seam"] == "ask":
             got = row["launch"]
-            if got.get("what", "").endswith(" lens"):
-                rows.append(("launch", f"#{got.get('pr')} {got['what']}", f"{got.get('head', '')[:10]} {got.get('model')}/{got.get('thinking')}/{got.get('path')}"))
+            found = ("launch", f"#{got.get('pr')} {got.get('what', '')}", f"{got.get('head', '')[:10]} {got.get('path')}")
+            if found[1].endswith(" lens") and found not in rows:
+                rows.append(found)
             continue
         if row["seam"] != "fgj" or command[1:2] != ["api"] or "-X" not in command or command[command.index("-X") + 1] == "GET":
             continue
@@ -231,6 +237,12 @@ def act(at, payload, brief=False):
     return shadow.clip(f"{at[0]} {at[1].split('/', 3)[-1]} {body.get('body') or (json.dumps(body) if body else '')}")
 
 
+def noted(snap, who):
+    """The comment ids the snapshot read on PR `who`."""
+    held, listed = snap.answers.get(("notes", int(who[1:])), ("raised", None))
+    return {c.get("id") for c in listed} if held == "ok" else set()
+
+
 def compare(path, call):
     """One call on the tape against the program over the same answers: (verdict, rows), each row (PR, head, live act,
     program act, verdict). A fact the tape lacks makes its PR `unread`; nothing is fetched and nothing is launched."""
@@ -258,7 +270,12 @@ def compare(path, call):
                 verdict = "explained: void"
             elif ours.startswith("new") and theirs.startswith("edit") and not r.same_findings(posted.get(who, []), {"findings": plans[who]["was"]}):
                 verdict = "explained: answers"
+            # A round another writer posted after this call read the comments is one the live upsert found and edited.
+            elif ours.startswith("edit") and theirs.startswith("new") and int(ours.split()[3]) not in noted(snap, who):
+                verdict = "explained: raced"
         shown, verdict = shadow.cells(at, ours, theirs, verdict, rows, act, (told or [""])[-1])
+        if verdict == "unread" and theirs is None:
+            shown[1] = shadow.clip(f"unread: {lacking.get(who) or lacking.get('#0')}")
         rows.append([who, heads.get(who, ""), *shown, verdict])
     for who, what in lacking.items():
         if who not in {row[0] for row in rows}:
@@ -299,10 +316,13 @@ def bench(specs, stub=True):
             heads[n] = sh("rev-parse", "HEAD")
             # A body that passes intake, so a round on it can read clean and the draft leave draft after it.
             body = "".join(f"## {title}\n\nNone: a selfcheck's bench.\n\n" for title in REQUIRED)
+            # Incident: this quoted line in a body, once taped, broke the listing's JSON and left every round unread.
+            body += 'and then gave the keys: "Tab, enter, and right arrow are accepted"\n'
             pulls[n] = {"number": n, "title": f"{r.DRAFT if spec.get('draft') else ''}PR {n}", "body": body, "state": "open", "base": {"ref": "main"},
                         "head": {"sha": heads[n], "ref": f"t{n}", "repo": {"full_name": repo}}}
             notes[n] = spec.get("notes", lambda sha: [])(heads[n])
         green = [{"context": f"pr / {job} (pull_request)", "status": "success"} for job in (*forge_pr.GATE_LANES, "review", "title")]
+        failed = {heads[n] for n, spec in specs.items() if spec.get("review") == "failure"}
 
         def answer(method, path, payload=None, timeout=None):
             rest, first = path.split("/", 3)[3], (lambda rows: rows if "page=1" in path or "page=" not in path else [])
@@ -314,7 +334,7 @@ def bench(specs, stub=True):
                 return {"id": 1, "number": int(re.search(r"(\d+)$", rest).group(1))}
             if rest.startswith("pulls?state=open"):
                 return first(list(pulls.values()))
-            if rest.startswith(("pulls?state=closed", "issues/comments?since")):
+            if rest.startswith(("pulls?state=closed", "issues/comments?since", "issues?state=open")):
                 return first([])
             if hit := re.fullmatch(r"pulls/(\d+)\.diff", rest):
                 return sh("diff", base, heads[int(hit.group(1))])
@@ -325,7 +345,8 @@ def bench(specs, stub=True):
             if hit := re.match(r"issues/(\d+)/comments", rest):
                 return first(notes[int(hit.group(1))])
             if rest.startswith("commits/"):
-                return {"statuses": green} if rest.endswith("/status") else green
+                got = [dict(row, status="failure") if "review" in row["context"] and rest.split("/")[1] in failed else row for row in green]
+                return {"statuses": got} if rest.endswith("/status") else got
             return None
         env = {tape.VAR: str(tmp / "tape.jsonl"), "GITHUB_ACTIONS": "true", "YI_BIN": str(tmp / "yi"), "YI_REVIEW_MODEL": "faux/faux-1",
                "YI_ROUND_AUTHORS": f"{r.BOT},jack", "HOME": str(tmp / "home"), "REVIEW_CAP": "on"}
@@ -366,7 +387,7 @@ def bench_cases():
     spend = json.loads((r.RECORDED / "spend_1694.json").read_text())["1694"]
     specs = {1: {}, 2: {"notes": round_note(1, 2)}, 3: {"notes": round_note(1, 3, lost=("correctness",))},
              4: {"notes": lambda sha: [dict(c, body=c["body"].replace("pr=1694 ", "pr=4 ")) for c in spend]},
-             5: {"draft": True, "notes": round_note(1, 5)}, 6: {"draft": True}}
+             5: {"draft": True, "notes": round_note(1, 5)}, 6: {"draft": True}, 7: {"review": "failure"}}
     with bench(specs) as (answer, heads, tmp):
         tapes = {call: live_call(call, tmp, f"{'-'.join(map(str, call))}.jsonl") for call in (("review", 1), ("review", 2), ("review", 3), ("review", 4))}
         tapes["sweep",] = live_call(("sweep",), tmp, "sweep.jsonl")
@@ -391,6 +412,8 @@ def bench_compared(tapes):
     if not any(row[0] == "PATCH" and row[1].endswith("/pulls/5") for row in sweep) or not any(row[:2] == ("round", "#6") for row in sweep) \
             or not undrafted:
         bad.append(f"the live sweep did not promote #5, read #6 and take #6 out of draft after its round, so the sweep case proves nothing: {sweep}"[:600])
+    if not any(row[0] == "POST" and "yi-sweep-read-meta pr=7 " in (row[2] or "") for row in sweep) or not any(row[:2] == ("round", "#7") for row in sweep):
+        bad.append(f"the live sweep did not note and read #7, whose review job failed, so the failed-head case proves nothing: {sweep}"[:600])
     retry = [row for row in live_writes(tape.Replay(tapes["review", 3])) if row[0] == "launch"]
     if [row[1] for row in retry] != ["#3 correctness lens"]:
         bad.append(f"the live retry of a lost lens launched {retry}, not the one lens")
@@ -404,9 +427,36 @@ def bench_compared(tapes):
         if verdict != "differed" or not any(row[4] == "differed: first" and row[2] == "absent" for row in rows):
             bad.append(f"{name} dropped from the tape read {verdict}: {rows}"[:600])
         planted.unlink()
+    # A lens relaunched on the fallback model after the first refused is the provider's answer, not a second decision.
+    relaunched = []
+    for line in lines:
+        row = json.loads(line)
+        if row["seam"] == "ask" and row["launch"]["what"].endswith(" lens"):
+            first = {**row, "launch": {**row["launch"], "model": "antigravity/primary", "thinking": "xhigh"}}
+            relaunched += [json.dumps(first), json.dumps({**row, "launch": {**row["launch"], "model": "openrouter/fallback", "thinking": ""}})]
+        else:
+            relaunched.append(line)
+    planted = tmp_copy(relaunched, lambda row: True)
+    verdict, rows = shadow_of(planted, ("review", 1))
+    if relaunched == lines or verdict != "matched":
+        bad.append(f"lenses launched on another model and relaunched on the fallback read {verdict}: {rows}"[:600])
+    planted.unlink()
+    # A read the tape lacks names itself in the program's cell, so the day's table says which.
+    planted = tmp_copy(lines, lambda row: not (row["seam"] == "fgj" and row["command"][-1].endswith("/pulls/1")))
+    verdict, rows = shadow_of(planted, ("review", 1))
+    if verdict != "unread" or not any(row[3].startswith("unread: the tape holds no answer") for row in rows):
+        bad.append(f"a round over a tape without its pull request read {verdict}: {rows}"[:600])
+    planted.unlink()
     # The live retry edited round 1 in place; posted as a new round with the same findings, it reads differed, not matched.
     edit = tapes["review", 3].read_text().splitlines()
     as_new = [re.sub(r'"PATCH", "([^"]*)/issues/comments/\d+"', r'"POST", "\1/issues/3/comments"', line) for line in edit]
+    # Round 1 posted as an edit of a comment the call never read: the owner's own round, posted while it ran.
+    raced = [re.sub(r'"POST", "([^"]*)/issues/1/comments"', r'"PATCH", "\1/issues/comments/99999"', line) for line in lines]
+    path = tmp_copy(raced, lambda row: True)
+    verdict, rows = shadow_of(path, ("review", 1))
+    if raced == lines or verdict != "explained" or not any(row[4] == "explained: raced" for row in rows):
+        bad.append(f"a round that edited a comment posted mid-call read {verdict}: {rows}"[:600])
+    path.unlink()
     # A skipped call's exit read as 1, the check red where the program has it green.
     red = [line.replace('"code": 0', '"code": 1') if '"seam": "exit"' in line else line for line in tapes["review", 2].read_text().splitlines()]
     for name, planted, call, want in (("a new round where the program edits", as_new, ("review", 3), "round #3 new round"),

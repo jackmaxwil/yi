@@ -77,6 +77,7 @@ fn line_18() -> Result<Thing, Box<dyn Error>> {
         label: "rate_limit.rs:18".to_owned(),
         address,
         excerpt: None,
+        image: None,
     })
 }
 
@@ -273,5 +274,37 @@ fn an_item_nothing_carries_out_says_so_and_keeps_the_menu() -> Check {
         words_in(&window.elements(), &format!("{KEY}.said")),
         ["Put These Lines Back is not available yet"]
     );
+    Ok(())
+}
+
+/// Dies with a far client's menu offering Stop, Remove or Restart on a container or a service
+/// (each asks, then does nothing, since the machine is the host's), or its own Mac's losing them.
+#[test]
+fn a_far_clients_menu_leaves_out_what_acts_on_the_hosts_machine() -> Check {
+    use yd_core::command::tools::{container, service};
+    let window = window();
+    let mut hub = window.state.hub.try_borrow_mut()?;
+    let web = Address::new(Kind::Container, "web")?;
+    let acting = [
+        container::STOP,
+        container::REMOVE,
+        container::RESTART,
+        service::STOP,
+        service::LOGIN,
+    ];
+    for command in acting {
+        assert!(
+            aimed::offered(&hub, command, &web),
+            "{command:?} on this Mac"
+        );
+    }
+    hub.model.wire.far = Some("studio".to_owned());
+    for command in acting {
+        assert!(
+            !aimed::offered(&hub, command, &web),
+            "{command:?} on a far host"
+        );
+    }
+    assert!(aimed::offered(&hub, COPY_ADDRESS, &web), "what reads stays");
     Ok(())
 }

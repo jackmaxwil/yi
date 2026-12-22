@@ -738,6 +738,7 @@ fn run_console(
             sidebar,
             pace: 0,
             follow,
+            subagent_linger: std::time::Duration::from_secs(20),
             browser: None,
             engine: yi_types::config::BrowserEngine::Chrome,
             chrome_pin: None,
@@ -746,6 +747,7 @@ fn run_console(
             remote,
             theme: None,
             assist: None,
+            mode: None,
             ensure_daemon: None,
             restart: None,
         },
@@ -771,6 +773,17 @@ fn run_console(
     Ok(())
 }
 
+/// Incident: a script's first key was pressed before the link was up and the console refused it, so
+/// drive tests that open a session failed under load.
+#[test]
+fn a_scripts_first_key_reaches_a_connected_console() -> TestResult {
+    run(
+        "first-key",
+        new_session_steps(),
+        "key alt-n\nwait-frame 5000 s-new\nquit\n",
+    )
+}
+
 /// A paced type step sleeps per character while it holds the wall clock, so a
 /// long line otherwise outruns the deadline the scene author asked for.
 #[test]
@@ -792,6 +805,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             sidebar: SidebarMode::Rail,
             pace: 0,
             follow: yi_types::config::FollowMode::Page,
+            subagent_linger: std::time::Duration::from_secs(20),
             browser: None,
             engine: yi_types::config::BrowserEngine::Chrome,
             chrome_pin: None,
@@ -800,6 +814,7 @@ fn paced_type_step_respects_the_deadline() -> TestResult {
             remote: None,
             theme: None,
             assist: None,
+            mode: None,
             ensure_daemon: None,
             restart: None,
         },
@@ -912,7 +927,7 @@ fn resume_child_rows(frame: &Value) -> Vec<Value> {
         json!({"type":"custom","id":"child-spawn","customType":"child","data":{
             "event":"spawned","name":"scout","id":"sub-5c90b1bb","session":"child-session",
             "path":"children/sub-5c90b1bb/session.jsonl","brief":"hash","spawnedBy":"call-child",
-            "role":"reader","task":"Inspect replay ordering"},"parentId":null,"seq":3,"timestamp":3}),
+            "role":"reader","task":"Inspect replay ordering"},"parentId":"e2","seq":3,"timestamp":3}),
         json!({"type":"custom","id":"child-end","customType":"child","data":{
             "event":"ended","name":"scout","id":"sub-5c90b1bb","exit":{"kind":"completed"},
             "tokens":0,"elapsedMs":0,"answerPreview":"The child has two persistent rows."},
@@ -2908,7 +2923,42 @@ fn pin_from_the_menu_moves_a_session_under_pinned() -> TestResult {
         1,
         "a pinned session is not repeated in its group:\n{frame}"
     );
+    let row = frame.lines().find(|line| line.contains("s-beta"));
+    assert!(
+        row.is_some_and(|row| row.contains('▴')),
+        "a pinned row wears the pin mark:\n{frame}"
+    );
     Ok(())
+}
+
+/// The palette's pin key pins the session it has picked, not the focused one, and the palette
+/// then marks it; the reply only pins `s-beta`, so a pin sent for another leaves no mark.
+#[test]
+fn the_palettes_pin_key_pins_the_picked_session_and_marks_it() -> TestResult {
+    let only_beta = |frame: &Value| {
+        let params = &frame["params"];
+        let beta = params["sessionId"] == "s-beta" && params["pinned"] == true;
+        vec![ok(
+            frame,
+            json!({"pinnedMs": if beta { json!(5) } else { Value::Null }}),
+        )]
+    };
+    run(
+        "palette-pin",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("_yi/pin", only_beta),
+        ],
+        "wait-frame 5000 s-beta\n\
+         key alt-/\n\
+         type beta\n\
+         wait-frame 3000 Command Palette\n\
+         key alt-p\n\
+         wait-frame 3000 ▴ s-beta\n\
+         quit\n",
+    )
 }
 
 /// A child reported over `_yi/subagent_update` shows under its parent in the sidebar.
@@ -2935,7 +2985,7 @@ fn subagent_rows_render_under_parent() -> TestResult {
 /// Dies with a resumed session's children missing from the pane: the console replays the child
 /// trail through the reducer the solo screen runs, and draws the one row that reducer lands.
 #[test]
-fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
+fn a_replayed_finished_child_leaves_no_row() -> TestResult {
     let frame = run_frames(
         "child-rows-replay",
         vec![
@@ -2947,18 +2997,10 @@ fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
-         wait-frame 5000 Scout\n\
+         wait-frame 5000 replayed world\n\
          quit\n",
     )?;
-    let rows: Vec<&str> = frame.lines().filter(|row| row.contains("Scout")).collect();
-    let [row] = rows.as_slice() else {
-        return Err(format!("one row for the one recorded child: {frame}").into());
-    };
-    let (_, pane) = row
-        .split_once('●')
-        .ok_or_else(|| format!("no mark: {row}"))?;
-    let said: Vec<&str> = pane.split_whitespace().take(5).collect();
-    assert_eq!(said, ["Scout", "Done", "The", "child", "has"], "{frame}");
+    assert!(!frame.contains("Scout"), "{frame}");
     Ok(())
 }
 
@@ -4196,6 +4238,39 @@ fn the_slash_popup_runs_a_verb_on_the_worker() -> TestResult {
     )
 }
 
+/// `/pin` in a chat goes to the daemon as a slash line, and its answer re-lists at once. The
+/// script waits for the five-second poll's own row first, so only the re-list lands in the window.
+#[test]
+fn slash_pin_lifts_the_session_under_pinned_at_once() -> TestResult {
+    fn listed(frame: &Value, pinned: Value) -> Vec<Value> {
+        let row = |id: &str, pin: &Value| {
+            json!({"sessionId": id, "cwd": "/tmp/demo-root",
+            "title": id, "_meta": {"yi": {"attached": id == "s-alpha", "pinnedMs": pin}}})
+        };
+        let rows = [row("s-alpha", &pinned), row("s-polled", &Value::Null)];
+        vec![ok(frame, json!({"sessions": rows}))]
+    }
+    let polled = |frame: &Value| listed(frame, Value::Null);
+    let pinned = |frame: &Value| listed(frame, json!(5));
+    let mut fixture = session_fixture();
+    fixture.push(Step::Expect("session/list", polled));
+    fixture.push(Step::Expect("_yi/slash", slash_reply));
+    fixture.push(Step::Expect("session/list", pinned));
+    run(
+        "slash-pin",
+        fixture,
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         wait-frame 8000 s-polled\n\
+         type /pin\n\
+         key enter\n\
+         wait-frame 2000 PINNED 1\n\
+         wait-frame 1000 ran /pin on the worker\n\
+         quit\n",
+    )
+}
+
 /// `/new` is the console's own verb: it opens a fresh session in the focused pane.
 #[test]
 fn slash_new_opens_a_fresh_session_in_the_pane() -> TestResult {
@@ -5216,7 +5291,7 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
             Step::Expect("_yi/set_default", save_permissions_mode),
         ],
         "wait-frame 5000 s-alpha\nkey alt-,\nwait-frame 3000 Models\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
@@ -5288,7 +5363,7 @@ fn the_gear_opens_settings_and_a_default_saves_or_says_why_not() -> TestResult {
         "wait-frame 5000 s-alpha\n\
          mouse down 3 29\nmouse up 3 29\n\
          wait-frame 3000 Settings\n\
-         key right\nkey right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
          wait-frame 3000 Open Review beside\n\
          key enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nwait-frame 3000 Family depth\n\
@@ -5362,7 +5437,9 @@ fn resume_with_efforts(frame: &Value) -> Vec<Value> {
     let options = json!([{"configId": "thought_level", "name": "Thinking level", "type": "select",
         "currentValue": "medium",
         "options": [{"value": "low", "name": "low"}, {"value": "medium", "name": "medium"},
-                    {"value": "high", "name": "high"}]}]);
+                    {"value": "high", "name": "high"}]},
+        {"configId": "verbosity", "name": "Verbosity", "type": "select",
+         "currentValue": "terse", "options": [{"value": "terse", "name": "terse"}]}]);
     let mut result = session_result(frame, "s-alpha", None, json!({"replayedTo": 2}));
     result["result"]["configOptions"] = options;
     vec![replay("s-alpha", &alpha_branch(), 0, None), result]
@@ -5396,41 +5473,12 @@ fn save_thinking(frame: &Value) -> Vec<Value> {
     vec![ok(frame, json!({"rows": yi_types::settings::rows()}))]
 }
 
-/// A press on a live option steps it, so the tab a settings pane opens on answers the pointer.
+/// Incident: the settings page drew this session's options on one tab and their defaults on
+/// others, so one setting had two places; the Models tab is now the one place a model pick lives.
 #[test]
-fn a_press_on_a_session_option_steps_it_and_sends_the_change() -> TestResult {
+fn the_models_tab_sets_this_session_then_the_default() -> TestResult {
     let frame = run_frames_with(
-        "session-click",
-        vec![
-            Step::Expect("initialize", init_reply),
-            Step::Expect("session/list", two_session_list),
-            Step::Expect("session/list", empty_list),
-            Step::Expect("session/resume", resume_with_efforts),
-            Step::Expect("_yi/seen", seen_ok),
-            Step::Expect("_yi/settings", settings_rows),
-            Step::Expect("session/set_config_option", set_high),
-        ],
-        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-,\nwait-frame 3000 Thinking level\n\
-         mouse down 110 5\nmouse up 110 5\n\
-         wait-frame 3000 Thinking level\nquit\n",
-        SidebarMode::Full,
-        160,
-    )?;
-    let row = frame.lines().find(|line| line.contains("Thinking level"));
-    assert!(
-        row.is_some_and(|line| line.contains("high")),
-        "the press left the option alone: {frame}"
-    );
-    Ok(())
-}
-
-/// The Session tab changes this session through the worker and `d` keeps its value as the
-/// default; the fixture answers only the request the page should have sent.
-#[test]
-fn the_session_tab_sets_the_live_option_and_makes_it_the_default() -> TestResult {
-    run(
-        "settings-session",
+        "models-session",
         vec![
             Step::Expect("initialize", init_reply),
             Step::Expect("session/list", two_session_list),
@@ -5442,11 +5490,17 @@ fn the_session_tab_sets_the_live_option_and_makes_it_the_default() -> TestResult
             Step::Expect("_yi/set_default", save_thinking),
         ],
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-,\nwait-frame 3000 Thinking level\n\
-         key enter\nwait-frame 3000 ‹ medium ›\nkey down\nkey enter\n\
-         wait-frame 3000 Thinking level         high\n\
-         key d\nwait-frame 3000 saved\nwait-frame 500 !not saved\nquit\n",
-    )
+         key alt-,\nwait-frame 3000 Main model\nkey down\nwait-frame 3000 Thinking\n\
+         key enter\nwait-frame 3000 ‹\nkey down\nkey enter\n\
+         wait-frame 3000 this session\nkey d\nwait-frame 3000 saved\nquit\n",
+        SidebarMode::Full,
+        160,
+    )?;
+    assert!(
+        frame.contains("this session"),
+        "the card never said which scope it answered: {frame}"
+    );
+    Ok(())
 }
 
 fn refuse(frame: &Value, why: &str) -> Vec<Value> {

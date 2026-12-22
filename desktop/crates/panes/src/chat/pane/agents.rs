@@ -18,7 +18,7 @@ use yd_ui::theme::scale::{DETAIL, HOVER_QUIET, LINE_MENU, ON_ACCENT, SEMIBOLD, W
 use yd_ui::win::{Win, dispatch, field};
 
 use super::child::open_spawned;
-use crate::chat::messages::{MAX_CHARS, clean};
+use crate::chat::messages::{MAX_CHARS, clean, line};
 use crate::chat::tools;
 
 /// The pane's one answer field; the asking row that holds it draws it.
@@ -135,6 +135,16 @@ fn last_call(agent: &Agent) -> Option<String> {
     })
 }
 
+/// What a child ran, which a finger's row names it by: its latest call's aim in code, else
+/// its task in words.
+fn ran(agent: &Agent) -> Option<(String, TextStyle)> {
+    let calls = agent.transcript.tools.values();
+    let call = calls.max_by_key(|call| call.started);
+    let task = agent.update.task.as_deref();
+    let aim = call.and_then(tools::target).map(|aim| (aim, CALL));
+    aim.or_else(|| task.map(|task| (line(task, 200), BODY)))
+}
+
 fn mark(tokens: &Tokens, standing: Standing) -> El {
     match standing {
         // A child that has not begun is the hollow ring; the kit fills its idle dot.
@@ -170,6 +180,7 @@ impl Table<'_> {
     fn cell(&self, framed: bool, at: usize, inner: El) -> El {
         let cell = match (framed, at) {
             (true, 0) => row().w(MARK).justify_center(),
+            (true, 1) if self.narrow() => row().grow(1.0).px(9.0),
             (true, 1) => row().grow(3.0).max_w(NAME).px(9.0),
             (true, 2) => row().w(STATE).px(9.0),
             (true, 3) => row().grow(7.0).px(9.0),
@@ -185,6 +196,12 @@ impl Table<'_> {
             .py(pad)
             .border_sides([0.0, edge, 0.0, 0.0], self.line())
             .child(inner)
+    }
+
+    /// Incident: at a phone's width the name was cut to its first letter beside an empty Now.
+    /// A finger's window gives Now's room to the name; the child's own chat says what it does.
+    fn narrow(&self) -> bool {
+        yd_ui::theme::scale::HIT.of(self.tokens) > 0.0
     }
 
     /// Invariant: words typed for one asking child never move to another's row. The field is on
@@ -306,9 +323,13 @@ impl Table<'_> {
         let tokens = self.tokens;
         let key = format!("{}.spawned.{}", self.key, agent.id.as_str());
         let name = sentence(&agent.update.name);
-        let named = text(name.clone())
+        // Incident: a phone's row named a child "Bash50 4"; it shows what the child ran.
+        let ran = ran(agent).filter(|_| self.narrow());
+        let loud = if standing.loud() { BOLD } else { BODY };
+        let (words, face) = ran.clone().unwrap_or_else(|| (name.clone(), loud));
+        let named = text(words)
             .key(format!("{key}.name"))
-            .font(if standing.loud() { BOLD } else { BODY })
+            .font(face)
             .color(colour(tokens.fg))
             .truncate()
             .min_w(0.0);
@@ -347,7 +368,7 @@ impl Table<'_> {
         let time = self.cell(framed, 4, time).min_w(44.0).children(stop);
         let (thread, id) = (self.thread.id.clone(), agent.id.clone());
         let lead = row().h(16.1).center_y().child(mark(tokens, standing));
-        row()
+        yd_ui::kit::button::finger(row(), tokens)
             .key(key.clone())
             .label(format!("Open {name}'s chat"))
             .w_full()
@@ -361,7 +382,10 @@ impl Table<'_> {
             .child(self.cell(framed, 0, lead))
             .child(self.cell(framed, 1, named))
             .child(self.cell(framed, 2, state))
-            .child(self.cell(framed, 3, self.doing(&key, agent, standing)))
+            .children(
+                (!(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks))
+                    .then(|| self.cell(framed, 3, self.doing(&key, agent, standing))),
+            )
             .child(time)
     }
 
@@ -454,10 +478,15 @@ impl Table<'_> {
             if over { "Result" } else { "Now" },
             "Time",
         ];
-        let cells = titles.into_iter().enumerate().map(|(at, title)| {
-            let words = text(title).font(LABEL).color(colour(self.tokens.dim));
-            self.cell(true, at, words)
-        });
+        let shown = |(at, _): &(usize, &str)| *at != 3 || !self.narrow();
+        let cells = titles
+            .into_iter()
+            .enumerate()
+            .filter(shown)
+            .map(|(at, title)| {
+                let words = text(title).font(LABEL).color(colour(self.tokens.dim));
+                self.cell(true, at, words)
+            });
         row()
             .key(format!("{key}.table-header"))
             .w_full()

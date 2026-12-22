@@ -1,10 +1,10 @@
 //! Daemon-handled config, local engine and app-launch requests (`_yi/settings`,
-//! `_yi/set_default`, `_yi/local`, `_yi/open`, `_yi/workspaces`).
+//! `_yi/set_default`, `_yi/local`, `_yi/open`, `_yi/workspaces`, `_yi/folders`).
 use std::process::Stdio;
 
 use serde_json::{Value, json};
 use yi_types::acp_method::{AcpOpenParams, AcpSetDefaultParams};
-use yi_types::workspace::{WorkspacesParams, WorkspacesResult};
+use yi_types::workspace::{FoldersParams, WorkspacesParams, WorkspacesResult};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
 
@@ -96,10 +96,35 @@ impl Supervisor {
         });
     }
 
+    /// `_yi/folders`: the folders in one folder of this machine, its home when none is named,
+    /// for a client choosing where a session starts before it has one.
+    pub(super) fn folders(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
+        let Some(id) = id else { return };
+        let params: FoldersParams = crate::method::parse(crate::method::params_of(frame));
+        let at = params
+            .path
+            .map_or_else(|| self.options.home.clone(), Into::into);
+        let input = self.input.clone();
+        tokio::task::spawn_blocking(move || {
+            let line = match yi_runtime::workspace::folders(&at) {
+                Ok(listed) => result_frame(id, serde_json::to_value(listed).unwrap_or_default()),
+                Err(why) => error_frame(id, -32602, &why),
+            };
+            let _ = input.send(Input::Answer(client, line));
+        });
+    }
+
     /// A message opened in an app the person listed: the daemon runs it, since the console never
     /// spawns, and only an app named in config.json can run.
     pub(super) fn open(&mut self, client: ClientId, id: Option<Value>, frame: &Value) {
         let Some(id) = id else { return };
+        if let Some(refused) = self.refuse_peer(
+            client,
+            "_yi/open",
+            "starts an app on this host's own screen",
+        ) {
+            return self.send_client(client, error_frame(id, -32002, &refused));
+        }
         let home = self.options.home.clone();
         let AcpOpenParams { name, text, .. } =
             crate::method::parse(crate::method::params_of(frame));

@@ -191,15 +191,15 @@ fn an_allow_rule_runs_the_call_it_names_unasked_and_the_same_call_asks_without_i
     Ok(())
 }
 
-/// The attack: a rule naming a walled path or one outside `--scope` changes nothing, in `yolo`
-/// too. Dies with the flag rules ranked above the wall table or the write scope.
+/// The attack: a rule naming a walled path or one outside `--scope` changes nothing in
+/// `auto` or `ask`. Dies with the flag rules ranked above the wall table or the write scope.
 #[test]
 fn an_allow_rule_naming_a_walled_or_out_of_scope_path_changes_nothing() -> TestResult {
     let rig = rig("attack")?;
     let fences: [&[&str]; 2] = [&["--deny-write", "docs"], &["--scope", "src/**"]];
     for fence in fences {
-        for mode in [&[][..], &["--yolo"][..]] {
-            let flags = [fence, mode, &["--allow", "write write docs/**"]].concat();
+        for mode in ["--auto", "--confirm"] {
+            let flags = [fence, &[mode], &["--allow", "write write docs/**"]].concat();
             let ran = rig.ask(&flags, &[write("docs/a.md")?, reply("", json!({}), 0)?])?;
             assert!(
                 !rig.project.join("docs/a.md").exists(),

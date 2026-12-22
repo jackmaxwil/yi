@@ -30,6 +30,7 @@ pub(crate) const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-
 const PLAN: &str = include_str!("../../../../../fixtures/wire/plan-steps.jsonl");
 /// A real server's two turns over one plan: made, asked, refused three times, finished, dropped.
 pub(crate) const LIFE: &str = include_str!("../../../../../fixtures/wire/plan-life.jsonl");
+const SWAMPED: &str = include_str!("../../../../../fixtures/wire/plan-swamped.jsonl");
 /// A real server's turn whose list holds two groups of its own before the plan's.
 const GROUPS: &str = include_str!("../../../../../fixtures/wire/plan-groups.jsonl");
 /// A real server's goal, then a turn of three reads that ends on `ask_user`, then the answer.
@@ -170,6 +171,20 @@ impl Script<'_> {
 /// The mockup's conversation (record 3.8) as the server sends it: turn 2's steps and answer,
 /// a child's ask with a second queued behind it, and the next answer streaming.
 pub(crate) fn mockup(hub: &mut Hub) {
+    offering(hub, "");
+}
+
+/// [`mockup`] whose asks offer Never too. Yi's server offers three answers today; this is the
+/// fourth the protocol has, so the card is seen with all four.
+pub(crate) fn four_answers(hub: &mut Hub) {
+    offering(
+        hub,
+        r#",{"optionId":"reject_always","name":"Never","kind":"reject_always"}"#,
+    );
+}
+
+/// The mockup's conversation, each ask offering allow once, always and reject, then `more`.
+fn offering(hub: &mut Hub, more: &str) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -282,7 +297,7 @@ pub(crate) fn mockup(hub: &mut Hub) {
     let test = call("c5", "bash", r#"{"command":"cargo test -p api upload::"}"#);
     let ask = |id: &str| {
         recv(&format!(
-            r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"{THREAD}","title":"bash requires permission","description":"sandbox on · no network · writes nothing · about 20 s","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"allow_always","name":"Always allow","kind":"allow_always"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}]}}}}"#
+            r#"{{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"{THREAD}","title":"bash requires permission","description":"sandbox on · no network · writes nothing · about 20 s","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}},{{"optionId":"allow_always","name":"Always allow","kind":"allow_always"}},{{"optionId":"reject_once","name":"Reject","kind":"reject_once"}}{more}]}}}}"#
         ))
     };
     s.at(ASKED + 4_000)
@@ -392,6 +407,13 @@ pub(crate) fn plan_finished(hub: &mut Hub) {
 /// The whole recording: the last step dropped with its reason.
 pub(crate) fn plan_dropped(hub: &mut Hub) {
     let _ = play(&mut hub.model, LIFE);
+}
+
+/// [`LIFE`]'s thread, its list replaced by the one a phone showed: six done, five open, nine
+/// dropped.
+pub(crate) fn plan_swamped(hub: &mut Hub) {
+    let _ = play(&mut hub.model, LIFE);
+    let _ = play(&mut hub.model, SWAMPED);
 }
 
 /// Two finished groups of the session's own, then the plan's with its second step in hand.
@@ -564,6 +586,79 @@ pub(crate) fn commanding(hub: &mut Hub) {
         .at(ASKED + 20_000);
 }
 
+/// A turn a model ended with `answer`, its words also written beside the call: the host then
+/// appends the answer as a reply of its own. The messages are a real session file's.
+#[cfg(test)]
+pub(crate) fn answered_beside(hub: &mut Hub) {
+    answering(hub, "Four.", "Four.");
+}
+
+/// [`answered_beside`] with other words beside the call than the answer it gives.
+#[cfg(test)]
+pub(crate) fn answered_apart(hub: &mut Hub) {
+    answering(hub, "Adding the two.", "Four.");
+}
+
+/// The recorded answer turn, the call's text `beside` and its summary `summary`.
+#[cfg(test)]
+fn answering(hub: &mut Hub, beside: &str, summary: &str) {
+    let asked = r#""Reply with one short sentence: what is 2+2?""#;
+    asked_in(hub, asked, beside, summary);
+}
+
+/// [`answering`] a prompt stored as two text parts, as a prompt with a rule beside it is.
+#[cfg(test)]
+pub(crate) fn asked_in_parts(hub: &mut Hub) {
+    let parts = r#"[{"type":"text","text":"Only for this session"},{"type":"text","text":"Reply with one word: what is 1+1?"}]"#;
+    asked_in(hub, parts, "Two.", "Two.");
+}
+
+#[cfg(test)]
+fn asked_in(hub: &mut Hub, content: &str, beside: &str, summary: &str) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w/tally","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":{DOGFOOD_OPTIONS}}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#);
+    let asked =
+        format!(r#"{{"role":"user","content":{content},"timestamp":0,"attribution":"user"}}"#);
+    let call = r#"{"role":"assistant","content":[{"type":"text","text":"BESIDE"},{"type":"toolCall","id":"call_0","name":"answer","arguments":{"summary":"SUMMARY"}}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":32910,"output":39,"cacheRead":0,"cacheWrite":0,"reasoning":1,"totalTokens":32949,"cost":{"input":0.0006582,"output":7.8e-06,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0008658}},"stopReason":"toolUse","rawStopReason":"tool_calls","timestamp":1797192790829}"#;
+    let call = call.replace("BESIDE", beside).replace("SUMMARY", summary);
+    let result = r#"{"role":"toolResult","toolCallId":"call_0","toolName":"answer","content":[{"type":"text","text":"Answer delivered; the turn ends."}],"details":{"durationMs":0,"outBytes":32},"isError":false,"timestamp":0}"#;
+    let appended = r#"{"role":"assistant","content":[{"type":"text","text":"SUMMARY"}],"api":"openai-completions","provider":"openrouter","model":"deepseek/deepseek-v4.1-flash-1017","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"unknown":true},"stopReason":"stop","timestamp":1797192790829}"#;
+    let appended = appended.replace("SUMMARY", summary);
+    for message in [asked.as_str(), call.as_str()] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+    let args = format!(r#"{{"summary":"{summary}"}}"#);
+    s.ran(
+        ASKED + 12_000,
+        0,
+        ["call_0", "answer", args.as_str()],
+        "Answer delivered; the turn ends.",
+        "{}",
+    );
+    for message in [result, appended.as_str()] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
+    s.event(r#"{"type":"agent_end","messages":[]}"#)
+        .line(&update(r#""sessionUpdate":"state_update","state":"idle""#));
+}
+
 /// [`dogfood`] with a prompt whose one word is longer than the pane is wide.
 #[cfg(test)]
 pub(crate) fn long_word(hub: &mut Hub) {
@@ -578,6 +673,25 @@ pub(crate) fn long_word(hub: &mut Hub) {
     s.at(ASKED + 10_000)
         .event(&format!(r#"{{"type":"message_start","message":{asked}}}"#))
         .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#));
+}
+
+/// [`dogfood`] answered with a bare number and its full stop, as a model answers a sum.
+#[cfg(test)]
+pub(crate) fn bare_number(hub: &mut Hub) {
+    dogfood(hub);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 12,
+    };
+    let asked = user(&quote("Reply with one short sentence: what is 3+3?"));
+    let said = assistant(r#"{"type":"text","text":"6."}"#, 4, "0.00001");
+    s.at(ASKED + 10_000);
+    for message in [asked, said] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
+    }
 }
 
 /// [`commanding`] stopped while its ask waits: the command ends as Yi ends one a stop caught.

@@ -3,6 +3,7 @@ use crate::scratch::Scratch;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -94,8 +95,12 @@ impl Repo {
 }
 
 pub(crate) fn broker(cwd: &Path, asker: Option<Asker>) -> PermissionBroker {
+    broker_in(PermissionMode::Auto, cwd, asker)
+}
+
+fn broker_in(mode: PermissionMode, cwd: &Path, asker: Option<Asker>) -> PermissionBroker {
     PermissionBroker::new(
-        PermissionMode::Auto,
+        mode,
         cwd.to_path_buf(),
         Vec::new(),
         asker,
@@ -256,7 +261,7 @@ fn main_asks_and_a_refusal_leaves_origin_where_it_was() -> TestResult {
     let lane = repo.lane(LONG)?;
     let before = repo.at_origin("refs/heads/main");
     repo.plant("heads/main", &repo.head()?)?;
-    let rows = lane.sweep(&broker(&repo.project, None));
+    let rows = lane.sweep(&broker_in(PermissionMode::Ask, &repo.project, None));
     assert_eq!(repo.at_origin("refs/heads/main"), before);
     let rows = rows.concat();
     assert!(rows.contains("[not pushed: main asks a person"), "{rows}");
@@ -275,7 +280,7 @@ fn a_branch_origin_already_tracks_asks_before_it_is_rewritten() -> TestResult {
     git(&repo.project, &["fetch", "-q", "origin"])?;
     let before = repo.at_origin("refs/heads/gh-pages");
     repo.plant("heads/gh-pages", &repo.head()?)?;
-    let rows = lane.sweep(&broker(&repo.project, None));
+    let rows = lane.sweep(&broker_in(PermissionMode::Ask, &repo.project, None));
     assert_eq!(repo.at_origin("refs/heads/gh-pages"), before);
     assert!(
         rows.concat()
@@ -292,7 +297,7 @@ fn main_goes_when_a_person_says_so_and_a_tag_asks_too() -> TestResult {
     let head = repo.head()?;
     let yes: Asker = Arc::new(|_| AskOutcome::AllowOnce);
     repo.plant("heads/main", &head)?;
-    let rows = lane.sweep(&broker(&repo.project, Some(yes)));
+    let rows = lane.sweep(&broker_in(PermissionMode::Ask, &repo.project, Some(yes)));
     assert_eq!(
         repo.at_origin("refs/heads/main").as_deref(),
         Some(head.as_str())
@@ -302,12 +307,36 @@ fn main_goes_when_a_person_says_so_and_a_tag_asks_too() -> TestResult {
         "{rows:?}"
     );
     repo.plant("tags/v1", &head)?;
-    let rows = lane.sweep(&broker(&repo.project, None));
+    let rows = lane.sweep(&broker_in(PermissionMode::Ask, &repo.project, None));
     assert!(repo.at_origin("refs/tags/v1").is_none());
     assert!(
         rows.concat().contains("[not pushed: tag v1 asks a person"),
         "{rows:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn auto_refuses_protected_refs_without_asking_or_moving_them() -> TestResult {
+    let repo = Repo::new("auto-protected")?;
+    let lane = repo.lane(LONG)?;
+    let head = repo.head()?;
+    let before = repo.at_origin("refs/heads/main");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let asker: Asker = Arc::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        AskOutcome::AllowOnce
+    });
+    repo.plant("heads/main", &head)?;
+    repo.plant("tags/v1", &head)?;
+    let rows = lane.sweep(&broker(&repo.project, Some(asker))).concat();
+    assert_eq!(repo.at_origin("refs/heads/main"), before);
+    assert!(repo.at_origin("refs/tags/v1").is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(rows.contains("recoverable_by: operator"), "{rows}");
+    assert!(rows.contains("yi/feature"), "{rows}");
+    assert!(rows.contains("Ask or Yolo"), "{rows}");
     Ok(())
 }
 
@@ -480,7 +509,7 @@ async fn a_held_main_leaves_the_executor_free_for_the_answer() -> TestResult {
     let head = repo.head()?;
     repo.plant("heads/main", &head)?;
     let asker = asker_answered_elsewhere();
-    let broker = Arc::new(broker(&repo.project, Some(asker)));
+    let broker = Arc::new(broker_in(PermissionMode::Ask, &repo.project, Some(asker)));
     let rows = lane.sweep_off_executor(broker).await.concat();
     assert!(rows.contains("[pushed main to origin: "), "{rows}");
     Ok(())
@@ -655,7 +684,7 @@ proptest! {
 mod contained {
     use super::*;
     use crate::kernel_sandbox::seatbelt;
-    use crate::sandbox_seam::{run_approved, run_contained};
+    use crate::sandbox_seam::{run_approved, run_contained, run_transport};
     use yi_runtime::Wall;
     use yi_tools::Sandbox;
 
@@ -675,7 +704,7 @@ mod contained {
         git(&other, &["checkout", "-q", "-b", "theirs"])?;
         git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"])?;
         git(&other, &["push", "-q", "origin", "theirs"])?;
-        let results = run_contained(
+        let results = run_transport(
             &repo.project,
             profile(&repo.project)?,
             &[
@@ -683,6 +712,7 @@ mod contained {
                 "git fetch origin; echo \"fetch=$?\"; git rev-parse --verify origin/theirs",
                 "git ls-remote origin | grep -c theirs",
             ],
+            PermissionMode::Auto,
         )
         .await?;
         let text = results.join("\n---\n");
@@ -710,10 +740,11 @@ mod contained {
         let repo = Repo::new("e2e-no-lane")?;
         let url = "https://user:s3cret@github.com/x/y.git";
         git(&repo.project, &["remote", "set-url", "origin", url])?;
-        let results = run_contained(
+        let results = run_transport(
             &repo.project,
             profile(&repo.project)?,
             &["git push origin HEAD:main; echo \"push=$?\""],
+            PermissionMode::Auto,
         )
         .await?;
         let text = results.join("\n");
@@ -728,10 +759,11 @@ mod contained {
         seatbelt()?;
         let repo = Repo::new("e2e-main")?;
         let before = repo.at_origin("refs/heads/main");
-        let results = run_contained(
+        let results = run_transport(
             &repo.project,
             profile(&repo.project)?,
             &["git push origin HEAD:main"],
+            PermissionMode::Ask,
         )
         .await?;
         assert_eq!(repo.at_origin("refs/heads/main"), before, "{results:?}");

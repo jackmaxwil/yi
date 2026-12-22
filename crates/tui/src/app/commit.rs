@@ -8,6 +8,9 @@ use crate::cell::{Cell, ToolStatus};
 
 impl App {
     pub fn commit_cell(&mut self, cell: &Cell) {
+        if self.answer.reconciling() && !matches!(cell, Cell::Assistant { .. }) {
+            return;
+        }
         if !matches!(cell, Cell::Section(mark) if mark.leads()) {
             self.release_thought();
         }
@@ -51,7 +54,7 @@ impl App {
             self.pending_prompt_mark = true;
         }
         // Incident: a console replay rendered every cell for scrollback the pane drops (1.3 s).
-        if !self.pane {
+        if !self.pane && !self.resume_quiet {
             if let Cell::Assistant { markdown } = cell {
                 self.commit_visuals(markdown);
             }
@@ -64,8 +67,13 @@ impl App {
             // A blank separates blocks, never a run of one-line calls, measured
             // from what the previous cell rendered — all an append path knows.
             let edge = (self.last_commit_blank, self.last_commit_rule);
+            let target = if self.answer_start.is_some() {
+                &mut self.answer_commit
+            } else {
+                &mut self.pending_commit
+            };
             if crate::history::separated(self.last_commit_rows, edge, &lines) {
-                self.pending_commit.push(Line::default());
+                target.push(Line::default());
             }
             if lines
                 .first()
@@ -76,7 +84,7 @@ impl App {
             self.last_commit_rows = lines.len();
             (self.last_commit_blank, self.last_commit_rule) =
                 lines.last().map_or((false, false), crate::history::edge);
-            self.pending_commit.extend(lines);
+            target.extend(lines);
         }
         self.retain(cell.clone());
         // Only a streamed message's own slices merge; the next one opens its cell afresh.
@@ -84,5 +92,83 @@ impl App {
         self.live_drawn = false;
         self.live_thought_spaced = true;
         self.scheduler.request();
+    }
+
+    pub(crate) fn apply_projection(&mut self, outcome: &str) {
+        if outcome == "candidate" {
+            self.answer.projection(outcome);
+            self.begin_answer_hold();
+            return;
+        }
+        let Some((canonical, candidate, revised)) = self.answer.projection(outcome) else {
+            return;
+        };
+        if revised {
+            let text = self.history.prose_text(&candidate);
+            self.history.replace_prose(&canonical, &text);
+        }
+        self.history.blank_prose(&candidate);
+        self.refresh_answer_commit();
+        self.pending_repaint = true;
+    }
+
+    fn begin_answer_hold(&mut self) {
+        if self.answer_start.is_some() {
+            return;
+        }
+        let Some(start) = self.answer.canonical().first().copied() else {
+            return;
+        };
+        let lines = self.render_answer_cells(start);
+        let keep = self.pending_commit.len().saturating_sub(lines.len());
+        self.pending_commit.truncate(keep);
+        self.answer_commit = lines;
+        self.answer_start = Some(start);
+    }
+
+    fn refresh_answer_commit(&mut self) {
+        let Some(start) = self.answer_start else {
+            return;
+        };
+        self.answer_commit = self.render_answer_cells(start);
+    }
+
+    fn render_answer_cells(&mut self, start: usize) -> Vec<Line<'static>> {
+        let cells: Vec<Cell> = (start..self.history.len())
+            .filter_map(|index| self.history.cell(index).cloned())
+            .collect();
+        let mut rendered = Vec::new();
+        self.last_commit_rows = 0;
+        self.last_commit_blank = false;
+        self.last_commit_rule = false;
+        for cell in cells {
+            let mut lines = cell.lines(
+                self.content_width(),
+                &self.theme,
+                self.mode,
+                self.spinner_phase(),
+            );
+            let edge = (self.last_commit_blank, self.last_commit_rule);
+            if crate::history::separated(self.last_commit_rows, edge, &lines) {
+                rendered.push(Line::default());
+            }
+            if lines
+                .first()
+                .is_some_and(|first| crate::history::is_blank(first) && self.last_commit_blank)
+            {
+                lines.remove(0);
+            }
+            self.last_commit_rows = lines.len();
+            (self.last_commit_blank, self.last_commit_rule) =
+                lines.last().map_or((false, false), crate::history::edge);
+            rendered.extend(lines);
+        }
+        rendered
+    }
+
+    pub(crate) fn flush_answer_commit(&mut self) {
+        self.pending_commit
+            .extend(std::mem::take(&mut self.answer_commit));
+        self.answer_start = None;
     }
 }

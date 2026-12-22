@@ -74,11 +74,13 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `mail.hopLimit` | letters a chain between sessions may run before a send is refused; unset is 20. | daemon restart |
 | `node.slots` | cap on live kernels this machine holds at once; unset is unlimited. | daemon restart |
 | `node.isolation` | placements a spawn may ask for; edit in config.json. | daemon restart |
+| `relay.url` | host:port of the yi relay a paired host and its laptop dial; unset is the built-in relay. | daemon restart |
 | `lanes.enabled` | start each root session in its own worktree. | next session |
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |
+| `yi.source` | a checkout of Yi's own code on this machine; set, a session that is blocked by a fault in Yi is told where to fix it. | next session |
 | `memory.importClaude` | each session start imports the Claude Code memories of this directory and of ~/.claude/memory; false leaves them out. | next session |
-| `hosts` | machines a box may run on, by name: {"build1": {"ssh": "me@build1"}}; each needs boxlite on its PATH; edit in config.json. | next session |
+| `hosts` | machines by name: one a box may run on is {"build1": {"ssh": "me@build1"}} and needs boxlite on its PATH; one paired through the relay holds the noiseKey yi host pair adds; edit in config.json. | next session |
 
 ## Budget
 
@@ -105,6 +107,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `telemetry.enabled` | write one span per request, tool call and turn beside the session. | next session |
 | `tui.pace` | the streaming speed in both UIs; 0 paints at once. | console restart |
 | `tui.follow` | slide one row, jump half a page, or hold still as text arrives; unset uses Reduce Motion, then page. One of `slide`, `page`, `still`. | at once |
+| `tui.subagentLingerS` | finished subagent rows leave the table after this many seconds; 0 closes them at once. | console restart |
 | `tui.typos` | underline a misspelled prose word in the composer with the Mac's own spelling checker; no marks elsewhere. | console restart |
 | `tui.complete` | the gray ending after the cursor: ngram uses the words of your recent prompts, apple the Mac's dictionary, auto both. One of `off`, `auto`, `ngram`, `apple`. | console restart |
 | `tui.autocorrect` | on space, replace the word just typed with the Mac's correction for it. | console restart |

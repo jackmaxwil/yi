@@ -227,10 +227,12 @@ pub(crate) fn child_of(
 /// as a notice; the render thread never waits on it.
 pub(crate) fn slash_off_thread(
     session: &Arc<AgentSession>,
+    host: &Arc<yi_runtime::SubagentHost>,
     line: String,
     reply_tx: &std::sync::mpsc::Sender<crate::app::UiEvent>,
 ) {
     let session = Arc::clone(session);
+    let host = Arc::clone(host);
     let reply_tx = reply_tx.clone();
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
@@ -256,7 +258,8 @@ pub(crate) fn slash_off_thread(
             return;
         } else {
             let _entered = runtime.enter();
-            yi_runtime::slash::run(&session, command, args)
+            yi_runtime::slash::mcp_prompt(&session, &host, command, args)
+                .or_else(|| yi_runtime::slash::run(&session, command, args))
         }
         .unwrap_or_else(|| format!("unknown command: /{command}"));
         let _ = reply_tx.send(crate::app::UiEvent::Reply(Reply::Notice(text)));
@@ -562,7 +565,20 @@ impl App {
     pub fn replay_entries(&mut self, entries: &[Entry]) {
         let _span = yi_types::trace::span("tui.replay_entries").arg("entries", entries.len());
         let mut calls: HashMap<&str, Value> = HashMap::new();
-        for entry in entries {
+        let last_user = entries.iter().rposition(|entry| {
+            matches!(
+                entry,
+                Entry::Message {
+                    message: AgentMessage::User { .. },
+                    ..
+                }
+            )
+        });
+        self.resume_quiet = self.resume_tail && last_user.is_some();
+        for (index, entry) in entries.iter().enumerate() {
+            if Some(index) == last_user {
+                self.resume_quiet = false;
+            }
             if let Entry::Custom {
                 custom_type,
                 data: Some(data),
@@ -594,25 +610,30 @@ impl App {
                     attribution,
                     ..
                 } => {
-                    let typed = attribution.reads_as_typed(*timestamp);
                     if typed {
                         self.open_user_turn();
+                    } else if matches!(attribution, Attribution::Host(HostSource::Job)) {
+                        self.answer.reconcile();
+                        continue;
+                    } else {
+                        self.answer.seal();
                     }
-                    self.answer = crate::app::AnswerTrack::default();
                     let cell = user_cell(&self.history, user_text(content), typed, attribution);
                     self.commit_cell(&cell);
                 }
                 AgentMessage::Custom {
                     custom_type,
                     content,
-                    display: true,
+                    display,
                     details,
                     ..
-                } => self.commit_cell(&crate::app::custom_cell(
+                } => crate::app::projection::custom_message(
+                    self,
                     custom_type,
                     content,
+                    *display,
                     details.as_ref(),
-                )),
+                ),
                 AgentMessage::Assistant {
                     content,
                     usage,
@@ -674,13 +695,12 @@ impl App {
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);
                     self.settle_tool(cell, content, *is_error, details, terminate);
-                    self.commit_finished_tasks();
                 }
                 _ => {}
             }
         }
+        self.resume_quiet = false;
         self.saved_at(None, false);
-        self.release_child_rows();
     }
 
     /// The one writer for whatever a port answers, now or later.
@@ -872,6 +892,8 @@ pub fn tick(
     app.poll_manage();
     app.poll_suggest(cmd_tx);
     app.poll_quota();
+    app.poll_model_picker();
+    app.sweep_finished(app.clock.now());
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {
         // The end waits behind the reveal, and everything after it waits too, so a tool row

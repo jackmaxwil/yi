@@ -64,7 +64,7 @@ the stored baselines as `--update` in its own commit.
 
 # Architecture rules
 
-Seventeen crates under crates/, all in the default build (yi-tui and yi-console behind yi-cli's default `tui` feature); yi-mcp-cli is runtime-gated by `mcp.enabled` config (D36), the kernel is compiled unconditionally and boots lazily on first `ipython` call (D38) — neither is a cargo feature.
+Eighteen crates under crates/, all in the default build (yi-tui and yi-console behind yi-cli's default `tui` feature); yi-mcp-cli is runtime-gated by `mcp.enabled` config (D36), the kernel is compiled unconditionally and boots lazily on first `ipython` call (D38) — neither is a cargo feature.
 Naming law: folder `x/` is crate `yi-x` — enforced by scripts/guardrails/check_manifests.py.
 
 Dependency direction is an allowlist in scripts/guardrails/boundaries.toml: unknown crate =
@@ -675,10 +675,10 @@ skill is the procedure; this is the law.
 
 # Desktop
 
-`desktop/` is the Mac app, its own cargo workspace and not one of the seventeen crates: Yi's
+`desktop/` is the Mac app, its own cargo workspace and not one of the eighteen crates: Yi's
 `cargo`, `just check` and guardrails never build or read it, and its own gate is
-`just check` run inside `desktop/`, on a Mac. It depends on Yi only through `crates/types` and `crates/browser`
-by path, so a change to either runs that gate before it lands. A change under
+`just check` run inside `desktop/`, on a Mac. It depends on Yi only through `crates/types`, `crates/browser`
+and `crates/orb` by path, so a change to any of them runs that gate before it lands. A change under
 `desktop/` owes Yi's gates nothing but the repository-wide ones that read every tracked file
 (public surface, secret scan, blob size, spelling). Its rules and dependency register live in
 `desktop/docs/`; the decision is D603 and the design is YI_DESIGN.md §17.5.

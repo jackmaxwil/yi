@@ -39,6 +39,10 @@ pub mod changes {
 
     /// Merges the shown Yi checkout's branch into its base, in the project's own folder.
     pub const MERGE: CommandId = CommandId("changes.merge");
+    /// Lists the next page of the folder's commits.
+    pub const COMMITS_MORE: CommandId = CommandId("changes.commits-more");
+    /// Reads the patch of the commit the run's text names.
+    pub const COMMIT_OPEN: CommandId = CommandId("changes.commit-open");
 }
 
 /// The `docker` source's commands.
@@ -62,6 +66,26 @@ pub mod service {
     pub const RESTART: CommandId = CommandId("service.restart");
     pub const LOGS: CommandId = CommandId("service.logs");
     pub const LOGIN: CommandId = CommandId("service.login");
+}
+
+/// Whether `command` acts on the machine a source reads, a container or a service on it. A client
+/// of a far host has no such machine to act on, so no menu or button offers these there.
+pub fn acts_on_machine(command: crate::ids::CommandId) -> bool {
+    use {container as c, service as s};
+    [
+        c::LOGS,
+        c::SHELL,
+        c::RESTART,
+        c::STOP,
+        c::START,
+        c::REMOVE,
+        s::START,
+        s::STOP,
+        s::RESTART,
+        s::LOGS,
+        s::LOGIN,
+    ]
+    .contains(&command)
 }
 
 /// The `browser` source's commands.

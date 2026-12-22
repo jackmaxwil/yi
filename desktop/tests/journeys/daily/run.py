@@ -83,6 +83,25 @@ class Wire:
         self.sock.close()
 
 
+class LoggedWire(Wire):
+    """A Wire that keeps each frame it sends or reads in `log`, as a fixture's rows."""
+
+    def __init__(self, path, log):
+        self.log = log
+        super().__init__(path)
+
+    def send(self, method, params):
+        n = super().send(method, params)
+        sent = {"jsonrpc": "2.0", "id": n, "method": method, "params": params}
+        self.log.append({"dir": "send", "frame": sent})
+        return n
+
+    def frame(self, deadline):
+        got = super().frame(deadline)
+        self.log.append({"dir": "recv", "frame": got})
+        return got
+
+
 def idle(frame):
     update = frame.get("params", {}).get("update", {})
     return update.get("sessionUpdate") == "state_update" and update.get("state") == "idle"

@@ -26,21 +26,30 @@ fn rows(table: Option<&Table>) -> bool {
 /// Whether `kind` has something to show in `window`: rows, a page, a file, a failure. A kind
 /// with no test here always has.
 fn has(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    filled(hub, window, kind) || failed(hub, window, kind)
+}
+
+/// Whether `kind`'s feed failed and left it nothing to show: its pane says why.
+pub fn failed(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    let feed = match kind {
+        PaneKind::Files => files::pane::FEED,
+        PaneKind::Changes => changes::pane::FEED,
+        PaneKind::Web => web::pane::FEED,
+        _ => return false,
+    };
+    failing(hub.model.tables.get(feed)) && !filled(hub, window, kind)
+}
+
+/// [`has`] without failures: the kind has rows, a page or a file, so a change to it is news.
+pub fn filled(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let tables = &hub.model.tables;
     let thread = yd_ui::shown::thread(hub, window);
     match kind {
-        PaneKind::Files => {
-            let table = tables.get(files::pane::FEED);
-            rows(table) || failing(table)
-        }
-        PaneKind::Changes => {
-            let table = tables.get(changes::pane::FEED);
-            !changes::pane::files(table).is_empty() || failing(table)
-        }
+        PaneKind::Files => rows(tables.get(files::pane::FEED)),
+        PaneKind::Changes => !changes::pane::files(tables.get(changes::pane::FEED)).is_empty(),
         PaneKind::Code => rows(tables.get(OPEN_FILES)),
         PaneKind::Web => {
-            let table = tables.get(web::pane::FEED);
-            web::pane::page_row(table, web::pane::FEED).is_some() || failing(table)
+            web::pane::page_row(tables.get(web::pane::FEED), web::pane::FEED).is_some()
         }
         PaneKind::Remote => remote::pane::has(hub),
         PaneKind::Report => thread.and_then(report::pane::newest).is_some(),
@@ -54,17 +63,85 @@ fn has(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
 
 /// The kinds with something to show in `window`.
 pub fn kinds(hub: &Hub, window: WindowId) -> Vec<PaneKind> {
-    // A kind the person always opens has its pane to show, whatever is in it.
-    let words = hub.model.settings.opens();
-    let always = |kind: &PaneKind| matches!(words.get(kind), Some(Opens::Always(_)));
     let all = PaneKind::ALL.iter().copied();
-    all.filter(|kind| always(kind) || has(hub, window, *kind))
-        .collect()
+    all.filter(|kind| one(hub, window, *kind)).collect()
+}
+
+/// Whether `kind` is one of [`kinds`].
+fn one(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    // A kind the person always opens has its pane to show, whatever is in it.
+    let always = matches!(
+        hub.model.settings.opens().get(&kind),
+        Some(Opens::Always(_))
+    );
+    always || has(hub, window, kind)
+}
+
+/// The one reason [`lacks`] gives, as a list of every panel says it.
+pub const LACKS: [&str; 1] = ["Needs the Mac app"];
+
+/// Why `kind` has nothing on a client whose host fills its panels: the host does not serve it
+/// ([`yd_core::reduce::state::Wire::served`]). None on an app that reads its own.
+pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
+    let served = hub.model.wire.served.as_ref()?;
+    (!served.contains(&kind)).then_some(LACKS[0])
+}
+
+/// Whether a list of every panel shows `kind` as one with something in it: [`kinds`] has it,
+/// and a kind a far client [`lacks`] has rows of its own, not only a pane to open.
+pub fn shows(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
+    let tables = &hub.model.tables;
+    // A cell with no picture seats no pane by itself, but it is something the list can open.
+    let thread = yd_ui::shown::thread(hub, window);
+    if kind == PaneKind::IPython && thread.is_some_and(|t| t.transcript.cells().next().is_some()) {
+        return true;
+    }
+    let fed = |feed| rows(tables.get(feed));
+    let fed = match kind {
+        PaneKind::Logs => fed(crate::logs::pane::FEED),
+        PaneKind::Containers => fed(crate::containers::pane::FEED),
+        PaneKind::Daemons => fed(crate::daemons::pane::FEED),
+        PaneKind::Vms => fed(crate::vms::pane::FEED),
+        PaneKind::Assets => fed(crate::assets::pane::FEED),
+        PaneKind::Design => fed(crate::design::pane::FEED),
+        PaneKind::LanguageServers => fed(crate::lsp::pane::FEED),
+        PaneKind::Plugins => fed(crate::script_pane::pane::library::FEED),
+        PaneKind::Hosts => fed(crate::hosts::pane::FEED),
+        PaneKind::Debugger | PaneKind::PluginKit | PaneKind::Script => false,
+        _ => true,
+    };
+    fed && one(hub, window, kind)
+}
+
+/// One line about `kind` in `window`: what its pane's bar says at the right, "2 files · +54 −1".
+/// None when the pane has nothing to say.
+pub fn line(hub: &Hub, window: WindowId, kind: PaneKind) -> Option<String> {
+    let grid = &hub.model.grid;
+    let held = |pane: &&yd_core::grid::windows::Pane| {
+        pane.kind == kind && pane.thing.is_none() && grid.home_of(pane.id) == Some(window)
+    };
+    let pane = grid.panes.iter().find(held).map(|pane| pane.id);
+    let context = yd_ui::pane::PaneCx {
+        hub,
+        // A kind with no pane yet reads the tables alone: no pane's state is kept under this one.
+        pane: pane.unwrap_or(yd_ui::pane::SCENE_PANE),
+        focused: false,
+        edits: None,
+    };
+    let tabs = yd_ui::grid_view::view::tabs_of(&context, kind);
+    let said = tabs.active().map(|tab| tab.meta.trim().to_owned());
+    said.filter(|said| !said.is_empty())
+}
+
+/// [`told`], then a narrow window is filled again if what was told took its fill.
+pub fn tell(win: &mut Win, tx: &mut Tx) -> bool {
+    let told = told(win, tx);
+    yd_ui::grid_view::view::narrow::keep(win) || told
 }
 
 /// Tells the grid the session this window shows and its kinds when either changed, so its
 /// panes rest and come back; true when it was told. The window's poll calls it.
-pub fn tell(win: &mut Win, tx: &mut Tx) -> bool {
+fn told(win: &mut Win, tx: &mut Tx) -> bool {
     let window = win.window;
     let (kinds, thread) = {
         let Ok(hub) = win.hub.try_borrow() else {

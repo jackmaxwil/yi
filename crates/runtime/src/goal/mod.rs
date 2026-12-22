@@ -194,7 +194,7 @@ impl Checker {
         let profile = run.is_none().then(|| self.profile(cwd));
         let profile = profile.transpose()?.flatten();
         let lease = (profile.as_ref().and(self.broker.as_ref()))
-            .and_then(|broker| broker.egress_lease(self.wall.clone()).ok());
+            .and_then(|broker| broker.egress_lease(self.wall.clone(), script).ok());
         let (program, args) = match (run, profile) {
             (Some(run), _) => (sh.to_owned(), vec!["-c".to_owned(), run]),
             (None, Some(sandbox)) => sandbox.wrap(sh, &["-c", script]),
@@ -1093,10 +1093,10 @@ mod checker_tests {
         };
         let work = std::path::Path::new("/work");
         let launched = checker(launch.clone().launched()?).shell("sh", "cargo test", work)?;
-        assert_ne!(
+        assert_eq!(
             launched.command.get_program(),
             "sh",
-            "the check ran on the host"
+            "yolo runs the check on the host"
         );
         let model = checker(launch).shell("sh", "cargo test", work)?;
         assert_eq!(

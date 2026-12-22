@@ -520,7 +520,7 @@ fn a_browser_page_lives_on_while_its_pane_is_out_of_sight() -> Check {
         let state = hub.panes.get::<yd_panes::web::pane::State>(Some(web));
         state.ok_or("the pane keeps no screen")?.screen.clone()
     };
-    screen.push_png(FRAME)?;
+    screen.push_picture(FRAME)?;
     rest(&mut runtime);
     let terminal = pane_of(&runtime, PaneKind::Terminal)?;
     let place = Place::Shelf;
@@ -692,7 +692,7 @@ fn a_typed_address_opens_a_pushed_frame_is_drawn_and_a_press_reaches_the_page() 
         let state = hub.panes.get::<yd_panes::web::pane::State>(Some(web));
         state.ok_or("the pane keeps no screen")?.screen.clone()
     };
-    let pushed = std::thread::spawn(move || screen.push_png(FRAME));
+    let pushed = std::thread::spawn(move || screen.push_picture(FRAME));
     pushed.join().map_err(|_| "the pushing thread died")??;
     rest(&mut runtime);
     let surface = format!("{key}.page");

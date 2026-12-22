@@ -15,7 +15,7 @@ use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{CallId, ToolCall};
 use yd_core::tokens::Tokens;
 use yd_ui::code::view::Look;
-use yd_ui::grid_view::view::show_pane;
+use yd_ui::grid_view::view::{narrow, show_pane};
 use yd_ui::kit::bars::{header, lead};
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::states::status::{self, Status};
@@ -50,7 +50,7 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::long_cell,
         },
     ],
-    commands: &[],
+    commands: &[crate::starts::RUN_CODE_COMMAND],
     settings: &[],
     tabs: None,
     on_tab: None,
@@ -162,6 +162,7 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
     }
     let book = pane.state::<Notebook>();
     let look = Look::of(tokens);
+    let window = pane.hub.model.grid.window_of(pane.pane);
     let drawn = cell::Drawn {
         key,
         pane: pane.pane,
@@ -173,6 +174,7 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
             .state::<crate::live_page::Page>()
             .map(|page| &page.screen),
         stamp: yd_ui::theme::look::stamp(tokens),
+        narrow: window.is_some_and(|window| narrow::of(pane.hub, window).is_some()),
     };
     let left_out = cells.len().saturating_sub(MAX_CELLS);
     let notice = (left_out > 0).then(|| {

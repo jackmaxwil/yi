@@ -67,10 +67,7 @@ pub fn init() -> Win {
         let layout = yd_ui::grid_view::picker::SETTINGS.iter().cloned();
         hub.model.settings.rows.extend(layout);
         hub.model.settings.rows.push(start::SOCKET);
-        hub.model
-            .settings
-            .rows
-            .push(yd_core::settings::store::PROJECTS_ROW);
+        yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model
             .settings
             .rows
@@ -132,7 +129,7 @@ pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: 
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .preserve_focus_on_press(true)
-        .on_paste(paste)
+        .on_paste(yd_ui::term::view::paste)
         .on_drop_files(dropped)
         .accepts_files(Path::is_dir)
         .on_secondary_press_local(context::press)
@@ -203,6 +200,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let drained = drain(win);
     let shown = yd_ui::shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
+    let orbed = yd_panes::chat::orb::tick(win, tx);
     let told = notify::poll(win);
     let hover = yd_ui::code::state::tick(win, tx);
     let followed = yd_panes::lsp::marks::follow(win, tx);
@@ -221,8 +219,11 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let bound = yd_panes::settings::pane::bind::follow(win);
     seen::poll(win);
     start::keep(win);
+    if win.window == MAIN {
+        start::share(win, tx);
+    }
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
-    let heard = heard || pointed || edited;
+    let heard = heard || pointed || edited || orbed;
     heard || themed || scripted || bound || asked || watched
 }
 
@@ -250,11 +251,6 @@ fn dropped(win: &mut Win, paths: &[PathBuf], tx: &mut Tx) {
     if let Some(folder) = paths.first().and_then(|path| path.to_str()) {
         new_chat::pick(win, tx, folder.to_owned());
     }
-}
-
-/// Rune hands a paste only to the root; the terminal with the keyboard takes it.
-fn paste(win: &mut Win, text: &str, tx: &mut Tx) {
-    yd_ui::term::view::paste(win, text, tx);
 }
 
 /// Keys nothing focused took: Esc closes the bell's panel, else leaves New chat; then the
@@ -301,7 +297,11 @@ pub fn main(native: bool, hub: &Hub) -> App<Win> {
     let app = notify::install(app(), hub);
     // The owner, 2026-12-07: closing the last window leaves the app, its agents and its status
     // item running; the item, the Dock or ⌘Q brings it back or ends it.
-    let app = if native { app.keep_running() } else { app };
+    let app = match native {
+        true => app.keep_running(),
+        // A headless run has no system menu to draw: its picture shows a pop-up in the window.
+        false => yd_ui::menu::popup::install(app),
+    };
     let handle = app.handle();
     app.on_ready(move |window| {
         let (window, app) = (window.clone(), handle.clone());

@@ -136,7 +136,7 @@ fn search_box(tokens: &Tokens, hub: &Hub) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(key_hint(tokens, &keycap))
+        .children(key_hint(tokens, &keycap))
 }
 
 fn bell(tokens: &Tokens, count: usize) -> El {

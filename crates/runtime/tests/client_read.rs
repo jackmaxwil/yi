@@ -80,6 +80,8 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
     std::fs::create_dir_all(ws.join("secret"))?;
     std::fs::write(ws.join("notes.txt"), "notes\n")?;
     std::fs::write(ws.join("secret/key.txt"), "hunter2\n")?;
+    std::fs::create_dir_all(root.join("home/.yi"))?;
+    std::fs::write(root.join("home/.yi/daemon.worker.log"), "one\n")?;
     let parent = wired(&root, Wall::default(), None);
     let reader = Wall {
         deny_write: vec![ws.clone()],
@@ -111,6 +113,29 @@ async fn every_role_reads_through_its_own_wall_or_refuses_by_name() -> TestResul
             assert_eq!(secret?.text, "hunter2\n", "{role}");
             assert_eq!(listed.text, "secret/\nnotes.txt", "{role}");
         }
+        // The host's log, containers and services are a paired client's panes: its read opens
+        // them in every role, and the model's own read of them is refused by the same resolver.
+        for address in ["log://worker", "docker://containers", "service://yi"] {
+            client.at(address)?;
+            let own = client.resolver.fetch(&address.parse()?);
+            let refused = own.err().ok_or("the model's read was served")?.to_string();
+            assert!(
+                refused.contains("served to a paired client only"),
+                "{role}: {refused}"
+            );
+        }
+        // The Yi serving this read is a running daemon whether or not launchd started it.
+        let own = format!("{}\t0\tyi.serve", std::process::id());
+        let services = client.at("service://yi")?.text;
+        assert!(
+            services.lines().any(|line| line == own),
+            "{role}: {services}"
+        );
+        let log = client.at("log://worker")?.text;
+        assert_eq!(
+            log, "log worker · daemon.worker.log · 4 bytes\none\n",
+            "{role}"
+        );
     }
     Ok(())
 }
@@ -363,7 +388,7 @@ fn an_ask_rule_refuses_a_client_read_and_the_models_read_still_asks() -> TestRes
     });
     let rule = ConfigRule::new("read", "*.env", ConfigRuleAction::Ask)?;
     let (events, _events) = tokio::sync::broadcast::channel(8);
-    let mode = yi_runtime::PermissionMode::Auto;
+    let mode = yi_runtime::PermissionMode::Ask;
     let broker = PermissionBroker::new(mode, ws.to_path_buf(), vec![rule], Some(asker), events);
     let resolver = Resolver::new(ws.to_path_buf(), Wall::default());
     let asked_for = json!({ "address": "local://.env" });
@@ -375,7 +400,8 @@ fn an_ask_rule_refuses_a_client_read_and_the_models_read_still_asks() -> TestRes
     );
     assert_eq!(asked.load(Ordering::SeqCst), 0, "the client read asked");
     let args = serde_json::Map::from_iter([("path".to_owned(), Value::from(".env"))]);
-    let model = broker.decide_call("read", yi_tools::ToolKind::Read, false, "c1", &args, None);
+    let model =
+        broker.decide_client_call("read", yi_tools::ToolKind::Read, false, "c1", &args, None);
     assert_eq!(
         asked.load(Ordering::SeqCst),
         1,

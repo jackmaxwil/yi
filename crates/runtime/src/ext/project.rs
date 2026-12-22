@@ -171,6 +171,7 @@ pub struct ProjectResources {
     budget: yi_context::Bytes,
     catalog: yi_context::Bytes,
     global_skills: Vec<String>,
+    source: Option<String>,
     skills: Catalogs,
 }
 
@@ -189,6 +190,7 @@ impl ProjectResources {
             budget: yi_context::SourceBudgets::default().project_instructions,
             catalog: yi_context::SourceBudgets::default().skills_meta,
             global_skills: Vec::new(),
+            source: None,
             skills: Catalogs::Listed,
         }
     }
@@ -207,6 +209,12 @@ impl ProjectResources {
 
     pub fn with_global_skills(mut self, names: Vec<String>) -> Self {
         self.global_skills = names;
+        self
+    }
+
+    #[must_use]
+    pub fn with_source(mut self, line: Option<String>) -> Self {
+        self.source = line;
         self
     }
 
@@ -273,6 +281,12 @@ impl ProjectResources {
             out.push(Effect::AttachFragment {
                 slot: Slot::new(Rank::Catalog, "skills"),
                 text: catalog.text,
+            });
+        }
+        if let Some(line) = &self.source {
+            out.push(Effect::AttachFragment {
+                slot: Slot::new(Rank::Catalog, "source"),
+                text: line.clone(),
             });
         }
         if project.is_empty() {

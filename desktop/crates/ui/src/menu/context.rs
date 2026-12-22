@@ -14,7 +14,8 @@ use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, ASK, ASKS, ATTACH, ENDS, FOOTER, Hint, Icon as Named, Item, TOP, items, turn_of,
+    self, ASK, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE,
+    SELECTION, TOP, items, turn_of,
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
@@ -36,6 +37,7 @@ use crate::menu::command_box::{self, Ran, borrow, table};
 use crate::overlay::{boxes, pick};
 use crate::pane::{Scene, Stage};
 use crate::shown;
+use crate::term::view as term;
 use crate::theme::look::{BODY, CODE, LABEL, META, colour};
 use crate::theme::scale::{
     HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU,
@@ -111,6 +113,7 @@ pub fn pane_thing(key: &str) -> Option<Thing> {
         label: kind.title().to_owned(),
         address: Address::new(Kind::Pane, pane.0.to_string()).ok()?,
         excerpt: None,
+        image: None,
     })
 }
 
@@ -191,9 +194,13 @@ fn pinned(hub: &Hub, thing: &Thing) -> bool {
 
 /// The words at an item's right: its key, its own words, or the turn that wrote the thing.
 fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
+    // A finger's theme has no keys to press: a phone shows no chord, only a submenu's `›`.
+    let touch = crate::theme::scale::touch(&hub.model.tokens);
     match item.hint {
         Hint::None => None,
+        Hint::Said(words) if touch && words != "›" => None,
         Hint::Said(words) => Some(words.to_owned()),
+        Hint::Key if touch => None,
         Hint::Key => table(hub).find(item.command)?.key.map(keycap),
         Hint::Chosen => {
             let grid = &hub.model.grid;
@@ -224,6 +231,19 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId, words: Option<&str>) {
     let Some(Open { at, thing, .. }) = open else {
         return;
     };
+    if let Some(pane) = shell(&thing).filter(|_| [COPY_SELECTION, PASTE].contains(&command)) {
+        let copied = win
+            .hub
+            .try_borrow()
+            .ok()
+            .and_then(|hub| term::selected(&hub, pane));
+        match copied {
+            Some(text) if command == COPY_SELECTION => tx.copy(text),
+            None if command == COPY_SELECTION => {}
+            _ => term::paste_into(win, pane, tx),
+        }
+        return;
+    }
     if command == ATTACH {
         let thing = match win.hub.try_borrow() {
             Ok(hub) => crate::overlay::pick::filled(&hub, thing),
@@ -248,6 +268,23 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId, words: Option<&str>) {
     if let Some(menus) = hub.panes.get_mut::<Menus>(None) {
         menus.0.insert(window, Open { at, thing, said });
     }
+}
+
+/// The pane a menu on a pane is about: a shell's when it shows one.
+fn shell(thing: &Thing) -> Option<PaneId> {
+    (thing.kind() == Kind::Pane).then_some(())?;
+    thing.address.id().parse().ok().map(PaneId)
+}
+
+/// Copy and Paste on a shell, ahead of every other row: Copy only while text is selected.
+fn edits(hub: &Hub, open: &Open) -> Vec<&'static Item> {
+    let shows = |pane: &PaneId| term::shown_shell(hub, *pane).is_some();
+    let Some(pane) = shell(&open.thing).filter(shows) else {
+        return Vec::new();
+    };
+    let selected = term::selected(hub, pane).is_some();
+    let offered = |item: &&Item| item.command != COPY_SELECTION || selected;
+    SELECTION.iter().filter(offered).collect()
 }
 
 /// The kind's own rows the menu offers for the thing it is open on.
@@ -291,7 +328,7 @@ fn icon(named: Named) -> &'static Icon {
     }
 }
 
-static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
+pub static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
 
 static RELOAD: Icon = line_icon!(
     "reload",
@@ -423,8 +460,13 @@ impl Drawn<'_> {
         )
         .on_background_press_tx(|_: &mut Win, _: &mut Tx| {})
         .child(self.head())
-        .child(self.asks())
-        .children(TOP.iter().map(|item| self.item(item)));
+        .child(self.asks());
+        let edits = edits(self.hub, self.open);
+        if !edits.is_empty() {
+            card = card.children(edits.into_iter().map(|item| self.item(item)));
+            card = card.child(self.rule());
+        }
+        card = card.children(TOP.iter().map(|item| self.item(item)));
         if !middle.is_empty() {
             card = card.child(self.rule());
             card = card.children(middle.into_iter().map(|item| self.item(item)));
@@ -442,9 +484,11 @@ impl Drawn<'_> {
                 .pt(4.0)
                 .child(line.wrap())
         });
+        // The footer names ⌥ and a system menu, which a phone has neither of.
+        let keys = !crate::theme::scale::touch(tokens);
         let footer = text(FOOTER).font(META).color(colour(tokens.faint)).wrap();
-        card.children(said)
-            .child(col().w_full().px(8.0).pt(4.0).pb(3.0).child(footer))
+        let footer = keys.then(|| col().w_full().px(8.0).pt(4.0).pb(3.0).child(footer));
+        card.children(said).children(footer)
     }
 }
 
@@ -517,6 +561,7 @@ fn mockup(hub: &mut Hub) {
         label: format!("rate_limit.rs:{}", LINE.1.trim_start_matches('L')),
         address: address.part(LINE.1),
         excerpt: None,
+        image: None,
     };
     open_in(hub, WindowId(0), [372.0, 318.0], thing);
 }

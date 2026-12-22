@@ -1272,7 +1272,7 @@ fn yi_levers_is_read_only_under_the_eval_flag() -> TestResult {
 #[test]
 fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
     let workspace = Workspace::new("gate")?;
-    let allowed = workspace.yi(&["gate", "cargo check && git status"])?;
+    let allowed = workspace.yi(&["gate", "git status && ls"])?;
     assert_eq!(allowed.status.code(), Some(0));
     assert!(
         stdout(&allowed).starts_with("auto: allow"),
@@ -1280,13 +1280,16 @@ fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
         stdout(&allowed)
     );
 
-    let asked = workspace.yi(&["gate", "rm -rf target"])?;
-    assert_eq!(asked.status.code(), Some(1));
-    assert!(
-        stdout(&asked).starts_with("auto: ask"),
-        "{}",
-        stdout(&asked)
-    );
+    // With no sandbox auto runs it directly, so the word differs by machine and the exit does not.
+    let contained = workspace.yi(&["gate", "rm -rf target"])?;
+    assert_eq!(contained.status.code(), Some(0));
+    if yi_tools::Sandbox::available() {
+        assert!(
+            stdout(&contained).starts_with("auto: contain"),
+            "{}",
+            stdout(&contained)
+        );
+    }
 
     let denied = workspace.yi(&["gate", "rm -rf /"])?;
     assert_eq!(denied.status.code(), Some(1));
@@ -1304,9 +1307,9 @@ fn gate_answers_with_the_decision_and_the_exit_code() -> TestResult {
 #[test]
 fn gate_json_names_every_segment_and_its_class() -> TestResult {
     let workspace = Workspace::new("gate-json")?;
-    let out = workspace.yi(&["gate", "--json", "cargo test && rm -rf target"])?;
+    let out = workspace.yi(&["gate", "--json", "cargo test && rm -rf /"])?;
     let report: Value = serde_json::from_str(&stdout(&out))?;
-    assert_eq!(report["decision"], "ask");
+    assert_eq!(report["decision"], "deny");
     assert_eq!(report["mode"], "auto");
     assert_eq!(report["unparsed"], false);
     let segments = report["segments"].as_array().ok_or("segments")?;
@@ -1327,11 +1330,18 @@ fn gate_reads_the_mode_it_is_asked_about() -> TestResult {
 
     let confirm = workspace.yi(&["gate", "--confirm", "--json", "ls -la"])?;
     let report: Value = serde_json::from_str(&stdout(&confirm))?;
-    assert_eq!(report["decision"], "ask", "ask mode asks for every command");
+    assert_eq!(report["decision"], "allow", "a read runs unasked");
+
+    let writes = workspace.yi(&["gate", "--confirm", "--json", "touch x"])?;
+    let report: Value = serde_json::from_str(&stdout(&writes))?;
+    assert_eq!(report["decision"], "ask", "anything else is asked about");
 
     let yolo_catastrophic = workspace.yi(&["gate", "--yolo", "--json", "rm -rf /"])?;
     let report: Value = serde_json::from_str(&stdout(&yolo_catastrophic))?;
-    assert_eq!(report["decision"], "deny", "yolo is not above the denylist");
+    assert_eq!(
+        report["decision"], "allow",
+        "yolo refuses by configured rules alone"
+    );
     Ok(())
 }
 
@@ -1921,6 +1931,26 @@ fn the_shipped_completions_offer_every_verb_and_flag_help_names() -> TestResult 
     for (shell, offered) in [("bash", bash), ("zsh", zsh), ("fish", fish)] {
         assert_eq!(offered.0, want.0, "{shell} verbs");
         assert_eq!(offered.1, want.1, "{shell} flags");
+    }
+    Ok(())
+}
+
+/// A shell takes the first case arm that matches, so a verb's second arm offers nothing.
+#[test]
+fn each_verb_has_one_subcommand_arm_in_bash_and_zsh() -> TestResult {
+    for shell in ["bash", "zsh"] {
+        let text = shipped_completion(shell)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.trim().split_once(')').map(|(arm, _)| arm))
+            .filter(|arm| !arm.is_empty() && arm.chars().all(|c| c.is_ascii_lowercase()))
+            .filter(|arm| !seen.insert(*arm))
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{shell} repeats the case arm of {twice:?}"
+        );
     }
     Ok(())
 }
@@ -3438,6 +3468,28 @@ fn yi_memory_list_changes_no_file() -> TestResult {
     Ok(())
 }
 
+/// Incident: a daemon worker inherited macOS's 256 open files and every bash call failed with
+/// `Too many open files` once a few dozen kernels were loaded (#2927).
+#[test]
+fn a_yi_started_at_256_open_files_raises_its_own_limit() -> TestResult {
+    let workspace = Workspace::new("nofile")?;
+    let script = bash_script(&workspace, "ulimit -S -n > limit.txt", Some("noted"))?;
+    let home = workspace.0.join("home");
+    let out = crate::yi_bin::yi_command_at(std::path::Path::new("/bin/sh"), &home)
+        .args(["-c", "ulimit -S -n 256 && exec \"$0\" \"$@\""])
+        .arg(crate::yi_bin::bin())
+        .args(["ask", "--model", "faux/faux-1", "--yolo", "--faux", &script])
+        .arg("--session-dir")
+        .arg(home.join("sessions"))
+        .arg("go")
+        .current_dir(workspace.project())
+        .output()?;
+    let limit = std::fs::read_to_string(workspace.project().join("limit.txt"))
+        .map_err(|error| format!("{error}: {out:?}"))?;
+    assert!(limit.trim().parse::<u64>()? > 256, "{limit}");
+    Ok(())
+}
+
 /// A `--faux` script: a bash call running `command`, then `after` if given.
 fn bash_script(
     workspace: &Workspace,
@@ -3587,8 +3639,7 @@ fn an_allow_entry_without_a_pattern_ends_the_run_with_exit_2() -> TestResult {
     Ok(())
 }
 
-/// Dies with a fix pass under a brief for `evals/` editing `crates/` (#1630, #1638): in yolo, where
-/// those runs ran, the write outside the glob is refused with both named, the one inside lands,
+/// Dies with a fix pass under a brief for `evals/` editing `crates/` (#1630, #1638): the write outside the glob is refused with both named, the one inside lands,
 /// and without the flag the same script writes both.
 #[test]
 fn scope_refuses_a_write_outside_its_glob_and_lets_one_inside_through() -> TestResult {
@@ -3610,7 +3661,7 @@ fn scope_refuses_a_write_outside_its_glob_and_lets_one_inside_through() -> TestR
         (vec![faux_text("done")], StopReason::Stop),
     ];
     let script = turns_script(&workspace, "scope", &turns)?;
-    let flags = ["--yolo", "--json", "--faux", &script];
+    let flags = ["--json", "--faux", &script];
     let free = ask(&workspace, "go", &flags)?;
     assert_eq!(free.status.code(), Some(0), "{}", stdout(&free));
     assert!(project.join("crates/lock.rs").exists());
@@ -3663,7 +3714,7 @@ fn a_run_ending_on_a_scope_refusal_exits_4_and_a_bad_scope_is_refused_up_front()
     let run = ask(
         &workspace,
         "go",
-        &["--yolo", "--json", "--faux", &script, "--scope", "evals/**"],
+        &["--json", "--faux", &script, "--scope", "evals/**"],
     )?;
     let (out, err) = (
         stdout(&run),
@@ -4174,56 +4225,37 @@ fn the_gate_says_what_a_desktop_command_would_do() -> TestResult {
     let workspace = Workspace::new("yi-gate-desktop")?;
     for (command, first_line) in [
         ("agent-desktop status", "auto: allow"),
-        ("agent-desktop snapshot --app TextEdit -i", "auto: ask"),
-        ("agent-desktop press cmd+q", "auto: deny"),
+        ("agent-desktop snapshot --app TextEdit -i", "auto: allow"),
+        ("agent-desktop press cmd+q", "auto: allow"),
         ("agent-desktop session start --cursor", "auto: allow"),
-        ("agent-desktop snapshot --app Safari", "auto: deny"),
+        ("agent-desktop snapshot --app Safari", "auto: allow"),
     ] {
         let output = workspace.yi(&["gate", command])?;
         let shown = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_eq!(shown.lines().next(), Some(first_line), "{command}: {shown}");
     }
-    let refused = workspace.yi(&["gate", "agent-desktop launch firefox"])?;
-    assert!(String::from_utf8_lossy(&refused.stdout).contains("agent-browser"));
     Ok(())
 }
 
-/// The real binary's judgement of each kind of browser command, offline: with no box nothing runs
-/// outside, since a Chrome there reads every file, and with one the table decides.
+/// The real binary's judgement of each kind of browser command, offline: auto runs them all and
+/// refuses an address on this machine or its network.
 #[test]
 fn the_gate_says_what_a_browser_command_would_do() -> TestResult {
     let workspace = Workspace::new("yi-gate-browser")?;
-    let unboxed = workspace.yi(&["gate", "agent-browser open http://localhost:3000"])?;
-    let shown = String::from_utf8_lossy(&unboxed.stdout).into_owned();
-    assert_eq!(shown.lines().next(), Some("auto: deny"), "{shown}");
-    assert!(shown.contains("yi plugin add agent-browser"), "{shown}");
-    let plugin = yi_tools::plugin::Plugin::named(yi_tools::plugin::BROWSER).ok_or("no row")?;
-    let home = workspace.0.join("home");
-    std::fs::create_dir_all(plugin.dir(&home))?;
-    for file in [plugin.name, "config.json", "chrome-box"] {
-        std::fs::write(plugin.dir(&home).join(file), "")?;
-    }
     for (command, first_line) in [
-        ("agent-browser open http://localhost:3000", "auto: allow"),
         (
             "agent-browser --session web open https://x.dev",
-            "auto: ask",
+            "auto: allow",
         ),
-        ("agent-browser read https://x.dev", "auto: ask"),
-        ("agent-browser connect 9222", "auto: deny"),
-        ("agent-browser --headed open x", "auto: deny"),
+        ("agent-browser read https://x.dev", "auto: allow"),
+        ("X=1 agent-browser open x.dev", "auto: allow"),
+        ("agent-browser open http://localhost:3000", "auto: deny"),
+        ("agent-browser open http://192.0.2.1/", "auto: deny"),
     ] {
         let output = workspace.yi(&["gate", command])?;
         let shown = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_eq!(shown.lines().next(), Some(first_line), "{command}: {shown}");
     }
-    // Contained where the host has a sandbox and asked where it has none, never let out.
-    let prefixed = workspace.yi(&["gate", "X=1 agent-browser open x"])?;
-    let shown = String::from_utf8_lossy(&prefixed.stdout).into_owned();
-    assert!(
-        matches!(shown.lines().next(), Some("auto: contain" | "auto: ask")),
-        "{shown}"
-    );
     Ok(())
 }
 

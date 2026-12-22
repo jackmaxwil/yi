@@ -259,6 +259,119 @@ pub(crate) fn new_session(
     )?;
     session_id_from(&new)
 }
+/// A dynamic provider's model list must not hold the worker's request loop: the new session and
+/// the session list answer while that lookup is still in flight.
+/// Dies with a phone's New chat unable to show the host's folders: it has no session yet, so a
+/// session-scoped read cannot list them, and a daemon that routes `_yi/folders` to a worker fails.
+#[test]
+fn a_client_with_no_session_lists_the_hosts_home_and_any_folder_by_path() -> TestResult {
+    let dir = Scratch::new("yi-folders")?;
+    let home = dir.home()?;
+    for folder in ["src/b", "src/A", "src/.git", "src/Écoles"] {
+        std::fs::create_dir_all(home.join(folder))?;
+    }
+    std::fs::write(home.join("src/notes.txt"), "a file is not a folder")?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &[])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let homed = client.request("h", "_yi/folders", json!({}))?;
+    assert_eq!(
+        homed["result"]["path"],
+        home.display().to_string(),
+        "{homed}"
+    );
+    let names = homed["result"]["folders"].as_array().ok_or("no folders")?;
+    assert!(names.contains(&json!("src")), "{homed}");
+    let src = home.join("src").display().to_string();
+    let listed = client.request("s", "_yi/folders", json!({"path": src}))?;
+    assert_eq!(
+        listed["result"]["folders"],
+        json!(["A", "b", "Écoles"]),
+        "{listed}"
+    );
+    let relative = client.request("r", "_yi/folders", json!({"path": "src"}))?;
+    assert_eq!(
+        relative["error"]["message"], "src: a folder is named by its absolute path",
+        "{relative}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_hanging_model_list_does_not_hold_up_session_new_or_list() -> TestResult {
+    let dir = Scratch::new("yi-startup-discovery")?;
+    let home = dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let request = crate::loopback::read_request(&mut reader);
+        assert!(request.starts_with("GET /v1/models "), "{request}");
+        seen_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        let body = r#"{"data":[{"id":"m1","object":"model","limit":{"context":64000,"output":16000},"reasoning":true,"capabilities":{"image_input":true}}]}"#;
+        stream
+            .write_all(crate::loopback::reply("200 OK", "application/json", body).as_bytes())
+            .unwrap();
+    });
+    let provider = json!({"baseUrl": format!("http://127.0.0.1:{port}/v1"),
+        "apiKey": "slow", "models": []});
+    std::fs::write(
+        home.join(".yi/config.json"),
+        json!({"kernel": {"prewarm": false}, "model": "slow/m1",
+            "providers": {"slow": provider}})
+        .to_string(),
+    )?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &[])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request(
+        "n",
+        "session/new",
+        json!({"cwd": root.display().to_string()}),
+    )?;
+    let session = session_id_from(&new)?;
+    assert!(new["result"].get("configOptions").is_none(), "{new}");
+    seen_rx.recv_timeout(Duration::from_secs(5))?;
+    let listed = client.request(
+        "l",
+        "session/list",
+        json!({"cwd": root.display().to_string()}),
+    )?;
+    assert!(
+        listed["result"]["sessions"]
+            .as_array()
+            .is_some_and(|sessions| sessions.iter().any(|row| row["sessionId"] == session)),
+        "{listed}"
+    );
+    release_tx.send(())?;
+    let frames = client.read_until(|frame| {
+        frame["params"]["sessionId"] == session
+            && frame["params"]["update"]["sessionUpdate"] == "_yi/config"
+    })?;
+    assert!(
+        frames
+            .last()
+            .is_some_and(|frame| frame["params"]["update"]["configOptions"]
+                .as_array()
+                .is_some_and(|options| options
+                    .iter()
+                    .any(|option| option["currentValue"] == "slow/m1"))),
+        "{frames:?}"
+    );
+    server.join().unwrap();
+    Ok(())
+}
 
 /// A user who edits `model` or `permissions.mode` and opens a new root must get the edit, not
 /// the values the daemon read at its own start; only a flag on the daemon's own command line wins.
@@ -904,6 +1017,44 @@ fn a_pin_survives_a_daemon_restart() -> TestResult {
     outcome
 }
 
+/// `/pin` as a slash line flips the pin the daemon lists, and with a `cwd` pins a session the
+/// daemon never served, which is how the solo terminal pins.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn slash_pin_flips_a_pin_even_for_a_session_the_daemon_never_served() -> TestResult {
+    let dir = Scratch::new("yi-serve-slash-pin")?;
+    let (mut daemon, socket) = spawn_daemon(&dir)?;
+    let outcome = (|| -> TestResult {
+        let mut client = DaemonClient::connect(&socket)?;
+        client.request("1", "initialize", json!({"protocolVersion": 2}))?;
+        let solo = "01a25c8d-ca02-7465-a860-1df04253cef9";
+        let cwd = dir.display().to_string();
+        let mut seen = Vec::new();
+        for id in ["p1", "p2"] {
+            let params = json!({"sessionId": solo, "cwd": cwd, "line": "pin"});
+            let said = client.request(id, "_yi/slash", params)?;
+            let text = said["result"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let row = listed_row(&mut client, solo)?.ok_or("the pinned session is listed")?;
+            seen.push((text, row["_meta"]["yi"]["pinnedMs"].is_u64()));
+        }
+        let texts: Vec<(&str, bool)> = seen.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+        assert_eq!(
+            texts,
+            [
+                ("pinned: this session heads every session list", true),
+                ("unpinned", false)
+            ]
+        );
+        Ok(())
+    })();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    outcome
+}
+
 /// A worker that dies takes its unpinned rows with it and leaves the pinned one listed, so a
 /// later `_yi/seen` persists the ledger with the pin still in it.
 #[test]
@@ -986,20 +1137,13 @@ fn shutdown_stops_the_daemon_and_its_worker() -> TestResult {
     outcome
 }
 
-/// A request waiting in the mailbox of a session no process holds starts it: the daemon resumes
-/// it through the worker for its repository, with no client and no model turn asked for, and
-/// the session reads the letter.
-#[test]
-#[ignore = "tier-2 journey: `just journeys`"]
-fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult {
+/// A stopped session under `sessions` with a request waiting in its mailbox, sent ten minutes ago,
+/// which a daemon serving `sessions` starts with no client attached.
+pub(crate) fn mailed_session(sessions: &Path, repo: &Path) -> Result<String, Box<dyn Error>> {
     use yi_runtime::session_store::{JsonlRepo, SessionRepo, lock_session};
     use yi_types::mail::{Envelope, Hops, Kind, MailId};
-    let dir = Scratch::new("yi-serve-mail-start")?;
-    let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo)?;
-    let sessions = dir.join("sessions");
     let id = {
-        let mut store = JsonlRepo::new(sessions.clone(), repo.display().to_string());
+        let mut store = JsonlRepo::new(sessions.to_path_buf(), repo.display().to_string());
         let store = store.create(Default::default())?;
         lock_session(&store).set_name(Some("sleeper".to_owned()))?;
         lock_session(&store).metadata().id.clone()
@@ -1030,6 +1174,21 @@ fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult
     let channel = yi_runtime::schedule::channel::Channel::named(&channels, &address)?;
     channel.open(&address, None)?;
     channel.append(&request.id.0, long_ago, serde_json::to_value(&request)?)?;
+    Ok(id)
+}
+
+/// A request waiting in the mailbox of a session no process holds starts it: the daemon resumes
+/// it through the worker for its repository, with no client and no model turn asked for, and
+/// the session reads the letter.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn a_request_in_a_stopped_sessions_mailbox_starts_it_and_is_read() -> TestResult {
+    let dir = Scratch::new("yi-serve-mail-start")?;
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let sessions = dir.join("sessions");
+    let id = mailed_session(&sessions, &repo)?;
+    let channels = sessions.join("channels");
     let (mut daemon, socket) = spawn_daemon(&dir)?;
     let outcome = (|| -> TestResult {
         let meta = channels.join(format!("mail-{id}.json"));

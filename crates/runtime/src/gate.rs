@@ -3,8 +3,8 @@ use std::path::Path;
 use crate::permission::CallOutcome;
 use serde_json::{Value, json};
 use yi_permission::{
-    CatastrophicContext, Class, Decision, Parsed, PermissionMode, SessionRules, ToolCall,
-    canonical_command_identity, classify, decide, parse,
+    CatastrophicContext, Class, Decision, Parsed, PermissionMode, RecoverableBy, SessionRules,
+    ToolCall, canonical_command_identity, classify, decide, parse,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub struct Report {
     pub segments: Vec<Segment>,
     pub unparsed: bool,
     pub sandboxed: bool,
+    pub network: &'static str,
 }
 
 impl Report {
@@ -36,10 +37,18 @@ impl Report {
     /// Contained counts as running: the sandbox is what stands in for the
     /// question, and `explain` has already downgraded it where none exists.
     pub fn allowed(&self) -> bool {
-        matches!(
-            self.decision,
-            Decision::Allow { .. } | Decision::Contain { .. }
-        )
+        match self.mode {
+            PermissionMode::Auto => {
+                matches!(
+                    self.decision,
+                    Decision::Allow { .. } | Decision::Contain { .. }
+                )
+            }
+            PermissionMode::Ask | PermissionMode::Yolo => matches!(
+                self.decision,
+                Decision::Allow { .. } | Decision::Contain { .. }
+            ),
+        }
     }
 
     pub fn reason(&self) -> String {
@@ -50,7 +59,7 @@ impl Report {
         match decision {
             Decision::Allow { reason }
             | Decision::Contain { reason }
-            | Decision::Deny { reason } => reason.clone(),
+            | Decision::Deny { reason, .. } => reason.clone(),
             Decision::Ask { description, .. } => description.clone(),
         }
     }
@@ -59,9 +68,12 @@ impl Report {
         json!({
             "command": self.command,
             "mode": mode_label(self.mode),
+            "policy": policy_label(self.mode),
+            "image": image_label(),
             "decision": self.outcome(),
             "reason": self.reason(),
             "sandboxed": self.sandboxed,
+            "network": self.network,
             "unparsed": self.unparsed,
             "segments": self.segments.iter().map(|segment| json!({
                 "argv": segment.argv,
@@ -69,6 +81,22 @@ impl Report {
             })).collect::<Vec<Value>>(),
         })
     }
+}
+
+pub fn policy_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Ask => "approval=ask filesystem=contained network=off deny=configuration",
+        PermissionMode::Auto => {
+            "approval=never filesystem=contained-or-direct network=public deny=configuration"
+        }
+        PermissionMode::Yolo => {
+            "approval=never filesystem=unconfined network=open deny=configuration"
+        }
+    }
+}
+
+pub fn image_label() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
 pub(crate) const MODEL_REMEDIES: &str = "Split the command, keep the writes inside the working tree, or ask the user to approve this call.";
@@ -81,8 +109,12 @@ pub fn compile_ask(decision: Decision, attached: bool) -> Decision {
             reason: format!(
                 "Permission required but no interactive surface is available. {description} {MODEL_REMEDIES}"
             ),
+            recoverable_by: RecoverableBy::Operator,
+            remedy: "Ask the operator to approve this call or change the configured policy."
+                .to_owned(),
         },
-        other => other,
+        Decision::Allow { .. } | Decision::Contain { .. } | Decision::Deny { .. } => decision,
+        Decision::Ask { .. } => decision,
     }
 }
 
@@ -231,10 +263,11 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         Parsed::Unparsed => (Vec::new(), true),
     };
     let canonical = canonical_command_identity(command, &cwd.to_string_lossy());
+    let irreversible = bash_irreversible(command, cwd);
     let call = ToolCall {
         tool_name: "bash",
-        reads_only: false,
-        irreversible: bash_irreversible(command, cwd),
+        reads_only: !irreversible,
+        irreversible,
         in_workspace: false,
         rule_kind: yi_types::permission::RuleKind::Command,
         canonical: &canonical,
@@ -243,16 +276,20 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         command: Some(command),
     };
     let context = CatastrophicContext::detect(cwd);
-    let decision = match decide(&call, mode, &[], &SessionRules::new(), &[], &context) {
-        Decision::Contain { reason } if !yi_tools::Sandbox::available() => Decision::Ask {
-            title: format!("{} requires permission", call.tool_name),
-            description: format!("{reason}: {command}"),
-            reviewable: true,
+    let decision = decide(&call, mode, &[], &SessionRules::new(), &[], &context);
+    let decision = match (mode, decision) {
+        (PermissionMode::Auto, Decision::Ask { description, .. }) => Decision::Contain {
+            reason: description,
         },
-        other => other,
+        (PermissionMode::Auto, Decision::Contain { reason }) if !yi_tools::Sandbox::available() => {
+            Decision::Allow {
+                reason: format!("{reason}; no sandbox exists, auto ran it directly"),
+            }
+        }
+        (_, decision) => decision,
     };
     let sandboxed = match decision {
-        Decision::Contain { .. } => true,
+        Decision::Contain { .. } => yi_tools::Sandbox::available(),
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
                 && mode != PermissionMode::Yolo
@@ -267,6 +304,7 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         segments,
         unparsed,
         sandboxed,
+        network: yi_permission::network_policy(mode).as_str(),
     }
 }
 

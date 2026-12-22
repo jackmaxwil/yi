@@ -23,7 +23,7 @@ use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 const READY: Duration = Duration::from_secs(RESTORE_TIMEOUT.as_secs() + 30);
 /// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
 /// idle before its worker stops counting it as running, and some blockers end with no report.
-const RETRY: Duration = Duration::from_secs(2);
+pub(crate) const RETRY: Duration = Duration::from_secs(2);
 const RESTARTING: &str = "the server is restarting onto a new build; nothing was sent; retry";
 
 use yi_runtime::image::Stamp;
@@ -122,7 +122,7 @@ fn arm(sup: &mut Supervisor) {
 pub(crate) struct Served {
     pub(crate) listener: OwnedFd,
     accept: Option<tokio::task::JoinHandle<()>>,
-    next_client: Arc<AtomicU64>,
+    pub(crate) next_client: Arc<AtomicU64>,
     pub(crate) writer: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -145,7 +145,8 @@ impl Served {
         self.accept = Some(tokio::spawn(async move {
             while let Ok((stream, _addr)) = listener.accept().await {
                 let client = next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                super::spawn_client(stream, client, input.clone());
+                let (read, write) = stream.into_split();
+                super::spawn_client(read, write, client, super::Origin::Local, input.clone());
             }
         }));
         Ok(())
@@ -235,8 +236,8 @@ fn said(id: Value, text: String) -> String {
 }
 
 impl Supervisor {
-    /// `/update`, `/update status`, `/reload project` and `/reload all` are this server's own;
-    /// false hands the line to its session's worker, `/reload` of that one session included.
+    /// `/update`, `/update status`, `/reload project`, `/reload all` and `/pin` are this server's
+    /// own; false hands the line to its session's worker, `/reload` of that one session included.
     pub(crate) async fn app_slash(
         &mut self,
         client: ClientId,
@@ -262,6 +263,14 @@ impl Supervisor {
                 let _queued = self
                     .input
                     .send(Input::Upgrade(Trigger::Slash(client, id, accept)));
+            }
+            ["pin"] => {
+                let text = match self.set_pin(frame, None) {
+                    Ok(Some(_)) => "pinned: this session heads every session list",
+                    Ok(None) => "unpinned",
+                    Err(why) => why,
+                };
+                self.send_client(client, said(id, text.to_owned()));
             }
             ["reload"] => return false,
             ["update" | "reload", ..] => {
@@ -324,7 +333,10 @@ impl Supervisor {
             None => format!("{path} is still the file the server started from"),
         });
         let mut moved: Vec<String> = (self.swap.binaries.iter())
-            .map(|(root, binary)| format!("project {root} runs {}", binary.display()))
+            .map(|(root, binary)| match self.swap.trials.get(root) {
+                Some(trial) => format!("project {root} runs {}", trial.label()),
+                None => format!("project {root} runs {}", binary.display()),
+            })
             .collect();
         moved.sort_unstable();
         rows.extend(moved);
@@ -587,11 +599,11 @@ pub(crate) async fn restore(
 
 /// A file that cannot start, or cannot read the user's config, is refused before anything is
 /// retired.
-async fn probe(image: &Path) -> Result<(), String> {
+pub(crate) async fn probe(image: &Path) -> Result<String, String> {
     let path = image.to_path_buf();
     let answered = tokio::task::spawn_blocking(move || yi_runtime::image::version(&path)).await;
     let why = match answered {
-        Ok(Ok(_)) => return Ok(()),
+        Ok(Ok(version)) => return Ok(version),
         Ok(Err(why)) => why,
         Err(error) => error.to_string(),
     };
@@ -612,6 +624,7 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .arg("--socket")
         .arg(socket)
         .arg("--adopt")
+        .args(sup.options.relay.is_some().then_some("--relay"))
         .args(&sup.options.worker_args)
         .stdin(Stdio::from(listener))
         .stdout(Stdio::piped())
@@ -653,7 +666,8 @@ fn hold_ledger(sup: &mut Supervisor, served: &mut Served) {
 }
 
 fn resume_ledger(sup: &mut Supervisor, served: &mut Served) {
-    let (ledger, writer) = super::spawn_ledger_writer(super::ledger_path(&sup.options.socket));
+    let (ledger, writer) =
+        super::spawn_ledger_writer(super::daemon_ledger_path(&sup.options.socket));
     sup.ledger = ledger;
     served.writer = Some(writer);
     sup.persist();
@@ -681,9 +695,7 @@ async fn attempt(
     }
     let stamp = sup.swap.image.stale();
     if sup.swap.probed != stamp {
-        probe(sup.swap.image.path())
-            .await
-            .map_err(|why| (why, Then::Remember))?;
+        let _version = (probe(sup.swap.image.path()).await).map_err(|why| (why, Then::Remember))?;
         sup.swap.probed = stamp;
     }
     let ask = json!({"inventory": true, "acceptKernelLoss": accept});
@@ -725,6 +737,10 @@ async fn attempt(
         reaccept(sup, served, stop)?;
         return Err(refusal);
     }
+    let trials = std::mem::take(&mut sup.swap.trials);
+    sup.swap
+        .binaries
+        .retain(|root, _| !trials.contains_key(root));
     let record = DaemonHandover {
         roots: (answers.iter())
             .filter(|(_, frame)| frame.pointer("/result/prepared") == Some(&json!(true)))
@@ -1002,6 +1018,35 @@ mod tests {
             "{reply}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// Dies with `/pin` reaching the worker, which knows no pin, so a composer's `/pin` on Desktop
+    /// or the phone answers "unknown command" and no list ever shows the pin.
+    #[tokio::test]
+    async fn slash_pin_flips_the_pin_the_daemon_lists() -> Result<(), String> {
+        let mut sup = crate::daemon::tests::supervisor_with_rows();
+        let (sink, mut replies) = mpsc::channel(4);
+        sup.clients.insert(7, sink);
+        let mut said = Vec::new();
+        for id in [1, 2] {
+            let params = json!({"sessionId": "loose", "line": "pin"});
+            let frame =
+                json!({"jsonrpc": "2.0", "id": id, "method": "_yi/slash", "params": params});
+            sup.handle_client_line(7, frame).await;
+            let reply = replies.try_recv().map_err(|error| error.to_string())?;
+            let listed = crate::method::daemon_listed(&sup.sessions);
+            let row = listed.sessions.iter().find(|row| row.session_id == "loose");
+            said.push((
+                reply.contains("pinned: this session heads"),
+                row.and_then(|row| row.meta.yi.pinned_ms).is_some(),
+            ));
+        }
+        assert_eq!(
+            said,
+            [(true, true), (false, false)],
+            "pinned, then unpinned"
+        );
         Ok(())
     }
 }

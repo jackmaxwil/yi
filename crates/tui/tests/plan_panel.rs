@@ -2,8 +2,8 @@
 //! step in hand and the trouble on it, from one group to eight.
 use crate::common;
 use crate::plan_rows::{
-    DROP_WHY, DROPPED, OPTIONS, QUESTION, STEPS, asking, call, check_failed, grid, hung,
-    planned_call, refused,
+    DROP_WHY, DROPPED, OPTIONS, QUESTION, STEPS, asking, call, check_failed, grid, planned_call,
+    refused,
 };
 
 use std::error::Error;
@@ -453,27 +453,41 @@ fn a_refusal_shows_on_its_step_until_the_step_moves() -> TestResult {
     Ok(())
 }
 
-/// Dies with a dropped row struck and cut mid-sentence, the old look: an unfinished group lists
-/// it quietly with its reason whole.
+/// Dies with a dropped step on screen as a row, a count row or a bead: a list with five dropped
+/// beside its open group, and a group of nothing else, draws as the list without them.
 #[test]
-fn a_dropped_row_of_an_open_group_says_why() -> TestResult {
-    let mut items = fix(1, TodoStateName::Running)?;
-    let mut gone = row(DROPPED, TodoStateName::Abandoned)?;
-    gone.note = Some(Note::new(DROP_WHY)?);
-    items.push(gone);
-    let shown = panel(&list(vec![phase("Fix", items)?]), None, 120);
-    assert_eq!(
-        shown.get(1..),
-        Some(
-            &[format!(
-                "{}  Drive it live: run what changed, capture its text and a picture",
-                grid(&[(2, "–"), (4, "Dropped")], None, 0)
-            ),][..]
-        )
-        .map(|head| [head, &hung(DROP_WHY, 4, 120)[..]].concat())
-        .as_deref(),
-        "{shown:#?}"
-    );
+fn a_dropped_step_is_never_drawn() -> TestResult {
+    let gone = |n: usize| -> Result<Vec<Todo>, Box<dyn Error>> {
+        (0..n)
+            .map(|at| {
+                let mut gone = row(
+                    &format!("Close step {at} of the old list"),
+                    TodoStateName::Abandoned,
+                )?;
+                gone.note = Some(Note::new(DROP_WHY)?);
+                Ok(gone)
+            })
+            .collect()
+    };
+    let read = || phase("Read", fix(5, TodoStateName::Done)?);
+    let mut fix_with = fix(1, TodoStateName::Running)?;
+    fix_with.extend(gone(5)?);
+    let fix_with = || phase("Fix", fix_with.clone());
+    let fix_alone = || phase("Fix", fix(1, TodoStateName::Running)?);
+    let pairs = [
+        (
+            vec![fix_with()?, phase("Old", gone(2)?)?],
+            vec![fix_alone()?],
+        ),
+        (
+            vec![read()?, fix_with()?, phase("Old", gone(2)?)?],
+            vec![read()?, fix_alone()?],
+        ),
+    ];
+    for (with, without) in pairs {
+        let shown = panel(&list(with), None, 120);
+        assert_eq!(shown, panel(&list(without), None, 120), "{shown:#?}");
+    }
     Ok(())
 }
 

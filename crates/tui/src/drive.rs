@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event as CtEvent, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use yi_runtime::{AgentSession, SubagentHost};
 
 use crate::app::{App, Command, TuiOptions, UiEvent};
@@ -19,6 +21,7 @@ use crate::keymap::{KeyCodeValue, SingleKey, default_keymap};
 #[derive(Debug, Clone)]
 pub enum Step {
     Key(SingleKey),
+    Click(u16, u16),
     Type(String),
     Wait(u64),
     WaitIdle(u64),
@@ -60,6 +63,14 @@ pub fn parse_script(source: &str) -> Result<Vec<Step>, String> {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let step = match word {
             "key" => Step::Key(SingleKey::parse(rest).map_err(error)?),
+            "click" => {
+                let (x, y) = rest
+                    .split_once(' ')
+                    .ok_or_else(|| error("click needs <x> <y>".to_owned()))?;
+                let x = x.trim().parse().map_err(|e| error(format!("{e}")))?;
+                let y = y.trim().parse().map_err(|e| error(format!("{e}")))?;
+                Step::Click(x, y)
+            }
             "type" => Step::Type(rest.to_owned()),
             "wait" => Step::Wait(rest.parse().map_err(|e| error(format!("{e}")))?),
             "wait-idle" => Step::WaitIdle(rest.parse().map_err(|e| error(format!("{e}")))?),
@@ -592,6 +603,7 @@ pub fn run_headless(
     let start_notice = options.start_notice.take();
     let mut app = App::new(options, theme, keymap, usize::from(width));
     app.set_rows(usize::from(height));
+    app.mark_headless();
     if frozen {
         app.set_clock(crate::motion::Clock::Fixed(Instant::now()));
         session.provider().faux_time.freeze();
@@ -639,6 +651,23 @@ pub fn run_headless(
         match step {
             (Step::Key(key), _) => {
                 app.handle_event(&cmd_tx, CtEvent::Key(key_event(&key)));
+            }
+            (Step::Click(x, y), _) => {
+                for kind in [
+                    MouseEventKind::Moved,
+                    MouseEventKind::Down(MouseButton::Left),
+                    MouseEventKind::Up(MouseButton::Left),
+                ] {
+                    app.handle_event(
+                        &cmd_tx,
+                        CtEvent::Mouse(MouseEvent {
+                            kind,
+                            column: x,
+                            row: y,
+                            modifiers: KeyModifiers::NONE,
+                        }),
+                    );
+                }
             }
             (Step::Type(text), _) => {
                 for event in typed_events(&text) {

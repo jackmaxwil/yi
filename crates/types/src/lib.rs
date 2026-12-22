@@ -24,8 +24,12 @@ pub const SERVED_WORKER_VAR: &str = "YI_SERVED_WORKER";
 /// `disk`, `disk_size`), set by whoever starts yi, such as a test rig; model-run code never sees it.
 pub const HOST_SAMPLE_VAR: &str = "YI_HOST_SAMPLE";
 
+/// Milliseconds an idle session or kernel waits before a worker cleans it up, ten minutes when
+/// unset; set by whoever starts yi, such as a test rig that needs an unload now.
+pub const IDLE_UNLOAD_VAR: &str = "YI_IDLE_UNLOAD_MS";
+
 /// Variables meant for the one process Yi set them on: every child Yi builds drops them.
-pub const HOST_ONLY_VARS: [&str; 2] = [SERVED_WORKER_VAR, HOST_SAMPLE_VAR];
+pub const HOST_ONLY_VARS: [&str; 3] = [SERVED_WORKER_VAR, HOST_SAMPLE_VAR, IDLE_UNLOAD_VAR];
 
 /// What a process running code the model wrote never inherits: provider keys and host-only marks.
 pub fn child_dropped_vars() -> impl Iterator<Item = &'static str> {
@@ -51,6 +55,14 @@ pub const USER_AGENT: &str = concat!("yi/", env!("CARGO_PKG_VERSION"));
 
 pub const VIEW_VERBS: [&str; 6] = ["cat", "head", "tail", "sed", "rg", "grep"];
 
+/// Expands a leading `~/` against `home`; a path without one, or with no home, is returned as given.
+pub fn expand_tilde(path: &str, home: Option<&str>) -> String {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => format!("{home}/{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
 /// A key written as `null` is present: `Some(null)`, never folded into an absent key.
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -59,7 +71,10 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 pub mod acp;
+pub mod acp_feed;
 pub mod acp_method;
+pub mod acp_page;
+pub mod acp_pty;
 pub mod acp_update;
 pub mod advisor;
 pub mod agent_row;
@@ -70,6 +85,7 @@ pub mod channel;
 pub mod checkpoint;
 pub mod classifier;
 pub mod compaction;
+pub mod compress;
 pub mod config;
 pub mod desktop;
 pub mod diff;
@@ -97,6 +113,8 @@ pub mod model;
 pub mod node;
 pub mod notice;
 pub mod oauth;
+pub mod pairing;
+pub mod pairing_wire;
 pub mod permission;
 pub mod place_state;
 pub mod plan;
@@ -111,6 +129,7 @@ pub mod status_mark;
 pub mod subagent;
 pub mod task;
 pub mod telemetry;
+pub mod text;
 pub mod todo;
 pub mod todo_row;
 pub mod tool_value;

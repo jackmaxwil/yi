@@ -187,6 +187,8 @@ pub struct CommandCapture {
     pub spill: Option<String>,
     /// Bytes kept over bytes received, summed over both streams, when a stream was cut.
     pub cut: Option<(usize, usize)>,
+    /// Whether stdout itself was cut, which a caller listing it judges apart from stderr's noise.
+    pub stdout_cut: bool,
     /// What the host says about this run past its output, printed whole: an egress refusal.
     pub rows: Vec<String>,
 }
@@ -434,7 +436,10 @@ pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let folders = read("/usr/sbin/lsof", &["-a", "-d", "cwd", "-Fn", "-p", &wanted])?;
+    // Incident: lsof first closes every descriptor up to its limit, and under an unlimited one
+    // that is two billion calls, so releasing a lane hung.
+    let capped = "ulimit -n 1024; exec /usr/sbin/lsof -a -d cwd -Fn -p \"$1\"";
+    let folders = read("/bin/sh", &["-c", capped, "sh", &wanted])?;
     let mut found = std::collections::HashMap::new();
     let mut pid = None;
     for line in folders.lines() {
@@ -721,6 +726,7 @@ pub(crate) fn run_child_captured_live(
         kill_error,
         spill: spill.and_then(|mut spill| spill.keep()),
         cut,
+        stdout_cut: stdout_cut.is_some(),
         rows: Vec::new(),
     })
 }
@@ -745,6 +751,22 @@ mod tests {
     use std::time::Instant;
 
     type Fallible = Result<(), Box<dyn std::error::Error>>;
+
+    /// Dies with a capture that cannot say which stream was cut: a caller listing stdout read a
+    /// cut stderr as a cut list, and called a whole list partial.
+    #[test]
+    fn a_capture_names_the_stream_it_cut() -> Fallible {
+        let run = |script: &str| -> Result<CommandCapture, String> {
+            let mut shell = command("sh");
+            shell.args(["-c", script]);
+            run_captured_until(shell, None, None, std::time::Duration::from_secs(20), 10)
+        };
+        let noisy = run("echo ok; head -c 100 /dev/zero >&2")?;
+        assert_eq!((noisy.stdout_cut, noisy.cut.is_some()), (false, true));
+        let long = run("head -c 100 /dev/zero | tr '\\0' x")?;
+        assert!(long.stdout_cut);
+        Ok(())
+    }
 
     /// A PATH entry that is missing, dangling, relative, inside the tree, or a link into it must
     /// never win; only the real program outside the tree does.

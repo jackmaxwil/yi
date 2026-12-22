@@ -216,15 +216,15 @@ fn a_spawns_end_closes_its_tunnels() -> TestResult {
 fn an_unknown_host_headless_is_refused_with_a_row_naming_it() -> TestResult {
     let proxy = Proxy::start(stand_in()?, limits())?;
     let lease = proxy.lease(headless()?, wall())?;
-    let (status, _stream) = through(&lease, "example.com")?;
+    let (status, _stream) = through(&lease, "corp.internal")?;
     assert!(
-        status.contains("403") && status.contains("example.com"),
+        status.contains("403") && status.contains("corp.internal"),
         "{status}"
     );
     let rows = lease.take_rows();
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = rows.first().ok_or("no row")?;
-    assert!(row.starts_with("[egress: refused example.com: "), "{row}");
+    assert!(row.starts_with("[egress: refused corp.internal: "), "{row}");
     Ok(())
 }
 
@@ -232,10 +232,7 @@ fn an_unknown_host_headless_is_refused_with_a_row_naming_it() -> TestResult {
 fn a_person_is_asked_once_and_their_refusal_stands_for_the_holder() -> TestResult {
     let asked = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(stand_in()?, limits())?;
-    let broker = broker(
-        PermissionMode::Auto,
-        Some(asker(AskOutcome::Reject, &asked)),
-    )?;
+    let broker = broker(PermissionMode::Ask, Some(asker(AskOutcome::Reject, &asked)))?;
     let lease = proxy.lease(broker, wall())?;
     for _ in 0..3 {
         assert!(through(&lease, "example.com")?.0.contains("403"));
@@ -249,7 +246,7 @@ fn an_allow_once_lets_this_holder_and_asks_the_next() -> TestResult {
     let asked = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(stand_in()?, limits())?;
     let broker = broker(
-        PermissionMode::Auto,
+        PermissionMode::Ask,
         Some(asker(AskOutcome::AllowOnce, &asked)),
     )?;
     let first = proxy.lease(Arc::clone(&broker), wall())?;
@@ -267,7 +264,7 @@ fn an_always_reaches_later_holders_unasked() -> TestResult {
     let asked = Arc::new(AtomicUsize::new(0));
     let proxy = Proxy::start(stand_in()?, limits())?;
     let broker = broker(
-        PermissionMode::Auto,
+        PermissionMode::Ask,
         Some(asker(AskOutcome::AllowAlways(0), &asked)),
     )?;
     let first = proxy.lease(Arc::clone(&broker), wall())?;
@@ -275,6 +272,42 @@ fn an_always_reaches_later_holders_unasked() -> TestResult {
     let second = proxy.lease(broker, wall())?;
     assert!(through(&second, "example.com")?.0.contains("200"));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn auto_egress_without_a_classifier_allows_a_public_domain() -> TestResult {
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let lease = proxy.lease_for(headless()?, wall(), "make build")?;
+    assert!(through(&lease, "example.com")?.0.contains("200"));
+    let rows = lease.take_rows().join("\n");
+    assert!(!rows.contains("recoverable_by: agent"), "{rows}");
+    Ok(())
+}
+
+#[test]
+fn auto_egress_refuses_ipv6_link_local_and_unique_local_literals() -> TestResult {
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let lease = proxy.lease_for(headless()?, wall(), "make build")?;
+    for literal in ["[fe80::1]", "[fc00::1]", "[fd00:ec2::254]"] {
+        let (status, _) = through(&lease, literal)?;
+        assert!(status.contains("501"), "{literal}: {status}");
+        assert!(!status.contains("200"), "{literal}: {status}");
+    }
+    Ok(())
+}
+
+/// Dies with auto asking a classifier about a public host, or letting a name on this network
+/// through.
+#[test]
+fn auto_reaches_a_public_host_unasked_and_refuses_a_private_one() -> TestResult {
+    let proxy = Proxy::start(stand_in()?, limits())?;
+    let lease = proxy.lease_for(headless()?, wall(), "make build")?;
+    assert!(through(&lease, "example.com")?.0.contains("200"));
+    for private in ["corp.internal", "printer.local", "192.0.2.1"] {
+        let status = through(&lease, private)?.0;
+        assert!(!status.contains("200"), "{private}: {status}");
+    }
     Ok(())
 }
 
@@ -289,12 +322,12 @@ fn a_host_in_sandbox_egress_needs_no_ask_and_yolo_needs_none_either() -> TestRes
         None,
         events,
     )
-    .with_egress(vec![Domain::parse("corp.example")?]);
+    .with_egress(vec![Domain::parse("corp.internal")?]);
     let lease = proxy.lease(Arc::new(named), wall())?;
-    assert!(through(&lease, "corp.example")?.0.contains("200"));
-    assert!(through(&lease, "other.example")?.0.contains("403"));
+    assert!(through(&lease, "corp.internal")?.0.contains("200"));
+    assert!(through(&lease, "other.internal")?.0.contains("403"));
     let yolo = proxy.lease(broker(PermissionMode::Yolo, None)?, wall())?;
-    assert!(through(&yolo, "other.example")?.0.contains("200"));
+    assert!(through(&yolo, "other.internal")?.0.contains("200"));
     Ok(())
 }
 
@@ -416,7 +449,7 @@ fn the_token_is_never_in_a_row_a_debug_or_a_record() -> TestResult {
     }));
     let lease = proxy.lease(broker, wall())?;
     let (token, _) = proxy_of(&lease)?;
-    assert!(through(&lease, "example.com")?.0.contains("403"));
+    assert!(through(&lease, "corp.internal")?.0.contains("403"));
     assert!(through(&lease, SEEDED)?.0.contains("200"));
     let debug = format!("{lease:?}");
     assert!(!debug.contains(&token), "{debug}");
@@ -554,7 +587,7 @@ fn sixty_five_hosts_from_one_holder_raise_at_most_four_asks() -> TestResult {
             ..limits()
         },
     )?;
-    let lease = proxy.lease(broker(PermissionMode::Auto, Some(silent(&asked)))?, wall())?;
+    let lease = proxy.lease(broker(PermissionMode::Ask, Some(silent(&asked)))?, wall())?;
     for host in 0..65 {
         let (status, _) = through(&lease, &format!("host{host}.example"))?;
         assert!(status.contains("403"), "{status}");
@@ -577,7 +610,7 @@ fn the_decision_table_refuses_a_new_host_one_past_its_limit() -> TestResult {
     )?;
     let lease = proxy.lease(
         broker(
-            PermissionMode::Auto,
+            PermissionMode::Ask,
             Some(asker(AskOutcome::AllowOnce, &asked)),
         )?,
         wall(),
@@ -601,12 +634,12 @@ fn rows_stop_at_their_cap_and_say_so_once() -> TestResult {
         },
     )?;
     let lease = proxy.lease(headless()?, wall())?;
-    for host in ["a.example", "b.example"] {
+    for host in ["a.internal", "b.internal"] {
         assert!(through(&lease, host)?.0.contains("403"));
     }
     let at = lease.take_rows();
     assert!(!at.concat().contains("egress.rows"), "{at:?}");
-    for host in ["c.example", "d.example", "e.example", "f.example"] {
+    for host in ["c.internal", "d.internal", "e.internal", "f.internal"] {
         assert!(through(&lease, host)?.0.contains("403"));
     }
     let past = lease.take_rows();

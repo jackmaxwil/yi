@@ -47,6 +47,8 @@ skip = [
   { crate = "hashbrown" },
   { crate = "foldhash" },
   { crate = "unicode-width" },
+  # snow 0.9 (the Noise handshake, #2773) needs rand_core 0.6; zeromq pins 0.9.
+  { crate = "rand_core" },
   # serde_json 1.0.157 (RUSTSEC-2026-0649/0650) pulls hashbrown 0.16's
   # foldhash 0.2; ratatui 0.29's lru pins hashbrown 0.15 / foldhash 0.1.
   { crate = "foldhash" },
@@ -56,6 +58,7 @@ skip = [
 yanked = "deny"
 ignore = [
   { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; proc-macro build dep of ratatui 0.29, zero runtime bytes. Drops when ratatui replaces it (D41, §18.4 tui)." },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 under snow 0.9 and spake2 0.4 (pairing, #2773, #2851): the bug is in the AVX-512 backend, which 4.x builds only on nightly with runtime selection; Yi builds on the pinned stable toolchain, so it is never compiled. Drops when snow and spake2 move to curve25519-dalek 5.1." },
   { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 unmaintained by upstream decision, no successor. Pulled only by syntect's dump loader (D74); the only bytes it decodes are the grammar dump compiled into Yi's own binary, never attacker-supplied. Revisit if syntect 6 changes serializers." },
 ]
 

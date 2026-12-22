@@ -20,9 +20,12 @@ mod names;
 pub mod reap;
 pub mod remote;
 pub mod settle;
+mod sides;
+pub(crate) use sides::sides;
 pub mod stage;
 pub mod toolchain;
 pub mod tree;
+pub mod trial;
 mod unlock;
 pub mod warm;
 
@@ -278,10 +281,6 @@ fn probe_git(cwd: &Path, args: &[&str], deadline: std::time::Instant) -> Result<
     )
 }
 
-fn count(text: &str) -> Option<u32> {
-    text.trim().parse::<u32>().ok()
-}
-
 fn tree_state(
     path: &Path,
     status: Result<String, String>,
@@ -307,24 +306,27 @@ fn tree_state(
     let Some(base) = base else {
         return TreeState::Unread { step: "main" };
     };
-    let spec = format!("{}...HEAD", base.as_str());
+    let range = yi_types::lane::sides_range(base.as_str());
     let counts = probe_git(
         path,
-        &["rev-list", "--left-right", "--count", &spec],
+        &["rev-list", "--left-right", "--count", &range],
         deadline,
     );
     let Ok(counts) = counts else {
         return TreeState::Unread { step: "rev-list" };
     };
     let mut parts = counts.split_whitespace();
-    match (parts.next().and_then(count), parts.next().and_then(count)) {
-        (Some(behind), Some(ahead)) => TreeState::Known {
-            modified,
-            untracked,
-            ahead,
-            behind,
-        },
-        _ => TreeState::Unread { step: "rev-list" },
+    let (Some(behind), Some(ahead)) = (
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+    ) else {
+        return TreeState::Unread { step: "rev-list" };
+    };
+    TreeState::Known {
+        modified,
+        untracked,
+        ahead,
+        behind,
     }
 }
 

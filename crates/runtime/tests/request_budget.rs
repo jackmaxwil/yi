@@ -5,6 +5,7 @@ mod upstream;
 use scratch::Scratch;
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use yi_ai::anthropic::{AnthropicOptions, Thinking, build_params};
@@ -96,7 +97,7 @@ const RECORDED_DOCUMENT_FORMATS: [&str; 11] = [
 /// the gate that exists to catch prefix growth, and the surface lock must pin
 /// what a model call can actually name.
 fn session_tool_defs() -> Result<Vec<ToolDef>, Box<dyn Error>> {
-    let (_root, tools) = session_tools()?;
+    let (_root, _, tools, _) = session_tools()?;
     Ok(tools.iter().map(|tool| tool.definition()).collect())
 }
 
@@ -117,9 +118,14 @@ fn recorded_tools(home: &std::path::Path) -> upstream::Tools {
     std::sync::Arc::new(move || yi_runtime::session_tools(false, Some(fixed.clone()), None))
 }
 
-fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
-    use std::sync::Arc;
+type LiveSession = (
+    Scratch,
+    Arc<yi_runtime::SubagentHost>,
+    SessionTools,
+    AgentSession,
+);
 
+fn session_tools() -> Result<LiveSession, Box<dyn Error>> {
     // attach_runtime spawns nothing with prewarm off, but lanes and hooks touch
     // tokio primitives that insist a reactor exists.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -135,7 +141,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
         .get("openrouter", "deepseek/deepseek-v4-flash")
         .cloned()
         .and_then(|model| {
-            yi_ai::search::OpenRouterSearch::new(
+            yi_ai::search::SideSearch::new(
                 model,
                 Some(yi_ai::auth::Secret::new("x".to_owned())),
                 yi_ai::search::SearchEngine::default(),
@@ -155,8 +161,9 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
         },
         Arc::clone(&provider),
     );
+    session.set_shower(Some(std::sync::Arc::new(|_| None)));
     yi_runtime::admission::fix_roomy_sample();
-    yi_runtime::attach_runtime(
+    let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
             compact: Default::default(),
@@ -188,7 +195,7 @@ fn session_tools() -> Result<(Scratch, SessionTools), Box<dyn Error>> {
         },
     );
     let tools = session.tools().to_vec();
-    Ok((root, tools))
+    Ok((root, host, tools, session))
 }
 
 fn tool_defs() -> Result<Vec<ToolDef>, Box<dyn Error>> {
@@ -598,6 +605,7 @@ fn frozen_block(cwd: &std::path::Path, home: &std::path::Path) -> Result<String,
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.start(None, false);
@@ -718,6 +726,7 @@ fn two_fresh_sessions_send_the_same_system_prompt_and_tools() -> TestResult {
             context_window: 128_000,
             global_skills: Vec::new(),
             pointer: None,
+            source: None,
             can_delegate: true,
         });
         host.start(None, false);
@@ -1241,9 +1250,9 @@ fn read_through(tools: &SessionTools, path: &str) -> Result<(bool, String), Box<
 /// Every description the model may read: the session's tools, and `show`, which only a session
 /// whose client can show things carries.
 fn described(tools: &[std::sync::Arc<dyn yi_loop::tool::AgentTool>]) -> Vec<String> {
-    let show = yi_runtime::show_tool(std::sync::Arc::new(|_| None));
-    (tools.iter().map(|tool| tool.definition().description))
-        .chain([show.description().to_owned()])
+    tools
+        .iter()
+        .map(|tool| tool.definition().description)
         .collect()
 }
 
@@ -1251,7 +1260,7 @@ fn described(tools: &[std::sync::Arc<dyn yi_loop::tool::AgentTool>]) -> Vec<Stri
 /// address it names; the edit guide is the grammar file itself, byte for byte.
 #[test]
 fn every_deferred_guide_is_one_read_away() -> TestResult {
-    let (root, tools) = session_tools()?;
+    let (root, _, tools, _) = session_tools()?;
     let mut pointed: Vec<String> = Vec::new();
     for description in described(&tools) {
         for rest in description.split("yi://tools/").skip(1) {
@@ -1292,9 +1301,14 @@ fn every_deferred_guide_is_one_read_away() -> TestResult {
             "yi://tools/ask_user",
             "yi://tools/edit",
             "yi://tools/get_context",
+            "yi://tools/offer",
             "yi://tools/plan",
+            "yi://tools/session_new",
+            "yi://tools/session_search",
             "yi://tools/show",
-            "yi://tools/todo"
+            "yi://tools/todo",
+            "yi://tools/wait",
+            "yi://tools/web_search"
         ]
     );
     Ok(())
@@ -1309,7 +1323,7 @@ fn every_deferred_guide_body_is_locked() -> TestResult {
     let lock = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tool_guides.txt"),
     )?;
-    let (_, tools) = session_tools()?;
+    let (_, _, tools, _) = session_tools()?;
     let mut moved: Vec<String> = Vec::new();
     let mut pointed = 0;
     for description in described(&tools) {
@@ -1479,6 +1493,7 @@ fn a_project_that_is_not_yis_is_taught_nothing_of_yis_repository() -> TestResult
         context_window: 128_000,
         global_skills: Vec::new(),
         pointer: None,
+        source: None,
         can_delegate: true,
     });
     host.start(None, false);
@@ -1502,5 +1517,120 @@ fn a_project_that_is_not_yis_is_taught_nothing_of_yis_repository() -> TestResult
         leaks.is_empty(),
         "taught outside Yi's repository: {leaks:?}"
     );
+    Ok(())
+}
+
+/// The repository root, for a resolver that only serves `yi://tools` documents.
+fn repo() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A deferred tool's table entry is its schema with every below-root description gone: the
+/// provider still validates the same keys, and only the prose moves to `yi://tools/<name>`.
+#[test]
+fn a_deferred_tool_keeps_the_shape_the_provider_validates() -> TestResult {
+    let (_, _, tools, _) = session_tools()?;
+    let resolver = yi_runtime::fetch::Resolver::new(repo(), yi_runtime::Wall::default());
+    for tool in &tools {
+        let def = tool.definition();
+        if !yi_runtime::is_deferred(&def.name) {
+            continue;
+        }
+        let address = format!("yi://tools/{}/schema", def.name);
+        let full: Value = serde_json::from_str(&resolver.fetch(&address.parse()?)?.text)?;
+        assert_eq!(
+            def.parameters,
+            yi_tools::shape_only(&full),
+            "{}: the table entry is not the shape of its schema",
+            def.name
+        );
+    }
+    Ok(())
+}
+
+/// The const names exactly the tools whose table entry drops its prose, and the served schema
+/// agrees: a tool that starts deferring undeclared, or a declared name no tool carries, fails.
+#[test]
+fn the_deferred_set_is_the_one_the_census_names() -> TestResult {
+    let (_, _, tools, _) = session_tools()?;
+    let resolver = yi_runtime::fetch::Resolver::new(repo(), yi_runtime::Wall::default());
+    let mut named: Vec<String> = Vec::new();
+    for tool in &tools {
+        let def = tool.definition();
+        let address = format!("yi://tools/{}/schema", def.name);
+        let full = address
+            .parse()
+            .ok()
+            .and_then(|url| resolver.fetch(&url).ok())
+            .and_then(|fetched| serde_json::from_str::<Value>(&fetched.text).ok());
+        let deferring = full.is_some_and(|full| full != def.parameters);
+        assert_eq!(
+            deferring,
+            yi_runtime::is_deferred(&def.name),
+            "{}: the const and the table disagree",
+            def.name
+        );
+        if deferring {
+            named.push(def.name);
+        }
+    }
+    named.sort();
+    assert_eq!(named, yi_runtime::DEFERRED.to_vec());
+    Ok(())
+}
+
+/// A live session serves its own `yi://tools`, whole and shape-only, from the table it has now.
+#[test]
+fn a_live_session_serves_its_own_tool_index() -> TestResult {
+    let (_, host, tools, session) = session_tools()?;
+    let resolver = host.resolver().ok_or("no resolver")?;
+    let text = resolver.fetch(&"yi://tools".parse()?)?.text;
+    let (whole, shaped) = text.split_once("Shape only:").ok_or("no shape-only")?;
+    for def in tools.iter().map(|tool| tool.definition()) {
+        let half = if yi_runtime::is_deferred(&def.name) {
+            shaped
+        } else {
+            whole
+        };
+        assert!(
+            half.contains(&format!("- {}: ", def.name)),
+            "{} is not in its half:\n{text}",
+            def.name
+        );
+    }
+    let keep = tools.first().cloned().ok_or("no tools")?;
+    session.set_tools(vec![keep.clone()]);
+    let live = resolver.fetch(&"yi://tools".parse()?)?.text;
+    let kept = keep.definition().name;
+    assert!(live.contains(&format!("- {kept}: ")), "{live}");
+    let rows = live.lines().filter(|line| line.starts_with("- ")).count();
+    assert_eq!(rows, 1, "{live}");
+    let gone = tools.iter().find(|tool| tool.definition().name != kept);
+    let prefix = format!("- {}: ", gone.ok_or("one tool")?.definition().name);
+    assert!(!live.contains(&prefix), "{live}");
+    Ok(())
+}
+
+/// A call a deferred tool refuses names the address its parameter prose moved to; a core tool's
+/// refusal names nothing, because its description is already whole.
+#[test]
+fn a_deferred_tools_refusal_names_the_address() -> TestResult {
+    let (_, _, tools, _) = session_tools()?;
+    let validate = |name: &str, args: Value| -> Result<(), String> {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.definition().name == name)
+            .ok_or_else(|| format!("no {name} tool"))?;
+        let args = args.as_object().ok_or("not an object")?.clone();
+        tool.validate(&args)
+    };
+    let refused = validate("ask_user", json!({}))
+        .err()
+        .ok_or("ask_user accepted an empty call")?;
+    assert!(refused.contains("yi://tools/ask_user/schema"), "{refused}");
+    let core = validate("spec", json!({}))
+        .err()
+        .ok_or("spec accepted an empty call")?;
+    assert!(!core.contains("yi://tools/"), "{core}");
     Ok(())
 }

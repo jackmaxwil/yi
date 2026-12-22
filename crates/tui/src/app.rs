@@ -10,7 +10,7 @@ use yi_types::event::AgentEvent;
 use yi_types::message::{AgentMessage, Attribution};
 
 use crate::approval::{ApprovalView, AskChoice, AskRequest};
-use crate::cell::{Cell, TaskStatus, ToolCell, ToolStatus, TranscriptMode};
+use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use crate::colors::Theme;
 use crate::composer::Composer;
 use crate::focus::set_focus;
@@ -64,6 +64,8 @@ pub struct App {
     pub(crate) keymap: Keymap,
     pub(crate) scheduler: FrameScheduler,
     pub(crate) composer: Composer,
+    /// The completion rows the last paint drew: each rectangle and its row in the offer.
+    pub(crate) assist_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub(crate) bottom: Option<Bottom>,
     pub(crate) asked: Vec<crate::question::Question>,
     pub(crate) tree: Option<TreeView>,
@@ -73,6 +75,12 @@ pub struct App {
     pub(crate) plan_rows: planrun::PlanRows,
     pub(crate) steps: crate::section::Steps,
     pub(crate) pending_commit: Vec<Line<'static>>,
+    pub(crate) answer_commit: Vec<Line<'static>>,
+    pub(crate) answer_start: Option<usize>,
+    /// A resumed history keeps its earlier rows out of the terminal, so it opens at the last turn.
+    pub(crate) resume_quiet: bool,
+    /// Whether a resume lands on the last turn instead of printing every earlier row.
+    pub(crate) resume_tail: bool,
     pub(crate) pending_open_tree: bool,
     pub(crate) pending_open_plan_tree: bool,
     pub(crate) pending_rewind: Option<String>,
@@ -88,11 +96,13 @@ pub struct App {
     pub(crate) pending_focus: Option<String>,
     pub(crate) pending_open_session: Option<crate::hits::SessionAction>,
     pub(crate) clip_read: Option<ClipRead>,
+    pub(crate) model_discovery: Option<Receiver<Vec<yi_types::model::Model>>>,
     pub selection: crate::model::Selection,
     pub(crate) pending_repaint: bool,
     pub(crate) answer: AnswerTrack,
     pub(crate) pending_prompt_mark: bool,
     pub(crate) pane: bool,
+    pub(crate) headless: bool,
     /// §17.3: the `Yi` mark at rest and one looping pose per agent state; one orb, never two.
     pub(crate) orb: yi_orb::Orb,
     pub(crate) history: crate::history::History,
@@ -135,8 +145,8 @@ pub struct App {
     pub(crate) tool_started: HashMap<String, Instant>,
     pub(crate) tasks: HashMap<String, TaskState>,
     pub(crate) task_order: Vec<String>,
-    pub(crate) committed_tasks: HashSet<String>,
     pub(crate) projection: crate::app::children::ChildProjection,
+    pub(crate) pinned_children: HashSet<String>,
     /// Cards dropped by a reset or the finished-card cap: their late mail stays quiet, and the
     /// roster brings one back only running.
     pub(crate) retired_tasks: HashSet<String>,
@@ -207,9 +217,15 @@ pub struct App {
     pub(crate) pane_follow: Option<((usize, usize), TranscriptMode, usize, usize)>,
     pub(crate) follow: yi_types::config::FollowMode,
     pub(crate) pane_rows: PaneRows,
+    /// Where the pointer last stood: the row under it lights when its cell can open.
+    pub(crate) hover: Option<(u16, u16)>,
+    pub(crate) hover_child: Option<String>,
+    pub(crate) hover_close: bool,
+    pub(crate) close_rect: Option<ratatui::layout::Rect>,
 }
 
 mod asks;
+mod assist;
 mod bridge;
 mod children;
 mod command;
@@ -223,6 +239,7 @@ pub(crate) use crate::transcript::AnswerTrack;
 pub(crate) use pane::PaneRows;
 mod commit;
 mod options;
+pub(crate) mod projection;
 mod steps;
 mod stream;
 mod working;
@@ -241,6 +258,7 @@ impl App {
             keymap,
             scheduler: FrameScheduler::default(),
             composer: Composer::default(),
+            assist_hits: Vec::new(),
             bottom: None,
             tree: None,
             plan_tree: None,
@@ -249,6 +267,8 @@ impl App {
             plan_rows: planrun::PlanRows::default(),
             steps: crate::section::Steps::default(),
             pending_commit: Vec::new(),
+            answer_commit: Vec::new(),
+            answer_start: None,
             pending_open_tree: false,
             pending_open_plan_tree: false,
             pending_rewind: None,
@@ -263,11 +283,15 @@ impl App {
             pending_focus: None,
             pending_open_session: None,
             clip_read: None,
+            model_discovery: None,
             selection: crate::model::Selection::new(options.model.clone()),
             pending_repaint: false,
             answer: AnswerTrack::default(),
             pending_prompt_mark: false,
             pane: false,
+            headless: false,
+            resume_quiet: false,
+            resume_tail: false,
             orb: yi_orb::Orb::default(),
             history: crate::history::History::default(),
             reflow: crate::reflow::ReflowState::default(),
@@ -298,7 +322,7 @@ impl App {
             tool_started: HashMap::new(),
             tasks: HashMap::new(),
             task_order: Vec::new(),
-            committed_tasks: HashSet::new(),
+            pinned_children: HashSet::new(),
             projection: crate::app::children::ChildProjection::default(),
             retired_tasks: HashSet::new(),
             dropped_tasks: 0,
@@ -360,6 +384,10 @@ impl App {
             pane_follow: None,
             follow,
             pane_rows: PaneRows::default(),
+            hover: None,
+            hover_child: None,
+            hover_close: false,
+            close_rect: None,
         };
         app.set_assist(crate::assist::Assist::native(app.options.assist.clone()));
         app.branch = crate::port::git_branch(&app.options.cwd);
@@ -367,7 +395,17 @@ impl App {
         app
     }
 
+    pub(crate) fn mark_headless(&mut self) {
+        self.headless = true;
+    }
     pub fn take_commits(&mut self) -> Vec<Line<'static>> {
+        self.flush_answer_commit();
+        std::mem::take(&mut self.pending_commit)
+    }
+    pub(crate) fn drain_commits(&mut self) -> Vec<Line<'static>> {
+        if self.headless || self.pane {
+            self.flush_answer_commit();
+        }
         std::mem::take(&mut self.pending_commit)
     }
 
@@ -455,6 +493,8 @@ impl App {
     }
 
     pub(crate) fn open_user_turn(&mut self) {
+        self.flush_answer_commit();
+        self.answer.seal();
         if self.user_turns > 0 {
             self.commit_cell(&Cell::Divider);
         }
@@ -480,17 +520,6 @@ impl App {
 
     pub fn set_context_window(&mut self, size: u64) {
         self.options.context_window = size;
-    }
-
-    /// The HUD's plan and todo state, read from whichever port hosts this chat; the console
-    /// paints through `paint_pane`, which never saw the port, so its HUD stayed empty.
-    pub fn sync_port(&mut self, port: Option<&dyn SessionPort>) {
-        self.plan_progress = port.and_then(|port| port.plan_progress());
-        let todos = port.and_then(|port| port.todo_list());
-        if let Some(claims) = port.and_then(|port| port.claims(todos != self.todos)) {
-            self.claims = claims;
-        }
-        self.todos = todos;
     }
 
     pub fn mode(&self) -> TranscriptMode {
@@ -563,7 +592,6 @@ impl App {
                 self.command_cache.clear();
                 self.pen_command_cache = crate::result_paint::CommandCache::default();
                 self.flush_explored();
-                self.release_child_rows();
                 self.commit_turn_footer();
                 self.open_questions();
                 self.scheduler.request();
@@ -583,14 +611,7 @@ impl App {
                 let text = user_text(&content);
                 match attribution {
                     Attribution::Unproven | Attribution::Host(_) => {
-                        let carded = text.starts_with("[subagent ")
-                            && (self.tasks.keys().chain(&self.retired_tasks))
-                                .any(|id| text.contains(&format!("({id})")));
-                        if !carded {
-                            let cell =
-                                crate::port::user_cell(&self.history, text, false, &attribution);
-                            self.commit_cell(&cell);
-                        }
+                        projection::host_message(self, &attribution, &text);
                     }
                     Attribution::User | Attribution::Task => {
                         if let Some(at) = self.steering.iter().position(|queued| *queued == text) {
@@ -859,6 +880,7 @@ pub fn run_tui(
 
     let mut app = App::new(options, theme, keymap, usize::from(cols));
     app.set_rows(usize::from(rows));
+    app.resume_tail = true;
     app.kitty = yi_orb::kitty::supported();
     app.theme.visuals = app.kitty && crate::visual::engine_ready();
 
@@ -878,18 +900,15 @@ pub fn run_tui(
             .min(
                 app.reveal_wake()
                     .min(app.assist_wake())
-                    .min(app.suggest_wake()),
+                    .min(app.suggest_wake())
+                    .min(app.expiry_wake()),
             )
             .min(
                 control
                     .as_ref()
                     .map_or(Duration::MAX, |_| crate::drive::CONTROL_POLL),
             );
-        let animating = app.running
-            || app
-                .tasks
-                .values()
-                .any(|state| state.cell.status == TaskStatus::Running);
+        let animating = app.animating();
         let orb_moving =
             app.kitty && app.orb_placement.is_some() && !app.orb.at_rest(app.orb_state());
         let mut timeout = if orb_moving {

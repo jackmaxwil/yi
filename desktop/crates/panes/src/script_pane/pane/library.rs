@@ -498,6 +498,8 @@ pub struct Library {
     pub folder: Option<PathBuf>,
     /// Where Remove moves a plugin's folder: the user's Trash.
     pub trash: Option<PathBuf>,
+    /// Where Yi writes a plugin it builds, when not `folder`: a phone's Yi runs on its host.
+    pub writes_to: Option<String>,
     pub plugins: Vec<Plugin>,
     looked: Option<f64>,
     /// The grants as the last runs saw them.

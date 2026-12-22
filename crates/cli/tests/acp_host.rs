@@ -34,8 +34,16 @@ fn spawn(dir: &Path, flags: &[&str]) -> Result<AcpClient, Box<dyn Error>> {
 
 /// [`spawn`] with admission judging `reading` as the host, in the variable's own words.
 fn spawn_reading(dir: &Path, flags: &[&str], reading: &str) -> Result<AcpClient, Box<dyn Error>> {
+    spawn_env(dir, flags, &[(yi_types::HOST_SAMPLE_VAR, reading)])
+}
+
+fn spawn_env(
+    dir: &Path,
+    flags: &[&str],
+    env: &[(&str, &str)],
+) -> Result<AcpClient, Box<dyn Error>> {
     let mut command = yi_command(&dir.join("home"));
-    command.env(yi_types::HOST_SAMPLE_VAR, reading);
+    command.envs(env.iter().copied());
     // One venv per target dir, reused by every run rather than rebuilt under each HOME.
     let venv = Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv");
     command.env("YI_KERNEL_VENV", venv).current_dir(dir);
@@ -50,9 +58,8 @@ fn host(
     verb: &str,
     payload: Value,
 ) -> Result<Value, Box<dyn Error>> {
-    let params = json!({"sessionId": session, "verb": verb, "payload": payload});
-    let frames = client.request(id, "_yi/host", params)?;
-    frames.last().cloned().ok_or_else(|| "no reply".into())
+    let asked = json!({"verb": verb, "payload": payload});
+    client.ask_session(id, "_yi/host", session, asked)
 }
 
 fn result_of(frame: &Value) -> Result<Value, Box<dyn Error>> {
@@ -1446,13 +1453,18 @@ fn second_session(client: &mut AcpClient, id: &str, dir: &Path) -> Result<String
     Ok(other.ok_or("a session")?.to_owned())
 }
 
-/// Dies with a session losing its own fork once it is closed and resumed or unloaded past the
-/// resident limit: the owner is the session, not the object that held it.
+/// Dies with a session losing its own fork once it is closed and resumed or unloaded while idle:
+/// the owner is the session, not the object that held it.
 #[test]
 fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
     let dir = scratch_repo("yi-host-resume")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
-    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let unloading = [
+        (yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST),
+        (yi_types::IDLE_UNLOAD_VAR, "0"),
+    ];
+    let mut client = spawn_env(&dir, &flags, &unloading)?;
     let owner = new_faux_session(&mut client, &dir)?;
     let mine = json!({"tree": "mine"});
     result_of(&host(
@@ -1466,9 +1478,18 @@ fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
     let resume = json!({"sessionId": owner, "cwd": dir.display().to_string()});
     client.request("resume", "session/resume", resume)?;
     result_of(&host(&mut client, "h1", &owner, "tree.head", mine.clone())?)?;
-    for n in 0..9 {
-        second_session(&mut client, &format!("n{n}"), &dir)?;
+    second_session(&mut client, "n0", &dir)?;
+    // The new session unloads the owner once its build lands, which `session/new` does not await.
+    let mut unloaded = false;
+    for poll in 0..100 {
+        unloaded =
+            !crate::acp_protocol::attached(&mut client, &format!("l{poll}"))?.contains(&owner);
+        if unloaded {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    assert!(unloaded, "the owner stayed loaded");
     result_of(&host(&mut client, "h2", &owner, "tree.head", mine.clone())?)?;
     let other = second_session(&mut client, "n-other", &dir)?;
     let refused = host(&mut client, "h3", &other, "tree.head", mine.clone())?;
@@ -2244,15 +2265,6 @@ fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
     let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
     let session = new_faux_session(&mut client, &dir)?;
-    let doomed = json!({"probe": "rm -f gone", "every": "1h"});
-    let (ask, reply) = answered(
-        &mut client,
-        "auto",
-        &session,
-        ("rlm_watch.create", &doomed),
-        ("rm -f", "reject_once"),
-    )?;
-    assert!(ask.is_some(), "the default mode ran rm unasked: {reply}");
     let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
     client.request("mode", "session/set_config_option", ask)?;
     for (n, (verb, payload)) in commanded(&dir, "ran").into_iter().enumerate() {
@@ -3370,13 +3382,16 @@ fn journal_of(dir: &Path, id: &str) -> Result<String, Box<dyn Error>> {
 }
 
 /// Dies with a check or acceptance command a client's plan op sets, at any depth or in any form,
-/// stored without the ask a `bash` call with it gets in the default mode, a rejected op leaving
+/// stored without the ask a `bash` call with it gets in ask mode, a rejected op leaving
 /// anything in the plan, an approval reaching a changed check, or `done` running another string.
 #[test]
 fn a_clients_plan_check_is_asked_about_and_a_rejection_stores_nothing() -> TestResult {
     let dir = plan_repo("yi-host-plancmd")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
-    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--faux", &script, "--confirm"],
+    )?;
     let session = new_faux_session(&mut client, &dir)?;
     // Sent first, with no plan open, so only the gate stands between it and a plan named other.
     let first =
@@ -4340,7 +4355,7 @@ fn a_supersede_frees_the_waits_of_the_todos_it_removes() -> TestResult {
 fn a_later_client_continues_a_plan_a_client_opened() -> TestResult {
     let dir = plan_repo("yi-host-plannext")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
-    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let flags = ["--model", "faux/faux-1", "--faux", &script, "--confirm"];
     let mut client = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut client, &dir)?;
     let made = op(

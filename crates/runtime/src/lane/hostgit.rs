@@ -66,7 +66,7 @@ pub(crate) fn capture_named(
     Err(format!("{label} failed:\n{output}{denied}"))
 }
 
-fn run(
+pub(super) fn run(
     cwd: &Path,
     program: &str,
     args: &[&str],
@@ -76,6 +76,9 @@ fn run(
 ) -> Result<yi_tools::CommandCapture, String> {
     let _span = yi_types::trace::span("lane.capture").arg("program", program);
     let mut command = yi_tools::host_command(program, cwd).map_err(|error| error.to_string())?;
+    // Incident: `cargo` resolved to the `rustup` file it links to and ran as `rustup build`.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut command, program);
     command
         .current_dir(cwd)
         .args(args)
@@ -268,7 +271,7 @@ pub fn trunk(repo: &Path) -> BranchName {
 }
 
 /// `-c` for what a repository's identity lacks: a host commit must not fail for want of a name.
-pub(super) fn identity(tree: &Path) -> Vec<&'static str> {
+pub(crate) fn identity(tree: &Path) -> Vec<&'static str> {
     let has = |key| git(tree, &["config", key]).is_ok_and(|value| !value.trim().is_empty());
     let name = (!has("user.name")).then_some(["-c", "user.name=yi"]);
     let email = (!has("user.email")).then_some(["-c", "user.email=yi@localhost"]);

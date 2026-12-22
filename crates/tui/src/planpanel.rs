@@ -18,7 +18,6 @@ const NAME_MAX: usize = 18;
 /// Past this many steps the beads would crowd the name they sit beside, so the count stands alone.
 const BEADS_MAX: usize = 16;
 const LATER_SHOWN: usize = 2;
-
 struct Group<'a> {
     name: String,
     rows: Vec<&'a Todo>,
@@ -31,7 +30,7 @@ enum Stand {
     Later,
 }
 
-fn dropped(item: &Todo) -> bool {
+pub(crate) fn dropped(item: &Todo) -> bool {
     matches!(item.state, TodoState::Abandoned)
 }
 
@@ -51,6 +50,7 @@ fn humanised(name: &str) -> String {
 fn rows(phase: &yi_types::todo::TodoPhase) -> Vec<&Todo> {
     (phase.items.iter())
         .flat_map(|item| std::iter::once(item).chain(item.children.iter()))
+        .filter(|item| !dropped(item))
         .collect()
 }
 
@@ -65,7 +65,7 @@ fn groups(list: &TodoList) -> Vec<Group<'_>> {
 }
 
 fn stands(groups: &[Group<'_>]) -> Vec<Stand> {
-    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item) || dropped(item));
+    let finished = |g: &Group<'_>| g.rows.iter().all(|item| done(item));
     let busy = |g: &Group<'_>| {
         (g.rows.iter()).any(|item| {
             matches!(
@@ -115,8 +115,7 @@ fn in_hand<'a>(rows: &[&'a Todo], refusal: Option<&Change>) -> Option<&'a Todo> 
 }
 
 fn beads(rows: &[&Todo], theme: &Theme) -> Vec<Span<'static>> {
-    let shown: Vec<&&Todo> = rows.iter().filter(|item| !dropped(item)).collect();
-    if shown.len() > BEADS_MAX {
+    if rows.len() > BEADS_MAX {
         return Vec::new();
     }
     let bead = |item: &Todo| match item.state {
@@ -132,7 +131,7 @@ fn beads(rows: &[&Todo], theme: &Theme) -> Vec<Span<'static>> {
         TodoState::Running { .. } | TodoState::Blocked { .. } => 1,
         _ => 2,
     };
-    let mut shown = shown;
+    let mut shown: Vec<&&Todo> = rows.iter().collect();
     shown.sort_by_key(rank);
     shown.into_iter().map(|item| bead(item)).collect()
 }
@@ -255,31 +254,6 @@ fn trouble(
     out
 }
 
-fn drops(rows: &[&Todo], width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let quiet = theme.quiet_style();
-    let mut out = Vec::new();
-    for gone in rows.iter().filter(|row| dropped(row)) {
-        let mut row = Vec::new();
-        place(&mut row, MARK, [Span::styled("–", quiet)]);
-        place(
-            &mut row,
-            NAME,
-            [Span::styled("Dropped", quiet.add_modifier(Modifier::BOLD))],
-        );
-        row.push(Span::styled(format!("  {}", gone.label.as_str()), quiet));
-        out.extend(fit(row, width, NAME));
-        let why = gone.note.as_ref().filter(|_| !gone.is_cut());
-        if let Some(why) = why {
-            out.extend(sub(
-                vec![Span::styled(why.as_str().to_owned(), quiet)],
-                NAME,
-                width,
-            ));
-        }
-    }
-    out
-}
-
 pub fn lines(
     list: &TodoList,
     refusal: Option<&Change>,
@@ -352,7 +326,6 @@ pub fn lines(
         if let Some(item) = item {
             out.extend(trouble(item, refusal, width, theme));
         }
-        out.extend(drops(&group.rows, width, theme));
     }
     for group in later.iter().take(LATER_SHOWN) {
         let mut row = Vec::new();
@@ -455,6 +428,5 @@ fn single(
     if let Some(item) = item {
         out.extend(trouble(item, refusal, width, theme));
     }
-    out.extend(drops(&group.rows, width, theme));
     out
 }

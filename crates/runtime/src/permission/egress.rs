@@ -1,7 +1,8 @@
 //! What decides a domain for a contained spawn's network: the seed, the person's config, a kept
 //! grant, then a person (#601).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use yi_permission::PermissionMode;
@@ -32,13 +33,16 @@ const SEED: [&str; 13] = [
 pub(super) struct Named {
     pub(super) config: OnceLock<Vec<Domain>>,
     recorded: Mutex<HashSet<Domain>>,
+    verdicts: Mutex<HashMap<String, bool>>,
 }
 
 impl crate::wiring::RuntimeWiring {
     /// Where a kernel `bash()` job runs, and what it asks for its proxy credentials.
     pub(crate) fn exec_home(&self) -> (std::path::PathBuf, Option<yi_tools::SpawnFn>) {
-        let spawn = (self.broker.as_ref())
-            .map(|broker| broker.spawn_hook(self.wall.clone(), self.cwd.clone()));
+        let spawn = (self.broker.as_ref()).and_then(|broker| {
+            (broker.mode() != PermissionMode::Yolo)
+                .then(|| broker.spawn_hook(self.wall.clone(), self.cwd.clone()))
+        });
         (self.cwd.clone(), spawn)
     }
 }
@@ -67,11 +71,11 @@ impl PermissionBroker {
     ) -> yi_tools::SpawnFn {
         let broker = Arc::clone(self);
         Arc::new(move |command: &str| {
-            let lease = broker.egress_lease(wall.clone()).map_err(|error| {
-                yi_tools::SpawnRefused::Egress {
+            let lease = broker
+                .egress_lease(wall.clone(), command)
+                .map_err(|error| yi_tools::SpawnRefused::Egress {
                     why: error.to_string(),
-                }
-            })?;
+                })?;
             let lane = crate::lane::remote::GitLane::for_tree(&cwd);
             let (lane, walled) = crate::lane::remote::GitLane::kept(lane, &wall);
             let walled = (walled.filter(|_| crate::lane::remote::reaches_a_remote(command))).map(|host| format!(
@@ -98,11 +102,11 @@ impl PermissionBroker {
     pub(crate) fn egress_lease(
         self: &Arc<Self>,
         wall: crate::wall::Wall,
+        command: &str,
     ) -> Result<crate::egress::Lease, crate::egress::Error> {
-        crate::egress::Proxy::shared()?.lease(Arc::clone(self), wall)
+        crate::egress::Proxy::shared()?.lease_for(Arc::clone(self), wall, command)
     }
 
-    /// Allowed with no ask: seeded, named in config, kept by an earlier "always", or yolo.
     pub(crate) fn egress_allowed(&self, domain: &Domain) -> bool {
         let seeded = SEED.contains(&domain.as_str());
         let named = (self.egress.config.get()).is_some_and(|named| named.contains(domain));
@@ -112,14 +116,37 @@ impl PermissionBroker {
             .decision_for(RuleKind::Command, &canonical)
             == Some(RuleDecision::Allow);
         let yolo = self.mode() == PermissionMode::Yolo;
-        let by = match (seeded, named || kept, yolo) {
-            (true, _, _) => "seed",
-            (_, true, _) => "rule",
-            (_, _, true) => "yolo",
+        let auto_public = self.mode() == PermissionMode::Auto && public_domain(domain);
+        let by = match (seeded, named || kept, yolo, auto_public) {
+            (true, _, _, _) => "seed",
+            (_, true, _, _) => "rule",
+            (_, _, true, _) => "yolo",
+            (_, _, _, true) => "auto",
             _ => return false,
         };
         self.first_egress(domain, true, Answerer::Other(by.to_owned()));
         true
+    }
+
+    pub fn begin_turn(&self) {
+        self.consecutive_refusals.store(0, Ordering::SeqCst);
+        if let Ok(mut verdicts) = self.egress.verdicts.lock() {
+            verdicts.clear();
+        }
+    }
+
+    pub(crate) fn auto_egress(
+        &self,
+        domain: &Domain,
+        port: u16,
+        _command: &str,
+    ) -> Result<(), String> {
+        let reason =
+            format!("the auto egress policy blocks the private or local domain {domain}:{port}");
+        self.first_egress(domain, false, Answerer::Other("auto".to_owned()));
+        Err(format!(
+            "{reason}\nrecoverable_by: agent\nremedy: Use a seeded or configured public domain. Do not retry the same domain."
+        ))
     }
 
     /// Blocks until a person answers; a headless session has none, and that is a refusal.
@@ -169,4 +196,17 @@ impl PermissionBroker {
         };
         self.settle(&format!("egress-{domain}"), &ask, allowed, by);
     }
+}
+
+fn public_domain(domain: &Domain) -> bool {
+    let name = domain.as_str();
+    if let Ok(ip) = name.parse::<std::net::IpAddr>() {
+        return crate::egress::public_address(ip);
+    }
+    let lowered = name.trim_end_matches('.').to_ascii_lowercase();
+    lowered.contains('.')
+        && lowered != "localhost"
+        && !lowered.ends_with(".local")
+        && !lowered.ends_with(".internal")
+        && !lowered.ends_with(".localhost")
 }

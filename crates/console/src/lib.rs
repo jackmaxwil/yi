@@ -73,6 +73,7 @@ pub struct ConsoleOptions {
     pub project_order: Vec<String>,
     pub pace: u16,
     pub follow: yi_types::config::FollowMode,
+    pub subagent_linger: std::time::Duration,
     pub browser: Option<PathBuf>,
     pub engine: yi_types::config::BrowserEngine,
     pub chrome_pin: Option<crate::browser::Pinned>,
@@ -80,6 +81,7 @@ pub struct ConsoleOptions {
     pub remote: Option<crate::model::RemoteHome>,
     pub theme: Option<yi_types::config::ThemeConfig>,
     pub assist: Option<(yi_tui::assist::AssistSettings, PathBuf)>,
+    pub mode: Option<String>,
     pub ensure_daemon: Option<client::RespawnDaemon>,
     pub restart: Option<Restart>,
 }
@@ -530,7 +532,8 @@ fn chat_wake(app: &App) -> Duration {
                 let orb =
                     (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
                 let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
-                    .min(chat.app.suggest_wake());
+                    .min(chat.app.suggest_wake())
+                    .min(chat.app.expiry_wake());
                 Some(wake.min(orb.unwrap_or(Duration::MAX)))
             }
             _ => None,
@@ -683,6 +686,33 @@ fn drive_idle(app: &App) -> bool {
         || app.state.link == Link::Connecting
 }
 
+/// Invariant: a script waits up to 2 s for the daemon's hello and first session list.
+fn settle_opening(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && (app.state.link == Link::Connecting || !app.pending.is_empty())
+    {
+        drain_headless(app, outbound, events, restart);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn drain_headless(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let connected = drain(app, outbound, events);
+    if restart_due(app, connected, restart) {
+        eprintln!("console: this program's file was replaced; a headless console carries on");
+    }
+}
+
 /// The same loop over an in-memory screen, driven by a script (the
 /// .ruler/085-tui.md drive contract for this crate).
 pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
@@ -729,16 +759,15 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let deadline = Deadline::new(drive.deadline_secs);
     let (mut exit_code, mut type_ms, mut pending_snap) = (0, 0, None);
 
+    let restart = options.restart.as_ref();
+    settle_opening(&mut app, &outbound, &events, restart);
     while !app.state.quit {
         if deadline.passed() {
             deadline.report();
             exit_code = 1;
             break;
         }
-        let connected = drain(&mut app, &outbound, &events);
-        if restart_due(&mut app, connected, options.restart.as_ref()) {
-            eprintln!("console: this program's file was replaced; a headless console carries on");
-        }
+        drain_headless(&mut app, &outbound, &events, restart);
 
         let step = match current.take() {
             Some(pending) => pending,
@@ -754,6 +783,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             (ConsoleStep::Tui(Step::Key(key)), _) => {
                 app.handle_event(&outbound, CtEvent::Key(key_event(&key)));
             }
+            (ConsoleStep::Tui(Step::Click(..)), _) => {}
             (ConsoleStep::Cmd(key), _) => {
                 let mut event = key_event(&key);
                 event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
@@ -850,6 +880,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.side.order = options.project_order.clone();
     app.state.chat_pace = options.pace;
     app.state.chat_follow = options.follow;
+    app.state.chat_subagent_linger = options.subagent_linger;
     app.state.chat_assist = options.assist.clone();
     app.state.follow_fallback = options.follow;
     app.state.home.clone_from(&options.home);
@@ -859,6 +890,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
         options.browser.clone(),
         options.chrome_pin.clone(),
     );
+    app.launch_mode.clone_from(&options.mode);
 }
 
 /// What the console wrote outside the grid (clipboard, title), kept beside the frames; the
@@ -1148,7 +1180,7 @@ mod tests {
             3 + caps,
             "gear, closers, dock and key caps"
         );
-        assert!(out.contains("s=32,v=48,a=t,i=8000"), "{out:?}");
+        assert!(out.contains("a=t,i=8000"), "{out:?}");
         assert!(out.contains("a=p,i=8000,p=1,q=2,C=1,c=4,r=3"), "{out:?}");
         let hits = app.hits.as_ref();
         let gear = hits.and_then(|hits| hits.gear).ok_or("no gear")?;

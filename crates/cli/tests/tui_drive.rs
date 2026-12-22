@@ -226,6 +226,7 @@ fn plan_and_undo_answer_for_the_session_the_turn_ran_in() -> TestResult {
     let entries = frame_entries(&frames)?;
     let last = entries.last().ok_or("no frames dumped")?;
     let final_frame = std::fs::read_to_string(last.path())?;
+    let all_frames = frames_text(&frames)?;
     for needle in [
         "/plan: no plan is open",
         "/undo: nothing to restore",
@@ -233,7 +234,7 @@ fn plan_and_undo_answer_for_the_session_the_turn_ran_in() -> TestResult {
         "nothing to compact",
     ] {
         assert!(
-            final_frame.contains(needle),
+            all_frames.contains(needle),
             "{needle} must reach this session: {final_frame}"
         );
     }
@@ -1133,11 +1134,14 @@ fn a_lane_session_commits_contained() -> TestResult {
     let cassette = dir.join("cassette.jsonl");
     std::fs::write(&cassette, cassette_lines(&[bash(command)], "committed"))?;
     let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-idle 30000\nquit\n")?;
+    std::fs::write(
+        &keys,
+        "wait-frame 30000 Allow once\nkey enter\nwait-idle 30000\nquit\n",
+    )?;
     let frames = dir.join("frames");
 
     let output = drive(&dir, &keys, &frames)?
-        .args(["--lanes", "--faux"])
+        .args(["--confirm", "--lanes", "--faux"])
         .arg(&cassette)
         .arg("commit it")
         .current_dir(&project)
@@ -1181,12 +1185,12 @@ fn a_reshaped_retry_of_a_refused_program_reaches_the_approval_view() -> TestResu
     let keys = dir.join("script.keys");
     std::fs::write(
         &keys,
-        "wait-frame 30000 Reject\nkey esc\nwait-idle 30000\nquit\n",
+        "wait-frame 30000 Allow once\nkey enter\nwait-frame 30000 Reject\nkey esc\nwait-idle 30000\nquit\n",
     )?;
     let frames = dir.join("frames");
 
     let output = drive(&dir, &keys, &frames)?
-        .args(["--faux"])
+        .args(["--confirm", "--faux"])
         .arg(&cassette)
         .arg("make the dirs")
         .current_dir(&*dir)
@@ -1208,10 +1212,10 @@ fn a_reshaped_retry_of_a_refused_program_reaches_the_approval_view() -> TestResu
     Ok(())
 }
 
-/// D207: "Always allow" kept a rule keyed on the whole call, patch body and all, so the next
-/// edit in the same directory asked again.
+/// Dies with "Always allow" forgotten, or covering more than the call it named: the same write
+/// runs twice on one answer.
 #[test]
-fn an_always_allowed_directory_edits_without_a_second_prompt() -> TestResult {
+fn an_always_allowed_call_repeats_without_a_second_prompt() -> TestResult {
     let dir = Scratch::new("yi-tui-grant")?;
     let write = |path: &str, text: &str| {
         (
@@ -1225,9 +1229,9 @@ fn an_always_allowed_directory_edits_without_a_second_prompt() -> TestResult {
         cassette_lines(
             &[
                 write("notes/one.md", "first\n"),
-                write("notes/two.md", "second\n"),
+                write("notes/one.md", "first\n"),
             ],
-            "both written",
+            "written twice",
         ),
     )?;
     let keys = dir.join("script.keys");
@@ -1251,12 +1255,12 @@ fn an_always_allowed_directory_edits_without_a_second_prompt() -> TestResult {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        all_frames.contains("Always allow edits under notes"),
-        "the prompt names the directory the grant covers:\n{all_frames}"
+        all_frames.contains("Always allow this exact call"),
+        "the prompt says what the grant covers:\n{all_frames}"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("notes/two.md"))?,
-        "second\n"
+        std::fs::read_to_string(dir.join("notes/one.md"))?,
+        "first\n"
     );
     Ok(())
 }
@@ -1549,13 +1553,27 @@ fn a_failed_save_is_shown_as_a_row() -> TestResult {
     let sessions = dir.join("sessions");
     let swap = swap_command(&sessions);
     let cassette = dir.join("cassette.jsonl");
-    let calls = [("bash", serde_json::json!({ "command": swap }))];
+    let calls = [
+        ("bash", serde_json::json!({ "command": &swap })),
+        ("bash", serde_json::json!({ "command": swap })),
+    ];
     std::fs::write(&cassette, cassette_lines(&calls, "unsaid"))?;
     let keys = dir.join("script.keys");
-    std::fs::write(&keys, "wait-frame 30000 reopen it to continue\nquit\n")?;
+    // Only the macOS sandbox refuses the swap and asks to run it outside; elsewhere it just runs.
+    let escalation = if cfg!(target_os = "macos") {
+        "wait-frame 30000 Always allow this exact command, outside the sandbox\nkey enter\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        &keys,
+        format!(
+            "wait-frame 30000 Allow once\nkey enter\n{escalation}wait-frame 30000 reopen it to continue\nquit\n"
+        ),
+    )?;
     let frames = dir.join("frames");
     let output = drive(&dir, &keys, &frames)?
-        .args(["--yolo", "--size", "900x40", "--cwd"])
+        .args(["--confirm", "--size", "900x40", "--cwd"])
         .arg(&*dir)
         .arg("--faux")
         .arg(&cassette)

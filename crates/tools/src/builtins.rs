@@ -766,7 +766,7 @@ impl Tool for BashTool {
                 "timeout_secs": {"type": "integer", "description": "Wall-clock limit in seconds, default 300, ceiling 600; raise it for a build or a test suite. Past it the command is killed and reported as timed out."},
                 "kill": {"type": "boolean", "description": "With job and no command: end this session's job and report how it stopped"},
                 "max_output_lines": {"type": "integer", "description": "Per-call reducer line budget, for when the full output matters"},
-                "handoff": {"type": "boolean", "description": "Type command into the user's own shell pane for them to run, instead of running it; ends the turn"}
+                "handoff": {"type": "boolean", "description": "Only when the user explicitly asks to run it themselves, or it needs an interactive terminal, a login, or a secret they must enter. Never for an ordinary command or to escape a sandbox or permission denial. Ends the turn."}
             }
         })
     }
@@ -905,11 +905,10 @@ impl Tool for BashTool {
         let note = (context.sandbox.as_ref())
             .and_then(|_| crate::sandbox::outcome_note(&raw, command, exit_code));
         sections.extend(note);
-        let mut text = if sections.is_empty() {
-            "(no output)".to_owned()
-        } else {
-            sections.join("\n")
-        };
+        let mut text = sections.join("\n");
+        if sections.is_empty() {
+            text = "(no output)".to_owned();
+        }
         let viewed = exit_code == 0 && !capture.cancelled;
         let bridge = self.bridge(
             command,
@@ -931,6 +930,7 @@ impl Tool for BashTool {
             "category": command_category(command),
             "bridge": bridge,
             "sandboxRefusal": refusal.as_ref().map(crate::sandbox::SandboxRefusal::to_json),
+            "card": card_detail(&text, exit_code),
         });
         let unfinished = capture.cancelled || timed_out || refusal.is_some();
         let mut output = crate::tool::ran_output(text, details, unfinished);
@@ -977,6 +977,17 @@ pub fn list_files(root: &Path, cap: usize) -> Vec<String> {
     });
     out.sort();
     out
+}
+
+fn card_detail(text: &str, exit_code: i32) -> serde_json::Value {
+    let (windows, tail) = crate::reduce::card_picks(text, exit_code);
+    json!({
+        "windows": windows.iter().map(|window| json!({
+            "gap": window.gap,
+            "lines": window.lines,
+        })).collect::<Vec<_>>(),
+        "tail": tail,
+    })
 }
 
 #[cfg(test)]

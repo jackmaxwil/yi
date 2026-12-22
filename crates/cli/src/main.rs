@@ -14,6 +14,7 @@ mod fetch;
 mod host;
 mod lanes;
 mod local;
+mod mcp_child;
 mod memory;
 mod models;
 mod plan;
@@ -34,6 +35,7 @@ mod watch;
 mod why;
 mod worker;
 
+use mcp_child::{run_yi_mcp, run_yi_mcp_child};
 use std::sync::Arc;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 
@@ -46,7 +48,7 @@ use user_config::{
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
 use yi_types::event::{AgentEvent, AssistantMessageEvent};
-use yi_types::model::Model;
+use yi_types::model::{Effort, Model};
 
 use yi_runtime::faux::faux_model;
 
@@ -58,6 +60,33 @@ fn resolve(spec: &str) -> Result<Model, String> {
         return Ok(faux_model());
     }
     yi_runtime::select_model(provider, id)
+}
+/// A provider whose models arrive from discovery later, so a miss now is not an unknown model.
+fn model_may_be_discovered(provider: &str) -> bool {
+    provider == "lyber"
+        || config()
+            .providers
+            .as_ref()
+            .and_then(|providers| providers.get(provider))
+            .is_some_and(|provider| provider.models.is_empty())
+}
+
+fn session_defaults(
+    spec: &str,
+    effort: Effort,
+    mode: yi_runtime::PermissionMode,
+) -> Result<Option<yi_acp::SessionDefaults>, String> {
+    let defaults = |model| yi_acp::SessionDefaults {
+        model,
+        effort,
+        mode,
+    };
+    match spec.split_once('/') {
+        Some((provider, id)) if model_may_be_discovered(provider) => {
+            Ok(yi_runtime::resolve_model(provider, id).map(defaults))
+        }
+        _ => resolve(spec).map(|model| Some(defaults(model))),
+    }
 }
 
 fn render_text(event: &AgentEvent) -> Option<String> {
@@ -236,7 +265,10 @@ fn build_session(
             asker,
             session.events_sender(),
         )
-        .with_sandbox(yi_runtime::workspace_sandbox(&work, &home, None))
+        .with_sandbox(match args.mode {
+            yi_runtime::PermissionMode::Yolo => None,
+            _ => yi_runtime::workspace_sandbox(&work, &home, None),
+        })
         .with_wall(&wall)
         .with_session_store(&default_session_dir(args))
         .with_unattended(unattended)
@@ -291,6 +323,7 @@ fn build_session(
     session.set_rewriter(roles::rewriter(&provider, &work, &home));
     session.set_suggester(roles::suggester(&provider));
     session.set_shower(shower);
+    (session.trial_slot()).set_source(shells::yi_source());
     let search = roles::web_search_provider(proxy.clone()).map_err(|reason| Refused {
         code: 2,
         reason,
@@ -411,33 +444,10 @@ impl yi_runtime::fetch::McpResourceRead for McpOneShot {
         let reference = format!("{}:{entry}", config.display());
         run_yi_mcp(&["connect", &reference, &format!("@{session}")])
     }
-}
 
-/// `yi mcp --json <args>` as a child of this binary; its `error:` line is the failure text.
-fn run_yi_mcp(args: &[&str]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "every MCP call goes out through the one-shot CLI, never a held socket"
-    )]
-    let output = std::process::Command::new(exe)
-        .args(["mcp", "--json"])
-        .args(args)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        let raw = String::from_utf8_lossy(&output.stderr);
-        let trimmed = raw.trim();
-        let message = trimmed.strip_prefix("error: ").unwrap_or(trimmed);
-        return Err(if message.is_empty() {
-            format!("yi mcp exited {:?}", output.status.code())
-        } else {
-            message.to_owned()
-        });
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        run_yi_mcp_child(false, args)
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_owned())
 }
 
 /// A preview unless `--fix`, as `yi doctor` is: deleting is the act the user asks for.
@@ -895,13 +905,7 @@ fn run_acp(args: &Args) -> i32 {
         defaults: std::sync::Arc::new(move || {
             reload_config();
             let args = refreshed(&defaults_args);
-            resolve(&args.model)
-                .ok()
-                .map(|model| yi_acp::SessionDefaults {
-                    model,
-                    effort: args.thinking.unwrap_or_default(),
-                    mode: args.mode,
-                })
+            session_defaults(&args.model, args.thinking.unwrap_or_default(), args.mode)
         }),
         notice: std::sync::Arc::new(last_good_notice),
     };

@@ -178,3 +178,34 @@ fn a_restart_reads_the_pins_back_from_yis_list() -> Check {
     assert!(row.starts_with("something to fork"), "{row}");
     Ok(())
 }
+
+/// Dies with a row that can be pinned only from its menu: the pointer resting on a row shows
+/// its pin, a press on the pin asks Yi to pin it, and the pinned row keeps the pin as its mark.
+#[test]
+fn the_pin_under_the_pointer_pins_its_row_and_stays_as_its_mark() -> Check {
+    let mut runtime = runtime("shell/mockup")?;
+    let lines = sent(&runtime)?;
+    let button = ["shell.pin.thread.", TIDY].concat();
+    assert!(
+        !live(&runtime, &button),
+        "no pin until the pointer rests on the row"
+    );
+    let (x, y) = centre(&runtime, &["shell.thread.", TIDY, ".sidebar-row"].concat())?;
+    runtime.pointer_move(x, y);
+    rest(&mut runtime);
+    tap(&mut runtime, &button)?;
+    let (id, thread, pins) = last_pin(&lines)?;
+    assert_eq!(
+        (thread.as_str(), pins),
+        (TIDY, true),
+        "Yi is asked to pin it"
+    );
+    answer(&mut runtime, &id, Some(1_794_679_000_000));
+    runtime.pointer_move(1.0, 1.0);
+    rest(&mut runtime);
+    assert!(
+        live(&runtime, &["shell.pin.pinned.", TIDY].concat()),
+        "the pinned row wears the pin with no pointer on it"
+    );
+    Ok(())
+}

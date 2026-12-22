@@ -22,7 +22,7 @@ use yd_ui::theme::look::{BODY, LABEL, META, colour};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::agents::Table;
-use crate::chat::composer::{Composer, Form, Send, drawn};
+use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{Frame, line, model_name};
 
 /// Opens a chat pane on a child agent beside its parent's, or brings the open one forward.
@@ -219,14 +219,14 @@ pub fn tab(thread: &Thread, child: &Child) -> (String, String) {
 /// Stop while it runs.
 pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agent>) -> El {
     let tokens = pane.tokens();
-    let parent = thread.title.as_deref().unwrap_or(thread.id.as_str());
-    let back = format!("← {}", line(parent, 60));
+    let parent = pane.hub.model.wire.name(thread);
+    let back = format!("← {}", line(&parent, 60));
     let back = text(back)
         .key(format!("{key}.parent"))
         .font(META)
         .color(colour(tokens.accent))
         .cursor(Cursor::Pointer)
-        .label(format!("Back to the parent thread, {}", line(parent, 60)))
+        .label(format!("Back to the parent thread, {}", line(&parent, 60)))
         .truncate()
         .on_press_tx(|win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, PaneKind::Chat);
@@ -288,10 +288,14 @@ pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agen
         .children(task)
 }
 
-/// While the parent's branch is live, a zero-size element whose first layout asks for the
-/// child's whole conversation: on opening, and again after every resume or restart.
+/// While the parent's branch is live and only part of the child's is here: a zero-size element
+/// whose first layout asks for the whole of it. A branch held whole asks for nothing.
 pub fn replay(key: &str, thread: &Thread, child: &Child) -> Option<El> {
     let target = address(child).filter(|_| thread.sync.live())?;
+    let whole = agent(thread, child).is_some_and(|agent| agent.transcript.fresh.whole);
+    if whole {
+        return None;
+    }
     let asks = el()
         .key(format!("{key}.replay.{}", child.agent.as_str()))
         .absolute(0.0, 0.0)
@@ -358,6 +362,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         thread: None,
         starting: &[],
         draft: drawn(pane),
+        refused: refused(pane),
         queued: Vec::new(),
         held: false,
         files: None,
@@ -365,7 +370,9 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         stopping: false,
         rewrite: None,
         search: None,
+        unattached: None,
         form: Form::Pane,
+        room: 0.0,
         send: Send::Answer(to),
     };
     col().w_full().gap(6.0).child(asks).child(composer.view())

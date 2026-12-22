@@ -48,14 +48,17 @@ pub mod mcp_page;
 pub mod memory;
 pub mod node;
 mod packed;
+pub mod page_host;
 pub mod permission;
 pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod post;
 pub mod provider;
+pub mod push;
 pub mod quota_view;
 mod reclaim;
+pub mod reload;
 pub mod retention;
 pub mod rewind;
 pub mod rewrite;
@@ -94,6 +97,7 @@ mod visual_check;
 pub use visual_check::snapshot as visual_snapshot;
 pub use yi_browser::{MAX_FENCE, fits as fence_fits, visual_fences};
 pub mod wait;
+pub use tools::{DEFERRED, is_deferred};
 mod wake;
 pub mod wall;
 pub mod web_search;
@@ -124,9 +128,9 @@ pub use permission::{AskOutcome, Asker, PermissionAsk, PermissionBroker};
 pub use provider::{
     CATALOG_PROVIDERS, DEFAULT_REFRESH_HOURS, MODELS_DEV, ProviderStream, available_models,
     catalog_age, catalog_cache_dir, catalog_is_stale, catalog_list_url, catalog_needs_credential,
-    catalog_rejected, dynamic_model_count, listed_models, pickable_models, proxy_from_env,
-    refresh_catalog, resolve_model, select_model, set_catalog_cache_dir, set_custom_providers,
-    usable_routes,
+    catalog_rejected, dynamic_model_count, listed_models, pickable_models, pickable_models_cached,
+    proxy_from_env, refresh_catalog, resolve_model, select_model, set_catalog_cache_dir,
+    set_custom_providers, usable_routes,
 };
 pub use rewind::{BranchStub, Rewound, ensure_idle, rewind_to, summarize_branch};
 pub use session::{AgentSession, SessionConfig, SessionError, Status, next_event};

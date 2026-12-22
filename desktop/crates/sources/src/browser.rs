@@ -12,8 +12,10 @@ use yd_core::feed::{
 };
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::row::Row;
-use yi_browser::{Browser, Update};
-use yi_types::cdp::{KeyInput, KeyKind, MouseButton, MouseInput, MouseKind};
+use yi_browser::Browser;
+pub use yi_browser::Update;
+use yi_types::cdp::MouseButton;
+pub use yi_types::cdp::{KeyInput, KeyKind, MouseInput, MouseKind};
 
 use crate::cdp::Design;
 
@@ -99,6 +101,9 @@ pub enum Missing {
     /// drops it, and the pane then only hears that the pipe closed.
     #[error("`yi __fds` would not start Chrome: {0}")]
     Shim(String),
+    /// What a far host said when it would not open the page: its wall's refusal, by name.
+    #[error("{0}")]
+    Host(String),
 }
 
 /// How long the shim may take to start and end `/usr/bin/true`.
@@ -535,13 +540,17 @@ pub fn decoded(data: &str) -> Result<Vec<u8>, base64::DecodeError> {
     base64::engine::general_purpose::STANDARD.decode(data)
 }
 
-/// The width and height a PNG's header gives, when it has one.
-fn sides(png: &[u8]) -> Option<(u32, u32)> {
-    let side = |at: usize| {
-        let four: [u8; 4] = png.get(at..at.checked_add(4)?)?.try_into().ok()?;
-        Some(u32::from_be_bytes(four)).filter(|side| *side > 0)
-    };
-    Some((side(16)?, side(20)?))
+/// Bytes as the base64 [`decoded`] reads, for a far terminal's keys.
+pub fn encoded(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// The width and height a frame's header gives, when it has one: a PNG's, or a JPEG's from
+/// its first frame segment.
+fn sides(frame: &[u8]) -> Option<(u32, u32)> {
+    let jpeg = frame.starts_with(&[0xFF, 0xD8]);
+    let kind = if jpeg { "image/jpeg" } else { "image/png" };
+    yi_types::image::image_side(kind, frame).filter(|(wide, high)| *wide > 0 && *high > 0)
 }
 
 /// Where the pointer is on the page and whether its button is down, and the two sizes a
@@ -621,37 +630,26 @@ impl Held {
             }),
             ScreenInput::Text(text) => page.text(&cut(&text)),
             ScreenInput::Key(key) => {
-                let (name, text, code) = named(key);
-                let down = KeyInput {
-                    kind: KeyKind::KeyDown,
-                    key: name.to_owned(),
-                    text: text.map(str::to_owned),
-                    windows_virtual_key_code: code,
-                    modifiers: 0,
-                };
-                page.key(&down);
-                page.key(&KeyInput {
-                    kind: KeyKind::KeyUp,
-                    text: None,
-                    ..down
-                });
+                for input in KeyInput::named(named(key), 0).iter().flatten() {
+                    page.key(input);
+                }
             }
         }
     }
 }
 
-/// A named key as Chrome's input calls it: its name, the text it types, its key code.
-fn named(key: ScreenKey) -> (&'static str, Option<&'static str>, u32) {
+/// A named key as Chrome's input calls it.
+fn named(key: ScreenKey) -> &'static str {
     match key {
-        ScreenKey::Enter => ("Enter", Some("\r"), 13),
-        ScreenKey::Backspace => ("Backspace", None, 8),
-        ScreenKey::Tab => ("Tab", None, 9),
-        ScreenKey::Escape => ("Escape", None, 27),
-        ScreenKey::Left => ("ArrowLeft", None, 37),
-        ScreenKey::Up => ("ArrowUp", None, 38),
-        ScreenKey::Right => ("ArrowRight", None, 39),
-        ScreenKey::Down => ("ArrowDown", None, 40),
-        ScreenKey::Delete => ("Delete", None, 46),
+        ScreenKey::Enter => "Enter",
+        ScreenKey::Backspace => "Backspace",
+        ScreenKey::Tab => "Tab",
+        ScreenKey::Escape => "Escape",
+        ScreenKey::Left => "ArrowLeft",
+        ScreenKey::Up => "ArrowUp",
+        ScreenKey::Right => "ArrowRight",
+        ScreenKey::Down => "ArrowDown",
+        ScreenKey::Delete => "Delete",
     }
 }
 

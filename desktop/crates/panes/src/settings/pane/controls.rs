@@ -8,7 +8,7 @@ use yd_core::command::table::Run;
 use yd_core::ids::{PaneId, SettingKey};
 use yd_core::pane::PaneKind;
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue};
-use yd_core::settings::store::value::{reading, shown};
+use yd_core::settings::store::value::{listed, reading, shown};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
 use yd_ui::grid_view::picker;
@@ -32,6 +32,58 @@ pub struct Drawn<'a> {
     pub tokens: &'a Tokens,
     /// The row's own field, while this row is the one being typed into.
     pub field: Option<&'a TextEdit>,
+    /// The shown thread's models, `(id, name)`, so a model reads by its name.
+    pub models: &'a [(String, String)],
+}
+
+/// A list of names as a row has room for: two, then how many more.
+fn few(names: Vec<String>) -> String {
+    match names.as_slice() {
+        [] => "none".to_owned(),
+        [one] => one.clone(),
+        [one, two] => format!("{one}, {two}"),
+        [one, two, rest @ ..] => format!("{one}, {two}, +{}", rest.len()),
+    }
+}
+
+/// The shown session's name for the model `setting` holds, shortened as the chat names it.
+pub(super) fn model_name(setting: &Setting, models: &[(String, String)]) -> Option<String> {
+    let Some(SettingValue::Text(id)) = setting.effective() else {
+        return None;
+    };
+    let (_, name) = models.iter().find(|(value, _)| value == id)?;
+    Some(crate::chat::messages::short(name).to_owned())
+}
+
+/// The value as a person reads it: a model by its name, folders by their last part, panels by
+/// their titles, a count by what it counts. Ids, paths and raw lists are a file's words.
+fn said(setting: &Setting, models: &[(String, String)]) -> String {
+    use yd_core::settings::store::{FOLDED, PROJECTS, bar::BAR};
+    let last = |path: &str| crate::thread_list::project(path).to_owned();
+    if let Some(name) = model_name(setting, models) {
+        return name;
+    }
+    let names = || listed(setting).unwrap_or_default().into_iter();
+    match (setting.key.as_str(), setting.effective()) {
+        (_, Some(SettingValue::Text(id))) if setting.control == Control::Model => last(id),
+        (BAR, Some(SettingValue::Json(_))) => {
+            let title = |slug: String| match PaneKind::from_slug(&slug) {
+                Some(kind) => kind.title().to_owned(),
+                None => slug,
+            };
+            few(names().map(title).collect())
+        }
+        (PROJECTS | FOLDED, Some(SettingValue::Json(_))) => {
+            // A Yi checkout's folder is a number under its lanes, which names nothing.
+            let read = |name: String| match name.chars().all(|c| c.is_ascii_digit()) {
+                true => format!("checkout {name}"),
+                false => name,
+            };
+            few(names().map(|name| read(last(&name))).collect())
+        }
+        ("models.recent", Some(SettingValue::Number(n))) => format!("{n} models"),
+        _ => shown(setting),
+    }
 }
 
 fn flag(setting: &Setting) -> bool {
@@ -175,15 +227,18 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
                 leave
             });
     }
-    let value = text(shown(setting))
+    let value = text(said(setting, d.models))
         .font(LABEL.family(CODE))
-        .color(colour(tokens.dim));
+        .color(colour(tokens.dim))
+        .truncate()
+        .min_w(0.0);
     let swatch = matches!(control, Control::Colour)
         .then(|| swatch(tokens, &text_of(setting)))
         .flatten();
     let editable = !matches!(control, Control::Other(_));
     let chip = row()
         .key(d.key.to_owned())
+        .shrink()
         .h(20.0)
         .px(6.0)
         .gap(6.0)
@@ -236,5 +291,60 @@ fn unnamed(d: &Drawn<'_>, setting: &Setting) -> El {
         Control::Segmented(choices) => segments(d, setting, choices),
         control @ Control::Slider { .. } => slide(d, setting, control),
         control => typed(d, setting, control),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use yd_core::settings::schema::{Control, Setting, SettingValue};
+    use yd_core::settings::store::{FOLDED_ROW, PROJECTS_ROW, bar::BAR_ROW};
+
+    use super::said;
+
+    fn set(row: Setting, value: SettingValue) -> Setting {
+        Setting {
+            value: Some(value),
+            ..row
+        }
+    }
+
+    fn json(raw: &'static str) -> SettingValue {
+        SettingValue::Json(Cow::Borrowed(raw))
+    }
+
+    /// Dies with `[["settings",42]]`, a whole path, a lane's "30", a model's raw id or "5 set" on
+    /// a row: the phone's changed settings showed each, and a row says what a person reads.
+    #[test]
+    fn a_rows_value_reads_as_words() {
+        let models = [(
+            "openrouter/deepseek/deepseek-v4.1-flash-1017".to_owned(),
+            "DeepSeek V4.1 Flash 1017".to_owned(),
+        )];
+        let bar = set(BAR_ROW, json(r#"[["settings",42],null]"#));
+        assert_eq!(said(&bar, &models), "Settings");
+        let recent = r#"["/Users/ana/Development/yi","/Users/ana/legios","/w/a","/w/b","/w/c"]"#;
+        let projects = set(PROJECTS_ROW, json(recent));
+        assert_eq!(said(&projects, &models), "yi, legios, +3");
+        let folded = set(FOLDED_ROW, json(r#"["legios","30"]"#));
+        assert_eq!(said(&folded, &models), "legios, checkout 30");
+        let model = Setting {
+            control: Control::Model,
+            ..set(
+                BAR_ROW,
+                SettingValue::Text(Cow::Borrowed(
+                    "openrouter/deepseek/deepseek-v4.1-flash-1017",
+                )),
+            )
+        };
+        assert_eq!(said(&model, &models), "DeepSeek V4.1 Flash");
+        assert_eq!(said(&model, &[]), "deepseek-v4.1-flash-1017");
+        let recent_models = Setting {
+            key: yd_core::ids::SettingKey::fixed("models.recent"),
+            control: Control::Other(Cow::Borrowed("list")),
+            ..set(BAR_ROW, SettingValue::Number(5.0))
+        };
+        assert_eq!(said(&recent_models, &models), "5 models");
     }
 }

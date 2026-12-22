@@ -13,8 +13,10 @@ pub mod host;
 mod launch;
 pub use launch::{Admit, Admitted};
 pub mod method;
+pub mod pair;
 mod quota;
 mod read;
+pub mod relay;
 pub mod replay;
 mod resident;
 pub mod review;
@@ -23,6 +25,7 @@ pub mod show;
 mod stop;
 mod suggest;
 pub(crate) mod swap;
+mod trial;
 mod turn;
 pub mod update;
 
@@ -36,7 +39,7 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
-use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models, select_model};
+use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models_cached, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
@@ -84,7 +87,7 @@ pub struct AcpOptions {
     pub agent_version: String,
     pub name: Option<String>,
     /// Asked once per new session, so a default saved since the worker started is the one shown.
-    pub defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    pub defaults: Arc<dyn Fn() -> Result<Option<SessionDefaults>, String> + Send + Sync>,
     /// Asked as each session opens: what it must say first about how this worker started.
     pub notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
@@ -160,7 +163,7 @@ struct AcpState {
     opened: crate::turn::Opened,
     lent: HashMap<String, Vec<yi_types::acp::AcpClientTool>>,
     wake: tokio::sync::mpsc::WeakUnboundedSender<attach::Incoming>,
-    defaults: Arc<dyn Fn() -> Option<SessionDefaults> + Send + Sync>,
+    defaults: Arc<dyn Fn() -> Result<Option<SessionDefaults>, String> + Send + Sync>,
     notice: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     build: SessionBuilder,
     admit: Admit,
@@ -195,7 +198,7 @@ fn options_for(
     mode: &str,
 ) -> Vec<acp::SessionConfigOption> {
     let choice = |value: String, name: String| acp::SessionConfigSelectOption::new(value, name);
-    let mut offered = pickable_models(model);
+    let mut offered = pickable_models_cached(model);
     if offered.is_empty() {
         offered.push(model.clone());
     }
@@ -234,26 +237,6 @@ fn options_for(
 }
 
 impl AcpState {
-    fn attach(&mut self, store: &SharedSession) -> Result<String, String> {
-        let session_id = lock_session(store).metadata().id.clone();
-        let asker = bridge_asker(
-            session_id.clone(),
-            Arc::clone(&self.sink),
-            Arc::clone(&self.pending),
-        );
-        let built = {
-            let _span = yi_types::trace::span("acp.build_session");
-            let words = self.launched.get(&session_id);
-            (self.build)(
-                Some(asker),
-                self.shower(&session_id),
-                Some(&session_id),
-                words,
-            )
-        };
-        self.adopt(store, built)
-    }
-
     fn adopt(&mut self, store: &SharedSession, built: attach::Built) -> Result<String, String> {
         let session_id = lock_session(store).metadata().id.clone();
         let answered = crate::turn::answered_in(store);
@@ -266,6 +249,7 @@ impl AcpState {
             lane.reattach();
         }
         self.relend(&session_id, &session);
+        (session.trial_slot()).set_swap(Some(self.swapper(&session_id)));
         session.set_passer(self.passer(&session_id));
         let session = Arc::new(session);
         if let Some(todos) = session.todos() {
@@ -525,7 +509,7 @@ impl AcpState {
                     self.release_parked(&id);
                     crate::resident::forget(&id);
                 }
-                self.user_cells.close(&id);
+                self.closed(&id);
                 self.host_requests.cancel(&id, &self.sink);
                 self.drop_session(&id);
                 self.opened.forget(&id);
@@ -701,11 +685,19 @@ impl AcpState {
                     .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
                 Ok(method::empty())
             }
-            "_yi/branch_diff" => {
-                let (session, _) = found?;
-                let root = crate::review::root(&session, &self.cwd);
-                let value = serde_json::to_value(yi_runtime::environment::branch_diff(&root));
-                Ok(value.unwrap_or(Value::Null))
+            "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
+            yi_types::lane::MERGE_METHOD => {
+                let asked: yi_types::lane::MergeParams = method::parse(params);
+                let root = crate::review::root(&found?.0, &self.cwd);
+                let merged = yi_runtime::environment::merge(&root, asked.dry);
+                Ok(serde_json::to_value(merged).unwrap_or(Value::Null))
+            }
+            yi_types::lane::REVERT_HUNK_METHOD => {
+                let asked: yi_types::lane::RevertHunkParams = method::parse(params);
+                let root = crate::review::root(&found?.0, &self.cwd);
+                yi_runtime::environment::revert_hunk(&root, &asked.path, &asked.hunk)
+                    .map_err(|why| (INVALID_PARAMS, why))?;
+                Ok(method::empty())
             }
             "_yi/slash" => {
                 let (session, session_id) = found?;
@@ -787,7 +779,12 @@ impl AcpState {
         self.sessions
             .get(session_id)
             .map(|handle| handle.session.model().context_window)
-            .or_else(|| (self.defaults)().map(|defaults| defaults.model.context_window))
+            .or_else(|| {
+                (self.defaults)()
+                    .ok()
+                    .flatten()
+                    .map(|defaults| defaults.model.context_window)
+            })
             .unwrap_or(0)
     }
 }
@@ -908,11 +905,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     let code = runtime.block_on(async move {
         read_stdin(line_tx, pending);
         let mut stop = stop::Stop::listen();
+        let mut tick = resident::lifecycle();
         loop {
-            let incoming = tokio::select! {
-                incoming = line_rx.recv() => incoming,
-                _ = stop.next() => None,
-            };
+            let incoming = state.next(&mut line_rx, &mut stop, &mut tick).await;
             let Some(incoming) = incoming else { break };
             let line = match incoming {
                 attach::Incoming::Line(line) => line,
@@ -950,6 +945,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         continue;
                     }
                     let _span = yi_types::trace::span(format!("acp {method}"));
+                    if state.reads_settled(&method, &params) {
+                        state.writes_settled().await;
+                    }
                     // The worker keeps serving after a prepared answer: the supervisor retires it by
                     // closing stdin, so a refusal it already sent stays true.
                     let outcome = match method.as_str() {
@@ -964,11 +962,12 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
+                        yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         "session/resume" => Some(state.resume_for(&id, &params)),
-                        _ => Some(state.handle(&method, &params)),
+                        _ => state.handled(id.clone(), &method, &params),
                     };
                     if let Some(outcome) = outcome {
                         respond(&sink, id, outcome);
@@ -983,7 +982,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
                     state.host_requests.release(&params, &sink);
                 }
-                None => {}
+                None => state.page_told(&method, &params),
             }
         }
         tokio::select! {

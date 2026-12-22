@@ -155,13 +155,6 @@ fn output(cell: &ToolCell, standing: Standing, command: Option<&str>) -> Vec<Str
     rows.skip(skip).filter(told).cloned().collect()
 }
 
-fn plural(count: usize, noun: &str) -> String {
-    match count {
-        1 => noun.to_owned(),
-        _ => format!("{noun}s"),
-    }
-}
-
 fn count(details: &Value, key: &str) -> Option<u64> {
     details.get(key).and_then(Value::as_u64)
 }
@@ -430,7 +423,10 @@ fn watch(
     let earlier = held.saturating_sub(record.changes.len());
     let mut rows = Vec::new();
     if earlier > 0 {
-        let (noun, kept) = (plural(earlier, "change"), record.changes.len());
+        let (noun, kept) = (
+            yi_types::text::plural(earlier, "change"),
+            record.changes.len(),
+        );
         let more = format!("… {earlier} earlier {noun} (the watch keeps its latest {kept})");
         rows.push(Line::from(Span::styled(more, theme.dim_style())));
     }
@@ -486,13 +482,12 @@ fn framed(
     };
     let from = shown.len().saturating_sub(keep);
     let (above, tail) = shown.split_at_checked(from).unwrap_or((shown, &[]));
-    let omitted = above.iter().find_map(|row| {
-        let hidden = row.strip_prefix("… ")?.strip_suffix(" more lines")?;
-        hidden.parse::<usize>().ok()?.checked_sub(1)
-    });
+    let omitted = above
+        .iter()
+        .find_map(|row| crate::transcript::hidden_count(row)?.checked_sub(1));
     let hidden = above.len().saturating_add(omitted.unwrap_or(0));
     if hidden > 0 && keep > 0 {
-        let more = format!("… {hidden} more lines");
+        let more = crate::transcript::hidden_notice(hidden);
         rows.push(Line::from(Span::styled(more, theme.dim_style())));
     }
     let inner = width.saturating_sub(INDENT.len()).max(1);

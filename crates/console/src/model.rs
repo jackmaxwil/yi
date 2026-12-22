@@ -244,6 +244,12 @@ pub enum PaneContent {
         session: Option<SessionId>,
         chat: Option<Box<Chat>>,
     },
+    Child {
+        session: SessionId,
+        child: String,
+        name: String,
+        chat: Box<Chat>,
+    },
     Markdown {
         path: String,
         source: String,
@@ -406,6 +412,7 @@ impl Pane {
             }
             PaneContent::Markdown { .. }
             | PaneContent::Diff { .. }
+            | PaneContent::Child { .. }
             | PaneContent::SessionDiff { .. }
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
@@ -454,6 +461,8 @@ pub enum Mode {
 pub struct ConsoleState {
     pub root: String,
     pub link: Link,
+    /// The network path a link to another machine takes, as its dialer read it on connect.
+    pub route: Option<String>,
     pub sessions: BTreeMap<SessionId, SessionRow>,
     pub order: Vec<SessionId>,
     pub selected: usize,
@@ -491,6 +500,7 @@ pub struct ConsoleState {
     pub title_cache: yi_tui::title::Cache,
     pub chat_pace: u16,
     pub chat_follow: yi_types::config::FollowMode,
+    pub chat_subagent_linger: std::time::Duration,
     pub chat_assist: Option<(yi_tui::assist::AssistSettings, std::path::PathBuf)>,
     pub follow_fallback: yi_types::config::FollowMode,
     pub open_apps: Vec<String>,
@@ -540,6 +550,7 @@ impl ConsoleState {
             zone: Zone::Sidebar,
             mode: Mode::Normal,
             banner: None,
+            route: None,
             orphan_asks: Vec::new(),
             rewriters: BTreeMap::new(),
             suggesters: std::collections::BTreeSet::new(),
@@ -561,6 +572,7 @@ impl ConsoleState {
             title_cache: yi_tui::title::Cache::default(),
             chat_pace: 0,
             chat_follow: yi_types::config::FollowMode::Page,
+            chat_subagent_linger: std::time::Duration::from_secs(20),
             chat_assist: None,
             follow_fallback: yi_types::config::FollowMode::Page,
             open_apps: Vec::new(),
@@ -904,7 +916,20 @@ impl ConsoleState {
         let tab = self.tabs.get_mut(self.active_tab)?;
         let closed = tab.layout.close_focused()?;
         tab.zoomed = false;
-        self.panes.remove(&closed)
+        let pane = self.panes.remove(&closed)?;
+        if let PaneContent::Child { session, child, .. } = &pane.content {
+            for other in self.panes.values_mut() {
+                if let PaneContent::Session {
+                    session: Some(home),
+                    chat: Some(chat),
+                } = &mut other.content
+                    && home == session
+                {
+                    chat.app.pin_child(child, false);
+                }
+            }
+        }
+        Some(pane)
     }
 
     pub fn take_asks(&mut self) -> Vec<String> {

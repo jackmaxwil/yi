@@ -256,7 +256,7 @@ impl SubagentHost {
         self.publish(key);
         let (host, key) = (Arc::clone(self), key.to_owned());
         tokio::spawn(async move {
-            host.run_child(key, name, brief, context, session, requested)
+            host.run_child(key, name, brief, context, session, (requested, None))
                 .await;
         });
         None

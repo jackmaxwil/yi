@@ -10,7 +10,11 @@ pub(crate) fn child_factory(
     screen: crate::classifier::Screeners,
 ) -> Arc<ChildFactory> {
     Arc::new(move |build: ChildBuild<'_>| {
-        let provider = Arc::new(wiring.provider.for_child());
+        let provider = Arc::new(
+            wiring
+                .provider
+                .for_child_with_subagent(Some(build.link.child_name.clone())),
+        );
         let child_cwd = build
             .cwd
             .map_or_else(|| wiring.cwd.clone(), Path::to_path_buf);
@@ -67,6 +71,7 @@ pub(crate) fn child_factory(
             context_window: child.model().context_window,
             global_skills: Vec::new(),
             pointer: Some(crate::skills::child_pointer(&build.link)),
+            source: None,
             can_delegate: wiring.depth.saturating_add(1) < wiring.max_depth,
         }));
         screen.hand_down(&child.screeners(), crate::classifier::journal(&child));

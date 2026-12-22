@@ -44,8 +44,9 @@ supply:
 static: fmt-check lint har colours
 
 # What a machine with no Mac can judge: every gate but the pictures. The forge runs it on Linux,
-# its tests on the `gate` profile.
-gate: static (test "--profile gate")
+# its tests on the `gate` profile, over the crates a pull request changed and their dependents.
+gate: static
+    cargo test --profile gate $({{py}} ../scripts/lane_scope.py --crates desktop)
 
 check: static test tools scenes ios-check
 
@@ -58,12 +59,42 @@ ios-check:
         cargo check --target "$target" -p rune-kit -p rune-notify -p rune-psychoscript; \
     done
 
-# Build the phone app and install and start it on the booted simulator, with the bundler of
-# the Rune revision cargo fetched (`xcrun simctl boot "iPhone 17"` boots one). ARGS reach it.
-ios-sim *ARGS:
+# The phone against a real `yi relay` and `yi serve --relay` on this machine: builds yi, then
+# runs the journeys the gate leaves ignored because it builds no yi.
+phone-journey:
+    cargo build --manifest-path ../Cargo.toml -p yi-cli
+    cargo test -p yi-phone --test journey -- --ignored --test-threads=1
+
+# Build the phone app and install and start it on the simulator DEVICE names (a name or UDID),
+# with the bundler of the Rune revision cargo fetched. With no DEVICE the one booted simulator is
+# used, and several booted is refused: `booted` then picks one and replaced another's app.
+# The Info.plist is Rune's default plus the yi:// scheme a host's square code links to and the
+# Face ID line the lock asks with.
+ios-sim DEVICE="":
     rune="$(cargo metadata --format-version 1 | {{py}} tools/package/rune_root.py)"; \
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" "$rune/scripts/ios-app" -p yi-phone \
-        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target sim --install {{ARGS}}
+    device="{{DEVICE}}"; booted="$(xcrun simctl list devices booted | grep -c '(Booted)' || true)"; \
+    if [ -z "$device" ] && [ "$booted" != 1 ]; then \
+        echo "ios-sim: $booted simulators are booted; name one: just ios-sim <name or UDID>" >&2; exit 1; \
+    fi; \
+    target="${CARGO_TARGET_DIR:-$PWD/target}"; \
+    CARGO_TARGET_DIR="$target" "$rune/scripts/ios-app" -p yi-phone \
+        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target sim \
+        --info-plist "$PWD/crates/phone/Info.plist"; \
+    xcrun simctl install "${device:-booted}" "$target/ios/yi-phone/aarch64-apple-ios-sim/debug/Yi.app"; \
+    xcrun simctl launch "${device:-booted}" dev.yi.phone
+
+# Build the phone app for an iPhone plugged into this Mac, install it and start it there.
+# DEVICE is the phone's name or UDID (`xcrun devicectl list devices`), SIGN the codesign
+# identity (an Apple Development certificate), PROFILE the .mobileprovision for dev.yi.phone.
+ios-device DEVICE SIGN PROFILE:
+    rune="$(cargo metadata --format-version 1 | {{py}} tools/package/rune_root.py)"; \
+    target="${CARGO_TARGET_DIR:-$PWD/target}"; \
+    CARGO_TARGET_DIR="$target" "$rune/scripts/ios-app" -p yi-phone \
+        --manifest-path "$PWD/Cargo.toml" --name Yi --bundle-id dev.yi.phone --target device \
+        --release --sign "{{SIGN}}" --provisioning-profile "{{PROFILE}}" \
+        --info-plist "$PWD/crates/phone/Info.plist"; \
+    xcrun devicectl device install app --device "{{DEVICE}}" "$target/ios/yi-phone/aarch64-apple-ios/release/Yi.app"; \
+    xcrun devicectl device process launch --device "{{DEVICE}}" dev.yi.phone
 
 # Lay out target/package/Yi Desktop.app (unsigned, the build without tooling) and prove a tooling
 # build kept beside it starts headless from inside the bundle.

@@ -198,10 +198,9 @@ pub fn build(win: &mut Win, words: &str) -> bool {
         let Ok(hub) = win.hub.try_borrow() else {
             return false;
         };
-        let folder = hub
-            .panes
-            .get::<Library>(None)
-            .and_then(|l| l.folder.clone());
+        let library = hub.panes.get::<Library>(None);
+        let into = library.and_then(|l| l.writes_to.clone());
+        let folder = into.or_else(|| library?.folder.as_ref().map(|f| f.display().to_string()));
         let thread = yd_ui::shown::thread(&hub, win.window).map(|t| t.id.clone());
         folder.zip(thread)
     };
@@ -212,9 +211,8 @@ pub fn build(win: &mut Win, words: &str) -> bool {
         return false;
     };
     let prompt = format!(
-        "{words}\n\nWrite this as a Yi Desktop plugin pane in a new folder under {}. \
-         The app loads it as soon as both files are saved.\n\n{KIT}",
-        folder.display()
+        "{words}\n\nWrite this as a Yi Desktop plugin pane in a new folder under {folder}. \
+         The app loads it as soon as both files are saved.\n\n{KIT}"
     );
     let run = Run {
         text: Some(prompt),
@@ -305,6 +303,7 @@ fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
         label,
         address,
         excerpt: Some(excerpt),
+        image: None,
     })
 }
 

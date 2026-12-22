@@ -106,11 +106,17 @@ fn capped(text: &str) -> String {
     format!("{kept}\n[…] kept {kept_len} of {total} bytes of this thing (cap 8 KiB a thing)")
 }
 
-/// What the attached things add to a prompt: a file or lines as a link Yi's server reads, else
-/// its name and excerpt. Incident: the model read a `yi://` address as a path and gave up.
+/// What attached things add: an image whole, a file or lines as a link the server reads, else name
+/// and excerpt. Incident: the model read a `yi://` address as a path and gave up.
 pub fn blocks(attached: &[Thing]) -> Vec<Value> {
     let mut blocks = Vec::new();
     for thing in attached {
+        if let Some(image) = &thing.image {
+            let named = format!("\nAttached: {}\n", thing.label);
+            blocks.push(json!({"type": "image", "mimeType": image.mime, "data": image.data}));
+            blocks.push(json!({"type": "text", "text": named}));
+            continue;
+        }
         let excerpt = thing.excerpt.as_deref().map(capped);
         if matches!(thing.kind(), Kind::File | Kind::Lines) {
             let (path, part) = (thing.address.id(), thing.address.part_text());
@@ -141,7 +147,9 @@ mod tests {
     use std::error::Error;
 
     use super::*;
+    use crate::address::thing::Inline;
     use crate::msg::{Msg, step as step_model};
+    use yi_types::image::ImageDefect;
 
     type Check = Result<(), Box<dyn Error>>;
 
@@ -150,6 +158,7 @@ mod tests {
             label: label.to_owned(),
             address: address.parse()?,
             excerpt: excerpt.map(str::to_owned),
+            image: None,
         })
     }
 
@@ -298,6 +307,31 @@ mod tests {
             text,
             "\nAttached: pane · Code\nOnly this pane's name reached this prompt: the app does \
              not send what it shows as text.\n"
+        );
+        Ok(())
+    }
+
+    /// Incident: a phone sent its photo as a path the far host could not open.
+    #[test]
+    fn an_image_carried_whole_goes_as_an_image_block_not_a_link() -> Check {
+        // A 1×1 PNG as a real encoder writes it.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let mut photo = thing("yi://file/var/mobile/picked/1a.png", "IMG_0042.png", None)?;
+        photo.image = Some(Inline::new("image/png", png.to_owned()).map_err(|d| d.to_string())?);
+        let want = json!([
+            {"type": "image", "mimeType": "image/png", "data": png},
+            {"type": "text", "text": "\nAttached: IMG_0042.png\n"},
+        ]);
+        assert_eq!(
+            Value::Array(blocks(&[photo])),
+            want,
+            "by its bytes, no path"
+        );
+        let refused = Inline::new("image/heic", png.to_owned());
+        assert_eq!(
+            refused,
+            Err(ImageDefect::Type),
+            "a type no model reads goes as a link"
         );
         Ok(())
     }

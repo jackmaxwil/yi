@@ -2,9 +2,9 @@ use serde_json::{Value, json};
 use yi_types::config::{
     BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
     ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
-    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RewriteConfig, RlmConfig,
-    SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig,
-    WebSearchConfig,
+    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RelayConfig, RewriteConfig,
+    RlmConfig, SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig,
+    UserConfig, WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -59,6 +59,7 @@ fn leaves() -> Vec<String> {
         compaction,
         node,
         hosts,
+        relay,
         skills,
         classifier,
         permissions,
@@ -71,6 +72,7 @@ fn leaves() -> Vec<String> {
         web_search,
         rewrite,
         local,
+        yi,
     });
     let nested = [
         (
@@ -131,7 +133,8 @@ fn leaves() -> Vec<String> {
                 follow,
                 typos,
                 complete,
-                autocorrect
+                autocorrect,
+                subagent_linger_s
             }),
         ),
         (
@@ -211,6 +214,7 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("mail", fields!(MailConfig { hop_limit })),
+        ("relay", fields!(RelayConfig { url })),
         ("memory", fields!(MemoryConfig { import_claude })),
         (
             "rewrite",
@@ -230,6 +234,7 @@ fn leaves() -> Vec<String> {
                 mlx
             }),
         ),
+        ("yi", fields!(YiConfig { source })),
     ];
     top.into_iter()
         .flat_map(
@@ -305,6 +310,16 @@ fn follow_is_a_live_choice_with_page_as_the_unset_default() {
             options: ["slide", "page", "still"].map(str::to_owned).to_vec()
         }
     );
+}
+
+#[test]
+fn subagent_linger_is_a_console_restart_number() {
+    let row = rows()
+        .into_iter()
+        .find(|row| row.id == "tui.subagentLingerS")
+        .expect("a tui.subagentLingerS settings row");
+    assert_eq!(row.applies, yi_types::settings::Applies::ConsoleRestart);
+    assert_eq!(row.default, json!(20));
 }
 
 /// A row is only as good as the config it writes: every row's own sample, saved at its path,

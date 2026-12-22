@@ -15,12 +15,12 @@ use crate::yi_bin::yi_command_at;
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// The binary under test, by the helper that pins a HOME.
-fn shipped(home: &Path) -> PathBuf {
+pub(crate) fn shipped(home: &Path) -> PathBuf {
     PathBuf::from(crate::yi_bin::yi_command(home).get_program())
 }
 
 /// A link where the filesystem allows it, since the debug binary is over 100 MB.
-fn link_or_copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
+pub(crate) fn link_or_copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
     if std::fs::hard_link(from, to).is_err() {
         std::fs::copy(from, to)?;
     }
@@ -29,7 +29,7 @@ fn link_or_copy(from: &Path, to: &Path) -> Result<(), Box<dyn Error>> {
 
 /// Installs `from` at `~/.local/bin/yi` by rename, as `yi update` does: a new file at the same
 /// path, which is what makes a server started from the old one stale.
-fn install(home: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
+pub(crate) fn install(home: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
     put(&home.join(".local/bin"), from)
 }
 
@@ -61,7 +61,7 @@ fn install_script(home: &Path, dir: &Path, serves: &str) -> Result<(), Box<dyn E
 
 /// Whichever server holds the socket when the test ends is killed: a successor is in its own
 /// process group and is not the child the test spawned; its workers exit with its pipes.
-struct Stopped(PathBuf);
+pub(crate) struct Stopped(pub(crate) PathBuf);
 
 impl Drop for Stopped {
     #[expect(
@@ -85,7 +85,7 @@ fn chunk(frame: &Value) -> bool {
         && frame["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
 }
 
-fn prompt(client: &mut DaemonClient, id: &str, session: &str, text: &str) -> TestResult {
+pub(crate) fn prompt(client: &mut DaemonClient, id: &str, session: &str, text: &str) -> TestResult {
     let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
     client.send(id, "session/prompt", params)?;
     let frames = client.read_until(|frame| frame["id"] == id)?;
@@ -98,7 +98,7 @@ fn prompt(client: &mut DaemonClient, id: &str, session: &str, text: &str) -> Tes
 }
 
 /// A client that connects once the successor accepts, initialized.
-fn reconnect(socket: &Path) -> Result<DaemonClient, Box<dyn Error>> {
+pub(crate) fn reconnect(socket: &Path) -> Result<DaemonClient, Box<dyn Error>> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(mut client) = DaemonClient::connect(socket)
@@ -935,7 +935,17 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
         "an update with nothing new moved the server"
     );
 
-    let _moving = client.send("a", "_yi/slash", line("reload all"));
+    // Incident: sent unread, a refusal while the resumed session still built sat out the exit
+    // wait; the resume answers from disk, and a reload onto an unchanged file is not held.
+    let mut all = Vec::new();
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        all = ask("a", "_yi/slash", line("reload all"))?;
+        Ok(!text(&all).unwrap_or_default().contains("is still starting"))
+    })?;
+    assert!(
+        text(&all).is_some_and(|said| said.contains(" now serves yi ")),
+        "/reload all did not hand over: {all:?}"
+    );
     wait_until(Instant::now() + Duration::from_secs(60), || {
         Ok(old.0.try_wait()?.is_some())
     })?;

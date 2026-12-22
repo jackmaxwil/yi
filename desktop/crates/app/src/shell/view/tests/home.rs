@@ -6,7 +6,7 @@ use yd_ui::grid_view::picker::BUTTON;
 
 use super::*;
 
-const MODE: &str = "new-chat.composer.mode";
+const PLUS: &str = "new-chat.composer.plus";
 const MODEL: &str = "new-chat.composer.model";
 /// The shown thread's options again, its effort offered high or low.
 const EFFORTS: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"rate-limit-the-upload-endpoint","update":{"sessionUpdate":"_yi/config","contextWindow":200000,"configOptions":[{"configId":"mode","name":"Mode","type":"select","currentValue":"supervised","options":[{"value":"supervised","name":"Supervised"}]},{"configId":"model","name":"Model","type":"select","currentValue":"anthropic/claude-opus-5-5","options":[{"value":"anthropic/claude-opus-5-5","name":"Opus 5.5"}]},{"configId":"thought_level","name":"Effort","type":"select","currentValue":"high","options":[{"value":"high","name":"High"},{"value":"low","name":"Low"}]}]}}}"#;
@@ -38,9 +38,9 @@ fn new_chat_keeps_the_top_bar_and_its_panes_button_at_the_right() -> Check {
 }
 
 #[test]
-fn new_chats_mode_model_and_project_chips_each_open_their_menu() -> Check {
+fn new_chats_plus_model_and_project_chips_each_open_their_menu() -> Check {
     for (key, item) in [
-        (MODE, "mode=supervised"),
+        (PLUS, "mode=supervised"),
         (MODEL, "model=anthropic/claude-opus-5-5"),
         (MODEL, "thought_level=high"),
     ] {
@@ -54,6 +54,11 @@ fn new_chats_mode_model_and_project_chips_each_open_their_menu() -> Check {
     }
     let mut runtime = runtime("shell/new-chat")?;
     rest(&mut runtime);
+    let mode = by_key(&runtime.elements(), "new-chat.composer.mode").is_some();
+    assert!(
+        !mode,
+        "the mode is in the plus menu, as in a pane, not a chip"
+    );
     tap(&mut runtime, PROJECT)?;
     assert!(runtime.popup_menu().is_some(), "the project chip's menu");
     Ok(())
@@ -73,7 +78,7 @@ fn a_pick_in_new_chat_sets_the_new_thread_and_leaves_the_shown_one_alone() -> Ch
     rest(&mut runtime);
     let chip = row_text(&runtime.elements(), MODEL)?;
     assert_eq!(
-        chip, "Default model · Low",
+        chip, "Default model Low",
         "the chip says what was picked, and no model the shown thread has"
     );
     assert!(
@@ -137,12 +142,23 @@ fn heard(runtime: &mut Runtime<Win>, line: String) {
 fn new_chats_chips_say_what_the_new_thread_starts_on_not_the_shown_threads() -> Check {
     let mut runtime = runtime("shell/new-chat")?;
     rest(&mut runtime);
-    let chips = |runtime: &Runtime<Win>| -> Result<[String; 2], Box<dyn Error>> {
-        let shown = runtime.elements();
-        Ok([row_text(&shown, MODE)?, row_text(&shown, MODEL)?])
+    // The mode is the plus menu's checked row; the model is its chip.
+    let chips = |runtime: &mut Runtime<Win>| -> Result<[String; 2], Box<dyn Error>> {
+        let model = row_text(&runtime.elements(), MODEL)?;
+        tap(runtime, PLUS)?;
+        let menu = runtime.popup_menu().ok_or("the plus opened no menu")?;
+        let mut modes = menu.entries().iter().filter_map(|entry| match entry {
+            rune::PopupEntry::Item(item) if item.id().starts_with("mode=") => Some(item),
+            _ => None,
+        });
+        let mode = modes.find(|item| item.is_checked());
+        let mode = mode.map_or("Default mode", |item| item.title()).to_owned();
+        runtime.resolve_popup(None)?;
+        rest(runtime);
+        Ok([mode, model])
     };
     assert_eq!(
-        chips(&runtime)?,
+        chips(&mut runtime)?,
         ["Default mode", "Default model"],
         "before the server has made a thread, its defaults are not known"
     );
@@ -175,15 +191,15 @@ fn new_chats_chips_say_what_the_new_thread_starts_on_not_the_shown_threads() -> 
     runtime.update(|win, _| yd_ui::shown::start(win));
     rest(&mut runtime);
     assert_eq!(
-        chips(&runtime)?,
+        chips(&mut runtime)?,
         ["Yolo", "DeepSeek V4"],
         "the server's defaults, not the thread last shown"
     );
-    tap(&mut runtime, MODE)?;
+    tap(&mut runtime, PLUS)?;
     runtime.resolve_popup(Some("mode=supervised"))?;
     rest(&mut runtime);
     assert_eq!(
-        chips(&runtime)?[0],
+        chips(&mut runtime)?[0],
         "Supervised",
         "a pick is shown over them"
     );
@@ -198,7 +214,7 @@ fn new_chats_chips_say_what_the_new_thread_starts_on_not_the_shown_threads() -> 
     });
     rest(&mut runtime);
     assert_eq!(
-        chips(&runtime)?[1],
+        chips(&mut runtime)?[1],
         "Default model",
         "a default saved since is not known until a thread is made on it"
     );
@@ -209,6 +225,34 @@ fn new_chats_chips_say_what_the_new_thread_starts_on_not_the_shown_threads() -> 
 fn last(lines: &RefCell<Vec<String>>, method: &str) -> Option<String> {
     let lines = lines.borrow();
     lines.iter().rev().find(|l| l.contains(method)).cloned()
+}
+
+/// Showed "on branch 629762f0": a base named only by its commit, as a phone's host sends it,
+/// names no branch, and a detached head says so.
+#[test]
+fn new_chats_branch_chip_never_shows_a_bare_commit() -> Check {
+    let mut runtime = runtime("shell/new-chat")?;
+    let repo = |cells: &[(&str, &str)]| {
+        let row = cells
+            .iter()
+            .fold(yd_core::row::Row::new("repo"), |row, (k, v)| {
+                row.text(k, *v)
+            });
+        let up = yd_core::feed::FeedEvent::Upsert(row);
+        move |win: &mut Win, _: &mut rune::Tx| {
+            yd_ui::win::dispatch(
+                win,
+                yd_core::msg::Msg::Feed(yd_core::feed::CHANGES, up.clone()),
+            );
+        }
+    };
+    runtime.update(repo(&[("base", "629762f0")]));
+    rest(&mut runtime);
+    assert!(!live(&runtime, BRANCH), "a commit is not a branch");
+    runtime.update(repo(&[("branch", "(detached)")]));
+    rest(&mut runtime);
+    assert_eq!(row_text(&runtime.elements(), BRANCH)?, "detached head");
+    Ok(())
 }
 
 /// Dies with the branch chip a plain label, or a pick that leaves the thread in a checkout of

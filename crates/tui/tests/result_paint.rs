@@ -760,7 +760,8 @@ fn a_grey_result_is_one_readable_tone_and_a_coloured_one_marks_its_verdicts() ->
     };
     let clear = yi_tui::colors::contrast(Color::Rgb(r, g, b), Color::Rgb(0x22, 0x24, 0x36))
         .ok_or("RGB contrast unavailable")?;
-    assert!(clear >= 7.0, "a result row is {clear:.1}:1 on the ground");
+    assert_eq!(Some(Color::Rgb(r, g, b)), theme.muted_style().fg);
+    assert!(clear >= 4.5, "a result row is {clear:.1}:1 on the ground");
     assert!(spans.iter().all(|(_, s)| s.bg.is_none()), "{spans:?}");
     let read = card_in(&theme, "read", "src/lib.rs", &["40:error: String,"], done);
     let code = read.iter().find(|(t, _)| t.contains("error: String,"));

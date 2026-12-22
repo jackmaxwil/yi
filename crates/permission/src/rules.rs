@@ -196,14 +196,6 @@ pub struct Grant {
     pub label: String,
 }
 
-fn dir_identity(dir: &std::path::Path) -> String {
-    identity(&["dir", &dir.to_string_lossy()])
-}
-
-fn scope_identity(scope: &str, cwd: &std::path::Path) -> String {
-    identity(&["scope", scope, &cwd.to_string_lossy()])
-}
-
 /// "Always" on a widened retry: later contained runs may write under `dir`. It keeps no command
 /// rule, so the commands themselves stay contained.
 pub fn write_grant(dir: &std::path::Path) -> Grant {
@@ -243,21 +235,6 @@ pub fn is_exact_command(rule: &SessionPermissionRule) -> bool {
     rule.kind == RuleKind::Command && rule.canonical.starts_with(&identity(&["command"]))
 }
 
-fn tree_writes(
-    call: &crate::ToolCall<'_>,
-    context: &crate::CatastrophicContext,
-) -> Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> {
-    let workspace = crate::lexical_normalize(context.working_dir.as_deref()?);
-    let eligible = call.command.is_none() && call.in_workspace && !call.targets.is_empty();
-    let targets = call
-        .targets
-        .iter()
-        .map(|target| crate::catastrophic::resolve(target, context))
-        .collect::<Vec<_>>();
-    (eligible && targets.iter().all(|target| target.starts_with(&workspace)))
-        .then_some((workspace, targets))
-}
-
 fn exact_call(call: &crate::ToolCall<'_>) -> Grant {
     Grant {
         kind: call.rule_kind,
@@ -270,75 +247,10 @@ fn exact_call(call: &crate::ToolCall<'_>) -> Grant {
     }
 }
 
-/// The answers "always allow" can mean for this call, narrowest first.
-pub fn grants(call: &crate::ToolCall<'_>, context: &crate::CatastrophicContext) -> Vec<Grant> {
-    if let Some((workspace, targets)) = tree_writes(call, context) {
-        let tree = Grant {
-            kind: RuleKind::FileMutation,
-            canonical: dir_identity(&workspace),
-            label: "edits anywhere in this tree".to_owned(),
-        };
-        let parents = targets.iter().filter_map(|target| target.parent());
-        let common = parents.reduce(|shared, next| {
-            shared
-                .ancestors()
-                .find(|ancestor| next.starts_with(ancestor))
-                .unwrap_or(&workspace)
-        });
-        return match common.and_then(|dir| dir.strip_prefix(&workspace).ok().map(|rel| (dir, rel)))
-        {
-            Some((dir, relative)) if !relative.as_os_str().is_empty() => vec![
-                Grant {
-                    kind: RuleKind::FileMutation,
-                    canonical: dir_identity(dir),
-                    label: format!("edits under {}", relative.display()),
-                },
-                tree,
-            ],
-            // At the tree root the only directory above the target is the tree itself, and a
-            // surface's narrowest choice must never be the whole repository (D207).
-            _ => vec![exact_call(call), tree],
-        };
-    }
-    if let (Some(command), Some(cwd)) = (call.command, context.working_dir.as_deref())
-        && let Some(scope) = crate::safety::grant_scope(command)
-    {
-        return vec![Grant {
-            kind: RuleKind::Command,
-            canonical: scope_identity(&scope, cwd),
-            label: format!("`{scope}` in this tree"),
-        }];
-    }
-    // Invariant: a desktop command with no app to scope to gets no standing yes, not even exact:
-    // `press cmd+q` means something else in whichever app is in front next time.
+/// The answers "always allow" can mean for this call: Ask mode keeps exact allows only.
+pub fn grants(call: &crate::ToolCall<'_>, _context: &crate::CatastrophicContext) -> Vec<Grant> {
     if call.command.is_some_and(crate::desktop::drives) {
         return Vec::new();
     }
     vec![exact_call(call)]
-}
-
-impl SessionRules {
-    /// A grant narrower than the exact call: a directory above every target, or one verb.
-    pub fn scoped_allow(
-        &self,
-        call: &crate::ToolCall<'_>,
-        context: &crate::CatastrophicContext,
-    ) -> bool {
-        let allowed =
-            |kind, canonical: &str| self.decision_for(kind, canonical) == Some(RuleDecision::Allow);
-        if let Some((workspace, targets)) = tree_writes(call, context) {
-            return targets.iter().all(|target| {
-                target
-                    .ancestors()
-                    .skip(1)
-                    .take_while(|ancestor| ancestor.starts_with(&workspace))
-                    .any(|ancestor| allowed(RuleKind::FileMutation, &dir_identity(ancestor)))
-            });
-        }
-        match (call.command, context.working_dir.as_deref()) {
-            (Some(command), Some(cwd)) => crate::safety::grant_scope(command)
-                .is_some_and(|scope| allowed(RuleKind::Command, &scope_identity(&scope, cwd))),
-            _ => false,
-        }
-    }
 }

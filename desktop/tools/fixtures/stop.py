@@ -28,22 +28,7 @@ def main():
     log = []
     try:
         daily.rig(daily.Wire(sock), folder)
-        wire = daily.Wire.__new__(daily.Wire)
-        frame, send = daily.Wire.frame, daily.Wire.send
-
-        def logged_frame(deadline):
-            got = frame(wire, deadline)
-            log.append({"dir": "recv", "frame": got})
-            return got
-
-        def logged_send(method, params):
-            n = send(wire, method, params)
-            sent = {"jsonrpc": "2.0", "id": n, "method": method, "params": params}
-            log.append({"dir": "send", "frame": sent})
-            return n
-
-        wire.frame, wire.send = logged_frame, logged_send
-        wire.__init__(sock)
+        wire = daily.LoggedWire(sock, log)
         session = wire.request("session/new", {"cwd": str(folder), "mcpServers": []})["sessionId"]
         wire.send("session/prompt", {"sessionId": session,
                                      "prompt": [{"type": "text", "text": "run the command"}]})

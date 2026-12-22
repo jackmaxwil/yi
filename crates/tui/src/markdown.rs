@@ -180,6 +180,11 @@ pub(crate) fn open_fence(text: &str) -> bool {
     text.matches("```").count() % 2 == 1 || text.matches("~~~").count() % 2 == 1
 }
 
+pub fn fence_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
 pub(crate) fn line_start(source: &str, at: usize) -> usize {
     source
         .get(..at)

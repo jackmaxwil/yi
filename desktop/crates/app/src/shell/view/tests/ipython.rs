@@ -19,7 +19,7 @@ const THIRD_ENDED: usize = 93;
 const CHART: usize = 160;
 
 /// The thread a recording made: what its `session/new` answered.
-fn made(recording: &str) -> Result<ThreadId, Box<dyn Error>> {
+pub(super) fn made(recording: &str) -> Result<ThreadId, Box<dyn Error>> {
     let answer = recording
         .lines()
         .find(|line| line.contains("\"result\":{\"sessionId\""));
@@ -230,13 +230,17 @@ fn open_in_ipython_under_a_step_shows_that_cell() -> Check {
     Ok(())
 }
 
-/// A thread whose agent never called ipython has no kernel yet, and the pane says both.
+/// A thread whose agent never called ipython has no Python session yet: the pane says so and
+/// offers to run code, which starts one.
 #[test]
-fn a_thread_with_no_cells_says_its_kernel_is_not_booted() -> Check {
+fn a_thread_with_no_cells_offers_to_start_its_python_session() -> Check {
     let (runtime, key) = notebook(PLAIN, usize::MAX)?;
     let said = words(&runtime, &format!("{key}.state"))?;
-    assert!(said.contains("No cells in this thread yet"), "{said:?}");
-    assert!(said.contains("kernel is not booted"), "{said:?}");
+    assert!(
+        said.contains("No Python session in this chat yet"),
+        "{said:?}"
+    );
+    assert!(said.ends_with("Run code"), "{said:?}");
     Ok(())
 }
 

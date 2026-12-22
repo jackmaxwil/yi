@@ -129,10 +129,27 @@ async fn child_kernel_answer(
         let store = host
             .transcript("helper")
             .ok_or("the worker has no transcript")?;
-        let transcript = serde_json::to_string(&yi_runtime::family::recent_entries(&store))?;
+        // Incident: the newest-three window held the answer projection and a tree snapshot, not
+        // the result, whenever the capture thread landed before this read.
+        let entries =
+            yi_session::lock_session(&store).find_entries(&yi_session::EntryQuery::default())?;
+        let result = entries.iter().find_map(|entry| match entry {
+            yi_types::entry::Entry::Message {
+                message:
+                    yi_types::message::AgentMessage::ToolResult {
+                        tool_call_id,
+                        content,
+                        ..
+                    },
+                ..
+            } if tool_call_id == "call-1" => Some(yi_types::message::join_text(content, "\n")),
+            _ => None,
+        });
         assert!(
-            transcript.contains("ipython is unavailable to a walled session here"),
-            "{transcript}"
+            result.as_deref().is_some_and(
+                |text| text.contains("ipython is unavailable to a walled session here")
+            ),
+            "{result:?}"
         );
         return Ok(());
     }

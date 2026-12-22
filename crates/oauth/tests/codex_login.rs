@@ -17,7 +17,7 @@ use common::Res;
 
 #[path = "common/identity.rs"]
 mod identity;
-use identity::{ID_TOKEN, expired};
+use identity::expired;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yi-codex-{tag}-{}", std::process::id()));
@@ -61,6 +61,16 @@ fn environment() -> Res {
         unsafe {
             std::env::set_var("PATH", path);
             std::env::set_var("HOME", &home);
+            for name in [
+                "ALL_PROXY",
+                "all_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "HTTP_PROXY",
+                "http_proxy",
+            ] {
+                std::env::remove_var(name);
+            }
         }
     });
     Ok(())
@@ -85,13 +95,8 @@ fn query(url: &str, key: &str) -> Option<String> {
 #[test]
 fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     environment()?;
-    let body = json!({
-        "access_token": "chatgpt-access",
-        "refresh_token": "chatgpt-refresh",
-        "expires_in": 3600,
-        "id_token": ID_TOKEN
-    });
-    let (token_port, seen) = common::serve(vec![(200, body)])?;
+    let body = include_bytes!("fixtures/codex/token-response.json.gz").to_vec();
+    let (token_port, seen) = common::serve_gzip(vec![(200, body)])?;
     let callback_port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
 
     let mut spec = codex_spec()?;
@@ -169,6 +174,45 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     ] {
         assert!(request.contains(field), "{field} missing in {request}");
     }
+    let lowercase = request.to_ascii_lowercase();
+    for header in [
+        "content-type: application/x-www-form-urlencoded",
+        "accept: */*",
+        "accept-encoding: gzip",
+        "host: ",
+        "content-length: ",
+    ] {
+        assert!(lowercase.contains(header), "{header} missing in {request}");
+    }
+    assert!(!lowercase.contains("originator:"), "{request}");
+    assert!(!lowercase.contains("user-agent:"), "{request}");
+    assert!(!request.contains("&state="), "{request}");
+    assert_eq!(
+        request
+            .split("code_verifier=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .map(str::len),
+        Some(86),
+        "{request}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_gzip_token_response_is_decoded() -> Res {
+    environment()?;
+    let body = include_bytes!("fixtures/codex/token-response.json.gz").to_vec();
+    let (port, _) = common::serve_gzip(vec![(200, body)])?;
+    let mut spec = codex_spec()?;
+    spec.token = format!("http://127.0.0.1:{port}/oauth/token");
+    let store = Store::open(scratch("gzip-store"));
+    store.save(&spec.id, &expired(None))?;
+
+    let live = flow::live_oauth(&spec, &store, None)?;
+    assert_eq!(live.access, "chatgpt-access");
+    assert_eq!(live.refresh.as_deref(), Some("chatgpt-refresh"));
+    assert_eq!(live.org.as_deref(), Some("acct-7"));
     Ok(())
 }
 
@@ -191,9 +235,64 @@ fn a_refresh_keeps_the_account_id_the_response_does_not_repeat() -> Res {
     let rows = seen.lock().map_err(|_| "poisoned")?.clone();
     assert!(
         rows.iter()
-            .any(|row| row.contains("grant_type=refresh_token")
-                && row.contains("refresh_token=old-refresh")),
+            .any(|row| row.contains("content-type: application/json")
+                && row.contains(r#""grant_type":"refresh_token""#)
+                && row.contains(r#""refresh_token":"old-refresh""#)
+                && row.contains(r#""refresh_reason":"scheduled""#)),
         "{rows:?}"
     );
+    assert!(
+        rows.iter().all(|row| {
+            let lowercase = row.to_ascii_lowercase();
+            lowercase.contains("originator: codex_exec")
+                && lowercase.contains("user-agent: codex_exec/0.177.4 (")
+                && lowercase.contains("accept: */*")
+                && lowercase.contains("accept-encoding: gzip")
+        }),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_undecodable_error_response_names_the_gzip_error() -> Res {
+    environment()?;
+    let (port, seen) = common::serve_gzip(vec![(401, b"not gzip".to_vec())])?;
+    let mut spec = codex_spec()?;
+    spec.token = format!("http://127.0.0.1:{port}/oauth/token");
+    let store = Store::open(scratch("bad-gzip-store"));
+    store.save(&spec.id, &expired(None))?;
+
+    let error = flow::live_oauth(&spec, &store, None)
+        .err()
+        .ok_or("a 401 must fail the refresh")?
+        .to_string();
+    assert!(error.contains("status code 401"), "{error}");
+    assert!(error.contains("<token response is not gzip>"), "{error}");
+    let rows = seen.lock().map_err(|_| "poisoned")?.clone();
+    assert!(
+        rows.iter()
+            .any(|row| row.to_ascii_lowercase().contains("accept-encoding: gzip")),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_gzip_error_response_is_reported_decoded() -> Res {
+    environment()?;
+    let body = include_bytes!("fixtures/codex/error-response.json.gz").to_vec();
+    let (port, _) = common::serve_gzip(vec![(401, body)])?;
+    let mut spec = codex_spec()?;
+    spec.token = format!("http://127.0.0.1:{port}/oauth/token");
+    let store = Store::open(scratch("gzip-error-store"));
+    store.save(&spec.id, &expired(None))?;
+
+    let error = flow::live_oauth(&spec, &store, None)
+        .err()
+        .ok_or("a 401 must fail the refresh")?
+        .to_string();
+    assert!(error.contains("status code 401"), "{error}");
+    assert!(error.contains("invalid_grant"), "{error}");
     Ok(())
 }

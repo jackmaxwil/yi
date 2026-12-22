@@ -4,6 +4,8 @@
 
 #[path = "support/acp_schema.rs"]
 mod acp_schema;
+#[path = "../../types/tests/support/catalog_cache.rs"]
+mod catalog_cache;
 #[path = "support/config_option.rs"]
 mod config_option;
 #[path = "support/daemon.rs"]
@@ -46,6 +48,7 @@ mod ask_drive;
 mod bind_home;
 mod bind_remote;
 mod browser;
+mod catalog_live;
 mod cli_surfaces;
 mod config_shadow;
 mod console_drive;
@@ -53,6 +56,7 @@ mod container_root;
 mod custom_providers;
 mod daemon_send;
 mod daemon_words;
+mod host_pair;
 mod install_script;
 mod journeys;
 mod kimi_login;
@@ -65,6 +69,7 @@ mod plan_cli;
 mod plan_ops;
 mod python_sdk;
 mod remote_attach;
+mod remote_child;
 mod remote_login;
 mod rewrite_drive;
 mod root_words;
@@ -75,10 +80,13 @@ mod secret_broker;
 mod secret_keep;
 mod secret_verbs;
 mod secret_wire;
+mod self_repair;
 mod serve_daemon;
 mod serve_handover;
+mod serve_pty;
 mod serve_signals;
 mod tool_import;
+mod trial_load;
 mod tui_cells;
 mod tui_drive;
 #[cfg(target_os = "linux")]

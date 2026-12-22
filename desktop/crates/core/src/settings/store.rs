@@ -1,5 +1,6 @@
 //! The settings the app holds, and a change to one.
 
+pub mod bar;
 pub mod browse;
 pub mod text;
 pub mod value;
@@ -30,6 +31,24 @@ pub const PROJECTS_ROW: Setting = Setting {
     default: Some(SettingValue::Json(Cow::Borrowed("[]"))),
     value: None,
 };
+
+/// The projects whose threads the list folds under their heading, as a list of names.
+pub const FOLDED: &str = "projects.folded";
+pub const FOLDED_ROW: Setting = Setting {
+    key: SettingKey::fixed(FOLDED),
+    group: Cow::Borrowed("Projects"),
+    name: Cow::Borrowed("Folded projects"),
+    description: Cow::Borrowed("Projects the thread list shows as their heading alone, a list."),
+    control: Control::Other(Cow::Borrowed("list of projects")),
+    store: Store::App,
+    default: Some(SettingValue::Json(Cow::Borrowed("[]"))),
+    value: None,
+};
+
+pub fn declare_projects(rows: &mut Vec<Setting>) {
+    rows.push(PROJECTS_ROW);
+    rows.push(FOLDED_ROW);
+}
 
 /// Which kinds of pane open by themselves, over their own rules: [`Opens::read`]'s text.
 pub const OPENS: &str = "panes.opens";
@@ -82,17 +101,36 @@ impl Settings {
 
     /// The known project folders, newest first, at most [`MAX_PROJECTS`].
     pub fn projects(&self) -> Vec<String> {
-        let all: Vec<String> = match self.value(PROJECTS) {
-            Some(SettingValue::Json(raw)) => serde_json::from_str(raw).unwrap_or_default(),
-            // A file written before the list was one: a line a folder.
-            Some(SettingValue::Text(text)) => text.lines().map(str::to_owned).collect(),
-            _ => Vec::new(),
-        };
+        let all = self.names(PROJECTS);
         let kept = all
             .iter()
             .map(|line| line.trim())
             .filter(|line| !line.is_empty());
         kept.take(MAX_PROJECTS).map(str::to_owned).collect()
+    }
+
+    /// The projects the thread list folds, by name.
+    pub fn folded(&self) -> Vec<String> {
+        self.names(FOLDED)
+    }
+
+    /// A list of names kept under `key`: a JSON list, or a line a name as files written before
+    /// the projects list was JSON keep it.
+    fn names(&self, key: &str) -> Vec<String> {
+        match self.value(key) {
+            Some(SettingValue::Json(raw)) => serde_json::from_str(raw).unwrap_or_default(),
+            Some(SettingValue::Text(text)) => text.lines().map(str::to_owned).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The [`FOLDED`] value with `project` folded or not.
+    pub fn with_folded(&self, project: &str, fold: bool) -> SettingValue {
+        let mut kept: Vec<String> = self.folded().into_iter().filter(|p| p != project).collect();
+        if fold {
+            kept.push(project.to_owned());
+        }
+        projects_value(&kept)
     }
 
     /// The projects value with `folder` first, once, and the oldest past the cap gone.

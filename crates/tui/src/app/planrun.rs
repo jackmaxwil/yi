@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use yi_types::plan::doc::TodoStateName;
 use yi_types::plan_row::{Change, PlanCall};
 
-use super::App;
+use super::{App, SessionPort};
 use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
 use crate::motion::elapsed_ms;
 use crate::planrow::{TOOK, TRIES};
@@ -58,6 +58,16 @@ fn sentence(cell: &ToolCell) -> Option<String> {
 }
 
 impl App {
+    /// The HUD's plan and todo state, read from whichever port hosts this chat; the console
+    /// paints through `paint_pane`, which never saw the port, so its HUD stayed empty.
+    pub fn sync_port(&mut self, port: Option<&dyn SessionPort>) {
+        self.plan_progress = port.and_then(|port| port.plan_progress());
+        let todos = port.and_then(|port| port.todo_list());
+        if let Some(claims) = port.and_then(|port| port.claims(todos != self.todos)) {
+            self.claims = claims;
+        }
+        self.todos = todos;
+    }
     pub(super) fn note_plan(&mut self, cell: &mut ToolCell) {
         let Some(mut call) = PlanCall::read(&cell.details) else {
             return;

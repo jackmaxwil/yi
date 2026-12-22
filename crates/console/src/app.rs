@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use yi_tui::colors::Theme;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{Reply, UiEvent};
+use yi_types::entry::Entry;
 
 use crate::client::{ClientEvent, Outbound};
 use crate::keys::{self, Action};
@@ -39,7 +40,7 @@ struct Anim {
 mod kind;
 pub use kind::RequestKind;
 
-struct Pending {
+pub(crate) struct Pending {
     kind: RequestKind,
     deadline: Instant,
     sent_us: u64,
@@ -50,7 +51,7 @@ pub struct App {
     pub theme: Theme,
     pub kitty: bool,
     pub pointer: Option<(u16, u16)>,
-    pending: HashMap<RequestId, Pending>,
+    pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
     next_list_poll: Instant,
     pub dirty: bool,
@@ -93,6 +94,8 @@ pub struct App {
     seq: HashMap<SessionId, Option<EventSeq>>,
     /// Sessions whose resume brought a `_yi/replay`: a resume without one is an old daemon.
     pub(crate) replayed: std::collections::HashSet<SessionId>,
+    /// Chunks of a replay still streaming, per session and child; drawn at its last frame.
+    replay_parts: HashMap<(SessionId, Option<String>), (u64, Vec<Entry>)>,
     /// The first ctrl+c anywhere; a second inside the window quits and leaves the daemon running.
     quit_at: Option<Instant>,
     /// When `_yi/shutdown` went out; the daemon hanging up or two seconds ends the console.
@@ -101,7 +104,11 @@ pub struct App {
     pub(crate) auto_notebooks: HashMap<PaneId, Instant>,
     pub window_title: String,
     pub wake: Option<std::sync::mpsc::SyncSender<ClientEvent>>,
+    pub(crate) launch_mode: Option<String>,
+    /// Sessions already given this run's started mode; a mode the user sets later sticks.
+    launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
+    handoff_panes: HashMap<PaneId, String>,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -149,12 +156,16 @@ impl App {
             pending_prompts: HashMap::new(),
             seq: HashMap::new(),
             replayed: std::collections::HashSet::new(),
+            replay_parts: HashMap::new(),
             quit_at: None,
             shutdown_at: None,
             auto_notebooks: HashMap::new(),
             window_title: String::new(),
             wake: None,
+            launch_mode: None,
+            launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
+            handoff_panes: HashMap::new(),
         }
     }
 
@@ -184,6 +195,26 @@ impl App {
             self.note("send failed: daemon link is down or wedged");
         }
         self.dirty = true;
+    }
+
+    pub(crate) fn apply_launch_mode(&mut self, outbound: &Outbound, session: &SessionId) {
+        let Some(mode) = self.launch_mode.clone() else {
+            return;
+        };
+        if !self.launch_mode_applied.insert(session.clone()) {
+            return;
+        }
+        self.send_request(
+            outbound,
+            RequestKind::SetConfig(session.clone()),
+            "session/set_config_option",
+            json!({
+                "sessionId": session.0,
+                "configId": "mode",
+                "type": "id",
+                "value": mode,
+            }),
+        );
     }
 
     pub(crate) fn note(&mut self, text: &str) {
@@ -313,6 +344,7 @@ impl App {
         match event {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
+                self.state.route = None;
                 self.state.banner = None;
                 self.park_prompts();
                 self.send_request(
@@ -341,6 +373,10 @@ impl App {
                 self.handle_event(outbound, event);
             }
             ClientEvent::InputClosed(_) => self.state.quit = true,
+            ClientEvent::Route(route) => {
+                self.state.route = Some(route);
+                self.dirty = true;
+            }
             ClientEvent::Wake => {}
         }
     }
@@ -448,6 +484,8 @@ impl App {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
                     self.fan_out(&session, || UiEvent::Reply(Reply::Notice(text.to_owned())));
                 }
+                // A `/pin` the daemon answered moves the row now, not at the next poll.
+                self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Secret(session) => {
                 let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -498,6 +536,7 @@ impl App {
                     });
                     self.bind_pane(pane_id, &session);
                     self.absorb_result(&session, &result);
+                    self.apply_launch_mode(outbound, &session);
                     self.mark_seen(outbound, &session);
                 }
             }
@@ -693,7 +732,7 @@ impl App {
             Action::Quit => self.state.quit = true,
             Action::StopDaemon => self.stop_daemon_and_quit(outbound),
             Action::Keys => self.open_settings(outbound, crate::settings::KEYS),
-            Action::Settings => self.open_settings(outbound, crate::settings::SESSION),
+            Action::Settings => self.open_settings(outbound, 0),
             Action::ToggleSidebar => {
                 self.state.cycle_sidebar();
                 let value = json!({"id": "console.sidebar", "value": self.state.sidebar.key()});
@@ -900,13 +939,29 @@ impl App {
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
-            Zone::Panes => self.chat_event(CtEvent::Key(key)),
+            Zone::Panes => {
+                let child = if key.code == KeyCode::Enter {
+                    self.take_pick_child()
+                } else {
+                    None
+                };
+                match child {
+                    Some(child) => {
+                        if let Some(pane) = self.state.focused_pane_id() {
+                            self.open(outbound, pane, &child);
+                        }
+                    }
+                    None => self.chat_event(CtEvent::Key(key)),
+                }
+            }
         }
     }
 }
 
+mod asks;
 pub(crate) mod browser;
 mod chat;
+mod child_pane;
 mod diffs;
 mod editor;
 mod files;

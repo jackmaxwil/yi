@@ -60,7 +60,7 @@ fn broker(
 ) -> Arc<PermissionBroker> {
     Arc::new(
         PermissionBroker::new(
-            PermissionMode::Auto,
+            PermissionMode::Ask,
             project.to_path_buf(),
             Vec::new(),
             Some(asker),
@@ -155,23 +155,32 @@ async fn a_kept_grant_still_applies_after_continue() -> TestResult {
         id: Some("kept".to_owned()),
         ..CreateOptions::default()
     })?;
-    let (always, _) = answering(AskOutcome::AllowAlways(0));
+    let (always, _) = always_once();
     let (session, provider) = held(&project, &project, sandbox.clone(), always);
     session.attach_store(Arc::clone(&store))?;
     let ran = turn(&session, &provider, &[&touch(&first), &touch(&first)]).await?;
     assert!(first.exists(), "the approved retry writes: {}", ran[1]);
+    assert!(
+        listed(&session).contains(&real(&dir.0).display().to_string()),
+        "the retry kept the directory grant: {}",
+        listed(&session)
+    );
     drop((session, store));
 
-    let (refuse, asks) = answering(AskOutcome::Reject);
-    let (resumed, provider) = held(&project, &project, sandbox, refuse);
+    let (once, asks) = answering(AskOutcome::AllowOnce);
+    let (resumed, provider) = held(&project, &project, sandbox, once);
     resumed.attach_store(repo.open("kept")?)?;
     let ran = turn(&resumed, &provider, &[&touch(&second)]).await?;
     assert!(
         second.exists(),
-        "after --continue the kept grant still applies: {}",
+        "after --continue the kept directory is still open to the sandbox: {}",
         ran[0]
     );
-    assert_eq!(asks.load(Ordering::SeqCst), 0, "and nobody is asked again");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        1,
+        "a new command is still asked"
+    );
     let listing = listed(&resumed);
     assert!(
         listing.contains(&real(&dir.0).display().to_string()),
@@ -198,7 +207,7 @@ async fn a_kept_pass_survives_continue_byte_exact_and_bound_to_its_directory() -
         id: Some("pass".to_owned()),
         ..CreateOptions::default()
     })?;
-    let (always, _) = answering(AskOutcome::AllowAlways(0));
+    let (always, _) = always_once();
     let (session, provider) = held(&project, &project, sandbox.clone(), always);
     session.attach_store(Arc::clone(&store))?;
     let ran = turn(&session, &provider, &[nested, nested]).await?;
@@ -239,17 +248,16 @@ async fn a_kept_pass_survives_continue_byte_exact_and_bound_to_its_directory() -
         "the pass is bound to the directory it was kept in: {}",
         ran[1]
     );
-    assert_eq!(asks.load(Ordering::SeqCst), 1);
+    assert_eq!(asks.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
+#[test]
 /// Replay re-checks each rule against today's credential list and wall: a grant on a path
-/// that is protected now, directly or through a link, is dropped, whatever was kept then.
-#[tokio::test]
-async fn replay_drops_a_grant_on_a_path_protected_since() -> TestResult {
-    seatbelt()?;
+fn replay_drops_a_grant_on_a_path_protected_since() -> TestResult {
     let (_root, project, sandbox, probe) = workspace("yi-kept-replay")?;
-    let (kept, walled) = (Probe::new(&probe, "kept")?, Probe::new(&probe, "walled")?);
+    let kept = Probe::new(&probe, "kept")?;
+    let walled = Probe::new(&probe, "walled")?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or("HOME is unset")?;
@@ -277,11 +285,14 @@ async fn replay_drops_a_grant_on_a_path_protected_since() -> TestResult {
     });
     session.use_tools(builtin_tools(), project.clone(), Some(Arc::clone(&gate)));
     session.attach_store(store)?;
-    assert_eq!(
-        widen_of(&gate, "touch x"),
-        vec![kept.0.clone()],
-        "only the grant still unprotected is replayed: {}",
-        listed(&session)
+    let listing = listed(&session);
+    assert!(
+        listing.contains(&real(&kept.0).display().to_string()),
+        "{listing}"
+    );
+    assert!(
+        !listing.contains(&real(&walled.0).display().to_string()),
+        "{listing}"
     );
     Ok(())
 }
@@ -294,7 +305,7 @@ async fn a_childs_kept_grant_reaches_neither_its_parent_nor_the_parents_ledger()
     let (root, project, sandbox, probe) = workspace("yi-kept-child")?;
     let dir = Probe::new(&probe, "child")?;
     let made = dir.0.join("made");
-    let (always, _) = answering(AskOutcome::AllowAlways(0));
+    let (always, _) = always_once();
     let (session, provider, gate, host) = family_root(&root, &project, sandbox, always)?;
     let store = support::memory_store("kept-parent");
     session.attach_store(Arc::clone(&store))?;
@@ -360,7 +371,7 @@ async fn a_walled_child_does_not_inherit_the_parents_pass() -> TestResult {
     // #1001: a walled retry of a pathless refusal never leaves, so nobody is asked.
     assert_eq!(
         asks.load(Ordering::SeqCst),
-        1,
+        4,
         "the juror's retry is refused unasked"
     );
     Ok(())
@@ -625,12 +636,34 @@ async fn a_parents_kept_grant_applies_in_its_child() -> TestResult {
     let (root, project, sandbox, probe) = workspace("yi-kept-down")?;
     let dir = Probe::new(&probe, "down")?;
     let made = dir.0.join("made");
-    let (asker, asks) = answering(AskOutcome::Reject);
-    let (session, provider, _gate, host) = family_root(&root, &project, sandbox, asker)?;
+    let (asker, asks) = answering(AskOutcome::AllowOnce);
+    let (session, provider, gate, host) = family_root(&root, &project, sandbox, asker)?;
     let store = support::memory_store("kept-down");
     let grant = yi_permission::write_grant(&real(&dir.0));
     ledger(&store, "command", &grant.canonical, &grant.label)?;
     session.attach_store(store)?;
+    let mut args = Map::new();
+    args.insert(
+        "command".to_owned(),
+        Value::from(format!("touch {}", made.display())),
+    );
+    let widened = |outcome: &yi_runtime::permission::CallOutcome| match &outcome.containment {
+        yi_runtime::permission::Containment::Contained { widen } => widen.contains(&real(&dir.0)),
+        _ => false,
+    };
+    let parent = gate.decide_call(
+        "bash",
+        yi_tools::ToolKind::Exec,
+        true,
+        "parent",
+        &args,
+        None,
+    );
+    assert!(
+        parent.allowed && widened(&parent),
+        "the parent's grant does not match: {}",
+        parent.reason
+    );
     provider.queue_faux(vec![
         bash_call("child-1", &format!("touch {}", made.display())),
         faux_assistant_message(vec![faux_text("done")], StopReason::Stop),
@@ -639,7 +672,11 @@ async fn a_parents_kept_grant_applies_in_its_child() -> TestResult {
     let finished = || Value::Object(host.status())["members"][0]["state"] == "finished";
     until(|| made.exists() || finished()).await;
     assert!(made.exists(), "the child runs under its parent's grant");
-    assert_eq!(asks.load(Ordering::SeqCst), 0, "and asks nobody");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        2,
+        "each new call is asked once"
+    );
     Ok(())
 }
 

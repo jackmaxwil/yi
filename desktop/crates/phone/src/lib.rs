@@ -3,5 +3,10 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 
+pub mod cache;
+pub mod hosts;
+pub mod link;
+pub mod push;
 pub mod root;
+pub mod scenes;
 pub mod start;

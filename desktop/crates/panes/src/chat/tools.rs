@@ -1,6 +1,8 @@
 //! Tool rows and the receipt an answered ask leaves under its step.
 
-use rune::{Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, memo, rich, row, text};
+use rune::{
+    Align, Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, memo, rich, row, spacer, text,
+};
 use yd_core::address::in_folder;
 use yd_core::address::uri::Address;
 use yd_core::grid::step::GridMsg;
@@ -19,7 +21,7 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, CODE, CODE_LINE, LABEL, META, colour};
-use yd_ui::theme::scale::{CONSOLE, RADIUS_CHIP};
+use yd_ui::theme::scale::{CONSOLE, HIT, HOVER, RADIUS_CHIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::{Frame, clean, line};
@@ -205,7 +207,7 @@ pub fn output(call: &ToolCall) -> String {
 }
 
 /// The short result: a diff's counts, a read's lines, a search's matches, else its first line.
-fn result(tokens: &Tokens, call: &ToolCall) -> El {
+fn result(tokens: &Tokens, call: &ToolCall) -> (El, bool) {
     let faint = colour(tokens.faint);
     let number = |name: &str| call.details.get(name).and_then(|v| v.as_u64());
     if let (Some(added), removed) = (number("added"), number("removed").unwrap_or(0)) {
@@ -217,37 +219,43 @@ fn result(tokens: &Tokens, call: &ToolCall) -> El {
             words.push_str(&format!(" −{removed}"));
             spans.push(Span::new(start, words.len()).color(colour(tokens.bad)));
         }
-        return rich(words, spans)
-            .font(LABEL)
-            .color(faint)
-            .truncate_fade_width(0.0);
+        let counts = rich(words, spans).font(LABEL).color(faint);
+        return (counts.truncate_fade_width(0.0), false);
     }
     let printed = output(call);
-    let words = match (call.state, call.name.as_str()) {
-        (ToolState::Lost, _) => "not answered".to_owned(),
-        (ToolState::Asking, _) => "waiting for you".to_owned(),
+    let said = |words: &str| (words.to_owned(), false);
+    let preview = |words: String| (words, true);
+    let (words, printed) = match (call.state, call.name.as_str()) {
+        (ToolState::Lost, _) => said("not answered"),
+        (ToolState::Asking, _) => said("waiting for you"),
         // Yi's bash writes this when the turn's stop reached the command; a timeout says so.
         (_, "bash") if printed.lines().any(|l| l == "[command aborted]") => {
-            "stopped with the turn".to_owned()
+            said("stopped with the turn")
         }
-        (ToolState::Queued, _) => "queued".to_owned(),
-        (ToolState::Running, _) => line(printed.lines().last().unwrap_or("running"), MAX_LINE),
-        (_, "read") => format!("{} lines", printed.lines().count()),
+        (ToolState::Queued, _) => said("queued"),
+        (ToolState::Running, _) => {
+            preview(line(printed.lines().last().unwrap_or("running"), MAX_LINE))
+        }
+        (_, "read") => said(&format!("{} lines", printed.lines().count())),
         // The answer's first clause says where it landed; the rest is for the model.
-        (_, "show") => line(printed.split([';', '.']).next().unwrap_or(""), MAX_LINE),
+        (_, "show") => preview(line(
+            printed.split([';', '.']).next().unwrap_or(""),
+            MAX_LINE,
+        )),
         (_, "grep" | "find" | "glob" | "search") => {
             let found = printed.lines().filter(|l| !l.trim().is_empty()).count();
-            format!("{found} matches")
+            said(&format!("{found} matches"))
         }
-        _ => line(paint(&printed, Read::Output).text(), MAX_LINE),
+        _ => preview(line(paint(&printed, Read::Output).text(), MAX_LINE)),
     };
-    // A long result gives way to the target, which keeps room to say what was touched.
-    text(words)
-        .font(LABEL)
-        .color(faint)
-        .truncate()
-        .shrink()
-        .min_w(0.0)
+    let words = text(words).font(LABEL).color(faint).truncate().min_w(0.0);
+    // Incident: a phone's row gave a long preview more room than the command. What a call
+    // printed takes only what its target leaves; a state or a count holds its words.
+    let words = match printed {
+        true => words.grow(1.0).align(Align::End),
+        false => words.shrink(),
+    };
+    (words, printed)
 }
 
 /// `m:ss` since `from`.
@@ -390,19 +398,22 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         ToolState::Done | ToolState::Failed | ToolState::Lost
     );
     if job.is_some() || !settled {
-        return built(frame, call, key, job);
+        return frame.mark(built(frame, call, key.clone(), job), Some(key));
     }
     // Incident: every tool row of the open turn was built again on each keystroke. Kept under
     // a key outside `.step.`, which pick mode reads as a step's own row.
     let kept = format!("{}.called.{}", frame.key, call.id.as_str());
     let reader = (
-        frame.steps.contains(&call.id),
+        frame.open(&call.id, false),
         frame.folder,
         frame.pane,
         frame.stamp,
     );
     let version = (call.version(), reader);
-    memo(kept, version, || built(frame, call, key, None))
+    let at = key.clone();
+    memo(kept, version, || {
+        frame.mark(built(frame, call, key, None), Some(at))
+    })
 }
 
 #[cfg(test)]
@@ -423,33 +434,40 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         Some(job) => (&waits::CLOCK, waits::verb(job.standing).to_owned()),
         None => verb(&call.name),
     };
+    // A finger's row starts the command at its icon; a tool with no icon of its own is named.
+    let worded = HIT.of(tokens) <= 0.0 || std::ptr::eq(icon, &TOOL);
     let ink = job.as_ref().map(|job| waits::tone(tokens, job.standing));
     let named = job.as_ref().map(|job| line(&job.command, MAX_LINE));
-    let shown = frame.steps.contains(&call.id);
+    let shown = frame.open(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });
+    let (outcome, grows) = match &job {
+        Some(job) => (waits::result(tokens, job, ran), false),
+        None => result(tokens, call),
+    };
     let mut step = row()
         .key(key.clone())
         .label(said)
         .w_full()
-        .h(20.0)
+        .h(HIT.of(tokens).max(20.0))
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)
+        .hover(colour(HOVER.of(tokens)))
         .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());
             toggle(win, pane, &id);
         })
         .child(glyph(icon, 13.0, ink.unwrap_or(tokens.dim)))
-        .child(
+        .children(worded.then(|| {
             text(verb)
                 .key(format!("{key}.verb"))
                 .font(BODY)
                 .color(colour(tokens.fg))
-                .min_w(50.0),
-        )
-        .children(named.or_else(|| target(call)).map(|t| {
+                .min_w(50.0)
+        }))
+        .children(named.or_else(|| target(call)).into_iter().flat_map(|t| {
             let words = paint(&t, aim_read(call))
                 .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
                 .truncate()
@@ -472,8 +490,10 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                 let more = text(said).key(format!("{key}.more")).font(META);
                 more.color(colour(tokens.faint))
             });
-            let aimed = row().grow(1.0).min_w(60.0).gap(6.0).center_y();
-            aimed.child(words).children(more)
+            // Sized by its words, not by what is left: the command takes the room first.
+            let aimed = row().shrink().min_w(60.0).gap(6.0).center_y();
+            let pushed = (!grows).then(spacer);
+            std::iter::once(aimed.child(words).children(more)).chain(pushed)
         }))
         .children(
             pointed(call)
@@ -488,10 +508,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                         .on_press_tx(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at))
                 }),
         )
-        .child(match &job {
-            Some(job) => waits::result(tokens, job, ran),
-            None => result(tokens, call),
-        });
+        .child(outcome);
     let measure = job.and_then(|job| waits::measure(tokens, &key, &job, ran));
     // A job's measure already says how long; a second time beside its standing reads as noise.
     let timed = call.duration().filter(|_| measure.is_none());
@@ -501,6 +518,12 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     }
     let receipt = call.gate.and_then(|gate| {
         let (allowed, answered) = (gate.allowed?, gate.answered?);
+        // Incident: five `Allowed · waited 0:00` lines filled a phone's screen. An allow that
+        // came within a second was nobody's wait; a denial or a person's answer keeps its line.
+        let instant = answered.0.saturating_sub(gate.asked.0) < 1_000;
+        if allowed && instant {
+            return None;
+        }
         let said = if allowed { "Allowed" } else { "Denied" };
         let words = format!("{said} · waited {}", waited(gate.asked, answered));
         let ink = if allowed { tokens.ok } else { tokens.bad };

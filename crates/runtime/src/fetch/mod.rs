@@ -1,5 +1,8 @@
 mod docs;
+pub use docs::{ToolIndex, ToolRow};
 mod grep;
+pub(crate) mod host;
+pub use host::is_served_worker;
 mod job;
 mod log;
 mod read;
@@ -59,6 +62,13 @@ pub trait McpResourceRead: Send + Sync {
     fn connect_server(&self, config: &Path, entry: &str, session: &str) -> Result<String, String> {
         let _ = (config, entry, session);
         Err("mcp connect is unavailable in this session".to_owned())
+    }
+
+    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
+    /// child; this trait only carries the request across the crate boundary.
+    fn invoke(&self, args: &[String]) -> Result<String, String> {
+        let _ = args;
+        Err("mcp is unavailable in this session".to_owned())
     }
 }
 
@@ -226,7 +236,7 @@ impl KernelServiceMap {
         }
     }
 
-    fn lock(
+    pub(crate) fn lock(
         &self,
     ) -> std::sync::MutexGuard<
         '_,
@@ -236,9 +246,7 @@ impl KernelServiceMap {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-}
 
-impl KernelServiceMap {
     /// Invariant: parks the calling thread on the shared runtime, so it is reachable only
     /// through [`Resolver::fetch`]'s spawn_blocking contract, never from an async task.
     fn blocking<T>(
@@ -441,8 +449,6 @@ const FAMILY: &str = "family";
 const TREE: &str = "tree";
 const DOCS: &str = "yi";
 const JOB: &str = "job";
-/// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores, which name no host.
-pub(crate) const OWN_SCHEMES: [&str; 3] = [FAMILY, TREE, DOCS];
 
 /// Invariant: read-only, always — there is no write path through a URL; every
 /// effect stays a tool call under permission.
@@ -463,6 +469,7 @@ pub struct Resolver {
     member_trees: Option<Arc<dyn MemberTrees>>,
     home: Option<PathBuf>,
     screen: crate::classifier::Screeners,
+    tool_index: Option<Arc<dyn ToolIndex>>,
     log: Arc<FetchLog>,
 }
 
@@ -483,6 +490,7 @@ impl Resolver {
             transcripts: None,
             family_dir: None,
             member_trees: None,
+            tool_index: None,
             home: None,
             screen: crate::classifier::Screeners::default(),
             log: Arc::new(FetchLog::new()),
@@ -587,12 +595,7 @@ impl Resolver {
         self
     }
 
-    pub fn with_home(mut self, home: PathBuf) -> Self {
-        self.home = Some(home);
-        self
-    }
-
-    pub(super) fn home(&self) -> &Path {
+    pub(crate) fn home(&self) -> &Path {
         self.home.as_deref().unwrap_or(&self.workspace)
     }
 
@@ -624,7 +627,7 @@ impl Resolver {
 
     /// [`Self::fetch`] through one [`Page`]; the hash and the log row are the page's own.
     pub fn fetch_page(&self, url: &Url, page: Option<Page>) -> Result<Fetched, FetchError> {
-        let (text, served_by, next_offset) = self.resolve(url, page)?;
+        let (text, served_by, next_offset) = self.resolve(host::model(url)?, page)?;
         let hash = content_hash(&text);
         let record = FetchRecord {
             url: url.to_string(),
@@ -654,7 +657,11 @@ impl Resolver {
     ) -> Result<(String, String, Option<usize>), FetchError> {
         let url = &self.admitted(url)?;
         let whole = |served: Result<(String, String), FetchError>| {
-            served.map(|(text, served_by)| (text, served_by, None))
+            let (text, served_by) = served?;
+            match page.map(|page| page.bytes(&text)) {
+                Some((text, next)) => Ok((text, served_by, next)),
+                None => Ok((text, served_by, None)),
+            }
         };
         match url.scheme() {
             Scheme::Local => {
@@ -670,9 +677,9 @@ impl Resolver {
             Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
                 self.resolve_tree_rows(url, page)
             }
-            _ if page.is_some() => Err(FetchError::BadAddress {
+            Scheme::Plan if page.is_some() => Err(FetchError::BadAddress {
                 url: url.to_string(),
-                detail: "offset and limit page local://, history:// and kernel:// only".to_owned(),
+                detail: "offset and limit page a listing or a text, not a plan".to_owned(),
             }),
             Scheme::Plan => whole(self.resolve_plan(url)),
             Scheme::Agent => whole(self.resolve_agent(url)),
@@ -682,7 +689,7 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
-            Scheme::External(scheme) if scheme == JOB => whole(self.resolve_job(url)),
+            Scheme::External(scheme) if host::serves(scheme) => self.machine(url, scheme, page),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
                 scheme: scheme.clone(),
@@ -761,7 +768,7 @@ impl Resolver {
 
     /// The reader's wall and, walled, every session store in its `deny_read`: every scheme that
     /// serves a host file judges by this, so no spelling or link reaches a transcript.
-    pub(super) fn wall(&self) -> Wall {
+    pub(crate) fn wall(&self) -> Wall {
         let stores = self.session_stores.iter().filter(|_| !self.wall.is_empty());
         self.wall
             .clone()
@@ -800,6 +807,13 @@ impl Resolver {
 
     pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
+    }
+
+    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
+        match &self.mcp_read {
+            Some(reader) => reader.invoke(args),
+            None => Err("mcp is unavailable in this session".to_owned()),
+        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

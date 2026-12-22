@@ -122,7 +122,9 @@ jobs:
           # filled it: #1111's fix died "Out of diskspace", and a 64 MB spill test failed in the clone.
           # Incident: a `..` here walked lexically through the checkout, so a head without the dotted-path
           # fix found its `.git` and priced its AGENTS.md into every bare role prefix, 45 KB (#1805).
-          export TMPDIR="$(dirname "$GITHUB_WORKSPACE")/autofix-tmp"
+          # Incident: under `autofix-tmp` a desktop test's socket in the clone's target/ was 111 bytes, past Linux's 107,
+          # so the fixer alone failed it, at main too, and #2867 paid three fixes at it; `fx` leaves it 103 at most.
+          export TMPDIR="$(dirname "$GITHUB_WORKSPACE")/fx"
           mkdir -p "$TMPDIR"
           just pr autofix
       # The fixer program in shadow over the pass's tape: it decides again and launches nothing (#2546). Neither step can

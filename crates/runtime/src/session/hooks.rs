@@ -307,6 +307,20 @@ impl AgentSession {
         .await;
     }
 
+    /// Returns once the last run's end checkpoint and turn-end records are in the store.
+    pub async fn wait_settled(&self) {
+        super::until(&self.shared.idle, || match self.settling() {
+            true => std::ops::ControlFlow::Continue(None),
+            false => std::ops::ControlFlow::Break(()),
+        })
+        .await;
+    }
+
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        (self.shared.settling).load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn ext_hook(&self) -> ExtHook {
         let shared = Arc::clone(&self.shared);
         Arc::new(move |event| dispatch_ext(&shared, &event))

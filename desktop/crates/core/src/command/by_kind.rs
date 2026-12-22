@@ -84,7 +84,7 @@ macro_rules! ids {
 ids! {
     ATTACH "thing.attach", ASK "thing.ask", HAND_OFF "thing.hand-off",
     FINDING "thing.finding", NEW_FINDING "finding.new", WATCH "thing.watch", OPEN_PANE "thing.open-pane",
-    COPY_ADDRESS "thing.copy-address",
+    COPY_ADDRESS "thing.copy-address", COPY_SELECTION "selection.copy", PASTE "selection.paste",
     REFERENCES "lines.references", WHICH_TURN "lines.which-turn", PUT_BACK "lines.put-back",
     BREAK_HERE "lines.break", REVEAL "file.reveal", FILE_CHANGES "file.changes",
     FILE_THREADS "file.threads", THREAD_FORK "thread.fork-end", THREAD_PAUSE "thread.pause",
@@ -195,6 +195,12 @@ pub const TOP: &[Item] = &[
 ];
 
 /// The groups after the kind's own items, each under a separator.
+/// Copy and Paste: what a menu on a shell leads with, Copy only while text is selected.
+pub const SELECTION: &[Item] = &[
+    plain(COPY_SELECTION, "Copy", Icon::File),
+    plain(PASTE, "Paste", Icon::File),
+];
+
 pub const ENDS: &[&[Item]] = &[
     &[
         plain(FINDING, "Make it a finding", Icon::Shield),
@@ -422,6 +428,7 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 ]
             }
         }
+        Kind::Place => const { &[plain(wire::NEW, "New chat here", Icon::Plus)] },
         Kind::Comment
         | Kind::Step
         | Kind::Turn
@@ -434,7 +441,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
         | Kind::Theme
         | Kind::ThemeValue
         | Kind::Check
-        | Kind::Place
         | Kind::StandingCheck
         | Kind::Property => &[],
     }
@@ -461,7 +467,7 @@ pub fn turn_of(thread: &Thread, path: &str) -> Option<u32> {
     Some(under_way.number)
 }
 
-const fn aimed(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {
+pub const fn aimed(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {
     Command {
         id,
         title,

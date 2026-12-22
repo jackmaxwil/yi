@@ -10,7 +10,7 @@ use yi_types::cdp::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    /// A screencast frame, base64 PNG as Chrome sent it.
+    /// A screencast frame as Chrome sent it, base64: PNG, or JPEG after [`Router::lossy`].
     Frame(String),
     Url(String),
     /// A navigation Chrome could not finish; the page stays usable.
@@ -25,6 +25,8 @@ pub enum Update {
     Answer(u64, Result<Value, String>),
 }
 
+/// The JPEG quality a lossy screencast is sent at.
+const JPEG_QUALITY: u8 = 50;
 /// Incident: Moli never sends `Runtime.exceptionThrown`, so an uncaught error reaches the
 /// router only as this listener's `console.error`, installed before the page's own scripts.
 const LISTENER: &str = "addEventListener('error',e=>console.error('uncaught: '+e.message));\
@@ -37,6 +39,8 @@ enum Waiting {
     Navigate,
     History(i64),
     Raw,
+    /// The request pause a gated page asked for.
+    Gate,
     Other,
 }
 
@@ -49,6 +53,11 @@ pub struct Router {
     scale: u32,
     watching: bool,
     frozen: bool,
+    gated: bool,
+    /// The JPEG quality frames are asked for at; none asks for PNG.
+    jpeg: bool,
+    /// The engine answered that it pauses requests.
+    pausing: bool,
 }
 
 impl Router {
@@ -64,6 +73,9 @@ impl Router {
             scale: scale.max(1),
             watching: false,
             frozen: false,
+            gated: false,
+            jpeg: false,
+            pausing: false,
         };
         router.call(
             Waiting::Target,
@@ -76,6 +88,20 @@ impl Router {
     /// Reports the page's script errors as [`Update::PageError`]; set before the page attaches.
     pub fn watch(&mut self) {
         self.watching = true;
+    }
+
+    /// Pauses every request the page makes, for the launcher's gate to answer; set before the
+    /// page attaches. An engine that refuses fails the page: nothing loads ungated.
+    pub fn gate(&mut self) {
+        self.gated = true;
+    }
+
+    /// Asks for JPEG frames until the next page view, which starts as PNG again: a photograph
+    /// is a tenth the bytes as JPEG, a flat page fewer as PNG. The screencast restarts once.
+    pub fn lossy(&mut self) {
+        if !std::mem::replace(&mut self.jpeg, true) && self.session.is_some() {
+            self.cast();
+        }
     }
 
     /// Stops the screencast; the last frame stays the page's picture until [`Router::thaw`].
@@ -94,6 +120,13 @@ impl Router {
     }
     pub fn take(&mut self) -> Vec<CdpCommand> {
         std::mem::take(&mut self.queued)
+    }
+
+    /// True once the page is attached and, when gated, the engine has answered that it pauses
+    /// every request: a page sent anywhere before then could load one unjudged.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.session.is_some() && (!self.gated || self.pausing)
     }
 
     /// True once the page target is attached and page commands can be sent.
@@ -158,6 +191,8 @@ impl Router {
                     return None;
                 }
                 let url = frame.get("url")?.as_str()?.to_owned();
+                // One restart a page view: the new page starts as PNG whatever the last was.
+                self.jpeg = false;
                 self.cast();
                 Some(Update::Url(url))
             }
@@ -196,6 +231,10 @@ impl Router {
             }
             Waiting::Attach => {
                 self.session = Some(result.get("sessionId")?.as_str()?.to_owned());
+                if self.gated {
+                    let all = json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]});
+                    self.call(Waiting::Gate, "Fetch.enable", all);
+                }
                 self.call(Waiting::Other, "Page.enable", json!({}));
                 if self.watching {
                     self.call(Waiting::Other, "Runtime.enable", json!({}));
@@ -221,6 +260,7 @@ impl Router {
                 let params = json!({ "entryId": entry });
                 self.call(Waiting::Other, "Page.navigateToHistoryEntry", params);
             }
+            Waiting::Gate => self.pausing = true,
             Waiting::Raw | Waiting::Other => {}
         }
         None
@@ -255,9 +295,12 @@ impl Router {
             self.size.1.saturating_mul(self.scale),
         );
         self.call(Waiting::Other, "Page.stopScreencast", json!({}));
-        let cast = json!({
+        let mut cast = json!({
             "format": "png", "maxWidth": width, "maxHeight": height, "everyNthFrame": 1,
         });
+        if self.jpeg {
+            (cast["format"], cast["quality"]) = (json!("jpeg"), json!(JPEG_QUALITY));
+        }
         self.call(Waiting::Other, "Page.startScreencast", cast);
     }
 

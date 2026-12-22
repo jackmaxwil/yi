@@ -18,11 +18,11 @@ use yi_types::message::AgentMessage;
 use crate::todo::{Op, Target, TodoStore, done, id_needle, mirror, names};
 
 pub const FIELD: &str = "todo";
-const FIELD_HELP: &str =
-    "the todo this call works on: `t2`, or `t2 done` when this call finishes it";
+const FIELD_HELP: &str = "the item this call works on: `t2`, or `t2 done` to finish; no field counts toward the running item and does not finish it";
+const ANSWER_HELP: &str = "the item this answer names: `t2 done` closes it";
 /// Incident: with the field on every tool a small model dropped `spec`'s own nested arguments
 /// and looped until the run ended, so only the calls that change things carry it.
-pub const WORK: &[&str] = &["bash", "edit", "write", "ipython"];
+pub const WORK: &[&str] = &yi_types::event::WRITING_TOOLS;
 const ANSWER: &str = "answer";
 const EVIDENCE_CHARS: usize = 160;
 
@@ -186,6 +186,7 @@ pub struct Ride {
     inner: Arc<dyn AgentTool>,
     todos: Todos,
     proof: Proof,
+    noted: Arc<Mutex<Option<String>>>,
 }
 
 impl Ride {
@@ -198,6 +199,7 @@ impl Ride {
             inner,
             todos,
             proof,
+            noted: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -231,6 +233,16 @@ impl Ride {
         tick(store, todo, proof).ok()?;
         self.hold(None);
         Some((format!("{} done", id_needle(todo).as_str()), shown))
+    }
+
+    fn adoption_label(&self) -> Option<Label> {
+        let store = (self.todos)()?;
+        let list = own(&store)?;
+        let id = list
+            .running()
+            .or_else(|| list.items().find(|todo| is_open(todo) && !is_running(todo)))
+            .map(id_needle)?;
+        Some(parse(id.as_str()))
     }
 
     fn before(&self, label: &Label, args: &Map<String, Value>) -> Vec<String> {
@@ -342,16 +354,70 @@ impl Ride {
             Err(why) => format!("{} not ticked: {why}", id.as_str()),
         })
     }
+
+    fn answer_adoption(&self, args: &Map<String, Value>) -> Option<Label> {
+        let summary = args.get("summary").and_then(Value::as_str)?;
+        if matches!(
+            crate::session::StatusLine::of(summary),
+            Some(crate::session::StatusLine::Problem | crate::session::StatusLine::Ready)
+        ) {
+            return None;
+        }
+        let store = (self.todos)()?;
+        let list = own(&store)?;
+        let running = list.running()?;
+        if done::is_drive(running) || !matches!(running.state, TodoState::Running { .. }) {
+            return None;
+        }
+        if list.items().filter(|item| is_open(item)).count() != 1 {
+            return None;
+        }
+        if yi_types::todo::RowCheck::of(running).is_some_and(|check| !check.last.is_green()) {
+            return None;
+        }
+        self.held(running)?;
+        Some(Label {
+            needle: Some(id_needle(running).as_str().to_owned()),
+            done: true,
+        })
+    }
+
+    fn note_unnamed(&self) -> Option<String> {
+        if self.inner.definition().freeform.is_some() {
+            return None;
+        }
+        let store = (self.todos)()?;
+        let list = own(&store)?;
+        if !list.items().any(is_open) {
+            return None;
+        }
+        let running = list.running()?;
+        let id = id_needle(running).as_str().to_owned();
+        let mut slot = self.noted.lock().ok()?;
+        if slot.as_deref() == Some(id.as_str()) {
+            return None;
+        }
+        *slot = Some(id.clone());
+        Some(format!(
+            "no item named; running {id} {}; put todo=\"{id}\" on the call",
+            running.label
+        ))
+    }
 }
 
 impl AgentTool for Ride {
     fn definition(&self) -> ToolDef {
         let mut def = self.inner.definition();
         let properties = def.parameters.get_mut("properties");
+        let help = if self.inner.name() == ANSWER {
+            ANSWER_HELP
+        } else {
+            FIELD_HELP
+        };
         if let (None, Some(Value::Object(properties))) = (&def.freeform, properties) {
             properties.insert(
                 FIELD.to_owned(),
-                json!({"type": "string", "description": FIELD_HELP}),
+                json!({"type": "string", "description": help}),
             );
         }
         def
@@ -375,23 +441,7 @@ impl AgentTool for Ride {
 
     fn validate(&self, args: &Map<String, Value>) -> Result<(), String> {
         let mut args = args.clone();
-        let said = args.remove(FIELD);
-        let named = said
-            .as_ref()
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty());
-        let open = || {
-            let list = (self.todos)().and_then(|store| own(&store))?;
-            list.items().any(is_open).then(|| open_names(&list))
-        };
-        if !named
-            && WORK.contains(&self.inner.name().as_ref())
-            && let Some(open) = open()
-        {
-            return Err(format!(
-                "say which todo this call works on: add todo=\"<id>\", or \"<id> done\" when this call finishes it. Open: {open}"
-            ));
-        }
+        args.remove(FIELD);
         self.inner.validate(&args)
     }
 
@@ -401,12 +451,33 @@ impl AgentTool for Ride {
         mut args: Map<String, Value>,
         signal: &'a InterruptSignal,
     ) -> ToolFuture<'a> {
-        let label = (args.remove(FIELD).as_ref().and_then(Value::as_str)).map(parse);
+        let named = args.contains_key(FIELD);
+        let label = args
+            .remove(FIELD)
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(parse)
+            .or_else(|| {
+                WORK.contains(&self.inner.name().as_ref())
+                    .then(|| self.adoption_label())
+                    .flatten()
+            })
+            .or_else(|| {
+                (self.inner.name() == ANSWER)
+                    .then(|| self.answer_adoption(&args))
+                    .flatten()
+            });
         Box::pin(async move {
             let kept = args.clone();
+            if named && let Ok(mut slot) = self.noted.lock() {
+                *slot = None;
+            }
             let mut said = label
                 .as_ref()
                 .map_or_else(Vec::new, |label| self.before(label, &kept));
+            if !named && self.inner.name() != ANSWER {
+                said.extend(self.note_unnamed());
+            }
             let mut outcome = self.inner.execute(tool_call_id, args, signal).await;
             let output = yi_types::message::join_text(&outcome.result.content, "\n");
             if self.inner.name() != ANSWER && landed(&outcome, &output) {

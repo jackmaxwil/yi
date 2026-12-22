@@ -11,6 +11,57 @@ use yi_types::model::ToolDef;
 use crate::permission::{Containment, PermissionBroker};
 use crate::rules::RuleEngine;
 
+pub const DEFERRED: [&str; 10] = [
+    "annotate",
+    "ask_user",
+    "get_context",
+    "offer",
+    "plan",
+    "session_new",
+    "session_search",
+    "show",
+    "wait",
+    "web_search",
+];
+
+pub fn is_deferred(name: &str) -> bool {
+    DEFERRED.contains(&name)
+}
+
+/// The session's own tool table behind `yi://tools`; the handle is live, so a tool registered
+/// after the resolver was built still appears in the index.
+pub(crate) struct SessionToolIndex {
+    tools: crate::kernel_tools::ToolsFn,
+}
+
+impl SessionToolIndex {
+    pub(crate) fn new(tools: crate::kernel_tools::ToolsFn) -> Self {
+        Self { tools }
+    }
+
+    fn row(definition: &ToolDef) -> crate::fetch::ToolRow {
+        crate::fetch::ToolRow {
+            whole: !is_deferred(&definition.name),
+            name: definition.name.clone(),
+            summary: definition
+                .description
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+}
+
+impl crate::fetch::ToolIndex for SessionToolIndex {
+    fn rows(&self) -> Vec<crate::fetch::ToolRow> {
+        (self.tools)()
+            .iter()
+            .map(|tool| Self::row(&tool.definition()))
+            .collect()
+    }
+}
+
 pub struct ToolAdapter {
     tool: Arc<dyn Tool>,
     cwd: PathBuf,
@@ -140,11 +191,12 @@ async fn gate_armed(
     let rules = rules
         .as_deref()
         .map(|rules| (rules, RuleEngine::check_tool as RuleScan));
-    let refused = host_wall(command, rules, wall, walled, &context.cwd);
+    let refused = host_wall(command, rules, walls_of(broker, wall, walled), &context.cwd);
     if refused.is_some() {
         return refused;
     }
-    let (broker, id, owned) = (broker.cloned(), context.call_id.clone(), command.to_owned());
+    let broker = broker.map(Arc::clone);
+    let (id, owned) = (context.call_id.clone(), command.to_owned());
     let container = context.container.is_some();
     tokio::task::spawn_blocking(move || refuse_armed(&owned, container, broker.as_deref(), &id))
         .await
@@ -169,27 +221,42 @@ pub(crate) fn host_gate(
         let rules = rules();
         let rules = rules.as_deref().map(|rules| (rules, scan));
         let wall = wall.clone().everywhere(None);
-        host_wall(command, rules, &wall, (&roots, &spared), &cwd).or_else(|| {
+        let walls = walls_of(broker.as_ref(), &wall, (&roots, &spared));
+        host_wall(command, rules, walls, &cwd).or_else(|| {
             let asking = crate::kernel::client::asking_id();
             refuse_armed(command, contained, broker.as_deref(), &asking)
         })
     })
 }
 
-/// Invariant: a command run on the host meets the user's gate rules, then the wall by its text
-/// alone: the wall's own lists, and its walled roots save a spare (#1001).
-pub(crate) fn host_wall(
+/// A holder's wall beside its walled roots and spares; `None` under yolo, which no wall binds.
+type Walls<'a> = Option<(&'a crate::wall::Wall, (&'a [PathBuf], &'a [PathBuf]))>;
+
+fn walls_of<'a>(
+    broker: Option<&Arc<PermissionBroker>>,
+    wall: &'a crate::wall::Wall,
+    walled: (&'a [PathBuf], &'a [PathBuf]),
+) -> Walls<'a> {
+    let yolo = broker.is_some_and(|broker| broker.mode() == crate::PermissionMode::Yolo);
+    (!yolo).then_some((wall, walled))
+}
+
+/// Invariant: a command run on the host meets the user's gate rules in every mode, then the wall
+/// by its text alone: the wall's own lists, and its walled roots save a spare (#1001).
+fn host_wall(
     command: &str,
     rules: Option<(&RuleEngine, RuleScan)>,
-    wall: &crate::wall::Wall,
-    (roots, spared): (&[PathBuf], &[PathBuf]),
+    walls: Walls<'_>,
     cwd: &std::path::Path,
 ) -> Option<String> {
     let args = bash(command);
     let json = serde_json::to_string(&args).unwrap_or_default();
-    let walled = (rules.and_then(|(rules, scan)| scan(rules, "bash", &json)))
-        .or_else(|| wall.check("bash", yi_tools::ToolKind::Exec, &args, cwd));
-    walled.or_else(|| walled_root_refusal(command, roots, spared, cwd))
+    if let Some(refused) = rules.and_then(|(rules, scan)| scan(rules, "bash", &json)) {
+        return Some(refused);
+    }
+    let (wall, (roots, spared)) = walls?;
+    wall.check("bash", yi_tools::ToolKind::Exec, &args, cwd)
+        .or_else(|| walled_root_refusal(command, roots, spared, cwd))
 }
 
 /// Refuses a command naming a root or a dir above one, but a spare, in most spellings (`~`, a glob,
@@ -241,7 +308,7 @@ pub fn refuse_armed(
             "it runs later on the host",
         ));
     }
-    let outcome = broker?.decide_call(
+    let outcome = broker?.decide_client_call(
         "bash",
         yi_tools::ToolKind::Exec,
         true,
@@ -343,7 +410,7 @@ impl AgentTool for ToolAdapter {
         ToolDef {
             name: self.tool.name().to_owned(),
             description: self.tool.description().to_owned(),
-            parameters: self.tool.schema(),
+            parameters: self.tool.table_schema(),
             freeform: self.tool.freeform(),
         }
     }
@@ -383,7 +450,7 @@ impl AgentTool for ToolAdapter {
                 *count > 1
             })
             .unwrap_or(false);
-        let schema = self.tool.schema();
+        let schema = self.tool.table_schema();
         // Incident: a template that fills no required key is the refused call itself; a todo
         // session was shown its own failing `{"evidence": …}` as the next call and sent it again.
         let fills = (schema.get("required").and_then(Value::as_array)).is_some_and(|keys| {
@@ -391,13 +458,19 @@ impl AgentTool for ToolAdapter {
                 .filter_map(Value::as_str)
                 .any(|key| !args.contains_key(key))
         });
-        if !repeated || !fills {
-            return Err(reason);
+        let address = crate::tools::is_deferred(self.tool.name())
+            .then(|| format!("read(\"yi://tools/{}/schema\")", self.tool.name()));
+        let named = |reason: String| match address {
+            Some(address) => format!("{reason}\n{address}"),
+            None => reason,
+        };
+        if !repeated || !fills || reason.contains("looks like {") {
+            return Err(named(reason));
         }
-        Err(format!(
+        Err(named(format!(
             "{reason}\n{}",
             crate::affordance::call_template(self.tool.name(), &schema, args)
-        ))
+        )))
     }
 
     fn execute<'a>(
@@ -526,10 +599,12 @@ impl ToolAdapter {
                     yi_types::event::ToolErrorKind::Denied,
                 ));
             }
-            let kind = match tool.kind_for(&args) {
+            let call_kind = tool.kind_for(&args);
+            let kind = match call_kind {
                 yi_tools::ToolKind::Write => yi_tools::ToolKind::Write,
                 _ => tool.kind(),
             };
+            let call_irreversible = tool.irreversible(&args);
             let row = match (tool.lent(), tool.user_program()) {
                 (true, _) => "lent:*",
                 (false, true) => "exec:*",
@@ -541,17 +616,24 @@ impl ToolAdapter {
                 .is_some_and(PermissionBroker::contains);
             let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
-            if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
-                .or_else(|| {
-                    wall.table
-                        .unconfined(row, (&wall, contained, network), lift)
+            let walls_apply = permission
+                .as_deref()
+                .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
+            if let Some(denial) = walls_apply
+                .then(|| {
+                    (wall.table.gate(row, tool.name(), &wall, lift))
+                        .or_else(|| {
+                            wall.table
+                                .unconfined(row, (&wall, contained, network), lift)
+                        })
+                        .or_else(|| {
+                            (wall.table)
+                                .scope_unconfined(row, contained)
+                                .filter(|_| scoped)
+                        })
+                        .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
                 })
-                .or_else(|| {
-                    (wall.table)
-                        .scope_unconfined(row, contained)
-                        .filter(|_| scoped)
-                })
-                .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
+                .flatten()
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(
                     &denial,
@@ -588,8 +670,9 @@ impl ToolAdapter {
                 );
             }
             let (mut contained, mut outside): (Option<Arc<PermissionBroker>>, _) = (None, None);
-            if let Some(broker) = permission {
-                let reporter = Arc::clone(&broker);
+            if let Some(broker) = permission.as_ref() {
+                let reporter = Arc::clone(broker);
+                let gate_broker = Arc::clone(broker);
                 let gate_tool = Arc::clone(&tool);
                 let gate_args = args.clone();
                 let gate_cwd = context.cwd.clone();
@@ -599,11 +682,11 @@ impl ToolAdapter {
                     let preview = gate_tool.preview(&gate_args, &gate_cwd);
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
-                    let (name, kind) = (gate_tool.name(), gate_tool.kind());
-                    let irreversible = gate_tool.irreversible(&gate_args);
+                    let (name, kind) = (gate_tool.name(), call_kind);
+                    let irreversible = call_irreversible;
                     let lent = gate_tool.lent();
                     let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
-                    broker.judge_call(call, &gate_args, preview.as_deref())
+                    gate_broker.judge_call(call, &gate_args, preview.as_deref())
                 })
                 .await;
                 match outcome {
@@ -647,9 +730,10 @@ impl ToolAdapter {
                 .to_owned();
             let guide = (args.get("path").and_then(Value::as_str))
                 .is_some_and(|path| path.starts_with("yi://"));
-            // Outside the sandbox the command text is the only wall left (#1001).
-            let on_host = context.sandbox.is_none() && context.container.is_none();
-            if let Some(denial) = on_host
+            // On the host, or in the secrets broker's own sandbox, the command text is the only wall left (#1001).
+            let on_host = crate::secret::has_placeholder(&command)
+                || context.sandbox.is_none() && context.container.is_none();
+            if let Some(denial) = (walls_apply && on_host)
                 .then(|| walled_root_refusal(&command, &walled_roots, &spared, &context.cwd))
                 .flatten()
             {
@@ -688,8 +772,26 @@ impl ToolAdapter {
                             .and_then(yi_tools::SandboxRefusal::from_json)
                         && !named
                         && !matches!(&refusal, yi_tools::SandboxRefusal::Path(path) if own(path))
+                        && let Some(notice) = broker.note_containment_failure(refusal)
                     {
-                        broker.note_containment_failure(refusal);
+                        let mut replaced = false;
+                        for block in &mut output.result.content {
+                            if let yi_types::message::Content::Text { text, .. } = block
+                                && text.starts_with("next: the sandbox refused")
+                            {
+                                *text = notice.clone();
+                                replaced = true;
+                            }
+                        }
+                        if !replaced {
+                            output
+                                .result
+                                .content
+                                .push(yi_types::message::Content::Text {
+                                    text: notice,
+                                    text_signature: None,
+                                });
+                        }
                     }
                     verdict_is_a_result(&mut output);
                     if let (Some(store), Some(usage)) = (&ledger, &output.result.usage) {
@@ -801,6 +903,7 @@ mod options;
 mod secret;
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::path::{Path, PathBuf};
 
     fn large_print(tool: &str, chars: usize, code: &str, is_error: bool) -> bool {
@@ -824,6 +927,62 @@ mod tests {
             false
         ));
         assert!(!large_print("ipython", limit + 1, "!cargo test", false));
+    }
+
+    #[test]
+    fn yolo_keeps_the_hand_off_parameter() {
+        let cwd = std::env::temp_dir();
+        let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd.clone(),
+            Vec::new(),
+            None,
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        let adapter = super::ToolAdapter::new(
+            std::sync::Arc::new(yi_tools::BashTool::default()),
+            cwd,
+            cancelled,
+            Some(broker),
+        );
+        let definition = <super::ToolAdapter as yi_loop::AgentTool>::definition(&adapter);
+        assert!(
+            definition
+                .parameters
+                .pointer("/properties/handoff")
+                .is_some(),
+            "a yolo session must still offer the user-only hand-off"
+        );
+    }
+
+    #[tokio::test]
+    async fn yolo_hands_off_instead_of_running_plain_bash() {
+        let cwd = std::env::temp_dir();
+        let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+            crate::PermissionMode::Yolo,
+            cwd.clone(),
+            Vec::new(),
+            None,
+            tokio::sync::broadcast::channel(8).0,
+        ));
+        let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+        let adapter = super::ToolAdapter::new(
+            std::sync::Arc::new(yi_tools::BashTool::default()),
+            cwd,
+            cancelled,
+            Some(broker),
+        );
+        let args = serde_json::json!({"command": "echo ran", "handoff": true});
+        let args = args.as_object().cloned().unwrap_or_default();
+        let signal = yi_loop::interrupt::InterruptSignal::default();
+        let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
+        let said = yi_types::message::join_text(&outcome.result.content, "\n");
+        assert!(
+            outcome.is_error,
+            "the command ran instead of being handed off: {said}"
+        );
+        assert!(said.contains("Not handed off"), "{said}");
     }
 
     #[test]
@@ -896,5 +1055,58 @@ mod tests {
         assert_eq!(crate::affordance::command_notices("git add -A").len(), 1);
         assert!(crate::affordance::command_notices("git add crates/").is_empty());
         assert!(crate::affordance::command_notices("grep -r ~/.yi/sessions").is_empty());
+    }
+    struct Stub(ToolDef);
+
+    impl AgentTool for Stub {
+        fn definition(&self) -> ToolDef {
+            self.0.clone()
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _tool_call_id: &'a str,
+            _args: Map<String, Value>,
+            _signal: &'a InterruptSignal,
+        ) -> ToolFuture<'a> {
+            Box::pin(async move {
+                ToolOutcome {
+                    result: error_tool_result("stub"),
+                    is_error: true,
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn the_index_serves_the_builder_row() -> Result<(), Box<dyn std::error::Error>> {
+        let def = ToolDef {
+            name: "wait".to_owned(),
+            description: "First line of the guide.\nThe paragraphs below it.".to_owned(),
+            parameters: Value::Object(Map::new()),
+            freeform: None,
+        };
+        let tool: Arc<dyn AgentTool> = Arc::new(Stub(def.clone()));
+        let index = SessionToolIndex::new(Arc::new(move || vec![Arc::clone(&tool)]));
+        let rows = crate::fetch::ToolIndex::rows(&index);
+        let served = rows.first().ok_or("one tool, one row")?;
+        let built = SessionToolIndex::row(&def);
+        assert_eq!(
+            served.name, built.name,
+            "the index serves the builder's row"
+        );
+        assert_eq!(served.summary, "First line of the guide.");
+        assert_eq!(served.summary, built.summary);
+        assert_eq!(served.whole, built.whole);
+        assert!(!built.whole, "a deferred tool's entry is shape-only");
+        let core = ToolDef {
+            name: "read".to_owned(),
+            ..def.clone()
+        };
+        assert!(
+            SessionToolIndex::row(&core).whole,
+            "a core tool's entry is whole"
+        );
+        Ok(())
     }
 }

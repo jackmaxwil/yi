@@ -7,8 +7,8 @@ use yd_ui::states::status::Words;
 pub const WORDS: Words = Words {
     loading: said("Reading the changes", "", None),
     empty: said(
-        "Nothing uncommitted in the working folder",
-        "Edits the agent makes show here.",
+        "This chat hasn't changed any files",
+        "Its edits show here, then its commits, then what is uncommitted in the working folder.",
         None,
     ),
     offline: said(

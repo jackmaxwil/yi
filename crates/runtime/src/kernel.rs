@@ -17,6 +17,7 @@ pub use crate::kernel_variables::{VariableName, VariableReadError};
 use crate::wiring::make_board;
 
 pub(crate) mod client;
+pub mod lifecycle;
 mod registry;
 
 pub use registry::{HostHandlerFn, HostRegistry};
@@ -120,6 +121,9 @@ pub struct KernelService {
     own_paths: Option<crate::wiring::OwnPathsFn>,
     fence: Option<crate::wall::Fence>,
     user_cells: std::sync::atomic::AtomicUsize,
+    /// Invariant: counted before a cell takes the slot, so a sleep that checks it under the
+    /// slot's lock never stops a kernel a cell is about to use.
+    cells: std::sync::atomic::AtomicUsize,
     pub(crate) cell_calls: std::sync::OnceLock<Arc<dyn yi_tools::CellCalls>>,
     pub(crate) running_cell: Mutex<Option<String>>,
     pub(crate) events:
@@ -169,6 +173,7 @@ impl KernelService {
             own_paths: None,
             fence: None,
             user_cells: std::sync::atomic::AtomicUsize::new(0),
+            cells: std::sync::atomic::AtomicUsize::new(0),
             cell_calls: std::sync::OnceLock::new(),
             running_cell: Mutex::new(None),
             events: std::sync::OnceLock::new(),
@@ -185,11 +190,27 @@ impl KernelService {
     }
 
     /// The kernel's profile as this boot builds it; refused, naming why, when the fence cannot be.
+    fn yolo(&self) -> bool {
+        self.holder
+            .as_ref()
+            .is_some_and(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Yolo)
+    }
+
     pub(crate) fn profile(&self) -> Result<Option<yi_tools::Sandbox>, String> {
+        if self.yolo() {
+            return Ok(None);
+        }
         let Some(mut profile) = self.options.sandbox.clone() else {
             return Ok(None);
         };
-        if let Some(fence) = &self.fence {
+        if let Some((broker, _)) = &self.holder {
+            profile.network = yi_permission::network_policy(broker.mode());
+        }
+        let ask = self
+            .holder
+            .as_ref()
+            .is_none_or(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Ask);
+        if ask && let Some(fence) = &self.fence {
             fence(&mut profile)?;
         }
         Ok(Some(profile))
@@ -206,18 +227,52 @@ impl KernelService {
         }
     }
 
-    /// A kernel in use or holding names its snapshot lacks; see [`KernelManager::unsaved`].
-    pub fn unsaved(&self) -> bool {
-        self.manager.try_lock().map_or(true, |slot| {
-            slot.as_ref().is_some_and(|kernel| kernel.unsaved())
-        })
-    }
-
     /// A kernel whose namespace its snapshot cannot hold whole; a replacement would lose it.
     pub fn lossy(&self) -> bool {
         self.manager.try_lock().map_or(true, |slot| {
             slot.as_ref().is_some_and(|kernel| kernel.lossy())
         })
+    }
+
+    pub fn awake(&self) -> bool {
+        self.manager.try_lock().map_or(true, |slot| {
+            slot.as_ref().is_some_and(|kernel| kernel.is_running())
+        })
+    }
+
+    /// Idle time (no cell, host request or job) and whether the save holds every name.
+    fn idle_in(&self, slot: &Option<Arc<KernelManager>>) -> Option<(std::time::Duration, bool)> {
+        let cells = self.cells.load(std::sync::atomic::Ordering::SeqCst);
+        if cells > 0 || self.registry.as_ref().is_some_and(|host| host.busy()) {
+            return None;
+        }
+        let kernel = slot.as_ref()?;
+        Some((kernel.idle_for()?, !kernel.unsaved()))
+    }
+
+    pub(crate) fn idle(&self) -> Option<(std::time::Duration, bool)> {
+        self.idle_in(&*self.manager.try_lock().ok()?)
+    }
+
+    /// Saves then stops the kernel if still idle `min`, with a whole save unless `lossy`.
+    pub async fn sleep_if(&self, min: std::time::Duration, lossy: bool) -> bool {
+        let mut slot = self.manager.lock().await;
+        let due = self.idle_in(&slot);
+        if !due.is_some_and(|(idle, whole)| idle >= min && (whole || lossy)) {
+            return false;
+        }
+        // Invariant: disposed under the slot's lock, so a cell waiting to boot restores from the
+        // finished save rather than from one still being written.
+        if let Some(kernel) = slot.take() {
+            kernel.dispose().await;
+        }
+        drop(slot);
+        // Incident: a worker ran out of open files; a sleeping kernel's state lock was one.
+        if let Ok(mut held) = self.snapshot_lock.lock() {
+            *held = None;
+        }
+        self.options.host.retire();
+        true
     }
 
     pub fn take_death(&self) -> bool {
@@ -293,7 +348,8 @@ impl KernelService {
             return Ok(Vec::new());
         };
         if self.lease.get().is_none() {
-            let lease = (broker.egress_lease(wall.clone())).map_err(|error| error.to_string())?;
+            let lease = (broker.egress_lease(wall.clone(), "kernel process"))
+                .map_err(|error| error.to_string())?;
             let _a_racing_boot_keeps_its_own = self.lease.set(lease);
         }
         Ok(self
@@ -407,7 +463,7 @@ impl KernelService {
             // A sys.path entry missing at boot is cached as absent, and the install never imports.
             let _a_failed_install_says_so = std::fs::create_dir_all(dir.join("site"));
         }
-        if wrap.is_none() && self.own_paths.is_some() {
+        if wrap.is_none() && self.own_paths.is_some() && !self.yolo() {
             return Err(crate::gate::WALLED_KERNEL_UNCONFINED.to_owned());
         }
         let snapshot = state
@@ -457,6 +513,11 @@ impl KernelService {
         let (python, wrap) = match wrap {
             Some(_) => {
                 let python = crate::kernel_bootstrap::venv_python(home, progress).await?;
+                // Incident: a link left at the kernel's own connection directory failed the whole
+                // boot; unlinking the link (never its target) makes the directory afresh instead.
+                if self.connection_dir.is_symlink() {
+                    let _ = std::fs::remove_file(&self.connection_dir);
+                }
                 yi_tools::private_dir(&self.connection_dir).map_err(|error| error.to_string())?;
                 (
                     Some(python),
@@ -656,6 +717,7 @@ impl KernelService {
         recovery_dir: Option<&std::path::Path>,
         calls: Option<Arc<dyn yi_tools::CellCalls>>,
     ) -> Result<KernelCellOutcome, String> {
+        let _counted = client::ClientHold::new(&self.cells);
         let mut kernel_restarted = false;
         let mut notes = Vec::new();
         let ceiling = self
@@ -1094,6 +1156,7 @@ mod tests {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: yi_permission::NetworkPolicy::Off,
         };
         let (_, prefix) = service
             .kernel_wrap(Some(&sandbox), None)

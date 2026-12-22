@@ -9,9 +9,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 rune = { workspace = true }
 rune-kit = { workspace = true }
 rune-psychoscript = { workspace = true }
 yd-core = { workspace = true }
 yd-ui = { workspace = true }
 yi-browser = { workspace = true }
+yi-orb = { workspace = true }

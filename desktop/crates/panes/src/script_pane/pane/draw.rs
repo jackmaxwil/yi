@@ -208,7 +208,9 @@ fn table(
         .px(tokens.gutter)
         .center_y()
         .children(columns.iter().enumerate().map(|(at, name)| {
-            let title = text(capital(name)).font(META).color(colour(tokens.faint));
+            let title = text(crate::logs::desc::capitalised(name))
+                .font(META)
+                .color(colour(tokens.faint));
             sized(row().child(title), at, columns.len())
         }));
     let body = rows.iter().map(|cells| {
@@ -239,12 +241,4 @@ fn sized(cell: El, at: usize, of: usize) -> El {
         _ if at.saturating_add(1) == of => cell.w(COLUMN * 0.5).justify_end(),
         _ => cell.w(COLUMN),
     }
-}
-
-/// A column's field name as its title: `tries` is "Tries".
-fn capital(name: &str) -> String {
-    let mut chars = name.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
