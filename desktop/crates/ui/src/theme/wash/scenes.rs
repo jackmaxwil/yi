@@ -3,7 +3,7 @@
 
 use yd_core::tokens::{Rgba, rgb};
 
-use crate::theme::wash::colour::PHI;
+use crate::theme::wash::colour::{PHI, rung};
 use crate::theme::wash::scene::{
     Air, Aurora, Body, Flow, Fog, Glow, Light, Palette, Ribbon, Ring, Scene, Spiral, Stop, Sun,
 };
@@ -78,13 +78,13 @@ pub const EMPTY: Scene = Scene {
     speckle: 0.0,
 };
 
-const PHI2: f32 = PHI * PHI;
-const PHI3: f32 = PHI2 * PHI;
-const PHI4: f32 = PHI3 * PHI;
-const R1: f32 = 1.0 / PHI;
-const R2: f32 = 1.0 / PHI2;
-const R3: f32 = 1.0 / PHI3;
-const R4: f32 = 1.0 / PHI4;
+const PHI2: f32 = rung(-2);
+const PHI3: f32 = rung(-3);
+const PHI4: f32 = rung(-4);
+const R1: f32 = rung(1);
+const R2: f32 = rung(2);
+const R3: f32 = rung(3);
+const R4: f32 = rung(4);
 
 const GLOW: Glow = Glow {
     x: 0.5,
