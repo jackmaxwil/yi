@@ -12,6 +12,15 @@ cut: none crates/tui/tests/toolcells.rs
 cut: none crates/tui/tests/tui_unit.rs
 cut: none desktop/crates/panes/src/chat/tools.rs
 cut: none desktop/crates/panes/src/files/pane.rs
+shares: #3152 shares crates/tui/src/app.rs, app/commit.rs, cell.rs, history.rs, lib.rs and tests/run_chip.rs; this branch edits the same TUI cwd/lines plumbing only
+shares: #3150 shares crates/runtime/src/tools.rs; this branch adds Location attachment beside the existing tool flow
+shares: #3141 shares crates/console/src/sidebar.rs, crates/runtime/src/tools.rs, crates/tui/tests/tui_e2e.rs and tests/waits.rs; path display edits touch the same files
+shares: #3140 shares crates/console/src/sidebar.rs; path display fix only
+shares: #3139 shares crates/console/src/sidebar.rs; path display fix only
+shares: #3137 shares crates/tui/tests/tui_e2e.rs and tests/waits.rs; test call sites updated for the new cwd argument
+shares: #3136 shares crates/runtime/src/tools.rs; Location attachment only
+shares: #3127 shares crates/tui/src/port.rs; path summary signature change only
+shares: #3125 shares crates/tui/src/port.rs and desktop/crates/panes/src/chat/composer.rs; path display edits only
 ---
 Show every user-visible path as the complete absolute path and make it a
 clickable link. Settled plan folded from the ideation write-up and the
