@@ -767,6 +767,11 @@ class Unbuilt(subprocess.CalledProcessError):
         return tape.scrub(f"`{' '.join(self.cmd)}` in {ROOT} exited {self.returncode}; {lead}cargo said:\n{cut}" + "\n".join(lines[-BUILD_LINES:]))
 
 
+def timed_out(command, secs):
+    """A command stopped at its limit, as timeout(1) would report it."""
+    return subprocess.CompletedProcess(command, 124, "", f"timed out after {secs:.0f}s")
+
+
 def yi_bin():
     """The yi a model call runs; with none built and none on PATH, the first call builds it.
     Incident: 91 of 217 review jobs on 2026-10-12 built yi for 3 minutes, then had nothing to read.
@@ -795,7 +800,11 @@ def yi_bin():
             if os.environ.get("OPENROUTER_API_KEY") or not providers:
                 providers.append("openrouter")
             for provider in [] if given else providers:
-                _REFRESHED.append(subprocess.run([found, "catalog", "refresh", provider], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+                # Incident: OpenRouter took over a minute to list its models and the timeout ended the whole fixer run (2026-12-22).
+                try:
+                    _REFRESHED.append(subprocess.run([found, "catalog", "refresh", provider], capture_output=True, check=False, timeout=forge_pr.FORGE_SECS, env=token_free(model=True)))  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the selected Yi binary, no shell.
+                except subprocess.TimeoutExpired as err:
+                    _REFRESHED.append(timed_out(err.cmd, err.timeout))
             code = max([getattr(done, "returncode", 0) for done in _REFRESHED] or [0])
             _REFRESHED.append(given) if given else None
             print("yi: catalog not refreshed here: YI_BIN pins this yi" if given else
@@ -1015,7 +1024,7 @@ def sdk_call(binary, schema, cwd, write, model, thinking, env, sessions, flags):
         finally:
             timer.cancel()
             timer.join()
-        return subprocess.CompletedProcess((), *((124, "", f"timed out after {left:.0f}s") if fired else got))
+        return timed_out((), left) if fired else subprocess.CompletedProcess((), *got)
     return run
 
 
@@ -1083,7 +1092,7 @@ def ask(prompt, schema, cwd, *, write=False, deadline=900, model=None, thinking=
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, 9)
                 proc.communicate()
-                return subprocess.CompletedProcess(command, 124, "", f"timed out after {left:.0f}s")
+                return timed_out(command, left)
             return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
     def is_json(text):
@@ -2936,6 +2945,18 @@ def selfcheck():
         _REFRESHED.clear()
         os.utime(stale, (time.time() + 60, time.time() + 60))
         assert yi_bin() == str(stale) and not any(b[0] == "cargo" for b in builds), "a binary newer than the source is run as it is"
+        # A refresh that outlasts its limit leaves the bundled catalog standing, and the next call does not wait on it again.
+        builds.clear()
+        _REFRESHED.clear()
+
+        def slow(argv, timeout=None, **_):
+            builds.append(argv)
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        subprocess.run = slow
+        with contextlib.redirect_stdout(io.StringIO()) as heard:
+            got = [yi_bin(), yi_bin()]
+        assert got == [str(stale)] * 2 and len(builds) == 1 and "exited 124; the bundled catalog stands" in heard.getvalue(), (got, builds, heard.getvalue())
         # A build that fails says what cargo said: its last lines, the cut named, a token-shaped word scrubbed.
         said = [f"   Compiling crate{n} v0.1.0" for n in range(40)] + ["error[E0425]: cannot find value `gone` in this scope", "token: hunter2hunter2"]
         subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 101, "", "\n".join(said))

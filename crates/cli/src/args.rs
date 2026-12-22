@@ -620,15 +620,14 @@ pub(super) fn parse_from(
     argv: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
 ) -> Result<Args, lexopt::Error> {
     use lexopt::prelude::*;
-    let (mut command, mut help, mut given) = (String::new(), false, Vec::new());
+    let (mut command, mut help, mut here, mut given) = (String::new(), false, false, Vec::new());
     let (mut model, mut system, mut thinking, mut mode) = (None, String::new(), None, None);
     let (mut json, mut no_deltas, mut no_tools, mut tls_host) = (false, false, false, None);
     let (mut allow_write, mut scope, mut deny) = (Vec::new(), Vec::new(), Vec::new());
     let (mut allow, mut name, mut tokens, mut check) = (Vec::new(), None, None, Vec::new());
     let (mut session_dir, mut cwd, mut fix, mut force) = (None, None, false, false);
     let (mut binary, mut if_running, mut isolation, mut socket) = (None, false, None, None);
-    let (mut headless, mut lanes, mut solo, mut adopt, mut here) =
-        (false, false, false, false, false);
+    let (mut headless, mut lanes, mut solo, mut adopt) = (false, false, false, false);
     let (mut keys, mut control, mut frames, mut faux) = (None, None, None, None);
     let (mut record, mut snap, mut size, mut session) = (None, None, None, None);
     let (mut eval, mut deadline, mut loss, mut continue_leaf) = (false, None, false, false);
@@ -638,8 +637,9 @@ pub(super) fn parse_from(
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
         if let Long(name) = argument {
-            // Invariant: --adopt is internal, passed only by a retiring server to its successor.
-            if name != "adopt" && crate::commands::find_flag(name).is_none() {
+            // Invariant: --adopt and --carry are internal, a retiring server's to its successor. Each
+            // build takes --carry without reading it: one that cannot restore unread input refuses it.
+            if !matches!(name, "adopt" | "carry") && crate::commands::find_flag(name).is_none() {
                 return Err(argument.unexpected());
             }
             given.push(name.to_owned());
@@ -672,7 +672,7 @@ pub(super) fn parse_from(
             Long("accept-kernel-loss") => loss = true,
             Long("force") => force = true,
             Long("turn") => turn = Some(parser.value()?.string()?),
-            Long(flag @ ("adopt" | "relay")) => adopt |= flag == "adopt",
+            Long(flag @ ("adopt" | "carry" | "relay")) => adopt |= flag == "adopt",
             Long("socket") => socket = Some(parser.value()?.string()?),
             Long("on") => on = Some(parser.value()?.string()?),
             Long("headless") => headless = true,

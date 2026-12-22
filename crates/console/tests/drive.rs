@@ -1865,7 +1865,7 @@ fn mouse_focuses_opens_and_drags() -> TestResult {
 }
 
 #[test]
-fn background_session_notifies_after_delay() -> TestResult {
+fn background_session_recaps_when_returned_to() -> TestResult {
     run_sidebar(
         "notify",
         vec![
@@ -1883,13 +1883,17 @@ fn background_session_notifies_after_delay() -> TestResult {
             Step::Expect("_yi/seen", |frame| {
                 vec![
                     ok(frame, json!({})),
-                    // s-alpha finishes while s-beta holds focus: this must
-                    // surface as a delayed, re-validated note.
+                    // s-alpha finishes while s-beta holds focus: returning to it asks for its recap.
                     update(
                         "s-alpha",
                         json!({"sessionUpdate": "state_update", "state": "idle"}),
                     ),
                 ]
+            }),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", |frame| vec![ok(frame, json!({}))]),
+            Step::Expect("_yi/recap", |frame| {
+                vec![ok(frame, json!({"text": "Finished the sidebar work."}))]
             }),
         ],
         "wait-frame 5000 1 SA\n\
@@ -1899,7 +1903,12 @@ fn background_session_notifies_after_delay() -> TestResult {
          key tab\n\
          key down\n\
          key enter\n\
-         wait-frame 5000 done while you were away\n\
+         wait-frame 5000 s-beta\n\
+         key alt-v\n\
+         key tab\n\
+         key up\n\
+         key enter\n\
+         wait-frame 5000 Finished the sidebar work.\n\
          quit\n",
         false,
         SidebarMode::Rail,

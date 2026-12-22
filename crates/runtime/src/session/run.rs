@@ -16,6 +16,7 @@ use super::{
 };
 use last_word::wire_last_word;
 
+mod pending;
 mod wire;
 
 const TURN_CAP_WORD: &str = "[turns] No more tool calls: answer now from what you have, and name what is missing if it does not decide the question.";
