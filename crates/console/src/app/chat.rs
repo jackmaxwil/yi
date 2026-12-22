@@ -93,6 +93,7 @@ impl App {
             initial_prompt: None,
             pace: self.state.chat_pace,
             follow: self.state.chat_follow,
+            subagent_linger: self.state.chat_subagent_linger,
             assist: self.state.chat_assist.clone(),
             start_notice: None,
         };

@@ -146,6 +146,7 @@ where
         placed = paint_chat(app, &layout, frame.buffer_mut(), area);
     })?;
     app.orb_placement = placed.orb;
+    app.close_rect = placed.close;
     app.bottom_rect = placed.bottom.filter(|_| app.bottom.is_some());
     app.logo_rows = logo_rows(placed.bottom);
     app.card_at = placed
@@ -159,7 +160,7 @@ fn live_lines(
     app: &mut App,
     spinner: usize,
     theme: &crate::colors::Theme,
-) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
+) -> (Vec<Line<'static>>, crate::roster::RosterHits) {
     let content_width = app.content_width();
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
@@ -242,6 +243,7 @@ fn live_lines(
         chain: chain.filter(|_| children.len() > 1),
         step: app.shared_step(),
         hover: app.hover_child.clone(),
+        close_hovered: app.hover_close,
     };
     if let Some(Bottom::Pick(pick)) = &app.bottom {
         over.pick = Some(crate::roster::Pick {
@@ -249,14 +251,18 @@ fn live_lines(
             filter: pick.filter(),
         });
     }
-    let (rows, found) = crate::roster::lines_with(&children, content_width, theme, &over);
+    let (rows, hits) = crate::roster::lines_with(&children, content_width, theme, &over);
     let start = live_lines.len();
     let skip = join_live(&mut live_lines, !app.pane && app.last_commit_blank, rows);
-    let found = found.into_iter().filter_map(|(at, id)| {
-        let at = at.checked_sub(skip)?;
-        Some((start.saturating_add(at), id))
-    });
-    (live_lines, found.collect())
+    let rows = hits
+        .rows
+        .into_iter()
+        .filter_map(|(at, id)| Some((start.saturating_add(at.checked_sub(skip)?), id)))
+        .collect();
+    let close = hits
+        .close
+        .and_then(|(at, range)| Some((start.saturating_add(at.checked_sub(skip)?), range)));
+    (live_lines, crate::roster::RosterHits { rows, close })
 }
 
 /// Invariant: blank rows meeting at a join collapse to one, as a commit and a rebuild do.
@@ -271,6 +277,7 @@ pub struct ChatLayout {
     live: Vec<Line<'static>>,
     /// Each child row of the roster: where it sits in `live`, and the subagent it opens.
     roster: Vec<(usize, String)>,
+    roster_close: Option<(usize, std::ops::Range<usize>)>,
     working: Vec<Line<'static>>,
     hud: Vec<Line<'static>>,
     bottom: Option<Vec<Line<'static>>>,
@@ -368,7 +375,9 @@ pub fn layout_chat(
             .collect()
     };
 
-    let (mut live_lines, mut roster) = live_lines(app, spinner, &theme);
+    let (mut live_lines, hits) = live_lines(app, spinner, &theme);
+    let mut roster = hits.rows;
+    let mut roster_close = hits.close;
     let status_input = status_input(app);
     let (bottom_lines, mut assist_labels): (Option<Vec<Line<'static>>>, Vec<(usize, usize)>) =
         if let Some(tree) = &app.tree {
@@ -531,10 +540,12 @@ pub fn layout_chat(
             .into_iter()
             .filter_map(|(at, id)| Some((at.checked_sub(dropped)?, id)))
             .collect();
+        roster_close = roster_close.and_then(|(at, range)| Some((at.checked_sub(dropped)?, range)));
     }
     ChatLayout {
         live: live_lines,
         roster,
+        roster_close,
         working,
         hud: hud_lines,
         bottom: bottom_lines,
@@ -548,11 +559,13 @@ pub fn layout_chat(
     }
 }
 
-/// Where the last paint put the orb, the bottom block and each child row, in cells.
+/// Where the last paint put the orb, the bottom block, the close control and each child row,
+/// in cells.
 #[derive(Default)]
 pub struct Placed {
     pub orb: Option<(u16, u16)>,
     pub bottom: Option<Rect>,
+    pub close: Option<Rect>,
 }
 
 /// The picker's first model row is one below its query line; the slot is its second cell.
@@ -577,6 +590,22 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
         *y = y.saturating_add(height);
     };
     put(buffer, &layout.live, &mut y);
+    let close = layout.roster_close.clone().and_then(|(at, range)| {
+        let row = u16::try_from(at).ok()?.checked_add(area.top())?;
+        let col = u16::try_from(range.start).ok()?.checked_add(area.left())?;
+        if row >= area.bottom() || col >= area.right() {
+            return None;
+        }
+        Some(Rect::new(
+            col,
+            row,
+            u16::try_from(range.end.saturating_sub(range.start))
+                .unwrap_or(1)
+                .max(1)
+                .min(area.right().saturating_sub(col)),
+            1,
+        ))
+    });
     // Incident (D46): the mark trails the live tail. §17.3 makes the viewport's top row the
     // commit boundary, so a leading mark walked down a paragraph at a time.
     if layout.show_working || layout.kitty {
@@ -614,6 +643,7 @@ pub fn paint_chat(app: &App, layout: &ChatLayout, buffer: &mut Buffer, area: Rec
     Placed {
         orb: orb_at,
         bottom: bottom_at,
+        close,
     }
 }
 
@@ -896,6 +926,7 @@ pub fn paint_pane(
         sessions: session_rows,
         offers: offer_rows,
         children: Vec::new(),
+        close: None,
     };
     let rows = u16::try_from(shown.len()).unwrap_or(0);
     if rows > 0 {
@@ -911,6 +942,7 @@ pub fn paint_pane(
     let placed = paint_chat(app, &layout, buffer, chat_area);
     app.pane_rows.children =
         crate::hits::roster_rects(&layout.roster, (live_len, shown_len, *scroll), area);
+    app.pane_rows.close = placed.close;
     if follow_more > 0
         && let Some(y) = chat_area.top().checked_sub(1)
     {
