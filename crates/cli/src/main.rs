@@ -898,6 +898,7 @@ fn run_acp(args: &Args) -> i32 {
     let options = yi_acp::AcpOptions {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
+        home: home().to_path_buf(),
         build,
         admit: std::sync::Arc::new(move |words| admit_args.admit(words)),
         agent_version: env!("ARCHITECTURE_VERSION").to_owned(),

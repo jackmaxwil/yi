@@ -22,7 +22,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `models.rewriter` | naming one restates a composer draft before it is sent; unset, no control is drawn. | next session |
 | `models.suggester` | naming one proposes a next prompt in the empty composer when a turn ends and you pause; unset, none is shown. | next session |
 | `rewrite.skill` | a skill whose body guides the rewriter after its own rules; unset, its rules alone. | next session |
-| `rewrite.length` | where the composer's improve control starts: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
+| `rewrite.length` | where the composer's improve control starts, and where a pick in it is saved: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
 | `rewrite.thinking` | reasoning effort of the rewriter, clamped to its model; unset is low. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
 | `catalog.enabled` | false never fetches a provider's model list. | next session |
 | `catalog.refreshHours` | age past which a session refetches the list (24). | next session |
