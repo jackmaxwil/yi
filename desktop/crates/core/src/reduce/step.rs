@@ -434,6 +434,11 @@ impl Wire {
             }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
             Asked::Suggest(thread) => self.suggested(&thread, &result, at),
+            Asked::Recap(recap) => {
+                if let Some(said) = text(&result, "/text") {
+                    self.thread(&recap).note(at, said.to_owned());
+                }
+            }
             Asked::Rewrite { thread, draft } => self.rewrote(&thread, draft, Ok(&result)),
             Asked::Job(watched) => {
                 let Some(watch) = self.watches.get_mut(&watched) else {
@@ -528,6 +533,7 @@ impl Wire {
                 | Asked::New { .. }
                 | Asked::Options(_)
                 | Asked::Pin(_)
+                | Asked::Recap(_)
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
