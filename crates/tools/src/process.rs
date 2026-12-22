@@ -436,7 +436,10 @@ pub fn cwds_of(name: &str) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let folders = read("/usr/sbin/lsof", &["-a", "-d", "cwd", "-Fn", "-p", &wanted])?;
+    // Incident: lsof first closes every descriptor up to its limit, and under an unlimited one
+    // that is two billion calls, so releasing a lane hung.
+    let capped = "ulimit -n 1024; exec /usr/sbin/lsof -a -d cwd -Fn -p \"$1\"";
+    let folders = read("/bin/sh", &["-c", capped, "sh", &wanted])?;
     let mut found = std::collections::HashMap::new();
     let mut pid = None;
     for line in folders.lines() {

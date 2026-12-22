@@ -263,10 +263,11 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         Parsed::Unparsed => (Vec::new(), true),
     };
     let canonical = canonical_command_identity(command, &cwd.to_string_lossy());
+    let irreversible = bash_irreversible(command, cwd);
     let call = ToolCall {
         tool_name: "bash",
-        reads_only: false,
-        irreversible: bash_irreversible(command, cwd),
+        reads_only: !irreversible,
+        irreversible,
         in_workspace: false,
         rule_kind: yi_types::permission::RuleKind::Command,
         canonical: &canonical,
@@ -291,7 +292,7 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         Decision::Contain { .. } => yi_tools::Sandbox::available(),
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
-                && mode == PermissionMode::Ask
+                && mode != PermissionMode::Yolo
                 && crate::permission::leaves_sandbox(command, &context).is_none()
         }
         Decision::Ask { .. } | Decision::Deny { .. } => false,

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/types",
+  "crates/compress",
   "crates/loop",
   "crates/ai",
   "crates/oauth",
@@ -32,6 +33,7 @@ rust-version = "1.94"
 [workspace.dependencies]
 yi-oauth = { path = "crates/oauth" }
 yi-types = { path = "crates/types" }
+yi-compress = { path = "crates/compress" }
 yi-loop = { path = "crates/loop" }
 yi-ai = { path = "crates/ai" }
 yi-orb = { path = "crates/orb" }
@@ -81,6 +83,7 @@ unicode-width = { version = "0.2", default-features = false }
 landlock = { version = "0.4", default-features = false }
 rustix = { version = "0.38", default-features = false, features = ["fs", "process", "std", "stdio"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+png = { version = "0.18", default-features = false }
 vt100 = { version = "0.15", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rmcp = { version = "3", default-features = false, features = ["server", "transport-io", "macros"] }

@@ -10,11 +10,13 @@ use crate::popup::{BottomView, PopupResult};
 
 /// Home row first. `x` stops a child, so it never jumps to one.
 pub const LETTERS: &str = "asdfghjklqwertyuiopzcvbnm";
+pub const CLOSE: &str = "✕";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Open(String),
     Stop(String),
+    Close,
 }
 
 /// Agent mode: a cursor over the table's children, held by id so a reorder never moves it.
@@ -27,24 +29,44 @@ pub struct AgentPick {
     armed: Option<(String, Instant)>,
     filter: String,
     typing: bool,
+    close: bool,
     pub act: Option<Act>,
 }
 
 impl AgentPick {
     /// The table as drawn this frame. A picked child that left it hands the cursor to the first.
-    pub fn sync(&mut self, order: Vec<String>, rows: usize) {
-        let kept = self.picked.as_ref().is_some_and(|id| order.contains(id));
+    pub fn sync(&mut self, mut order: Vec<String>, rows: usize, close: bool) {
+        let show_close = close && self.filter.is_empty();
+        if show_close {
+            order.insert(0, CLOSE.to_owned());
+        }
+        let kept = self
+            .picked
+            .as_ref()
+            .is_some_and(|id| order.contains(id) && (*id != CLOSE || show_close));
         if !kept {
             self.picked = order.first().cloned();
         }
         self.order = order;
         self.rows = rows;
+        self.close = show_close;
+    }
+
+    fn index(&self) -> usize {
+        self.picked
+            .as_ref()
+            .and_then(|id| self.order.iter().position(|held| held == id))
+            .unwrap_or(0)
     }
 
     pub fn at(&self) -> usize {
-        let picked = self.picked.as_ref();
-        let at = picked.and_then(|id| self.order.iter().position(|held| held == id));
-        at.unwrap_or(0)
+        let Some(picked) = self.picked.as_ref() else {
+            return 0;
+        };
+        if picked == CLOSE {
+            return usize::MAX;
+        }
+        self.index().saturating_sub(usize::from(self.close))
     }
 
     pub fn filter(&self) -> &str {
@@ -52,7 +74,10 @@ impl AgentPick {
     }
 
     pub fn picked(&self) -> Option<String> {
-        self.picked.clone()
+        self.picked
+            .as_ref()
+            .filter(|id| id.as_str() != CLOSE)
+            .cloned()
     }
 
     fn armed(&self) -> bool {
@@ -68,9 +93,9 @@ impl AgentPick {
     fn step(&mut self, forward: bool) {
         let last = self.order.len().saturating_sub(1);
         let at = if forward {
-            self.at().saturating_add(1).min(last)
+            self.index().saturating_add(1).min(last)
         } else {
-            self.at().saturating_sub(1)
+            self.index().saturating_sub(1)
         };
         self.picked = self.order.get(at).cloned();
         self.armed = None;
@@ -83,7 +108,7 @@ impl AgentPick {
             .position(|held| held == letter.to_ascii_lowercase());
         if let Some(id) = at
             .filter(|at| *at <= self.rows)
-            .and_then(|at| self.order.get(at))
+            .and_then(|at| self.order.get(at.saturating_add(usize::from(self.close))))
         {
             self.picked = Some(id.clone());
             self.armed = None;
@@ -118,6 +143,8 @@ impl BottomView for AgentPick {
             format!("  ·  /{}▏  ·  Enter keeps  ·  Esc clears", self.filter)
         } else if self.armed() {
             "  ·  X again stops it  ·  Esc back".to_owned()
+        } else if self.picked.as_deref() == Some(CLOSE) {
+            "  ·  Enter closes finished rows  ·  ↑↓ moves  ·  Esc back".to_owned()
         } else {
             let filter = match self.filter.as_str() {
                 "" => "/ filters".to_owned(),
@@ -140,7 +167,13 @@ impl BottomView for AgentPick {
         match key.code {
             KeyCodeValue::Esc => return PopupResult::Close,
             KeyCodeValue::Enter => {
-                self.act = self.picked.clone().map(Act::Open);
+                self.act = self.picked.clone().map(|id| {
+                    if id == CLOSE {
+                        Act::Close
+                    } else {
+                        Act::Open(id)
+                    }
+                });
                 return PopupResult::Close;
             }
             KeyCodeValue::Up | KeyCodeValue::Left => self.step(false),
@@ -150,11 +183,15 @@ impl BottomView for AgentPick {
                 self.typing = true;
             }
             KeyCodeValue::Char('x' | 'X') if self.armed() => {
-                self.act = self.picked.clone().map(Act::Stop);
+                if self.picked.as_deref() != Some(CLOSE) {
+                    self.act = self.picked.clone().map(Act::Stop);
+                }
                 return PopupResult::Close;
             }
             KeyCodeValue::Char('x' | 'X') => {
-                self.armed = self.picked.clone().map(|id| (id, Instant::now()));
+                if self.picked.as_deref() != Some(CLOSE) {
+                    self.armed = self.picked.clone().map(|id| (id, Instant::now()));
+                }
             }
             KeyCodeValue::Char(letter) => self.jump(letter),
             _ => {}

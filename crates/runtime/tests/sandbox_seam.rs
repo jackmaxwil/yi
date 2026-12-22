@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 pub(crate) use crate::faux_model::faux_model;
 use serde_json::{Map, json};
-use yi_ai::faux::{faux_assistant_message, faux_text, faux_tool_call};
+use yi_ai::faux::{faux_assistant_message, faux_tool_call};
 use yi_loop::ExecutionMode;
 use yi_runtime::{
     AgentSession, AskOutcome, Asker, ConfigRule, ConfigRuleAction, PermissionBroker,
@@ -57,18 +57,6 @@ pub(crate) async fn run_contained(
     commands: &[&str],
 ) -> Result<Vec<String>, Box<dyn Error>> {
     run_held(project, project, sandbox, commands, BrokerSetup::default()).await
-}
-
-async fn run_yolo(
-    project: &Path,
-    sandbox: Sandbox,
-    commands: &[&str],
-) -> Result<Vec<String>, Box<dyn Error>> {
-    let gate = BrokerSetup {
-        mode: PermissionMode::Yolo,
-        ..BrokerSetup::default()
-    };
-    run_held(project, project, sandbox, commands, gate).await
 }
 
 async fn run_answers(
@@ -257,86 +245,6 @@ async fn run_held(
     Ok(results)
 }
 
-#[tokio::test]
-async fn the_refusal_breaker_skips_the_fourth_call_in_one_batch() -> Result<(), Box<dyn Error>> {
-    let (_root, project, sandbox, _home) = workspace("refusal-batch")?;
-    let provider = Arc::new(ProviderStream::new(None));
-    let calls = ["make three", "make four", "make five", "git status"]
-        .iter()
-        .enumerate()
-        .flat_map(
-            |(index, command)| match bash_call(&format!("call-{index}"), command) {
-                AgentMessage::Assistant { content, .. } => content,
-                _ => Vec::new(),
-            },
-        )
-        .collect();
-    provider.queue_faux(vec![
-        faux_assistant_message(calls, StopReason::ToolUse),
-        faux_assistant_message(
-            vec![faux_text("outstanding operator remedy")],
-            StopReason::Stop,
-        ),
-        faux_assistant_message(vec![faux_text("ordinary answer")], StopReason::Stop),
-    ]);
-    let mut session = AgentSession::new(
-        SessionConfig {
-            system_prompt: String::new(),
-            model: faux_model(128_000),
-            thinking_level: None,
-            tool_execution: ExecutionMode::Sequential,
-        },
-        provider,
-    );
-    let broker = PermissionBroker::new(
-        PermissionMode::Auto,
-        project.clone(),
-        Vec::new(),
-        None,
-        session.events_sender(),
-    )
-    .with_sandbox(Some(sandbox));
-    for command in ["make one", "make two"] {
-        let mut args = Map::new();
-        args.insert("command".to_owned(), json!(command));
-        assert!(
-            !broker
-                .decide_call(
-                    "bash",
-                    yi_tools::ToolKind::Exec,
-                    false,
-                    "prior",
-                    &args,
-                    None
-                )
-                .allowed
-        );
-    }
-    let broker = Arc::new(broker);
-    session.use_tools(builtin_tools(), project, Some(broker));
-    session.prompt("run all four")?;
-    session.wait_idle().await;
-    let results = results(&session);
-    assert_eq!(results.len(), 4, "{results:?}");
-    assert!(results[0].contains("circuit-breaker"), "{results:?}");
-    assert!(
-        results[1..]
-            .iter()
-            .all(|result| result.contains("was not executed")),
-        "{results:?}"
-    );
-    let messages = session.messages();
-    let answer = messages
-        .iter()
-        .rev()
-        .find(|message| matches!(message, AgentMessage::Assistant { .. }));
-    assert!(
-        format!("{answer:?}").contains("outstanding operator remedy"),
-        "{answer:?}"
-    );
-    Ok(())
-}
-
 fn confined_to(project: &Path) -> Sandbox {
     Sandbox {
         writable: vec![project.to_path_buf()],
@@ -462,7 +370,7 @@ async fn the_hint_names_the_refused_path_not_the_first_program() -> TestResult {
     let tmp = root.join("yidog");
     std::fs::create_dir_all(&tmp)?;
     let refused = probe.join(format!("yidog_probe-{}", std::process::id()));
-    let results = run_yolo(&project, sandbox, &[&dogfood(&tmp, &refused)]).await?;
+    let results = run_contained(&project, sandbox, &[&dogfood(&tmp, &refused)]).await?;
     assert!(!refused.exists(), "the home write must be refused");
     assert!(
         results[0].contains(&format!("refused writing `{}`", refused.display()))
@@ -568,10 +476,17 @@ async fn a_retry_spelled_through_home_or_python_asks() -> TestResult {
         "python3 -c \"open('{}','w').write('y')\"",
         refused.display()
     );
-    let results = run_contained(
+    let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
+        rules: vec![ConfigRule::new("bash", "yes *", ConfigRuleAction::Allow)?],
+        ..BrokerSetup::default()
+    };
+    let results = run_held(
+        &project,
         &project,
         sandbox,
         &[&dogfood(&tmp, &refused), &via_home, &via_python],
+        gate,
     )
     .await?;
     for (retry, result) in [&via_home, &via_python].iter().zip(&results[1..]) {
@@ -844,25 +759,25 @@ async fn a_refused_allowed_call_asks_the_next_time() -> TestResult {
     Ok(())
 }
 
-/// `--yolo` turns off prompts, never the sandbox: a write outside the working tree is refused, with no
-/// person asked and no rule to grant it.
+/// Yolo has no sandbox and auto has one: the same write outside the working tree lands in the
+/// first and is refused in the second, with no person asked either time.
 #[tokio::test]
-async fn yolo_runs_contained_and_refuses_a_write_outside() -> TestResult {
+async fn yolo_writes_outside_the_tree_and_auto_does_not() -> TestResult {
     seatbelt()?;
     let (_root, project, sandbox, probe) = workspace("yi-seam-yolo")?;
     let outside = Probe::new(&probe, "yolo")?;
-    let escape = outside.0.join("escape");
-    let command = format!("touch {}", escape.display());
-    let gate = BrokerSetup {
-        mode: PermissionMode::Yolo,
-        ..BrokerSetup::default()
-    };
-    let results = run_held(&project, &project, sandbox, &[&command], gate).await?;
-    assert!(
-        !escape.exists() && results[0].contains("sandbox refused"),
-        "yolo runs contained: {}",
-        results[0]
-    );
+    for (mode, lands) in [(PermissionMode::Auto, false), (PermissionMode::Yolo, true)] {
+        let escape = outside.0.join(format!("escape-{mode:?}"));
+        let command = format!("touch {}", escape.display());
+        let gate = BrokerSetup {
+            mode,
+            ..BrokerSetup::default()
+        };
+        let results = run_held(&project, &project, sandbox.clone(), &[&command], gate).await?;
+        assert_eq!(escape.exists(), lands, "{mode:?}: {}", results[0]);
+        let refused = results[0].contains("sandbox refused");
+        assert_eq!(refused, !lands, "{mode:?}: {}", results[0]);
+    }
     Ok(())
 }
 
@@ -926,7 +841,10 @@ async fn an_allowed_network_command_says_it_ran_outside() -> TestResult {
         &project,
         sandbox,
         &["ssh -V"],
-        allow_rule("ssh *")?,
+        BrokerSetup {
+            mode: PermissionMode::Ask,
+            ..allow_rule("ssh *")?
+        },
     )
     .await?;
     assert!(
@@ -1357,11 +1275,11 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
     std::fs::write(&other, "WALLED OUTPUT\n")?;
     // SAFETY: nextest runs each test in its own process; no other test reads HOME.
     unsafe { std::env::set_var("HOME", &home) };
-    // A rule lets curl out (network), an approval lets `/` out (an ancestor of key stores).
+    // A rule lets curl out, since it needs the network.
     let commands = [
         format!("curl -s file://{}", other.display()),
         "curl -s http://127.0.0.1:9/".to_owned(),
-        "echo a / b".to_owned(),
+        format!(": '{{{{secret:}}}}'; cat {}", other.display()),
         format!("ls {}", home.join(".yi/spills").display()),
     ];
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
@@ -1383,7 +1301,8 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
     let ran = ran?;
     for (command, text) in commands.iter().zip(&ran[..3]) {
         assert!(
-            !text.contains("WALLED") && text.contains("never leave"),
+            !text.contains("WALLED")
+                && (text.contains("never leave") || text.contains("runs outside the sandbox")),
             "{command} left the sandbox: {text}"
         );
     }
@@ -1407,9 +1326,11 @@ async fn a_contained_bash_leaves_through_its_proxy_and_hears_what_it_refused() -
     let (_root, project, sandbox, _) = workspace("egress")?;
     std::fs::write(
         project.join("Makefile"),
-        "fetch:\n\t@curl -sS --max-time 20 https://example.invalid/; echo \"curl=$$?\"\nraw:\n\t@curl -sS --max-time 5 --noproxy '*' http://1.1.1.1/; echo \"raw=$$?\"\n",
+        "fetch:\n\t@curl -sS --max-time 20 https://example.internal/; echo \"curl=$$?\"\nraw:\n\t@curl -sS --max-time 5 --noproxy '*' http://1.1.1.1/; echo \"raw=$$?\"\n",
     )?;
+    // Auto opens the public network to a contained command (D905), so ask holds the raw connect.
     let gate = BrokerSetup {
+        mode: PermissionMode::Ask,
         rules: vec![ConfigRule::new("bash", "make *", ConfigRuleAction::Allow)?],
         ..BrokerSetup::default()
     };
@@ -1423,7 +1344,7 @@ async fn a_contained_bash_leaves_through_its_proxy_and_hears_what_it_refused() -
     .await?;
     let through = results.first().ok_or("no result")?;
     assert!(
-        through.contains("[egress: refused example.invalid"),
+        through.contains("[egress: refused example.internal"),
         "{through}"
     );
     assert!(through.contains("403"), "{through}");

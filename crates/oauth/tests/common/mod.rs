@@ -23,12 +23,38 @@ pub type Seen = Arc<Mutex<Vec<String>>>;
 /// Answers each request with the next scripted reply and closes; past the script the port
 /// refuses. A request is recorded as raw bytes before the response is sent.
 pub fn serve(script: Vec<(u16, Value)>) -> Res<(u16, Seen)> {
+    let script = script
+        .into_iter()
+        .map(|(status, body)| {
+            let bytes = match body {
+                Value::String(raw) => raw.into_bytes(),
+                json => json.to_string().into_bytes(),
+            };
+            (status, bytes, String::new())
+        })
+        .collect();
+    serve_script(script)
+}
+
+#[allow(
+    dead_code,
+    reason = "not every test binary serves a gzip token response"
+)]
+pub fn serve_gzip(script: Vec<(u16, Vec<u8>)>) -> Res<(u16, Seen)> {
+    let script = script
+        .into_iter()
+        .map(|(status, bytes)| (status, bytes, "content-encoding: gzip\r\n".to_owned()))
+        .collect();
+    serve_script(script)
+}
+
+fn serve_script(script: Vec<(u16, Vec<u8>, String)>) -> Res<(u16, Seen)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let seen: Seen = Arc::default();
     let log = Arc::clone(&seen);
     std::thread::spawn(move || {
-        for (status, body) in script {
+        for (status, body, encoding) in script {
             let Ok((stream, _)) = listener.accept() else {
                 return;
             };
@@ -39,17 +65,12 @@ pub fn serve(script: Vec<(u16, Value)>) -> Res<(u16, Seen)> {
             if let Ok(mut log) = log.lock() {
                 log.push(request);
             }
-            let body = match body {
-                Value::String(raw) => raw,
-                json => json.to_string(),
-            };
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{encoding}connection: close\r\ncontent-length: {}\r\n\r\n",
+                body.len()
             );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
             let _ = stream.shutdown(std::net::Shutdown::Write);
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             while stream

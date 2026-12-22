@@ -16,3 +16,4 @@ sha2 = { workspace = true }
 ureq = { workspace = true }
 rustls = { workspace = true }
 os_info = { workspace = true }
+yi-compress = { workspace = true }

@@ -165,12 +165,13 @@ fn a_response_turn_state_is_captured_and_sent_on_the_next_request() -> Res {
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
         for index in 0..2 {
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Ok((stream, _)) = listener.accept() else {
                 return requests;
             };
-            let mut buf = [0u8; 16384];
-            let read = stream.read(&mut buf).unwrap_or(0);
-            requests.push(String::from_utf8_lossy(&buf[..read]).into_owned());
+            // Incident: closing on an unread body reset the link, and the client's retry took the second place.
+            let mut reader = std::io::BufReader::new(stream);
+            requests.push(crate::loopback::read_request(&mut reader));
+            let mut stream = reader.into_inner();
             let token = if index == 0 {
                 "x-codex-turn-state: token-reference\r\n"
             } else {
