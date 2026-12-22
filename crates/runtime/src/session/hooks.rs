@@ -625,7 +625,9 @@ impl AgentSession {
                 is_compacting: compactor.as_ref().is_some_and(|c| c.compacting()),
                 has_pending_session_work: is_streaming && queued,
             };
-            if crate::schedule::should_defer(job, &activity) {
+            // Paused and idle, the tick stays owed: its wake would wait in a queue already copied.
+            let paused = shared.paused.load(std::sync::atomic::Ordering::SeqCst);
+            if (paused && !is_streaming) || crate::schedule::should_defer(job, &activity) {
                 return Ok(crate::schedule::RunOutcome::Deferred);
             }
             let todos = shared
