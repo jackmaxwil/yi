@@ -1,7 +1,7 @@
 use yi_types::plan::doc::{AgentId, BlockedOn, Todo, TodoState, TodoStateName};
 use yi_types::todo::{PhaseName, TodoId, TodoList, TodoPhase};
 
-use super::{DEFAULT_PHASE, TodoError};
+use super::{DEFAULT_PHASE, TodoError, id_needle};
 
 pub const NEXT_LINES: usize = 3;
 
@@ -217,21 +217,65 @@ pub fn suffix(item: &Todo) -> String {
     }
 }
 
-pub fn header(list: &TodoList) -> String {
-    let progress = list.progress();
-    let mut line = format!("Todos {}/{}", progress.done, progress.total);
+fn running_of(list: &TodoList) -> Option<&Todo> {
     let planned = super::mirror::plan_of(list).and_then(|_| {
         list.items().find(|item| {
             matches!(item.state, TodoState::Running { .. })
                 && item.extra.contains_key(super::mirror::PLAN_KEY)
         })
     });
-    if let Some(running) = planned.or_else(|| list.running()) {
+    planned.or_else(|| list.running())
+}
+
+pub fn header(list: &TodoList) -> String {
+    let progress = list.progress();
+    let mut line = format!("Todos {}/{}", progress.done, progress.total);
+    if let Some(running) = running_of(list) {
         let cut = if running.is_cut() { "…" } else { "" };
         line.push_str(&format!(" · running: {}{cut}", running.label));
     }
     if progress.blocked > 0 {
         line.push_str(&format!(" · {} blocked", progress.blocked));
+    }
+    line
+}
+
+pub const ENV_TODO_IDS: usize = 5;
+
+pub fn env_line(list: &TodoList) -> String {
+    let progress = list.progress();
+    let running = running_of(list);
+    let mut line = format!("{}/{}", progress.done, progress.total);
+    if let Some(item) = running {
+        line.push_str(&format!(
+            " · running: {} {}",
+            id_needle(item).as_str(),
+            item.label.as_str()
+        ));
+    }
+    if progress.blocked > 0 {
+        line.push_str(&format!(" · {} blocked", progress.blocked));
+    }
+    let open: Vec<String> = list
+        .items()
+        .filter(|item| !item.state.is_terminal())
+        .filter(|item| running.is_none_or(|run| run.label != item.label))
+        .map(|item| id_needle(item).as_str().to_owned())
+        .collect();
+    if !open.is_empty() {
+        let shown: Vec<&str> = (open.iter())
+            .take(ENV_TODO_IDS)
+            .map(String::as_str)
+            .collect();
+        line.push_str(&format!(" · open: {}", shown.join(", ")));
+        if open.len() > ENV_TODO_IDS {
+            line.push_str(&format!(
+                " (+{} more of {}; ENV_TODO_IDS={}; todo view)",
+                open.len() - ENV_TODO_IDS,
+                open.len(),
+                ENV_TODO_IDS
+            ));
+        }
     }
     line
 }
