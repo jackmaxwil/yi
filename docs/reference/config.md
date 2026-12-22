@@ -75,6 +75,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `node.slots` | cap on live kernels this machine holds at once; unset is unlimited. | daemon restart |
 | `node.isolation` | placements a spawn may ask for; edit in config.json. | daemon restart |
 | `relay.url` | host:port of the yi relay a paired host and its laptop dial; unset is the built-in relay. | daemon restart |
+| `relay.listen` | address:port, such as 0.0.0.0:7421, the server on this machine keeps its own yi relay at; unset runs none. | daemon restart |
 | `lanes.enabled` | start each root session in its own worktree. | next session |
 | `lanes.slots` | worktrees kept per repository. | next session |
 | `lanes.land` | program and arguments that land a lane; edit in config.json. | next session |

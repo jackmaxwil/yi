@@ -19,6 +19,22 @@ yi relay 0.0.0.0:7421
 It logs to stderr, one line at start naming the address and the limits, and one line for every
 refusal or cut, naming the limit that tripped.
 
+## On your own machine
+
+Set `relay.listen` in `~/.yi/config.json`, and `relay.url` to the name other devices reach the
+machine by, then restart its server:
+
+```json
+{"relay": {"listen": "0.0.0.0:7421", "url": "my-mac.local:7421"}}
+```
+
+The server keeps the relay for as long as it runs, starts it again from the new file when an update
+replaces `yi`, even while sessions hold the server itself on the old one, and waits at `relay.url`
+without `--relay`. A relay started by hand stays on the file it started from: after an update the
+macOS firewall accepts its connections and drops their bytes. A hand-run relay on the same port
+keeps it, and the server's takes over within a minute of it stopping. `yi daemon status` asks the
+relay from the machine's own network address and says so when nothing comes back.
+
 ## As a service (systemd)
 
 ```ini

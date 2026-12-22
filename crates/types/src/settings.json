@@ -49,6 +49,7 @@
 {"id": "node.slots", "label": "Kernel slots", "tab": "Agents", "help": "cap on live kernels this machine holds at once; unset is unlimited", "kind": {"type": "number", "integer": true, "min": 1, "max": 255}, "applies": "daemonRestart"},
 {"id": "node.isolation", "label": "Isolation", "tab": "Agents", "help": "placements a spawn may ask for; edit in config.json", "kind": {"type": "list"}, "applies": "daemonRestart", "default": []},
 {"id": "relay.url", "label": "Relay", "tab": "Agents", "help": "host:port of the yi relay a paired host and its laptop dial; unset is the built-in relay", "kind": {"type": "text"}, "applies": "daemonRestart"},
+{"id": "relay.listen", "label": "Relay on this machine", "tab": "Agents", "help": "address:port, such as 0.0.0.0:7421, the server on this machine keeps its own yi relay at; unset runs none", "kind": {"type": "text"}, "applies": "daemonRestart"},
 {"id": "lanes.enabled", "label": "Worktree lanes", "tab": "Agents", "help": "start each root session in its own worktree", "kind": {"type": "toggle"}, "applies": "nextSession", "default": true},
 {"id": "lanes.slots", "label": "Lane slots", "tab": "Agents", "help": "worktrees kept per repository", "kind": {"type": "number", "integer": true, "min": 1, "max": 255}, "applies": "nextSession", "default": 255},
 {"id": "lanes.land", "label": "Land command", "tab": "Agents", "help": "program and arguments that land a lane; edit in config.json", "kind": {"type": "list"}, "applies": "nextSession", "default": []},

@@ -21,6 +21,16 @@ pub(crate) fn relay_url() -> String {
     url.unwrap_or_else(|| relay::DEFAULT.to_owned())
 }
 
+pub(crate) fn relay_listen() -> Option<String> {
+    crate::config().relay.as_ref()?.listen.clone()
+}
+
+/// Why no other device gets an answer from the relay this machine keeps, when none does.
+fn unanswered() -> Option<String> {
+    let listen = relay_listen()?;
+    block_on(async { relay::answers(&listen).await }).err()
+}
+
 fn words(args: &Args) -> Vec<&str> {
     args.prompt.split_whitespace().collect()
 }
@@ -72,8 +82,15 @@ pub fn run_daemon(args: &Args) -> i32 {
         ["pair"] => report(show_square(args)),
         ["pair", "code"] => report(show_code(args)),
         ["status"] => report(
-            crate::worker::ask(&super::daemon_socket(args), STATUS, Duration::from_secs(5))
-                .map(|row| format!("relay: {}", row.as_str().unwrap_or_default())),
+            crate::worker::ask(&super::daemon_socket(args), STATUS, Duration::from_secs(5)).map(
+                |row| {
+                    let row = format!("relay: {}", row.as_str().unwrap_or_default());
+                    std::iter::once(row)
+                        .chain(unanswered().map(|why| format!("relay: {why}")))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                },
+            ),
         ),
         ["unpair", name] => report(match pair::unpair(crate::home(), name) {
             Ok(true) => Ok(format!(
@@ -134,10 +151,13 @@ pub fn run_relay(args: &Args) -> i32 {
             limits.idle.as_secs(),
             limits.pairing_bytes
         );
-        relay::serve(listener, limits)
-            .await
-            .map(|()| String::new())
-            .map_err(|error| format!("the relay stopped: {error}"))
+        tokio::select! {
+            ended = relay::serve(listener, limits) => {
+                ended.map_err(|error| format!("the relay stopped: {error}"))?;
+            }
+            () = relay::orphaned() => {}
+        }
+        Ok(String::new())
     }))
 }
 

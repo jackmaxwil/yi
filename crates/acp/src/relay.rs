@@ -10,7 +10,10 @@ use yi_types::pairing_wire::{
     JOIN_ROLE_PEER, join_line,
 };
 
+mod keep;
 mod serve;
+pub(crate) use keep::keep;
+pub use keep::{answers, orphaned};
 pub use serve::{LIMITS, Limits, serve};
 
 /// Incident: a fresh host made from yi-host has no config, so the relay it dials is built in;
