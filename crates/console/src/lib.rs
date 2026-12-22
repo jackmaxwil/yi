@@ -574,6 +574,7 @@ fn place_chat_orbs(app: &mut App, out: &mut impl std::io::Write) {
         };
         if shown.contains(id) {
             yi_tui::orb::tick(&mut chat.app, out, &mut chat.orb, Some(*id) == focused);
+            yi_tui::picture::tick(&mut chat.app, out);
             yi_tui::question::tick(&chat.app, out, &mut chat.card);
         } else {
             chat.orb.hide(out);
