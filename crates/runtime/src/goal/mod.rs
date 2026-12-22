@@ -1093,10 +1093,10 @@ mod checker_tests {
         };
         let work = std::path::Path::new("/work");
         let launched = checker(launch.clone().launched()?).shell("sh", "cargo test", work)?;
-        assert_ne!(
+        assert_eq!(
             launched.command.get_program(),
             "sh",
-            "the check ran on the host"
+            "yolo runs the check on the host"
         );
         let model = checker(launch).shell("sh", "cargo test", work)?;
         assert_eq!(

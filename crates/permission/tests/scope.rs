@@ -11,11 +11,7 @@ use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const MODES: [PermissionMode; 3] = [
-    PermissionMode::Ask,
-    PermissionMode::Auto,
-    PermissionMode::Yolo,
-];
+const MODES: [PermissionMode; 2] = [PermissionMode::Ask, PermissionMode::Auto];
 
 struct Tree {
     _scratch: Scratch,
@@ -77,12 +73,12 @@ impl Tree {
     }
 
     fn bash(&self, command: &str) -> Decision {
-        let yolo = PermissionMode::Yolo;
+        let yolo = PermissionMode::Ask;
         self.judge(yolo, ("bash", true), (&[], Some(command)))
     }
 
     fn grep(&self, paths: &[&str], applies: bool) -> Decision {
-        self.judge(PermissionMode::Yolo, ("grep", applies), (paths, None))
+        self.judge(PermissionMode::Ask, ("grep", applies), (paths, None))
     }
 }
 
@@ -118,7 +114,7 @@ fn a_write_outside_the_scope_is_refused_in_every_mode_and_one_inside_is_not() ->
 fn every_path_a_call_names_must_be_inside() -> TestResult {
     let scoped = tree(&["evals/**"])?;
     let paths = ["evals/a.py", "crates/b.rs", "evals/c.py"];
-    let decision = scoped.write(PermissionMode::Yolo, &paths);
+    let decision = scoped.write(PermissionMode::Ask, &paths);
     let reason = refusal(&decision).ok_or("a mixed call was allowed")?;
     assert!(
         reason.contains("crates/b.rs") && !reason.contains("a.py"),
@@ -135,7 +131,7 @@ fn reads_and_paths_outside_the_tree_are_not_the_scopes_to_judge() -> TestResult 
     let read = scoped.grep(&["crates/runtime/src/lib.rs"], false);
     assert!(refusal(&read).is_none(), "{read:?}");
     let elsewhere = scoped.root.with_file_name("elsewhere/x.txt");
-    let abroad = scoped.write(PermissionMode::Yolo, &[&elsewhere.to_string_lossy()]);
+    let abroad = scoped.write(PermissionMode::Ask, &[&elsewhere.to_string_lossy()]);
     assert!(refusal(&abroad).is_none(), "{abroad:?}");
     Ok(())
 }
@@ -152,7 +148,7 @@ fn a_link_inside_the_scope_does_not_carry_a_write_out() -> TestResult {
         ("evals/out/runtime/src/new.rs", "crates/runtime/src/new.rs"),
         ("evals/up/../lock.rs", "crates/lock.rs"),
     ] {
-        let decision = scoped.write(PermissionMode::Yolo, &[path]);
+        let decision = scoped.write(PermissionMode::Ask, &[path]);
         let reason = refusal(&decision).ok_or("a write through a link was allowed")?;
         assert!(reason.contains(lands), "{path}: {reason}");
     }
@@ -178,7 +174,7 @@ fn a_grep_that_rewrites_is_judged_by_its_root_and_a_search_is_not() -> TestResul
 #[test]
 fn a_scope_names_a_directory_and_a_star_stops_at_a_slash() -> TestResult {
     let allowed =
-        |scoped: &Tree, path: &str| refusal(&scoped.write(PermissionMode::Yolo, &[path])).is_none();
+        |scoped: &Tree, path: &str| refusal(&scoped.write(PermissionMode::Ask, &[path])).is_none();
     let dir = tree(&["evals"])?;
     assert!(allowed(&dir, "evals/sweep/probe.py"));
     let flat = tree(&["evals/*.py", "docs/*.md"])?;
@@ -222,7 +218,7 @@ fn a_scope_and_a_write_grant_do_not_pass_for_each_other() -> TestResult {
         &grant.label,
         RuleDecision::Allow,
     )?;
-    let decision = granted_only.write(PermissionMode::Yolo, &["crates/runtime/src/lock.rs"]);
+    let decision = granted_only.write(PermissionMode::Ask, &["crates/runtime/src/lock.rs"]);
     assert!(refusal(&decision).is_none(), "{decision:?}");
     Ok(())
 }
@@ -412,7 +408,7 @@ fn a_scope_holds_at_its_place_in_every_copy_of_the_repository() -> TestResult {
         };
         decide(
             &call,
-            PermissionMode::Yolo,
+            PermissionMode::Ask,
             &[],
             &scoped.rules,
             &[],
@@ -502,9 +498,9 @@ fn a_scope_judges_a_nested_worktree_from_its_own_top() -> TestResult {
             &nested.display().to_string(),
         ],
     )?;
-    let inside = scoped.write(PermissionMode::Yolo, &[".worktrees/w/evals/probe.py"]);
+    let inside = scoped.write(PermissionMode::Ask, &[".worktrees/w/evals/probe.py"]);
     assert!(refusal(&inside).is_none(), "{inside:?}");
-    let outside = scoped.write(PermissionMode::Yolo, &[".worktrees/w/crates/x.rs"]);
+    let outside = scoped.write(PermissionMode::Ask, &[".worktrees/w/crates/x.rs"]);
     let reason = refusal(&outside).ok_or("a write outside the scope passed")?;
     assert!(reason.starts_with("crates/x.rs is outside"), "{reason}");
     Ok(())

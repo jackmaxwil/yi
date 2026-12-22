@@ -315,6 +315,7 @@ pub static ROWS: &[Row] = &[
     all("ask_user", Inert("asks the person and reads back the answer; it reaches no file or address")),
     all("offer", Inert("asks the user to place an offered task; it writes no file and names no path")),
     all("show", Inert("puts an address on the person's display; the model reads back the display's answer, never the file")),
+    all("reload", Inert("asks the daemon to restart this project on the installed build; the model names no path")),
     all("lent:*", LENT),
     all("exec:*", USER_PROGRAM),
     all("exec.spawn", Confined),

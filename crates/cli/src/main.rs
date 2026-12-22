@@ -265,7 +265,10 @@ fn build_session(
             asker,
             session.events_sender(),
         )
-        .with_sandbox(yi_runtime::workspace_sandbox(&work, &home, None))
+        .with_sandbox(match args.mode {
+            yi_runtime::PermissionMode::Yolo => None,
+            _ => yi_runtime::workspace_sandbox(&work, &home, None),
+        })
         .with_wall(&wall)
         .with_session_store(&default_session_dir(args))
         .with_unattended(unattended)

@@ -143,6 +143,8 @@ fn a_400_naming_a_cache_field_is_resent_once_without_it() -> TestResult {
         None,
         &retry,
         &stripped,
+        None,
+        false,
     )?;
     let _ = answer.into_string();
     let requests = server.join().map_err(|_| "server thread panicked")?;
@@ -185,6 +187,8 @@ fn a_400_that_names_no_cache_field_is_not_resent() -> TestResult {
         None,
         &retry,
         &stripped,
+        None,
+        false,
     )
     .err()
     .ok_or("a refusal was reported as an answer")?;
@@ -211,6 +215,8 @@ fn a_400_with_a_top_level_identifier_is_not_resent_when_error_exists() -> TestRe
             None,
             &retry,
             &stripped,
+            None,
+            false,
         )
         .err()
         .ok_or("a top-level identifier caused a resend")?;
@@ -233,6 +239,8 @@ fn resends_without_cache_field(refusal: String) -> TestResult {
         None,
         &retry,
         &stripped,
+        None,
+        false,
     )?;
     let _ = reply.into_string();
     let requests = server.join().map_err(|_| "server thread panicked")?;
@@ -367,6 +375,8 @@ fn a_400_that_only_mentions_cache_in_passing_is_not_resent() -> TestResult {
             None,
             &retry,
             &stripped,
+            None,
+            false,
         );
         let _ = server.join().map_err(|_| "server thread panicked")?;
         assert!(failed.is_err(), "{message}");
@@ -392,7 +402,16 @@ fn a_400_naming_the_field_in_error_param_is_resent() -> TestResult {
     let stripped = Stripped::default();
     let quiet = |_| {};
     let retry = yi_ai::request::Retry::new(std::time::Duration::from_secs(60), None, &quiet);
-    yi_ai::request::send_stripping_cache(&url(port), &[], &marked_body(), None, &retry, &stripped)?;
+    yi_ai::request::send_stripping_cache(
+        &url(port),
+        &[],
+        &marked_body(),
+        None,
+        &retry,
+        &stripped,
+        None,
+        false,
+    )?;
     let _ = server.join().map_err(|_| "server thread panicked")?;
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(stripped.take(), Some("cache_control"));

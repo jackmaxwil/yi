@@ -442,3 +442,39 @@ fn the_recorded_terminal_verbs_are_what_their_types_write() -> Result<(), Box<dy
     assert_eq!((asked, opened, output), (9, 3, 6));
     Ok(())
 }
+
+/// Dies with a shared feed's key renamed or dropped (a phone's Language servers stays empty), the
+/// daemon's cut lost on the way, or a newer key failing the whole set.
+#[test]
+fn a_recorded_shared_feed_reads_as_its_type_with_its_cut() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_feed::{AcpFeed, FEED_GET_METHOD, FEED_METHOD, FEED_PUT_METHOD};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp");
+    let text = std::fs::read_to_string(dir.join("feed/feed-v1.jsonl"))?;
+    let frames = text.lines().map(serde_json::from_str::<Value>);
+    let frames = frames.collect::<Result<Vec<_>, _>>()?;
+    let methods: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| frame["method"].as_str())
+        .collect();
+    assert_eq!(methods, [FEED_PUT_METHOD, FEED_METHOD, FEED_GET_METHOD]);
+    let sets = frames
+        .iter()
+        .map(|frame| frame.get("params").or(frame.get("result")));
+    for set in sets.flatten() {
+        let mut newer = set.clone();
+        newer["zzNewer"] = serde_json::json!([1.5, null]);
+        assert_eq!(through::<AcpFeed>(set)?, newer);
+    }
+    let answer = frames
+        .last()
+        .map(|frame| frame["result"].clone())
+        .unwrap_or_default();
+    let answer: AcpFeed = serde_json::from_value(answer)?;
+    assert_eq!((answer.feed.as_str(), answer.rows.len()), ("lsp", 1));
+    assert!(
+        answer
+            .cut
+            .is_some_and(|cut| cut.starts_with("[… 500 of 501 rows"))
+    );
+    Ok(())
+}

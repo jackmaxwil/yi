@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
-use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, LSP, SourceCmd, Table};
+use yd_core::feed::{CHANGES, FILES, FOLDERS, FeedStatus, SourceCmd, Table};
 use yd_core::ids::{FeedId, Millis, RowId, ThreadId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
@@ -31,7 +31,7 @@ use yd_ui::win::{Win, dispatch};
 
 use crate::root::tests::press;
 use crate::root::{MAIN, init, poll, view};
-use crate::start::{self, FAR};
+use crate::start;
 
 pub(super) type Check = Result<(), Box<dyn Error>>;
 
@@ -293,8 +293,9 @@ impl Host {
                 .answers
                 .iter()
                 .any(|(r, _)| r["method"] == asked["method"]);
-            // The recordings predate `_yi/commits`: a host with none answers as such a Yi does.
-            let unknown = method == "_yi/commits" && !recorded;
+            // A method the recording never asked is one an older Yi answers "unknown method"
+            // for, as a daemon with no such verb (`_yi/commits`, `_yi/merge`) does.
+            let unknown = !recorded && method != "initialize";
             if unknown
                 || self.old.load(Ordering::SeqCst)
                     && matches!(method, "_yi/read" | "_yi/branch_diff" | "_yi/folders")
@@ -644,12 +645,6 @@ fn a_far_hosts_files_and_changes_are_what_git_says_on_the_host() -> Check {
     assert_eq!(repo.words("base"), Some(BASE));
     let held = "with uncommitted edits · 1 untracked file not shown";
     assert_eq!(repo.words("commit"), Some(held));
-    let wanted = Some(FeedStatus::Error(FAR.to_owned()));
-    assert_eq!(
-        model.tables.get(LSP).map(|t| t.status().clone()),
-        wanted,
-        "no far LSP"
-    );
     Ok(())
 }
 
@@ -904,5 +899,47 @@ fn a_phone_shows_the_recorded_machines_screen_in_remote_desktop() -> Check {
             table.map(Table::status) == Some(&FeedStatus::Live) && !rows(table).is_empty()
         },
     )?;
+    Ok(())
+}
+
+/// Dies with Plugins or Script greyed on a phone, or a plugin in the phone's own folder never
+/// listed or run: a phone runs its own plugins as Desktop runs its own.
+#[test]
+fn a_phone_lists_and_runs_its_own_plugin_as_the_mac_does() -> Check {
+    use yd_panes::script_pane::pane::library::FEED as PLUGINS;
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../panes/src/script_pane/pane/fixtures");
+    let at = files_project("plugins")?;
+    let plugin = at.join("kept/panes/queue-depth");
+    std::fs::create_dir_all(&plugin)?;
+    for file in ["plugin.json", "pane.js"] {
+        std::fs::copy(fixtures.join(file), plugin.join(file))?;
+    }
+    let host = Host::recorded(FILES_RECORDED, &at, Some("studio"))?;
+    let id = host.session().ok_or("no session recorded")?;
+    let mut app = joined(&host, &id, &at)?;
+    crate::start::keep_settings_at(&app.state, &at.join("kept"));
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.plugins")?;
+    until(&mut app, "the phone's own plugin is listed", |model| {
+        let table = model.tables.get(PLUGINS);
+        (0..rows(table).len())
+            .filter_map(|at| table?.get(at))
+            .any(|row| row.words("name") == Some("queue-depth"))
+    })?;
+    press(&mut app, "narrow.bar.all")?;
+    press(&mut app, "narrow.all.script")?;
+    for _ in 0..30 {
+        app.frame(1.0 / 60.0);
+    }
+    let texts: Vec<String> = app
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        texts.iter().any(|text| text == "Waiting"),
+        "the plugin's view: {texts:?}"
+    );
     Ok(())
 }
