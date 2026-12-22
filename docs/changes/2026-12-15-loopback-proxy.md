@@ -1,4 +1,6 @@
 ---
+version: 0.1558.0
+decisions: D912
 issue: Refs #3068
 growth: +20 the fix is two builder lines and a loopback guard; nothing was deleted, and no second mechanism was added, since the proxy decision already lived in proxy_for
 decision: a request client never takes a proxy from its own environment, and a host on this machine is never proxied | ureq's implicit environment proxy captured 127.0.0.1, so a token refresh to a local endpoint went to the proxy and a user's local relay was unreachable | revert by restoring try_proxy_from_env(true) in both builders and dropping the loopback guard from proxy_for

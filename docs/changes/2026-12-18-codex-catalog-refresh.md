@@ -1,4 +1,5 @@
 ---
+version: 0.1560.0
 cut: crates/ai/src/openai.rs | let Some(map) = model.thinking_level_map.as_ref() else { | effort mapping now goes through Codex Ultra and Persistent resolution before the map default
 cut: crates/ai/src/openai_responses/encode.rs | ("input", Value::Array(input)), | input is now selected as incremental or full before the request object is built
 issue: Closes #3133

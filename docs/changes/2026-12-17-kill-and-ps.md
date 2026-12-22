@@ -1,4 +1,5 @@
 ---
+version: 0.1559.0
 issue: Closes #3129
 cut: none crates/cli/src/args.rs
 shares: #3125 crates/cli/src/main.rs: this branch adds the kill and ps modules and the stop-word refusal in dispatch; #3125 changes the improve verb elsewhere in the file
