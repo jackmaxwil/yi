@@ -64,6 +64,7 @@ mod memo;
 mod memory_inject;
 mod memory_journal;
 mod merge_tree;
+mod noclip;
 mod node;
 #[path = "support/own.rs"]
 mod own;

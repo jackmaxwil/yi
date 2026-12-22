@@ -303,7 +303,8 @@ pub fn refuse_armed(
             "`{command}` runs later on the host, and this session's commands run in a container"
         ));
     }
-    if broker.is_some_and(PermissionBroker::confines_walled) {
+    let held = |broker: &PermissionBroker| broker.is_noclip() && broker.contains();
+    if broker.is_some_and(|broker| broker.confines_walled() || held(broker)) {
         return Some(crate::gate::walled_host_refusal(
             "it runs later on the host",
         ));
@@ -497,6 +498,23 @@ impl AgentTool for ToolAdapter {
     }
 }
 
+/// Noclip's one gate on where a contained session's file tool writes: the tool runs on this machine.
+fn outside_container(
+    name: &str,
+    args: &Map<String, Value>,
+    cwd: &std::path::Path,
+) -> Option<String> {
+    let folder = yi_permission::resolve_links(cwd);
+    let targets = crate::permission::extract_targets(name, args, cwd);
+    let outside = (targets.iter())
+        .find(|target| !yi_permission::resolve_links(target).starts_with(&folder))?;
+    Some(format!(
+        "{} is outside the folder this session shares with its container; name a path under {}",
+        outside.display(),
+        cwd.display()
+    ))
+}
+
 impl ToolAdapter {
     /// One body for both callers, so a program's call meets every gate a model's call does.
     fn run<'a>(
@@ -616,6 +634,7 @@ impl ToolAdapter {
                 .is_some_and(PermissionBroker::contains);
             let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
+            let noclip = (permission.as_deref()).is_some_and(PermissionBroker::is_noclip);
             let walls_apply = permission
                 .as_deref()
                 .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
@@ -632,6 +651,12 @@ impl ToolAdapter {
                                 .filter(|_| scoped)
                         })
                         .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
+                        .or_else(|| {
+                            (noclip
+                                && wall.container.is_some()
+                                && kind == yi_tools::ToolKind::Write)
+                                .then(|| outside_container(tool.name(), &args, &context.cwd))?
+                        })
                 })
                 .flatten()
             {

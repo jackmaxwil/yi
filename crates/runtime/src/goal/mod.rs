@@ -172,7 +172,7 @@ impl Checker {
             return Ok(None);
         };
         let held = self.wall.binding() || broker.holds_scope();
-        if broker.mode() == yi_permission::PermissionMode::Yolo && !held {
+        if broker.mode().runs_open() && !held {
             return Ok(None);
         }
         broker.sandbox_for(cwd, &self.wall, &broker.kept_writes())

@@ -4,8 +4,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 mod alias;
+mod home;
 use alias::Aliases;
 pub use alias::{Links, command_reads_above_store, command_reads_alias, links};
+pub use home::{cell_destroys_home, command_destroys_home};
 
 /// Credential stores, protected recursively: destroying one private key inside
 /// ~/.ssh is as damaging as destroying the directory. yi's own provider logins, OAuth profiles
@@ -841,9 +843,11 @@ fn runs_destructive(segment: &str) -> bool {
     segment
         .split_whitespace()
         .find(|token| !wraps(token))
-        .is_some_and(|token| {
-            DESTRUCTIVE_COMMANDS.contains(&token.rsplit('/').next().unwrap_or(token))
-        })
+        .is_some_and(destructive_program)
+}
+
+fn destructive_program(token: &str) -> bool {
+    DESTRUCTIVE_COMMANDS.contains(&token.rsplit('/').next().unwrap_or(token))
 }
 
 /// A destructive verb in any segment sends every path-shaped token of the whole command through

@@ -188,6 +188,28 @@ fn ran(lane: &Path) -> Vec<String> {
 const BASH: &str = "echo \"${yi_call:-HOST} bash\" >> ran.txt";
 const CHECK: &str = "echo \"${yi_call:-HOST} spec\" >> ran.txt; grep -qs hi out.txt && echo 'ok 1 - R1 x' || echo 'not ok 1 - R1 x'";
 
+/// Dies with noclip taking a container session's commands, or its file tools, to this machine.
+#[test]
+fn a_contained_noclip_root_runs_nothing_here() -> TestResult {
+    let rig = rig("noclip")?;
+    let flags = ["--noclip", "--isolation", "container:alpine:3.20"];
+    let outside = rig.home.join("outside.txt");
+    let calls = [
+        ("write", json!({"path": outside, "content": "x"})),
+        ("bash", json!({"command": BASH})),
+    ];
+    let ran_ = rig.ask(&flags, &calls)?;
+    assert!(!outside.exists(), "{}", ran_.stdout);
+    assert_eq!(ran_.code, Some(0), "{}\n{}", ran_.stdout, ran_.stderr);
+    let lines = ran(&rig.slot()?.0);
+    assert_eq!(lines.len(), 1, "{lines:?}: {}", ran_.stdout);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("HOST")),
+        "{lines:?}"
+    );
+    Ok(())
+}
+
 /// Dies with a contained root's command run here: `bash` and the `spec` check each reach a
 /// `docker exec` into the one container the launch started over the lane, which the session's
 /// end removes, with its slot marker, before the lane settles.

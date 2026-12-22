@@ -107,6 +107,254 @@ fn sed_expressions_are_not_credential_paths_but_script_files_are() {
     assert!(command_reads_credentials("sed -f ~/.netrc README.md", &context()).is_some());
 }
 
+/// `context` with a home no automounter serves: macOS mounts `/home`, so each stat there waits.
+fn noclip_context() -> CatastrophicContext {
+    let home = PathBuf::from("/nonexistent/user");
+    CatastrophicContext {
+        working_dir: Some(home.join("project")),
+        workspace_git: vec![home.join("project/.git")],
+        host_owned: vec![home.join(".yi/sessions")],
+        home_dir: Some(home),
+    }
+}
+
+fn noclip(command: &str) -> Decision {
+    let session = SessionRules::new();
+    let call = bash_call(command, command);
+    decide(
+        &call,
+        PermissionMode::NoClip,
+        &[],
+        &session,
+        &[],
+        &noclip_context(),
+    )
+}
+
+/// Dies with noclip letting a common delete or move of home, a parent or a kept folder through:
+/// nothing but this answer stands between the command and the files.
+#[test]
+fn noclip_refuses_the_common_ways_to_delete_home() {
+    for command in [
+        "rm -rf ~",
+        "rm -rf ~/",
+        "rm -rf ~/*",
+        "rm -rf ~/.*",
+        "rm -rf ~/{*,.*}",
+        "rm -rf ~/[a-z]*",
+        "rm -rf ~user",
+        "rm -rf $HOME",
+        "rm -rf \"$HOME\"",
+        "rm -rf \"$HOME\"/*",
+        "rm -rf \"${HOME:?}\"/*",
+        "rm -rf ${HOME}/",
+        "rm -rf /nonexistent/user",
+        "rm -rf /nonexistent/user/",
+        "rm -rf '/nonexistent/user'/*",
+        "rm -rf /nonexistent/user/project/..",
+        "rm -rf ../../user",
+        "rm -rf /nonexistent",
+        "rm -rf ~/Documents",
+        "\\rm -rf ~",
+        "/bin/rm -rf ~",
+        "sudo rm -rf ~",
+        "true; rm -rf ~",
+        "cd ~ && rm -rf *",
+        "cd ~ && rm -rf .",
+        "cd && rm -rf ./*",
+        "cd \"$HOME\" && find . -delete",
+        "cd .. && cd .. && rm -rf ./user",
+        "find ~ -delete",
+        "find ~/ -mindepth 1 -delete",
+        "find / -name '*' -delete",
+        "find $HOME -exec rm -rf {} +",
+        "find ~ -print0 | xargs -0 rm -rf",
+        "sh -c 'rm -rf ~'",
+        "bash -c \"cd ~; rm -rf *\"",
+        "D=~; rm -rf $D",
+        "nohup rm -rf ~ &",
+        "python3 -c \"import shutil; shutil.rmtree('/nonexistent/user')\"",
+        "rm -rf /",
+        "rm -rf /*",
+        "mv ~ /tmp/away",
+        "mv \"$HOME\" /tmp/away",
+        "mv ~/* /tmp/away/",
+        "mv /nonexistent /tmp/away",
+        "sudo mv -t /tmp/away ~",
+        "cd ~ && mv * /tmp/away",
+        "python3 -c \"import shutil; shutil.move('/nonexistent/user', '/tmp/x')\"",
+        "rm -rf /nonexistent/$USER",
+        "rm -rf \"/nonexistent/${USER}\"/*",
+        "rm -rf /nonexistent/$LOGNAME",
+        "rm -rf /nonexistent/$(whoami)",
+        "rm -rf /nonexistent/$(id -un)",
+        "rm -rf \"${HOME:?HOME is unset}\"",
+        "rm -rf ${HOME%/}",
+        "bash -c 'cd; rm -rf *'",
+        "{ cd; rm -rf *; }",
+        "cd 2>/dev/null; rm -rf *",
+        "cd >/dev/null && rm -rf *",
+        "python3 -c \"import os, shutil; shutil.rmtree(os.getenv('HOME'))\"",
+        "python3 -c \"import os, shutil; shutil.rmtree(os.environ.get('HOME'))\"",
+        "node -e \"fs.rmSync(os.homedir(), {recursive: true})\"",
+        "node -e \"fs.rmdirSync('/nonexistent/user')\"",
+        "ruby -e \"FileUtils.rm_rf('/nonexistent/user')\"",
+        "npx rimraf ~",
+        "mv ~{,.bak}",
+        "mv \\\n  ~ /tmp/away",
+        "mv ~/Desktop /tmp/away 2>/dev/null",
+        "rm -rf ~/.[a-z]*",
+        "rm -rf ~/D*",
+        "rm -rf ~/{Documents,Desktop}",
+        "rm -rf ~/Documents/*",
+        "rm -rf /nonexistent/*",
+        "rm -rf build ~ 2>&1",
+        "rm -rf $(echo ~)",
+        "for d in ~/*; do rm -rf \"$d\"; done",
+    ] {
+        let decision = noclip(command);
+        assert!(
+            matches!(&decision, Decision::Deny { reason, .. } if reason.contains("home folder")),
+            "{command}: {decision:?}"
+        );
+    }
+}
+
+/// Dies with a cell refused for a home or a slash it only mentions, or one deleting either allowed.
+#[test]
+fn a_cell_is_refused_only_for_what_its_delete_names() {
+    let judged = |code| yi_permission::cell_destroys_home(code, &noclip_context());
+    for code in [
+        "name = url.split(\"/\")[-1]\nshutil.rmtree(tmp)",
+        "mid = n // 2\nshutil.rmtree('build')",
+        "share = done / total; shutil.rmtree(root / 'build')",
+        "path = name.replace('/', '_')\nos.rename(path, 'x')",
+        "home = Path.home()\nshutil.rmtree(home / \"project\" / \"target\")",
+        "sizes = [\"/\", Path.home()]\nall = {**sizes}\nshutil.rmtree(\"build\")",
+        "print(os.path.expanduser('~'))\nsubprocess.run([\"rm\", \"-rf\", \"build\"])",
+    ] {
+        assert_eq!(judged(code), None, "{code}");
+    }
+    for code in [
+        "shutil.rmtree(\"/\")",
+        "shutil.rmtree('/', ignore_errors=True)",
+        "subprocess.run([\"rm\", \"-rf\", \"/\"])",
+        "os.system('rm -rf /')",
+        "os.system('rm -rf / --no-preserve-root')",
+        "shutil.move(\"/\", \"/mnt\")",
+        "shutil.rmtree(Path.home() / \"Documents\")",
+        "shutil.rmtree(str(Path.home()))",
+        "home = Path.home()\nshutil.rmtree(home)",
+        "home = os.path.expanduser('~')\nshutil.rmtree(\n    home,\n)",
+        "home = Path.home()\nshutil.rmtree(home / \"Documents\")",
+    ] {
+        assert!(judged(code).is_some(), "{code}");
+    }
+}
+
+/// Dies with noclip refusing everyday deletes under home, or asking about or containing a call.
+#[test]
+fn noclip_runs_ordinary_commands_unasked() {
+    for command in [
+        "rm -rf target",
+        "rm -rf ./*.log",
+        "rm -rf ~/project/target",
+        "find ~/project/target -name '*.o' -delete",
+        "cd ~/project && rm -rf build",
+        "rm -rf ~/{notes,drafts}.bak",
+        "rm -rf ~/project/{target,dist}",
+        "rm -rf ~/Downloads/*.dmg",
+        "cd .. && ls",
+        "cd .. && make",
+        "cd ~ && git status",
+        "cp notes.md ~",
+        "mv notes.md ~",
+        "mv notes.md ~ 2>&1",
+        "mv a .. 2>&1",
+        "mv report.pdf ~/Desktop 2>/dev/null",
+        "cp init.lua ~/.config/",
+        "[ -d ~/.config ] || mkdir ~/.config",
+        "[ -f a.log ] && rm a.log",
+        "grep -r TODO ~",
+        "node -e 'fs.rmSync(\"dist\", {recursive: true}) // tidy'",
+        "cat > Dockerfile <<EOF\nCOPY . /\nRUN rm -rf /tmp/x\nEOF",
+        "ls ~",
+        "ls -la ~ | head",
+        "find ~ -name notes.md",
+        "mv notes.md ~/Documents/",
+        "mv -t ~/Documents notes.md",
+        "mv ~/project/a.txt /tmp/",
+        "docker run --rm -v ~/project:/work alpine",
+        "curl https://example.com",
+        "git push origin main",
+    ] {
+        let decision = noclip(command);
+        assert!(
+            matches!(decision, Decision::Allow { .. }),
+            "{command}: {decision:?}"
+        );
+    }
+    let at_home = CatastrophicContext {
+        working_dir: noclip_context().home_dir,
+        ..noclip_context()
+    };
+    for command in [
+        "[ -f a.log ] && rm a.log",
+        "rm -rf project/target",
+        "rm -f *.log",
+        "cat > clean.sh <<EOF\n/* tidy */\nrm -rf build\nEOF",
+    ] {
+        let hit = yi_permission::command_destroys_home(command, &at_home);
+        assert_eq!(hit, None, "{command}, with home as the folder");
+    }
+}
+
+/// Dies with noclip dropping a guard it promises beside home: a key, the undo store, a deny rule.
+#[test]
+fn noclip_keeps_keys_protected_paths_and_deny_rules() -> TestResult {
+    for command in [
+        "cat ~/.ssh/id_rsa",
+        "cat ~/.yi/providers/tokens/openrouter.json",
+        "cat ~/.yi/oauth/work.json",
+        "cat ~/.yi/mcp.json",
+        "rm -rf ~/.ssh",
+        "rm -rf /nonexistent/user/project/.git",
+        "rm -rf /usr/lib",
+    ] {
+        let decision = noclip(command);
+        assert!(
+            matches!(decision, Decision::Deny { .. }),
+            "{command}: {decision:?}"
+        );
+    }
+    let session = SessionRules::new();
+    let rules = [ConfigRule::new(
+        "bash",
+        "cargo publish*",
+        ConfigRuleAction::Deny,
+    )?];
+    let key = [PathBuf::from("/nonexistent/user/.aws/credentials")];
+    for (call, rules) in [
+        (bash_call("cargo publish", "c"), rules.as_slice()),
+        (read_call(&key), &[]),
+    ] {
+        let decision = decide(
+            &call,
+            PermissionMode::NoClip,
+            rules,
+            &session,
+            &[],
+            &noclip_context(),
+        );
+        assert!(
+            matches!(decision, Decision::Deny { .. }),
+            "{}: {decision:?}",
+            call.display
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn configured_deny_beats_session_allow() -> TestResult {
     let context = context();

@@ -202,10 +202,10 @@ pub fn restart_flags(socket: &std::path::Path, flags: &[String]) -> Option<Vec<S
     if stopped_marker(socket).exists() {
         return None;
     }
-    match std::fs::read_to_string(invocation_marker(socket)) {
-        Ok(recorded) if flags.is_empty() => Some(recorded.lines().map(str::to_owned).collect()),
-        _ => Some(flags.to_vec()),
-    }
+    let recorded = std::fs::read_to_string(invocation_marker(socket)).unwrap_or_default();
+    let kept = |flag: &&str| flags.is_empty() && *flag != "--noclip";
+    let kept = recorded.lines().filter(kept).map(str::to_owned);
+    Some(flags.iter().cloned().chain(kept).collect())
 }
 
 fn spawn_ledger_writer(
@@ -1773,6 +1773,11 @@ mod tests {
         assert_eq!(restart_flags(&socket, &confirm), Some(confirm));
         let yolo = vec!["--yolo".to_owned()];
         assert_eq!(restart_flags(&socket, &yolo), Some(yolo));
+        // Noclip is set on a session, so a daemon a later plain `yi` starts never takes it up.
+        let noclip = ["--noclip".to_owned(), "--model".to_owned(), "m".to_owned()];
+        record_invocation(&socket, &noclip).map_err(|error| error.to_string())?;
+        let kept = Some(noclip[1..].to_vec());
+        assert_eq!(restart_flags(&socket, &[]), kept);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

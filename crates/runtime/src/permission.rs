@@ -40,6 +40,8 @@ pub struct PermissionBroker {
     holds: Arc<Mutex<Vec<Hold>>>,
     context: CatastrophicContext,
     cwd: PathBuf,
+    /// The folder a child works in, which noclip reads its relative paths from.
+    folder: Option<PathBuf>,
     asker: Option<Asker>,
     events: broadcast::Sender<AgentEvent>,
     /// Canonical identities of calls the user refused, so the classifier cannot overrule them.
@@ -171,6 +173,7 @@ impl PermissionBroker {
             holds: Arc::new(Mutex::new(Vec::new())),
             context: CatastrophicContext::detect(&cwd),
             cwd,
+            folder: None,
             asker,
             events,
             confirms: AtomicU64::new(0),
@@ -437,7 +440,7 @@ impl PermissionBroker {
         } else {
             profile
         };
-        profile.network = yi_permission::network_policy(self.mode());
+        profile.network = self.held_network(wall);
         profile.writable.extend_from_slice(widen);
         if self.mode() != PermissionMode::Yolo {
             wall.clone().everywhere(None).fence(&mut profile)?;
@@ -463,6 +466,10 @@ impl PermissionBroker {
         if let Ok(mut holds) = self.holds.lock() {
             holds.push(hold);
         }
+    }
+
+    pub fn is_noclip(&self) -> bool {
+        self.mode() == PermissionMode::NoClip
     }
 
     pub fn mode(&self) -> PermissionMode {
@@ -577,6 +584,12 @@ impl PermissionBroker {
         preview: Option<&str>,
         asks: bool,
     ) -> CallOutcome {
+        let own = self.folder.as_ref().filter(|_| self.is_noclip());
+        let cwd = own.unwrap_or(&self.cwd);
+        let context = &CatastrophicContext {
+            working_dir: own.or(self.context.working_dir.as_ref()).cloned(),
+            ..self.context.clone()
+        };
         let command = if tool_name == "bash" {
             args.get("command").and_then(Value::as_str)
         } else {
@@ -609,7 +622,7 @@ impl PermissionBroker {
                 )
             }
         };
-        let mut targets = extract_targets(tool_name, args, &self.cwd);
+        let mut targets = extract_targets(tool_name, args, cwd);
         targets.retain(|_| !lent);
         let workspace = yi_permission::lexical_normalize(&self.cwd);
         let call = ToolCall {
@@ -644,30 +657,31 @@ impl PermissionBroker {
                     .collect()
             })
             .unwrap_or_default();
-        let decision = decide(
-            &call,
-            self.mode(),
-            &self.config_rules,
-            &session_rules,
-            &active_holds,
-            &self.context,
-        );
-        let decision = if self.mode() == PermissionMode::Ask {
-            self.forge_gate(command, decision)
-        } else {
-            decision
+        // A cell is judged for this too: where no sandbox exists, the kernel has the user's whole reach.
+        let code = (args.get("code").and_then(Value::as_str))
+            .filter(|_| self.is_noclip() && tool_name == "ipython");
+        let hit = code.and_then(|code| {
+            let shell = yi_tools::shell_cell(code);
+            (shell.and_then(|lines| yi_permission::command_destroys_home(&lines, context)))
+                .or_else(|| yi_permission::cell_destroys_home(code, context))
+        });
+        let (mode, rules) = (self.mode(), &self.config_rules);
+        let decision = match hit {
+            Some(hit) => yi_permission::home_denial(&hit),
+            None => decide(&call, mode, rules, &session_rules, &active_holds, context),
         };
-        let passed = self.mode() == PermissionMode::Ask
-            && session_rules.decision_for(rule_kind, &canonical) == Some(RuleDecision::Allow);
-        drop(session_rules);
-        let refusal = self.retried_refusal(command);
-        if self.mode() != PermissionMode::Yolo
-            && let Some(refused) = self.walled_retry(command, refusal.as_ref())
-        {
-            return self.denied(refused);
-        }
-        let mut split = None;
-        if self.mode() == PermissionMode::Yolo {
+        if self.mode().runs_open() {
+            drop(session_rules);
+            // Invariant: a holder given a wall or a scope keeps it in noclip, so a mode switch lifts
+            // no limit a session or a running child was given.
+            let (containment, place) = match self.contains() {
+                true => (
+                    self.containment_with(None),
+                    "held in the sandbox by its limits",
+                ),
+                false => (Containment::Uncontained, "uncontained with open network"),
+            };
+            let label = crate::gate::mode_label(self.mode());
             return match decision {
                 Decision::Deny {
                     reason,
@@ -678,14 +692,27 @@ impl PermissionBroker {
                     allowed: true,
                     reason: match other {
                         Decision::Allow { reason } => {
-                            format!("{reason}; allowed by yolo mode, uncontained with open network")
+                            format!("{reason}; allowed by {label} mode, {place}")
                         }
-                        _ => "allowed by yolo mode, uncontained with open network".to_owned(),
+                        _ => format!("allowed by {label} mode, {place}"),
                     },
-                    containment: Containment::Uncontained,
+                    containment,
                 },
             };
         }
+        let decision = if self.mode() == PermissionMode::Ask {
+            self.forge_gate(command, decision)
+        } else {
+            decision
+        };
+        let passed = self.mode() == PermissionMode::Ask
+            && session_rules.decision_for(rule_kind, &canonical) == Some(RuleDecision::Allow);
+        drop(session_rules);
+        let refusal = self.retried_refusal(command);
+        if let Some(refused) = self.walled_retry(command, refusal.as_ref()) {
+            return self.denied(refused);
+        }
+        let mut split = None;
         let (title, description, _reviewable, _reason) = match decision {
             Decision::Allow { reason } if self.mode() == PermissionMode::Auto => {
                 match self.allowed_outcome(command, refusal.as_ref(), passed, reason) {
@@ -842,7 +869,7 @@ impl PermissionBroker {
 
     pub fn ask_secret(&self, title: &str, description: &str) -> bool {
         match self.mode() {
-            PermissionMode::Yolo => return true,
+            PermissionMode::Yolo | PermissionMode::NoClip => return true,
             PermissionMode::Auto => return false,
             PermissionMode::Ask => {}
         }

@@ -616,15 +616,33 @@ journey is `web_search_offline_citations_and_cost`.
 A pure `decide` over the call, mode, rules, grants, holds and catastrophic context, then a terminal
 execution or refusal at the broker.
 
-- Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
-  fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
+- Modes `Ask`, `Auto`, `Yolo`, `NoClip`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`,
+  `--yolo`, `--noclip`); one prompt fragment each. Order: catastrophic
+  (every mode), write scope (every mode), configured deny, session rule or grant, configured
+  allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
   skips configured asks and holds, so it never asks past a credential store. Commands are decided per segment; an unparseable
   command is its own input. Auto never emits a permission request or waits for a person, interactive
   or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
   protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
   person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
+- `NoClip` drops the sandbox and the questions: a command runs on the host with the network open.
+  It keeps Auto's denials (the catastrophic list, a named credential store, gate rules, configured
+  denies, the armed-command gate); what Auto would only contain, such as `grep -r KEY ~`, runs, so a
+  determined command can read a key. A holder given a wall or a write scope keeps it, and its
+  commands stay in the sandbox, in every mode but `Yolo`. A container session's shell commands stay in
+  its container and its file tools write only inside its folder, but Python in a cell and the user's
+  own tool programs still run on this machine, in the kernel's sandbox. A switch of the family's mode lifts no wall, scope
+  or container from a running child. `command_destroys_home` refuses a shell command, a cell or an
+  armed command that deletes or moves the home folder, one above it or one kept whole, in the common
+  spellings, a child's read from its own folder. It guards against mistakes and is no security
+  boundary: a script file, a path built at run time, `git clean`, `rsync --delete`, a listing piped to
+  a delete after a bare `cd`, and a one-line program that finds home another way pass it, among
+  others. A delete in one command with any mention of home, its parent or a kept folder is refused
+  too, much as Auto does. The kernel keeps its sandbox. Neither `permissions.mode` nor a daemon's
+  flags accept the mode, since an agent working in the home folder can write those files. Each
+  session a `--noclip` console opens gets it, one already going too, and keeps it after the console
+  quits, until it is changed or the daemon unloads the session; it comes back in the configured mode.
 - A refusal carries `why`, `recoverable_by` and `remedy`. `agent` means the model can apply the named
   rewrite once, such as splitting a compound or moving a write under the tree or tmp. `operator`
   means stop that operation and report the exact rule, pin repair or other action; the model never
@@ -698,7 +716,7 @@ execution or refusal at the broker.
   `nobody` rows; that variant remains for old sessions and non-auto callers. A user refusal in Ask
   remains remembered (256) so a later classifier answer cannot overrule it.
 - Owner: [`decide`](../crates/permission/src/decide.rs), [`sandbox`](../crates/tools/src/sandbox.rs)
-- State: `PermissionMode { Ask, Auto, Yolo }`, `Decision { Allow, Uncertain, Deny { reason,
+- State: `PermissionMode { Ask, Auto, Yolo, NoClip }`, `Decision { Allow, Uncertain, Deny { reason,
   recoverable_by, remedy }, Ask { title, description, reviewable } }`, `RecoverableBy { Agent,
   Operator }`, `Class { Safe, Destructive, Egress, Unknown }`.
 - Shapes: [`types`](../crates/types/src/permission.rs). Settled by: D15, D26, D81, D205, D206, D207, D293, D301.

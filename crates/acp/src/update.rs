@@ -62,7 +62,7 @@ pub(crate) fn options_for(
             choice(value, candidate.name.clone())
         })
         .collect();
-    let modes: Vec<_> = ["ask", "auto", "yolo"]
+    let modes: Vec<_> = ["ask", "auto", "yolo", "noclip"]
         .iter()
         .map(|mode| choice((*mode).to_owned(), (*mode).to_owned()))
         .collect();

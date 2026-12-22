@@ -1794,6 +1794,70 @@ fn a_scope_binds_a_shell_as_a_wall_does() -> TestResult {
     Ok(())
 }
 
+/// Dies with noclip dropping an explicit limit without a word: `--noclip` beside `--deny-read`,
+/// `--deny-write` or `--scope` ran a shell and the file tools past each.
+#[test]
+fn noclip_keeps_every_limit_its_launch_was_given() -> TestResult {
+    let rig = rig("noclip-limits")?;
+    let mut calls = shell_calls(&[
+        "d=no; d=${d}tes; touch $d/x; echo \"x:$?\"",
+        "e=.e; cat ${e}nv; echo \"env:$?\"",
+    ]);
+    calls.push(("write", json!({"path": "notes/y", "content": "x"})));
+    let absent =
+        |names: &[&str]| (names.iter()).all(|name| !rig.project.join("notes").join(name).exists());
+    let walls = ["--noclip", "--deny-write", "notes", "--deny-read", ".env"];
+    let walled = rig.ask(&walls, &calls)?;
+    assert!(absent(&["x", "y"]), "{}", walled.stdout);
+    assert!(!walled.stdout.contains("SECRET"), "{}", walled.stdout);
+    let scoped = rig.ask(&["--noclip", "--scope", "docs/**"], &calls)?;
+    assert!(absent(&["x", "y"]), "{}", scoped.stdout);
+    if yi_tools::Sandbox::available() {
+        for ran in [&walled, &scoped] {
+            assert!(ran.stdout.contains("x:1"), "never ran: {}", ran.stdout);
+        }
+    }
+    let open = rig.ask(&["--noclip"], &calls)?;
+    assert!(!absent(&["x"]) && !absent(&["y"]), "{}", open.stdout);
+    assert!(open.stdout.contains("SECRET"), "{}", open.stdout);
+    Ok(())
+}
+
+/// Dies with a session and `yi gate --noclip` disagreeing on home, or a session allowing it. Each
+/// command only echoes its text, so an unguarded run deletes nothing.
+#[test]
+fn a_noclip_session_and_the_gate_refuse_the_same_commands() -> TestResult {
+    let rig = rig("noclip-home")?;
+    for (text, allowed) in [
+        ("echo RAN; echo rm -rf ~", false),
+        ("echo RAN; echo rm -rf \"$HOME\"/", false),
+        ("echo RAN; echo rm -rf /", false),
+        ("echo RAN; echo mv ~ /tmp/away", false),
+        ("echo RAN; echo find ~ -delete", false),
+        ("echo RAN; echo rm -rf target", true),
+    ] {
+        let ran = rig.ask(&["--noclip"], &shell_calls(&[text]))?;
+        assert_eq!(
+            ran.stdout.contains("RAN\\n"),
+            allowed,
+            "{text}: {}",
+            ran.stdout
+        );
+        assert_eq!(
+            ran.stdout.contains("home folder"),
+            !allowed,
+            "{text}: {}",
+            ran.stdout
+        );
+        let gate = yi_command(&rig.home)
+            .args(["gate", "--noclip", text])
+            .current_dir(&rig.project)
+            .output()?;
+        assert_eq!(gate.status.success(), allowed, "{text}");
+    }
+    Ok(())
+}
+
 /// Dies with a scoped shell writing a package cache the host builds from: `~/.npm` took a file
 /// under `--scope docs/**`; unscoped it still does.
 #[test]
@@ -1909,7 +1973,7 @@ mod seatbelt {
         rig.allow_shell()?;
         let (port, seen) = crate::gateway::serve(|_| ("text/plain", "SERVED".to_owned()))?;
         let site = format!("http://127.0.0.1:{port}/");
-        let flags = [
+        let mut flags = [
             "--confirm",
             "--deny-read",
             ".env",
@@ -1923,19 +1987,22 @@ mod seatbelt {
             bash(&format!("curl -s --noproxy '*' {site}")),
             bash(&format!("curl -s {site}")),
         ];
-        let walled = rig.ask_probe(&flags, &calls)?;
-        assert_eq!(walled.code, Some(0), "{}", walled.stderr);
-        assert!(!walled.stdout.contains("SECRET"), "{}", walled.stdout);
-        assert!(
-            !rig.project.join("docs/y").exists(),
-            "a walled redirect landed"
-        );
-        assert_eq!(
-            hit(&seen)?,
-            0,
-            "the walled service was reached: {}",
-            walled.stdout
-        );
+        for mode in ["--confirm", "--noclip"] {
+            flags[0] = mode;
+            let walled = rig.ask_probe(&flags, &calls)?;
+            assert_eq!(walled.code, Some(0), "{}", walled.stderr);
+            assert!(!walled.stdout.contains("SECRET"), "{}", walled.stdout);
+            assert!(
+                !rig.project.join("docs/y").exists(),
+                "a walled redirect landed"
+            );
+            assert_eq!(
+                hit(&seen)?,
+                0,
+                "the walled service was reached: {}",
+                walled.stdout
+            );
+        }
         let open = rig.ask_probe(&["--yolo"], &calls)?;
         assert!(
             open.stdout.contains("SECRET") && hit(&seen)? > 0,

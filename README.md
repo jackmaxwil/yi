@@ -119,8 +119,14 @@ yi lanes                  # the worktrees sessions are working in
 ```
 
 - **Modes.** `permissions.mode` is `ask`, `auto` (the default) or `yolo`. In `auto` commands run
-  in a sandbox, Seatbelt on macOS and Landlock on Linux.
-- **Never.** `.git` and credential stores stay denied in every mode, `yolo` included.
+  in a sandbox, Seatbelt on macOS and Landlock on Linux. `yi --noclip` runs commands unasked and
+  outside the sandbox. It reads each command's text to stop mistakes such as deleting your home
+  folder; it is not a security boundary, and a determined command can still read a key. Each session
+  you open in that run gets the mode, one already going too, and keeps it after you quit, until you
+  change it or Yi's server unloads the session (about ten idle minutes, or a restart). It then comes
+  back in your configured mode.
+- **Never.** A call that names `.git` to destroy it, or a credential store, is refused in every mode
+  but `yolo`, which drops these checks.
 - **Lanes.** Each session edits its own git worktree, so two sessions on one repository never
   collide. `--here` works in your own checkout. Details: [docs/guide/lanes.md](docs/guide/lanes.md).
 
