@@ -21,6 +21,7 @@ use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::row::Rows;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
+use yd_ui::kit::button::hides_keyboard;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
@@ -1137,15 +1138,14 @@ impl Composer<'_> {
     /// Send, so a miss sends nothing.
     fn hide(&self) -> El {
         let tokens = self.tokens;
-        row()
+        let button = row()
             .key(format!("{}.composer.hide", self.key))
             .size(line_hit(tokens), HIT.of(tokens))
             .center()
             .radius(RADIUS_BUTTON.of(tokens))
             .press(colour(PRESS.of(tokens)))
-            .label("Hide the keyboard")
-            .child(glyph(&HIDE, 15.0, tokens.dim))
-            .on_press_tx(|_: &mut Win, tx: &mut Tx| tx.blur())
+            .child(glyph(&HIDE, 15.0, tokens.dim));
+        hides_keyboard(button)
     }
 
     /// A reading-size chip: 11.5 dim on 22, after the icon `lead`.
