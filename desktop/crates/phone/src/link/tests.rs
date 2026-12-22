@@ -824,27 +824,36 @@ fn a_relay_is_reached_at_whichever_of_its_addresses_answers() -> Check {
     Ok(())
 }
 
-/// Dies when pairing fails while iOS still asks about the local network, or when a refusal there
-/// does not say which switch to turn on.
+/// Dies when a first pairing fails while iOS still asks about the local network, when its failure
+/// does not say what to check, or when any other connect waits or says so too.
 #[test]
-fn a_pairing_waits_for_the_local_network_answer_and_names_the_switch_when_it_is_no() -> Check {
-    let at = [SocketAddr::from(([192, 168, 1, 9], 7421))];
+fn only_a_first_pairing_waits_for_the_local_network_answer_and_says_what_to_check() -> Check {
     let tries = AtomicUsize::new(0);
-    let asked = |yes: usize| {
-        let tries = &tries;
-        move |_: &SocketAddr| match tries.fetch_add(1, Ordering::Relaxed) {
-            n if n >= yes => Ok(()),
+    let opened = |purpose: &str, yes: usize, held: ErrorKind| {
+        tries.store(0, Ordering::Relaxed);
+        open("192.0.2.9:7421", purpose, |_| {
             // What iOS answers a connect with until the person allows it, its error 65.
-            _ => Err(io::Error::from(ErrorKind::HostUnreachable)),
-        }
+            match tries.fetch_add(1, Ordering::Relaxed) {
+                n if n >= yes => Ok(()),
+                _ => Err(io::Error::from(held)),
+            }
+        })
     };
-    reach(&at, Duration::from_secs(5), asked(2))?;
-    assert_eq!(tries.swap(0, Ordering::Relaxed), 3);
-    let no = reach(&at, Duration::ZERO, asked(9))
-        .err()
-        .ok_or("reached")?;
-    assert!(allow(&no).contains("Local Network"), "{no}");
-    let refused = io::Error::from(ErrorKind::ConnectionRefused);
-    assert_eq!(allow(&refused), "", "a relay that is off is no permission");
+    let (pair, connect) = (wire::JOIN_PURPOSE_PAIR, wire::JOIN_PURPOSE_CONNECT);
+    let (held, never) = (ErrorKind::HostUnreachable, usize::MAX);
+    opened(pair, 2, held)?;
+    let bare = |kind| {
+        let error = io::Error::from(kind);
+        format!("cannot reach the relay at 192.0.2.9:7421: {error}")
+    };
+    let no = format!(
+        "{}; check that this phone is on the host's Wi-Fi and that Settings, Privacy & Security, Local Network lets Yi in",
+        bare(held)
+    );
+    assert_eq!(opened(pair, never, held), Err(no));
+    assert_eq!(opened(connect, 2, held), Err(bare(held)));
+    assert_eq!(tries.load(Ordering::Relaxed), 1, "a later connect waited");
+    let off = ErrorKind::ConnectionRefused;
+    assert_eq!(opened(pair, 2, off), Err(bare(off)));
     Ok(())
 }

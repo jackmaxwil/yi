@@ -27,7 +27,7 @@ type Fixed<'a> = (Option<&'a [u8; 32]>, Option<&'a [u8; 64]>);
 const DIAL: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(30);
 /// How long a first pairing keeps trying while iOS asks whether Yi may use the local network.
-const ASKED: Duration = Duration::from_secs(15);
+const ASKED: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 15_000 });
 /// The wire client sets no limit on a write, so a stalled relay ends one here.
 const WRITE: Duration = Duration::from_secs(10);
 /// The most plain bytes one Noise message carries: a frame less its tag.
@@ -270,32 +270,36 @@ fn reach<T>(
     }
 }
 
-/// What to do about a relay iOS would not let the app reach, after the system's own words.
-fn allow(error: &io::Error) -> &'static str {
-    match error.kind() {
-        ErrorKind::HostUnreachable => {
-            "; allow Yi in Settings, Privacy & Security, Local Network, and join the host's Wi-Fi"
-        }
-        _ => "",
-    }
-}
-
-/// Joins `id` at the relay as the peer. The relay answers at once: a host is waiting, or none is.
-fn dial(relay: &str, purpose: &str, id: &str) -> Result<TcpStream, String> {
-    let unreachable = |error: io::Error| {
-        let fix = allow(&error);
-        format!("cannot reach the relay at {relay}: {error}{fix}")
-    };
+/// Opens the relay for `purpose`. iOS asks about the local network at a first pairing, so only
+/// that waits for the answer, and only its failure names the switch: a no and no route look alike.
+fn open<T>(
+    relay: &str,
+    purpose: &str,
+    connect: impl Fn(&SocketAddr) -> io::Result<T>,
+) -> Result<T, String> {
+    let unreachable = |error: io::Error| format!("cannot reach the relay at {relay}: {error}");
     let found: Vec<_> = relay.to_socket_addrs().map_err(unreachable)?.collect();
     if found.is_empty() {
         return Err(format!("the relay address {relay} names no machine"));
     }
-    let first = purpose == wire::JOIN_PURPOSE_PAIR;
-    let wait = if first { ASKED } else { Duration::ZERO };
-    let mut tcp = reach(&found, wait, |address| {
-        TcpStream::connect_timeout(address, DIAL)
+    if purpose != wire::JOIN_PURPOSE_PAIR {
+        return reach(&found, Duration::ZERO, connect).map_err(unreachable);
+    }
+    reach(&found, ASKED, connect).map_err(|error| match error.kind() {
+        ErrorKind::HostUnreachable => format!(
+            "{}; check that this phone is on the host's Wi-Fi and that Settings, Privacy & Security, Local Network lets Yi in",
+            unreachable(error)
+        ),
+        _ => unreachable(error),
     })
-    .map_err(unreachable)?;
+}
+
+/// Joins `id` at the relay as the peer. The relay answers at once: a host is waiting, or none is.
+fn dial(relay: &str, purpose: &str, id: &str) -> Result<TcpStream, String> {
+    let unreachable = |error: io::Error| format!("cannot reach the relay at {relay}: {error}");
+    let mut tcp = open(relay, purpose, |address| {
+        TcpStream::connect_timeout(address, DIAL)
+    })?;
     let ready = tcp
         .set_read_timeout(Some(ANSWER))
         .and_then(|()| tcp.set_write_timeout(Some(WRITE)))
