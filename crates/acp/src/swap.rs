@@ -661,7 +661,7 @@ impl Supervisor {
 
 impl AcpState {
     /// Every reason this worker may not be replaced, named; empty means it may.
-    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool) -> Vec<String> {
+    pub(crate) fn replace_blockers(&self, accept_kernel_loss: bool, carry: bool) -> Vec<String> {
         let mut blockers: Vec<String> = self
             .building
             .keys()
@@ -669,23 +669,19 @@ impl AcpState {
             .collect();
         for (id, handle) in &self.sessions {
             let session = &handle.session;
-            if session.status() == yi_runtime::Status::Running || session.settling() {
+            let running = session.status() == yi_runtime::Status::Running;
+            if running || session.settling() || handle.checks.is_open() {
                 blockers.push(format!("session {id} is running a turn"));
             }
             if !crate::update::queued(&handle.prompts).is_empty() {
                 blockers.push(format!("session {id} has a queued prompt"));
             }
-            if session.pending_count() > 0 {
-                blockers.push(format!("session {id} has an unread follow-up"));
+            if !carry && session.pending_count() > 0 {
+                blockers.push(format!("session {id} has pending session input"));
             }
             if let Some(kernel) = session.kernel_service() {
-                if kernel.user_cell_running() {
-                    blockers.push(format!("session {id} is running a kernel cell"));
-                }
-                if kernel.lossy() && !accept_kernel_loss {
-                    blockers.push(format!(
-                        "session {id} has a kernel variable its snapshot cannot hold"
-                    ));
+                for why in kernel.reload_blockers(accept_kernel_loss) {
+                    blockers.push(format!("session {id} {why}"));
                 }
             }
             if let Some(child) = handle
@@ -714,14 +710,33 @@ impl AcpState {
         blockers
     }
 
+    /// Invariant: an open checked loop owns its session's pause, and its end lifts it.
+    fn pause_wakes(&self, on: bool) {
+        for handle in self.sessions.values().filter(|h| !h.checks.is_open()) {
+            handle.session.pause_wakes(on);
+        }
+    }
+
     /// `_yi/prepare_replace`: the inventory, then a checked flush of every kernel so the next worker
-    /// boots the same variables; `inventory` stops before the flush, so no root flushes alone.
-    pub(crate) async fn prepare_replace(&mut self, inventory: bool, accept_loss: bool) -> Value {
+    /// boots the same variables; `inventory` stops before the flush, and resumes paused wakes.
+    pub(crate) async fn prepare_replace(
+        &mut self,
+        inventory: bool,
+        accept_loss: bool,
+        carry: bool,
+    ) -> Value {
         self.writes_settled().await;
-        let blockers = self.replace_blockers(accept_loss);
+        if inventory {
+            self.pause_wakes(false);
+        }
+        let blockers = self.replace_blockers(accept_loss, carry);
         if !blockers.is_empty() || inventory {
             let prepared = blockers.is_empty();
             return json!({"prepared": prepared, "blockers": blockers, "sessions": []});
+        }
+        // Invariant: a queue copied for the next worker is neither read nor added to by a wake here.
+        if carry {
+            self.pause_wakes(true);
         }
         let sessions: Vec<String> = self.sessions.keys().cloned().collect();
         for handle in self.sessions.values() {
@@ -729,18 +744,28 @@ impl AcpState {
                 kernel.dispose().await;
             }
         }
-        // A scheduler wake can start a turn while the disposes are awaited, so ask again.
-        let blockers = self.replace_blockers(accept_loss);
+        // A wake can start a turn before the pause or, uncarried, during a dispose, so ask again.
+        let mut blockers = self.replace_blockers(accept_loss, carry);
+        let mut input = serde_json::Map::new();
+        for (id, handle) in self.sessions.iter().filter(|_| carry) {
+            if handle.session.pending_count() != 0 {
+                match handle.session.pending_input() {
+                    Ok(queue) => drop(input.insert(id.clone(), queue)),
+                    Err(why) => blockers.push(why),
+                }
+            }
+        }
         if !blockers.is_empty() {
+            self.pause_wakes(false);
             return json!({"prepared": false, "blockers": blockers, "sessions": []});
         }
-        json!({"prepared": true, "blockers": [], "sessions": sessions})
+        json!({"prepared": true, "blockers": [], "sessions": sessions,"input":input})
     }
 
     /// Every blocker but another session's: a job or a permission ask belongs to the worker.
     fn reload_blockers(&self, id: &str, accept: bool) -> Vec<String> {
         let mine = format!("session {id} ");
-        let blockers = self.replace_blockers(accept).into_iter();
+        let blockers = self.replace_blockers(accept, false).into_iter();
         blockers
             .filter(|why| why.starts_with(&mine) || !why.starts_with("session "))
             .collect()
@@ -819,6 +844,24 @@ impl AcpState {
                 Ok(_) => restored.push(id),
                 Err(why) => failed.push(format!("session {id}: {why}")),
             }
+        }
+        if let Some(input) = params.get("input").and_then(Value::as_object) {
+            restored.retain(|id| {
+                let Some(queue) = input.get(id) else {
+                    return true;
+                };
+                self.settle(id);
+                let result = self
+                    .sessions
+                    .get(id)
+                    .ok_or_else(|| "session did not start".to_owned())
+                    .and_then(|handle| handle.session.restore_input(queue));
+                if let Err(why) = result {
+                    failed.push(format!("session {id}: {why}"));
+                    return false;
+                }
+                true
+            });
         }
         if let Some(said) = said {
             let told = restored.iter().map(|id| (id.clone(), said.to_owned()));
