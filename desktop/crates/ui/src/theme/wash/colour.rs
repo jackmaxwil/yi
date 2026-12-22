@@ -9,9 +9,14 @@ pub type Lin = [f32; 3];
 /// The golden ratio: placements, radii, depths and steps of the scenes all come from it.
 pub const PHI: f32 = std::f32::consts::GOLDEN_RATIO;
 
-/// `1 / phi^n`, the ladder every size and strength is read from.
-pub fn rung(n: i32) -> f32 {
-    PHI.powi(-n)
+/// `1 / phi^n`, the ladder every size and strength is read from; a negative `n` climbs it.
+pub const fn rung(n: i32) -> f32 {
+    let (mut at, mut left) = (1.0, n.unsigned_abs());
+    while left > 0 {
+        at *= PHI;
+        left -= 1;
+    }
+    if n > 0 { 1.0 / at } else { at }
 }
 
 fn decode(channel: u8) -> f32 {
